@@ -116,7 +116,7 @@ describe("the session WebSocket protocol", () => {
       client.frames.find((frame) => frame.type === "result")
     ).toMatchObject({
       id: "c1",
-      result: { session: "1", accepted: true }
+      result: { submission: expect.any(Number) }
     });
     // The operations rebuilt the same view a client joining now gets.
     const stub = env.PI_HARNESS_TEST.getByName(name);
@@ -137,7 +137,7 @@ describe("the session WebSocket protocol", () => {
     expect(client.view().tools[0]?.output).toBe("run 1\n");
 
     await stub.release();
-    await stub.wait(receipt.operationId);
+    await stub.wait(receipt);
     await client.until(() => !client.view().running);
     expect(client.view().messages.at(-1)?.parts[0]).toEqual({
       type: "text",

@@ -11,26 +11,30 @@ import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { num, obj } from "@earendil-works/pi-schema";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
+  configure,
   ConversationTranscript,
   createRegistry,
-  Harness,
   type Extension,
+  type SubmissionId,
   type ToolRegistration
 } from "@earendil-works/pi-durable";
 import { DurableObject } from "cloudflare:workers";
 import { Workspace, type DurableObjectStorageLike } from "@cloudflare/computer";
 import { CodemodeBackend } from "@cloudflare/computer/backends/codemode";
-import {
-  PiHarness,
-  type PiOperationResult,
-  type PiReceipt,
-  type PiWhenBusy
-} from "agents/harness/pi";
+import { PiHarness } from "agents/harness/pi";
 import { Lifecycle } from "agents/lifecycle";
 import { WebSockets } from "agents/websockets";
+import type { PiWhenBusy } from "../protocol";
 import { PiSessionSockets } from "../sockets";
 import { projectView } from "../view";
 import { createWorkspaceTools } from "../workspace";
+
+/** A submission's outcome: its status and, when answered, the answer's text. */
+export type Settled = {
+  readonly status: "done" | "unanswered";
+  readonly reason?: string;
+  readonly text: string;
+};
 
 const RELEASE_KEY = "test:gate:release";
 const GATE_RUNS_KEY = "test:gate:runs";
@@ -109,7 +113,7 @@ export class PiHarnessTestObject extends DurableObject<Env> {
   /** While set, pi does not open, as when its storage keeps failing. */
   #failOpens = false;
   readonly harness = new PiHarness({
-    harness: async ({ storage, context, onWake }) => {
+    open: () => {
       if (this.#failOpens) throw new Error("pi failed to open");
       this.registry.install(this.#testTools());
       this.registry.install({
@@ -118,24 +122,25 @@ export class PiHarnessTestObject extends DurableObject<Env> {
       });
       const models = createModels();
       models.setProvider(this.#faux.provider);
-      return Harness.open(
-        storage,
-        {
-          models,
-          registry: this.registry,
-          onWake,
-          settings: {
-            retry: { enabled: false, maxRetries: 0, baseDelayMs: 0 },
-            // Only `compact()` compacts, and it keeps little verbatim, so a
-            // short transcript has something to summarize.
-            compaction: { enabled: false, keepRecentTokens: 1 }
-          },
-          onReport: (report) => console.warn("pi report", report)
+      const model = this.#faux.getModel();
+      return {
+        models,
+        registry: this.registry,
+        settings: {
+          retry: { enabled: false, maxRetries: 0, baseDelayMs: 0 },
+          // Only `compact()` compacts, and it keeps little verbatim, so a
+          // short transcript has something to summarize.
+          compaction: { enabled: false, keepRecentTokens: 1 }
         },
-        context
-      );
-    },
-    defaults: { model: this.#faux.getModel() }
+        conversationCreated: (tx, conversation) =>
+          conversation.owner === undefined && conversation.parent === undefined
+            ? configure(tx, conversation.id, {
+                model: { provider: model.provider, modelId: model.id }
+              })
+            : undefined,
+        onReport: (report) => console.warn("pi report", report)
+      };
+    }
   });
   readonly sockets = new PiSessionSockets(this.harness, this.registry, (tag) =>
     this.ctx.getWebSockets(tag)
@@ -154,30 +159,49 @@ export class PiHarnessTestObject extends DurableObject<Env> {
     this.#faux.setResponses(Array.from({ length: 200 }, () => script));
   }
 
-  /** Prompt the root session; the result without its transcript. */
-  async prompt(text: string): Promise<PiOperationResult> {
-    const { messages: _messages, ...result } = await this.harness.prompt(text);
-    return result;
+  /** Prompt the root session and wait for its answer. */
+  async prompt(text: string): Promise<Settled> {
+    return this.wait(await this.submit(text));
   }
 
-  submit(
+  /** Submit to the root session; returns pi's submission id. */
+  async submit(
     text: string,
-    options: {
-      whenBusy?: PiWhenBusy;
-      session?: string;
-      operationId?: string;
-    } = {}
-  ): Promise<PiReceipt> {
-    return this.harness.submit(text, options);
+    options: { whenBusy?: PiWhenBusy; requestId?: string } = {}
+  ): Promise<number> {
+    const root = await this.#root();
+    const submission = await this.harness.admit(() =>
+      root.submit(
+        {
+          type: "input",
+          content: text,
+          whenBusy: options.whenBusy ?? "followUp",
+          ...(options.requestId ? { requestId: options.requestId } : {})
+        },
+        BG
+      )
+    );
+    return submission.id;
   }
 
-  wait(operationId: string, session?: string): Promise<PiOperationResult> {
-    return this.harness.wait(operationId, session ? { session } : {});
+  /** Wait for a submission to settle; its status and the answer's text. */
+  async wait(id: number): Promise<Settled> {
+    const pi = await this.harness.pi();
+    const submission = await pi.submission(id as SubmissionId, BG);
+    if (!submission) throw new Error(`No submission ${id}`);
+    const settled = await submission.wait(BG);
+    if (settled.status === "unanswered") {
+      return { status: "unanswered", reason: settled.reason, text: "" };
+    }
+    if (settled.type === "write") return { status: "done", text: "" };
+    const answer = await pi.commit((tx) => tx.entry(settled.answer), BG);
+    return { status: "done", text: textOf(answer?.model?.[0]?.content) };
   }
 
   /** Reset the root session's context. */
   async reset(): Promise<void> {
-    await this.harness.session().reset();
+    const root = await this.#root();
+    await this.harness.admit(() => root.reset(undefined, BG));
   }
 
   /** Write a file into the workspace, as a test's setup. */
@@ -202,7 +226,7 @@ export class PiHarnessTestObject extends DurableObject<Env> {
 
   /** Watch the root session through one run: the view projected from its last value. */
   async watch(): Promise<string> {
-    const watch = await this.harness.session().watch();
+    const watch = await (await this.#root()).watch(BG);
     const transcript = this.#transcript();
     let sawRun = false;
     let view = projectView(transcript.merge(watch.value));
@@ -221,7 +245,7 @@ export class PiHarnessTestObject extends DurableObject<Env> {
 
   /** The view projected from a new watch, as a client joining now sees it. */
   async snapshotView(): Promise<string> {
-    const watch = await this.harness.session().watch();
+    const watch = await (await this.#root()).watch(BG);
     await watch.stop();
     return JSON.stringify(projectView(this.#transcript().merge(watch.value)));
   }
@@ -278,20 +302,14 @@ export class PiHarnessTestObject extends DurableObject<Env> {
     await (await pi.submission(submissionId, BG))?.wait(BG);
   }
 
-  /**
-   * pi's root conversation. `harness.root()` creates it with the harness's
-   * defaults if nothing has used it yet; pi's own `root()` would create it
-   * without them.
-   */
+  /** pi's root conversation, created with the default model on first use. */
   async #root() {
-    await this.harness.root();
     return (await this.harness.pi()).root(BG);
   }
 
   #transcript(): ConversationTranscript {
-    const session = this.harness.session();
-    return new ConversationTranscript((query, limit) =>
-      session.entries(query, limit)
+    return new ConversationTranscript(async (query, limit) =>
+      (await this.#root()).entries(query, limit, undefined, BG)
     );
   }
 

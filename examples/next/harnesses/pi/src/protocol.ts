@@ -6,23 +6,29 @@ import type {
   EntryId,
   EntryQuery,
   EntryRecord,
+  InputSubmissionDraft,
   Page,
   UserInput
 } from "@earendil-works/pi-durable";
-import type { PiSessionId, PiWhenBusy } from "agents/harness/pi";
 
 /**
  * This app's WebSocket protocol, served by `sockets.ts`. The harness knows
- * nothing about it: it is one way to put `session.watch()`,
- * `session.entries()`, and `session.submit()` on a socket.
+ * nothing about it: it is one way to put a pi conversation's `watch()`,
+ * `entries()`, and `submit()` on a socket.
  */
+
+/** A pi conversation id, as the socket's `?session=` names it. The root is `"1"`. */
+export type PiSessionId = string;
+
+/** What a submit does while the conversation is running: pi's `whenBusy`. */
+export type PiWhenBusy = NonNullable<InputSubmissionDraft["whenBusy"]>;
 
 export type PiToolInfo = {
   readonly name: string;
   readonly description: string;
 };
 
-/** A page of the session's entries, as `session.entries()` returns it. */
+/** A page of the session's entries, as `conversation.entries()` returns it. */
 export type PiEntriesPage = Page<EntryRecord, Cursor>;
 
 /** What a command's `result` carries. */
@@ -66,7 +72,7 @@ export type PiServerMessage =
     }
   /**
    * pi's conversation view for the connection's session, from
-   * `session.watch()`: sent whole when a watch starts, after a `watch`,
+   * `conversation.watch()`: sent whole when a watch starts, after a `watch`,
    * after the object restarts, and after pi reopens. Its window is a few
    * dozen entries; the client merges it into its transcript, and the
    * following `ops` apply to it.

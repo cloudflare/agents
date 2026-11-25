@@ -13,7 +13,7 @@ describe("the session view", () => {
     const stub = env.PI_HARNESS_TEST.getByName(crypto.randomUUID());
     const watching = stub.watch();
     const receipt = await stub.submit("multiply 5");
-    await stub.wait(receipt.operationId);
+    await stub.wait(receipt);
     const view = JSON.parse(await watching) as PiSessionView;
     const late = JSON.parse(await stub.snapshotView()) as PiSessionView;
     expect(view.messages).toEqual(late.messages);
@@ -23,9 +23,9 @@ describe("the session view", () => {
 
   it("shows only the context after a reset", async () => {
     const stub = env.PI_HARNESS_TEST.getByName(crypto.randomUUID());
-    await stub.wait((await stub.submit("before the reset")).operationId);
+    await stub.wait(await stub.submit("before the reset"));
     await stub.reset();
-    await stub.wait((await stub.submit("after the reset")).operationId);
+    await stub.wait(await stub.submit("after the reset"));
     const view = JSON.parse(await stub.snapshotView()) as PiSessionView;
     const texts = view.messages.map((message) =>
       message.parts.map((part) => ("text" in part ? part.text : "")).join("")
@@ -37,8 +37,8 @@ describe("the session view", () => {
 
   it("shows a compaction as a summary notice, not a user message", async () => {
     const stub = env.PI_HARNESS_TEST.getByName(crypto.randomUUID());
-    await stub.wait((await stub.submit("first question")).operationId);
-    await stub.wait((await stub.submit("second question")).operationId);
+    await stub.wait(await stub.submit("first question"));
+    await stub.wait(await stub.submit("second question"));
     await stub.compact();
     const view = JSON.parse(await stub.snapshotView()) as PiSessionView;
     const text = (message: PiSessionView["messages"][number]) =>

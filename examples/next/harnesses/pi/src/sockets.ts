@@ -1,24 +1,28 @@
-import type {
-  ConversationView,
-  ConversationWatch,
-  ConversationWindow,
-  EntryId,
-  EntryQuery,
-  RegistryReader,
-  WatchEnd
+import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
+import {
+  ROOT_CONVERSATION_ID,
+  type Conversation,
+  type ConversationId,
+  type ConversationView,
+  type ConversationWatch,
+  type ConversationWindow,
+  type Cursor,
+  type EntryId,
+  type EntryQuery,
+  type RegistryReader,
+  type WatchEnd
 } from "@earendil-works/pi-durable";
+import type { PiHarness } from "agents/harness/pi";
 import type { Connection, ConnectionContext } from "agents/lifecycle";
 import type { WebSocketMessage, WebSocketsOptions } from "agents/websockets";
-import {
-  ROOT_SESSION,
-  type PiHarness,
-  type PiSessionId
-} from "agents/harness/pi";
 import type {
   PiClientMessage,
   PiCommandResult,
-  PiServerMessage
+  PiServerMessage,
+  PiSessionId
 } from "./protocol";
+
+const ROOT_SESSION: PiSessionId = String(ROOT_CONVERSATION_ID);
 
 const SESSION_TAG_PREFIX = "pi-session:";
 const SESSION_QUERY = "session";
@@ -93,16 +97,16 @@ function send(socket: WebSocket, message: PiServerMessage): void {
 
 /**
  * App glue: this app's session protocol over the `WebSockets` capability,
- * built only on the harness's public API.
+ * on pi's own API.
  *
- * Each socket follows one session, picked by `?session=`. The client asks
- * to `watch` it each time the socket opens, and gets its own
- * `session.watch()`: the view, then pi's operations for each change. The
- * view's window holds only the newest entries (pi's default, 50 to 100);
- * the client keeps the rest in a `ConversationTranscript`, which pages
- * earlier entries with `entries` requests (`session.entries()`) and resumes
- * after a reconnect from the newest entry it has. Commands on the socket
- * call `session.submit()`, `abort()`, and `reset()`.
+ * Each socket follows one pi conversation, picked by `?session=`. The
+ * client asks to `watch` it each time the socket opens, and gets its own
+ * `conversation.watch()`: the view, then pi's operations for each change.
+ * The view's window holds only the newest entries (pi's default, 50 to
+ * 100); the client keeps the rest in a `ConversationTranscript`, which
+ * pages earlier entries with `entries` requests and resumes after a
+ * reconnect from the newest entry it has. Commands on the socket call
+ * `submit()`, `abort()`, and `reset()`, through `harness.admit()`.
  *
  * Watches live in memory, so the host calls `reattach()` from its `onStart`
  * to give sockets that outlived the last isolate a new watch. A watch also
@@ -145,13 +149,22 @@ export class PiSessionSockets {
   /** Give every hibernated socket a new watch after the object restarts. */
   async reattach(): Promise<void> {
     if (this.#getWebSockets().length === 0) return;
-    // Sockets are found by tag, not tags by socket, so walk the sessions
-    // and look up each one's tag.
-    for (const { id } of await this.#harness.sessions.list()) {
-      for (const socket of this.#getWebSockets(sessionTag(id))) {
-        await this.#watchOrClose(socket, id);
+    // Sockets are found by tag, not tags by socket, so walk the
+    // conversations and look up each one's tag.
+    const pi = await this.#harness.pi();
+    let cursor: Cursor | undefined;
+    do {
+      const page = await pi.commit(
+        (tx) => tx.scanConversations({}, MAX_PAGE, cursor),
+        BG
+      );
+      for (const { id } of page.items) {
+        for (const socket of this.#getWebSockets(sessionTag(String(id)))) {
+          await this.#watchOrClose(socket, String(id));
+        }
       }
-    }
+      cursor = page.next;
+    } while (cursor !== undefined);
   }
 
   async close(): Promise<void> {
@@ -183,7 +196,7 @@ export class PiSessionSockets {
     session: PiSessionId,
     window: ConversationWindow = {}
   ): Promise<void> {
-    const watch = await this.#harness.session(session).watch(window);
+    const watch = await (await this.#conversation(session)).watch(BG, window);
     if (this.#closed || socket.readyState !== OPEN) {
       await watch.stop();
       return;
@@ -283,40 +296,69 @@ export class PiSessionSockets {
     }
   }
 
+  /** A pi conversation by its socket id; the root is created on first use. */
+  async #conversation(session: PiSessionId): Promise<Conversation> {
+    const pi = await this.#harness.pi();
+    if (session === ROOT_SESSION) return pi.root(BG);
+    const conversation = await pi.conversation(
+      Number(session) as ConversationId,
+      BG
+    );
+    if (!conversation) throw new Error(`Unknown pi session ${session}`);
+    return conversation;
+  }
+
   async #dispatch(
     connection: Connection,
     session: PiSessionId,
     message: PiClientMessage
   ): Promise<PiCommandResult> {
-    const handle = this.#harness.session(session);
+    // Before opening the conversation: a watch that cannot open pi closes
+    // the socket, so the client reconnects, rather than answering an error.
+    if (message.type === "watch") {
+      if (message.from !== undefined && !isEntryId(message.from)) {
+        throw new Error("Invalid from");
+      }
+      await this.#watchOrClose(
+        connection,
+        session,
+        message.from === undefined ? {} : { from: message.from }
+      );
+      return null;
+    }
+    const conversation = await this.#conversation(session);
     switch (message.type) {
-      case "submit":
-        return await handle.submit(message.input, {
-          ...(message.whenBusy ? { whenBusy: message.whenBusy } : {}),
-          ...(message.operationId ? { operationId: message.operationId } : {})
-        });
+      case "submit": {
+        const submission = await this.#harness.admit(() =>
+          conversation.submit(
+            {
+              type: "input",
+              content: message.input,
+              whenBusy: message.whenBusy ?? "followUp",
+              ...(message.operationId ? { requestId: message.operationId } : {})
+            },
+            BG
+          )
+        );
+        return { submission: submission.id };
+      }
       case "abort":
-        return await handle.abort();
+        await this.#harness.admit(() => conversation.abort(BG));
+        return true;
       case "reset":
-        await handle.reset(message.handoff);
-        return null;
-      case "watch":
-        if (message.from !== undefined && !isEntryId(message.from)) {
-          throw new Error("Invalid from");
-        }
-        await this.#watchOrClose(
-          connection,
-          session,
-          message.from === undefined ? {} : { from: message.from }
+        await this.#harness.admit(() =>
+          conversation.reset(message.handoff, BG)
         );
         return null;
       case "entries": {
         if (!Number.isSafeInteger(message.limit) || message.limit < 1) {
           throw new Error("Invalid limit");
         }
-        return await handle.entries(
+        return await conversation.entries(
           entryQuery(message.query),
-          Math.min(message.limit, MAX_PAGE)
+          Math.min(message.limit, MAX_PAGE),
+          undefined,
+          BG
         );
       }
       default:

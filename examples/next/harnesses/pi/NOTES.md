@@ -12,13 +12,17 @@ here is in `agents`.
 | pi-agent-core `AgentHarness`                 | pi-durable `Harness`                                             |
 | `Tasks` run per lane, replay-driving pi      | one Lifecycle wake job, driven by pi's `onWake`                  |
 | intake table for queued submissions          | pi's own inbox                                                   |
-| `Streams` log per operation, cursors, replay | pi's conversation view (`session.watch()`), with its operations  |
+| `Streams` log per operation, cursors, replay | pi's conversation view (`conversation.watch()`), with its ops    |
 | pi's 7 session tables namespaced by adapter  | pi's own `SqliteStorage` schema, prefixed `pi_` (session store)  |
 | own event and message projections            | pi's view and operations on the wire, one projection (`view.ts`) |
 | compaction config                            | pi's own compaction, on by default; shown as a summary notice    |
 
 The harness went from about 3,600 lines to under 2,000, with no other SDK
-primitive besides Lifecycle jobs. It now lives in `packages/agents` as
+primitive besides Lifecycle jobs. In November 2026 it was cut again, to
+about 230 lines, after
+[earendil's own Durable Object sample](https://github.com/earendil-works/pi-durable-cloudflare)
+showed how little pi needs: the wrapper API went, and apps use pi's
+`Harness` directly. It now lives in `packages/agents` as
 `agents/harness/pi`, with its models from `agents/models/pi-ai`. The client and the tests use the same
 reducer.
 
@@ -28,8 +32,7 @@ pi-durable already is a durable execution engine. It has checkpointed tasks,
 ownership trees, abort, replay-safe and unsafe tools, retries, and an inbox,
 and its `submit()` is durable before it resolves. Around it, the SDK only has
 to do one thing: wake the object when pi has work but no memory. That is one
-Lifecycle job, owned by `PiHarness` (`#wake`, `#wakeStep`,
-`#waitWhileActive` in `harness.ts`). Before Pi 1.4 it was one job per
+Lifecycle job, owned by `PiHarness` (`onJob` and `#arm` in `harness.ts`). Before Pi 1.4 it was one job per
 session; Pi 1.4's `Harness.wake()` made one job for the whole object enough.
 
 - **Tasks.** This was the old design. Tasks journals steps for replay, and pi
@@ -48,74 +51,53 @@ session; Pi 1.4's `Harness.wake()` made one job for the whole object enough.
   leaves nothing to drive in passes, and child machines (#2333) overlap with
   pi's own task ownership.
 
-### One admission, one wake job
+### One wake job
 
-`submit()` does three things, in this order:
+The job, `pi-wake`, is kept at the time `pi.wake()` asks for: its `at`
+(the earliest sleep), or, while `active`, a heartbeat a minute out,
+whichever is first. With neither there is no job, and no alarm. pi calls
+`onWake` after each commit that changes it, and the harness re-arms.
 
-1. `#wake()`: push the wake job (`pi-wake`, due now). From here on, if the
-   object dies, that job's alarm restarts it.
-2. `conversation.submit({ requestId })`: the one admission. pi's inbox
-   places steers and follow-ups while a run is going, and deduplicates by
-   request id.
-3. `#wake()` again: re-check now, so a wake that ran before the
-   admission and was about to complete sees the new work.
+When the job fires, `onJob` calls `pi.resume()`, which runs due sleeps and
+picks up what an evicted instance left, then reschedules itself from
+`pi.wake()`. It never holds the alarm open: nothing keeps the object in
+memory while a tool waits without I/O, so the object can be evicted then,
+and the heartbeat restarts it. pi reruns a replay-safe tool and reports an
+unsafe one interrupted. A failed dispatch reschedules one heartbeat later.
 
-A run of the job (`#wakeStep`) never admits or replays anything. It calls
-`pi.resume()`, so sleeping tasks that are due run, then reads `pi.wake()`,
-which covers every conversation, background tasks included:
+`onWake` runs after the commit, so an object that dies in between would
+strand the new work. `harness.admit(work)` closes that window: it arms the
+heartbeat, then runs `work`, which is the app's `submit`, `abort`,
+`reset`, or `signal`. A stale heartbeat costs one dispatch that finds
+nothing and completes.
 
-- **`active`:** pi has work running or ready. Start a wait in the
-  background, inside the alarm's work (`trackAlarmWork`), until
-  `pi.wake()` is no longer active, for at most 10 minutes. pi's `onWake`
-  ends the wait when it changes; without `onWake`, the wait re-reads it
-  every second. Reschedule the job 30 s out as a heartbeat. When the wait ends,
-  push the job due now to re-check.
-- **`at`:** pi's tasks are asleep until then. Reschedule the job to `at`.
-- **Neither:** complete the job, so there is no alarm. If a submit is
-  between steps 1 and 2 (an in-memory counter), reschedule instead.
+`onStart` opens pi, arms from `pi.wake()`, and calls `resume()`, which
+covers restarts. A per-session job left by a version before Pi 1.4
+completes when it runs, after arming the one wake.
 
-Before Pi 1.5, the restart limit parked a crash-looping task
-until `pi.retryTask()`, and the step had to leave parked tasks out, or it
-would keep the object awake forever. Pi now ends such a task, so it is
-never left waiting.
-
-The whole thing relies on one Lifecycle rule: a same-id `push()` made while
-the job is dispatching supersedes that dispatch's outcome. So a submit
-cannot be lost to a wake that is completing.
-
-`onStart` pushes the wake if `pi.wake()` says pi has work. That covers
-restarts and conversations a subagent created without going through
-`submit()`. A per-session job left by an older version hands over to the
-one wake when it runs. `wait()`, `pending()`, and `abort(operationId)` read or change
-pi's submissions directly. The wake holds no per-submission state.
+Storage failure: a pi whose storage commit failed closes itself. The next
+`harness.pi()`, from a request or the heartbeat, opens a new one over what
+was committed, once the old one has closed.
 
 ## The harness interface
 
-`PiHarness` has the shape the other `examples/next/harnesses` share:
-`harness.prompt()`, `harness.submit()`, `harness.abort()`, `harness.wait()`,
-`harness.messages()` (pi's own `EntryRecord`s), `harness.sessions` (`create`, `get`, `fork`, `list`),
-`harness.session(id)` handles, and `session.watch()`. A session is a pi
-conversation. The root is `"1"`.
+`harness.pi()` returns pi's own `Harness`, and `harness.admit()` wraps calls
+that start work. Conversations, submissions, watches, forks, and models
+are pi's API. A session in this app is a pi conversation; the root is
+`"1"`.
 
 Transport is not part of the harness. The socket protocol (one session per
 socket, a tool list on connect, commands) lives in the app's `sockets.ts` and
-`protocol.ts`, and the UI projection in `view.ts`. They use only the harness's
-public API, so another app could put the same sessions on SSE or RPC
-instead.
+`protocol.ts`, and the UI projection in `view.ts`, on pi's API, so another
+app could put the same conversations on SSE or RPC instead.
 
-The shared `Harness` capability in #2285 goes further than this. It has
-`events({ previews })` from a cursor, `requests()`/`reply()` for permission
-round trips, `compact`/`rewind`/`configure`, and capability flags. Gaps
-against it:
+Gaps against a general harness interface:
 
 - **Events have no cursor.** pi's watch always starts from the current view
   (a window can start after the newest entry a client has), and there is no
   event log to replay. That is simpler and correct for UIs, but an
   API that promises "replay from any cursor" cannot be built without a log
   that pi does not keep.
-- **No requests or replies.** pi-durable has no approval or permission
-  primitive yet. A tool could park on a pi document and a hook, but that is
-  ours to invent.
 
 ## Decision: table prefixing belongs to pi
 
@@ -148,13 +130,10 @@ Pi 1.4 records sleeps as scheduler state, and `pi.wake()` returns the
 earliest one as `at`. The wake job reschedules itself to `at`, so an
 evicted object is restarted when the sleep ends.
 
-The factory passes the harness's `onWake` to `Harness.open`. pi calls it
-after open and whenever `pi.wake()` changes, and then sets no in-memory
-timer for a sleeping task: the host's alarm calls `resume()`. So the object
-can hibernate while a task sleeps. A factory that leaves `onWake` out still
-works: pi's own timer runs the task, but keeps the object in memory, billed,
-for up to the platform's limit on pending timers, and the harness warns
-once when it opens pi.
+The harness passes its own `onWake` to `Harness.open`. pi calls it after
+open and whenever `pi.wake()` changes, and then sets no in-memory timer for
+a sleeping task: the host's alarm calls `resume()`. So the object can
+hibernate while a task sleeps.
 
 Before Pi 1.4 the job read the deadline from pi's `LiveDoc`
 (`generation.retry.at`, `generation.deferred.pollAt`), a presentation
@@ -167,44 +146,25 @@ Durable Objects.
 
 ### Alarm wall time
 
-The wake's wait runs inside an alarm invocation (`trackAlarmWork`), and so
-does pi's own work that the alarm starts or resumes: a 12 s model run
-started from an alarm shows up as a 12 s alarm. Alarm handlers have a 15
-minute wall-time limit, and outbound model streams keep an object alive for
-at most 15 minutes too. The wait budget keeps a long run under the limit: a
-wait lasts at most 10 minutes, then ends and pushes the job due now, so a
-new alarm takes over. A single model request that streams for more than 15
-minutes is still at the platform's mercy.
+An alarm's dispatch only calls `resume()` and returns. pi's work that it
+starts runs on in the object, kept alive by its own I/O (model streams),
+not by the alarm, so the 15-minute alarm limit does not bound a run. A
+single model request that streams for more than 15 minutes is still at the
+platform's mercy.
 
-### Graceful eviction waits for the wake
+### Eviction
 
-`evictDurableObject` waits for in-flight work to drain. The wake's purpose
-is to keep a wait in flight, so the tests crash the object with
-`abortAllDurableObjects()` to test recovery. A deploy behaves the same way:
-the runtime gives in-flight work 30 s and then kills it. The recovery path is
-the same either way, but it is worth knowing that a running pi turn never
-lets the object drain.
+`evictDurableObject` waits for in-flight work to drain, and a running model
+stream is in flight, so the tests crash the object with
+`abortAllDurableObjects()` to test recovery mid-stream. A tool that waits
+without I/O is not in flight, so `evictWhenIdle` evicts it, and the test
+checks that the heartbeat reruns it.
 
-The test pool never evicts an idle object by itself, because
-The Vitest plugin sets `unsafePreventEviction`, so a test cannot see work
-that only lives in memory being lost when nothing holds the object. The
-tests' `evictWhenIdle` asks for a graceful eviction and reports whether the
-object was kept, which is how they check that the wake still holds the
-object while a pi tool waits without I/O.
+### Listing conversations
 
-### Reads the Harness does not offer
-
-Two reads go to pi's `Storage` directly, outside the Session's line of
-commits:
-
-- `submissionByRequest(conversationId, requestId)`, for `wait()`, `abort()`,
-  and the `accepted` flag on a receipt. The Harness can only reacquire a
-  submission by its pi id, and callers address operations by their own id.
-- `scanConversations()` for `sessions.list()`. The Harness has no
-  conversation listing.
-
-Both read committed state only, so they are safe here. **Ask for:**
-`harness.submissionByRequest()` and `harness.conversations()`.
+`sockets.reattach()` walks every conversation with
+`pi.commit((tx) => tx.scanConversations(...))`. The Harness has no listing
+of its own.
 
 ### Abort needs tools that honor their signal
 
@@ -215,16 +175,16 @@ check the signal. pi's abort has no grace period.
 ### Watches are per socket and in memory
 
 This is app glue in `sockets.ts`, not the harness. Each socket gets its own
-`session.watch()`, with pi's default window, after the client asks with a
+`conversation.watch()`, with pi's default window, after the client asks with a
 `watch` message that carries where its transcript ends. The client merges
 every view into a `ConversationTranscript` (`mirror.ts`), so a new view
 never replaces what it has. After hibernation or eviction, the host's
 `onStart` calls `sockets.reattach()`, which re-watches every socket. A watch
-that ends because pi closed (the harness reopens a pi that failed) is
-re-watched from right after the last entry the socket got.
+that ends because pi closed is
+re-watched from right after the last entry the socket got; the watch's
+`harness.pi()` reopens pi.
 `ctx.getWebSockets(tag)` finds sockets by tag, but nothing gives the tags of
-a socket, so the re-watch walks `sessions.list()` and looks up each
-session's tag.
+a socket, so the re-watch walks pi's conversations and looks up each one's tag.
 
 ### Surprises in pi
 

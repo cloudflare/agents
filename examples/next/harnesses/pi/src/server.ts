@@ -4,7 +4,7 @@ import { CodemodeBackend } from "@cloudflare/computer/backends/codemode";
 import { createGitClient } from "@cloudflare/computer/git";
 import { createGitModule } from "@cloudflare/computer/modules/git";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { configure, createRegistry } from "@earendil-works/pi-durable";
 import { routeAgentRequest } from "agents";
 import { PiHarness } from "agents/harness/pi";
 import { Lifecycle } from "agents/lifecycle";
@@ -40,7 +40,8 @@ export class PiAgent extends DurableObject<Env> {
   });
   readonly registry = createRegistry();
   readonly harness = new PiHarness({
-    harness: async ({ storage, context, onWake }) => {
+    open: () => {
+      const model = this.ai(MODEL_ID);
       // pi's own extension: the system prompt and the workspace tools.
       this.registry.install({
         name: "playground",
@@ -49,23 +50,25 @@ export class PiAgent extends DurableObject<Env> {
       });
       const models = createModels();
       models.setProvider(this.ai.provider);
-      return Harness.open(
-        storage,
-        {
-          models,
-          registry: this.registry,
-          onWake,
-          settings: {
-            // pi doubles the delay before each retry: 1, 2, 4, 8 and 16 seconds,
-            // so a rate-limited model gets about 30 seconds to recover.
-            retry: { enabled: true, maxRetries: 5, baseDelayMs: 1000 }
-          },
-          onReport: (report) => console.warn("pi report", report)
+      return {
+        models,
+        registry: this.registry,
+        settings: {
+          // pi doubles the delay before each retry: 1, 2, 4, 8 and 16 seconds,
+          // so a rate-limited model gets about 30 seconds to recover.
+          retry: { enabled: true, maxRetries: 5, baseDelayMs: 1000 }
         },
-        context
-      );
-    },
-    defaults: { model: this.ai(MODEL_ID), thinkingLevel: "low" }
+        // Every new top-level conversation starts on this model.
+        conversationCreated: (tx, conversation) =>
+          conversation.owner === undefined && conversation.parent === undefined
+            ? configure(tx, conversation.id, {
+                model: { provider: model.provider, modelId: model.id },
+                thinkingLevel: "low"
+              })
+            : undefined,
+        onReport: (report) => console.warn("pi report", report)
+      };
+    }
   });
 
   // App glue, not the harness: how this app puts sessions on a socket.

@@ -89,7 +89,7 @@ describe("the client command outbox", () => {
     // The server admits the prompt, but the socket drops before the client
     // reads the result.
     const first = await connect(name);
-    await replay(first, outbox, submit.id);
+    const admitted = await replay(first, outbox, submit.id);
     first.close();
     expect(outbox.pending()).toEqual([submit]);
 
@@ -98,10 +98,15 @@ describe("the client command outbox", () => {
     outbox.receive(result);
     second.close();
 
-    expect(result).toMatchObject({ result: { accepted: false } });
+    // pi deduplicated it by request id: the same submission, not a new one.
+    expect(admitted).toMatchObject({
+      result: { submission: expect.any(Number) }
+    });
+    expect(result).toEqual(admitted);
     expect(outbox.pending()).toEqual([]);
     const stub = env.PI_HARNESS_TEST.getByName(name);
-    await stub.wait(submit.operationId);
+    if (admitted.type !== "result") throw new Error("not admitted");
+    await stub.wait((admitted.result as { submission: number }).submission);
     const view = JSON.parse(await stub.snapshotView()) as PiSessionView;
     const prompts = view.messages.filter(
       (message) =>

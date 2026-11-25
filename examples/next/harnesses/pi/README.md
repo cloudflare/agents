@@ -10,12 +10,13 @@ New to `PiHarness`? Start with the
 
 The example composes:
 
-- `PiHarness extends LifecycleCapability`, the harness interface:
-  `harness.prompt()`, `harness.submit()`, `harness.sessions`,
-  `harness.session(id)`, and `session.watch()` for pi's live view;
-- one Lifecycle job as the wake, driven by pi's `onWake`: it keeps the
-  object alive while pi has work running, is due when pi's next sleep ends,
-  and completes when pi has nothing to do;
+- `PiHarness extends LifecycleCapability`, which opens pi's own `Harness`
+  over the object's SQLite: `harness.pi()` returns it, and
+  `harness.admit()` runs a call that can start work (`submit`, `abort`,
+  `reset`, `signal`) after arming the wake;
+- one Lifecycle job as the wake, driven by pi's `onWake`: a heartbeat a
+  minute out while pi has work running, due when pi's next sleep ends, and
+  gone when pi has nothing to do;
 - a pi session store on the object's SQLite database;
 - app glue that is not part of the harness: `sockets.ts` puts one session
   per socket on `WebSockets`, `mirror.ts` keeps the client's copy of it in
@@ -65,8 +66,9 @@ line that opens to the summary.
 A submit whose answer the socket never delivered is sent again on
 reconnect. The client (`src/outbox.ts`) names every submit with an
 `operationId` and keeps it in memory until its `result` or `error` arrives.
-The harness deduplicates by operation id, so the submit runs once: one it
-already admitted answers `accepted: false`.
+The server passes it to pi as the submission's `requestId`, and pi
+deduplicates on it, so the submit runs once: sending it again answers with
+the same submission.
 
 ## Test
 
@@ -87,9 +89,9 @@ pnpm test
 
 The harness's own tests live with it in `packages/agents`
 (`pnpm run test:harness:pi` there): pi's storage conformance suite on a
-real Durable Object, tool turns, follow-ups, abort, sessions, a harness
-without defaults, and a crash mid-tool-call that the wake job's alarm
-recovers.
+real Durable Object, and the wake: eviction, crashes mid-tool-call that the
+wake job's alarm recovers, retry sleeps, parked tools, and reopening pi
+after a storage error.
 
 ## Core pattern
 
@@ -111,21 +113,29 @@ export class PiAgent extends DurableObject<Env> {
   // pi's own registry: the system prompt and the workspace tools.
   readonly registry = createRegistry();
   readonly harness = new PiHarness({
-    harness: ({ storage, context, onWake }) => {
+    // Everything pi's `Harness.open` takes, apart from `onWake`.
+    open: () => {
       this.registry.install({
         name: "playground",
         sections: [{ key: "preamble", render: () => PREAMBLE, tag: false }],
         tools: createWorkspaceTools(this.workspace)
       });
-      return Harness.open(
-        storage,
-        { models: this.#models(), registry: this.registry, onWake },
-        context
-      );
-    },
-    defaults: { model: this.ai(MODEL_ID), thinkingLevel: "low" }
+      const model = this.ai(MODEL_ID);
+      return {
+        models: this.#models(),
+        registry: this.registry,
+        // New top-level conversations start on this model.
+        conversationCreated: (tx, conversation) =>
+          conversation.owner === undefined && conversation.parent === undefined
+            ? configure(tx, conversation.id, {
+                model: { provider: model.provider, modelId: model.id },
+                thinkingLevel: "low"
+              })
+            : undefined
+      };
+    }
   });
-  // App glue: this app's socket protocol, built on session.watch().
+  // App glue: this app's socket protocol, built on conversation.watch().
   readonly sockets = new PiSessionSockets(this.harness, this.registry, (tag) =>
     this.ctx.getWebSockets(tag)
   );
@@ -139,28 +149,35 @@ export class PiAgent extends DurableObject<Env> {
   }
 }
 
-// Anywhere in the object:
-const { text } = await this.harness.prompt("What is 47 × 19?");
-const side = await this.harness.sessions.create();
-await side.submit("Summarise the repo", { whenBusy: "steer" });
+// Anywhere in the object: pi's own API.
+const pi = await this.harness.pi();
+const root = await pi.root(BACKGROUND_CONTEXT);
+const submission = await this.harness.admit(() =>
+  root.submit(
+    { type: "input", content: "What is 47 × 19?", whenBusy: "followUp" },
+    BACKGROUND_CONTEXT
+  )
+);
+const settled = await submission.wait(BACKGROUND_CONTEXT);
 ```
 
-The factory builds everything pi's `Harness.open` takes: models, the
-registry, and `settings` (this app retries model requests there). The
-harness hands it pi's storage over the object's SQLite database, a
-background context, and `onWake`, which the factory passes on so pi's
-sleeping tasks wake from the object's alarm. The system prompt and tools are a pi extension on the
-app's registry; tools are pi-durable `ToolRegistration`s. `replay: "safe"`
-lets pi run a call again after an eviction interrupted it; otherwise the
-model gets an interrupted result. For `agents/skills` sources,
-`this.registry.install(await skills(sources))` in the factory. See the
-[Pi harness docs](../../../../docs/agents/harnesses/pi.md).
+`open` returns everything pi's `Harness.open` takes apart from `onWake`,
+which the harness supplies so pi's sleeping tasks wake from the object's
+alarm: models, the registry, `settings` (this app retries model requests
+there), and `conversationCreated`, which sets the default model. The harness
+opens pi's storage on the object's SQLite database itself. The system prompt
+and tools are a pi extension on the app's registry; tools are pi-durable
+`ToolRegistration`s. `replay: "safe"` lets pi run a call again after an
+eviction interrupted it; otherwise the model gets an interrupted result. For
+`agents/skills` sources, `this.registry.install(await skills(sources))` in
+`open`. See the [Pi harness docs](../../../../docs/agents/harnesses/pi.md).
 
-`defaults` applies to new sessions only; change one session's model with
-`session.setModel`. Without a default model, a session's prompts end
-unanswered (`no_model`) until one is set.
+Calls that can start work go through `harness.admit()`. pi tells the
+harness about new work through `onWake` after the commit, so without
+`admit` an object evicted in between would leave the work until something
+else woke it.
 
-The harness does not choose a transport. `session.watch()` returns pi's own
+The harness does not choose a transport. `conversation.watch()` returns pi's own
 conversation view: a window over the transcript and the session's live state,
 with pi's operations for each change. This app sends the view, then the
 operations, over WebSockets (`src/sockets.ts`, `src/protocol.ts`). The window
@@ -168,15 +185,15 @@ is pi's default, the newest 50 to 100 entries. The browser applies the
 operations and merges each value into pi's `ConversationTranscript`
 (`src/mirror.ts`), which keeps every entry the client has seen, loads
 earlier pages and missed entries with `entries` requests that the server
-answers from `session.entries()`, and resumes a reconnect after its newest
+answers from `conversation.entries()`, and resumes a reconnect after its newest
 entry. `projectView` (`src/view.ts`) projects the transcript in the browser
 and in the tests.
 
-A watch ends when pi closes, as the harness closes and reopens a pi whose
-storage failed. The socket then gets a new watch that continues after the
+A watch ends when pi closes, as a storage error closes it; the next
+`harness.pi()` opens it again. The socket then gets a new watch that continues after the
 last entry it sent.
 
-`harness.messages()` and `prompt()`'s `messages` are pi's own transcript
+A conversation's `context()` and `entries()` are pi's own transcript
 entries (`EntryRecord`). The display model the UI renders is this app's
 projection of them, in `src/transcript.ts`.
 
