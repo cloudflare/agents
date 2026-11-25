@@ -1,14 +1,24 @@
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import {
+  BACKGROUND_CONTEXT,
+  withAbortSignal,
+  type Context
+} from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type {
-  ConversationView,
-  EntryRecord,
-  InboxState,
-  LiveState,
-  SubmissionId,
-  SubmissionRecord,
-  UserInput
+import {
+  LiveDoc,
+  ROOT_CONVERSATION_ID,
+  type Conversation,
+  type ConversationId,
+  type ConversationView,
+  type EntryRecord,
+  type Harness,
+  type InboxState,
+  type LiveState,
+  type SubmissionId,
+  type SubmissionRecord,
+  type UserInput
 } from "@earendil-works/pi-durable";
+import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import type {
   AgentHarness,
   HarnessInput,
@@ -19,6 +29,7 @@ import type {
   MessagePart,
   OperationResult,
   OperationStatus,
+  Receipt,
   ResponseChunk,
   SessionEvent,
   SessionInfo,
@@ -29,11 +40,7 @@ import type {
   ToolPart,
   TranscriptMessage
 } from "agents/experimental/channels";
-import type {
-  PiHarness,
-  PiOperationResult,
-  PiSession
-} from "agents/harness/pi";
+import { openPiSessionStore, type PiHarness } from "agents/harness/pi";
 import {
   projectEntries,
   type PiMessage
@@ -47,31 +54,93 @@ export type PiChannelsHarnessOptions = {
    * no field for it.
    */
   kv: SyncKvStorage;
+  /**
+   * The object's storage, for reads of pi's committed submissions that the
+   * Harness does not offer (a scan by conversation).
+   */
+  storage: DurableObjectStorage;
 };
 
 /**
  * `PiHarness` behind the shared harness interface (`AgentHarness`). Only a
- * shape translation: pi entries become transcript messages, changes of pi's
- * conversation view become session events, and pi's submission ids become
- * the caller's operation ids
- * (pi's `requestId`). It knows nothing about how sessions reach clients.
- *
- * Opt-in and permanent: `PiHarness` keeps pi's own shape, and this adapter
- * would ship next to it (for example as `agents/harness/pi/channels`).
+ * shape translation over pi's own API: pi entries become transcript
+ * messages, changes of pi's conversation view become session events, and
+ * the caller's operation ids are pi's `requestId`s. It knows nothing about
+ * how sessions reach clients.
  */
 export function piChannelsHarness(
-  pi: PiHarness,
+  harness: PiHarness,
   options: PiChannelsHarnessOptions
 ): AgentHarness {
+  let store: Promise<SqliteStorage> | undefined;
+  const pi: PiAccess = {
+    harness,
+    storage: () => (store ??= openPiSessionStore(options.storage))
+  };
   const ids = new MessageIds(pi, options.kv);
-  const session = (id?: string): HarnessSession =>
-    new PiChannelsSession(pi, pi.session(id), ids);
+  const session = (id: string = String(ROOT_CONVERSATION_ID)) =>
+    new PiChannelsSession(pi, conversationId(id), ids);
   const sessions: HarnessSessions = {
-    create: async () => session((await pi.sessions.create()).id),
-    fork: async (from) => session((await pi.sessions.fork(from)).id),
-    list: (): Promise<SessionInfo[]> => pi.sessions.list()
+    create: async () => {
+      const created = await (
+        await harness.pi()
+      ).createConversation({ ownership: { kind: "ownerless" } }, BG);
+      return session(String(created.id));
+    },
+    fork: async (from) => {
+      const conversation = await session(from).conversation();
+      const newest = await conversation.entries({}, 1, undefined, BG);
+      const at = newest.items[0];
+      if (!at) throw new Error(`Session ${from} has no entries to fork from`);
+      const fork = await conversation.fork(
+        at.id,
+        { ownership: { kind: "ownerless" } },
+        BG
+      );
+      return session(String(fork.id));
+    },
+    list: () => listSessions(harness)
   };
   return { sessions, session };
+}
+
+/** The harness, and a read handle on pi's storage beside it. */
+type PiAccess = {
+  readonly harness: PiHarness;
+  readonly storage: () => Promise<SqliteStorage>;
+};
+
+function conversationId(session: string): ConversationId {
+  const id = Number(session);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    throw new Error(`Invalid pi session ${JSON.stringify(session)}`);
+  }
+  return id as ConversationId;
+}
+
+/** Every conversation, subagents' included, and whether each is running. */
+async function listSessions(harness: PiHarness): Promise<SessionInfo[]> {
+  const pi = await harness.pi();
+  const sessions: SessionInfo[] = [];
+  let cursor: Parameters<SqliteStorage["scanConversations"]>[2];
+  do {
+    const page = await pi.commit(
+      (tx) => tx.scanConversations({}, 100, cursor),
+      BG
+    );
+    for (const record of page.items) {
+      const live = await pi.snapshot(LiveDoc, record.id, BG);
+      sessions.push({
+        id: String(record.id),
+        ...(record.parent
+          ? { parent: String(record.parent.conversationId) }
+          : {}),
+        busy: live?.run !== undefined
+      });
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  return sessions;
 }
 
 /**
@@ -89,7 +158,7 @@ export function piChannelsHarness(
  */
 class MessageIds {
   constructor(
-    private readonly pi: PiHarness,
+    private readonly pi: PiAccess,
     private readonly kv: SyncKvStorage
   ) {}
 
@@ -122,14 +191,13 @@ class MessageIds {
       else out.set(id, known);
     }
     if (missing.size === 0) return out;
+    // The Harness has no scan of submissions; pi's storage does. It reads
+    // committed records only.
     const storage = await this.pi.storage();
     let cursor: Parameters<typeof storage.scanSubmissions>[2];
     for (;;) {
       const page = await storage.scanSubmissions(
-        // SAFETY: pi session ids are pi conversation ids as strings.
-        {
-          conversationId: Number(session) as SubmissionRecord["conversationId"]
-        },
+        { conversationId: conversationId(session) },
         100,
         cursor,
         BG
@@ -144,12 +212,6 @@ class MessageIds {
       cursor = page.next;
     }
   }
-
-  /** pi's submission id as the caller's operation id. */
-  async operation(id: SubmissionId): Promise<string | undefined> {
-    const storage = await this.pi.storage();
-    return (await storage.submission(id, BG))?.requestId;
-  }
 }
 
 class PiChannelsSession implements HarnessSession {
@@ -162,53 +224,136 @@ class PiChannelsSession implements HarnessSession {
   readonly unseen = new Set<string>();
 
   constructor(
-    private readonly pi: PiHarness,
-    private readonly session: PiSession,
+    private readonly pi: PiAccess,
+    private readonly conversationId: ConversationId,
     private readonly ids: MessageIds
   ) {
-    this.id = session.id;
+    this.id = String(conversationId);
+  }
+
+  /** pi's conversation; the root is created on first use. */
+  async conversation(): Promise<Conversation> {
+    const pi = await this.pi.harness.pi();
+    if (this.conversationId === ROOT_CONVERSATION_ID) return pi.root(BG);
+    const conversation = await pi.conversation(this.conversationId, BG);
+    if (!conversation) throw new Error(`Unknown pi session ${this.id}`);
+    return conversation;
   }
 
   async submit(
     input: (HarnessInput | ToolAnswer) & HarnessInputFrom,
     options: SubmitOptions = {}
-  ) {
+  ): Promise<Receipt> {
     // pi's tools run on the server, and it has no approvals.
     if (!("parts" in input)) throw new Error("pi takes no tool answers");
     // pi has no participants, so `from` is dropped.
     const operationId = options.operationId ?? crypto.randomUUID();
     this.ids.record(this.id, operationId, input.messageId ?? operationId);
-    const receipt = await this.session.submit(toUserInput(input), {
-      operationId,
-      ...(options.whenBusy && { whenBusy: options.whenBusy })
-    });
+    const conversation = await this.conversation();
+    const accepted = (await this.#byRequest(operationId)) === undefined;
+    // pi deduplicates by request id, so a repeated submit is not run again.
+    await this.pi.harness.admit(() =>
+      conversation.submit(
+        {
+          type: "input",
+          content: toUserInput(input),
+          whenBusy: options.whenBusy ?? "followUp",
+          requestId: operationId
+        },
+        BG
+      )
+    );
     // Only once pi has it, so pending() lists it until it settles.
     this.unseen.add(operationId);
-    return receipt;
+    return { operationId, session: this.id, accepted };
   }
 
   /** Operation ids queued or running in pi. */
   async pending(): Promise<Set<string>> {
-    const pending = await this.pi.pending({ session: this.id });
-    return new Set(pending.map((p) => p.operationId));
+    return new Set((await this.#pending()).map((p) => p.operationId));
   }
 
-  abort(operationId?: string): Promise<boolean> {
-    return this.session.abort(operationId);
+  /**
+   * Withdraw one queued operation (or abort the run it joined), or, with no
+   * id, abort the session's work.
+   */
+  async abort(operationId?: string): Promise<boolean> {
+    const conversation = await this.conversation();
+    if (operationId === undefined) {
+      await this.pi.harness.admit(() => conversation.abort(BG));
+      return true;
+    }
+    const record = await this.#byRequest(operationId);
+    if (!record || record.status === "done" || record.status === "unanswered") {
+      return false;
+    }
+    const outcome = await this.pi.harness.admit((pi) =>
+      pi.abortSubmission(record.id, BG, this.conversationId)
+    );
+    switch (outcome) {
+      case "aborted":
+        return true;
+      case "already_placed":
+        await this.pi.harness.admit(() => conversation.abort(BG));
+        return true;
+      case "settled":
+      case "not_found":
+        return false;
+      default: {
+        // An outcome added by a newer pi: decide whether it withdrew.
+        const exhaustive: never = outcome;
+        return exhaustive;
+      }
+    }
   }
 
-  async wait(operationId: string, signal?: AbortSignal) {
-    return toResult(await this.session.wait(operationId, signal));
+  /** Wait for pi to settle an operation. Aborting `signal` stops only the wait. */
+  async wait(
+    operationId: string,
+    signal?: AbortSignal
+  ): Promise<OperationResult> {
+    const context: Context = signal ? withAbortSignal(signal, BG) : BG;
+    const pi = await this.pi.harness.pi();
+    const record = await this.#byRequest(operationId);
+    const submission = record && (await pi.submission(record.id, context));
+    if (!submission) {
+      return {
+        operationId,
+        session: this.id,
+        status: "unanswered",
+        reason: "not_found"
+      };
+    }
+    const settled = await submission.wait(context);
+    if (settled.status === "unanswered") {
+      return {
+        operationId,
+        session: this.id,
+        status: "unanswered",
+        reason: settled.reason
+      };
+    }
+    if (settled.type === "write") {
+      return { operationId, session: this.id, status: "done" };
+    }
+    const answer = await pi.commit((tx) => tx.entry(settled.answer), context);
+    return {
+      operationId,
+      session: this.id,
+      status: "done",
+      text: assistantText(answer)
+    };
   }
 
-  reset(handoff?: string): Promise<void> {
-    return this.session.reset(handoff);
+  async reset(handoff?: string): Promise<void> {
+    const conversation = await this.conversation();
+    await this.pi.harness.admit(() => conversation.reset(handoff, BG));
   }
 
   async watch(): Promise<SessionWatch> {
-    const watch = await this.session.watch();
+    const watch = await (await this.conversation()).watch(BG);
     const transcript = await this.transcript();
-    const pending = await this.pi.pending({ session: this.id });
+    const pending = await this.#pending();
     const view = watch.value;
     const live = liveOf(view);
     const operations = await this.operations(live.run?.inputs ?? []);
@@ -218,7 +363,7 @@ class PiChannelsSession implements HarnessSession {
       messages: transcript,
       pending: pending.map((p): OperationStatus => ({
         operationId: p.operationId,
-        status: p.status === "queued" ? "queued" : "placed"
+        status: p.status
       })),
       ...(live.run && {
         run: { operations, ...(partial.length && { partial }) }
@@ -244,7 +389,8 @@ class PiChannelsSession implements HarnessSession {
 
   /** The active transcript, with user messages under the caller's ids. */
   async transcript(): Promise<TranscriptMessage[]> {
-    const messages = projectEntries(await this.session.messages());
+    const context = await (await this.conversation()).context(BG);
+    const messages = projectEntries([...context.entries]);
     const users = messages.filter((m) => m.role === "user").map((m) => m.id);
     const ids = await this.ids.resolve(this.id, users);
     return toTranscript(messages, (entryId) => ids.get(entryId));
@@ -255,20 +401,52 @@ class PiChannelsSession implements HarnessSession {
     this.ids.placed(this.id, record);
   }
 
-  /** pi's record of a submission, read from its storage. */
+  /** pi's record of a submission. */
   async submission(id: SubmissionId): Promise<SubmissionRecord | undefined> {
-    return (await this.pi.storage()).submission(id, BG);
+    const pi = await this.pi.harness.pi();
+    return pi.commit((tx) => tx.submission(id), BG);
   }
 
-  /** pi submission ids as operation ids, read from pi's storage. */
+  /** pi submission ids as operation ids. */
   async operations(inputs: readonly SubmissionId[]): Promise<string[]> {
     const out: string[] = [];
     for (const id of inputs) {
-      const operation = await this.ids.operation(id);
+      const operation = (await this.submission(id))?.requestId;
       if (operation !== undefined) out.push(operation);
     }
     return out;
   }
+
+  async #byRequest(operationId: string): Promise<SubmissionRecord | undefined> {
+    const pi: Harness = await this.pi.harness.pi();
+    return pi.commit(
+      (tx) => tx.submissionByRequest(this.conversationId, operationId),
+      BG
+    );
+  }
+
+  /** This session's submissions pi has not settled, oldest first. */
+  async #pending(): Promise<
+    { operationId: string; status: "queued" | "placed" }[]
+  > {
+    const pi = await this.pi.harness.pi();
+    const inspection = await pi.inspect(BG);
+    return inspection.submissions.flatMap((record) => {
+      if (record.requestId === undefined) return [];
+      if (record.conversationId !== this.conversationId) return [];
+      if (record.status !== "queued" && record.status !== "placed") return [];
+      return [{ operationId: record.requestId, status: record.status }];
+    });
+  }
+}
+
+/** The text of an assistant entry, for an operation's result. */
+function assistantText(entry: EntryRecord | undefined): string {
+  const message = entry?.model?.[0];
+  if (message?.role !== "assistant") return "";
+  return message.content
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("");
 }
 
 function liveOf(view: ConversationView): LiveState {
@@ -657,22 +835,6 @@ function toUserInput(input: HarnessInput): UserInput {
     }
   );
   return parts.length === 1 && parts[0].type === "text" ? parts[0].text : parts;
-}
-
-function toResult(result: PiOperationResult): OperationResult {
-  return result.status === "done"
-    ? {
-        operationId: result.operationId,
-        session: result.session,
-        status: "done",
-        ...(result.text !== undefined && { text: result.text })
-      }
-    : {
-        operationId: result.operationId,
-        session: result.session,
-        status: "unanswered",
-        ...(result.reason !== undefined && { reason: result.reason })
-      };
 }
 
 function digest(messages: readonly TranscriptMessage[]): Map<string, string> {

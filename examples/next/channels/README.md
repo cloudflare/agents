@@ -77,16 +77,20 @@ conversation has an empty id; it is the one `/channels/think/<room>` opens.
 ## The pi agent
 
 A harness that does not implement the shared harness interface itself needs
-an adapter, written beside it. `PiHarness` keeps pi's own shape. `src/pi/channels-harness.ts`,
-`piChannelsHarness(harness, { kv })`, is the harness adapter that puts it
-behind the shared harness interface. It only translates shapes: pi entries
-become transcript messages, pi events become session events, and pi
-submission ids become the caller's operation ids. `Channels.forHarness`
+an adapter, written beside it. `PiHarness` hands out pi's own `Harness`.
+`src/pi/channels-harness.ts`, `piChannelsHarness(harness, { kv, storage })`,
+is the harness adapter that puts it behind the shared harness interface. It
+only translates shapes: pi entries become transcript messages, pi events
+become session events, and the caller's operation ids become pi's request
+ids. `Channels.forHarness`
 knows nothing about pi:
 
 ```ts
 readonly channels = Channels.forHarness(
-  piChannelsHarness(this.harness, { kv: this.ctx.storage.kv }),
+  piChannelsHarness(this.harness, {
+    kv: this.ctx.storage.kv,
+    storage: this.ctx.storage
+  }),
   { channels: { web: new WebChannel() } }
 );
 ```

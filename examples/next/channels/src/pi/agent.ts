@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  configure,
   createRegistry,
-  Harness,
   type ToolRegistration
 } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
@@ -43,7 +43,7 @@ export class PiAgent extends DurableObject<Env> {
   readonly ai = createAI({ binding: this.env.AI });
   readonly registry = createRegistry();
   readonly harness = new PiHarness({
-    harness: async ({ storage, context, onWake }) => {
+    open: () => {
       this.registry.install({
         name: "channels-example",
         sections: [{ key: "preamble", render: () => PREAMBLE, tag: false }],
@@ -51,21 +51,27 @@ export class PiAgent extends DurableObject<Env> {
       });
       const models = createModels();
       models.setProvider(this.ai.provider);
-      return Harness.open(
-        storage,
-        {
-          models,
-          registry: this.registry,
-          onWake,
-          onReport: (report) => console.warn("pi report", report)
-        },
-        context
-      );
-    },
-    defaults: { model: this.ai(MODEL_ID), thinkingLevel: "low" }
+      const model = this.ai(MODEL_ID);
+      return {
+        models,
+        registry: this.registry,
+        // Every new top-level conversation starts on this model.
+        conversationCreated: (tx, conversation) =>
+          conversation.owner === undefined && conversation.parent === undefined
+            ? configure(tx, conversation.id, {
+                model: { provider: model.provider, modelId: model.id },
+                thinkingLevel: "low"
+              })
+            : undefined,
+        onReport: (report) => console.warn("pi report", report)
+      };
+    }
   });
   readonly channels = Channels.forHarness(
-    piChannelsHarness(this.harness, { kv: this.ctx.storage.kv }),
+    piChannelsHarness(this.harness, {
+      kv: this.ctx.storage.kv,
+      storage: this.ctx.storage
+    }),
     { channels: { web: new WebChannel() } }
   );
   readonly lifecycle = Lifecycle.install(this)
