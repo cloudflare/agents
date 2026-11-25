@@ -5,33 +5,11 @@
  */
 export {
   PiHarness,
-  PiSession,
-  PiSessions,
-  ROOT_SESSION,
-  type PiHarnessContext,
-  type PiHarnessFactory,
   type PiHarnessOptions,
-  type PiModel,
-  type PiRootResult,
-  type PiSessionDefaults
+  type PiOpenOptions
 } from "./harness";
 export {
   openPiSessionStore,
   type PiSessionStoreOptions
 } from "./session-store";
 export { skills } from "./skills";
-export type {
-  PiContinueOptions,
-  PiOnAbort,
-  PiOperationResult,
-  PiPendingOperation,
-  PiPromptResponse,
-  PiReceipt,
-  PiSessionCreateOptions,
-  PiSessionId,
-  PiSessionInfo,
-  PiSessionOptions,
-  PiSubmitOptions,
-  PiWhenBusy,
-  PiWhenIdle
-} from "./types";
