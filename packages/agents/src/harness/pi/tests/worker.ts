@@ -5,60 +5,45 @@ import {
   fauxToolCall,
   type AssistantMessage,
   type Message,
-  type Model,
-  type TranscriptContext,
-  type Usage
+  type TranscriptContext
 } from "@earendil-works/pi-ai";
 import { num, obj, str } from "@earendil-works/pi-schema";
 import {
-  AgentDoc,
-  AssistantEntry,
   createRegistry,
   defineSignal,
   defineTask,
   hook,
   SubmissionSettled,
   ToolTask,
-  ConversationBusy,
-  ConversationIdle,
-  Harness,
-  ROOT_CONVERSATION_ID,
-  ToolResultEntry,
-  UserEntry,
-  type AgentChange,
-  type AgentState,
-  type ConversationInit,
-  type EntryRecord,
   type Extension,
-  type InputEntry,
-  type LiveState,
-  type SubmissionNotify,
   type TaskId,
   type ToolRegistration
 } from "@earendil-works/pi-durable";
-import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { DurableObject } from "cloudflare:workers";
 import { Lifecycle } from "../../../lifecycle";
 import { LiveInstances } from "../../../tests/shared/live-instances";
-import { setWakeTimingForTests } from "../harness";
-import { TEST_TIMING } from "./timing";
+import { setHeartbeatForTests } from "../harness";
+import { PiHarness } from "../index";
 import { fauxModels, TEST_SETTINGS } from "./faux";
 import {
-  PiHarness,
-  type PiOnAbort,
-  type PiOperationResult,
-  type PiReceipt,
-  type PiWhenBusy,
-  type PiWhenIdle
-} from "../index";
+  conversation,
+  defaultAgent,
+  entryTexts,
+  modelRef,
+  prompt,
+  settle,
+  submit,
+  transcript,
+  type Settled
+} from "./helpers";
+import { TEST_HEARTBEAT_MS } from "./timing";
 
 const RELEASE_KEY = "test:gate:release";
 const GATE_RUNS_KEY = "test:gate:runs";
 const HOLD_RUNS_KEY = "test:hold:runs";
 const FLAKY_KEY = "test:flaky:failed";
-/** Where Lifecycle's alarm breaker counts memory-limit strikes. */
-const STRIKES_KEY = "cf_agents:oom_alarm_strikes";
 
 /**
  * A background task that sleeps until `until` with pi's `sleepUntil`, as a
@@ -98,19 +83,14 @@ const Reminder = defineTask<
  * Variants of `PiHarnessTestObject`, by the prefix of the object's name, so
  * a variant survives a restart:
  *
- * - `nowake:` opens pi without `onWake`.
  * - `retry:` retries a failed generation once, after two seconds.
  * - `park:` ends a task cut off once (pi's `restartLimit` of 1).
- * - `turns:` starts sessions with `maxTurns: 1`.
- * - `configured:` starts sessions with `thinkingLevel: "high"` and
- *   `maxTurns: 5`, as well as the model.
  */
 function variantSettings(name: string) {
-  const plain = name.replace(/^nowake:/, "");
-  if (plain.startsWith("retry:")) {
+  if (name.startsWith("retry:")) {
     return { retry: { enabled: true, maxRetries: 1, baseDelayMs: 2_000 } };
   }
-  if (plain.startsWith("park:")) return { ...TEST_SETTINGS, restartLimit: 1 };
+  if (name.startsWith("park:")) return { ...TEST_SETTINGS, restartLimit: 1 };
   return TEST_SETTINGS;
 }
 
@@ -229,292 +209,181 @@ function script(
 }
 
 /** Usage for an imported assistant message, which has none: pi sums it. */
-const NO_USAGE: Usage = {
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  totalTokens: 0,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+
+/**
+ * The error the next pi storage commit in this isolate fails with, as a lost
+ * disk would. Any error a Storage commit throws fails pi's Session for good.
+ * PiHarness opens pi's storage itself, so the fault goes on the class.
+ */
+let commitFault: Error | undefined;
+const commit = SqliteStorage.prototype.commit;
+SqliteStorage.prototype.commit = function (
+  this: SqliteStorage,
+  ...args: Parameters<SqliteStorage["commit"]>
+) {
+  const error = commitFault;
+  commitFault = undefined;
+  return error ? Promise.reject(error) : commit.apply(this, args);
 };
-
-/**
- * Seed a session's transcript with a history, one entry per message, as a
- * host importing an existing chat does: the user's message, the model's
- * tool call, the tool's result, and the model's answer. Pass it as `init`.
- */
-function seedHistory(
-  model: Pick<Model<string>, "api" | "provider" | "id">,
-  value: number
-): ConversationInit {
-  const assistant = (
-    content: AssistantMessage["content"],
-    stopReason: AssistantMessage["stopReason"]
-  ): AssistantMessage => ({
-    role: "assistant",
-    content,
-    api: model.api,
-    provider: model.provider,
-    model: model.id,
-    usage: NO_USAGE,
-    stopReason,
-    timestamp: Date.now()
-  });
-  const callId = `imported-${value}`;
-  return async (tx, conversationId) => {
-    await tx.appendEntry(UserEntry, conversationId, {
-      model: [
-        { role: "user", content: `multiply ${value}`, timestamp: Date.now() }
-      ]
-    });
-    await tx.appendEntry(AssistantEntry, conversationId, {
-      model: [
-        assistant(
-          [
-            {
-              type: "toolCall",
-              id: callId,
-              name: "multiply",
-              arguments: { value }
-            }
-          ],
-          "toolUse"
-        )
-      ]
-    });
-    await tx.appendEntry(ToolResultEntry, conversationId, {
-      model: [
-        {
-          role: "toolResult",
-          toolCallId: callId,
-          toolName: "multiply",
-          content: [{ type: "text", text: String(value * 3) }],
-          isError: false,
-          timestamp: Date.now()
-        }
-      ],
-      data: { diagnostics: [] }
-    });
-    await tx.appendEntry(AssistantEntry, conversationId, {
-      model: [
-        assistant([{ type: "text", text: `tool said: ${value * 3}` }], "stop")
-      ]
-    });
-  };
-}
-
-/** A model request as tests compare it: each message as `role: text`. */
-function requestTexts(context: TranscriptContext): string[] {
-  return context.messages.map((message) => {
-    if (message.role === "system") {
-      return `system: ${textOf(message.content)}${JSON.stringify(message.sections ?? {})}`;
-    }
-    if (message.role === "assistant") {
-      return `assistant: ${message.content
-        .map((part) =>
-          part.type === "toolCall"
-            ? `${part.name}(${JSON.stringify(part.arguments)})`
-            : part.type === "text"
-              ? part.text
-              : ""
-        )
-        .join("")}`;
-    }
-    return `${message.role}: ${textOf(message.content)}`;
-  });
-}
-
-/**
- * The text of each transcript entry that carries a model message, so tests
- * can compare transcripts as strings. A tool call with no text is "".
- */
-function entryTexts(entries: readonly EntryRecord[]): string[] {
-  return entries.flatMap((entry) => {
-    if (entry.kind === "pi.reset") return ["Context reset"];
-    const message = entry.model?.[0];
-    if (entry.kind === "pi.system" || message === undefined) return [];
-    return [textOf(message.content)];
-  });
-}
-
-/**
- * pi's storage, failing the next commit with `faults.commit` when one is
- * set, as a lost disk would. Any error a Storage commit throws fails pi's
- * Session for good.
- */
-function withCommitFault(
-  storage: SqliteStorage,
-  faults: { commit?: Error }
-): SqliteStorage {
-  return new Proxy(storage, {
-    get(target, key) {
-      const value: unknown = Reflect.get(target, key, target);
-      if (typeof value !== "function") return value;
-      if (key !== "commit") return value.bind(target);
-      return (...args: Parameters<SqliteStorage["commit"]>) => {
-        const error = faults.commit;
-        faults.commit = undefined;
-        return error ? Promise.reject(error) : target.commit(...args);
-      };
-    }
-  });
-}
 
 /** Every {@link PiHarnessTestObject} harness, by object name. */
 const piHarnessInstances = new LiveInstances();
 
-/** Real Durable Object fixture: a harness over pi-ai's faux provider. */
+/**
+ * Real Durable Object fixture: a harness over pi-ai's faux provider. It
+ * talks to pi directly, as an app does; `./helpers` holds the few calls
+ * the tests repeat.
+ */
 export class PiHarnessTestObject extends DurableObject<Cloudflare.Env> {
   readonly #faux = fauxProvider({
     tokensPerSecond: 200,
     tokenSize: { min: 2, max: 4 }
   });
-  readonly #faults: { commit?: Error } = {};
   readonly registry = createRegistry();
   readonly harness = new PiHarness({
-    harness: async ({ storage, context, onWake }) => {
+    open: () => {
       this.registry.install(this.#testTools());
-      const name = this.ctx.id.name ?? "";
-      return this.#observe(
-        await Harness.open(
-          withCommitFault(storage, this.#faults),
-          {
-            models: fauxModels(this.#faux.provider),
-            registry: this.registry,
-            settings: variantSettings(name),
-            ...(name.startsWith("nowake:") ? {} : { onWake }),
-            onReport: (report) => console.warn("pi report", report)
-          },
-          context
-        )
-      );
-    },
-    defaults: {
-      model: this.#faux.getModel(),
-      ...(this.ctx.id.name?.startsWith("turns:") ? { maxTurns: 1 } : {}),
-      ...(this.ctx.id.name?.startsWith("configured:")
-        ? { thinkingLevel: "high", maxTurns: 5 }
-        : {})
+      return {
+        models: fauxModels(this.#faux.provider),
+        registry: this.registry,
+        settings: variantSettings(this.ctx.id.name ?? ""),
+        conversationCreated: defaultAgent({
+          model: modelRef(this.#faux.getModel())
+        }),
+        onReport: (report) => console.warn("pi report", report)
+      };
     }
   });
   readonly lifecycle = Lifecycle.install(this).use(this.harness);
 
+  /** Random per instance, so a test can tell the object was evicted. */
+  readonly #instance = crypto.randomUUID();
+  #releaseHold: (() => void) | undefined;
+  #failWakes = false;
+
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
-    setWakeTimingForTests(this.harness, TEST_TIMING);
+    setHeartbeatForTests(this.harness, TEST_HEARTBEAT_MS);
     this.#faux.setResponses(
-      Array.from({ length: 200 }, () => (context: TranscriptContext) => {
-        this.#requests.push(requestTexts(context));
-        return script(context, ctx.storage);
-      })
+      Array.from(
+        { length: 200 },
+        () => (context: TranscriptContext) => script(context, ctx.storage)
+      )
     );
     piHarnessInstances.track(ctx.id.name ?? "", this.harness);
   }
 
-  /** What this instance sent the model, one request at a time. */
-  readonly #requests: string[][] = [];
+  // ── Conversations, through pi ────────────────────────────────────────────
 
-  /** The last model request this instance sent, each message as `role: text`. */
-  lastRequest(): string[] {
-    return this.#requests.at(-1) ?? [];
+  async prompt(text: string, session?: number) {
+    const response = await prompt(this.harness, text, session);
+    return {
+      status: response.status,
+      reason: response.reason,
+      text: response.text,
+      messages: entryTexts(response.entries)
+    };
   }
 
-  /**
-   * `harness.root()` with `seedHistory(value)` as `init`, or with an `init`
-   * that appends an entry and then throws. Reports whether `init` ran,
-   * since its function cannot cross RPC.
-   */
-  async seedRoot(
-    options: { value?: number; instructions?: string; fail?: boolean } = {}
-  ): Promise<
-    | { session: string; created: boolean; initRan: boolean }
-    | { error: string; initRan: boolean }
-  > {
-    let initRan = false;
-    const seed = seedHistory(this.#faux.getModel(), options.value ?? 4);
+  /** Submit; returns pi's submission id. */
+  submit(text: string, session?: number): Promise<number> {
+    return submit(this.harness, text, { conversationId: session });
+  }
+
+  wait(submission: number): Promise<Settled> {
+    return settle(this.harness, submission);
+  }
+
+  /** `wait()`, given up after `ms`: `"waiting"` if it had not settled. */
+  async waitWithin(submission: number, ms: number) {
+    const signal = AbortSignal.timeout(ms);
     try {
-      const { session, created } = await this.harness.root({
-        ...(options.instructions
-          ? { agent: { instructions: options.instructions } }
-          : {}),
-        init: async (tx, id) => {
-          initRan = true;
-          await seed(tx, id);
-          if (options.fail) throw new Error("import failed");
-        }
-      });
-      return { session: session.id, created, initRan };
+      return await settle(this.harness, submission, signal);
     } catch (error) {
-      return {
-        error: error instanceof Error ? error.message : String(error),
-        initRan
-      };
+      if (signal.aborted) return "waiting";
+      throw error;
     }
   }
 
-  /** `sessions.create()`, seeded with `seedHistory(value)`. */
-  async createSeededSession(
-    value: number,
-    instructions?: string
-  ): Promise<string> {
-    const session = await this.harness.sessions.create({
-      ...(instructions ? { agent: { instructions } } : {}),
-      init: seedHistory(this.#faux.getModel(), value)
-    });
-    return session.id;
+  async messages(session?: number): Promise<string[]> {
+    return entryTexts(await transcript(this.harness, session));
   }
 
-  /** `sessions.fork(from)`, with `seedHistory(value)` appended after the fork. */
-  async forkSeeded(from: string, value: number): Promise<string> {
-    const session = await this.harness.sessions.fork(from, {
-      init: seedHistory(this.#faux.getModel(), value)
-    });
-    return session.id;
+  /** How many submissions pi has not settled. */
+  async pending(): Promise<number> {
+    const pi = await this.harness.pi();
+    return (await pi.inspect(BACKGROUND_CONTEXT)).submissions.length;
+  }
+
+  /** Abort a session's work, through `admit`: a parked call's cancel() is work. */
+  async abort(session?: number): Promise<void> {
+    const target = await conversation(this.harness, session);
+    await this.harness.admit(() => target.abort(BACKGROUND_CONTEXT));
+  }
+
+  async createSession(): Promise<number> {
+    const pi = await this.harness.pi();
+    const created = await pi.createConversation(
+      { ownership: { kind: "ownerless" } },
+      BACKGROUND_CONTEXT
+    );
+    return created.id;
+  }
+
+  /** Every conversation's id, subagents' included. */
+  async sessions(): Promise<number[]> {
+    const pi = await this.harness.pi();
+    const page = await pi.commit(
+      (tx) => tx.scanConversations({}, 100),
+      BACKGROUND_CONTEXT
+    );
+    return page.items.map((record) => record.id);
   }
 
   /**
-   * Whether pi has the root conversation, read through `harness.pi()`, which
-   * does not create it.
+   * Deliver the approval the parked call waits for, through `admit`, under
+   * `key`: `approval` for the tools, `gate` for the `beforeTool` gate.
    */
-  async rootExists(): Promise<boolean> {
-    const pi = await this.harness.pi();
-    return (await pi.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT))
-      ? true
-      : false;
-  }
-
-  async busy(session?: string): Promise<boolean> {
-    return this.harness.session(session).busy();
+  async approve(text: string, key = "approval"): Promise<string> {
+    const taskId = (await this.parkedTask()) as TaskId | null;
+    if (taskId === null) throw new Error("no parked call");
+    return this.harness.admit((pi) =>
+      pi.signal(taskId, Approval, key, { text }, BACKGROUND_CONTEXT)
+    );
   }
 
   /**
-   * `harness.root({ agent })`, or `sessions.create({ agent })` when `create`,
-   * with `agent` setting each of the defaults' fields to `value`. Built here
-   * so an `undefined` field does not depend on RPC keeping it.
+   * Submit with pi's next storage commit failing with `message`, which fails
+   * pi's Session. Returns the error the submit rejected with.
    */
-  async createWithAgent(
-    value: "undefined" | "null",
-    create = false
-  ): Promise<string> {
-    const agent: AgentChange =
-      value === "undefined"
-        ? { model: undefined, thinkingLevel: undefined, maxTurns: undefined }
-        : { model: null, thinkingLevel: null, maxTurns: null };
-    if (create) return (await this.harness.sessions.create({ agent })).id;
-    const { session, created } = await this.harness.root({ agent });
-    if (!created) throw new Error("the root already existed");
-    return session.id;
+  async submitThroughStorageError(text: string): Promise<string> {
+    await this.harness.pi();
+    commitFault = new Error("disk gone");
+    try {
+      await submit(this.harness, text);
+      return "submitted";
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    } finally {
+      commitFault = undefined;
+    }
   }
 
-  /** A session's stored agent configuration, read through pi. */
-  async agentState(session = "1"): Promise<AgentState | undefined> {
-    const pi = await this.harness.pi();
-    const { id } = await this.harness.conversation(session);
-    const state = await pi.snapshot(AgentDoc, id, BACKGROUND_CONTEXT);
-    return state ? { ...state } : undefined;
+  async dispose(): Promise<void> {
+    await this.harness.dispose();
   }
 
-  /** The harness's pending Lifecycle jobs: its wake, while it has one. */
+  // ── The wake ─────────────────────────────────────────────────────────────
+
+  async piWake() {
+    return (await this.harness.pi()).wake();
+  }
+
+  async alarmTime(): Promise<number | null> {
+    return this.ctx.storage.getAlarm();
+  }
+
+  /** The harness's pending Lifecycle jobs. */
   wakeJobs(): string[] {
     return this.ctx.storage.sql
       .exec<{ id: string }>(
@@ -522,21 +391,6 @@ export class PiHarnessTestObject extends DurableObject<Cloudflare.Env> {
       )
       .toArray()
       .map((row) => row.id);
-  }
-
-  /**
-   * Leave a per-session wake job as a version before Pi 1.4 did, due now,
-   * with the alarm set for it.
-   */
-  async addLegacyWakeJob(): Promise<void> {
-    // A first prompt creates the jobs table.
-    await this.harness.prompt("hello");
-    this.ctx.storage.sql.exec(
-      `INSERT INTO cf_agents_jobs (id, capability, fn, time, payload, singleflight, recovery_loop)
-       VALUES ('pi-wake:1', 'pi-harness', 'wake', ?, '{"session":"1"}', 1, 1)`,
-      Date.now()
-    );
-    await this.ctx.storage.setAlarm(Date.now());
   }
 
   /** When the harness's wake job is due, while it has one. */
@@ -550,50 +404,60 @@ export class PiHarnessTestObject extends DurableObject<Cloudflare.Env> {
     );
   }
 
-  /**
-   * Make the wake job due now, creating it if it is gone, with the alarm
-   * set for it.
-   */
+  /** Leave a per-session wake job as a version before Pi 1.4 did, due now. */
+  async addLegacyWakeJob(): Promise<void> {
+    // A first prompt creates the jobs table.
+    await prompt(this.harness, "hello");
+    this.ctx.storage.sql.exec(
+      `INSERT INTO cf_agents_jobs (id, capability, fn, time, payload, singleflight, recovery_loop)
+       VALUES ('pi-wake:1', 'pi-harness', 'wake', ?, '{"session":"1"}', 1, 1)`,
+      Date.now()
+    );
+    await this.ctx.storage.setAlarm(Date.now());
+  }
+
+  /** Make the wake job due now, creating it if it is gone. */
   async wakeJobDueNow(): Promise<void> {
     this.ctx.storage.sql.exec(
       `INSERT INTO cf_agents_jobs (id, capability, fn, time, singleflight, recovery_loop)
-       VALUES ('pi-wake', 'pi-harness', 'wake', ?, 1, 1)
+       VALUES ('pi-wake', 'pi-harness', 'wake', ?, 0, 1)
        ON CONFLICT(id) DO UPDATE SET time = excluded.time, running = 0`,
       Date.now()
     );
     await this.ctx.storage.setAlarm(Date.now());
   }
 
-  /** Make every wake step fail, or stop, as a broken pi would. */
-  failWakeSteps(fail: boolean): void {
-    this.#failWakeSteps = fail;
-  }
-
-  /** The alarm memory-limit breaker's strike count. */
-  async memoryLimitStrikes(): Promise<number> {
-    return (await this.ctx.storage.get<number>(STRIKES_KEY)) ?? 0;
-  }
-
-  /**
-   * Start a background reminder in the root session that sleeps until
-   * `until`, as pi's own retries and polls sleep.
-   */
-  async remindAt(until: number): Promise<void> {
+  /** Make every wake dispatch fail, as a broken pi would. */
+  async failWakes(fail: boolean): Promise<void> {
     const pi = await this.harness.pi();
-    const root = await this.harness.conversation("1");
-    await root.commit(
-      (tx) =>
-        tx.createTask(
-          Reminder,
-          { until },
-          { ownership: { kind: "conversation" }, background: true }
-        ),
-      BACKGROUND_CONTEXT
-    );
-    pi.resume();
+    this.#failWakes = fail;
+    if (!Object.hasOwn(pi, "resume")) {
+      const resume = pi.resume.bind(pi);
+      pi.resume = () => {
+        if (this.#failWakes) throw new Error("pi is unavailable");
+        resume();
+      };
+    }
   }
 
-  /** How many reminder tasks are still live, not yet completed. */
+  /** Start a background reminder in the root session that sleeps until `until`. */
+  async remindAt(until: number): Promise<void> {
+    const root = await conversation(this.harness);
+    await this.harness.admit(async (pi) => {
+      await root.commit(
+        (tx) =>
+          tx.createTask(
+            Reminder,
+            { until },
+            { ownership: { kind: "conversation" }, background: true }
+          ),
+        BACKGROUND_CONTEXT
+      );
+      pi.resume();
+    });
+  }
+
+  /** How many reminder tasks are still live. */
   async liveReminders(): Promise<number> {
     const pi = await this.harness.pi();
     const inspection = await pi.inspect(BACKGROUND_CONTEXT);
@@ -602,199 +466,16 @@ export class PiHarnessTestObject extends DurableObject<Cloudflare.Env> {
     ).length;
   }
 
-  /** When pi next needs to run, as `pi.wake()` says. */
-  async piWake() {
-    return (await this.harness.pi()).wake();
-  }
-
-  /** Count this object's harnesses still alive after a forced GC. */
   countLiveHarnesses(): Promise<number> {
     return piHarnessInstances.countAfterGC(this.ctx.id.name ?? "");
   }
 
-  async prompt(text: string, session?: string) {
-    const response = await this.harness.prompt(
-      text,
-      session ? { session } : {}
-    );
-    return { ...response, messages: entryTexts(response.messages) };
+  instance(): string {
+    return this.#instance;
   }
 
-  submit(
-    text: string,
-    options: {
-      whenBusy?: PiWhenBusy;
-      onAbort?: PiOnAbort;
-      session?: string;
-      operationId?: string;
-      entry?: InputEntry;
-      notify?: { taskId: number; key: string };
-    } = {}
-  ): Promise<PiReceipt> {
-    const { notify, ...rest } = options;
-    return this.harness.submit(text, {
-      ...rest,
-      ...(notify
-        ? {
-            notify: {
-              key: notify.key,
-              taskId: notify.taskId as SubmissionNotify["taskId"]
-            }
-          }
-        : {})
-    });
-  }
+  // ── The test tools' state ────────────────────────────────────────────────
 
-  /** The `notify` pi stored with the root session's submission. */
-  async storedNotify(operationId: string) {
-    const storage = await this.harness.storage();
-    const conversation = await this.harness.conversation("1");
-    const record = await storage.submissionByRequest(
-      conversation.id,
-      operationId,
-      BACKGROUND_CONTEXT
-    );
-    return record?.notify ?? null;
-  }
-
-  continueSession(
-    operationId?: string,
-    notify?: { taskId: number; key: string }
-  ): Promise<PiReceipt> {
-    return this.harness.continue({
-      ...(operationId ? { operationId } : {}),
-      ...(notify
-        ? {
-            notify: {
-              key: notify.key,
-              taskId: notify.taskId as SubmissionNotify["taskId"]
-            }
-          }
-        : {})
-    });
-  }
-
-  /**
-   * `submit()`, with how it settled: a receipt, or the error's name and
-   * whether it is pi's `ConversationBusy` or `ConversationIdle`. Error
-   * classes do not survive RPC.
-   */
-  async trySubmit(
-    text: string,
-    options: {
-      whenBusy?: PiWhenBusy;
-      whenIdle?: PiWhenIdle;
-      operationId?: string;
-    } = {}
-  ): Promise<
-    | { receipt: PiReceipt }
-    | {
-        error: string;
-        conversationBusy: boolean;
-        conversationIdle: boolean;
-        message: string;
-      }
-  > {
-    try {
-      return { receipt: await this.harness.submit(text, options) };
-    } catch (error) {
-      return {
-        error: error instanceof Error ? error.name : String(error),
-        conversationBusy: error instanceof ConversationBusy,
-        conversationIdle: error instanceof ConversationIdle,
-        message: error instanceof Error ? error.message : String(error)
-      };
-    }
-  }
-
-  wait(operationId: string, session?: string): Promise<PiOperationResult> {
-    return this.harness.wait(operationId, session ? { session } : {});
-  }
-
-  /** `wait()`, given up after `ms`: `"waiting"` if it had not settled. */
-  async waitWithin(
-    operationId: string,
-    ms: number,
-    session?: string
-  ): Promise<PiOperationResult | "waiting"> {
-    const signal = AbortSignal.timeout(ms);
-    try {
-      return await this.harness.wait(operationId, {
-        signal,
-        ...(session ? { session } : {})
-      });
-    } catch (error) {
-      if (signal.aborted) return "waiting";
-      throw error;
-    }
-  }
-
-  async messages(session?: string): Promise<string[]> {
-    return entryTexts(await this.harness.messages(session ? { session } : {}));
-  }
-
-  async pending() {
-    return this.harness.pending();
-  }
-
-  /**
-   * Each transcript entry that carries a model message: its kind, its data
-   * as JSON, the message's role and text.
-   */
-  async entries(): Promise<
-    { kind: string; data: string; role: string; text: string }[]
-  > {
-    return (await this.harness.messages()).flatMap((entry) => {
-      const message = entry.model?.[0];
-      if (entry.kind === "pi.system" || message === undefined) return [];
-      return [
-        {
-          kind: entry.kind,
-          data: JSON.stringify(entry.data ?? null),
-          role: message.role,
-          text: textOf(message.content)
-        }
-      ];
-    });
-  }
-
-  /**
-   * Submit with pi's next storage commit failing with `message`, which fails
-   * pi's Session. Returns the error the submit rejected with.
-   */
-  async submitThroughStorageError(
-    text: string,
-    message = "disk gone"
-  ): Promise<string> {
-    this.#faults.commit = new Error(message);
-    try {
-      await this.harness.submit(text);
-      return "submitted";
-    } catch (error) {
-      return error instanceof Error ? error.message : String(error);
-    } finally {
-      this.#faults.commit = undefined;
-    }
-  }
-
-  /** Close pi's in-memory resources, as the host does on shutdown. */
-  async dispose(): Promise<void> {
-    await this.harness.dispose();
-  }
-
-  async abort(operationId?: string): Promise<boolean> {
-    return this.harness.abort({ operationId });
-  }
-
-  async createSession(): Promise<string> {
-    return (await this.harness.sessions.create()).id;
-  }
-
-  async listSessions() {
-    return this.harness.sessions.list();
-  }
-
-  /** Resolve once the gate tool has started `runs` times. */
   async gateStarted(runs: number): Promise<number> {
     return this.#toolStarted("gate", GATE_RUNS_KEY, runs);
   }
@@ -807,71 +488,23 @@ export class PiHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return (await this.ctx.storage.get<number>(GATE_RUNS_KEY)) ?? 0;
   }
 
-  /**
-   * Watch the root session through one run: what the view showed on the way,
-   * and the transcript in its last value.
-   */
-  async watch(): Promise<{ sawRun: boolean; texts: string[] }> {
-    const watch = await this.harness.session().watch();
-    let sawRun = false;
-    let texts: string[] = [];
-    await new Promise<void>((resolve) => {
-      watch.start(async (call) => {
-        if (call.kind !== "value") return;
-        const { value } = call;
-        const live = value.docs["pi.live"] as LiveState | undefined;
-        if (live?.run !== undefined) sawRun = true;
-        if (sawRun && live?.run === undefined) {
-          texts = entryTexts(value.entries);
-          resolve();
-        }
-      });
-    });
-    await watch.stop();
-    return { sawRun, texts };
+  async holdStarted(runs: number): Promise<number> {
+    return this.#toolStarted("hold", HOLD_RUNS_KEY, runs);
   }
 
-  /** The transcript in a new watch's first value, as a client joining now sees it. */
-  async watchTexts(): Promise<string[]> {
-    const watch = await this.harness.session().watch();
-    await watch.stop();
-    return entryTexts(watch.value.entries);
+  async holdRuns(): Promise<number> {
+    return (await this.ctx.storage.get<number>(HOLD_RUNS_KEY)) ?? 0;
   }
 
-  /** The root session's transcript, oldest first, paged `size` entries at a time. */
-  async pagedTexts(size: number): Promise<string[]> {
-    const session = this.harness.session();
-    const entries: EntryRecord[] = [];
-    let page = await session.entries({ order: "ascending" }, size);
-    entries.push(...page.items);
-    while (page.items.length === size) {
-      const last = page.items[page.items.length - 1];
-      page = await session.entries(
-        { order: "ascending", minEntryId: (last.id + 1) as EntryRecord["id"] },
-        size
-      );
-      entries.push(...page.items);
-    }
-    return entryTexts(entries);
+  /** Release this instance's hold tool, if it is running here. */
+  releaseHold(): boolean {
+    const release = this.#releaseHold;
+    release?.();
+    return release !== undefined;
   }
 
-  async alarmTime(): Promise<number | null> {
-    return this.ctx.storage.getAlarm();
-  }
-
-  /** The task id of the parked `await_approval` call, once it parked. */
   async parkedTask(): Promise<number | null> {
     return (await this.ctx.storage.get<number>(PARKED_TASK_KEY)) ?? null;
-  }
-
-  /**
-   * Deliver the approval the parked call waits for, as a host would, under
-   * `key`: `approval` for the tools, `gate` for the `beforeTool` gate.
-   */
-  async approve(text: string, key = "approval"): Promise<string> {
-    const taskId = (await this.parkedTask()) as TaskId | null;
-    if (taskId === null) throw new Error("no parked call");
-    return this.harness.signal(taskId, Approval, key, { text });
   }
 
   async cancels(): Promise<number> {
@@ -882,31 +515,6 @@ export class PiHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return (await this.ctx.storage.get<number>(GATE_HOOK_RUNS_KEY)) ?? 0;
   }
 
-  /** A session's transcript, as text, by session id. */
-  async sessionTexts(session: string): Promise<string[]> {
-    return entryTexts(await this.harness.session(session).messages());
-  }
-
-  /** Random per instance, so a test can tell the object was evicted. */
-  readonly #instance = crypto.randomUUID();
-  #releaseHold: (() => void) | undefined;
-  #wakeSteps = 0;
-  #failWakeSteps = false;
-
-  instance(): string {
-    return this.#instance;
-  }
-
-  async holdRuns(): Promise<number> {
-    return (await this.ctx.storage.get<number>(HOLD_RUNS_KEY)) ?? 0;
-  }
-
-  /** Resolve once the hold tool has started `runs` times. */
-  async holdStarted(runs: number): Promise<number> {
-    return this.#toolStarted("hold", HOLD_RUNS_KEY, runs);
-  }
-
-  /** Poll a tool's stored run count until it reaches `runs`. */
   async #toolStarted(
     tool: string,
     runsKey: string,
@@ -918,43 +526,6 @@ export class PiHarnessTestObject extends DurableObject<Cloudflare.Env> {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     throw new Error(`The ${tool} tool never started`);
-  }
-
-  /** Release this instance's hold tool, if it is running here. */
-  releaseHold(): boolean {
-    const release = this.#releaseHold;
-    release?.();
-    return release !== undefined;
-  }
-
-  /**
-   * How many times `pi.resume()` has been called in this instance: each wake
-   * step past a running wait, which starts a new wait while pi is active,
-   * and each sleep a running wait resumes when it is due.
-   */
-  wakeSteps(): number {
-    return this.#wakeSteps;
-  }
-
-  setWaitBudget(waitBudgetMs: number): void {
-    setWakeTimingForTests(this.harness, { waitBudgetMs });
-  }
-
-  /**
-   * pi, with the wake's steps counted. A wake step that finds no wait
-   * running calls `pi.resume()` before it reads `pi.wake()`; a heartbeat
-   * during a wait returns first. A wait calls it too when a sleep beside the
-   * running work is due. The method is replaced on the instance:
-   * pi checks its own objects' brands, so a proxy would not pass for it.
-   */
-  #observe(pi: Harness): Harness {
-    const resume = pi.resume.bind(pi);
-    pi.resume = (...args) => {
-      if (this.#failWakeSteps) throw new Error("pi is unavailable");
-      this.#wakeSteps++;
-      return resume(...args);
-    };
-    return pi;
   }
 
   /** The fixture's tools and preamble, as one pi extension. */
@@ -1182,55 +753,6 @@ function multiplyTool(): ToolRegistration<typeof MultiplyParameters> {
       };
     }
   };
-}
-
-/**
- * A harness given only its providers: no `defaults`, so new sessions start
- * without a model until one is set. Its factory does not pass `onWake`
- * either, so it runs on the polling fallback.
- */
-export class PiNoDefaultsTestObject extends DurableObject<Cloudflare.Env> {
-  readonly #faux = fauxProvider({
-    tokensPerSecond: 200,
-    tokenSize: { min: 2, max: 4 }
-  });
-  readonly harness = new PiHarness({
-    harness: ({ storage, context }) =>
-      Harness.open(
-        storage,
-        {
-          models: fauxModels(this.#faux.provider),
-          registry: createRegistry(),
-          settings: TEST_SETTINGS
-        },
-        context
-      )
-  });
-  readonly lifecycle = Lifecycle.install(this).use(this.harness);
-
-  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
-    super(ctx, env);
-    setWakeTimingForTests(this.harness, TEST_TIMING);
-    this.#faux.setResponses(
-      Array.from(
-        { length: 200 },
-        () => (context: TranscriptContext) => script(context, ctx.storage)
-      )
-    );
-  }
-
-  async prompt(text: string) {
-    const response = await this.harness.prompt(text);
-    return { ...response, messages: entryTexts(response.messages) };
-  }
-
-  async setFauxModel(): Promise<void> {
-    await this.harness.session().setModel(this.#faux.getModel());
-  }
-
-  async alarmTime(): Promise<number | null> {
-    return this.ctx.storage.getAlarm();
-  }
 }
 
 /** A bare object whose SQLite database the storage conformance suite uses. */

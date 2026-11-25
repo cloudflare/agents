@@ -170,9 +170,7 @@ export class PiHarness extends LifecycleCapability {
     return { rescheduleAt: Date.now() + this.#heartbeatMs };
   }
 
-  async #open(
-    onClose: (closed: Promise<unknown>) => void
-  ): Promise<Harness> {
+  async #open(onClose: (closed: Promise<unknown>) => void): Promise<Harness> {
     await this.#lastClose;
     const storage = await openPiSessionStore(this.lifecycle.storage);
     const pi = await Harness.open(

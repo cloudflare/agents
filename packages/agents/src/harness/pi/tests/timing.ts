@@ -1,2 +1,1 @@
-/** Wake timings short enough that a suite does not sit on the real 30s heartbeat. */
-export const TEST_TIMING = { heartbeatMs: 1_000, pollMs: 100 };
+export const TEST_HEARTBEAT_MS = 1_000;

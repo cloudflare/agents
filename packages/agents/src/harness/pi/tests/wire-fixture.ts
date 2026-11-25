@@ -1,13 +1,15 @@
 import { createModels } from "@earendil-works/pi-ai/models";
-import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { createRegistry } from "@earendil-works/pi-durable";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { DurableObject } from "cloudflare:workers";
 import { Lifecycle } from "../../../lifecycle";
 import { createAI } from "../../../models/pi-ai";
 import { asAi, fakeBinding } from "../../../tests/models/pi-ai/helpers";
-import { setWakeTimingForTests } from "../harness";
+import { setHeartbeatForTests } from "../harness";
+import { conversation, defaultAgent, modelRef, prompt } from "./helpers";
 import { PiHarness } from "../index";
 import { TEST_SETTINGS } from "./faux";
-import { TEST_TIMING } from "./timing";
+import { TEST_HEARTBEAT_MS } from "./timing";
 
 /** Time between streamed chunks, so pi publishes each partial on its own. */
 const CHUNK_GAP_MS = 60;
@@ -112,22 +114,24 @@ export class PiWireTestObject extends DurableObject<Cloudflare.Env> {
     )
   });
   readonly harness = new PiHarness({
-    harness: ({ storage, context }) => {
+    open: () => {
       const models = createModels();
       models.setProvider(this.#ai.provider);
-      return Harness.open(
-        storage,
-        { models, registry: createRegistry(), settings: TEST_SETTINGS },
-        context
-      );
-    },
-    defaults: { model: this.#ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017") }
+      return {
+        models,
+        registry: createRegistry(),
+        settings: TEST_SETTINGS,
+        conversationCreated: defaultAgent({
+          model: modelRef(this.#ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017"))
+        })
+      };
+    }
   });
   readonly lifecycle = Lifecycle.install(this).use(this.harness);
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
-    setWakeTimingForTests(this.harness, TEST_TIMING);
+    setHeartbeatForTests(this.harness, TEST_HEARTBEAT_MS);
   }
 
   /**
@@ -136,7 +140,9 @@ export class PiWireTestObject extends DurableObject<Cloudflare.Env> {
    * earlier partial already had, which is the merge the test is about.
    */
   async prompt(text: string): Promise<{ status: string; merged: boolean }> {
-    const watch = await this.harness.session().watch();
+    const watch = await (
+      await conversation(this.harness)
+    ).watch(BACKGROUND_CONTEXT);
     let earlier = false;
     let merged = false;
     watch.start(async (call) => {
@@ -147,7 +153,7 @@ export class PiWireTestObject extends DurableObject<Cloudflare.Env> {
       else if (Object.hasOwn(args, "note")) earlier = true;
     });
     try {
-      return { status: (await this.harness.prompt(text)).status, merged };
+      return { status: (await prompt(this.harness, text)).status, merged };
     } finally {
       await watch.stop();
     }

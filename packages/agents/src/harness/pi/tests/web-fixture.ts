@@ -7,7 +7,7 @@ import {
   type TranscriptContext
 } from "@earendil-works/pi-ai";
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
-import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { createRegistry } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { DurableObject } from "cloudflare:workers";
 import { Lifecycle } from "../../../lifecycle";
@@ -16,8 +16,9 @@ import { webFetchTool } from "../../../web/fetch/tools/pi";
 import { webSearchTool } from "../../../web/search/tools/pi";
 import { PiHarness } from "../index";
 import { fauxModels, TEST_SETTINGS } from "./faux";
-import { setWakeTimingForTests } from "../harness";
-import { TEST_TIMING } from "./timing";
+import { setHeartbeatForTests } from "../harness";
+import { defaultAgent, modelRef, prompt } from "./helpers";
+import { TEST_HEARTBEAT_MS } from "./timing";
 
 /**
  * A codemode script that searches, fetches every result in parallel, reads
@@ -75,7 +76,7 @@ export class PiWebTestObject extends DurableObject<Cloudflare.Env> {
   readonly #faux = fauxProvider();
   readonly registry = createRegistry();
   readonly harness = new PiHarness({
-    harness: async ({ storage, context, onWake }) => {
+    open: () => {
       this.registry.install({
         name: "web",
         tools: [
@@ -127,31 +128,28 @@ export class PiWebTestObject extends DurableObject<Cloudflare.Env> {
           sandbox: createInlineCodemodeSandbox()
         })
       );
-      return Harness.open(
-        storage,
-        {
-          models: fauxModels(this.#faux.provider),
-          registry: this.registry,
-          settings: TEST_SETTINGS,
-          onWake
-        },
-        context
-      );
-    },
-    defaults: { model: this.#faux.getModel() }
+      return {
+        models: fauxModels(this.#faux.provider),
+        registry: this.registry,
+        settings: TEST_SETTINGS,
+        conversationCreated: defaultAgent({
+          model: modelRef(this.#faux.getModel())
+        })
+      };
+    }
   });
   readonly lifecycle = Lifecycle.install(this).use(this.harness);
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
-    setWakeTimingForTests(this.harness, TEST_TIMING);
+    setHeartbeatForTests(this.harness, TEST_HEARTBEAT_MS);
     this.#faux.setResponses(Array.from({ length: 20 }, () => script));
   }
 
   /** The prompt's answer, and the stored tool result's text parts. */
   async prompt(text: string) {
-    const response = await this.harness.prompt(text);
-    const toolResult = response.messages
+    const response = await prompt(this.harness, text);
+    const toolResult = response.entries
       .map((entry) => entry.model?.[0])
       .find((message) => message?.role === "toolResult");
     const parts =

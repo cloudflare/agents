@@ -8,14 +8,15 @@ import {
   type TranscriptContext
 } from "@earendil-works/pi-ai";
 import { arr, num, obj, str } from "@earendil-works/pi-schema";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { DurableObject } from "cloudflare:workers";
 import { Lifecycle } from "../../../lifecycle";
-import { setWakeTimingForTests } from "../harness";
-import { TEST_TIMING } from "./timing";
+import { setHeartbeatForTests } from "../harness";
+import { defaultAgent, modelRef, prompt } from "./helpers";
+import { TEST_HEARTBEAT_MS } from "./timing";
 import { manifest } from "../../../skills/manifest";
 import {
   createRegistry,
-  Harness,
   type Extension,
   type ToolRegistration
 } from "@earendil-works/pi-durable";
@@ -135,28 +136,25 @@ export class PiFactoryTestObject extends DurableObject<Cloudflare.Env> {
 
   readonly registry = createRegistry();
   readonly harness = new PiHarness({
-    harness: async ({ storage, context, onWake }) => {
+    open: async () => {
       for (const extension of await this.#extensions()) {
         this.registry.install(extension);
       }
-      return Harness.open(
-        storage,
-        {
-          models: fauxModels(this.#faux.provider),
-          registry: this.registry,
-          settings: TEST_SETTINGS,
-          onWake
-        },
-        context
-      );
-    },
-    defaults: { model: this.#faux.getModel() }
+      return {
+        models: fauxModels(this.#faux.provider),
+        registry: this.registry,
+        settings: TEST_SETTINGS,
+        conversationCreated: defaultAgent({
+          model: modelRef(this.#faux.getModel())
+        })
+      };
+    }
   });
   readonly lifecycle = Lifecycle.install(this).use(this.harness);
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
-    setWakeTimingForTests(this.harness, TEST_TIMING);
+    setHeartbeatForTests(this.harness, TEST_HEARTBEAT_MS);
     this.#faux.setResponses(Array.from({ length: 2_000 }, () => script));
   }
 
@@ -175,19 +173,13 @@ export class PiFactoryTestObject extends DurableObject<Cloudflare.Env> {
     ];
   }
 
-  async prompt(input: string, session?: string) {
-    const response = await this.harness.prompt(
-      input,
-      session ? { session } : {}
-    );
+  async prompt(input: string, session?: number) {
+    const response = await prompt(this.harness, input, session);
     return { status: response.status, text: response.text };
   }
 
-  async inspect(session?: string): Promise<Offered> {
-    const response = await this.harness.prompt(
-      "inspect",
-      session ? { session } : {}
-    );
+  async inspect(session?: number): Promise<Offered> {
+    const response = await prompt(this.harness, "inspect", session);
     return JSON.parse(response.text ?? "{}");
   }
 
@@ -203,8 +195,13 @@ export class PiFactoryTestObject extends DurableObject<Cloudflare.Env> {
     return "opened";
   }
 
-  async createSession(): Promise<string> {
-    return (await this.harness.sessions.create()).id;
+  async createSession(): Promise<number> {
+    const pi = await this.harness.pi();
+    const created = await pi.createConversation(
+      { ownership: { kind: "ownerless" } },
+      BACKGROUND_CONTEXT
+    );
+    return created.id;
   }
 }
 
@@ -215,33 +212,30 @@ export class PiFlakyFactoryTestObject extends DurableObject<Cloudflare.Env> {
 
   readonly registry = createRegistry();
   readonly harness = new PiHarness({
-    harness: async ({ storage, context, onWake }) => {
+    open: () => {
       this.#attempts += 1;
       if (this.#attempts === 1) throw new Error("extension failed to load");
       this.registry.install({ name: "flaky", tools: [shout] });
-      return Harness.open(
-        storage,
-        {
-          models: fauxModels(this.#faux.provider),
-          registry: this.registry,
-          settings: TEST_SETTINGS,
-          onWake
-        },
-        context
-      );
-    },
-    defaults: { model: this.#faux.getModel() }
+      return {
+        models: fauxModels(this.#faux.provider),
+        registry: this.registry,
+        settings: TEST_SETTINGS,
+        conversationCreated: defaultAgent({
+          model: modelRef(this.#faux.getModel())
+        })
+      };
+    }
   });
   readonly lifecycle = Lifecycle.install(this).use(this.harness);
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
-    setWakeTimingForTests(this.harness, TEST_TIMING);
+    setHeartbeatForTests(this.harness, TEST_HEARTBEAT_MS);
     this.#faux.setResponses(Array.from({ length: 20 }, () => script));
   }
 
   async prompt(input: string) {
-    const response = await this.harness.prompt(input);
+    const response = await prompt(this.harness, input);
     return { status: response.status, text: response.text };
   }
 
