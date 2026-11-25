@@ -1,6 +1,5 @@
 import type { UserInput } from "@earendil-works/pi-durable";
-import type { PiWhenBusy } from "agents/harness/pi";
-import type { PiClientMessage, PiServerMessage } from "./protocol";
+import type { PiClientMessage, PiServerMessage, PiWhenBusy } from "./protocol";
 
 /** A submit as the outbox sends it: always named, by id and operation id. */
 export type PiOutboxSubmit = Extract<PiClientMessage, { type: "submit" }> & {
@@ -13,9 +12,9 @@ export type PiOutboxSubmit = Extract<PiClientMessage, { type: "submit" }> & {
  *
  * A connection can drop after the server admitted a prompt but before the
  * client read its result. Each submit carries an `operationId` equal to its
- * message id, which the harness deduplicates on, so sending it again returns
- * the same operation (`accepted: false`) instead of running the prompt
- * twice. The client keeps a submit here until a `result` or `error` with its
+ * message id, which the server passes to pi as the submission's
+ * `requestId`; pi deduplicates on it, so sending it again does not run the
+ * prompt twice. The client keeps a submit here until a `result` or `error` with its
  * id arrives, and sends every pending one again when the socket opens.
  */
 export class PiCommandOutbox {

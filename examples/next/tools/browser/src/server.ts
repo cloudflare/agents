@@ -9,7 +9,7 @@ import {
   withWorkspaceContainer
 } from "@cloudflare/computer/backends/container";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { configure, createRegistry } from "@earendil-works/pi-durable";
 import { routeAgentRequest } from "agents";
 import { Browser, browserRun, type InternalHostMessage } from "agents/browser";
 import { browserTool } from "agents/browser/pi";
@@ -124,7 +124,7 @@ export class BrowserAgent extends withWorkspaceContainer(BrowserAgentBase) {
 
   readonly registry = createRegistry();
   readonly harness = new PiHarness({
-    harness: async ({ storage, context, onWake }) => {
+    open: () => {
       this.registry.install({
         name: "browser-tools",
         sections: [{ key: "preamble", render: () => PREAMBLE, tag: false }],
@@ -138,21 +138,24 @@ export class BrowserAgent extends withWorkspaceContainer(BrowserAgentBase) {
       });
       const models = createModels();
       models.setProvider(this.ai.provider);
-      return Harness.open(
-        storage,
-        {
-          models,
-          registry: this.registry,
-          onWake,
-          settings: {
-            retry: { enabled: true, maxRetries: 5, baseDelayMs: 1000 }
-          },
-          onReport: (report) => console.warn("pi report", report)
+      const model = this.ai(MODEL_ID);
+      return {
+        models,
+        registry: this.registry,
+        settings: {
+          retry: { enabled: true, maxRetries: 5, baseDelayMs: 1000 }
         },
-        context
-      );
-    },
-    defaults: { model: this.ai(MODEL_ID), thinkingLevel: "low" }
+        // Every new top-level conversation starts on this model.
+        conversationCreated: (tx, conversation) =>
+          conversation.owner === undefined && conversation.parent === undefined
+            ? configure(tx, conversation.id, {
+                model: { provider: model.provider, modelId: model.id },
+                thinkingLevel: "low"
+              })
+            : undefined,
+        onReport: (report) => console.warn("pi report", report)
+      };
+    }
   });
 
   readonly sockets = new PiSessionSockets(this.harness, this.registry, (tag) =>
