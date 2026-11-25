@@ -109,17 +109,17 @@ export type WebSearchToolDetails =
  *
  * @example
  * ```ts
- * import { createRegistry, Harness } from "@earendil-works/pi-durable";
+ * import { createRegistry } from "@earendil-works/pi-durable";
  * import { webSearchTool } from "agents/websearch/pi";
  *
- * // In PiHarness's factory, so each object gets its own registry.
- * harness: ({ storage, context, onWake }) => {
+ * // In PiHarness's `open`, so each object gets its own registry.
+ * open: () => {
  *   const registry = createRegistry();
  *   registry.install({
  *     name: "tools",
  *     tools: [webSearchTool({ binding: this.env.AI, provider: "exa" })]
  *   });
- *   return Harness.open(storage, { models, registry, onWake }, context);
+ *   return { models, registry };
  * }
  * ```
  */

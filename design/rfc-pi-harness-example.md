@@ -1,5 +1,11 @@
 Status: proposed
 
+> **Update, November 2026:** `PiHarness` no longer wraps pi in sessions,
+> operation ids and receipts. It hands out pi's own `Harness` (`pi()`), arms
+> its one wake job before calls that start work (`admit()`), and no longer
+> holds the alarm open while pi works. The wrapper API this RFC describes
+> is gone; see `docs/agents/harnesses/pi.md`.
+
 # pi-durable as a Lifecycle capability
 
 ## The problem

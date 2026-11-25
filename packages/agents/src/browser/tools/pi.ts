@@ -199,7 +199,7 @@ function callConversationScope(api: ToolExecutionApi): string {
  *   readonly browser = new Browser({ provider: browserRun(this.env.BROWSER) });
  *   readonly registry = createRegistry();
  *   readonly harness = new PiHarness({
- *     harness: ({ storage, context, onWake }) => {
+ *     open: () => {
  *       this.registry.install({
  *         name: "browser",
  *         tools: [
@@ -209,11 +209,7 @@ function callConversationScope(api: ToolExecutionApi): string {
  *           })
  *         ]
  *       });
- *       return Harness.open(
- *         storage,
- *         { models, registry: this.registry, onWake },
- *         context
- *       );
+ *       return { models, registry: this.registry };
  *     }
  *   });
  *   readonly lifecycle = Lifecycle.install(this)

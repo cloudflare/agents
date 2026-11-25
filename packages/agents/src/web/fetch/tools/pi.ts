@@ -119,17 +119,17 @@ export type WebFetchToolDetails =
  *
  * @example
  * ```ts
- * import { createRegistry, Harness } from "@earendil-works/pi-durable";
+ * import { createRegistry } from "@earendil-works/pi-durable";
  * import { webFetchTool } from "agents/webfetch/pi";
  *
- * // In PiHarness's factory, so each object gets its own registry.
- * harness: ({ storage, context, onWake }) => {
+ * // In PiHarness's `open`, so each object gets its own registry.
+ * open: () => {
  *   const registry = createRegistry();
  *   registry.install({
  *     name: "tools",
  *     tools: [webFetchTool({ binding: this.env.AI })]
  *   });
- *   return Harness.open(storage, { models, registry, onWake }, context);
+ *   return { models, registry };
  * }
  * ```
  */

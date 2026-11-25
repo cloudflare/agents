@@ -6,8 +6,8 @@ import type {
 
 /**
  * `ContainerHarness`'s own types: how the harness addresses sessions and
- * reports operations. They mirror `agents/harness/pi` one for one, so code
- * written against one harness reads the same against the other. Transcript
+ * reports operations. They mirror `agents/harness/opencode` one for one, so
+ * code written against one harness reads the same against the other. Transcript
  * messages and events are the wire's types (`ContainerMessage`,
  * `ContainerEvent`), the one format every container adapter produces.
  */

@@ -949,9 +949,9 @@ function asSessionMessage(message: UIMessage): SessionMessage {
 }
 
 /**
- * Think's agent loop hosted in a Durable Object, behind the same small
- * harness interface as `PiHarness`: `harness.prompt()`, `harness.sessions`,
- * `harness.session(id)`. It implements the shared `AgentHarness`
+ * Think's agent loop hosted in a Durable Object, behind a small harness
+ * interface: `harness.prompt()`, `harness.sessions`, `harness.session(id)`,
+ * as `ContainerHarness` and `OpenCodeHarness` have. It implements the shared `AgentHarness`
  * interface, so a Channels host can serve its sessions.
  *
  * Transcripts live in a Sessions capability and in-flight model output in
