@@ -145,6 +145,24 @@ describe("pi-ai: image generation", () => {
     ]);
   });
 
+  it("drops pi-ai's aspectRatio and size, which Workers AI does not take, and says so", async () => {
+    const binding = fakeBinding(() => binaryResponse(PNG_BYTES, "image/png"));
+    const ai = createAI({ binding: asAi(binding) });
+    const result = await ai.generateImages(ai.images(SD_IMG2IMG), prompt, {
+      aspectRatio: "16:9",
+      size: "2K",
+      width: 1024
+    });
+
+    expect(binding.calls[0]?.input).toEqual({ prompt: "a cat", width: 1024 });
+    const warnings = result.diagnostics?.[0]?.details.warnings;
+    expect(warnings?.map((warning) => warning.feature)).toEqual([
+      "aspectRatio",
+      "size"
+    ]);
+    expect(warnings?.[0]?.message).toContain("width and height");
+  });
+
   it("warns that gateway options do not apply to FLUX.2", async () => {
     const binding = fakeBinding(() => jsonResponse({ image: JPEG_BASE64 }));
     const ai = createAI({ binding: asAi(binding), cacheTtl: 60 });

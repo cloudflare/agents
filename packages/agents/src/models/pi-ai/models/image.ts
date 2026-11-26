@@ -226,6 +226,17 @@ export async function generateImages(
   });
   const input = built.input;
   const warnings: CompatWarning[] = built.warnings;
+  // pi-ai's own image knobs, which it passes as-is to OpenRouter and pi-image,
+  // have no Workers AI field: these models size an image by pixels, not by
+  // ratio or tier.
+  for (const feature of ["aspectRatio", "size"] as const) {
+    if (options?.[feature] !== undefined) {
+      warnings.push({
+        feature,
+        message: `Workers AI image models take width and height, not ${feature}.`
+      });
+    }
+  }
   let multipart: MultipartFields | undefined;
   if (built.body === "multipart") {
     multipart = imageMultipartFields(
