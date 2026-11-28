@@ -198,6 +198,30 @@ const CHAT_TURN_DEFINITION = "__cf_ai_chat_turn";
 
 const NO_TABS: ReadonlySet<string> = new Set();
 
+/** The classes already warned about their `continueLastTurn` override. */
+const warnedOfContinueOverride = new WeakSet<object>();
+
+/**
+ * Chat recovery does not call `continueLastTurn` any more, so an override
+ * written to shape recovery has no effect there: say so once per class.
+ */
+function warnOfContinueOverride(agentClass: object, method: unknown): void {
+  if (
+    method === AIChatAgent.prototype["continueLastTurn"] ||
+    warnedOfContinueOverride.has(agentClass)
+  ) {
+    return;
+  }
+  warnedOfContinueOverride.add(agentClass);
+  console.warn(
+    `[AIChatAgent] ${(agentClass as { name?: string }).name ?? "This agent"} overrides continueLastTurn(). ` +
+      "Chat recovery no longer calls it: an interrupted turn is retried or " +
+      "continued as the next attempt of its own run. Move what the override " +
+      "did for recovery into onChatRecovery(); calls you make to " +
+      "continueLastTurn() yourself still go through the override."
+  );
+}
+
 export class AIChatAgent<
   Env extends Cloudflare.Env = Cloudflare.Env,
   State = unknown,
@@ -710,6 +734,7 @@ export class AIChatAgent<
 
     const _onStart = this.onStart.bind(this);
     this.onStart = async (props?: Props) => {
+      warnOfContinueOverride(this.constructor, this.continueLastTurn);
       await this._withAgentSpan(
         "load_chat_messages",
         "startup",

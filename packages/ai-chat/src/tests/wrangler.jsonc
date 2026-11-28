@@ -89,6 +89,10 @@
         "name": "WaitMcpFalseAgent"
       },
       {
+        "class_name": "ContinueOverrideAgent",
+        "name": "ContinueOverrideAgent"
+      },
+      {
         "class_name": "ChatRecoveryTestAgent",
         "name": "ChatRecoveryTestAgent"
       },
@@ -213,6 +217,10 @@
     {
       "new_sqlite_classes": ["OnStartTurnAgent"],
       "tag": "v18"
+    },
+    {
+      "new_sqlite_classes": ["ContinueOverrideAgent"],
+      "tag": "v19"
     }
   ]
 }

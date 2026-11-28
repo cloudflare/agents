@@ -2561,14 +2561,20 @@ describe("chatTurnDefinition", () => {
     });
   });
 
-  it("a chat clear delivered through Tasks keeps nothing of the turn", async () => {
+  it("a chat clear delivered through Tasks keeps nothing of the turn, and its tabs are told the request was aborted", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
       await instance.lifecycle.start();
+      const sent: Array<Record<string, unknown>> = [];
+      instance.tabs.push({
+        id: "tab-1",
+        readyState: 1,
+        send: (text: string) => sent.push(JSON.parse(text))
+      } as never);
       const stop = new AbortController();
       let passed!: () => void;
       const deltaPassed = new Promise<void>((resolve) => (passed = resolve));
-      const result = await definitionOf(instance, {
+      const result = await chatTurnDefinition(instance.deps, {
         respond: async () =>
           new ReadableStream({
             async start(controller) {
@@ -2592,7 +2598,13 @@ describe("chatTurnDefinition", () => {
           }
         }
       })({ trigger: "server" }, laterAttempt("clr-1", 1, stop.signal));
+      // The host hears `skipped` (nothing is kept, no reply to report);
+      // the request's end frame says `aborted`, as a stop's does and as
+      // releases said for a clear that reached a streaming reply.
       expect(result).toMatchObject({ status: "skipped" });
+      expect(sent.filter((frame) => frame.done === true)).toEqual([
+        expect.objectContaining({ id: "clr-1", outcome: "aborted" })
+      ]);
       expect(await instance.sessions.session("s1").getHistory()).toEqual([]);
     });
   });

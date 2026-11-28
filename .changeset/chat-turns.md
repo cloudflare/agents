@@ -16,7 +16,7 @@ Chat turns.
 - A resume request that names several requests gets the end of each one that ended, not only the newest, also when the tab is parked on a continuation or offered a pending error.
 - After a tool answer or an approval, the continuation's chunks reach each tab once, live; the tab that answered is no longer also sent a replay of them.
 - An `AIChatAgent` request whose `onChatMessage` returns no response ends with `outcome: "skipped"`.
-- An `AIChatAgent` turn that a clear reaches, waiting or running, ends with `outcome: "skipped"` and keeps nothing.
+- A clear keeps nothing of an `AIChatAgent` turn it reaches, and a request that was still waiting ends with `outcome: "skipped"`.
 - An `AIChatAgent` turn that recovery gives up on reports its end to `onChatResponse` once, with `status: "error"` and the terminal message, after `onExhausted`.
 - `AIChatAgent` turns store their messages directly, so a `persistMessages` override no longer sees a turn's writes.
 - A request context over the row budget is no longer kept in memory.

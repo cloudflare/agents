@@ -533,6 +533,7 @@ export type Env = {
   WaitMcpTrueAgent: DurableObjectNamespace<WaitMcpTrueAgent>;
   WaitMcpTimeoutAgent: DurableObjectNamespace<WaitMcpTimeoutAgent>;
   WaitMcpFalseAgent: DurableObjectNamespace<WaitMcpFalseAgent>;
+  ContinueOverrideAgent: DurableObjectNamespace<ContinueOverrideAgent>;
   ChatRecoveryTestAgent: DurableObjectNamespace<ChatRecoveryTestAgent>;
   NonChatRecoveryTestAgent: DurableObjectNamespace<NonChatRecoveryTestAgent>;
   RecoveryThrowingAgent: DurableObjectNamespace<RecoveryThrowingAgent>;
@@ -3230,6 +3231,36 @@ export class WaitMcpTimeoutAgent extends WaitMcpRecordingAgent {
 
 export class WaitMcpFalseAgent extends WaitMcpRecordingAgent {
   waitForMcpConnections = false as const;
+}
+
+/** An app written for an earlier release: it overrides `continueLastTurn`. */
+export class ContinueOverrideAgent extends AIChatAgent<Env> {
+  private readonly _warnings: string[] = [];
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const warn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      if (String(args[0]).includes("continueLastTurn")) {
+        this._warnings.push(String(args[0]));
+      }
+      warn(...args);
+    };
+  }
+
+  async onChatMessage() {
+    return new Response("ok", { headers: { "Content-Type": "text/plain" } });
+  }
+
+  protected override async continueLastTurn(
+    body?: Record<string, unknown>
+  ): Promise<SaveMessagesResult> {
+    return super.continueLastTurn(body);
+  }
+
+  getWarningsForTest(): string[] {
+    return this._warnings;
+  }
 }
 
 // Test agent that overrides onRequest and calls super.onRequest()

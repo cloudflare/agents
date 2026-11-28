@@ -1368,7 +1368,13 @@ export function chatTurnDefinition(
        * A host's "continue the last turn" that found nothing to continue:
        * no tab asked for it and none saw it start, so none is sent its end.
        */
-      unseen = false
+      unseen = false,
+      /**
+       * What the request's end frame says, when not the result's status: a
+       * clear that reaches a streaming reply ends its request `aborted`
+       * for the tabs, as a stop does and as releases said.
+       */
+      frameOutcome: ChatTurnResult["status"] = result.status
     ) => {
       // A settled turn is not recovered: what it stashed for that goes.
       if (step.checkpoint.get(STASH_CHECKPOINT) != null) {
@@ -1501,7 +1507,7 @@ export function chatTurnDefinition(
         send({
           body: "",
           done: true,
-          outcome: result.status,
+          outcome: frameOutcome,
           ...(continuation && { continuation: true }),
           ...(messageIds && { messageIds })
         });
@@ -2712,11 +2718,17 @@ export function chatTurnDefinition(
               reason: cleared ? "cleared" : "user_cancelled"
             });
           }
-          // A cleared chat keeps nothing of the turn.
-          // It ends `skipped`, as a turn a clear reaches before it starts.
+          // A cleared chat keeps nothing of the turn: the host hears
+          // `skipped`, as for a turn a clear reaches before it starts, and
+          // the tabs are told the streaming request was `aborted`.
           if (cleared) {
             out.close({ discard: true });
-            return report({ requestId, status: "skipped" });
+            return report(
+              { requestId, status: "skipped" },
+              false,
+              false,
+              "aborted"
+            );
           }
           // A stopped turn keeps what it streamed, as a stored reply.
           const kept = await keepSoFar();
