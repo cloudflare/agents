@@ -1509,6 +1509,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return { ...response, messages: summarize(response.messages) };
   }
 
+  /** Continue the session's last reply. */
+  continueLast(session?: string): Promise<ThinkReceipt> {
+    return this.harness.session(session).continue();
+  }
+
   wait(operationId: string, session?: string): Promise<ThinkOperationResult> {
     return this.harness.session(session).wait(operationId);
   }

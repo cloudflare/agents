@@ -402,7 +402,8 @@ function namedInstanceJobs(
       return job && ownJob(job, prefix);
     },
     list: () => jobs.list().map((job) => ownJob(job, prefix)),
-    rearm: () => jobs.rearm()
+    rearm: () => jobs.rearm(),
+    attemptsCounted: (id: string) => jobs.attemptsCounted(stored(id))
   });
 }
 
@@ -1444,7 +1445,10 @@ export class Lifecycle<
         rearmAfter(() => this.#jobQueue.reschedule(owner, id, time)),
       get: (id: string) => this.#jobQueue.get(owner, id),
       list: () => this.#jobQueue.list(owner),
-      rearm: () => this.rearmAlarm()
+      rearm: () => this.rearmAlarm(),
+      attemptsCounted: (id: string) => {
+        if (this.#jobQueue.get(owner, id)) this.#clearFacetUnsettled(id);
+      }
     });
   }
 

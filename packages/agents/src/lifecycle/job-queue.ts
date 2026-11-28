@@ -135,6 +135,13 @@ export type LifecycleJobs = {
    * for existing jobs (e.g. an idempotent push that deduplicated).
    */
   readonly rearm: () => Promise<void>;
+  /**
+   * @internal The owner has counted this job's cut-off attempts itself and
+   * bounds them by its own rule: the Lifecycle's count of them (kept in a
+   * sub-agent, where a reset leaves no chance to record a strike, and which
+   * seals the job at its limit) starts again.
+   */
+  readonly attemptsCounted: (id: string) => void;
 };
 
 /** @internal Raw `cf_agents_jobs` SQLite row. */

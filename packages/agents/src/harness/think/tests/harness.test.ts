@@ -2734,3 +2734,17 @@ describe("ThinkHarness sessions", () => {
     }
   });
 });
+
+describe("ThinkHarness: continuing the last reply", () => {
+  it("calls the model again when the reply had ended in its answer", async () => {
+    const stub = fresh();
+    await stub.prompt("hello");
+    expect(await stub.modelCalls()).toBe(1);
+    const receipt = await stub.continueLast();
+    const result = await stub.wait(receipt.operationId);
+    expect(result.status).toBe("done");
+    expect(await stub.modelCalls()).toBe(2);
+    // The reply is extended in place: no second assistant message.
+    expect(await stub.messages()).toHaveLength(2);
+  });
+});
