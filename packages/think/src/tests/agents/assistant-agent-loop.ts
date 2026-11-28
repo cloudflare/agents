@@ -926,7 +926,15 @@ export class OverflowRecoveryTestAgent extends Think {
     super._emit(type, payload);
   }
 
+  /** What each `onChatError` call was handed: `Error`, or its type. */
+  chatErrorKinds: string[] = [];
+
+  getChatErrorKindsForTest(): string[] {
+    return this.chatErrorKinds;
+  }
+
   override onChatError(error: unknown, ctx?: ChatErrorContext): unknown {
+    this.chatErrorKinds.push(error instanceof Error ? "Error" : typeof error);
     this.errorClassification = ctx?.classification;
     return super.onChatError(error, ctx);
   }

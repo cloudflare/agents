@@ -54,6 +54,7 @@ export {
   ThinkNestedMiddleAgent,
   StuckThinkAgentToolChild,
   ThinkExtensionHookAgent,
+  ThinkExtensionRuntimeAgent,
   ThinkExtensionNetworkAgent,
   ThinkExtensionTurnAgent,
   ThinkExtensionTurnParent,
@@ -125,6 +126,7 @@ import type {
   ThinkNestedMiddleAgent,
   StuckThinkAgentToolChild,
   ThinkExtensionHookAgent,
+  ThinkExtensionRuntimeAgent,
   ThinkExtensionNetworkAgent,
   ThinkExtensionTurnAgent,
   ThinkExtensionTurnParent,
@@ -298,6 +300,7 @@ export type Env = {
   ThinkNestedMiddleAgent: DurableObjectNamespace<ThinkNestedMiddleAgent>;
   StuckThinkAgentToolChild: DurableObjectNamespace<StuckThinkAgentToolChild>;
   ThinkExtensionHookAgent: DurableObjectNamespace<ThinkExtensionHookAgent>;
+  ThinkExtensionRuntimeAgent: DurableObjectNamespace<ThinkExtensionRuntimeAgent>;
   ThinkExtensionNetworkAgent: DurableObjectNamespace<ThinkExtensionNetworkAgent>;
   ThinkExtensionTurnAgent: DurableObjectNamespace<ThinkExtensionTurnAgent>;
   ThinkExtensionTurnParent: DurableObjectNamespace<ThinkExtensionTurnParent>;

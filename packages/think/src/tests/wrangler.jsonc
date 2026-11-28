@@ -180,6 +180,10 @@
         "name": "ThinkExtensionHookAgent"
       },
       {
+        "class_name": "ThinkExtensionRuntimeAgent",
+        "name": "ThinkExtensionRuntimeAgent"
+      },
+      {
         "class_name": "ThinkExtensionNetworkAgent",
         "name": "ThinkExtensionNetworkAgent"
       },
@@ -350,6 +354,7 @@
         "ThinkNestedMiddleAgent",
         "StuckThinkAgentToolChild",
         "ThinkExtensionHookAgent",
+        "ThinkExtensionRuntimeAgent",
         "ThinkExtensionNetworkAgent",
         "ThinkExtensionTurnAgent",
         "ThinkExtensionTurnParent",
