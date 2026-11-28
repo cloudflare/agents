@@ -29,6 +29,7 @@ type ThinkSubmissionTestStub = {
   holdChunksAfterForTest(after: number): Promise<void>;
   isChunkStreamHeldForTest(): Promise<boolean>;
   setStallTimeoutForTest(timeoutMs: number): Promise<void>;
+  failInBandAfterResetForTest(errorText: string): Promise<void>;
   abandonChunkHoldForTest(): Promise<void>;
   releaseChunksForTest(): Promise<void>;
   clearDelayedChunkResponse(): Promise<void>;
@@ -86,12 +87,22 @@ type ThinkSubmissionTestStub = {
   statusReportsQueuedForTest(submissionId: string): Promise<number>;
   releaseSubmissionStatusHookForTest(): Promise<void>;
   setProgrammaticResponseForTest(response: string): Promise<void>;
+  echoNeedsApprovalForTest(): Promise<void>;
+  claimFinalAnswerNameForTest(): Promise<void>;
+  setBeforeTurnOutputForTest(): Promise<void>;
   useRecoveryToolModelForTest(options?: {
     resetAfterTool?: boolean;
   }): Promise<void>;
   getRecoveryToolExecutionsForTest(): Promise<number>;
   getMessagesForTest(): Promise<UIMessage[]>;
   setFinalAnswerResponseForTest(args: unknown): Promise<void>;
+  getFinalAnswerCallsForTest(): Promise<string>;
+  giveUpRecoveryForTest(): Promise<void>;
+  holdChunksAfterForTest(after: number): Promise<void>;
+  isChunkStreamHeldForTest(): Promise<boolean>;
+  getAfterToolNamesForTest(): Promise<string[]>;
+  getBeforeToolNamesForTest(): Promise<string[]>;
+  setTurnConfigOverride(config: Record<string, unknown> | null): Promise<void>;
   persistAssistantMessageForTest(msg: UIMessage): Promise<void>;
   setLastBodyForTest(body: Record<string, unknown>): Promise<void>;
   setSubmissionRecoveryStaleMsForTest(ms: number): Promise<void>;
@@ -118,6 +129,11 @@ type ThinkSubmissionTestStub = {
       idempotencyKey?: string;
       metadata?: Record<string, unknown>;
     }
+  ): Promise<SubmitMessagesResult>;
+  testSubmitOnChannel(
+    text: string,
+    channel: string,
+    options?: { submissionId?: string; metadata?: Record<string, unknown> }
   ): Promise<SubmitMessagesResult>;
   cancelQueuedRunningSubmissionBeforeSlotForTest(options?: {
     submissionId?: string;
@@ -435,6 +451,50 @@ function textParts(messages: Array<{ parts?: unknown[] }>): string[] {
   );
 }
 
+async function finalAnswerCalls(
+  agent: Awaited<ReturnType<typeof freshAgent>>,
+  id: string,
+  channel?: string
+) {
+  await agent.setFinalAnswerResponseForTest({ title: "t" });
+  const submit = (options: Parameters<typeof agent.testSubmitMessages>[1]) =>
+    channel
+      ? agent.testSubmitOnChannel("answer", channel, options)
+      : agent.testSubmitMessages("answer", options);
+  const accepted = await submit({
+    submissionId: `sub-${id}`,
+    metadata: {
+      [workflowPromptMetadataKey]: {
+        workflow: {
+          name: "TEST_WORKFLOW",
+          id: `workflow-${id}`,
+          stepName: "draft-report",
+          eventType: `think-prompt-${id}`
+        },
+        output: {
+          schema: {
+            type: "object",
+            properties: { title: { type: "string" } },
+            required: ["title"],
+            additionalProperties: false
+          }
+        },
+        fingerprint: "fingerprint"
+      }
+    }
+  });
+  const settled = await waitForSubmission(
+    agent,
+    accepted.submissionId,
+    (submission) => submission.status === "completed"
+  );
+  expect(settled.status).toBe("completed");
+  return JSON.parse(await agent.getFinalAnswerCallsForTest()) as Array<{
+    toolChoice: unknown;
+    tools: string[];
+  }>;
+}
+
 describe("Think durable submissions", () => {
   it("runs accepted submissions only from the scheduled alarm invocation", async () => {
     const agent = await freshAgent();
@@ -573,6 +633,137 @@ describe("Think durable submissions", () => {
       ).resolves.toMatchObject({ status: "pending" });
     });
 
+    it("a cancel says its messages were not stored while it starts, and were once its reply streams", async () => {
+      const agent = await freshAgent();
+      // Its `running` report waits, before the turn stores its question.
+      await agent.holdSubmissionStatusHookForTest("running");
+      onTestFinished(() => agent.releaseSubmissionStatusHookForTest());
+      await agent.testSubmitMessages("cancel me early", {
+        submissionId: "sub-cancel-starting"
+      });
+      await statusHookHeld(agent);
+      // The cancel is asked while it starts; it answers once the report
+      // has run.
+      const early = agent.cancelSubmissionForTest("sub-cancel-starting");
+      await agent.releaseSubmissionStatusHookForTest();
+      await expect(early).resolves.toMatchObject({
+        outcome: "cancelled",
+        previousStatus: "running",
+        messagesApplied: false
+      });
+      await tasksIdle(agent);
+
+      await running(agent, "sub-cancel-streaming");
+      await expect(
+        agent.cancelSubmissionForTest("sub-cancel-streaming")
+      ).resolves.toMatchObject({
+        outcome: "cancelled",
+        previousStatus: "running",
+        messagesApplied: true
+      });
+    }, 30_000);
+
+    it("a reused id is not settled with the result of the submission deleted before it", async () => {
+      const agent = await freshAgent();
+      await running(agent, "sub-reused");
+      // Its terminal report waits while it is deleted and the id reused.
+      await agent.holdSubmissionStatusHookForTest("aborted");
+      onTestFinished(() => agent.releaseSubmissionStatusHookForTest());
+      const cancel = agent.cancelSubmissionForTest("sub-reused", "stop");
+      await statusHookHeld(agent);
+      await expect(agent.deleteSubmissionForTest("sub-reused")).resolves.toBe(
+        true
+      );
+      await agent.releaseChunksForTest();
+      // The id is submitted again, and waited on, before the deleted
+      // one's report ends. The wait starts once the new submission is
+      // stored (its acceptance waits for the held report), so it waits on
+      // that one.
+      const resubmitted = agent.testSubmitMessages("the second one", {
+        submissionId: "sub-reused"
+      });
+      await vi.waitFor(
+        async () =>
+          expect(
+            await agent.inspectSubmissionForTest("sub-reused")
+          ).not.toBeNull(),
+        { timeout: 5000, interval: 10 }
+      );
+      const waiting = agent.waitForSubmissionForTest("sub-reused", {
+        timeoutMs: 20_000
+      });
+      await agent.releaseSubmissionStatusHookForTest();
+      await cancel;
+      await resubmitted;
+      // The deleted one's end is not the reused id's: it runs to its own.
+      await expect(waiting).resolves.toMatchObject({ status: "completed" });
+    }, 30_000);
+
+    /** A submission that has completed, and when. */
+    async function completed(agent: ThinkSubmissionTestStub, id: string) {
+      await agent.testSubmitMessages(`finish ${id}`, { submissionId: id });
+      await expect(
+        agent.waitForSubmissionForTest(id, { timeoutMs: 10_000 })
+      ).resolves.toMatchObject({ status: "completed" });
+      const done = await agent.inspectSubmissionForTest(id);
+      // The next one completes at a later millisecond.
+      await vi.waitFor(() =>
+        expect(Date.now()).toBeGreaterThan(done?.completedAt ?? 0)
+      );
+      return done?.completedAt ?? 0;
+    }
+
+    it("a status filter applies before the limit and the cutoff, to list and to delete", async () => {
+      const agent = await freshAgent();
+      await completed(agent, "sub-older-completed");
+      const newer = await completed(agent, "sub-newer-completed");
+      await running(agent, "sub-filter-running");
+      await agent.testSubmitMessages("wait behind it", {
+        submissionId: "sub-filter-pending"
+      });
+
+      // The newest completed one, though two newer submissions exist.
+      const listed = await agent.listSubmissionsForTest({
+        status: "completed",
+        limit: 1
+      });
+      expect(listed.map((submission) => submission.submissionId)).toEqual([
+        "sub-newer-completed"
+      ]);
+      await expect(
+        agent.deleteSubmissionsForTest({
+          status: "completed",
+          completedBefore: new Date(newer),
+          limit: 10
+        })
+      ).resolves.toBe(1);
+      await expect(
+        agent.inspectSubmissionForTest("sub-older-completed")
+      ).resolves.toBeNull();
+      await expect(
+        agent.inspectSubmissionForTest("sub-newer-completed")
+      ).resolves.toMatchObject({ status: "completed" });
+    });
+
+    it("a limit over several statuses takes the newest of them all", async () => {
+      const agent = await freshAgent();
+      await completed(agent, "sub-several-older");
+      await completed(agent, "sub-several-newer");
+      await running(agent, "sub-several-running");
+      await agent.testSubmitMessages("wait behind it", {
+        submissionId: "sub-several-pending"
+      });
+
+      const listed = await agent.listSubmissionsForTest({
+        status: ["pending", "completed"],
+        limit: 2
+      });
+      expect(listed.map((submission) => submission.submissionId)).toEqual([
+        "sub-several-pending",
+        "sub-several-newer"
+      ]);
+    });
+
     it("a turn reset ends it skipped, and the one that waits behind it", async () => {
       const agent = await freshAgent();
       await running(agent, "sub-reset-running");
@@ -653,6 +844,32 @@ describe("Think durable submissions", () => {
       ).toEqual(["user", "assistant"]);
     }, 30_000);
 
+    it("runs it again, its question stored once, when the reset comes before its messages are stored", async () => {
+      const name = crypto.randomUUID();
+      const agent = await freshAgent(name);
+      // Its `running` report waits: the turn has not stored its messages.
+      await agent.holdSubmissionStatusHookForTest("running");
+      await agent.testSubmitMessages("run me again", {
+        submissionId: "sub-before-placement"
+      });
+      await statusHookHeld(agent);
+      await expect(agent.getStoredMessages()).resolves.toEqual([]);
+      await agent.resetIsolateForTest().catch(() => {});
+      const restarted = await freshAgent(name);
+
+      await expect(
+        restarted.waitForSubmissionForTest("sub-before-placement", {
+          timeoutMs: 20_000
+        })
+      ).resolves.toMatchObject({ status: "completed" });
+      await tasksIdle(restarted);
+      const stored = await restarted.getStoredMessages();
+      expect(stored.map((message) => message.role)).toEqual([
+        "user",
+        "assistant"
+      ]);
+    }, 30_000);
+
     it("is never reported as failed while its reply is being recovered", async () => {
       const name = crypto.randomUUID();
       const agent = await freshAgent(name);
@@ -685,6 +902,48 @@ describe("Think durable submissions", () => {
       expect(reported).not.toContain("error");
       expect(reported).not.toContain("aborted");
       expect(reported.at(-1)).toBe("completed");
+    }, 30_000);
+
+    it("is never reported as failed while a reply a reset cut off before any text is recovered", async () => {
+      const name = crypto.randomUUID();
+      const agent = await freshAgent(name);
+      await agent.setDelayedChunkResponse(["a ", "b ", "c "], 50);
+      // The reply's stream opens and waits before its first text.
+      await agent.holdChunksAfterForTest(0);
+      await agent.testSubmitMessages("interrupt me before I answer", {
+        submissionId: "sub-evicted-before-text"
+      });
+      await chunkStreamHeld(agent);
+      await agent.holdChunksAfterResetForTest(["e ", "f ", "g "], 50, 1);
+      await agent.resetIsolateForTest().catch(() => {});
+      const restarted = await freshAgent(name);
+      onTestFinished(() => restarted.releaseChunksForTest());
+      // The recovered reply is streaming, and waits.
+      await chunkStreamHeld(restarted);
+
+      await expect(
+        restarted.inspectSubmissionForTest("sub-evicted-before-text")
+      ).resolves.toMatchObject({ status: "running" });
+      await restarted.releaseChunksForTest();
+      await expect(
+        restarted.waitForSubmissionForTest("sub-evicted-before-text", {
+          timeoutMs: 20_000
+        })
+      ).resolves.toMatchObject({ status: "completed" });
+      await tasksIdle(restarted);
+      // Its status went to `completed` and nowhere else since the reset.
+      const reported = (await restarted.getSubmissionLog())
+        .filter((entry) => entry.submissionId === "sub-evicted-before-text")
+        .map((entry) => entry.status);
+      expect(reported).not.toContain("error");
+      expect(reported).not.toContain("aborted");
+      expect(reported.at(-1)).toBe("completed");
+      // One question, one reply: the recovered one.
+      const stored = await restarted.getStoredMessages();
+      expect(stored.map((message) => message.role)).toEqual([
+        "user",
+        "assistant"
+      ]);
     }, 30_000);
 
     it("keeps a tool's result and does not run the tool again", async () => {
@@ -929,6 +1188,55 @@ describe("Think durable submissions", () => {
       expect(text(stored[0])).toBe("interrupt me");
       expect(text(stored[2])).toBe("a newer question");
     }, 40_000);
+
+    it("ends in error with the model's own error text when its recovered reply fails", async () => {
+      const name = crypto.randomUUID();
+      const agent = await freshAgent(name);
+      await agent.setDelayedChunkResponse(["alpha ", "beta "], 200);
+      await agent.holdChunksAfterForTest(1);
+      await agent.testSubmitMessages("fails once recovered", {
+        submissionId: "sub-recovered-fails"
+      });
+      await chunkStreamHeld(agent);
+      // The next model call, the recovered one, fails in its stream.
+      await agent.failInBandAfterResetForTest("recovered in-band failure");
+
+      await agent.resetIsolateForTest().catch(() => {});
+      const restarted = await freshAgent(name);
+      await tasksIdle(restarted);
+
+      await expect(
+        restarted.inspectSubmissionForTest("sub-recovered-fails")
+      ).resolves.toMatchObject({
+        status: "error",
+        error: "recovered in-band failure"
+      });
+    }, 30_000);
+
+    it("ends in error with the model's own error text when a reply a reset cut off before any text fails recovered", async () => {
+      const name = crypto.randomUUID();
+      const agent = await freshAgent(name);
+      await agent.setDelayedChunkResponse(["alpha ", "beta "], 200);
+      // The reply's stream opens and waits before its first text.
+      await agent.holdChunksAfterForTest(0);
+      await agent.testSubmitMessages("fails once recovered before any text", {
+        submissionId: "sub-recovered-before-text-fails"
+      });
+      await chunkStreamHeld(agent);
+      // The next model call, the recovered one, fails in its stream.
+      await agent.failInBandAfterResetForTest("recovered in-band failure");
+
+      await agent.resetIsolateForTest().catch(() => {});
+      const restarted = await freshAgent(name);
+      await tasksIdle(restarted);
+
+      await expect(
+        restarted.inspectSubmissionForTest("sub-recovered-before-text-fails")
+      ).resolves.toMatchObject({
+        status: "error",
+        error: "recovered in-band failure"
+      });
+    }, 30_000);
 
     it("stays aborted when it is cancelled while its reply is being recovered", async () => {
       const name = crypto.randomUUID();
@@ -1946,19 +2254,20 @@ describe("Think durable submissions", () => {
 
   it("aborts a submission cancelled while its running hook is in flight", async () => {
     const agent = await freshAgent();
-    await agent.setSubmissionStatusDelayForTest(150);
+    // Its `running` report waits until the cancel has been asked.
+    await agent.holdSubmissionStatusHookForTest("running");
+    onTestFinished(() => agent.releaseSubmissionStatusHookForTest());
     const accepted = await agent.testSubmitMessages("cancel in hook", {
       submissionId: "sub-cancel-hook"
     });
-    await waitForSubmission(
-      agent,
-      accepted.submissionId,
-      (submission) => submission.status === "running"
-    );
+    await statusHookHeld(agent);
 
-    await expect(
-      agent.cancelSubmissionForTest(accepted.submissionId, "stop")
-    ).resolves.toMatchObject({
+    const cancelled = agent.cancelSubmissionForTest(
+      accepted.submissionId,
+      "stop"
+    );
+    await agent.releaseSubmissionStatusHookForTest();
+    await expect(cancelled).resolves.toMatchObject({
       outcome: "cancelled",
       previousStatus: "running",
       messagesApplied: false
@@ -2330,6 +2639,298 @@ describe("Think durable submissions", () => {
       }
     });
   });
+
+  it("stores no final-answer part from a reply cut off after its final-answer call", async () => {
+    const name = crypto.randomUUID();
+    const agent = await freshAgent(name);
+    await agent.giveUpRecoveryForTest();
+    await agent.setFinalAnswerResponseForTest({ title: "cut" });
+    await agent.holdChunksAfterForTest(0);
+    await agent.testSubmitMessages("answer, then be cut off", {
+      submissionId: "sub-final-cut",
+      metadata: {
+        [workflowPromptMetadataKey]: {
+          workflow: {
+            name: "TEST_WORKFLOW",
+            id: "workflow-final-cut",
+            stepName: "draft-report",
+            eventType: "think-prompt-final-cut"
+          },
+          output: {
+            schema: {
+              type: "object",
+              properties: { title: { type: "string" } },
+              required: ["title"],
+              additionalProperties: false
+            }
+          },
+          fingerprint: "fingerprint"
+        }
+      }
+    });
+    await vi.waitFor(
+      async () => expect(await agent.isChunkStreamHeldForTest()).toBe(true),
+      { timeout: 10_000 }
+    );
+    await agent.resetIsolateForTest().catch(() => {});
+    const restarted = await freshAgent(name);
+    // Recovery gives up and keeps the partial, which had only the call.
+    await vi.waitFor(
+      async () => {
+        const submission =
+          await restarted.inspectSubmissionForTest("sub-final-cut");
+        expect(submission).toBeDefined();
+        expect(submission?.status).not.toBe("running");
+        expect(submission?.status).not.toBe("pending");
+      },
+      { timeout: 20_000 }
+    );
+    const messages = await restarted.getStoredMessages();
+    // The question is kept; the partial held only the final-answer call,
+    // so nothing of it is.
+    expect(messages.some((m) => m.role === "user")).toBe(true);
+    expect(JSON.stringify(messages)).not.toContain("think_final_answer");
+  }, 40_000);
+
+  it("keeps the final-answer call from the tool hooks", async () => {
+    const agent = await freshAgent();
+    await finalAnswerCalls(agent, "hidden-hooks");
+    expect(await agent.getAfterToolNamesForTest()).not.toContain(
+      "think_final_answer"
+    );
+    expect(await agent.getBeforeToolNamesForTest()).not.toContain(
+      "think_final_answer"
+    );
+  }, 30_000);
+
+  it("keeps the final-answer tool on when a turn names its active tools", async () => {
+    const agent = await freshAgent();
+    await agent.setTurnConfigOverride({ activeTools: [] });
+    const calls = await finalAnswerCalls(agent, "active-tools");
+    expect(calls[0].tools).toEqual(["think_final_answer"]);
+  }, 30_000);
+
+  it("pins a structured turn's last permitted step to the final-answer tool", async () => {
+    const agent = await freshAgent();
+    await agent.setTurnConfigOverride({ maxSteps: 1 });
+    const calls = await finalAnswerCalls(agent, "last-step");
+    expect(calls[0].toolChoice).toMatchObject({
+      type: "tool",
+      toolName: "think_final_answer"
+    });
+  }, 30_000);
+
+  it("pins the last step its channel permits to the final-answer tool", async () => {
+    const agent = await freshAgent();
+    const calls = await finalAnswerCalls(agent, "channel-last-step", "brief");
+    expect(calls[0].toolChoice).toMatchObject({
+      type: "tool",
+      toolName: "think_final_answer"
+    });
+  }, 30_000);
+
+  it("tells a workflow its final answer when beforeTurn also asks for output", async () => {
+    const agent = await freshAgent();
+    await agent.setBeforeTurnOutputForTest();
+    await agent.setFinalAnswerResponseForTest({ title: "Draft" });
+    await agent.testSubmitMessages("answer", {
+      submissionId: "sub-output-and-answer",
+      metadata: {
+        [workflowPromptMetadataKey]: {
+          workflow: {
+            name: "TEST_WORKFLOW",
+            id: "workflow-output-and-answer",
+            stepName: "draft-report",
+            eventType: "think-prompt-output-and-answer"
+          },
+          output: {
+            schema: {
+              type: "object",
+              properties: { title: { type: "string" } },
+              required: ["title"],
+              additionalProperties: false
+            }
+          },
+          fingerprint: "fingerprint"
+        }
+      }
+    });
+    const event = await waitForWorkflowEvent(
+      agent,
+      (entry) => entry.event.type === "think-prompt-output-and-answer"
+    );
+    expect(event.event.payload).toMatchObject({
+      status: "completed",
+      output: { title: "Draft" }
+    });
+  }, 30_000);
+
+  it("names the final-answer tool past an action that has its name", async () => {
+    const agent = await freshAgent();
+    await agent.claimFinalAnswerNameForTest();
+    // Its own channel's last step pins the tool; the workflow completes.
+    const calls = await finalAnswerCalls(agent, "action-claims-name", "brief");
+    expect(calls[0].toolChoice).toMatchObject({
+      type: "tool",
+      toolName: "think_final_answer_1"
+    });
+  }, 30_000);
+
+  it("stores no final-answer part from a structured turn whose answer's input does not parse", async () => {
+    const agent = await freshAgent();
+    // The only step the channel permits gives an answer that doesn't parse.
+    await agent.setFinalAnswerResponseForTest({ rawInputForTest: '{"title":' });
+    await agent.testSubmitOnChannel("answer", "brief", {
+      submissionId: "sub-bad-final-input",
+      metadata: {
+        [workflowPromptMetadataKey]: {
+          workflow: {
+            name: "TEST_WORKFLOW",
+            id: "workflow-bad-final-input",
+            stepName: "draft-report",
+            eventType: "think-prompt-bad-final-input"
+          },
+          output: {
+            schema: {
+              type: "object",
+              properties: { title: { type: "string" } },
+              required: ["title"],
+              additionalProperties: false
+            }
+          },
+          fingerprint: "fingerprint"
+        }
+      }
+    });
+    // However it settles, its transcript holds no part of the tool.
+    await waitForWorkflowEvent(
+      agent,
+      (entry) => entry.event.type === "think-prompt-bad-final-input"
+    );
+    const messages = await agent.getMessagesForTest();
+    expect(JSON.stringify(messages)).not.toContain("think_final_answer");
+  }, 30_000);
+
+  it("requires a tool call on a structured turn with tools of its own", async () => {
+    const agent = await freshAgent();
+    await agent.setFinalAnswerResponseForTest({ title: "Pinned" });
+    const accepted = await agent.testSubmitMessages("answer", {
+      submissionId: "sub-pinned-final",
+      metadata: {
+        [workflowPromptMetadataKey]: {
+          workflow: {
+            name: "TEST_WORKFLOW",
+            id: "workflow-pinned",
+            stepName: "draft-report",
+            eventType: "think-prompt-pinned"
+          },
+          output: {
+            schema: {
+              type: "object",
+              properties: { title: { type: "string" } },
+              required: ["title"],
+              additionalProperties: false
+            }
+          },
+          fingerprint: "fingerprint"
+        }
+      }
+    });
+    const settled = await waitForSubmission(
+      agent,
+      accepted.submissionId,
+      (submission) => submission.status === "completed"
+    );
+    expect(settled.status).toBe("completed");
+    const calls = JSON.parse(
+      await agent.getFinalAnswerCallsForTest()
+    ) as Array<{
+      toolChoice: unknown;
+      tools: string[];
+    }>;
+    expect(calls[0].tools).toContain("think_final_answer");
+    // It may work with its tools first, then answer.
+    expect(calls[0].toolChoice).toEqual({ type: "required" });
+  }, 30_000);
+
+  it("fails a structured workflow turn that ends without its final answer", async () => {
+    const agent = await freshAgent();
+    // A plain-text answer: the model never calls the final-answer tool.
+    await agent.testSubmitMessages("answer in text", {
+      submissionId: "sub-no-final-answer",
+      metadata: {
+        [workflowPromptMetadataKey]: {
+          workflow: {
+            name: "TEST_WORKFLOW",
+            id: "workflow-no-answer",
+            stepName: "draft-report",
+            eventType: "think-prompt-no-answer"
+          },
+          output: {
+            schema: {
+              type: "object",
+              properties: { title: { type: "string" } },
+              required: ["title"],
+              additionalProperties: false
+            }
+          },
+          fingerprint: "fingerprint"
+        }
+      }
+    });
+    const event = await waitForWorkflowEvent(
+      agent,
+      (entry) => entry.event.type === "think-prompt-no-answer"
+    );
+    expect(event.event.payload).toMatchObject({
+      submissionId: "sub-no-final-answer",
+      status: "error",
+      error: expect.stringMatching(
+        /without calling the think_final_answer tool/
+      )
+    });
+  }, 30_000);
+
+  it("fails a structured workflow turn that stops for an approval before its final answer", async () => {
+    const agent = await freshAgent();
+    // The model calls a tool that needs approval, so the turn stops there.
+    await agent.useRecoveryToolModelForTest();
+    await agent.echoNeedsApprovalForTest();
+    await agent.testSubmitMessages("call the tool", {
+      submissionId: "sub-approval-first",
+      metadata: {
+        [workflowPromptMetadataKey]: {
+          workflow: {
+            name: "TEST_WORKFLOW",
+            id: "workflow-approval-first",
+            stepName: "draft-report",
+            eventType: "think-prompt-approval-first"
+          },
+          output: {
+            schema: {
+              type: "object",
+              properties: { title: { type: "string" } },
+              required: ["title"],
+              additionalProperties: false
+            }
+          },
+          fingerprint: "fingerprint"
+        }
+      }
+    });
+    const event = await waitForWorkflowEvent(
+      agent,
+      (entry) => entry.event.type === "think-prompt-approval-first"
+    );
+    expect(event.event.payload).toMatchObject({
+      submissionId: "sub-approval-first",
+      status: "error",
+      error: expect.stringMatching(
+        /without calling the think_final_answer tool/
+      )
+    });
+    expect(await agent.getRecoveryToolExecutionsForTest()).toBe(0);
+  }, 30_000);
 
   it("delivers a structured output that fits a workflow event, and fails one that does not with the reason", async () => {
     const agent = await freshAgent();

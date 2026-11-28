@@ -1151,6 +1151,53 @@ describe("Think — error handling", () => {
     expect(result.streamStates).toEqual(["errored"]);
   });
 
+  // Successor of "does not continue a recovered chat fiber whose stream
+  // already completed" and "does not duplicate an already-persisted
+  // completed stream on recovery": a reset after the reply was stored.
+  it("neither continues nor stores again a reply a reset cut after it was stored", async () => {
+    const room = `stored-reset-${crypto.randomUUID()}`;
+    const agent = await freshAgent(room);
+    await agent.holdResponseHookOnceForTest();
+    const ws = await connectThinkTestAgentWS(room);
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: crypto.randomUUID(),
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: crypto.randomUUID(),
+                role: "user",
+                parts: [{ type: "text", text: "hello" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    // The reply is stored: the hook after it has been called, and holds.
+    await vi.waitFor(
+      async () =>
+        expect(await agent.responseHookCallsForTest()).toEqual(["completed"]),
+      { timeout: 5_000, interval: 20 }
+    );
+    const stored = (await agent.getMessages()) as UIMessage[];
+    ws.close();
+    await agent.resetIsolateForTest().catch(() => undefined);
+
+    const restarted = await freshAgent(room);
+    await vi.waitFor(
+      async () => expect(await restarted.stableWithinForTest(2_000)).toBe(true),
+      { timeout: 15_000, interval: 50 }
+    );
+    // The same one reply, and no turn ran to continue it.
+    expect(await restarted.getMessages()).toEqual(stored);
+    expect(await restarted.getBeforeTurnLog()).toEqual([]);
+    expect(await restarted.modelCallsForTest()).toBe(0);
+  });
+
   // Successor of the next test through a real reset: the platform cuts
   // the hook, and the next isolate delivers it.
   it("calls onChatResponse again after a reset cuts it, with the completed reply", async () => {
@@ -2688,6 +2735,90 @@ describe("Think — onChatResponse", () => {
     expect(log[0].message.parts.length).toBeGreaterThan(0);
   });
 
+  // Successors of the _pumpReply tests below: the same replies, from a
+  // real model call.
+  it("fires onChatResponse once, completed, for a reply that holds nothing, and stores no reply", async () => {
+    const agent = await freshAgent(`hook-empty-model-${crypto.randomUUID()}`);
+    await agent.answerWithEmptyStreamForTest();
+    const result = await agent.testChat("answer with nothing");
+
+    expect(result.done).toBe(true);
+    expect(result.error).toBeUndefined();
+    const stored = (await agent.getStoredMessages()) as UIMessage[];
+    expect(stored.map((message) => message.role)).toEqual(["user"]);
+    const log = (await agent.getResponseLog()) as ChatResponseResult[];
+    expect(log).toHaveLength(1);
+    expect(log[0].status).toBe("completed");
+  });
+
+  it("fires onChatResponse once, with the error, for a model stream that fails before any part", async () => {
+    const room = `hook-inband-early-model-${crypto.randomUUID()}`;
+    const observedTypes: string[] = [];
+    const unsubscribe = subscribe("message", (event) => {
+      if (event.agent === "ThinkTestAgent" && event.name === room) {
+        observedTypes.push(event.type);
+      }
+    });
+    const agent = await freshAgent(room);
+    try {
+      await agent.setInBandErrorResponse("Early in-band error");
+      const result = await agent.testChat("fail before anything");
+
+      expect(result.error).toContain("Early in-band error");
+      const log = (await agent.getResponseLog()) as ChatResponseResult[];
+      expect(log).toHaveLength(1);
+      expect(log[0].status).toBe("error");
+      expect(log[0].error).toContain("Early in-band error");
+      expect(observedTypes).toContain("message:error");
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("keeps the text a failing model stream wrote, and fires onChatResponse once with the error", async () => {
+    const agent = await freshAgent(
+      `hook-inband-partial-model-${crypto.randomUUID()}`
+    );
+    await agent.setInBandErrorResponse("Late in-band error", [
+      "partial response"
+    ]);
+    const result = await agent.testChat("fail after some text");
+
+    expect(result.error).toContain("Late in-band error");
+    const stored = (await agent.getStoredMessages()) as UIMessage[];
+    expect(stored.map((message) => message.role)).toEqual([
+      "user",
+      "assistant"
+    ]);
+    expect(stored[1].parts).toContainEqual(
+      expect.objectContaining({ type: "text", text: "partial response" })
+    );
+    const log = (await agent.getResponseLog()) as ChatResponseResult[];
+    expect(log).toHaveLength(1);
+    expect(log[0].status).toBe("error");
+    expect(log[0].error).toContain("Late in-band error");
+  });
+
+  it("ends the reply at a model stream's error, keeping nothing streamed after it", async () => {
+    const agent = await freshAgent(
+      `hook-inband-terminal-model-${crypto.randomUUID()}`
+    );
+    await agent.setInBandErrorResponse(
+      "Terminal in-band error",
+      [],
+      ["ignored response"]
+    );
+    const result = await agent.testChat("fail, then write more");
+
+    expect(result.error).toContain("Terminal in-band error");
+    const stored = (await agent.getStoredMessages()) as UIMessage[];
+    expect(JSON.stringify(stored)).not.toContain("ignored response");
+    const log = (await agent.getResponseLog()) as ChatResponseResult[];
+    expect(log).toHaveLength(1);
+    expect(log[0].status).toBe("error");
+    expect(log[0].error).toContain("Terminal in-band error");
+  });
+
   it("should fire onChatResponse with error status when in-band error arrives before any parts", async () => {
     const room = "hook-inband-error";
     const observedTypes: string[] = [];
@@ -3937,6 +4068,18 @@ describe("Think — chat() over RPC", () => {
 // ── chatRecovery ────────────────────────────────────────
 
 describe("Think — chatRecovery", () => {
+  it("runs a recovery attempt outside the turn its run was started in", async () => {
+    const agent = await getAgentByName(
+      env.ThinkTestAgent,
+      `attempt-context-${crypto.randomUUID()}`
+    );
+    // A run started from inside a turn runs in that turn's context. A
+    // recovery attempt in it must not: it starts turns of its own.
+    await expect(agent.recoveryAttemptStartedInsideTurnForTest()).resolves.toBe(
+      false
+    );
+  });
+
   it("hands off recovery after the durable turn run exists and before turn completion", async () => {
     const agent = await freshRecoveryAgent(crypto.randomUUID());
     await expect(agent.recoveryAcceptanceForTest()).resolves.toEqual({

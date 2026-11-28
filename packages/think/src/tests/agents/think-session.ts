@@ -1031,10 +1031,121 @@ function clientToolThenHangModelForTest(onCall: () => void): LanguageModel {
 }
 
 /**
+ * Asks the client's tool; once the prompt holds its result, answers in
+ * twelve chunks `delayMs` apart, so a reset can land mid-continuation.
+ */
+function clientToolThenSlowAnswerModelForTest(delayMs: number): LanguageModel {
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "mock-client-tool-then-slow-answer",
+    supportedUrls: {},
+    doGenerate() {
+      throw new Error("doGenerate not implemented in mock");
+    },
+    async doStream(options: {
+      abortSignal?: AbortSignal;
+      prompt?: Array<{ role: string }>;
+    }) {
+      const answered = (options.prompt ?? []).some(
+        (message) => message.role === "tool"
+      );
+      const stream = new ReadableStream({
+        async start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          if (!answered) {
+            controller.enqueue({
+              type: "tool-call",
+              toolCallId: "tc-slow",
+              toolName: "client_action",
+              input: JSON.stringify({ action: "confirm" })
+            });
+            controller.enqueue({
+              type: "finish",
+              finishReason: "tool-calls",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }
+            });
+            controller.close();
+            return;
+          }
+          controller.enqueue({ type: "text-start", id: "t-slow" });
+          for (let i = 0; i < 12; i++) {
+            if (options.abortSignal?.aborted) break;
+            // A model streaming its continuation, chunk by chunk.
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            controller.enqueue({
+              type: "text-delta",
+              id: "t-slow",
+              delta: `c${i} `
+            });
+          }
+          controller.enqueue({ type: "text-end", id: "t-slow" });
+          controller.enqueue({
+            type: "finish",
+            finishReason: "stop",
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }
+          });
+          controller.close();
+        }
+      });
+      return { stream };
+    }
+  } as unknown as LanguageModel;
+}
+
+/**
  * `model`, except that each call's stream sends its first `afterParts`
  * parts after `stream-start` and then nothing more, until the call is
  * aborted: a model stream that stalls, for each call `stalls` allows.
  */
+/**
+ * `model`, counting its calls; while `fails()` says so, a call fails: before
+ * its stream opens (`inStream: false`), or in its stream after two parts.
+ */
+function failingModelForTest(
+  model: LanguageModel,
+  options: { inStream: boolean; message: string },
+  fails: () => boolean
+): LanguageModel {
+  const inner = model as unknown as {
+    doStream(options: unknown): Promise<{
+      stream: ReadableStream<{ type: string }>;
+    }>;
+  };
+  return {
+    ...(model as object),
+    async doStream(callOptions: unknown) {
+      const fail = fails();
+      if (fail && !options.inStream) throw new Error(options.message);
+      const result = await inner.doStream(callOptions);
+      if (!fail) return result;
+      const reader = result.stream.getReader();
+      let sent = 0;
+      return {
+        stream: new ReadableStream<{ type: string }>({
+          async pull(controller) {
+            if (sent >= 2) {
+              controller.enqueue({
+                type: "error",
+                error: new Error(options.message)
+              } as { type: string });
+              controller.close();
+              return;
+            }
+            const next = await reader.read();
+            if (next.done) {
+              controller.close();
+              return;
+            }
+            sent++;
+            controller.enqueue(next.value);
+          }
+        })
+      };
+    }
+  } as unknown as LanguageModel;
+}
+
 function stallingModelForTest(
   model: LanguageModel,
   afterParts: number,
@@ -1269,7 +1380,8 @@ function createMultiChunkMockModel(chunks: string[]): LanguageModel {
 
 function createInBandErrorMockModel(
   errorText: string,
-  textChunks: string[] = []
+  textChunks: string[] = [],
+  afterErrorTextChunks: string[] = []
 ): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -1296,6 +1408,17 @@ function createInBandErrorMockModel(
             }
           }
           controller.enqueue({ type: "error", error: new Error(errorText) });
+          if (afterErrorTextChunks.length > 0) {
+            controller.enqueue({ type: "text-start", id: `t-after-${callId}` });
+            for (const chunk of afterErrorTextChunks) {
+              controller.enqueue({
+                type: "text-delta",
+                id: `t-after-${callId}`,
+                delta: chunk
+              });
+            }
+            controller.enqueue({ type: "text-end", id: `t-after-${callId}` });
+          }
           controller.close();
         }
       });
@@ -1352,6 +1475,34 @@ function createInBandErrorStreamResult(
       };
     }
   };
+}
+
+/** A model whose stream opens and finishes with nothing in it. */
+function createEmptyMockModelForTest(): LanguageModel {
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "mock-empty",
+    supportedUrls: {},
+    doGenerate() {
+      throw new Error("doGenerate not implemented in mock");
+    },
+    doStream() {
+      _mockCallCount++;
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          controller.enqueue({
+            type: "finish",
+            finishReason: v3FinishReason("stop"),
+            usage: v3Usage(10, 0)
+          });
+          controller.close();
+        }
+      });
+      return Promise.resolve({ stream });
+    }
+  } as LanguageModel;
 }
 
 function createEmptyStreamResult(): StreamableResult {
@@ -1725,6 +1876,7 @@ const RECOVERY_CALLS_KEY = "test:recovery-calls";
 const RECOVERY_CONFIG_KEY = "test:recovery-config";
 /** Where a test keeps a model that asks a client tool and hangs, across resets. */
 const CLIENT_TOOL_MODEL_KEY = "test:client-tool-model";
+const SLOW_CONTINUATION_MODEL_KEY = "test:slow-continuation-model";
 /** Where a test keeps a model that never answers, across resets. */
 const HANG_MODEL_KEY = "test:hang-model";
 /** Where a test keeps a slow model across resets: chunks and delay. */
@@ -1817,7 +1969,10 @@ export class ThinkTestAgent extends Think {
     if (this.ctx.storage.kv.get<boolean>(RECOVERY_GATE_KEY)) {
       this.ctx.storage.kv.delete(RECOVERY_GATE_KEY);
       this.ctx.storage.kv.put(RECOVERY_HELD_KEY, true);
-      await new Promise<never>(() => {});
+      // Until released, or for good if the isolate resets first.
+      await new Promise<void>((resolve) => {
+        this._releaseRecoveryHoldForTest = resolve;
+      });
     }
     // A test that resets the isolate leaves its answer in storage, where the
     // next isolate's recovery finds it.
@@ -2539,6 +2694,7 @@ export class ThinkTestAgent extends Think {
   private _inBandErrorResponse: {
     errorText: string;
     textChunks: string[];
+    afterErrorTextChunks?: string[];
   } | null = null;
   private _beforeStepLog: Array<{
     stepNumber: number;
@@ -2677,9 +2833,73 @@ export class ThinkTestAgent extends Think {
   /** Set to make `beforeTurn` wait for the turn's signal and fail with it. */
   private _beforeTurnAbortWait: (() => void) | null = null;
 
+  /** Set by {@link recoveryAttemptStartedInsideTurnForTest}. */
+  private _probeAttemptFromTurn = false;
+  private _probeAttempt:
+    | { runId: string; insideTurn: boolean | undefined }
+    | undefined;
+
+  /**
+   * Run a turn that starts a recovery attempt's run from inside itself, as
+   * a turn's own run is started, and report whether the attempt ran in the
+   * turn's context. `undefined` when the attempt never ran.
+   */
+  async recoveryAttemptStartedInsideTurnForTest(): Promise<
+    boolean | undefined
+  > {
+    this._probeAttemptFromTurn = true;
+    this._probeAttempt = undefined;
+    await this.testChat("start an attempt from inside this turn");
+    const probe = this._probeAttempt as
+      | { runId: string; insideTurn: boolean | undefined }
+      | undefined;
+    if (!probe) return undefined;
+    await this.tasks.wait(probe.runId, { timeoutMs: 10_000 });
+    return probe.insideTurn;
+  }
+
+  override async _chatRecoveryContinue(
+    data?: Parameters<Think["_chatRecoveryContinue"]>[0]
+  ): Promise<void> {
+    if (
+      (data as { probe?: boolean } | undefined)?.probe &&
+      this._probeAttempt
+    ) {
+      // The guard a recovery's own turn meets: it reads the context
+      // itself, whether or not that turn is still the running one.
+      try {
+        (
+          this as unknown as {
+            _assertNotInsideAdmittedTurn(trigger: string): void;
+          }
+        )._assertNotInsideAdmittedTurn("recovery-continue");
+        this._probeAttempt.insideTurn = false;
+      } catch {
+        this._probeAttempt.insideTurn = true;
+      }
+      return;
+    }
+    return super._chatRecoveryContinue(data);
+  }
+
   override beforeTurn(
     ctx: TurnContext
   ): TurnConfig | void | Promise<TurnConfig | void> {
+    if (this._probeAttemptFromTurn) {
+      this._probeAttemptFromTurn = false;
+      const runId = `probe-attempt-${crypto.randomUUID()}`;
+      this._probeAttempt = { runId, insideTurn: undefined };
+      // Started from inside the turn, and not awaited by it.
+      void this.tasks.run(
+        "__cf_internal_chat_recovery",
+        {
+          callback: "_chatRecoveryContinue",
+          data: { probe: true },
+          delaySeconds: 0
+        },
+        { runId, start: "now" }
+      );
+    }
     if (this._beforeTurnAbortWait) {
       const signal = ctx.abortSignal;
       this._beforeTurnAbortWait();
@@ -2717,6 +2937,12 @@ export class ThinkTestAgent extends Think {
     }
     if (this._stashInBeforeTurnForTest !== undefined) {
       this.stash(this._stashInBeforeTurnForTest);
+    }
+    // A stash a test asked of the next turn, held in storage.
+    const stashOnce = this.ctx.storage.kv.get<string>("test:stash-next-turn");
+    if (stashOnce !== undefined) {
+      this.ctx.storage.kv.delete("test:stash-next-turn");
+      this.stash(stashOnce);
     }
     const hold = this._messengerTurnHold;
     if (hold) {
@@ -3115,6 +3341,26 @@ export class ThinkTestAgent extends Think {
   }
 
   /** Like `setTurnConfigOutputText`, with an `Output.object` spec. */
+  /** A schema whose transform makes the answer a bigint. */
+  async setTurnConfigOutputBigInt(): Promise<void> {
+    this._turnConfigOverride = {
+      output: Output.object({
+        schema: z.object({
+          answer: z.string().transform((value) => BigInt(value))
+        }),
+        name: "Answer"
+      }),
+      activeTools: []
+    };
+  }
+
+  /** A wait-mode turn's output answer, as its type and its text. */
+  async runTurnOutputAnswerForTest(input: string): Promise<string> {
+    const result = await this.runTurn({ input });
+    const answer = (result as { output?: { answer?: unknown } }).output?.answer;
+    return `${typeof answer} ${String(answer)}`;
+  }
+
   async setTurnConfigOutputObject(): Promise<void> {
     this._turnConfigOverride = {
       output: Output.object({
@@ -4053,6 +4299,8 @@ export class ThinkTestAgent extends Think {
     maxRecoveryWork?: number;
     /** `chatRecovery.noProgressTimeoutMs`: how long recovery may go without progress. */
     noProgressTimeoutMs?: number;
+    /** `onExhausted` throws after it records its call. */
+    exhaustedThrows?: boolean;
   }): Promise<void> {
     this._progressingForTest = options.progressing === true;
     this._progressCallsForTest = 0;
@@ -4078,6 +4326,9 @@ export class ThinkTestAgent extends Think {
           recoveryRootRequestId: ctx.recoveryRootRequestId,
           partialText: ctx.partialText
         });
+        if (options.exhaustedThrows) {
+          throw new Error("onExhausted failed");
+        }
       },
       ...(options.keepRecovering !== undefined && {
         shouldKeepRecovering: () => options.keepRecovering === true
@@ -4140,6 +4391,11 @@ export class ThinkTestAgent extends Think {
    * `client_action` tool, then hangs until its result is in the prompt; and
    * `chatRecovery` is `config`.
    */
+  /** From now on, across resets: a client tool, then a slow continuation. */
+  async askClientToolThenAnswerSlowlyForTest(): Promise<void> {
+    this.ctx.storage.kv.put(SLOW_CONTINUATION_MODEL_KEY, true);
+  }
+
   async askClientToolAcrossResetsForTest(config: {
     stableTimeoutMs?: number;
   }): Promise<void> {
@@ -4168,9 +4424,16 @@ export class ThinkTestAgent extends Think {
       .join("");
   }
 
-  /** The next onChatRecovery waits, until the isolate is reset. */
+  /** The next onChatRecovery waits until released, or the isolate is reset. */
   async holdRecoveryOnceForTest(): Promise<void> {
     this.ctx.storage.kv.put(RECOVERY_GATE_KEY, true);
+  }
+
+  private _releaseRecoveryHoldForTest: (() => void) | undefined;
+
+  /** Let a held onChatRecovery return. */
+  async releaseRecoveryHoldForTest(): Promise<void> {
+    this._releaseRecoveryHoldForTest?.();
   }
 
   /** Whether an onChatRecovery is (or was) held; and its calls so far. */
@@ -4184,6 +4447,11 @@ export class ThinkTestAgent extends Think {
   /** What onChatRecovery answers from now on, across resets. */
   async answerRecoveryForTest(answer: ChatRecoveryOptions): Promise<void> {
     this.ctx.storage.kv.put(RECOVERY_ANSWER_KEY, answer);
+  }
+
+  /** The next turn stashes `data` in its beforeTurn. */
+  async stashInNextTurnForTest(data: string): Promise<void> {
+    this.ctx.storage.kv.put("test:stash-next-turn", data);
   }
 
   /** What onChatRecovery was told in this isolate, in order. */
@@ -4305,12 +4573,18 @@ export class ThinkTestAgent extends Think {
               ? "caller-stop"
               : new Error("caller-stop")
         );
-        const controllers = this["_agentToolRuns"].controllers;
+        // Until the run is settled, as its parent reads it.
         const deadline = Date.now() + 5000;
-        while (controllers.size > 0 && Date.now() < deadline) {
+        let inspection = await this.inspectAgentToolRun(runId);
+        while (
+          inspection?.status !== "completed" &&
+          inspection?.status !== "error" &&
+          inspection?.status !== "aborted" &&
+          Date.now() < deadline
+        ) {
           await new Promise((resolve) => setTimeout(resolve, 5));
+          inspection = await this.inspectAgentToolRun(runId);
         }
-        const inspection = await this.inspectAgentToolRun(runId);
         run = {
           status: inspection?.status ?? null,
           error: inspection?.error ?? null
@@ -5631,6 +5905,39 @@ export class ThinkTestAgent extends Think {
     this.classifyChatError = () => options.classification;
   }
 
+  /**
+   * As an app sees it, on both Thinks: the first model call fails after
+   * `afterChunks` chunks, `classifyChatError` gives `classification`, and a
+   * chat() runs. Returns what the caller was told; read the transcript and
+   * the model's calls afterwards.
+   */
+  async chatWithClassifiedErrorForTest(options: {
+    classification: ChatErrorClassification | undefined;
+    inStream: boolean;
+    message?: string;
+  }): Promise<TestChatResult> {
+    this._classifiedErrorForTest = {
+      failures: 1,
+      calls: 0,
+      inStream: options.inStream,
+      message: options.message ?? "upstream connection reset"
+    };
+    this.classifyChatError = () => options.classification;
+    return this.testChat("trigger a classified error");
+  }
+
+  /** Model calls made since {@link chatWithClassifiedErrorForTest}. */
+  async classifiedErrorModelCallsForTest(): Promise<number> {
+    return this._classifiedErrorForTest?.calls ?? 0;
+  }
+
+  private _classifiedErrorForTest: {
+    failures: number;
+    calls: number;
+    inStream: boolean;
+    message: string;
+  } | null = null;
+
   async testChatWithTransientErrorForTest(
     options: Parameters<ThinkTestAgent["armTransientErrorForTest"]>[0]
   ): Promise<{
@@ -6550,9 +6857,10 @@ export class ThinkTestAgent extends Think {
 
   async setInBandErrorResponse(
     errorText: string,
-    textChunks: string[] = []
+    textChunks: string[] = [],
+    afterErrorTextChunks: string[] = []
   ): Promise<void> {
-    this._inBandErrorResponse = { errorText, textChunks };
+    this._inBandErrorResponse = { errorText, textChunks, afterErrorTextChunks };
   }
 
   /** From now on, the app's classifyChatError names every error `fatal`. */
@@ -6826,6 +7134,11 @@ export class ThinkTestAgent extends Think {
   override getModel(): ThinkModel {
     // A test can have every call ask the client's tool and then hang,
     // across resets.
+    // A client tool, then a slow continuation once it is answered, across
+    // resets.
+    if (this.ctx.storage.kv.get<boolean>(SLOW_CONTINUATION_MODEL_KEY)) {
+      return clientToolThenSlowAnswerModelForTest(150);
+    }
     if (this.ctx.storage.kv.get<boolean>(CLIENT_TOOL_MODEL_KEY)) {
       return clientToolThenHangModelForTest(() => {
         this._modelPromptsForTest.push([]);
@@ -6854,6 +7167,15 @@ export class ThinkTestAgent extends Think {
           )
         )
       : this._baseModelForTest();
+    const failing = this._classifiedErrorForTest;
+    if (failing && typeof model !== "string") {
+      return failingModelForTest(model, failing, () => {
+        failing.calls++;
+        if (failing.failures <= 0) return false;
+        failing.failures--;
+        return true;
+      });
+    }
     const modelStall = this._modelStallForTest;
     if (modelStall && typeof model !== "string") {
       return stallingModelForTest(model, modelStall.afterParts, () => {
@@ -6881,12 +7203,22 @@ export class ThinkTestAgent extends Think {
     });
   }
 
+  /** When set, the model answers with a stream that holds nothing. */
+  private _emptyModelForTest = false;
+
+  /** From now on the model answers with a stream that holds nothing. */
+  async answerWithEmptyStreamForTest(): Promise<void> {
+    this._emptyModelForTest = true;
+  }
+
   private _baseModelForTest(): ThinkModel {
     if (this._stringModelForTest) return this._stringModelForTest;
+    if (this._emptyModelForTest) return createEmptyMockModelForTest();
     if (this._inBandErrorResponse) {
       return createInBandErrorMockModel(
         this._inBandErrorResponse.errorText,
-        this._inBandErrorResponse.textChunks
+        this._inBandErrorResponse.textChunks,
+        this._inBandErrorResponse.afterErrorTextChunks
       );
     }
     if (this._reasoningResponse) {
@@ -9530,7 +9862,12 @@ function createDurablePauseMockModel(
 // arguments. Mirrors how a real model terminates a structured workflow turn by
 // calling the synthetic final-answer tool — exercises the #1685 capture path
 // without a network round-trip.
-function createFinalAnswerMockModel(args: unknown): LanguageModel {
+function createFinalAnswerMockModel(
+  args: unknown,
+  onCall?: (call: { toolChoice: unknown; tools: string[] }) => void,
+  /** Waits after the final-answer call streamed, before the finish. */
+  hold?: ChunkHoldForTest | null
+): LanguageModel {
   return {
     specificationVersion: "v3",
     provider: "test",
@@ -9544,6 +9881,10 @@ function createFinalAnswerMockModel(args: unknown): LanguageModel {
         toolChoice?: { type?: string; toolName?: string };
         tools?: Array<{ name?: string }>;
       };
+      onCall?.({
+        toolChoice: opts.toolChoice,
+        tools: (opts.tools ?? []).map((t) => String(t.name))
+      });
       const toolName =
         opts.toolChoice?.type === "tool" && opts.toolChoice.toolName
           ? opts.toolChoice.toolName
@@ -9551,10 +9892,13 @@ function createFinalAnswerMockModel(args: unknown): LanguageModel {
               .map((t) => t.name)
               .find((n) => n?.startsWith("think_final_answer")) ??
             "think_final_answer");
-      const input = JSON.stringify(args);
+      // `{ rawInputForTest }`: input text that need not parse.
+      const raw = (args as { rawInputForTest?: unknown } | null)
+        ?.rawInputForTest;
+      const input = typeof raw === "string" ? raw : JSON.stringify(args);
       const id = "final-answer-call";
       const stream = new ReadableStream({
-        start(controller) {
+        async start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
           controller.enqueue({ type: "tool-input-start", id, toolName });
           controller.enqueue({ type: "tool-input-delta", id, delta: input });
@@ -9565,6 +9909,10 @@ function createFinalAnswerMockModel(args: unknown): LanguageModel {
             toolName,
             input
           });
+          if (hold) {
+            hold.reached = true;
+            await hold.released;
+          }
           controller.enqueue({
             type: "finish",
             finishReason: v3FinishReason("tool-calls"),
@@ -9832,6 +10180,25 @@ export class ThinkToolsTestAgent extends Think {
     return this._beforeStepLog;
   }
 
+  private _oneStepOutput = false;
+
+  /** The next turns ask for structured output and allow one model call. */
+  async setOneStepOutputForTest(): Promise<void> {
+    this._oneStepOutput = true;
+  }
+
+  /** A wait-mode turn's status, error, and whether it has output. */
+  async runTurnStatusForTest(
+    input: string
+  ): Promise<{ status: string; error?: string; hasOutput: boolean }> {
+    const result = await this.runTurn({ input });
+    return {
+      status: result.status,
+      ...(result.error !== undefined && { error: result.error }),
+      hasOutput: (result as { output?: unknown }).output !== undefined
+    };
+  }
+
   override getModel(): LanguageModel {
     if (this._useAttachReplyAction) return createAttachReplyMockModel();
     if (this._useDurablePauseAction) {
@@ -9841,6 +10208,9 @@ export class ThinkToolsTestAgent extends Think {
     }
     if (this._repairToolCalls) {
       return createToolCallingMockModel('```json\n{"message":"repaired"}\n```');
+    }
+    if (this._invalidToolInput) {
+      return createToolCallingMockModel("not json at all");
     }
     if (
       this._echoExecuteMode === "validated-output" ||
@@ -10930,8 +11300,31 @@ export class ThinkToolsTestAgent extends Think {
     this._turnStopCondition = hasToolCall("echo");
   }
 
+  /** Stop once a step's results hold echo's output. */
+  async stopOnEchoResultForTest(): Promise<void> {
+    this._turnStopCondition = ({ steps }) =>
+      steps
+        .at(-1)
+        ?.toolResults.some((result) =>
+          String(result.output).startsWith("echo")
+        ) ?? false;
+  }
+
+  /** Stop once the steps' token usage reaches a budget. */
+  async stopOnTokenBudgetForTest(budget: number): Promise<void> {
+    this._turnStopCondition = ({ steps }) =>
+      steps.reduce((total, step) => total + (step.usage.totalTokens ?? 0), 0) >=
+      budget;
+  }
+
   private _turnStopCondition: TurnConfig["stopWhen"];
   private _repairToolCalls = false;
+  private _invalidToolInput = false;
+
+  /** The model calls echo with input that doesn't parse. */
+  async useInvalidToolInputForTest(): Promise<void> {
+    this._invalidToolInput = true;
+  }
 
   /** Enables deterministic malformed tool-call repair inside the test agent. */
   async enableToolCallRepairForTest(): Promise<void> {
@@ -10939,6 +11332,12 @@ export class ThinkToolsTestAgent extends Think {
   }
 
   override beforeTurn(ctx: TurnContext): TurnConfig | void {
+    if (this._oneStepOutput) {
+      return {
+        output: Output.object({ schema: z.object({ answer: z.string() }) }),
+        maxSteps: 1
+      };
+    }
     if (ctx.continuation && this._failContinuationBeforeStream) {
       throw new Error("continuation failed before streaming");
     }
@@ -11042,7 +11441,8 @@ export class ThinkToolsTestAgent extends Think {
             ...("toolName" in part && { toolName: part.toolName }),
             ...("input" in part && { input: part.input }),
             ...("output" in part && { output: part.output }),
-            ...("delta" in part && { delta: true })
+            ...("delta" in part && { delta: true }),
+            ...("invalid" in part && { invalid: part.invalid })
           }
         : { type: part.type }
     );
@@ -11214,6 +11614,18 @@ export class ThinkContinueOverrideTestAgent extends ThinkTestAgent {
   private _delayBeforeSuperMs = 0;
   private _forcedStatus: SaveMessagesResult["status"] | null = null;
 
+  private _continueChannels: (string | null)[] = [];
+
+  /** The channel each call to the override was given. */
+  async continueChannelsForTest(): Promise<(string | null)[]> {
+    return this._continueChannels;
+  }
+
+  /** A continuation through `runTurn` on `channel`. */
+  async runTurnContinuationOnChannelForTest(channel: string): Promise<string> {
+    return (await this.runTurn({ continuation: true, channel })).status;
+  }
+
   async configureContinueOverrideForTest(options: {
     delayBeforeSuperMs?: number;
     forcedStatus?: SaveMessagesResult["status"];
@@ -11231,6 +11643,9 @@ export class ThinkContinueOverrideTestAgent extends ThinkTestAgent {
         setTimeout(resolve, this._delayBeforeSuperMs)
       );
     }
+    this._continueChannels.push(
+      (options as { channel?: string } | undefined)?.channel ?? null
+    );
     const result = await super.continueLastTurn(body, options);
     return this._forcedStatus
       ? { ...result, status: this._forcedStatus }
@@ -11240,6 +11655,8 @@ export class ThinkContinueOverrideTestAgent extends ThinkTestAgent {
 
 /** Where {@link ThinkProgrammaticTestAgent} keeps its tool model's setup. */
 const RECOVERY_TOOL_MODEL_KEY = "test:recovery-tool-model";
+const ECHO_NEEDS_APPROVAL_KEY = "test:echo-needs-approval";
+const CLAIM_FINAL_ANSWER_KEY = "test:claim-final-answer";
 /** And how many times that model's tool ran. */
 const RECOVERY_TOOL_EXECUTIONS_KEY = "test:recovery-tool-executions";
 /** Where a test keeps the stale window it set, across a reset. */
@@ -11247,9 +11664,21 @@ const STALE_WINDOW_KEY = "test:submission-stale-ms";
 
 /** Where {@link ThinkProgrammaticTestAgent} keeps a hold across a reset. */
 const HOLD_AFTER_RESET_KEY = "test:hold-chunks-after-reset";
+const FAIL_AFTER_RESET_KEY = "test:fail-in-band-after-reset";
 
 export class ThinkProgrammaticTestAgent extends Think {
   protected static override submissionRecoveryStaleMs = 15 * 60 * 1000;
+
+  // A channel that permits one step, for a structured turn's pin.
+  override configureChannels() {
+    return {
+      brief: {
+        kind: "web" as const,
+        ingress: { transport: "websocket" as const },
+        maxTurns: 1
+      }
+    };
+  }
 
   /**
    * A test can hold the next onChatRecovery (to cut the recovery attempt
@@ -11259,6 +11688,10 @@ export class ThinkProgrammaticTestAgent extends Think {
     _ctx: ChatRecoveryContext
   ): Promise<ChatRecoveryOptions> {
     const kv = this.ctx.storage.kv;
+    // Recovery gives up and keeps the partial (`giveUpRecoveryForTest`).
+    if (kv.get<boolean>("test:give-up-recovery")) {
+      return { persist: true, continue: false };
+    }
     if (kv.get<boolean>("test:hold-recovery")) {
       kv.delete("test:hold-recovery");
       kv.put("test:recovery-held", true);
@@ -11430,6 +11863,12 @@ export class ThinkProgrammaticTestAgent extends Think {
         }
       } as unknown as LanguageModel;
     }
+    // An in-band failure kept for the isolate after a reset.
+    const failing = this.ctx.storage.kv.get<string>(FAIL_AFTER_RESET_KEY);
+    if (failing !== undefined && !this._inBandErrorResponse) {
+      this.ctx.storage.kv.delete(FAIL_AFTER_RESET_KEY);
+      this._inBandErrorResponse = { errorText: failing, textChunks: [] };
+    }
     if (this._inBandErrorResponse) {
       return createInBandErrorMockModel(
         this._inBandErrorResponse.errorText,
@@ -11437,7 +11876,11 @@ export class ThinkProgrammaticTestAgent extends Think {
       );
     }
     if (this._finalAnswerResponse !== undefined) {
-      return createFinalAnswerMockModel(this._finalAnswerResponse);
+      return createFinalAnswerMockModel(
+        this._finalAnswerResponse,
+        (call) => this._finalAnswerCalls.push(call),
+        this._chunkHold
+      );
     }
     // A hold kept for the isolate after a reset: taken once, by the first
     // model call of that isolate.
@@ -11470,12 +11913,40 @@ export class ThinkProgrammaticTestAgent extends Think {
     );
   }
 
+  /**
+   * With `claimFinalAnswerNameForTest()`, an action named as the workflow
+   * final-answer tool, which the turn's tools gain after the agent's own.
+   */
+  override getActions(): Record<string, Action> {
+    if (!this.ctx.storage.kv.get<boolean>(CLAIM_FINAL_ANSWER_KEY)) return {};
+    return {
+      think_final_answer: action({
+        name: "think_final_answer",
+        description: "The app's own tool that has the final-answer name",
+        inputSchema: z.object({}),
+        execute: async () => "the app's tool ran"
+      })
+    };
+  }
+
+  /** Turns' `beforeTurn` asks for `Output.text()`. */
+  async setBeforeTurnOutputForTest(): Promise<void> {
+    this._turnConfigForTest = { output: Output.text() };
+  }
+
+  async claimFinalAnswerNameForTest(): Promise<void> {
+    this.ctx.storage.kv.put(CLAIM_FINAL_ANSWER_KEY, true);
+  }
+
   override getTools(): ToolSet {
     if (!this._recoveryToolModelForTest()) return {};
     return {
       echo: tool({
         description: "Persist one recovery test side effect",
         inputSchema: z.object({ message: z.string() }),
+        // `echoNeedsApprovalForTest`: the call waits for an approval.
+        needsApproval: () =>
+          this.ctx.storage.kv.get<boolean>(ECHO_NEEDS_APPROVAL_KEY) === true,
         execute: ({ message }: { message: string }) => {
           // Counted in storage: the count outlives a reset.
           this.ctx.storage.kv.put(
@@ -11505,6 +11976,11 @@ export class ThinkProgrammaticTestAgent extends Think {
     this.ctx.storage.kv.put(RECOVERY_TOOL_MODEL_KEY, {
       resetAfterTool: options.resetAfterTool === true
     });
+  }
+
+  /** The tool-calling model's `echo` waits for an approval. */
+  async echoNeedsApprovalForTest(): Promise<void> {
+    this.ctx.storage.kv.put(ECHO_NEEDS_APPROVAL_KEY, true);
   }
 
   async getRecoveryToolExecutionsForTest(): Promise<number> {
@@ -11795,7 +12271,41 @@ export class ThinkProgrammaticTestAgent extends Think {
     };
   }
 
-  override async beforeTurn(ctx: TurnContext): Promise<void> {
+  private _afterToolNames: string[] = [];
+
+  override afterToolCall(ctx: ToolCallResultContext): void {
+    this._afterToolNames.push(ctx.toolName);
+  }
+
+  private _beforeToolNames: string[] = [];
+
+  override beforeToolCall(ctx: ToolCallContext): void {
+    this._beforeToolNames.push(ctx.toolName);
+  }
+
+  /** The tools `beforeToolCall` heard of, in order. */
+  async getBeforeToolNamesForTest(): Promise<string[]> {
+    return this._beforeToolNames;
+  }
+
+  /** The tools `afterToolCall` heard of, in order. */
+  async getAfterToolNamesForTest(): Promise<string[]> {
+    return this._afterToolNames;
+  }
+
+  /** Recovery gives up after a reset, keeping the partial (in storage). */
+  async giveUpRecoveryForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:give-up-recovery", true);
+  }
+
+  private _turnConfigForTest: TurnConfig | null = null;
+
+  /** Every turn's `beforeTurn` returns this config. */
+  async setTurnConfigOverride(config: TurnConfig | null): Promise<void> {
+    this._turnConfigForTest = config;
+  }
+
+  override async beforeTurn(ctx: TurnContext): Promise<TurnConfig | void> {
     const gate = this._turnGate;
     if (gate && !ctx.continuation) {
       this._turnGate = null;
@@ -11843,6 +12353,7 @@ export class ThinkProgrammaticTestAgent extends Think {
           error instanceof Error ? error.message : String(error);
       }
     }
+    return this._turnConfigForTest ?? undefined;
   }
 
   private async _runNestedAdmissionForTest(
@@ -11920,6 +12431,14 @@ export class ThinkProgrammaticTestAgent extends Think {
     after: number
   ): Promise<void> {
     this.ctx.storage.kv.put(HOLD_AFTER_RESET_KEY, { chunks, delayMs, after });
+  }
+
+  /**
+   * The model's stream fails in-band with `errorText` in the isolate after
+   * a reset. Kept in storage: the reset drops what this object holds.
+   */
+  async failInBandAfterResetForTest(errorText: string): Promise<void> {
+    this.ctx.storage.kv.put(FAIL_AFTER_RESET_KEY, errorText);
   }
 
   async holdChunksAfterForTest(after: number): Promise<void> {
@@ -12152,6 +12671,14 @@ export class ThinkProgrammaticTestAgent extends Think {
 
   // Make the next turn(s) terminate by calling the structured-output
   // `think_final_answer` tool with `args` as its arguments (issue #1685).
+  private _finalAnswerCalls: Array<{ toolChoice: unknown; tools: string[] }> =
+    [];
+
+  /** The tool choice and tool names each final-answer model call got. */
+  async getFinalAnswerCallsForTest(): Promise<string> {
+    return JSON.stringify(this._finalAnswerCalls);
+  }
+
   async setFinalAnswerResponseForTest(args: unknown): Promise<void> {
     this._finalAnswerResponse = args;
   }
@@ -12453,6 +12980,25 @@ export class ThinkProgrammaticTestAgent extends Think {
         {
           id: crypto.randomUUID(),
           role: "user" as const,
+          parts: [{ type: "text" as const, text }]
+        }
+      ],
+      options
+    );
+  }
+
+  /** A submission whose user message came in on `channel`. */
+  async testSubmitOnChannel(
+    text: string,
+    channel: string,
+    options?: { submissionId?: string; metadata?: Record<string, unknown> }
+  ): Promise<SubmitMessagesResult> {
+    return this.submitMessages(
+      [
+        {
+          id: crypto.randomUUID(),
+          role: "user" as const,
+          metadata: { channel },
           parts: [{ type: "text" as const, text }]
         }
       ],
@@ -17301,6 +17847,47 @@ export class ThinkWindowedHydrationAgent extends Think {
    * and still land: the row is updated even though `this.messages` never
    * held it.
    */
+  /**
+   * Store a reply whose client tool call waits for its result, then four
+   * ~30 KB messages after it, which push it out of the 64 KB window. Public
+   * Session writes only.
+   */
+  async seedClientCallOutsideWindowForTest(): Promise<void> {
+    await this.session.appendMessage({
+      id: "old-owner",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-client_action",
+          toolCallId: "tc-old",
+          toolName: "client_action",
+          state: "input-available",
+          input: { action: "late" }
+        }
+      ]
+    } as unknown as UIMessage);
+    for (let i = 0; i < 4; i++) {
+      await this.session.appendMessage({
+        id: `after-${i}`,
+        role: i % 2 === 0 ? "user" : "assistant",
+        parts: [{ type: "text", text: `after ${i} ${"y".repeat(30_000)}` }]
+      });
+    }
+  }
+
+  /** The stored state of tool call `toolCallId` in message `messageId`. */
+  async storedToolStateForTest(
+    messageId: string,
+    toolCallId: string
+  ): Promise<string | undefined> {
+    const stored = await this.session.getMessage(messageId);
+    const part = stored?.parts.find(
+      (candidate) =>
+        (candidate as { toolCallId?: string }).toolCallId === toolCallId
+    ) as { state?: string } | undefined;
+    return part?.state;
+  }
+
   async applyToolResultOutsideWindowForTest(): Promise<{
     inCache: boolean;
     cacheCoversPath: boolean;
@@ -18310,6 +18897,24 @@ export class ThinkRewriteContextTestAgent extends ThinkToolsTestAgent {
   override beforeTurn(ctx: TurnContext): TurnConfig | void {
     if (this._keepHistory) return { messages: ctx.messages };
     return super.beforeTurn(ctx);
+  }
+
+  private _metadataCalls: Array<{ type: string; continuation: boolean }> = [];
+
+  /** The agent's writer records each start and finish part it's given. */
+  async logMessageMetadataForTest(): Promise<void> {
+    this.messageMetadata = ({ part, continuation }) => {
+      if (part.type === "start" || part.type === "finish") {
+        this._metadataCalls.push({ type: part.type, continuation });
+      }
+      return undefined;
+    };
+  }
+
+  async getMessageMetadataCallsForTest(): Promise<
+    Array<{ type: string; continuation: boolean }>
+  > {
+    return this._metadataCalls;
   }
 
   private _hiddenReasoning = false;
