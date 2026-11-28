@@ -198,28 +198,51 @@ const CHAT_TURN_DEFINITION = "__cf_ai_chat_turn";
 
 const NO_TABS: ReadonlySet<string> = new Set();
 
-/** The classes already warned about their `continueLastTurn` override. */
-const warnedOfContinueOverride = new WeakSet<object>();
+/** Whether each class overrides `continueLastTurn`, worked out once. */
+const overridesContinue = new WeakMap<object, boolean>();
 
 /**
- * Chat recovery does not call `continueLastTurn` any more, so an override
- * written to shape recovery has no effect there: say so once per class.
+ * Whether `agentClass` (or a class between it and `AIChatAgent`) defines its
+ * own `continueLastTurn`. Asked before the class's first object is built:
+ * `Agent` then puts a wrapper of every inherited method on the class's
+ * prototype, which would read as an override.
  */
-function warnOfContinueOverride(agentClass: object, method: unknown): void {
-  if (
-    method === AIChatAgent.prototype["continueLastTurn"] ||
-    warnedOfContinueOverride.has(agentClass)
+function overridesContinueLastTurn(agentClass: { prototype: object }): boolean {
+  const known = overridesContinue.get(agentClass);
+  if (known !== undefined) return known;
+  let overridden = false;
+  for (
+    let proto: object | null = agentClass.prototype;
+    proto && proto !== AIChatAgent.prototype;
+    proto = Object.getPrototypeOf(proto)
   ) {
-    return;
+    // A parent class built before: its prototype holds wrappers by now.
+    const parent =
+      proto === agentClass.prototype
+        ? undefined
+        : overridesContinue.get(proto.constructor);
+    if (parent !== undefined) {
+      overridden = parent;
+      break;
+    }
+    if (Object.hasOwn(proto, "continueLastTurn")) {
+      overridden = true;
+      break;
+    }
   }
-  warnedOfContinueOverride.add(agentClass);
-  console.warn(
-    `[AIChatAgent] ${(agentClass as { name?: string }).name ?? "This agent"} overrides continueLastTurn(). ` +
-      "Chat recovery no longer calls it: an interrupted turn is retried or " +
-      "continued as the next attempt of its own run. Move what the override " +
-      "did for recovery into onChatRecovery(); calls you make to " +
-      "continueLastTurn() yourself still go through the override."
-  );
+  overridesContinue.set(agentClass, overridden);
+  // Chat recovery does not call `continueLastTurn` any more, so an
+  // override written to shape recovery has no effect there: said once.
+  if (overridden) {
+    console.warn(
+      `[AIChatAgent] ${(agentClass as { name?: string }).name ?? "This agent"} overrides continueLastTurn(). ` +
+        "Chat recovery no longer calls it: an interrupted turn is retried or " +
+        "continued as the next attempt of its own run. Move what the override " +
+        "did for recovery into onChatRecovery(); calls you make to " +
+        "continueLastTurn() yourself still go through the override."
+    );
+  }
+  return overridden;
 }
 
 export class AIChatAgent<
@@ -685,6 +708,8 @@ export class AIChatAgent<
   }
 
   constructor(ctx: AgentContext, env: Env) {
+    // Before `super`: the class's prototype is still as the app wrote it.
+    overridesContinueLastTurn(new.target);
     super(ctx, env);
     this.lifecycle.use(this.sessions);
     this.lifecycle.use(this.streams);
@@ -734,7 +759,6 @@ export class AIChatAgent<
 
     const _onStart = this.onStart.bind(this);
     this.onStart = async (props?: Props) => {
-      warnOfContinueOverride(this.constructor, this.continueLastTurn);
       await this._withAgentSpan(
         "load_chat_messages",
         "startup",

@@ -3233,21 +3233,22 @@ export class WaitMcpFalseAgent extends WaitMcpRecordingAgent {
   waitForMcpConnections = false as const;
 }
 
+/**
+ * The warnings about `continueLastTurn`, from every class in this isolate:
+ * one is logged before a class's first object is built, so the capture is
+ * in place from the module's start.
+ */
+const continueLastTurnWarnings: string[] = [];
+const warnAsBefore = console.warn;
+console.warn = (...args: unknown[]) => {
+  if (String(args[0]).includes("continueLastTurn")) {
+    continueLastTurnWarnings.push(String(args[0]));
+  }
+  warnAsBefore(...args);
+};
+
 /** An app written for an earlier release: it overrides `continueLastTurn`. */
 export class ContinueOverrideAgent extends AIChatAgent<Env> {
-  private readonly _warnings: string[] = [];
-
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
-    const warn = console.warn;
-    console.warn = (...args: unknown[]) => {
-      if (String(args[0]).includes("continueLastTurn")) {
-        this._warnings.push(String(args[0]));
-      }
-      warn(...args);
-    };
-  }
-
   async onChatMessage() {
     return new Response("ok", { headers: { "Content-Type": "text/plain" } });
   }
@@ -3258,8 +3259,9 @@ export class ContinueOverrideAgent extends AIChatAgent<Env> {
     return super.continueLastTurn(body);
   }
 
+  /** Every warning about `continueLastTurn` this isolate has logged. */
   getWarningsForTest(): string[] {
-    return this._warnings;
+    return continueLastTurnWarnings;
   }
 }
 
