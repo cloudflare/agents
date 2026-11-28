@@ -10180,6 +10180,25 @@ export class ThinkToolsTestAgent extends Think {
     return this._beforeStepLog;
   }
 
+  private _oneStepOutput = false;
+
+  /** The next turns ask for structured output and allow one model call. */
+  async setOneStepOutputForTest(): Promise<void> {
+    this._oneStepOutput = true;
+  }
+
+  /** A wait-mode turn's status, error, and whether it has output. */
+  async runTurnStatusForTest(
+    input: string
+  ): Promise<{ status: string; error?: string; hasOutput: boolean }> {
+    const result = await this.runTurn({ input });
+    return {
+      status: result.status,
+      ...(result.error !== undefined && { error: result.error }),
+      hasOutput: (result as { output?: unknown }).output !== undefined
+    };
+  }
+
   override getModel(): LanguageModel {
     if (this._useAttachReplyAction) return createAttachReplyMockModel();
     if (this._useDurablePauseAction) {
@@ -11313,6 +11332,12 @@ export class ThinkToolsTestAgent extends Think {
   }
 
   override beforeTurn(ctx: TurnContext): TurnConfig | void {
+    if (this._oneStepOutput) {
+      return {
+        output: Output.object({ schema: z.object({ answer: z.string() }) }),
+        maxSteps: 1
+      };
+    }
     if (ctx.continuation && this._failContinuationBeforeStream) {
       throw new Error("continuation failed before streaming");
     }
@@ -11631,6 +11656,7 @@ export class ThinkContinueOverrideTestAgent extends ThinkTestAgent {
 /** Where {@link ThinkProgrammaticTestAgent} keeps its tool model's setup. */
 const RECOVERY_TOOL_MODEL_KEY = "test:recovery-tool-model";
 const ECHO_NEEDS_APPROVAL_KEY = "test:echo-needs-approval";
+const CLAIM_FINAL_ANSWER_KEY = "test:claim-final-answer";
 /** And how many times that model's tool ran. */
 const RECOVERY_TOOL_EXECUTIONS_KEY = "test:recovery-tool-executions";
 /** Where a test keeps the stale window it set, across a reset. */
@@ -11885,6 +11911,26 @@ export class ThinkProgrammaticTestAgent extends Think {
         RECOVERY_TOOL_MODEL_KEY
       ) ?? (this._useRecoveryToolModel ? { resetAfterTool: false } : undefined)
     );
+  }
+
+  /**
+   * With `claimFinalAnswerNameForTest()`, an action named as the workflow
+   * final-answer tool, which the turn's tools gain after the agent's own.
+   */
+  override getActions(): Record<string, Action> {
+    if (!this.ctx.storage.kv.get<boolean>(CLAIM_FINAL_ANSWER_KEY)) return {};
+    return {
+      think_final_answer: action({
+        name: "think_final_answer",
+        description: "The app's own tool that has the final-answer name",
+        inputSchema: z.object({}),
+        execute: async () => "the app's tool ran"
+      })
+    };
+  }
+
+  async claimFinalAnswerNameForTest(): Promise<void> {
+    this.ctx.storage.kv.put(CLAIM_FINAL_ANSWER_KEY, true);
   }
 
   override getTools(): ToolSet {

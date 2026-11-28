@@ -2531,6 +2531,16 @@ describe("Think — beforeTurn config overrides", () => {
     );
   });
 
+  it("errors a structured turn whose step limit ends it after a tool call", async () => {
+    const agent = await freshToolAgent(
+      `bt-output-steps-${crypto.randomUUID()}`
+    );
+    await agent.setOneStepOutputForTest();
+    // The one model call calls a tool: no answer, so no output, and an error.
+    const result = await agent.runTurnStatusForTest("use the echo tool");
+    expect(result).toMatchObject({ status: "error", hasOutput: false });
+  });
+
   it("errors a wait-mode turn whose structured output does not parse (#2263)", async () => {
     const agent = await freshAgent(`bt-output-bad-${crypto.randomUUID()}`);
     await agent.setResponse("not json");

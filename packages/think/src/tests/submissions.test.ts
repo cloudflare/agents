@@ -88,6 +88,7 @@ type ThinkSubmissionTestStub = {
   releaseSubmissionStatusHookForTest(): Promise<void>;
   setProgrammaticResponseForTest(response: string): Promise<void>;
   echoNeedsApprovalForTest(): Promise<void>;
+  claimFinalAnswerNameForTest(): Promise<void>;
   useRecoveryToolModelForTest(options?: {
     resetAfterTool?: boolean;
   }): Promise<void>;
@@ -2724,6 +2725,17 @@ describe("Think durable submissions", () => {
     expect(calls[0].toolChoice).toMatchObject({
       type: "tool",
       toolName: "think_final_answer"
+    });
+  }, 30_000);
+
+  it("names the final-answer tool past an action that has its name", async () => {
+    const agent = await freshAgent();
+    await agent.claimFinalAnswerNameForTest();
+    // Its own channel's last step pins the tool; the workflow completes.
+    const calls = await finalAnswerCalls(agent, "action-claims-name", "brief");
+    expect(calls[0].toolChoice).toMatchObject({
+      type: "tool",
+      toolName: "think_final_answer_1"
     });
   }, 30_000);
 

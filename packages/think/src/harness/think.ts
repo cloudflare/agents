@@ -22,7 +22,10 @@ import {
   type ChatRecoveryContext,
   type ChatRecoveryExhaustedContext,
   type ChatRecoveryOptions,
-  classifyProviderError
+  classifyProviderError,
+  truncateOlderMessages,
+  truncateOlderToolResults,
+  truncationKeepRecent
 } from "agents/chat";
 import type {
   ChatResponseResult,
@@ -50,6 +53,7 @@ import {
   type LanguageModel,
   type LanguageModelUsage,
   type ModelMessage,
+  type Tool,
   type ToolSet,
   type TypedToolCall,
   type UIMessage,
@@ -771,6 +775,14 @@ export class Think<
             manager: () => this.mcp,
             include: () => this.includeMcpTools
           })
+        },
+        // A workflow turn's final-answer tool, last: its name is chosen
+        // against every tool the turn offers, as in Think.
+        {
+          name: "final-answer",
+          after: true,
+          extension: (ctx) =>
+            ctx.tools.transform((tools) => this.#addFinalAnswer(tools))
         }
       ],
       // Think's reserved keys, so client writes are stripped the same way.
@@ -798,7 +810,7 @@ export class Think<
         const frozen = (await this.#context?.freezeSystemPrompt()) ?? "";
         return frozen ? undefined : this.getSystemPrompt();
       },
-      tools: async () => this.#withFinalAnswer(await this.getTools()),
+      tools: () => this.getTools(),
       // The harness cuts older messages as Think does, by its step.
       truncationStep: () => this.truncationStep,
       // A turn's `beforeTurn` may set its own, as in Think.
@@ -2546,19 +2558,22 @@ export class Think<
     );
   }
 
-  /** The tools on offer, with the final-answer tool on a workflow turn. */
-  #withFinalAnswer(tools: ToolSet): ToolSet {
+  /** On a workflow turn, add the final-answer tool to the turn's tools. */
+  #addFinalAnswer(tools: {
+    has(name: string): boolean;
+    set(name: string, tool: Tool): void;
+  }): void {
     const final = this.#finalAnswer;
-    if (!final) return tools;
-    // As in Think: a tool of the app's with the name gets a suffixed one.
+    if (!final) return;
+    // As in Think: when another tool has the name, it gets a suffixed one.
     let name = THINK_FINAL_ANSWER_TOOL_NAME;
-    for (let suffix = 1; name in tools; suffix++) {
+    for (let suffix = 1; tools.has(name); suffix++) {
       name = `${THINK_FINAL_ANSWER_TOOL_NAME}_${suffix}`;
     }
     final.name = name;
-    return {
-      ...tools,
-      [name]: tool({
+    tools.set(
+      name,
+      tool({
         description:
           "Provide your final answer. The arguments MUST match the required " +
           "schema. Calling this tool ends the task — call it exactly once " +
@@ -2571,7 +2586,7 @@ export class Think<
           return "Final answer recorded.";
         }
       })
-    };
+    );
   }
 
   /** The extensions' `beforeTurn` changes, kept for the operation. */
@@ -4313,15 +4328,32 @@ export class Think<
     const after = turn.messages.slice(replyAt + 1);
     // The compacted history, then the live reply (never a stored copy of
     // it under the same id) and the call's projection after it.
-    const withLive = async (head: UIMessage[]) =>
-      convertToModelMessages(
-        [
-          ...head.filter((m) => m.id !== reply?.id),
-          ...(reply ? [reply] : []),
-          ...after
-        ],
-        { tools, ignoreIncompleteToolCalls: true }
+    // Cut as every call's history is, by the agent's `truncationStep`:
+    // older messages' text and tool results shortened, the recent ones
+    // (the live reply among them) whole.
+    const withLive = async (head: UIMessage[]) => {
+      const messages = [
+        ...head.filter((m) => m.id !== reply?.id),
+        ...(reply ? [reply] : []),
+        ...after
+      ];
+      const keepRecent = truncationKeepRecent(
+        messages.length,
+        this.truncationStep
       );
+      const cut = truncateOlderMessages(messages, {
+        keepRecent,
+        toolOutputs: false
+      }) as UIMessage[];
+      return truncateOlderToolResults(
+        await convertToModelMessages(cut, {
+          tools,
+          ignoreIncompleteToolCalls: true
+        }),
+        cut,
+        { keepRecent }
+      );
+    };
     // Once compacted, every later call of the turn sends the compacted
     // history: the harness's own transcript for the turn predates it.
     const compactedHead = own.compactedHead;

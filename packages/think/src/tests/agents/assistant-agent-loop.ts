@@ -846,6 +846,9 @@ type OverflowChatResult = {
  * toggles `contextOverflow.reactive` so a single agent can cover both the
  * recovers-and-succeeds and stays-terminal-when-off cases.
  */
+/** A tool result long enough that truncation shortens it. */
+const OLD_TOOL_OUTPUT = `old result ${"y".repeat(4000)}`;
+
 export class OverflowRecoveryTestAgent extends Think {
   compactionCount = 0;
   modelCalls = 0;
@@ -1377,6 +1380,41 @@ export class OverflowRecoveryTestAgent extends Think {
     this.alwaysOverflow = alwaysOverflow;
     this.contextOverflow = { reactive: true };
     this._model = undefined;
+  }
+
+  /**
+   * An old tool result far outside the recent window, then a turn the
+   * guard compacts (its summary covers only the first message, so the old
+   * result survives it).
+   */
+  async testProactiveWithOldToolResult(): Promise<OverflowChatResult> {
+    await this.session.appendMessage({
+      id: "old-question",
+      role: "user",
+      parts: [{ type: "text", text: "an old question" }]
+    });
+    await this.session.appendMessage({
+      id: "old-answer",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-echo",
+          toolCallId: "old-call",
+          state: "output-available",
+          input: { message: "old" },
+          output: OLD_TOOL_OUTPUT
+        } as UIMessage["parts"][number]
+      ]
+    });
+    for (let n = 0; n < 10; n++) {
+      await this.session.appendMessage({
+        id: crypto.randomUUID(),
+        role: n % 2 === 0 ? "user" : "assistant",
+        parts: [{ type: "text", text: `filler ${n}` }]
+      });
+    }
+    this._model = undefined;
+    return this.testProactiveMultiFire("use the echo tool", 1);
   }
 
   async getMessageIdsForTest(): Promise<Array<{ id: string; role: string }>> {

@@ -1055,6 +1055,25 @@ describe("Think — agentic loop", () => {
       expect(prompts[1].prompt).toContain("Today is Tuesday.");
     });
 
+    it("keeps an old tool result truncated in the compacted prompt", async () => {
+      const agent = (await getAgentByName(
+        env.OverflowRecoveryTestAgent,
+        crypto.randomUUID()
+      )) as unknown as OverflowAgent & {
+        testProactiveWithOldToolResult(): Promise<{ done: boolean }>;
+      };
+      const result = await agent.testProactiveWithOldToolResult();
+      expect(result.done).toBe(true);
+      const prompts = await agent.getProactiveStepPrompts();
+      const full = "y".repeat(4000);
+      // The old result is shortened before and after the guard compacts.
+      expect(prompts[0].prompt).toContain("old result");
+      expect(prompts[0].prompt).not.toContain(full);
+      expect(prompts[1].hasSummary).toBe(true);
+      expect(prompts[1].prompt).toContain("old result");
+      expect(prompts[1].prompt).not.toContain(full);
+    });
+
     it("keeps sending the compacted history after the guard's budget is spent", async () => {
       const agent = (await getAgentByName(
         env.OverflowRecoveryTestAgent,

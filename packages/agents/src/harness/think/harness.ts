@@ -1,6 +1,7 @@
 import {
   asSchema,
   convertToModelMessages,
+  NoOutputGeneratedError,
   readUIMessageStream,
   stepCountIs,
   streamText,
@@ -2498,6 +2499,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     /** Whether this attempt made progress the transcript does not hold. */
     let progressed = false;
     let pendingModel = true;
+    // The turn asked for structured output and its last model call ended
+    // in tool calls: the answer is owed by a call that follows.
+    let outputOwed = false;
     let started = false;
     let finish: UIMessageChunk = { type: "finish" };
     const stop = new AbortController();
@@ -2649,6 +2653,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // Parsed once the step is reported, as Think reports a step whose
           // output then fails to parse.
           let parsed: { value: unknown } | { error: unknown } | undefined;
+          outputOwed = model.output !== undefined && pendingModel;
           if (!pendingModel && model.output) {
             try {
               parsed = { value: await model.output() };
@@ -2727,6 +2732,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // The model's answer ended the turn, or it waits for a client (an
         // approval, a client tool): the host may still fail it, as Think
         // fails a structured turn whose stream ended without its answer.
+        if (action._tag === "end" && outputOwed) {
+          // As the AI SDK answers a structured call whose last step was
+          // tool calls: the turn reached its step limit before an answer.
+          throw new ModelCallError(
+            "fail",
+            new NoOutputGeneratedError({
+              message:
+                "No output generated: the turn reached its step limit after a tool call."
+            })
+          );
+        }
         if (action._tag === "end" || action._tag === "await-input") {
           try {
             await this.#options.hooks?.beforeTurnEnd?.({
@@ -2984,7 +3000,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       messageMetadata: ({ part }) => {
         const own =
           part.type === "start" && owner !== undefined ? { owner } : undefined;
-        const host = config.messageMetadata?.({ part });
+        let host = config.messageMetadata?.({ part });
+        // A reply this call continues keeps the keys it has: a `start` only
+        // adds new ones (as Think stamps a recovery continuation).
+        const kept = existing?.metadata;
+        if (host && part.type === "start" && kept && typeof kept === "object") {
+          host = Object.fromEntries(
+            Object.entries(host).filter(([key]) => !Object.hasOwn(kept, key))
+          );
+        }
         return host === undefined ? own : { ...host, ...own };
       }
     });
