@@ -350,8 +350,9 @@ after a reply is stored, use [`onChatResponse`](#onchatresponse).
 
 `saveMessages()` returns `{ requestId, status, error? }`. The `status` is
 `"completed"` when the turn ran, `"error"` when the stream reported an error,
-`"skipped"` when it was invalidated (chat cleared mid-flight), or `"aborted"`
-when an external `AbortSignal` cancelled it before completion. When `status` is
+`"skipped"` when a clear reached it, waiting or running, or when
+`onChatMessage` returned no response, or `"aborted"` when an external
+`AbortSignal` cancelled it before completion. A skipped turn keeps nothing. When `status` is
 `"error"`, `error` contains the stream error message when available.
 
 Pass `options.signal` to cancel the turn from outside. Useful for forwarding
@@ -1852,6 +1853,16 @@ when the server no longer has a record of the request.
 - [Resumable Stream Chat](https://github.com/cloudflare/agents/tree/main/examples/resumable-stream-chat) — Automatic stream resumption demo
 - [Human in the Loop Guide](https://github.com/cloudflare/agents/tree/main/guides/human-in-the-loop) — Tool approval with `needsApproval` and `onToolCall`
 - [Playground](https://github.com/cloudflare/agents/tree/main/examples/playground) — Kitchen-sink demo of all SDK features
+
+## Upgrading from `@cloudflare/ai-chat` 0.12
+
+Upgrade `agents`, `@cloudflare/ai-chat` and `@cloudflare/think` together. What changes for an app:
+
+- **Recovery is another attempt of the same turn.** A recovered `AIChatAgent` request keeps its request id and ends once; a tab no longer sees an end with `outcome: "recovering"` followed by a new request. `saveMessages()` and `continueLastTurn()` resolve once recovery has finished the turn, with how it ended.
+- **Recovery no longer calls `continueLastTurn()` or `waitUntilStable()`.** An override of either does not see or change a recovery; move that code to [`onChatRecovery`](#onchatrecovery). `chatRecovery.stableTimeoutMs` has no effect and can be removed.
+- **A turn stores its own messages.** An override of `persistMessages()` does not see a turn's writes; use [`sanitizeMessageForPersistence()`](#sanitizemessageforpersistence) to change what is stored, and [`onChatResponse`](#onchatresponse) to act after a reply is stored.
+- **A reply that finished with reasoning alone is kept** in the transcript. If your `onChatMessage` sends `this.messages` to Anthropic, leave a reply's trailing reasoning out of the request yourself, as before; see [Reasoning at the end of a reply](./client-tools-continuation.md#reasoning-at-the-end-of-a-reply).
+- **After a tool answer or an approval**, the continuation's chunks reach each tab once, live; the tab that answered is no longer also sent a replay of them.
 
 ## Related Docs
 
