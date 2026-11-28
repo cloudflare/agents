@@ -16,7 +16,31 @@ type RuntimeStub = {
   leaveReleasedExtensionForTest(): Promise<void>;
   resetIsolateForTest(): Promise<void>;
   hookFilesForTest(): Promise<string[]>;
+  hasContextBlockForTest(label: string): Promise<boolean>;
+  fetchThroughReleasedForTest(url: string): Promise<FetchResult>;
 };
+
+type FetchResult = { status?: number; body?: string; thrown?: string };
+
+type RuntimeParentStub = {
+  kidLeaveReleasedExtension(): Promise<void>;
+  kidFetchThroughReleased(url: string): Promise<FetchResult>;
+  resetIsolateForTest(): Promise<void>;
+};
+
+/** The host the released row lists passes; another is refused. */
+async function expectNetworkHosts(
+  fetchThrough: (url: string) => Promise<FetchResult>
+) {
+  const unlisted = await fetchThrough("https://unlisted.example/path");
+  expect(unlisted.status).toBe(403);
+  expect(unlisted.body).toContain("The host unlisted.example is not allowed");
+  // The listed host does not exist, so the request fails at the DNS
+  // lookup, after the bridge let it through.
+  expect((await fetchThrough("https://allowed.example/")).thrown).toContain(
+    "Network connection failed"
+  );
+}
 
 const TOOLS_CHANGED = "The tools you can call changed";
 
@@ -73,7 +97,7 @@ describe("extensions changed at run time", () => {
 });
 
 describe("Think upgraded over an extension a release loaded at run time", () => {
-  it("keeps its tool's name and its hook after a real restart", async () => {
+  it("keeps its tool's name, its hook and its context block after a real restart", async () => {
     const name = `upgrade-${crypto.randomUUID()}`;
     // A reset stub stays broken: each call takes a new one.
     const agent = async () =>
@@ -92,5 +116,37 @@ describe("Think upgraded over an extension a release loaded at run time", () => 
         "after-released_hello"
       );
     });
+    // Its manifest's block, under the label the release gave it.
+    expect(await (await agent()).hasContextBlockForTest("released_notes")).toBe(
+      true
+    );
+  });
+
+  it("enforces its network hosts after a real restart", async () => {
+    const name = `upgrade-${crypto.randomUUID()}`;
+    const agent = async () =>
+      (await getAgentByName(
+        env.ThinkExtensionRuntimeAgent,
+        name
+      )) as unknown as RuntimeStub;
+    await (await agent()).leaveReleasedExtensionForTest();
+    await (await agent()).resetIsolateForTest().catch(() => {});
+    await expectNetworkHosts(async (url) =>
+      (await agent()).fetchThroughReleasedForTest(url)
+    );
+  });
+
+  it("enforces its network hosts in a sub-agent after a real restart", async () => {
+    const name = crypto.randomUUID();
+    const parent = async () =>
+      (await getAgentByName(
+        env.ThinkExtensionRuntimeParent,
+        name
+      )) as unknown as RuntimeParentStub;
+    await (await parent()).kidLeaveReleasedExtension();
+    await (await parent()).resetIsolateForTest().catch(() => {});
+    await expectNetworkHosts(async (url) =>
+      (await parent()).kidFetchThroughReleased(url)
+    );
   });
 });

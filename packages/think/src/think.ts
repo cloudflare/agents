@@ -637,7 +637,6 @@ import {
   createThinkExtensionManager,
   loadThinkExtensions
 } from "./extensions/wiring";
-import { coreOf } from "./extensions/manager";
 import { ThinkMessengerRuntime } from "./messengers/chat-sdk";
 import { DEFAULT_MESSENGER_CONCURRENCY } from "./messengers";
 import type {
@@ -4119,7 +4118,7 @@ import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
   readonly #extensionHooks = new ThinkExtensionHooks(
     () =>
       this.extensionManager &&
-      coreOf(this.extensionManager, () => this.hookTimeout)
+      this.extensionManager.coreFor(() => this.hookTimeout)
   );
 
   /**

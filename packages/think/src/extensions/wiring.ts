@@ -12,21 +12,19 @@ import type {
   TurnConfig,
   TurnContext
 } from "../turn-types";
+
+import type { ExtensionManager as ExtensionCore } from "agents/internal";
+import { asNetworkGateway, ExtensionManager } from "./manager";
 import {
   createChunkSnapshot,
   createStepFinishSnapshot,
   createToolCallFinishSnapshot,
   createToolCallStartSnapshot,
-  createTurnContextSnapshot
-} from "./hook-proxy";
-import type { ExtensionManager as ExtensionCore } from "agents/internal";
-import {
-  asNetworkGateway,
-  ExtensionManager,
+  createTurnContextSnapshot,
   sanitizeName,
   type ReleasedHookName,
   type ReleasedHooks
-} from "./manager";
+} from "./released";
 import type { ExtensionPermissions } from "./types";
 
 /**

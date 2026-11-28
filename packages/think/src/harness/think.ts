@@ -129,7 +129,7 @@ import {
   type ThinkHostApi,
   type ThinkHostOperation
 } from "../extensions/host-api";
-import { coreOf, type ExtensionManager } from "../extensions/manager";
+import type { ExtensionManager } from "../extensions/manager";
 import {
   createThinkExtensionManager,
   loadThinkExtensions,
@@ -480,7 +480,7 @@ export class Think<
   readonly #extensionHooks = new ThinkExtensionHooks(
     () =>
       this.extensionManager &&
-      coreOf(this.extensionManager, () => this.hookTimeout)
+      this.extensionManager.coreFor(() => this.hookTimeout)
   );
 
   /** Think's opt-in fetch tools, as on Think: off unless set. */

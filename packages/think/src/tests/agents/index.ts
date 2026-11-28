@@ -74,4 +74,7 @@ export { ThinkUpgradeFrozenPromptAgent } from "./upgrade-frozen-prompt";
 export { ThinkUpgradeRecoveryIncidentAgent } from "./upgrade-recovery-incident";
 export { ThinkPrefixChangedAgent } from "./prefix-changed";
 export { ThinkHarnessActionsAgent } from "./harness-actions";
-export { ThinkExtensionRuntimeAgent } from "./extension-runtime";
+export {
+  ThinkExtensionRuntimeAgent,
+  ThinkExtensionRuntimeParent
+} from "./extension-runtime";

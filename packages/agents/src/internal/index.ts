@@ -85,6 +85,11 @@ export {
 } from "./delivery";
 export { ExtensionManager, toolsOf } from "../harness/think/extensions/manager";
 export {
+  loadInWorker,
+  type WorkerExtension,
+  type WorkerExtensionHandle
+} from "../harness/think/extensions/in-worker";
+export {
   EXTENSION_WORKER_RUNTIME,
   EXTENSION_WORKER_RUNTIME_VERSION
 } from "../harness/think/extensions/worker-runtime.generated";

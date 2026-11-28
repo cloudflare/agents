@@ -184,6 +184,10 @@
         "name": "ThinkExtensionRuntimeAgent"
       },
       {
+        "class_name": "ThinkExtensionRuntimeParent",
+        "name": "ThinkExtensionRuntimeParent"
+      },
+      {
         "class_name": "ThinkExtensionNetworkAgent",
         "name": "ThinkExtensionNetworkAgent"
       },
@@ -355,6 +359,7 @@
         "StuckThinkAgentToolChild",
         "ThinkExtensionHookAgent",
         "ThinkExtensionRuntimeAgent",
+        "ThinkExtensionRuntimeParent",
         "ThinkExtensionNetworkAgent",
         "ThinkExtensionTurnAgent",
         "ThinkExtensionTurnParent",

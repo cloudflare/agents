@@ -6,6 +6,7 @@
 
 import type { LanguageModel, ToolSet } from "ai";
 import { tool } from "ai";
+import { Agent } from "agents";
 import { z } from "zod";
 import { Think } from "../../think";
 import type { StreamCallback } from "../../think";
@@ -86,8 +87,12 @@ export class ThinkExtensionRuntimeAgent extends Think {
         name: "released",
         version: "1.0.0",
         description: "loaded by think@0.24.0",
-        permissions: { workspace: "read-write" },
-        hooks: ["afterToolCall"]
+        permissions: {
+          workspace: "read-write",
+          network: ["allowed.example"]
+        },
+        hooks: ["afterToolCall"],
+        context: [{ label: "notes", description: "Its notes" }]
       },
       source: `{
         tools: {
@@ -95,6 +100,19 @@ export class ThinkExtensionRuntimeAgent extends Think {
             description: "Greet",
             parameters: {},
             execute: async () => "hello from 0.24"
+          },
+          get: {
+            description: "Fetch a URL",
+            parameters: { url: { type: "string" } },
+            required: ["url"],
+            execute: async (args) => {
+              try {
+                const response = await fetch(args.url);
+                return { status: response.status, body: await response.text() };
+              } catch (error) {
+                return { thrown: String(error) };
+              }
+            }
           }
         },
         hooks: {
@@ -106,9 +124,25 @@ export class ThinkExtensionRuntimeAgent extends Think {
     });
   }
 
+  /** What the released extension's `get` tool answers for `url`. */
+  async fetchThroughReleasedForTest(url: string): Promise<unknown> {
+    await this.__unsafe_ensureInitialized();
+    return this.extensionManager
+      ?.getTools()
+      .released_get?.execute?.(
+        { url },
+        { toolCallId: crypto.randomUUID(), messages: [], context: undefined }
+      );
+  }
+
   /** Reset this agent's isolate, as an eviction or a deploy does. */
   async resetIsolateForTest(): Promise<void> {
     this.ctx.abort("test: forced reset");
+  }
+
+  /** Whether the agent's context has a block labelled `label`. */
+  hasContextBlockForTest(label: string): boolean {
+    return this.context.getBlock(label) !== null;
   }
 
   /** The files the released extension's hook wrote. */
@@ -238,5 +272,26 @@ export class ThinkExtensionRuntimeAgent extends Think {
         return [];
       })
     );
+  }
+}
+
+/** Holds a {@link ThinkExtensionRuntimeAgent} as a sub-agent (a facet). */
+export class ThinkExtensionRuntimeParent extends Agent<Cloudflare.Env> {
+  #kid() {
+    // `upgrade-`: the kid has only what a release loaded at run time.
+    return this.subAgent(ThinkExtensionRuntimeAgent, "upgrade-kid");
+  }
+
+  async kidLeaveReleasedExtension(): Promise<void> {
+    await (await this.#kid()).leaveReleasedExtensionForTest();
+  }
+
+  async kidFetchThroughReleased(url: string): Promise<unknown> {
+    return (await this.#kid()).fetchThroughReleasedForTest(url);
+  }
+
+  /** Reset the isolate the parent and its facet share. */
+  async resetIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: forced reset");
   }
 }
