@@ -10,8 +10,6 @@ type Stub = {
   getIncidentForTest(
     incidentId: string
   ): Promise<{ status: string; reason?: string } | null>;
-  endNextTurnBeforeReplyForTest(how: "nothing" | "throw"): Promise<void>;
-  continueLastTurnForTest(): Promise<string>;
   getOnChatMessageCallCount(): Promise<number>;
   getOnChatMessageBodies(): Promise<Array<Record<string, unknown> | undefined>>;
   setRequestContextForTest(

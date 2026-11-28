@@ -22,3 +22,31 @@ export function storableRequestContext(json: string | null): string | null {
   );
   return null;
 }
+
+/**
+ * The stored form of a request context kept by an earlier release as two
+ * JSON strings (`lastClientTools`, `lastBody`), or `null` when neither
+ * holds anything. A malformed half is dropped.
+ *
+ * @internal
+ */
+export function requestContextFromLegacy(
+  lastClientTools: string | undefined,
+  lastBody: string | undefined
+): string | null {
+  const parse = (json: string | undefined): unknown => {
+    try {
+      return json ? JSON.parse(json) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const clientTools = parse(lastClientTools);
+  const body = parse(lastBody);
+  const value: { clientTools?: unknown; body?: unknown } = {};
+  if (Array.isArray(clientTools) && clientTools.length > 0) {
+    value.clientTools = clientTools;
+  }
+  if (body && typeof body === "object") value.body = body;
+  return Object.keys(value).length > 0 ? JSON.stringify(value) : null;
+}

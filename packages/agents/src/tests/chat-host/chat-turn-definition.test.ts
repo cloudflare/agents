@@ -8,8 +8,10 @@ import {
   chatRecoveryGaveUp,
   chatTurnDefinition,
   chatTurnStreamId,
+  giveUpSealedTurn,
   runningChatTurn
 } from "../../chat/chat-host";
+import { seedTaskRun } from "../capabilities/tasks";
 import type { TaskStep } from "../../tasks/types";
 import { stashCurrentFiber } from "../../fiber-runs";
 import { TaskSettlement } from "../../tasks/settlement";
@@ -3993,5 +3995,104 @@ describe("chatTurnDefinition", () => {
       release();
       await pending;
     });
+  });
+});
+
+describe("a chat turn the memory-limit breaker seals", () => {
+  it("is given up before Tasks fails its run: the app's message, onExhausted with out_of_memory, one end", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        await instance.lifecycle.start();
+        // A turn cut off while it streamed, its run still open.
+        const cut = await instance.streams.open(chatTurnStreamId("run-1"), {
+          tag: "run-1"
+        });
+        for (const chunk of [
+          { type: "start", messageId: "a1" },
+          { type: "text-start", id: "t1" },
+          { type: "text-delta", id: "t1", delta: "Hel" }
+        ]) {
+          cut.append(chunk as never);
+        }
+        seedTaskRun(state.storage, {
+          runId: "run-1",
+          definition: "__cf_chat_turn_sealed",
+          input: { trigger: "submit-message", session: "s1" },
+          status: "running",
+          generation: "dead",
+          attempt: 2,
+          nextAt: Date.now() + 60_000,
+          retain: false
+        });
+        const exhausted: string[] = [];
+        const host: ChatHost = {
+          ...instance.host,
+          options: {
+            recovery: {
+              terminalMessage: "Sorry, that did not work.",
+              onExhausted: (context) => void exhausted.push(context.reason)
+            }
+          }
+        };
+        instance.tasks.register(
+          "__cf_chat_turn_sealed",
+          chatTurnDefinition(instance.deps, host, {
+            name: "__cf_chat_turn_sealed"
+          }),
+          {
+            onSealed: (runId) => giveUpSealedTurn(instance.deps, host, runId)
+          }
+        );
+
+        await instance.tasks.onMemoryLimit({
+          sealed: true,
+          executing: {
+            id: "task:run-1",
+            capability: "tasks",
+            fn: "wake",
+            time: Date.now() - 1_000,
+            payload: undefined,
+            retry: { maxAttempts: 1 },
+            singleflight: false,
+            exclusive: false,
+            recoveryLoop: false,
+            createdAt: Math.floor(Date.now() / 1000)
+          }
+        } as never);
+
+        expect(exhausted).toEqual(["out_of_memory"]);
+        expect(
+          instance.events.filter((event) => event.type.startsWith("chat:"))
+        ).toMatchObject([
+          {
+            type: "chat:recovery:exhausted",
+            payload: { requestId: "run-1", reason: "out_of_memory" }
+          }
+        ]);
+        expect(instance.results).toEqual([
+          {
+            requestId: "run-1",
+            status: "error",
+            error: "Sorry, that did not work.",
+            gaveUp: true,
+            messageId: "a1"
+          }
+        ]);
+        // What it streamed is stored, its stream is closed, a tab that
+        // loads later learns the end, and the run is gone.
+        const history = await instance.sessions.session("s1").getHistory();
+        expect(JSON.stringify(history)).toContain("Hel");
+        expect(
+          (await instance.streams.status(chatTurnStreamId("run-1")))?.state
+        ).not.toBe("streaming");
+        expect(recentChatTerminal(state.storage.kv, ["run-1"])).toMatchObject({
+          error: true,
+          body: "Sorry, that did not work."
+        });
+        expect(instance.tasks.peek("run-1")).toBeUndefined();
+      }
+    );
   });
 });

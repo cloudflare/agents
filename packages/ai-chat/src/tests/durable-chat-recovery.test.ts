@@ -41,10 +41,6 @@ interface ChatRecoveryTestStub {
   ): Promise<void>;
   getActiveFibers(): Promise<Array<{ id: string; name: string }>>;
   openChatTurnRunsForTest(): Promise<number>;
-  armTransientInRecoveryForTest(throwsBeforeHandoff?: number): Promise<void>;
-  throwsBeforeHandoffLeftForTest(): Promise<number>;
-  openAttemptRunsForTest(): Promise<string[]>;
-  runOpenAttemptRunsForTest(): Promise<void>;
   armHeldFailingTurnForTest(message: string): Promise<void>;
   armFailingReaderTurnForTest(
     message: string,
@@ -71,15 +67,11 @@ interface ChatRecoveryTestStub {
     Array<Array<{ name: string; description?: string }> | undefined>
   >;
   getScheduleCountForCallback(callback: string): Promise<number>;
-  getRecoveryTransportCountsForTest(
-    callback: string
-  ): Promise<{ tasks: number; schedules: number }>;
   testRecoveryDispatchHandoffForTest(options: {
     callback: "_chatRecoveryContinue" | "_chatRecoveryRetry";
     phase: "before" | "after";
   }): Promise<{ threw: boolean; tasks: number; schedules: number }>;
   getRunFiberCountForTest(): Promise<number>;
-  runAlarmForTest(): Promise<void>;
   setSimulateSupersededIsolateForTest(value: boolean): Promise<void>;
   setSimulateTransientErrorForTest(message: string | null): Promise<void>;
   getSupersededThrowsForTest(): Promise<number>;
@@ -118,29 +110,11 @@ interface ChatRecoveryTestStub {
     maxRecoveryWork?: number;
     noProgressTimeoutMs?: number;
   }): Promise<void>;
-  setShouldKeepRecoveringForTest(keepRecovering: boolean): Promise<void>;
   getChatRecoveryIncidentsForTest(): Promise<unknown[]>;
   holdNextTurnForTest(): Promise<void>;
-  holdStableWaitForTest(): Promise<void>;
   abortAllRequestsForTest(): Promise<void>;
-  isStableWaitHeldForTest(): Promise<boolean>;
-  heldTurnRequestIdForTest(): Promise<string | null>;
-  setStableWaitErrorForTest(message: string | null): Promise<void>;
-  releaseStableWaitForTest(): Promise<void>;
   isTurnHeldForTest(): Promise<boolean>;
   releaseHeldTurnForTest(): Promise<void>;
-  addAssistantMessageForTest(id: string): Promise<void>;
-  bumpRecoveryProgressForTest(): Promise<void>;
-  forwardChildStreamProgressForTest(
-    chunks: number
-  ): Promise<{ start: number; after: number }>;
-  dropAssistantMessagesForTest(): Promise<void>;
-  setRecoveryShouldThrowForTest(shouldThrow: boolean): Promise<void>;
-  enableThrowingOnExhaustedForTest(
-    maxAttempts: number,
-    terminalMessage: string
-  ): Promise<void>;
-  getOnExhaustedCallsForTest(): Promise<number>;
   beginIncidentForTest(input: {
     requestId: string;
     recoveryRootRequestId?: string | null;
@@ -153,7 +127,6 @@ interface ChatRecoveryTestStub {
     exhausted: boolean;
     reason?: string;
   }>;
-  ageIncidentForTest(incidentId: string, ms: number): Promise<void>;
   probeProgressReconnectImmunityForTest(): Promise<{
     start: number;
     afterFlush: number;
@@ -184,8 +157,6 @@ interface ChatRecoveryTestStub {
       targetMessageId?: string;
     };
   }): Promise<void>;
-  setForceStableTimeoutForTest(value: boolean): Promise<void>;
-  setPendingClientInteractionForTest(value: boolean | null): Promise<void>;
   setRequestContextForTest(
     body: Record<string, unknown> | undefined,
     clientTools: Array<{ name: string }>
@@ -212,7 +183,6 @@ interface ChatRecoveryTestStub {
     data: Record<string, unknown>,
     delaySeconds: number
   ): Promise<void>;
-  recoveryRunStepsForTest(): Promise<string[]>;
   preScheduleRecoveryContinueForTest(
     data: Record<string, unknown>
   ): Promise<void>;
@@ -223,26 +193,7 @@ interface ChatRecoveryTestStub {
     reason?: string;
   } | null>;
   getChatRecoveringForTest(): Promise<{ requestId?: string } | null>;
-  getRecoveringConnectFrameForTest(): Promise<Record<string, unknown> | null>;
-  enableExhaustedCaptureForTest(
-    maxAttempts: number,
-    terminalMessage?: string
-  ): Promise<void>;
-  getExhaustedContextsForTest(): Promise<
-    Array<{
-      recoveryRootRequestId: string;
-      recoveryKind: "retry" | "continue";
-      reason: string;
-      terminalMessage: string;
-    }>
-  >;
-  chatTurnRunsInFlightForTest(): Promise<number>;
-  backingOffChatTurnRunsForTest(): Promise<number>;
   isChatResponseDrainIdleForTest(): Promise<boolean>;
-  getPendingChatTerminalForTest(): Promise<{
-    requestId: string;
-    body: string;
-  } | null>;
   driveSuccessfulTurnForTest(): Promise<
     "completed" | "error" | "aborted" | "skipped"
   >;
@@ -278,17 +229,7 @@ interface ChatRecoveryTestStub {
       statusCode?: number;
     }
   ): Promise<"completed" | "error" | "aborted" | "skipped">;
-  getScheduledRecoveryDelayForTest(): Promise<number | null>;
   endRecoveryBackoffsForTest(): Promise<number>;
-  backingOffChatTurnRunsForTest(): Promise<number>;
-  driveFailingReaderTurnThenStopForTest(
-    message: string,
-    options?: { responseHeaders?: Record<string, string> }
-  ): Promise<{
-    status: "completed" | "error" | "aborted" | "skipped";
-    requestId: string;
-    backingOffAtStop: number;
-  }>;
   getFailingReaderCallsForTest(): Promise<number>;
   startFailingReaderTurnForTest(
     message: string,
@@ -317,9 +258,7 @@ interface ChatRecoveryTestStub {
   openChatLaneRunsForTest(): Promise<number>;
   setStashData(data: unknown): Promise<void>;
   trackRecoveryTaskKeysForTest(): Promise<void>;
-  getRecoveryTaskKeyedForTest(): Promise<boolean[]>;
   failNextIncidentBeginForTest(): Promise<void>;
-  simulateDeadAttemptForTest(incidentId: string): Promise<void>;
   runRecoveryCallbackForTest(
     callback: "_chatRecoveryContinue" | "_chatRecoveryRetry",
     data: Record<string, unknown>

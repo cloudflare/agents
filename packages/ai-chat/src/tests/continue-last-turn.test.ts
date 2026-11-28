@@ -62,7 +62,6 @@ interface ChatRecoveryTestStub {
     incidentId?: string;
     originalRequestId?: string;
   }): Promise<void>;
-  throwFromNextTurnForTest(message: string | null): Promise<void>;
   seedIncidentForTest(incident: Record<string, unknown>): Promise<void>;
   getChatRecoveryIncidentsForTest(): Promise<unknown[]>;
   probeToolCallDurabilityForTest(): Promise<{

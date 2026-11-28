@@ -19,17 +19,6 @@ interface ChatTestStub {
       recoveryRootRequestId: string;
     }>
   >;
-  enableExhaustedCaptureForTest(maxAttempts: number): Promise<void>;
-  getExhaustedContextsForTest(): Promise<
-    Array<{
-      recoveryRootRequestId: string;
-      terminalMessage: string;
-      partialText: string;
-      reason: string;
-      streamId: string;
-      createdAt: number;
-    }>
-  >;
   waitForIdleForTest(): Promise<void>;
   persistMessages(messages: unknown[]): Promise<void>;
   callContinueLastTurn(
@@ -63,7 +52,6 @@ interface ChatTestStub {
     maxAttempts?: number;
     terminalMessage?: string;
   }): Promise<void>;
-  readProgressMarkerForTest(): Promise<number>;
   seedIncidentForTest(incident: {
     incidentId: string;
     requestId: string;

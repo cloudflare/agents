@@ -58,9 +58,6 @@ type ParentStub = DurableObjectStub & {
     runId?: string
   ): Promise<RunAgentToolResult>;
   getEventsForTest(): Promise<AgentToolEventMessage[]>;
-  getFinishesForTest(): Promise<
-    { run: AgentToolRunInfo; result: AgentToolLifecycleResult }[]
-  >;
   reconcileCompletedChildForTest(
     input: {
       prompt: string;

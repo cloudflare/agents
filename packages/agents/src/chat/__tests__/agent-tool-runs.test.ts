@@ -6,9 +6,9 @@ import {
   createAgentToolRunStore,
   type AgentToolRunTerminal
 } from "../agent-tool-run-store";
+import { abortReasonText } from "../turn-stop";
 import {
   AgentToolRuns,
-  abortReasonText,
   agentToolRunOutcome,
   type AgentToolStreams,
   type AgentToolTurnResult

@@ -9,7 +9,7 @@
  * `@cloudflare/think`, not a public API.
  */
 
-import type { UIMessage } from "ai";
+import type { UIMessage, UIMessageChunk } from "ai";
 import type {
   AgentToolMilestone,
   AgentToolProgressSnapshot,
@@ -20,8 +20,10 @@ import { StreamNotFoundError } from "../streams/errors";
 import { REPLAY_PAGE_BYTES, utf8Length } from "../internal/platform-limits";
 import type { TaskJson } from "../tasks/types";
 import { cancelTurn, submitTurn, type ChatLane } from "./chat-functions";
+import { AgentToolProgressEmitter } from "./agent-tools";
 import {
   chatTurnStreamId,
+  liveTurnsOf,
   type ChatDeps,
   type ChatTurnResult
 } from "./chat-host";
@@ -640,4 +642,228 @@ export function cancelAgentToolTurn(
     deps.tasks.patchMetadata(id, "agentTool", { cancelled: reason });
   }
   return cancelTurn(deps, id, reason);
+}
+
+/**
+ * `reportProgress` for the agent-tool run whose turn runs now (`running`
+ * names it): frames coalesced as the release did, kept on the run's
+ * metadata and put on its live reply, so a parent following it and the
+ * agent's tabs see them as they come.
+ */
+export function agentToolProgressEmitter(
+  deps: () => ChatDeps,
+  running: () => string | null
+): AgentToolProgressEmitter {
+  return new AgentToolProgressEmitter({
+    resolveActiveRun: () => {
+      const requestId = running();
+      if (!requestId) return null;
+      const meta = agentToolTurnOf(deps(), requestId);
+      return meta ? { runId: meta.runId, requestId } : null;
+    },
+    broadcast: (_requestId, body) => {
+      liveTurnsOf(deps().streams)
+        .get(deps().session ?? "")
+        ?.inject(JSON.parse(body) as UIMessageChunk);
+    },
+    persistSnapshot: (runId, snapshot, at) => {
+      recordAgentToolProgress(deps(), agentToolTurnId(runId), {
+        kind: "progress",
+        snapshot: { ...snapshot, at }
+      });
+    },
+    persistMilestone: (runId, name, data, at) => {
+      const id = agentToolTurnId(runId);
+      const fields = (
+        deps().tasks.peek(id)?.metadata as
+          | { agentTool?: Record<string, unknown> }
+          | undefined
+      )?.agentTool;
+      const sequence = Object.keys(fields ?? {}).filter((key) =>
+        key.startsWith("milestone:")
+      ).length;
+      recordAgentToolProgress(deps(), id, {
+        kind: "milestone",
+        milestone: {
+          name,
+          sequence,
+          at,
+          ...(data !== undefined && { data })
+        } as AgentToolMilestone
+      });
+      return sequence;
+    }
+  });
+}
+
+/**
+ * The messages run `runId`'s output is made from: from its input message
+ * on (a turn that ended while it was queued is not the run's), else what
+ * came after the newest message when it was submitted.
+ */
+export function agentToolRunMessages<TMessage extends { id: string }>(
+  messages: readonly TMessage[],
+  meta: { startMessageId: string | null; inputMessageId?: string } | undefined
+): TMessage[] {
+  const inputAt = meta?.inputMessageId
+    ? messages.findIndex((m) => m.id === meta.inputMessageId)
+    : -1;
+  const start = meta?.startMessageId
+    ? messages.findIndex((m) => m.id === meta.startMessageId)
+    : -1;
+  return inputAt >= 0 ? messages.slice(inputAt) : messages.slice(start + 1);
+}
+
+/**
+ * Tails of agent-tool turns that were asked for before the turn opened its
+ * stream: the turn's first frame to the agent's tabs wakes them.
+ */
+export class AgentToolTails {
+  /** Tails waiting for a turn's stream to open, by the turn's id. */
+  readonly #waits = new Map<string, Set<() => void>>();
+
+  /** Whether each streaming agent-tool turn's run is terminal-only. */
+  readonly #terminalOnly = new Map<string, boolean>();
+
+  /** Whether any tail waits (the agent's frames are then watched). */
+  get waiting(): boolean {
+    return this.#waits.size > 0;
+  }
+
+  /**
+   * A frame the agent is about to send its tabs. An agent-tool turn's frame
+   * wakes the tails waiting for that turn's stream, and a chunk of a
+   * terminal-only run is not for the agent's tabs (`"suppress"`).
+   */
+  frame(deps: ChatDeps, msg: string): "suppress" | "send" {
+    let frame: { type?: unknown; id?: unknown; done?: unknown };
+    try {
+      frame = JSON.parse(msg) as typeof frame;
+    } catch {
+      return "send";
+    }
+    if (
+      frame.type !== "cf_agent_use_chat_response" ||
+      typeof frame.id !== "string"
+    ) {
+      return "send";
+    }
+    const waiting = this.#waits.get(frame.id);
+    if (waiting) {
+      this.#waits.delete(frame.id);
+      for (const wake of waiting) wake();
+    }
+    // The end is for the tabs; the turn is forgotten with it.
+    if (frame.done === true) {
+      this.#terminalOnly.delete(frame.id);
+      return "send";
+    }
+    // One read of the run for all its chunks, not one per chunk.
+    let terminalOnly = this.#terminalOnly.get(frame.id);
+    if (terminalOnly === undefined) {
+      terminalOnly = agentToolTurnOf(deps, frame.id)?.terminalOnly === true;
+      this.#terminalOnly.set(frame.id, terminalOnly);
+    }
+    return terminalOnly ? "suppress" : "send";
+  }
+
+  /**
+   * Run `runId`'s tail. Returned at once, so the parent's deadlines apply
+   * from here: a turn that has not opened its stream is waited for in the
+   * first read.
+   */
+  async tail(
+    deps: ChatDeps,
+    runId: string,
+    options?: { afterSequence?: number; signal?: AbortSignal },
+    /** How the run's stored chunks are read (the host's own method). */
+    chunks: (options: {
+      afterSequence?: number;
+    }) => Promise<AgentToolStoredChunk[]> = (page) =>
+      agentToolTurnChunks(deps, runId, page)
+  ): Promise<ReadableStream<Uint8Array>> {
+    const tail = await tailAgentToolTurn(deps, runId, options);
+    if (tail) return tail;
+    let inner: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    return new ReadableStream<Uint8Array>({
+      pull: async (controller) => {
+        inner ??= (
+          await this.#onceOpen(deps, runId, options, chunks)
+        ).getReader();
+        const next = await inner.read();
+        if (next.done) controller.close();
+        else controller.enqueue(next.value);
+      },
+      cancel: async (reason) => {
+        await inner?.cancel(reason);
+      }
+    });
+  }
+
+  /**
+   * Run `runId`'s tail once its turn has opened its stream (its first frame
+   * wakes the wait), or the chunks it has when it ended or was stopped.
+   */
+  async #onceOpen(
+    deps: ChatDeps,
+    runId: string,
+    options: { afterSequence?: number; signal?: AbortSignal } | undefined,
+    chunks: (options: {
+      afterSequence?: number;
+    }) => Promise<AgentToolStoredChunk[]>
+  ): Promise<ReadableStream<Uint8Array>> {
+    const id = agentToolTurnId(runId);
+    const open = () => {
+      const status = deps.tasks.peek(id)?.status;
+      return status === "pending" || status === "running";
+    };
+    if (open() && !options?.signal?.aborted) {
+      let wake!: () => void;
+      const started = new Promise<void>((resolve) => (wake = resolve));
+      const waits = this.#waits.get(id) ?? new Set();
+      waits.add(wake);
+      this.#waits.set(id, waits);
+      const stopped = new Promise<void>((resolve) =>
+        options?.signal?.addEventListener("abort", () => resolve(), {
+          once: true
+        })
+      );
+      try {
+        await Promise.race([
+          started,
+          deps.tasks.wait(id).then(() => {}),
+          stopped
+        ]);
+      } finally {
+        waits.delete(wake);
+        if (waits.size === 0 && this.#waits.get(id) === waits) {
+          this.#waits.delete(id);
+        }
+      }
+      if (!options?.signal?.aborted) {
+        const tail = await tailAgentToolTurn(deps, runId, options);
+        if (tail) return tail;
+      }
+    }
+    // Not streaming: the chunks there are, page by page, then the end.
+    const encoder = new TextEncoder();
+    let after = options?.afterSequence;
+    return new ReadableStream<Uint8Array>({
+      pull: async (controller) => {
+        const page = await chunks({
+          ...(after !== undefined && { afterSequence: after })
+        });
+        if (page.length === 0) {
+          controller.close();
+          return;
+        }
+        after = page[page.length - 1].sequence;
+        controller.enqueue(
+          encoder.encode(
+            page.map((chunk) => `${JSON.stringify(chunk)}\n`).join("")
+          )
+        );
+      }
+    });
+  }
 }

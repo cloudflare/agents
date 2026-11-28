@@ -18,11 +18,9 @@ type AdmissionStub = {
   getAdmissionsForTest(): Promise<
     Array<{ requestId: string; stopped: boolean }>
   >;
-  seedAdmissionForTest(requestId: string, messageIds: string[]): Promise<void>;
   seedQueuedRequestForTest(requestId: string): Promise<void>;
   turnInNextOnStartForTest(): Promise<void>;
   getTranscriptsSeenForTest(): Promise<string[][]>;
-  getIncidentsForTest(): Promise<string[]>;
   ageAdmissionsForTest(ms: number): Promise<void>;
   waitUntilStableForTest(): Promise<boolean>;
   waitForIdleForTest(): Promise<unknown>;

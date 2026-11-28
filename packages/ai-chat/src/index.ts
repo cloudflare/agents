@@ -1,15 +1,6 @@
-import type {
-  UIMessage,
-  UIMessageChunk,
-  GenerateTextOnFinishCallback,
-  TextUIPart,
-  ToolSet
-} from "ai";
-import { FIBER_TASK } from "agents/internal";
+import type { UIMessage, GenerateTextOnFinishCallback, ToolSet } from "ai";
 import {
   Agent,
-  isPlatformTransientError,
-  __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   type AgentToolEventDelivery,
   type AgentToolLifecycleResult,
   type AgentToolMilestone,
@@ -24,9 +15,21 @@ import {
   type WSMessage
 } from "agents";
 import type { ObservabilityEvent } from "agents/observability";
-import type { TaskJson } from "agents/tasks";
 
 import { MessageType, type OutgoingMessage } from "./types";
+import {
+  AgentToolChild,
+  DetachedNews,
+  detachedCompletionText,
+  detachedMilestoneText,
+  latestAssistantText
+} from "./agent-tools";
+import { TurnHost } from "./turn-host";
+import {
+  ReleasedRows,
+  type ChatRecoveryContinueData,
+  type ChatRecoveryRetryData
+} from "./released-rows";
 import { autoTransformMessages } from "./ai-chat-v5-migration";
 import {
   LEGACY_MESSAGES_TABLE,
@@ -39,72 +42,33 @@ import {
   transcriptJson
 } from "./transcript";
 import {
-  classifyProviderError,
-  reconcileOrphanPartial,
   CHAT_REQUEST_CONTEXT_KEY,
-  CHAT_RECOVERY_INCIDENT_KEY_PREFIX,
-  planInterruptedTurn,
-  requestContextFromLegacy,
-  storableRequestContext,
-  interruptedToolPartAsError,
-  isReplayChunk,
-  unwrapChatFiberSnapshot,
-  CHAT_LAST_TERMINAL_KEY,
-  recordRecentChatTerminal,
-  type ChatTerminalRecord,
-  type OrphanPersistStore
+  interruptedToolPartAsError
 } from "agents/chat";
 import {
   sendIfOpen,
-  AgentToolProgressEmitter,
-  abortReasonText,
-  agentToolTurnChunks,
-  agentToolTurnId,
-  agentToolTurnOf,
-  cancelAgentToolTurn,
-  carryForwardAgentToolRuns,
-  inspectAgentToolTurn,
-  liveTurnsOf,
-  recordAgentToolProgress,
-  progressCreditOf,
   reclaimAgentToolStreams,
-  RELEASED_AI_CHAT_AGENT_TOOL_TABLES,
-  releasedAgentToolRunOfRequest,
-  releasedAgentToolRunWaiting,
-  startAgentToolTurn,
-  tailAgentToolTurn,
-  clientResolvableToolNames,
-  settleInterruptedReply,
-  type MessagePart
+  clientResolvableToolNames
 } from "agents/chat";
 import {
   ChatFrames,
   createChatStreams,
   truncateProviderToolPayloads
 } from "agents/chat";
-import { ReplyStreams } from "agents/chat";
 import type { Streams } from "agents/streams";
 import { Sessions, type Session } from "agents/sessions";
 import {
   CHAT_RECOVERY_TASK_NAME,
   broadcastReachesUnlistedSockets,
-  type ChatRecoveryAttemptInput,
-  type ChatRecoveryTaskHooks,
-  createChatRecoveryTaskDefinition,
-  createChatTurnTaskDefinition,
   runAppStart,
   clearRecentChatTerminals,
   storedAsFacet
 } from "agents/chat";
 import { type ClientToolSchema } from "agents/chat";
 import {
-  resolveChatRecoveryConfig,
-  isTurnStopped,
   clearChatTerminal,
   buildChatRecoveringFrame,
-  setChatRecovering,
-  isDurableObjectResetError,
-  type ResolvedRecoveryStream
+  setChatRecovering
 } from "agents/chat";
 import type {
   ChatResponseResult,
@@ -125,16 +89,14 @@ import {
   hasPendingToolInteraction,
   chatDispatch,
   stopAllTurns,
-  submitTurn,
   chatTurnDefinition,
+  giveUpSealedTurn,
   clearChat,
   parseProtocolMessage,
   type ChatArrival,
   type ChatDeps,
-  type ChatHost,
   type ChatLane,
-  type ChatTurnInput,
-  type ChatTurnResult
+  type ChatTurnInput
 } from "agents/chat";
 
 // Re-export lifecycle types from the shared chat toolkit so existing
@@ -154,81 +116,7 @@ export type {
   SkippedTurnReason
 } from "agents/chat";
 
-type ChatRecoveryRetryData = {
-  targetUserId?: string;
-  originalRequestId?: string;
-  originMessageIds?: string[];
-  incidentId?: string;
-  lastBody?: Record<string, unknown> | null;
-  lastClientTools?: ClientToolSchema[] | null;
-};
-
-type ChatRecoveryContinueData = {
-  targetAssistantId?: string;
-  originalRequestId?: string;
-  originMessageIds?: string[];
-  incidentId?: string;
-  lastBody?: Record<string, unknown> | null;
-  lastClientTools?: ClientToolSchema[] | null;
-};
-
-// `ChatRecoveryIncident` / `ChatRecoveryKind` / `CHAT_RECOVERY_INCIDENT_KEY_PREFIX`
-// are the canonical shared symbols from `agents/chat` (imported above); the
-// persisted incident shape and key prefix are owned by the engine package so
-// both consumers round-trip the same record across the deploy that ships them.
-
-// The monotonic forward-progress marker the recovery budget keys off is
-// derived from the stream log (`ReplyStreams.progressMarker`): durably
-// flushed segments, folded into a retired total as their rows are deleted.
-// Nothing is written per chunk. The pre-derivation KV counter
-// (`CHAT_RECOVERY_PROGRESS_KEY`) is read once per isolate and seeded into the
-// marker, so it is never read lower than an in-flight incident recorded.
-// Recovery budget defaults (maxAttempts, maxRecoveryWork, stableTimeoutMs,
-// terminalMessage, noProgressTimeoutMs, alarm debounce) now live in the shared
-// incident engine (agents/chat) and are applied by `resolveChatRecoveryConfig`
-// / `evaluateChatRecoveryIncident`. See design/rfc-chat-recovery-foundation.md.
-// Auto-continuation barrier (#1649/#1650): when the model emits parallel tool
-// calls, the client answers each one independently and sends a tool result with
-// `autoContinue` per result. A fast tool's result must NOT trigger inference
-// while a slower sibling is still `input-available` — that feeds the provider
-// an incomplete tool-result set. The barrier is event-driven (converged onto
-// `@cloudflare/think`'s model): we only fire the continuation once the leaf
-// step's batch is fully answered, re-arming on each applied result and on stream
-// finalize, with NO orphan timeout — an incomplete batch simply never
-// auto-continues until it completes (a later user turn / chat recovery repairs
-// the transcript). See design/rfc-chat-recovery-foundation.md.
-// (Stable-state retry delay `CHAT_RECOVERY_STABLE_RETRY_DELAY_SECONDS` now lives
-// in agents/chat; the reschedule that consumes it is owned by the shared engine.
-// The recovering-flag key/TTL and the terminal-record key now live in agents/chat
-// too — the durable recovery UX is driven via the shared `setChatRecovering` /
-// `buildChatRecoveringFrame` / `recordChatTerminal` helpers — and the incident
-// sweep via the shared `sweepStaleChatRecoveryIncidents` helper.)
-// (N9 throttle now lives in the shared engine as `AgentToolStreamProgressThrottle`
-// / `AGENT_TOOL_STREAM_PROGRESS_BUMP_THROTTLE_MS`; the stream-cleanup delay and
-// The `sendIfOpen` / `isWebSocketClosedSendError` WS send
-// guard is shared via agents/chat.)
-
-/**
- * What framework code can pass to the turn behind `saveMessages` on top of
- * the public options. `saveMessages` hands its options object through as it
- * got it, so these reach the turn through a subclass's override too.
- */
-type ProgrammaticTurnOptions = SaveMessagesOptions & {
-  shouldApplyMessages?: () => boolean | Promise<boolean>;
-  body?: Record<string, unknown> | null;
-  clientTools?: ClientToolSchema[] | null;
-};
-
 export type ChatMessage = UIMessage;
-
-/**
- * Whether a response-reader error is a platform transient that bounded chat
- * recovery can retry. A deploy or storage reset is excluded: the isolate is
- * going away, and the restart's own recovery owns the turn.
- */
-function isRecoverableStreamReadError(error: unknown): boolean {
-  return isPlatformTransientError(error) && !isDurableObjectResetError(error);
-}
 
 /**
  * Schema for a client-defined tool sent from the browser.
@@ -306,21 +194,15 @@ export { createToolsFromClientSchemas } from "agents/chat";
  * @template Env Environment type containing bindings
  */
 /** The chat module's turn definition, as AIChatAgent registers it. */
-/** The least time between two progress credits from agent-tool children. */
-const AGENT_TOOL_PROGRESS_CREDIT_MS = 5_000;
-
 const CHAT_TURN_DEFINITION = "__cf_ai_chat_turn";
+
+const NO_TABS: ReadonlySet<string> = new Set();
 
 export class AIChatAgent<
   Env extends Cloudflare.Env = Cloudflare.Env,
   State = unknown,
   Props extends object = object
 > extends Agent<Env, State, Props> {
-  /**
-   * Registry of per-request AbortControllers.
-   * Used to propagate cancellation signals for any external calls made by the agent.
-   */
-
   /** Durable chat history for this Agent (lifts the pre-Sessions table). */
   readonly sessions = new Sessions({
     legacyFlatMessages: {
@@ -388,42 +270,42 @@ export class AIChatAgent<
    */
   chatStreamStallTimeoutMs = 0;
 
-  /** Shared admission policy state for overlapping submit-message requests. */
-
-  /**
-   * Set of connection IDs that are pending stream resume.
-   * These connections have received CF_AGENT_STREAM_RESUMING but haven't sent ACK yet.
-   * They should be excluded from live stream broadcasts until they ACK.
-   * @internal
-   */
-  private _pendingResumeConnections: Set<string> = new Set();
-
-  /**
-   * The reply streams a release left (its stream tables, a stream cut off
-   * mid-reply): read only to carry that release's turn onto the chat's lane.
-   * Every turn since writes the chat module's stream.
-   */
-  private readonly _releasedStreams = new ReplyStreams({
-    streamStarted: () => {},
-    streamEnded: () => {},
-    originMessageIds: () => undefined,
-    transaction: (fn) => this.ctx.storage.transactionSync(fn)
-  });
-
   /** Where every chat frame to tabs goes out (the shared `ChatFrames`). */
-  private readonly _frames = new ChatFrames({
+  private readonly _frames: ChatFrames = new ChatFrames({
     broadcast: (message, without) => this.broadcast(message, without),
     connections: () => this.getConnections(),
     reachesUnlisted: () => broadcastReachesUnlistedSockets(this),
     observed: () =>
-      this._agentToolTailWaits.size > 0 ||
+      this._agentTool.tails.waiting ||
       this.broadcast !== AIChatAgent.prototype.broadcast,
     kv: this.ctx.storage.kv,
-    resuming: this._pendingResumeConnections,
+    // No tab is held back from a broadcast: the chat module offers a tab
+    // its stream itself.
+    resuming: NO_TABS,
     // Turns name their messages on their own frames (the chat module).
     storedOriginIds: () => undefined,
     recoveryOriginIds: () => undefined,
     clientView: (messages) => this._clientView(messages)
+  });
+
+  /** Rows a release before the chat module left, and their carry. */
+  private readonly _released: ReleasedRows = new ReleasedRows({
+    storage: this.ctx.storage,
+    tasks: this.tasks,
+    session: this.#session,
+    definition: CHAT_TURN_DEFINITION,
+    fiberName: (this.constructor as typeof AIChatAgent).CHAT_FIBER_NAME,
+    deps: () => this._chatDeps(),
+    lane: () => this._chatLane(),
+    frames: this._frames,
+    messages: () => this.messages,
+    persistMessages: (messages) => this.persistMessages(messages),
+    requestContext: () => this._requestContextNow(),
+    repairInterruptedToolPart: (part) => this.repairInterruptedToolPart(part),
+    onChatRecovery: (context) => this.onChatRecovery(context),
+    recoveryConfig: () => this.chatRecovery,
+    setRecovering: (active) => this._setChatRecovering(active),
+    isFacet: () => (this as unknown as { _isFacet?: boolean })._isFacet === true
   });
 
   /**
@@ -437,69 +319,36 @@ export class AIChatAgent<
     return chatClientView(this.tasks, CHAT_TURN_DEFINITION, "", messages);
   }
 
-  /**
-   * `reportProgress`: frames coalesced as the release did, kept on the run's
-   * metadata and put on its live reply, so a parent following it and this
-   * agent's tabs see them as they come.
-   */
-  private readonly _agentToolProgress = new AgentToolProgressEmitter({
-    resolveActiveRun: () => {
-      const requestId = this._runningChatTurn();
-      if (!requestId) return null;
-      const meta = agentToolTurnOf(this._chatDeps(), requestId);
-      return meta ? { runId: meta.runId, requestId } : null;
-    },
-    broadcast: (_requestId, body) => {
-      liveTurnsOf(this.streams)
-        .get(this._chatDeps().session ?? "")
-        ?.inject(JSON.parse(body) as UIMessageChunk);
-    },
-    persistSnapshot: (runId, snapshot, at) => {
-      recordAgentToolProgress(this._chatDeps(), agentToolTurnId(runId), {
-        kind: "progress",
-        snapshot: { ...snapshot, at }
-      });
-    },
-    persistMilestone: (runId, name, data, at) => {
-      const id = agentToolTurnId(runId);
-      const fields = (
-        this.tasks.peek(id)?.metadata as
-          | { agentTool?: Record<string, unknown> }
-          | undefined
-      )?.agentTool;
-      const sequence = Object.keys(fields ?? {}).filter((key) =>
-        key.startsWith("milestone:")
-      ).length;
-      recordAgentToolProgress(this._chatDeps(), id, {
-        kind: "milestone",
-        milestone: {
-          name,
-          sequence,
-          at,
-          ...(data !== undefined && { data })
-        } as AgentToolMilestone
-      });
-      return sequence;
-    }
+  /** This agent's runs as an agent tool of a parent. */
+  private readonly _agentTool: AgentToolChild = new AgentToolChild({
+    deps: () => this._chatDeps(),
+    lane: () => this._chatLane(),
+    messages: () => this.messages,
+    openTurns: () => this._openChatTurns(),
+    holdForStop: (settled) => this._holdForStop(settled),
+    sql: this.ctx.storage.sql,
+    inspectRun: (runId) => this.inspectAgentToolRun(runId),
+    chunksOf: (runId, options) => this.getAgentToolChunks(runId, options),
+    carried: () => this._released.agentToolCarry(),
+    formatInput: (input, request) => this.formatAgentToolInput(input, request),
+    output: (request, messages) => this.getAgentToolOutput(request, messages),
+    summary: (request, output, messages) =>
+      this.getAgentToolSummary(request, output, messages)
   });
 
-  /**
-   * Tails waiting for an agent-tool turn's stream to open, by the turn's
-   * id: its first frame wakes them.
-   */
-  private readonly _agentToolTailWaits = new Map<string, Set<() => void>>();
-
-  /**
-   * The input of each agent-tool run started in this isolate, as it was
-   * passed (its output hook gets it so), until its turn ends.
-   */
-  private readonly _agentToolInputs = new Map<string, unknown>();
-
-  /** The released agent-tool run tables carried forward (reads await it). */
-  private _agentToolRunsCarried: Promise<void> | undefined;
-
-  /** When the running turn was last credited for its agent-tool child. */
-  private _lastProgressCreditAt = 0;
+  /** The news of this agent's detached runs, put into its chat. */
+  private readonly _detached: DetachedNews = new DetachedNews({
+    agent: this as unknown as Agent<Cloudflare.Env>,
+    deps: () => this._chatDeps(),
+    lane: () => this._chatLane(),
+    messages: () => this.messages,
+    openTurns: () => this._openChatTurns(),
+    holdForStop: (settled) => this._holdForStop(settled),
+    keepAliveWhile: (fn) => this.keepAliveWhile(fn),
+    wait: (runId) => this.tasks.wait(runId),
+    persistMessages: (messages) => this.persistMessages(messages),
+    serverTurn: (input) => this._turns.serverTurn(input)
+  });
 
   /**
    * An agent-tool child this agent's turn waits on streamed: that counts as
@@ -507,224 +356,7 @@ export class AIChatAgent<
    * the child works. At most one credit per 5 s, as released.
    */
   protected override async _onAgentToolStreamProgress(): Promise<void> {
-    const now = Date.now();
-    if (now - this._lastProgressCreditAt < AGENT_TOOL_PROGRESS_CREDIT_MS)
-      return;
-    const requestId = this._runningChatTurn();
-    if (!requestId) return;
-    this._lastProgressCreditAt = now;
-    this.tasks.patchMetadata(requestId, "chat", {
-      progressCredit: progressCreditOf(this._chatDeps(), requestId) + 1
-    });
-  }
-
-  /** The chat turn running now, if any. */
-  private _runningChatTurn(): string | null {
-    return (
-      this._openChatTurns().find((run) => run.status === "running")?.runId ??
-      null
-    );
-  }
-
-  /**
-   * The upgrade from a released version: each step turns rows that version
-   * kept into the chat module's own, and drops them. Runs in the
-   * constructor, before the Tasks capability starts runs, so a run it
-   * creates is there when the lane is drained. Each step is cheap when it
-   * has nothing to do (one read that finds no table or no row).
-   */
-  private _upgradeReleasedRows(): void {
-    // ai-chat 0.12.x: `cf_ai_chat_request_context` → the session value.
-    this._restoreRequestContext();
-    // ai-chat 0.12.x: the last turn that ended in an error → the recent
-    // terminals, which a tab that loads afterwards is told from.
-    this._carryLastTerminal();
-    // ai-chat 0.12.x: a turn left cut off (fiber row, incident, recovery
-    // runs, stream rows) → a chat-turn run under its request id
-    // (turn-task's step goes here).
-    // ai-chat 0.12.x: the agent-tool run tables → chat-turn runs
-    // `agent-tool:<runId>`, then the tables are dropped.
-    this._agentToolRunsCarried = this._carryForwardAgentToolChildRuns();
-  }
-
-  /**
-   * The carry-forward of the released run tables, finished. A carry that
-   * failed is logged, not thrown at every read: the runs it carried read
-   * as they are.
-   */
-  private async _agentToolCarry(): Promise<void> {
-    try {
-      await this._agentToolRunsCarried;
-    } catch (error) {
-      console.error(
-        "[AIChatAgent] agent-tool runs carry-forward failed",
-        error
-      );
-    }
-  }
-
-  /** The agent-tool runs a released version kept, onto this version's runs. */
-  private async _carryForwardAgentToolChildRuns(): Promise<void> {
-    await carryForwardAgentToolRuns(
-      this._chatDeps(),
-      this.ctx.storage.sql,
-      RELEASED_AI_CHAT_AGENT_TOOL_TABLES,
-      CHAT_TURN_DEFINITION,
-      (requestId) => this._releasedTurnWaits(requestId),
-      // A sub-agent (a facet) empties them; only a root drops them.
-      () => !this._isFacetForCarry()
-    );
-  }
-
-  private _carryLastTerminal(): void {
-    const kv = this.ctx.storage.kv;
-    const last = kv.get<ChatTerminalRecord>(CHAT_LAST_TERMINAL_KEY);
-    if (last === undefined) return;
-    recordRecentChatTerminal(kv, {
-      id: last.requestId,
-      body: last.body,
-      done: true,
-      error: true,
-      ...(last.messageIds && { messageIds: last.messageIds })
-    });
-    kv.delete(CHAT_LAST_TERMINAL_KEY);
-  }
-
-  /** Whether this agent runs as a facet (a sub-agent). */
-  private _isFacetForCarry(): boolean {
-    return (this as unknown as { _isFacet?: boolean })._isFacet === true;
-  }
-
-  /** Whether a released turn of `requestId` is still to be carried. */
-  private _releasedTurnWaits(requestId: string): boolean {
-    const fiber = (this.constructor as typeof AIChatAgent).CHAT_FIBER_NAME;
-    for (const record of this.tasks.peekList({
-      definition: [fiber, CHAT_RECOVERY_TASK_NAME, FIBER_TASK],
-      status: ["pending", "running"]
-    })) {
-      if (
-        (record.metadata as { requestId?: unknown } | undefined)?.requestId ===
-        requestId
-      ) {
-        return true;
-      }
-      const input = this.tasks.inputOf<{
-        name?: unknown;
-        data?: { originalRequestId?: unknown };
-      }>(record.runId);
-      // A released turn scheduled for recovery, or its fiber row carried
-      // onto Tasks.
-      if (
-        input?.data?.originalRequestId === requestId ||
-        input?.name === `${fiber}:${requestId}`
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /**
-   * A released turn that is not carried on (the app declined it, or the
-   * conversation moved on): its request ends, and an agent-tool run it
-   * belonged to ends as an error, so its parent stops waiting.
-   */
-  private async _endUncarriedTurn(
-    requestId: string,
-    key: { requestId: string; metadata?: Record<string, TaskJson> }
-  ): Promise<void> {
-    this._frames.endUnstarted(null, requestId, "aborted");
-    if (!key.metadata) return;
-    await this.tasks.importRun({
-      runId: key.requestId,
-      definition: CHAT_TURN_DEFINITION,
-      status: "error",
-      attempt: 1,
-      retain: true,
-      metadata: key.metadata,
-      error: "Agent tool run was not recovered after the upgrade.",
-      createdAt: Date.now()
-    });
-    await this._carryForwardAgentToolChildRuns();
-  }
-
-  /**
-   * The run id and metadata a released turn of `requestId` is carried
-   * under: its open agent-tool run's, so that run carries on, or its own.
-   */
-  private _carriedTurnKey(requestId: string): {
-    requestId: string;
-    metadata?: Record<string, TaskJson>;
-  } {
-    const run = releasedAgentToolRunOfRequest(
-      this.ctx.storage.sql,
-      RELEASED_AI_CHAT_AGENT_TOOL_TABLES.runs,
-      requestId
-    );
-    if (!run) return { requestId };
-    return {
-      requestId: agentToolTurnId(run.runId),
-      metadata: {
-        agentTool: {
-          runId: run.runId,
-          startMessageId: null,
-          ...(run.terminalOnly && { terminalOnly: true })
-        },
-        // Its reply's stream is kept for its parent, as every agent-tool
-        // turn's is.
-        chat: { keepStream: true }
-      }
-    };
-  }
-
-  private _restoreRequestContext(): void {
-    const stored = this.#session.internal_configNow(CHAT_REQUEST_CONTEXT_KEY);
-    if (stored !== null) return;
-    let rows: Array<{ key: string; value: string }>;
-    try {
-      rows = this.ctx.storage.sql
-        .exec<{ key: string; value: string }>(
-          "SELECT key, value FROM cf_ai_chat_request_context"
-        )
-        .toArray();
-    } catch {
-      return; // No table: nothing kept by an earlier release.
-    }
-    // Nothing to carry: an earlier release created the table on every
-    // start. The root drops it; a sub-agent keeps it empty (no DROP there).
-    if (rows.length === 0) {
-      if (!storedAsFacet(this.ctx.storage.kv)) {
-        this.ctx.storage.sql.exec("DROP TABLE cf_ai_chat_request_context");
-      }
-      return;
-    }
-    const value = (key: string) => rows.find((row) => row.key === key)?.value;
-    const json = requestContextFromLegacy(
-      value("lastClientTools"),
-      value("lastBody")
-    );
-    // Written through the session once it is ready; the old rows go either
-    // way, so a later clear cannot bring them back.
-    void this.#session
-      .internal_setConfig(
-        CHAT_REQUEST_CONTEXT_KEY,
-        storableRequestContext(json)
-      )
-      .catch((error: unknown) => {
-        console.error(
-          "[AIChatAgent] Failed to carry the request context forward:",
-          error
-        );
-      })
-      .finally(() => {
-        // A sub-agent empties the table instead: a DROP at a facet's start
-        // after an upgrade can reset its tree's storage.
-        this.ctx.storage.sql.exec(
-          storedAsFacet(this.ctx.storage.kv)
-            ? "DELETE FROM cf_ai_chat_request_context"
-            : "DROP TABLE IF EXISTS cf_ai_chat_request_context"
-        );
-      });
+    this._agentTool.creditProgress();
   }
 
   /**
@@ -850,117 +482,12 @@ export class AIChatAgent<
    */
   waitForMcpConnections: boolean | { timeout: number } = { timeout: 10_000 };
 
-  /** Whether each running call continues a reply, for `onChatResponse`. */
-  private readonly _callContinues = new Map<string, boolean>();
-
-  /** What `onError` threw in place of a turn's error, for its waiting caller. */
-  private readonly _onErrorReplaced = new Map<string, unknown>();
-
-  /** Turns whose `onChatMessage` answered with a reply, until they end. */
-  private readonly _answered = new Set<string>();
-
-  /** Requests that waited behind another, so every tab was shown them queued. */
-  private readonly _shownQueued = new Set<string>();
-
-  /** Deliveries of `onChatResponse` not finished yet: the chat is not stable. */
-  private readonly _responseDeliveries = new Set<Promise<void>>();
-
-  /** True while `onChatResponse` runs: a turn the hook starts is delivered after it. */
-  private _insideResponseHook = false;
+  /** This agent as the chat module's host: the app's hooks, called. */
+  private readonly _turns: TurnHost = new TurnHost(this._forTurns());
 
   /** A stop's work goes on after the call that asked for it returns. */
   private _holdForStop(settled: Promise<void>): void {
     void this.keepAliveWhile(() => settled);
-  }
-
-  /** `onChatResponse` results waiting for their turn to leave the lane. */
-  private readonly _chatResponses: ChatResponseResult[] = [];
-
-  private async _deliverChatResponses(): Promise<void> {
-    if (this._insideResponseHook) return;
-    this._insideResponseHook = true;
-    try {
-      await this.keepAliveWhile(async () => {
-        for (;;) {
-          const next = this._chatResponses.shift();
-          if (!next) return;
-          try {
-            await this.onChatResponse(next);
-          } catch (error) {
-            console.error("[AIChatAgent] onChatResponse failed:", error);
-          }
-        }
-      });
-    } finally {
-      this._insideResponseHook = false;
-    }
-  }
-
-  /** Callers waiting for the end of a turn they started, by request id. */
-  private readonly _turnWaiters = new Map<
-    string,
-    (result: ChatTurnResult) => void
-  >();
-
-  /**
-   * Start a server turn on the chat's lane and wait for its end: the turns
-   * behind `saveMessages` and `continueLastTurn`.
-   */
-  private async _serverTurn(
-    input: ChatTurnInput,
-    options: {
-      signal?: AbortSignal;
-      storeContext?: boolean;
-      requestId?: string;
-      metadata?: Record<string, TaskJson>;
-    } = {}
-  ): Promise<SaveMessagesResult> {
-    const requestId = options.requestId ?? nanoid();
-    if (options.signal?.aborted) {
-      return { requestId, status: "aborted", reason: "stopped" };
-    }
-    const ended = new Promise<ChatTurnResult>((resolve) =>
-      this._turnWaiters.set(requestId, resolve)
-    );
-    await submitTurn(this._chatDeps(), this._chatLane(), input, {
-      requestId,
-      ...(options.signal && { signal: options.signal }),
-      ...(options.storeContext && { storeContext: true }),
-      ...(options.metadata && { metadata: options.metadata })
-    });
-    // A turn the lane ends without running it (a clear, a skip) never
-    // reaches `onResponse`: its run's end answers instead.
-    const settled = this.tasks.wait(requestId).then((record) =>
-      record && record.status !== "completed"
-        ? ({
-            requestId,
-            status: record.status === "aborted" ? "aborted" : "skipped"
-          } as ChatTurnResult)
-        : ended
-    );
-    const result = await Promise.race([ended, settled]);
-    this._turnWaiters.delete(requestId);
-    // `onError` replaced what `onChatMessage` threw: the caller gets that.
-    if (this._onErrorReplaced.has(requestId)) {
-      const replaced = this._onErrorReplaced.get(requestId);
-      this._onErrorReplaced.delete(requestId);
-      throw replaced;
-    }
-    // Skipped before anything ran: no request is named.
-    const ranNothing =
-      result.status === "skipped" &&
-      (result.reason === "nothing-to-continue" ||
-        result.reason === "awaiting-client");
-    return {
-      requestId: ranNothing ? "" : requestId,
-      status: result.status,
-      ...(result.error !== undefined && { error: result.error }),
-      ...(result.reason !== undefined && {
-        reason: result.reason as SaveMessagesResult["reason"]
-      }),
-      // Every stop of a server turn is a stop; an interruption is recovered.
-      ...(result.status === "aborted" && { reason: "stopped" as const })
-    };
   }
 
   /** What the chat module is given: the agent's capabilities and its tabs. */
@@ -980,7 +507,7 @@ export class AIChatAgent<
         this._sanitizeMessageForPersistence(message),
       // A turn stopped while it waited to be retried ends here: the same
       // end every other turn reports (`onChatResponse`, its waiter).
-      turnEnded: (result) => this._chatHost().hooks?.onResponse?.(result),
+      turnEnded: (result) => this._turns.host().hooks?.onResponse?.(result),
       emit: (type, payload) => {
         this._emit(type as ObservabilityEvent["type"], payload);
         // The live "recovering" status (#1620): on while a turn's recovery
@@ -1013,6 +540,52 @@ export class AIChatAgent<
     };
   }
 
+  /** What the turn host is given; settings and `messages` are read live. */
+  private _forTurns(): ConstructorParameters<typeof TurnHost>[0] {
+    const agent = this;
+    return {
+      self: this as unknown as Agent<Cloudflare.Env>,
+      tasks: this.tasks,
+      session: this.#session,
+      frames: this._frames,
+      deps: () => this._chatDeps(),
+      lane: () => this._chatLane(),
+      getConnections: () => this.getConnections(),
+      emit: (type, payload) => this._emit(type, payload),
+      keepAliveWhile: (fn) => this.keepAliveWhile(fn),
+      sanitize: (message) => this._sanitizeMessageForPersistence(message),
+      agentToolTurnEnded: (result) => this._agentTool.turnEnded(result),
+      onChatMessage: (onFinish, options) =>
+        this.onChatMessage(onFinish, options),
+      onChatResponse: (result) => this.onChatResponse(result),
+      onChatRecovery: (context) => this.onChatRecovery(context),
+      onError: (error) => this.onError(error),
+      repairInterruptedToolPart: (part) => this.repairInterruptedToolPart(part),
+      get messages() {
+        return agent.messages;
+      },
+      set messages(messages: UIMessage[]) {
+        agent.messages = messages;
+      },
+      get hydrationByteBudget() {
+        return agent.hydrationByteBudget;
+      },
+      get maxPersistedMessages() {
+        return agent.maxPersistedMessages;
+      },
+      get chatRecovery() {
+        return agent.chatRecovery;
+      },
+      get chatStreamStallTimeoutMs() {
+        return agent.chatStreamStallTimeoutMs;
+      },
+      get mcpWait() {
+        return agent.waitForMcpConnections;
+      },
+      waitForMcpConnections: (options) => this.mcp.waitForConnections(options)
+    };
+  }
+
   /** The chat's lane: one turn at a time, joined as `messageConcurrency` says. */
   private _chatLane(): ChatLane {
     const concurrency = this.messageConcurrency;
@@ -1035,292 +608,33 @@ export class AIChatAgent<
     };
   }
 
-  /** How the chat module asks this agent for a reply and tells it the end. */
-  private _chatHost(): ChatHost {
-    const agent = this;
-    return {
-      respond: async (call) => {
-        // Apps read the transcript the call is for from `this.messages`.
-        const before = this.messages;
-        this.messages = [...call.transcript] as UIMessage[];
-        // The other tabs learn what the turn stored or removed before it
-        // asks the model (its question, a repaired reply): the whole list,
-        // so each drops what is gone. The tab that sent it has it already.
-        if (
-          before.length !== this.messages.length ||
-          before.some((message, i) => message !== this.messages[i])
-        ) {
-          const origin = (
-            this.tasks.peek(call.requestId)?.metadata as
-              | { chat?: { origin?: string } }
-              | undefined
-          )?.chat?.origin;
-          // A tab shown its request as queued is told when it joins, too.
-          const shown = this._shownQueued.delete(call.requestId);
-          this._frames.broadcastMessages(
-            this.messages,
-            origin && !shown ? [origin] : []
-          );
-        }
-        this._callContinues.set(call.requestId, call.mode === "continue");
-        if (
-          call.trigger === "submit-message" ||
-          call.trigger === "regenerate-message"
-        ) {
-          this._emit("message:request");
-        }
-        // `getCurrentAgent()` in `onChatMessage` and its tools names the tab
-        // that sent the request (or answered the call), when it is here.
-        const originId = (
-          this.tasks.peek(call.requestId)?.metadata as
-            | { chat?: { origin?: string } }
-            | undefined
-        )?.chat?.origin;
-        let originConnection: Connection | undefined;
-        if (originId !== undefined) {
-          for (const connection of this.getConnections()) {
-            if (connection.id === originId) originConnection = connection;
-          }
-        }
-        // `this.stash(data)` in the app's turn goes to the turn's run (the
-        // chat module runs `respond` inside the turn's stash).
-        const ask = () =>
-          this.onChatMessage(async () => {}, {
-            requestId: call.requestId,
-            abortSignal: call.signal,
-            // No client tools reach `onChatMessage` as none, as before.
-            ...(call.clientTools.length > 0 && {
-              clientTools: [...call.clientTools]
-            }),
-            // A request with no custom fields has no body, as before.
-            ...(call.body !== undefined &&
-              Object.keys(call.body).length > 0 && {
-                body: { ...call.body }
-              }),
-            continuation: call.mode === "continue"
-          });
-        let response: Awaited<ReturnType<typeof ask>>;
-        try {
-          response = await agentContext.run(
-            {
-              agent: this,
-              connection: originConnection,
-              request: undefined,
-              email: undefined
-            },
-            ask
-          );
-        } catch (error) {
-          // `onError` observes what `onChatMessage` threw and may replace it
-          // by throwing; the turn ends with the original either way, and a
-          // caller waiting on it (`saveMessages`, `continueLastTurn`) gets
-          // the replacement. A stop is not an error.
-          if (!call.signal.aborted) {
-            try {
-              await this.onError(error);
-            } catch (replaced) {
-              this._onErrorReplaced.set(call.requestId, replaced);
-            }
-          }
-          throw error;
-        }
-        // It answered with a reply: however that reply ends, the hook
-        // hears of it.
-        if (response) this._answered.add(call.requestId);
-        return response;
-      },
-      hooks: {
-        onResponse: async (result) => {
-          this._shownQueued.delete(result.requestId);
-          const toolRun = agentToolTurnOf(this._chatDeps(), result.requestId);
-          if (toolRun) {
-            this._agentToolProgress.forget(toolRun.runId);
-            // A completed run's output and summary, made once from its reply
-            // and kept on the run, as the release stored them.
-            if (result.status === "completed") {
-              this.tasks.patchMetadata(result.requestId, "agentTool", {
-                result: this._agentToolResult(
-                  toolRun.runId,
-                  toolRun
-                ) as TaskJson
-              });
-            }
-            // What a recovery declined to keep, kept with the run so a
-            // replay after it settled skips it too.
-            const discarded = this.tasks.checkpointOf<number>(
-              result.requestId,
-              "chat:discarded"
-            );
-            if (discarded) {
-              this.tasks.patchMetadata(result.requestId, "agentTool", {
-                discarded
-              });
-            }
-            this._agentToolInputs.delete(toolRun.runId);
-          }
-          const waiter = this._turnWaiters.get(result.requestId);
-          // No caller waits on it (a tab's request): nothing gets it.
-          if (!waiter) this._onErrorReplaced.delete(result.requestId);
-          this._turnWaiters.delete(result.requestId);
-          // Whether the model was asked: a turn stopped before it started
-          // reports nothing to `onChatResponse`.
-          const ran = this._callContinues.has(result.requestId);
-          const answered = this._answered.delete(result.requestId);
-          const continuation =
-            this._callContinues.get(result.requestId) ?? false;
-          this._callContinues.delete(result.requestId);
-          // `this.messages` follows storage through the Sessions change feed
-          // (`mirrorTranscript`): the turn's writes are in it already.
-          if (result.status === "error") {
-            this._emit("message:error", { error: result.error ?? "" });
-          } else if (result.messageId !== undefined) {
-            this._emit("message:response");
-          }
-          if (result.status === "skipped") {
-            waiter?.(result);
-            return;
-          }
-          // A continuation that failed before it stored anything reports
-          // the reply it was continuing.
-          const message =
-            result.messageId !== undefined
-              ? ((await this.#session.getMessage(
-                  result.messageId
-                )) as UIMessage | null)
-              : continuation && result.status === "error"
-                ? ([...this.messages]
-                    .reverse()
-                    .find((m) => m.role === "assistant") ?? null)
-                : // A turn stopped before its reply held anything still
-                  // reports how it ended, with the empty reply.
-                  // So does a turn recovery gave up with nothing kept: that
-                  // end is the turn's only one.
-                  (result.status === "aborted" && ran) ||
-                    (result.status === "error" && (answered || result.gaveUp))
-                  ? ({
-                      id: result.requestId,
-                      role: "assistant",
-                      parts: []
-                    } as UIMessage)
-                  : null;
-          if (!message) {
-            waiter?.(result);
-            return;
-          }
-          waiter?.(result);
-          // Delivered once the turn has left the lane, so the hook may start
-          // a turn of its own; one at a time, never inside another.
-          this._chatResponses.push({
-            message,
-            requestId: result.requestId,
-            continuation,
-            status: result.status,
-            ...(result.error !== undefined && { error: result.error })
-          });
-          const delivered = this.tasks
-            .wait(result.requestId)
-            .then(() => this._deliverChatResponses());
-          this._responseDeliveries.add(delivered);
-          void delivered.finally(() =>
-            this._responseDeliveries.delete(delivered)
-          );
-        },
-        sanitizeForPersistence: (message) =>
-          this._sanitizeMessageForPersistence(message),
-        // A provider that replays a tool round trip re-sends chunks for
-        // calls the reply holds (#1404): they are dropped, as the release
-        // dropped them.
-        isReplay: (parts, chunk) =>
-          isReplayChunk(parts as never, chunk as never),
-        onRecovery: (context) => this.onChatRecovery(context),
-        // A tool call a cut-off reply left unanswered is settled by the
-        // app's hook, as the release did.
-        repairInterruptedToolPart: (part) =>
-          this.repairInterruptedToolPart(part as never) as never,
-        // What the provider's error says: a rate limit or a transient
-        // failure goes into bounded chat recovery, like a dropped stream
-        // (#1964). An in-band error is the provider's answer.
-        classifyError: (error, inBand) =>
-          (!inBand && isRecoverableStreamReadError(error)) ||
-          isTransientProviderError(error)
-            ? "transient"
-            : "terminal"
-      },
-      options: {
-        hydrationByteBudget: this.hydrationByteBudget,
-        ...(this.maxPersistedMessages !== undefined && {
-          maxPersistedMessages: this.maxPersistedMessages
-        }),
-        // The app's whole budget: the turn definition applies it. A stream
-        // that sends nothing for the app's stall timeout is interrupted.
-        // Read when a turn runs, so a value set after construction holds.
-        get recovery() {
-          const recovery = agent.chatRecovery;
-          return {
-            ...(typeof recovery === "object" && recovery),
-            ...(agent.chatStreamStallTimeoutMs > 0 && {
-              stallTimeoutMs: agent.chatStreamStallTimeoutMs
-            })
-          };
-        }
-      }
-    };
-  }
-
-  /**
-   * Register the shared chat-turn and chat-recovery Task definitions (see
-   * `agents/chat` `createChatTurnTaskDefinition` for the turn logic): the
-   * host wires its protected internals through the hooks.
-   */
+  /** The chat module's turn definition, and the two a release ran under. */
   private _registerChatTurnTaskDefinition(): void {
-    // SAFETY: the recovery engine is the sole producer of each callback's
-    // payload and Tasks persists it verbatim, so the callback name selects
-    // the matching host input type.
-    // A recovery an earlier version scheduled and had not run yet: its
-    // turn is carried onto the chat's lane.
-    const attempts: ChatRecoveryTaskHooks = {
-      _chatRecoveryContinue: (data) =>
-        this._carryReleasedRecovery(
-          "continue",
-          data as ChatRecoveryContinueData
-        ),
-      _chatRecoveryRetry: (data) =>
-        this._carryReleasedRecovery("retry", data as ChatRecoveryRetryData)
-    };
-    const chatFiberName = (this.constructor as typeof AIChatAgent)
-      .CHAT_FIBER_NAME;
+    const released = this._released.definitions({
+      keepAliveWhile: (fn) => this.keepAliveWhile(fn),
+      withStash: (context, fn) => this._withFiberStash(context, fn)
+    });
     this.tasks.register(
-      chatFiberName,
-      createChatTurnTaskDefinition({
-        storage: this.ctx.storage,
-        snapshotKey: "__cfAIChatFiberSnapshot",
-        keepAliveWhile: (fn) => this.keepAliveWhile(fn),
-        withStash: (context, fn) => this._withFiberStash(context, fn),
-        // Only a cut-off turn a release left runs here: it is carried onto
-        // the chat's lane. No release queued requests on this definition,
-        // and none of its runs park or back off here.
-        recover: (turn) => this._recoverChatTurn(turn),
-        replay: async () => {},
-        parkUntil: () => {},
-        laneHeldForRecovery: () => false,
-        backingOff: () => {},
-        holdParksUntil: () => {},
-        attempts
-      })
+      (this.constructor as typeof AIChatAgent).CHAT_FIBER_NAME,
+      released.turn
     );
     // The chat module's turn definition: every new turn runs here.
     this.tasks.register(
       CHAT_TURN_DEFINITION,
-      chatTurnDefinition(this._chatDeps(), this._chatHost(), {
+      chatTurnDefinition(this._chatDeps(), this._turns.host(), {
         name: CHAT_TURN_DEFINITION
-      })
+      }),
+      {
+        // The alarm's memory-limit breaker sealed a turn's run: the turn is
+        // given up (the terminal message, `onExhausted`) before Tasks
+        // fails the run.
+        onSealed: (runId) =>
+          giveUpSealedTurn(this._chatDeps(), this._turns.host(), runId)
+      }
     );
     // The recovery Task, which only finishes runs an earlier version
     // enqueued.
-    this.tasks.register(
-      CHAT_RECOVERY_TASK_NAME,
-      createChatRecoveryTaskDefinition(attempts)
-    );
+    this.tasks.register(CHAT_RECOVERY_TASK_NAME, released.recovery);
   }
 
   /**
@@ -1340,37 +654,10 @@ export class AIChatAgent<
     // A chunk of a terminal-only agent-tool run reaches its parent through
     // the run's stream, not this agent's tabs.
     if (typeof msg === "string" && msg.includes('"id":"agent-tool:')) {
-      if (this._agentToolFrame(msg) === "suppress") return;
+      if (this._agentTool.tails.frame(this._chatDeps(), msg) === "suppress")
+        return;
     }
     super.broadcast(msg, without);
-  }
-
-  /**
-   * An agent-tool turn's frame: it wakes the tails waiting for the turn's
-   * stream, and a chunk of a terminal-only run is not for this agent's tabs.
-   */
-  private _agentToolFrame(msg: string): "suppress" | "send" {
-    let frame: { type?: unknown; id?: unknown; done?: unknown };
-    try {
-      frame = JSON.parse(msg) as typeof frame;
-    } catch {
-      return "send";
-    }
-    if (
-      frame.type !== MessageType.CF_AGENT_USE_CHAT_RESPONSE ||
-      typeof frame.id !== "string"
-    ) {
-      return "send";
-    }
-    const waiting = this._agentToolTailWaits.get(frame.id);
-    if (waiting) {
-      this._agentToolTailWaits.delete(frame.id);
-      for (const wake of waiting) wake();
-    }
-    return frame.done !== true &&
-      agentToolTurnOf(this._chatDeps(), frame.id)?.terminalOnly === true
-      ? "suppress"
-      : "send";
   }
 
   constructor(ctx: AgentContext, env: Env) {
@@ -1397,16 +684,16 @@ export class AIChatAgent<
         // Rows an earlier release left, carried forward once, before any
         // turn runs: the request context, and (turn-task's step) a turn
         // that release left cut off.
-        this._upgradeReleasedRows();
+        this._released.upgrade();
 
         // A reply stream a release left: its legacy tables imported, and a
         // stream it left in flight found, for the carry of its turn.
-        this._releasedStreams.open(this.streams, this.sql.bind(this), () =>
+        this._released.streams.open(this.streams, this.sql.bind(this), () =>
           storedAsFacet(this.ctx.storage.kv)
         );
         update({
           "cloudflare.agents.chat.active_stream.restored":
-            this._releasedStreams.hasActiveStream()
+            this._released.streams.hasActiveStream()
         });
       }
     );
@@ -1467,7 +754,11 @@ export class AIChatAgent<
       // to wait for it (#1784) and offered it when it starts.
       // A turn being recovered: the tab is told so (#1620), whether it
       // waits for its next attempt with its stream open or between streams.
-      const recoveringFrame = await this._buildRecoveringConnectFrame();
+      const recoveringFrame = await buildChatRecoveringFrame(
+        this.ctx.storage,
+        MessageType.CF_AGENT_CHAT_RECOVERING,
+        Date.now()
+      );
       if (recoveringFrame) {
         sendIfOpen(connection, JSON.stringify(recoveringFrame));
       }
@@ -1516,7 +807,7 @@ export class AIChatAgent<
             this.tasks.peek(event.id)?.status === "pending"
           ) {
             this._frames.broadcastMessages(this.messages, [connection.id]);
-            this._shownQueued.add(event.id);
+            this._turns.shownQueued.add(event.id);
           }
           return;
         }
@@ -1537,71 +828,19 @@ export class AIChatAgent<
 
     const _onRequest = this.onRequest.bind(this);
     this.onRequest = async (request: Request) => {
-      return this._tryCatchChat(async () => {
+      try {
         const url = new URL(request.url);
         if (url.pathname.split("/").pop() === "get-messages") {
           return new Response(transcriptJson(this.#session), {
             headers: { "content-type": "application/json" }
           });
         }
-        return _onRequest(request);
-      });
-    };
-  }
-
-  // ── Resumable stream ───────────────────────────────────────────────
-
-  /**
-   * Rebuild the reply an orphaned stream holds and store it
-   * (`ReplyStreams.persistOrphan`). Each write goes through
-   * `persistMessages`, which broadcasts it.
-   * @internal
-   */
-  protected async _persistOrphanedStream(streamId: string): Promise<void> {
-    await this._releasedStreams.persistOrphan(streamId, {
-      store: this._orphanStore(),
-      settle: (message) => this._settleInterruptedReply(message),
-      // A stream from before #1691 recorded no id: it continued the last
-      // assistant message, and holds only its own parts.
-      legacyMessageId: () => this._findLastAssistantMessage()?.id,
-      mergeLegacy: reconcileOrphanPartial
-    });
-  }
-
-  /**
-   * Settle the tool calls a cut-off reply left unanswered (the shared
-   * `settleInterruptedReply`): a call no client is known to own becomes an
-   * errored result through {@link repairInterruptedToolPart}.
-   */
-  private _settleInterruptedReply(message: UIMessage): UIMessage {
-    return settleInterruptedReply(message, {
-      repairPart: (part) => this.repairInterruptedToolPart(part),
-      clientToolNames: clientResolvableToolNames(
-        this._requestContextNow().clientTools
-      )
-    });
-  }
-
-  /**
-   * The orphan-persist store adapter. Orphan-persist steps **(c)/(d)** route
-   * through the shared `OrphanPersistStore` seam, backed by ai-chat's
-   * `this.messages`
-   * array + the existing `persistMessages` whole-array write path, so
-   * reconcile/sanitize/row-size/broadcast all stay intact. Each mutating call
-   * is exactly one `persistMessages` invocation; `parentId` is unused (a flat
-   * array has no tree to attach to).
-   * @internal
-   */
-  protected _orphanStore(): OrphanPersistStore {
-    return {
-      getMessage: (id) => this.messages.find((m) => m.id === id) ?? null,
-      appendMessage: async (message) => {
-        await this.persistMessages([...this.messages, message]);
-      },
-      updateMessage: async (message) => {
-        await this.persistMessages(
-          this.messages.map((m) => (m.id === message.id ? message : m))
-        );
+        return await _onRequest(request);
+      } catch (e) {
+        // `onError` observes the error and may replace it by throwing. If
+        // it returns, the original error continues to the caller.
+        await this.onError(e);
+        throw e;
       }
     };
   }
@@ -1637,25 +876,6 @@ export class AIChatAgent<
         this._requestContextNow().clientTools
       )
     });
-  }
-
-  /**
-   * @param signal - The signal of the turn `fn` runs, if it runs one. What
-   *   a stopped turn throws is not an error: `onError` is not called for it.
-   */
-  private async _tryCatchChat<T>(
-    fn: () => T | Promise<T>,
-    signal?: AbortSignal
-  ) {
-    try {
-      return await fn();
-    } catch (e) {
-      if (isTurnStopped(signal)) throw e;
-      // `onError` observes the error and may replace it by throwing. If it
-      // returns, the original error continues to the caller.
-      await this.onError(e);
-      throw e;
-    }
   }
 
   /**
@@ -1739,8 +959,8 @@ export class AIChatAgent<
         continue;
       }
       // A turn's `onChatResponse` may start another.
-      if (this._responseDeliveries.size > 0) {
-        await Promise.all(this._responseDeliveries);
+      if (this._turns.responseDeliveries.size > 0) {
+        await Promise.all(this._turns.responseDeliveries);
         continue;
       }
       if (!pending()) return true;
@@ -1754,7 +974,7 @@ export class AIChatAgent<
   /** A tab cleared the chat. */
   private async _clearFromTab(connection: Connection): Promise<void> {
     // The chat module's lane: its turns end, waiting or running.
-    this._shownQueued.clear();
+    this._turns.shownQueued.clear();
     await clearChat(this._chatDeps(), this._chatLane());
     this.resetTurnState();
     await this.#session.clearMessages();
@@ -1763,7 +983,7 @@ export class AIChatAgent<
     // client reconnects and runs the resume probe.
     await clearChatTerminal(this.ctx.storage);
     clearRecentChatTerminals(this.ctx.storage.kv);
-    this._releasedStreams.clearAll();
+    this._released.streams.clearAll();
     // `clearMessages()` above emptied `this.messages` through the
     // change feed.
     this._frames.broadcast({ type: MessageType.CF_AGENT_CHAT_CLEAR }, [
@@ -1800,7 +1020,7 @@ export class AIChatAgent<
         () => reclaimAgentToolStreams(this._chatDeps())
       )
     );
-    this._chatResponses.length = 0;
+    this._turns.chatResponses.length = 0;
   }
 
   /**
@@ -1977,7 +1197,7 @@ export class AIChatAgent<
     progress: AgentToolProgress<T>,
     options?: { persist?: boolean }
   ): Promise<void> {
-    const result = this._agentToolProgress.report(progress, options);
+    const result = this._agentTool.progress.report(progress, options);
     if (result === "inactive") {
       console.warn(
         "[ai-chat] reportProgress() was called outside of an active agent-tool run; ignoring. Call it from within an onChatMessage turn that is running as a sub-agent."
@@ -1993,7 +1213,7 @@ export class AIChatAgent<
     _request: { runId: string; input: unknown },
     messagesAfterStart: readonly UIMessage[]
   ): unknown {
-    return AIChatAgent._extractLatestAssistantText(messagesAfterStart);
+    return latestAssistantText(messagesAfterStart);
   }
 
   /**
@@ -2006,7 +1226,7 @@ export class AIChatAgent<
   ): string {
     if (typeof output === "string") return output;
     if (output === undefined) {
-      return AIChatAgent._extractLatestAssistantText(messagesAfterStart) ?? "";
+      return latestAssistantText(messagesAfterStart) ?? "";
     }
     try {
       return JSON.stringify(output);
@@ -2015,131 +1235,11 @@ export class AIChatAgent<
     }
   }
 
-  /** True while running inside this agent's own serialized detached-delivery
-   * turn slot (set by {@link _runDetachedDelivery}); lets a `react` notify run
-   * its reply inline rather than enqueuing (which would deadlock) or interleaving
-   * with a foreign turn. */
-  private _inSerializedDetachedDeliverySlot = false;
-
-  /** Notification ids (`detached-finish:*` / `detached-ms:*`) currently being
-   * injected, to dedupe a concurrent warm-tail + backbone delivery of the same
-   * milestone within one isolate before the persisted message exists. */
-  private _inFlightDetachedNotifications = new Set<string>();
-
-  /**
-   * Serialize detached terminal delivery against the chat turn queue. A
-   * fast-path push or backbone tick can land mid-turn, and an `onFinish` that
-   * mutates chat state (`saveMessages`, `setState`, a follow-up
-   * `runAgentTool`) running concurrently with an active LLM turn is a data
-   * race. Those paths never run synchronously inside a turn body (they fire
-   * from `waitUntil` / a scheduled alarm), so enqueuing on the turn queue runs
-   * the delivery strictly between turns without risk of self-deadlock.
-   *
-   * An explicit `cancelAgentTool` (`serialize` unset) may be invoked from
-   * inside the very turn that triggers it, where enqueuing WOULD self-deadlock,
-   * so it runs inline in the caller's (or a fresh) `agentContext`.
-   */
   protected override async _runDetachedDelivery(
     invoke: () => Promise<void>,
     options?: { serialize?: boolean }
   ): Promise<void> {
-    const inContext = () =>
-      agentContext.run(
-        {
-          agent: this,
-          connection: undefined,
-          request: undefined,
-          email: undefined
-        },
-        invoke
-      );
-    if (!options?.serialize) {
-      if (agentContext.getStore()?.agent === this) {
-        await invoke();
-        return;
-      }
-      await inContext();
-      return;
-    }
-    // Between turns: once the turns on the chat's lane have ended. The
-    // delivery holds no place on the lane, so a `react` reply it starts
-    // is a turn of its own that it may wait for.
-    await this.keepAliveWhile(async () => {
-      for (;;) {
-        const [open] = this._openChatTurns();
-        if (!open) break;
-        await this.tasks.wait(open.runId).catch(() => {});
-      }
-      this._inSerializedDetachedDeliverySlot = true;
-      try {
-        await inContext();
-      } finally {
-        this._inSerializedDetachedDeliverySlot = false;
-      }
-    });
-  }
-
-  /**
-   * Inject a synthetic chat message for a detached-run notification, idempotent
-   * on its deterministic `id` (a re-delivery from the warm tail + cold backbone
-   * collapses to one — `persistMessages` is skipped when the id already exists).
-   * When `react` is set the model then takes a turn over the new message.
-   *
-   * `@cloudflare/ai-chat` has no durable-submission layer (unlike Think's
-   * `submitMessages`), so the turn cannot be enqueued-and-awaited from inside the
-   * serialized delivery slot — `TurnQueue` has no re-entrancy bypass, so that
-   * would self-deadlock. Instead: when we are already inside a turn slot (the
-   * `serialize: true` finish delivery runs as its own enqueued turn) we run the
-   * programmatic turn INLINE, reusing that slot — so the whole notify completes
-   * before the ledger marks the slot delivered (eviction-safe). When we are not
-   * inside a slot (a milestone fired from the `waitUntil` fast path or the
-   * reconcile alarm) we enqueue a fresh turn normally.
-   */
-  private async _injectDetachedNotification(
-    id: string,
-    role: "user" | "assistant",
-    text: string,
-    metadata: Record<string, unknown>,
-    options: { react: boolean }
-  ): Promise<void> {
-    // `messages.some` covers re-delivery against persisted history (survives
-    // eviction); the in-flight set closes the check-then-persist race when the
-    // warm tail and cold backbone deliver the SAME milestone concurrently in one
-    // isolate (milestones have no ledger claim, unlike finish).
-    if (
-      this._inFlightDetachedNotifications.has(id) ||
-      this.messages.some((message) => message.id === id)
-    ) {
-      return;
-    }
-    this._inFlightDetachedNotifications.add(id);
-    try {
-      await this.persistMessages([
-        ...this.messages,
-        { id, role, parts: [{ type: "text", text }], metadata } as UIMessage
-      ]);
-      if (!options.react) return;
-      if (this._inSerializedDetachedDeliverySlot) {
-        // We own the active turn slot (a `serialize: true` finish delivery), so
-        // run inline + awaited, reusing the slot's request id (keeps the
-        // `activeRequestId === turn requestId` invariant `saveMessages` relies
-        // on). The ledger marks the slot delivered only after the reaction
-        // completes, making the react turn eviction-safe too.
-        await this._serverTurn({ trigger: "server" });
-      } else if (this._openChatTurns().length > 0) {
-        // Turns wait or run (perhaps the one this is called from): the
-        // reaction is a server turn on the chat's lane, durable once
-        // submitted, and runs when its place comes. Waiting for it here
-        // could wait on the caller's own turn.
-        await submitTurn(this._chatDeps(), this._chatLane(), {
-          trigger: "server"
-        });
-      } else {
-        await this._serverTurn({ trigger: "server" });
-      }
-    } finally {
-      this._inFlightDetachedNotifications.delete(id);
-    }
+    await this._detached.deliver(invoke, options);
   }
 
   /**
@@ -2151,23 +1251,7 @@ export class AIChatAgent<
     run: AgentToolRunInfo,
     result: AgentToolLifecycleResult
   ): string {
-    const label = `Background task "${run.agentType}" (run ${run.runId})`;
-    switch (result.status) {
-      case "completed":
-        return result.summary
-          ? `${label} finished:\n\n${result.summary}`
-          : `${label} finished successfully.`;
-      case "error":
-        return `${label} failed${result.error ? `: ${result.error}` : "."}`;
-      case "aborted":
-        return `${label} was cancelled.`;
-      case "interrupted":
-        return result.reason === "budget-exceeded"
-          ? `${label} ran out of time before completing and was stopped.`
-          : `${label} was interrupted before completing${result.error ? `: ${result.error}` : "."}`;
-      default:
-        return `${label} ended (${result.status}).`;
-    }
+    return detachedCompletionText(run, result);
   }
 
   /**
@@ -2185,7 +1269,7 @@ export class AIChatAgent<
   ): Promise<void> {
     const text = this.formatDetachedCompletion(run, result);
     if (!text) return;
-    await this._injectDetachedNotification(
+    await this._detached.inject(
       `detached-finish:${run.runId}:${result.status}`,
       "user",
       text,
@@ -2208,12 +1292,7 @@ export class AIChatAgent<
     run: AgentToolRunInfo,
     milestone: AgentToolMilestone
   ): string {
-    const label = `Background task "${run.agentType}" (run ${run.runId})`;
-    const detail =
-      milestone.data !== undefined
-        ? `\n\n${JSON.stringify(milestone.data, null, 2)}`
-        : "";
-    return `${label} reached milestone "${milestone.name}".${detail}`;
+    return detachedMilestoneText(run, milestone);
   }
 
   /**
@@ -2233,7 +1312,7 @@ export class AIChatAgent<
   ): Promise<void> {
     const text = this.formatDetachedMilestone(run, milestone);
     if (!text) return;
-    await this._injectDetachedNotification(
+    await this._detached.inject(
       `detached-ms:${run.runId}:${milestone.name}`,
       mode === "narrate" ? "assistant" : "user",
       text,
@@ -2264,250 +1343,32 @@ export class AIChatAgent<
       eventDelivery?: AgentToolEventDelivery;
     }
   ): Promise<AgentToolRunInspection> {
-    await this._agentToolCarry();
-    const { runId } = options;
-    if (options.signal?.aborted) {
-      return {
-        runId,
-        status: "aborted",
-        startedAt: Date.now(),
-        error: abortReasonText(options.signal.reason) ?? "cancelled"
-      };
-    }
-    // The run is a server turn on the chat's lane under its own id. It
-    // carries the run's input as its body and no client's tools.
-    this._agentToolInputs.set(runId, input);
-    await startAgentToolTurn(
-      this._chatDeps(),
-      this._chatLane(),
-      runId,
-      this.formatAgentToolInput(input, { runId }),
-      {
-        terminalOnly: options.eventDelivery === "terminal",
-        startMessageId: this.messages.at(-1)?.id ?? null,
-        body: { agentToolInput: input as never }
-      }
-    );
-    // Marked cancelled in the abort itself; the stop follows.
-    options.signal?.addEventListener(
-      "abort",
-      () =>
-        void this._holdForStop(
-          cancelAgentToolTurn(
-            this._chatDeps(),
-            runId,
-            abortReasonText(options.signal?.reason) ?? "cancelled"
-          ).then(() => {})
-        ),
-      { once: true }
-    );
-    return (
-      (await this.inspectAgentToolRun(runId)) ?? {
-        runId,
-        status: "running",
-        startedAt: Date.now()
-      }
-    );
+    return this._agentTool.start(input, options);
   }
 
   async cancelAgentToolRun(runId: string, reason?: unknown): Promise<void> {
-    await this._agentToolCarry();
-    await this._holdForStop(
-      cancelAgentToolTurn(
-        this._chatDeps(),
-        runId,
-        abortReasonText(reason) ?? "cancelled"
-      ).then(() => {})
-    );
+    await this._agentTool.cancel(runId, reason);
   }
 
   async inspectAgentToolRun(
     runId: string,
     _options?: { reconcile?: boolean }
   ): Promise<AgentToolRunInspection | null> {
-    await this._agentToolCarry();
-    const deps = this._chatDeps();
-    // A released run whose turn is still to be carried: it runs.
-    const waiting = releasedAgentToolRunWaiting(
-      this.ctx.storage.sql,
-      RELEASED_AI_CHAT_AGENT_TOOL_TABLES.runs,
-      runId
-    );
-    if (waiting && !this.tasks.peek(agentToolTurnId(runId))) {
-      return { runId, status: "running", startedAt: waiting.startedAt };
-    }
-    const inspection = inspectAgentToolTurn(deps, runId, () =>
-      this._agentToolResult(
-        runId,
-        agentToolTurnOf(deps, agentToolTurnId(runId))
-      )
-    );
-    // A clear ends the run as the release recorded it: skipped, an error.
-    return inspection?.status === "aborted" && inspection.error === CHAT_CLEARED
-      ? {
-          ...inspection,
-          status: "error",
-          error: "Agent tool run was skipped because the chat was cleared."
-        }
-      : inspection;
-  }
-
-  /**
-   * Run `runId`'s output and summary, from its input message on (a turn
-   * that ended while it was queued is not the run's), else from what came
-   * after the newest message when it was submitted.
-   */
-  private _agentToolResult(
-    runId: string,
-    meta: { startMessageId: string | null; inputMessageId?: string } | undefined
-  ): { output: unknown; summary: string | null } {
-    const input = this._agentToolInputs.has(runId)
-      ? this._agentToolInputs.get(runId)
-      : (
-          this.tasks.inputOf<ChatTurnInput>(agentToolTurnId(runId))?.body as
-            | { agentToolInput?: unknown }
-            | undefined
-        )?.agentToolInput;
-    const inputAt = meta?.inputMessageId
-      ? this.messages.findIndex((m) => m.id === meta.inputMessageId)
-      : -1;
-    const start = meta?.startMessageId
-      ? this.messages.findIndex((m) => m.id === meta.startMessageId)
-      : -1;
-    const messagesAfterStart =
-      inputAt >= 0
-        ? this.messages.slice(inputAt)
-        : this.messages.slice(start + 1);
-    let output = this.getAgentToolOutput({ runId, input }, messagesAfterStart);
-    // An output JSON cannot hold is kept as its string.
-    try {
-      JSON.stringify(output);
-    } catch {
-      output = String(output);
-    }
-    return {
-      output,
-      summary:
-        this.getAgentToolSummary(
-          { runId, input },
-          output,
-          messagesAfterStart
-        ) ?? null
-    };
+    return this._agentTool.inspect(runId);
   }
 
   async getAgentToolChunks(
     runId: string,
     options?: { afterSequence?: number }
   ): Promise<AgentToolStoredChunk[]> {
-    await this._agentToolCarry();
-    return agentToolTurnChunks(this._chatDeps(), runId, options);
+    return this._agentTool.chunks(runId, options);
   }
 
   async tailAgentToolRun(
     runId: string,
     options?: { afterSequence?: number; signal?: AbortSignal }
   ): Promise<ReadableStream<AgentToolStoredChunk>> {
-    await this._agentToolCarry();
-    const tail = await tailAgentToolTurn(this._chatDeps(), runId, options);
-    // The stream carries newline-delimited JSON; the RPC boundary types it
-    // as the chunks it encodes.
-    if (tail) return tail as unknown as ReadableStream<AgentToolStoredChunk>;
-    // Returned at once, so the parent's deadlines apply from here: a turn
-    // that has not opened its stream is waited for in the first read.
-    let inner: ReadableStreamDefaultReader<Uint8Array> | undefined;
-    const stream = new ReadableStream<Uint8Array>({
-      pull: async (controller) => {
-        inner ??= (
-          await this._agentToolTailOnceOpen(runId, options)
-        ).getReader();
-        const next = await inner.read();
-        if (next.done) controller.close();
-        else controller.enqueue(next.value);
-      },
-      cancel: async (reason) => {
-        await inner?.cancel(reason);
-      }
-    });
-    return stream as unknown as ReadableStream<AgentToolStoredChunk>;
-  }
-
-  /**
-   * Run `runId`'s tail once its turn has opened its stream (its first frame
-   * wakes the wait), or the chunks it has when it ended or was stopped.
-   */
-  private async _agentToolTailOnceOpen(
-    runId: string,
-    options?: { afterSequence?: number; signal?: AbortSignal }
-  ): Promise<ReadableStream<Uint8Array>> {
-    const id = agentToolTurnId(runId);
-    const open = () => {
-      const status = this.tasks.peek(id)?.status;
-      return status === "pending" || status === "running";
-    };
-    if (open() && !options?.signal?.aborted) {
-      let wake!: () => void;
-      const started = new Promise<void>((resolve) => (wake = resolve));
-      const waits = this._agentToolTailWaits.get(id) ?? new Set();
-      waits.add(wake);
-      this._agentToolTailWaits.set(id, waits);
-      const stopped = new Promise<void>((resolve) =>
-        options?.signal?.addEventListener("abort", () => resolve(), {
-          once: true
-        })
-      );
-      try {
-        await Promise.race([
-          started,
-          this.tasks.wait(id).then(() => {}),
-          stopped
-        ]);
-      } finally {
-        waits.delete(wake);
-        if (waits.size === 0 && this._agentToolTailWaits.get(id) === waits) {
-          this._agentToolTailWaits.delete(id);
-        }
-      }
-      if (!options?.signal?.aborted) {
-        const tail = await tailAgentToolTurn(this._chatDeps(), runId, options);
-        if (tail) return tail;
-      }
-    }
-    // Not streaming: the chunks there are, page by page, then the end.
-    const encoder = new TextEncoder();
-    let after = options?.afterSequence;
-    return new ReadableStream<Uint8Array>({
-      pull: async (controller) => {
-        const page = await this.getAgentToolChunks(runId, {
-          ...(after !== undefined && { afterSequence: after })
-        });
-        if (page.length === 0) {
-          controller.close();
-          return;
-        }
-        after = page[page.length - 1].sequence;
-        controller.enqueue(
-          encoder.encode(
-            page.map((chunk) => `${JSON.stringify(chunk)}\n`).join("")
-          )
-        );
-      }
-    });
-  }
-
-  private static _extractLatestAssistantText(
-    messages: readonly UIMessage[]
-  ): string | undefined {
-    const message = [...messages]
-      .reverse()
-      .find((candidate) => candidate.role === "assistant");
-    if (!message) return undefined;
-
-    const text = message.parts
-      .filter((part): part is TextUIPart => part.type === "text")
-      .map((part) => part.text)
-      .join("");
-    return text.length > 0 ? text : undefined;
+    return this._agentTool.tail(runId, options);
   }
 
   /**
@@ -2557,7 +1418,7 @@ export class AIChatAgent<
     }
     const resolved =
       typeof messages === "function" ? await messages(this.messages) : messages;
-    return this._serverTurn(
+    return this._turns.serverTurn(
       { trigger: "server", messages: resolved },
       { ...(options?.signal && { signal: options.signal }) }
     );
@@ -2585,13 +1446,11 @@ export class AIChatAgent<
     // The chat module decides: no reply to continue, a reply waiting on a
     // client, or a reply that holds nothing (removed, its question
     // answered again).
-    const pinned = options as ProgrammaticTurnOptions | undefined;
-    const turnBody = body ?? pinned?.body ?? undefined;
-    return this._serverTurn(
+    return this._turns.serverTurn(
       {
         trigger: "server",
         mode: "continue",
-        ...(turnBody && { body: turnBody })
+        ...(body && { body })
       },
       {
         ...(options?.signal && { signal: options.signal }),
@@ -2607,25 +1466,6 @@ export class AIChatAgent<
    * is detected after DO restart.
    */
   static readonly CHAT_FIBER_NAME = "__cf_internal_chat_turn";
-
-  /**
-   * Build the on-connect "recovering…" replay frame (#1620), or `null` when no
-   * (non-stale) recovery is in progress. A client that connects between recovery
-   * attempts (no active stream) reads the turn as working rather than frozen.
-   * A record older than the flag TTL is treated as abandoned (its terminal-clear
-   * never ran) and skipped, so a dead recovery can't show "recovering…" forever.
-   * Mirrors `@cloudflare/think`'s `_buildIdleConnectMessages` recovering replay.
-   */
-  private async _buildRecoveringConnectFrame(): Promise<Record<
-    string,
-    unknown
-  > | null> {
-    return buildChatRecoveringFrame(
-      this.ctx.storage,
-      MessageType.CF_AGENT_CHAT_RECOVERING,
-      Date.now()
-    );
-  }
 
   /**
    * Set or clear the live "recovering…" status (#1620). Persists a durable
@@ -2657,274 +1497,12 @@ export class AIChatAgent<
     const prefix =
       (this.constructor as typeof AIChatAgent).CHAT_FIBER_NAME + ":";
     if (!ctx.name.startsWith(prefix)) return false;
-    await this._recoverChatTurn({
+    await this._released.recoverTurn({
       requestId: ctx.name.slice(prefix.length),
       persisted: ctx.snapshot,
       createdAt: ctx.createdAt
     });
     return true;
-  }
-
-  /**
-   * Recover a chat turn whose isolate died before it finished. The lifecycle
-   * (stream/partial → classify → begin-incident → exhausted-branch →
-   * onChatRecovery → persist → complete → dispatch → catch→failed) lives in the
-   * shared ChatRecoveryEngine; this binds the divergent organs as wake hooks,
-   * symmetric with `Think`. `AIChatAgent` tracks no terminal stream status
-   * (`streamStatus: undefined`, so every terminal-stream branch is dead) and
-   * has no submission layer, so its dispatch is a leaf-only retry/continue/skip.
-   * See design/rfc-chat-recovery-foundation.md.
-   *
-   * @param turn - `persisted` is the snapshot envelope the turn stored.
-   */
-  /**
-   * A turn a release before the chat module left cut off (its Tasks run or
-   * its fiber row, replayed here): carried onto the chat's lane as a turn of
-   * its own, under its request id. The app's `onChatRecovery` is asked
-   * first, as the release asked it. Replaying it again finds the turn
-   * carried and does nothing.
-   */
-  private async _recoverChatTurn(turn: {
-    requestId: string;
-    persisted: unknown;
-    createdAt: number;
-    ended?: { incidentId: string; delivery: number };
-    attempt?: (attempt: ChatRecoveryAttemptInput) => boolean;
-  }): Promise<void> {
-    const { requestId } = turn;
-    const key = this._carriedTurnKey(requestId);
-    if (await this.tasks.get(key.requestId)) return;
-    const { snapshot, user } = unwrapChatFiberSnapshot<"ai-chat-turn">(
-      "__cfAIChatFiberSnapshot",
-      turn.persisted,
-      "ai-chat-turn"
-    );
-    const body = snapshot?.lastBody ?? this._requestContextNow().body;
-    const clientTools =
-      snapshot?.lastClientTools ?? this._requestContextNow().clientTools;
-
-    // What the cut-off reply streamed is stored as the reply, as the
-    // release stored an orphaned stream.
-    const before = await this.#session.getLatestLeaf();
-    // A continuation extends a reply that was already stored: only the
-    // parts after these are this turn's.
-    const earlierParts =
-      before?.role === "assistant"
-        ? (this.messages.find((message) => message.id === before.id)?.parts
-            .length ?? 0)
-        : 0;
-    const { streamId, streamStillActive } =
-      this._resolveAIChatRecoveryStream(requestId);
-    if (streamId && streamStillActive) {
-      await this._persistOrphanedStream(streamId);
-      this._releasedStreams.complete(streamId);
-    }
-    const leaf = await this.#session.getLatestLeaf();
-
-    const continues = leaf?.role === "assistant";
-    const reply = continues
-      ? this.messages.find((message) => message.id === leaf.id)
-      : undefined;
-    // What this turn streamed: the whole reply, or what it added to the
-    // reply it continued.
-    const streamed = (reply?.parts ?? []).slice(
-      leaf?.id === before?.id ? earlierParts : 0
-    );
-    // What the release recorded about this turn's recovery is not carried:
-    // the turn starts on the lane with the budget of a new one.
-    await this._forgetReleasedIncidents(requestId);
-    let decision: ChatRecoveryOptions | void;
-    try {
-      decision = await this.onChatRecovery({
-        incidentId: requestId,
-        recoveryRootRequestId: snapshot?.recoveryRootRequestId ?? requestId,
-        attempt: 1,
-        maxAttempts: resolveChatRecoveryConfig(this.chatRecovery).maxAttempts,
-        recoveryKind: continues ? "continue" : "retry",
-        streamId,
-        requestId,
-        partialText: streamed
-          .map((part) => (part.type === "text" ? part.text : ""))
-          .join(""),
-        partialParts: streamed as MessagePart[],
-        recoveryData: user,
-        messages: [...this.messages],
-        ...(body !== undefined && { lastBody: body }),
-        ...(clientTools !== undefined && { lastClientTools: clientTools }),
-        createdAt: turn.createdAt
-      });
-    } catch (error) {
-      // The app's hook failed: the turn is not continued, and what was
-      // streamed stays stored.
-      console.error("[AIChatAgent] onChatRecovery threw", error);
-      await this._endUncarriedTurn(requestId, key);
-      return;
-    }
-    // "Do not keep it" drops what this turn streamed, unless that holds a
-    // tool's result: the tool ran, so its result stays.
-    const droppable =
-      decision?.persist === false &&
-      leaf !== null &&
-      leaf.id !== before?.id &&
-      !streamed.some(
-        (part) =>
-          part.type.startsWith("tool-") &&
-          ((part as { state?: string }).state === "output-available" ||
-            (part as { state?: string }).state === "output-error")
-      );
-    // Continue without what was streamed: the question is answered again.
-    if (droppable) await this.#session.deleteMessages([leaf.id]);
-    // What to do with it, as the release decided: answer its question
-    // again while that is still the latest message, continue the latest
-    // reply, or nothing when the conversation moved on.
-    const plan = planInterruptedTurn(
-      { snapshot: snapshot ?? null },
-      decision ?? {},
-      droppable ? before : leaf
-    );
-    if (plan.action === "skip") {
-      await this._endUncarriedTurn(requestId, key);
-      return;
-    }
-
-    const context = {
-      ...(body !== undefined && { body }),
-      ...(clientTools !== undefined &&
-        clientTools.length > 0 && { clientTools })
-    };
-    await submitTurn(
-      this._chatDeps(),
-      this._chatLane(),
-      plan.action === "continue"
-        ? { trigger: "server", mode: "continue", ...context }
-        : {
-            trigger:
-              plan.regeneratedLeafId === undefined
-                ? "submit-message"
-                : "regenerate-message",
-            questionId: plan.questionId,
-            ...context
-          },
-      {
-        requestId: key.requestId,
-        // A carried turn takes its place in the lane: it is not a new
-        // message that could skip the ones waiting.
-        arrival: "queue",
-        // An agent-tool run's turn: its run, kept for its parent.
-        ...(key.metadata && { retain: true }),
-        metadata: {
-          ...key.metadata,
-          // The user messages the request came from, so its end names them.
-          ...(snapshot?.originMessageIds &&
-            snapshot.originMessageIds.length > 0 && {
-              chat: {
-                ...(key.metadata?.chat as Record<string, TaskJson> | undefined),
-                messageIds: snapshot.originMessageIds
-              }
-            })
-        }
-      }
-    );
-    if (key.metadata) await this._carryForwardAgentToolChildRuns();
-  }
-
-  /**
-   * A recovery an earlier version had scheduled (its Task run, replayed
-   * here): the reply it was to continue, or the question it was to answer
-   * again, becomes a turn on the chat's lane under the original request id.
-   * The version that scheduled it had asked `onChatRecovery` already.
-   */
-  private async _carryReleasedRecovery(
-    kind: "continue" | "retry",
-    data: ChatRecoveryContinueData & ChatRecoveryRetryData
-  ): Promise<void> {
-    // An old payload may not name its request: the turn still runs.
-    const requestId = data.originalRequestId ?? nanoid();
-    await this._forgetReleasedIncidents(requestId);
-    const key = this._carriedTurnKey(requestId);
-    if (await this.tasks.get(key.requestId)) return;
-    const leaf = await this.#session.getLatestLeaf();
-    // Only while the message it was scheduled for is still the latest: a
-    // conversation that moved on has nothing of this turn's to finish.
-    const target =
-      kind === "continue" ? data.targetAssistantId : data.targetUserId;
-    if (!leaf || (target !== undefined && leaf.id !== target)) {
-      await this._endUncarriedTurn(requestId, key);
-      return;
-    }
-    const body = data.lastBody ?? this._requestContextNow().body;
-    const clientTools =
-      data.lastClientTools ?? this._requestContextNow().clientTools;
-    const context = {
-      ...(body !== undefined && body !== null && { body }),
-      ...(clientTools !== undefined &&
-        clientTools !== null &&
-        clientTools.length > 0 && { clientTools })
-    };
-    await submitTurn(
-      this._chatDeps(),
-      this._chatLane(),
-      kind === "continue"
-        ? { trigger: "server", mode: "continue", ...context }
-        : { trigger: "submit-message", questionId: leaf.id, ...context },
-      {
-        requestId: key.requestId,
-        arrival: "queue",
-        ...(key.metadata && { retain: true }),
-        metadata: {
-          ...key.metadata,
-          ...(data.originMessageIds &&
-            data.originMessageIds.length > 0 && {
-              chat: {
-                ...(key.metadata?.chat as Record<string, TaskJson> | undefined),
-                messageIds: data.originMessageIds
-              }
-            })
-        }
-      }
-    );
-    if (key.metadata) await this._carryForwardAgentToolChildRuns();
-  }
-
-  /**
-   * Drop what an earlier version kept about the recovery of `requestId`:
-   * its incident records and the chat's recovering status.
-   */
-  private async _forgetReleasedIncidents(requestId: string): Promise<void> {
-    const incidents = await this.ctx.storage.list<{
-      requestId?: string;
-      recoveryRootRequestId?: string;
-    }>({ prefix: CHAT_RECOVERY_INCIDENT_KEY_PREFIX });
-    const keys = [...incidents]
-      .filter(
-        ([, incident]) =>
-          incident.requestId === requestId ||
-          incident.recoveryRootRequestId === requestId
-      )
-      .map(([key]) => key);
-    if (keys.length > 0) await this.ctx.storage.delete(keys);
-    // The earlier version may have said the chat is recovering: the turn
-    // is an ordinary one from here, and says so itself if it is cut off.
-    await this._setChatRecovering(false);
-  }
-
-  private _resolveAIChatRecoveryStream(
-    requestId: string
-  ): ResolvedRecoveryStream {
-    let streamId = "";
-    if (requestId) {
-      streamId =
-        this._releasedStreams.latestStreamInfoForRequest(requestId)?.id ?? "";
-    }
-    if (!streamId && this._releasedStreams.hasActiveStream()) {
-      streamId = this._releasedStreams.activeStreamId ?? "";
-    }
-    const streamStillActive = Boolean(
-      streamId &&
-      this._releasedStreams.hasActiveStream() &&
-      this._releasedStreams.activeStreamId === streamId
-    );
-    return { streamId, streamStillActive };
   }
 
   /**
@@ -2950,12 +1528,12 @@ export class AIChatAgent<
 
   /** A continue an earlier version scheduled by name: carried onto the lane. */
   async _chatRecoveryContinue(data?: ChatRecoveryContinueData): Promise<void> {
-    if (data) await this._carryReleasedRecovery("continue", data);
+    if (data) await this._released.carryRecovery("continue", data);
   }
 
   /** A retry an earlier version scheduled by name: carried onto the lane. */
   async _chatRecoveryRetry(data?: ChatRecoveryRetryData): Promise<void> {
-    if (data) await this._carryReleasedRecovery("retry", data);
+    if (data) await this._released.carryRecovery("retry", data);
   }
 
   /**
@@ -3006,16 +1584,6 @@ export class AIChatAgent<
     this._frames.broadcastMessages(mergedMessages, excludeBroadcastIds);
   }
 
-  private _findLastAssistantMessage(): UIMessage | undefined {
-    for (let i = this.messages.length - 1; i >= 0; i--) {
-      if (this.messages[i].role === "assistant") {
-        return this.messages[i];
-      }
-    }
-
-    return undefined;
-  }
-
   /**
    * Applies the ai-chat-specific normalization Sessions does not do.
    *
@@ -3062,13 +1630,7 @@ export class AIChatAgent<
    * When the DO is destroyed, cancel all pending requests and clean up resources
    */
   async destroy() {
-    this._releasedStreams.destroy();
+    this._released.streams.destroy();
     await super.destroy();
   }
-}
-
-/** A provider error that says to try again: a rate limit or a transient failure. */
-function isTransientProviderError(error: unknown): boolean {
-  const meaning = classifyProviderError(error);
-  return meaning === "rate_limit" || meaning === "transient";
 }

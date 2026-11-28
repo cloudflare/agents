@@ -401,19 +401,6 @@ export function continueRequestsOf(streams: Streams): Set<string> {
  */
 const liveTurns = new WeakMap<Streams, Map<string, LiveTurn>>();
 
-/**
- * The attempt of each session still running in this isolate, as a promise
- * that settles when it has returned. At most one entry per lane.
- */
-type Unwinding = { signal: AbortSignal; ended: Promise<void> };
-const unwindingAttempts = new WeakMap<Streams, Map<string, Unwinding>>();
-
-function unwindingOf(streams: Streams): Map<string, Unwinding> {
-  let attempts = unwindingAttempts.get(streams);
-  if (!attempts) unwindingAttempts.set(streams, (attempts = new Map()));
-  return attempts;
-}
-
 /** @internal The live turns of the chat whose stream log is `streams`. */
 export function liveTurnsOf(streams: Streams): Map<string, LiveTurn> {
   let turns = liveTurns.get(streams);
@@ -881,6 +868,20 @@ export function retryingTurn(
   if (record?.status !== "pending" || record.waitReason !== "retry") {
     return undefined;
   }
+  return unfinishedStream(deps, requestId);
+}
+
+/**
+ * The stream of a turn whose handler will not run again: keep what it holds
+ * as the turn's stored reply, and close it.
+ */
+function unfinishedStream(
+  deps: ChatDeps,
+  requestId: string
+): {
+  keep(): Promise<string | undefined>;
+  settle(keep: boolean): Promise<void>;
+} {
   const base = deps.tasks.checkpointOf<{ id: string; parts: number }>(
     requestId,
     BASE_CHECKPOINT
@@ -931,6 +932,86 @@ export function retryingTurn(
       out.close({ discard: true });
     }
   };
+}
+
+/**
+ * @internal The alarm's memory-limit breaker sealed the run of turn
+ * `requestId` (Tasks calls this before it fails the run): its handler does
+ * not run again, so the turn is given up here as a spent budget gives one
+ * up. What it streamed is kept, the app's `onExhausted` hears
+ * `out_of_memory`, every tab gets the terminal message, and the host hears
+ * of the end once.
+ */
+export async function giveUpSealedTurn(
+  deps: ChatDeps,
+  host: ChatHost,
+  requestId: string
+): Promise<void> {
+  const record = deps.tasks.peek(requestId);
+  if (record?.status !== "pending" && record?.status !== "running") return;
+  const recovery = host.options?.recovery;
+  const budget = resolveChatRecoveryConfig(
+    recovery === false ? undefined : recovery
+  );
+  // Keeping the reply reads its stream: if that fails here, the end is
+  // still said.
+  let kept: string | undefined;
+  const stream = unfinishedStream(deps, requestId);
+  try {
+    kept = await stream.keep();
+    await stream.settle(false);
+  } catch (error) {
+    console.error("[agents/chat] a sealed turn's reply was not kept", error);
+  }
+  const exhausted = {
+    incidentId: requestId,
+    requestId,
+    recoveryRootRequestId: requestId,
+    attempt: record.attempt,
+    maxAttempts: recovery === false ? 1 : budget.maxAttempts,
+    recoveryKind:
+      kept !== undefined ? ("continue" as const) : ("retry" as const),
+    streamId: chatTurnStreamId(requestId),
+    createdAt: record.createdAt,
+    partialText: "",
+    partialParts: [],
+    reason: "out_of_memory" as const,
+    terminalMessage: budget.terminalMessage
+  };
+  deps.emit?.("chat:recovery:exhausted", exhausted);
+  try {
+    await budget.onExhausted?.(exhausted);
+  } catch (error) {
+    console.error("[agents/chat] chatRecovery onExhausted hook threw", error);
+  }
+  const messageIds = messageIdsOf(record.metadata);
+  const frame = {
+    type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
+    id: requestId,
+    body: budget.terminalMessage,
+    done: true,
+    error: true,
+    outcome: "error",
+    ...(messageIds && { messageIds })
+  };
+  recordRecentChatTerminal(deps.kv, frame);
+  const text = frameText(frame);
+  const sockets = deps.webSockets;
+  if (text !== undefined && sockets) {
+    if (sockets.broadcast) sockets.broadcast(text, []);
+    else {
+      for (const connection of sockets.getConnections()) {
+        sendIfOpen(connection, text);
+      }
+    }
+  }
+  await host.hooks?.onResponse?.({
+    requestId,
+    status: "error",
+    error: budget.terminalMessage,
+    gaveUp: true,
+    ...(kept !== undefined && { messageId: kept })
+  });
 }
 
 /**
@@ -2724,29 +2805,7 @@ export function chatTurnDefinition(
       ...(storedId && { messageId: storedId })
     });
   };
-  return (input, step) => {
-    const sessionId =
-      ((input ?? {}) as ChatTurnInput).session ?? deps.session ?? "";
-    // A stop ends a run at once, while its attempt is still storing what it
-    // streamed: the next turn's attempt starts after that, so its question
-    // follows that reply. Only a stopped attempt is waited for: it ends as
-    // soon as it has stored its reply.
-    const unwinding = unwindingOf(deps.streams);
-    const earlier = unwinding.get(sessionId);
-    const mine = earlier?.signal.aborted
-      ? earlier.ended.then(() => attempt(input, step))
-      : attempt(input, step);
-    const entry: Unwinding = {
-      signal: step.signal,
-      ended: mine.then(
-        () => {},
-        () => {}
-      )
-    };
-    unwinding.set(sessionId, entry);
-    void entry.ended.then(() => {
-      if (unwinding.get(sessionId) === entry) unwinding.delete(sessionId);
-    });
-    return mine;
-  };
+  // A stopped attempt still storing what it streamed is waited for by Tasks:
+  // the lane's next run starts once it has returned.
+  return attempt;
 }

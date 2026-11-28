@@ -138,7 +138,9 @@ function wakeTime(
 ): number | null {
   if (row?.next_at == null) return null;
   // A claimed run only: a struck one (claim stripped) waits out its backoff.
-  return row.status === "running" && row.generation !== null
+  return row.status === "running" &&
+    row.generation !== null &&
+    row.generation !== STRUCK_GENERATION
     ? Math.min(row.next_at, Date.now() + LIVE_WAKE_MS)
     : row.next_at;
 }
@@ -182,6 +184,12 @@ const PLATFORM_RETRY_MS = 30_000;
  * killed it (#2847). One alarm write per interval while a run executes.
  */
 const LIVE_WAKE_MS = 5_000;
+/**
+ * The generation of a run whose attempt a platform failure ended in a live
+ * isolate: no attempt holds it, so it is not polled, and a fresh isolate
+ * replays it at once, as it does a claimed run.
+ */
+const STRUCK_GENERATION = "struck";
 
 const UTF8 = new TextEncoder();
 
@@ -286,6 +294,12 @@ export class Tasks<
   readonly #reporting = new Set<string>();
   /** Lanes {@link holdLane} holds in this isolate. */
   readonly #heldLanes = new Set<string>();
+  /**
+   * Lanes whose cancelled head's attempt is still returning in this
+   * isolate, with how many such attempts: the lane's next run waits for
+   * them, so no two handlers of a lane run at once.
+   */
+  readonly #drainingLanes = new Map<string, number>();
   #storeInstance: TaskStore | undefined;
   readonly #stepDefaults: ResolvedStepPolicy;
   readonly #onError: ((error: unknown) => void | Promise<void>) | undefined;
@@ -431,6 +445,7 @@ export class Tasks<
     this.#registered.set(name, definition);
     if (
       options.onStatus ||
+      options.onSealed ||
       options.maxAttempts !== undefined ||
       options.keepCheckpoint ||
       options.claimMs !== undefined ||
@@ -773,6 +788,18 @@ export class Tasks<
     context: MemoryLimitContext
   ): Promise<void> {
     if (context.sealed) {
+      const row = this.#store.getRun(runId);
+      const onSealed =
+        row && (row.status === "pending" || row.status === "running")
+          ? this.#registeredOptions.get(row.definition)?.onSealed
+          : undefined;
+      if (onSealed) {
+        try {
+          await onSealed(runId);
+        } catch (error) {
+          console.error("[agents/tasks] onSealed threw", error);
+        }
+      }
       await this.#settleFailed(runId, null, {
         name: "TaskMemoryLimitSealed",
         message:
@@ -971,6 +998,9 @@ export class Tasks<
 
     const active = this.#liveAttempt(runId);
     if (active) {
+      // The run's lane waits for the attempt to return: it may still be
+      // writing (a stopped reply stores what it streamed).
+      if (row.lane != null) this.#drainLane(row.lane, active.promise);
       // Settled now: the attempt's signal aborts, and nothing it writes
       // afterwards lands (its generation no longer owns the run).
       active.controller.abort(new TaskCancellation(reason));
@@ -1282,7 +1312,7 @@ export class Tasks<
     // A caller that just found this run at its lane's head need not read
     // the lane again; a run since queued behind another has no deadline.
     const known =
-      laneHead && row.next_at !== null && !this.#heldLanes.has(row.lane ?? "");
+      laneHead && row.next_at !== null && !this.#laneHeld(row.lane ?? "");
     if (!known && !this.#laneAllows(row)) {
       // A debounced run still queued when its quiet period ends just waits
       // its turn from now on: no deadline, no wake, until the lane moves;
@@ -1757,9 +1787,9 @@ export class Tasks<
             runId,
             generation,
             `UPDATE ${this.#tables.runs}
-             SET generation = NULL, next_at = ?, updated_at = ?
+             SET generation = ?, next_at = ?, updated_at = ?
              WHERE run_id = ? AND generation = ? AND status = 'running'`,
-            [Date.now() + PLATFORM_RETRY_MS, Date.now()]
+            [STRUCK_GENERATION, Date.now() + PLATFORM_RETRY_MS, Date.now()]
           );
           if (struck) await this.#syncWake(runId);
         } catch {
@@ -2220,7 +2250,7 @@ export class Tasks<
    */
   #laneAllows(row: TaskRunRow | undefined): boolean {
     if (row?.lane == null) return true;
-    if (this.#heldLanes.has(row.lane)) return false;
+    if (this.#laneHeld(row.lane)) return false;
     return this.#store.laneHead(row.lane)?.run_id === row.run_id;
   }
 
@@ -2245,7 +2275,7 @@ export class Tasks<
     lane: string,
     head = this.#store.laneHead(lane)
   ): Promise<void> {
-    if (this.#heldLanes.has(lane)) return;
+    if (this.#laneHeld(lane)) return;
     if (!head) return;
     if (
       head.status === "pending" &&
@@ -2684,6 +2714,30 @@ export class Tasks<
     this.#heldLanes.add(lane);
   }
 
+  /** Whether a lane's runs may not start now, in this isolate. */
+  #laneHeld(lane: string): boolean {
+    return this.#heldLanes.has(lane) || this.#drainingLanes.has(lane);
+  }
+
+  /** Hold `lane` until `attempt` returns, then wake its head. */
+  #drainLane(lane: string, attempt: Promise<void>): void {
+    this.#drainingLanes.set(lane, (this.#drainingLanes.get(lane) ?? 0) + 1);
+    void attempt
+      .catch(() => {})
+      .then(async () => {
+        const left = (this.#drainingLanes.get(lane) ?? 1) - 1;
+        if (left > 0) {
+          this.#drainingLanes.set(lane, left);
+          return;
+        }
+        this.#drainingLanes.delete(lane);
+        await this.#wakeLane(lane);
+      })
+      .catch((error) => {
+        console.error("[Tasks] could not wake a lane after a cancel", error);
+      });
+  }
+
   /** @internal Let a held lane run again. */
   async releaseLane(lane: string): Promise<void> {
     if (!this.#heldLanes.delete(lane)) return;
@@ -2695,6 +2749,8 @@ export class Tasks<
     const now = Date.now();
     // A fresh isolate has no live attempts, so every claimed row is an
     // interrupted attempt: make it due immediately for reclaim and replay.
+    // A struck run's short wait was for the isolate it failed in: it goes
+    // now too.
     this.#store.sql`
       UPDATE ${this.#tables.runs} SET next_at = ${now}, updated_at = ${now}
       WHERE status = 'running' AND generation IS NOT NULL
