@@ -788,37 +788,37 @@
   {
     "file": "submissions.test.ts",
     "test": "Think durable submissions > does not error running submissions while a recovered retry is pending on tasks with the original request identity",
-    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded recovery Task run under the original request id. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; the successor asserts the status an app sees: `running` while the reply is recovered, never `error`, then `completed`",
+    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded recovery Task run under the original request id. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; the successor asserts the status an app sees: `running` while its recovery is pending, never `error`, then `completed`",
     "successor": {
       "file": "submissions.test.ts",
-      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > is never reported as failed while its reply is being recovered"
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > stays running when a reset also cuts its recovery, then completes once"
     }
   },
   {
     "file": "submissions.test.ts",
     "test": "Think durable submissions > does not error running submissions while a recovered retry is pending on legacy-schedule with the original request identity",
-    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded legacy schedule row under the original request id. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; the successor asserts the status an app sees: `running` while the reply is recovered, never `error`, then `completed`",
+    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded legacy schedule row under the original request id. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; the successor asserts the status an app sees: `running` while its recovery is pending, never `error`, then `completed`",
     "successor": {
       "file": "submissions.test.ts",
-      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > is never reported as failed while its reply is being recovered"
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > stays running when a reset also cuts its recovery, then completes once"
     }
   },
   {
     "file": "submissions.test.ts",
     "test": "Think durable submissions > does not error running submissions while a recovered retry is pending on tasks with the successor request identity",
-    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded recovery Task run under a successor request id. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; the successor asserts the status an app sees: `running` while the reply is recovered, never `error`, then `completed`",
+    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded recovery Task run under a successor request id. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; the successor asserts the status an app sees: `running` while its recovery is pending, never `error`, then `completed`",
     "successor": {
       "file": "submissions.test.ts",
-      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > is never reported as failed while its reply is being recovered"
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > is never reported as failed while a reply a reset cut off before any text is recovered"
     }
   },
   {
     "file": "submissions.test.ts",
     "test": "Think durable submissions > does not error running submissions while a recovered retry is pending on legacy-schedule with the successor request identity",
-    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded legacy schedule row under a successor request id. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; the successor asserts the status an app sees: `running` while the reply is recovered, never `error`, then `completed`",
+    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded legacy schedule row under a successor request id. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; the successor asserts the status an app sees: `running` while its recovery is pending, never `error`, then `completed`",
     "successor": {
       "file": "submissions.test.ts",
-      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > is never reported as failed while its reply is being recovered"
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > stays running when a reset also cuts its recovery, then completes once"
     }
   },
   {
@@ -1441,5 +1441,83 @@
     "test": "hydrationByteBudget — windowed hydration (#1710) > charges updates and multibyte appends against the budget in bytes",
     "reason": "the window's own byte accounting, read from the cache's coverage flag",
     "mechanicsOnly": true
+  },
+  {
+    "file": "stream-cleanup.test.ts",
+    "test": "Think — stream reclaim (no cleanup alarm) > never arms a cleanup alarm when a stream starts or finishes",
+    "reason": "reads the class's own schedule rows for its stream-cleanup callback (`getScheduledChatRecoveryCountForTest`) around its reply-stream store (`startStreamForTest`, `insertAgedStreamForTest`, `completeStreamForTest`): which alarms the class arms, which nothing an app sees exposes",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "stream-cleanup.test.ts",
+    "test": "Think — stream reclaim (no cleanup alarm) > reclaims finished streams of any age and abandoned in-flight rows past the stale window",
+    "reason": "seeds rows in the class's reply-stream store (`insertAgedStreamForTest`) and runs its reclaim by hand (`runStreamCleanupForTest`), reading which rows are left: storage the class keeps or deletes, which nothing an app sees exposes",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "stream-cleanup.test.ts",
+    "test": "Think — stream reclaim (no cleanup alarm) > does not reclaim a long-running stream that is still emitting chunks",
+    "reason": "seeds rows and chunks in the class's reply-stream store (`insertAgedStreamForTest`, `insertStreamChunkForTest`) and runs its reclaim by hand (`runStreamCleanupForTest`), reading which rows are left: storage the class keeps or deletes, which nothing an app sees exposes",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "stream-cleanup.test.ts",
+    "test": "Think — stream reclaim (no cleanup alarm) > keeps an in-flight buffer's chunks reconstructable within the stale window",
+    "reason": "seeds an in-flight stream in the class's reply-stream store, runs its reclaim by hand and reads its snapshot (`getLatestStreamSnapshot`); the successor asserts what an app sees of a cut-off stream's chunks: onChatRecovery is handed the partial a real reset cut off",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > onChatRecovery's context after a reset > tells onChatRecovery the partial a reset cut off mid-reply"
+    }
+  },
+  {
+    "file": "stream-cleanup.test.ts",
+    "test": "Think — stream reclaim (no cleanup alarm) > a real turn leaves no stream rows behind",
+    "reason": "reads the class's reply-stream store (`getLatestStreamSnapshot`) and its cleanup schedule rows after a completed chat(): which rows are kept or deleted, which nothing an app sees exposes; the reply itself is asserted by every chat() test",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatResponse > should fire onChatResponse for empty successful streams",
+    "reason": "drives the class's private reply pump by hand (`_pumpReply`) with a hand-made stream result that holds nothing; the successor makes the model's own stream empty and asserts what an app sees: onChatResponse once, completed, and no reply stored",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatResponse > fires onChatResponse once, completed, for a reply that holds nothing, and stores no reply"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatResponse > should fire onChatResponse and onDone for empty successful RPC streams",
+    "reason": "drives the class's private reply pump by hand (`_pumpReply`) with a hand-made stream result that holds nothing, through an RPC callback; the successor runs an RPC chat() over a model whose stream is empty and asserts onDone (`done`), onChatResponse once, completed, and no reply stored",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatResponse > fires onChatResponse once, completed, for a reply that holds nothing, and stores no reply"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatResponse > should fire onChatResponse with error status when in-band error arrives before any parts",
+    "reason": "drives the class's private reply pump by hand (`_pumpReply`) with a hand-made stream result that fails before any part, and reads the class's stream row status; the successor has the model's stream fail before any part and asserts onChatResponse once with the error, the caller's error and message:error",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatResponse > fires onChatResponse once, with the error, for a model stream that fails before any part"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatResponse > should persist partial parts and fire error status for in-band errors",
+    "reason": "drives the class's private reply pump by hand (`_pumpReply`) with a hand-made stream result that fails after some text, and reads the class's stream row status; the successor has the model's stream fail after some text and asserts the text is kept in the reply and onChatResponse fires once with the error",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatResponse > keeps the text a failing model stream wrote, and fires onChatResponse once with the error"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatResponse > should treat in-band errors as terminal stream events",
+    "reason": "drives the class's private reply pump by hand (`_pumpReply`) with a hand-made stream result that has text after its error; the successor has the model's own stream write text after its error and asserts what an app sees: the caller's error, nothing after the error kept, and onChatResponse once with the error",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatResponse > ends the reply at a model stream's error, keeping nothing streamed after it"
+    }
   }
 ]

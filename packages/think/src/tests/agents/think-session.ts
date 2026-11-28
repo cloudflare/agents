@@ -1380,7 +1380,8 @@ function createMultiChunkMockModel(chunks: string[]): LanguageModel {
 
 function createInBandErrorMockModel(
   errorText: string,
-  textChunks: string[] = []
+  textChunks: string[] = [],
+  afterErrorTextChunks: string[] = []
 ): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -1407,6 +1408,17 @@ function createInBandErrorMockModel(
             }
           }
           controller.enqueue({ type: "error", error: new Error(errorText) });
+          if (afterErrorTextChunks.length > 0) {
+            controller.enqueue({ type: "text-start", id: `t-after-${callId}` });
+            for (const chunk of afterErrorTextChunks) {
+              controller.enqueue({
+                type: "text-delta",
+                id: `t-after-${callId}`,
+                delta: chunk
+              });
+            }
+            controller.enqueue({ type: "text-end", id: `t-after-${callId}` });
+          }
           controller.close();
         }
       });
@@ -1463,6 +1475,34 @@ function createInBandErrorStreamResult(
       };
     }
   };
+}
+
+/** A model whose stream opens and finishes with nothing in it. */
+function createEmptyMockModelForTest(): LanguageModel {
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "mock-empty",
+    supportedUrls: {},
+    doGenerate() {
+      throw new Error("doGenerate not implemented in mock");
+    },
+    doStream() {
+      _mockCallCount++;
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          controller.enqueue({
+            type: "finish",
+            finishReason: v3FinishReason("stop"),
+            usage: v3Usage(10, 0)
+          });
+          controller.close();
+        }
+      });
+      return Promise.resolve({ stream });
+    }
+  } as LanguageModel;
 }
 
 function createEmptyStreamResult(): StreamableResult {
@@ -2654,6 +2694,7 @@ export class ThinkTestAgent extends Think {
   private _inBandErrorResponse: {
     errorText: string;
     textChunks: string[];
+    afterErrorTextChunks?: string[];
   } | null = null;
   private _beforeStepLog: Array<{
     stepNumber: number;
@@ -4532,12 +4573,18 @@ export class ThinkTestAgent extends Think {
               ? "caller-stop"
               : new Error("caller-stop")
         );
-        const controllers = this["_agentToolRuns"].controllers;
+        // Until the run is settled, as its parent reads it.
         const deadline = Date.now() + 5000;
-        while (controllers.size > 0 && Date.now() < deadline) {
+        let inspection = await this.inspectAgentToolRun(runId);
+        while (
+          inspection?.status !== "completed" &&
+          inspection?.status !== "error" &&
+          inspection?.status !== "aborted" &&
+          Date.now() < deadline
+        ) {
           await new Promise((resolve) => setTimeout(resolve, 5));
+          inspection = await this.inspectAgentToolRun(runId);
         }
-        const inspection = await this.inspectAgentToolRun(runId);
         run = {
           status: inspection?.status ?? null,
           error: inspection?.error ?? null
@@ -6810,9 +6857,10 @@ export class ThinkTestAgent extends Think {
 
   async setInBandErrorResponse(
     errorText: string,
-    textChunks: string[] = []
+    textChunks: string[] = [],
+    afterErrorTextChunks: string[] = []
   ): Promise<void> {
-    this._inBandErrorResponse = { errorText, textChunks };
+    this._inBandErrorResponse = { errorText, textChunks, afterErrorTextChunks };
   }
 
   /** From now on, the app's classifyChatError names every error `fatal`. */
@@ -7155,12 +7203,22 @@ export class ThinkTestAgent extends Think {
     });
   }
 
+  /** When set, the model answers with a stream that holds nothing. */
+  private _emptyModelForTest = false;
+
+  /** From now on the model answers with a stream that holds nothing. */
+  async answerWithEmptyStreamForTest(): Promise<void> {
+    this._emptyModelForTest = true;
+  }
+
   private _baseModelForTest(): ThinkModel {
     if (this._stringModelForTest) return this._stringModelForTest;
+    if (this._emptyModelForTest) return createEmptyMockModelForTest();
     if (this._inBandErrorResponse) {
       return createInBandErrorMockModel(
         this._inBandErrorResponse.errorText,
-        this._inBandErrorResponse.textChunks
+        this._inBandErrorResponse.textChunks,
+        this._inBandErrorResponse.afterErrorTextChunks
       );
     }
     if (this._reasoningResponse) {

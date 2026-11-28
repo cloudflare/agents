@@ -674,10 +674,19 @@ describe("Think durable submissions", () => {
       );
       await agent.releaseChunksForTest();
       // The id is submitted again, and waited on, before the deleted
-      // one's report ends.
+      // one's report ends. The wait starts once the new submission is
+      // stored (its acceptance waits for the held report), so it waits on
+      // that one.
       const resubmitted = agent.testSubmitMessages("the second one", {
         submissionId: "sub-reused"
       });
+      await vi.waitFor(
+        async () =>
+          expect(
+            await agent.inspectSubmissionForTest("sub-reused")
+          ).not.toBeNull(),
+        { timeout: 5000, interval: 10 }
+      );
       const waiting = agent.waitForSubmissionForTest("sub-reused", {
         timeoutMs: 20_000
       });
@@ -2243,19 +2252,20 @@ describe("Think durable submissions", () => {
 
   it("aborts a submission cancelled while its running hook is in flight", async () => {
     const agent = await freshAgent();
-    await agent.setSubmissionStatusDelayForTest(150);
+    // Its `running` report waits until the cancel has been asked.
+    await agent.holdSubmissionStatusHookForTest("running");
+    onTestFinished(() => agent.releaseSubmissionStatusHookForTest());
     const accepted = await agent.testSubmitMessages("cancel in hook", {
       submissionId: "sub-cancel-hook"
     });
-    await waitForSubmission(
-      agent,
-      accepted.submissionId,
-      (submission) => submission.status === "running"
-    );
+    await statusHookHeld(agent);
 
-    await expect(
-      agent.cancelSubmissionForTest(accepted.submissionId, "stop")
-    ).resolves.toMatchObject({
+    const cancelled = agent.cancelSubmissionForTest(
+      accepted.submissionId,
+      "stop"
+    );
+    await agent.releaseSubmissionStatusHookForTest();
+    await expect(cancelled).resolves.toMatchObject({
       outcome: "cancelled",
       previousStatus: "running",
       messagesApplied: false
