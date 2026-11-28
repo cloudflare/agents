@@ -1309,6 +1309,49 @@ describe("chatTurnDefinition", () => {
     }
   });
 
+  it("a reply cut off while it was still reasoning is removed, and its question is answered again (F21-1)", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Hi" }]
+      } as never);
+      const cut = await instance.streams.open(chatTurnStreamId("run-r"), {
+        tag: "run-r"
+      });
+      for (const chunk of [
+        { type: "start", messageId: "a1" },
+        { type: "reasoning-start", id: "r1" },
+        { type: "reasoning-delta", id: "r1", delta: "Let me think" }
+      ]) {
+        cut.append(chunk as never);
+      }
+      const result = await definitionOf(instance, instance.host)(
+        { trigger: "submit-message", questionId: "u1" },
+        laterAttempt("run-r", 2)
+      );
+      expect(result).toMatchObject({ status: "completed" });
+      // The model is asked the question again: no assistant message that
+      // ends in reasoning (a provider rejects one) is in its request.
+      expect(instance.calls).toHaveLength(1);
+      expect(instance.calls[0].mode).toBe("answer");
+      expect(instance.calls[0].messages.map((m) => m.role)).toEqual(["user"]);
+      // The cut-off reasoning is not in the stored reply either.
+      const history = await session.getHistory();
+      expect(history.map((m) => m.role)).toEqual(["user", "assistant"]);
+      expect(JSON.stringify(history)).not.toContain("Let me think");
+      // The app's observers are told what was removed.
+      expect(
+        instance.events.find(
+          (event) => event.type === "chat:transcript:repaired"
+        )?.payload
+      ).toMatchObject({ requestId: "run-r", removedReasoningParts: 1 });
+    });
+  });
+
   it("gives up a turn whose model keeps failing transiently before it streams, at maxAttempts", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
