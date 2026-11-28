@@ -1074,6 +1074,25 @@ describe("Think — agentic loop", () => {
       expect(prompts[1].prompt).not.toContain(full);
     });
 
+    it("counts only the compacted history toward the cutoff, not the live reply", async () => {
+      const agent = (await getAgentByName(
+        env.OverflowRecoveryTestAgent,
+        crypto.randomUUID()
+      )) as unknown as OverflowAgent & {
+        testProactiveWithOldToolResult(
+          fillers: number
+        ): Promise<{ done: boolean }>;
+      };
+      // A compacted history of 11 messages (the summary, the old result, 6
+      // fillers, the earlier question and answer, the question): all 11 are
+      // within the stepped cutoff. With the live reply it would be 12.
+      const result = await agent.testProactiveWithOldToolResult(6);
+      expect(result.done).toBe(true);
+      const prompts = await agent.getProactiveStepPrompts();
+      expect(prompts[1].hasSummary).toBe(true);
+      expect(prompts[1].prompt).toContain("y".repeat(4000));
+    });
+
     it("keeps sending the compacted history after the guard's budget is spent", async () => {
       const agent = (await getAgentByName(
         env.OverflowRecoveryTestAgent,

@@ -89,6 +89,7 @@ type ThinkSubmissionTestStub = {
   setProgrammaticResponseForTest(response: string): Promise<void>;
   echoNeedsApprovalForTest(): Promise<void>;
   claimFinalAnswerNameForTest(): Promise<void>;
+  setBeforeTurnOutputForTest(): Promise<void>;
   useRecoveryToolModelForTest(options?: {
     resetAfterTool?: boolean;
   }): Promise<void>;
@@ -2725,6 +2726,42 @@ describe("Think durable submissions", () => {
     expect(calls[0].toolChoice).toMatchObject({
       type: "tool",
       toolName: "think_final_answer"
+    });
+  }, 30_000);
+
+  it("tells a workflow its final answer when beforeTurn also asks for output", async () => {
+    const agent = await freshAgent();
+    await agent.setBeforeTurnOutputForTest();
+    await agent.setFinalAnswerResponseForTest({ title: "Draft" });
+    await agent.testSubmitMessages("answer", {
+      submissionId: "sub-output-and-answer",
+      metadata: {
+        [workflowPromptMetadataKey]: {
+          workflow: {
+            name: "TEST_WORKFLOW",
+            id: "workflow-output-and-answer",
+            stepName: "draft-report",
+            eventType: "think-prompt-output-and-answer"
+          },
+          output: {
+            schema: {
+              type: "object",
+              properties: { title: { type: "string" } },
+              required: ["title"],
+              additionalProperties: false
+            }
+          },
+          fingerprint: "fingerprint"
+        }
+      }
+    });
+    const event = await waitForWorkflowEvent(
+      agent,
+      (entry) => entry.event.type === "think-prompt-output-and-answer"
+    );
+    expect(event.event.payload).toMatchObject({
+      status: "completed",
+      output: { title: "Draft" }
     });
   }, 30_000);
 

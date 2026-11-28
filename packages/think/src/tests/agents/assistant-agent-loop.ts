@@ -1387,7 +1387,9 @@ export class OverflowRecoveryTestAgent extends Think {
    * guard compacts (its summary covers only the first message, so the old
    * result survives it).
    */
-  async testProactiveWithOldToolResult(): Promise<OverflowChatResult> {
+  async testProactiveWithOldToolResult(
+    fillers = 10
+  ): Promise<OverflowChatResult> {
     await this.session.appendMessage({
       id: "old-question",
       role: "user",
@@ -1406,7 +1408,7 @@ export class OverflowRecoveryTestAgent extends Think {
         } as UIMessage["parts"][number]
       ]
     });
-    for (let n = 0; n < 10; n++) {
+    for (let n = 0; n < fillers; n++) {
       await this.session.appendMessage({
         id: crypto.randomUUID(),
         role: n % 2 === 0 ? "user" : "assistant",

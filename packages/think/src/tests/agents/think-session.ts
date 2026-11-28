@@ -11929,6 +11929,11 @@ export class ThinkProgrammaticTestAgent extends Think {
     };
   }
 
+  /** Turns' `beforeTurn` asks for `Output.text()`. */
+  async setBeforeTurnOutputForTest(): Promise<void> {
+    this._turnConfigForTest = { output: Output.text() };
+  }
+
   async claimFinalAnswerNameForTest(): Promise<void> {
     this.ctx.storage.kv.put(CLAIM_FINAL_ANSWER_KEY, true);
   }

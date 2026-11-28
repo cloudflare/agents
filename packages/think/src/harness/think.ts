@@ -4132,7 +4132,10 @@ export class Think<
       }),
       // The rest of Think's call settings, as `streamText` takes them.
       ...(Object.keys(callSettings).length > 0 && { callSettings }),
-      ...(config.output !== undefined && { output: config.output }),
+      // As in Think: a workflow turn's answer is its final-answer tool's
+      // input, which takes the place of the AI SDK's structured output.
+      ...(config.output !== undefined &&
+        final === undefined && { output: config.output }),
       sendReasoning: config.sendReasoning ?? this.sendReasoning,
       // As in Think: the turn's writer, else the agent's, told whether the
       // turn continues a reply.
@@ -4332,15 +4335,15 @@ export class Think<
     // older messages' text and tool results shortened, the recent ones
     // (the live reply among them) whole.
     const withLive = async (head: UIMessage[]) => {
-      const messages = [
-        ...head.filter((m) => m.id !== reply?.id),
-        ...(reply ? [reply] : []),
-        ...after
-      ];
-      const keepRecent = truncationKeepRecent(
-        messages.length,
-        this.truncationStep
-      );
+      const history = head.filter((m) => m.id !== reply?.id);
+      const messages = [...history, ...(reply ? [reply] : []), ...after];
+      // The cutoff counts the compacted history only, as every call's
+      // counts the stored transcript: the live reply and what follows it
+      // stay whole without moving it.
+      const keepRecent =
+        messages.length -
+        history.length +
+        truncationKeepRecent(history.length, this.truncationStep);
       const cut = truncateOlderMessages(messages, {
         keepRecent,
         toolOutputs: false
