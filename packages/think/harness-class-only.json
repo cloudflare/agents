@@ -1600,5 +1600,89 @@
       "file": "hooks.test.ts",
       "test": "Think — ToolCallDecision honored by wrapped execute > stores a message a tool adds with addMessages by the time the call returns"
     }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > classifies an in-stream error once when overflow recovery is on",
+    "reason": "injects the error through the class's private `_transformInferenceResult` (`testSingleStreamErrorClassificationForTest`) and reads its scheduled continuations; the successor fails the model's own stream with overflow recovery on and asserts what an app sees: classifyChatError is asked once, the caller is not handed the error, and the question is answered once",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > asks classifyChatError once for an in-stream error when overflow recovery is on, and answers once"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > classifies an in-stream error from the provider error object",
+    "reason": "injects the provider error through the class's private `_transformInferenceResult` (`testTransientScenarioForTest`) and reads its scheduled recovery; the successor has the model's own stream fail with the provider's error object and asserts what an app sees: classifyChatError gets that object (`AI_APICallError`), and a 503 it gives no verdict on is tried again and answered once",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > hands classifyChatError the provider's error object, and tries a 503 it gives no verdict on again"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > routes a transient WebSocket stream error into bounded recovery (#2085)",
+    "reason": "injects the error through the class's private `_transformInferenceResult` (`armTransientErrorForTest`) under a tab's turn, holds the class's recovery attempt (`holdTurnAttemptsForTest`) and reads its scheduled continuation; the successor asserts the same verdict's outcome on a turn (the caller not handed the error, one reply, a second model call), where the classifier's verdict and the retry don't depend on the turn's transport",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > tries the turn again after a 'transient' error (inStream: true), and answers it once"
+    }
+  },
+  {
+    "file": "run-turn-recovery.test.ts",
+    "test": "recovery × runTurn > lets a fresh runTurn build on a transcript resolved by recovery continue",
+    "reason": "a chat fiber and a stream seeded in the class's shapes (`insertInterruptedFiber`, `insertInterruptedStream`) and the class's recovery run by hand",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > finishes a reply a reset cut off in that same message, and a runTurn after it adds one question and one answer"
+    }
+  },
+  {
+    "file": "run-turn-recovery.test.ts",
+    "test": "recovery × runTurn > continues an interrupted assistant message instead of appending a duplicate assistant",
+    "reason": "a chat fiber and a stream seeded in the class's shapes (`insertInterruptedFiber`, `insertInterruptedStream`) and the class's recovery run by hand",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > finishes a reply a reset cut off in that same message, and a runTurn after it adds one question and one answer"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — saveMessages with external AbortSignal > does not ask shouldApplyMessages again once the chat was reset",
+    "reason": "calls the class's private programmatic turn (`_runProgrammaticMessagesTurn`) with its internal `shouldApplyMessages` option and resets the turn state from inside it; the successor asserts what an app sees of a reset that lands before a submission's messages are stored: it ends skipped and its messages are never stored",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > while a submission runs > a turn reset while it starts ends it skipped, with its messages never stored"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — saveMessages with external AbortSignal > a turn shouldApplyMessages declines reports aborted, reset or not",
+    "reason": "calls the class's private programmatic turn (`_runProgrammaticMessagesTurn`) with its internal `shouldApplyMessages` option answering no; the successor asserts what an app sees of a submission cancelled before its messages are applied: the cancel says no messages were applied and none are stored",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > says a submission cancelled from its running hook applied no messages"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > terminalizes a stable-state give-up with no incidentId at all",
+    "reason": "a `running` submission seeded in the class's shape (`seedRunningSubmissionForTest`), the recovery callback run by hand with no incident id, and the stable-state wait forced to time out (`setForceStableTimeoutForTest`): it asserts the `stable_timeout` give-up and its submission end",
+    "ruledOut": "stableTimeoutMs has no effect on the new core: no recovery attempt waits for stable state there (lead, 27 Nov 11:25; arch ruling (std theme f), 27 Nov)"
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > does not re-fire onExhausted when a duplicate stable-state give-up runs (no submission)",
+    "reason": "a recovery incident seeded in the class's shape (`seedIncidentForTest`), the recovery callback run twice by hand, and the stable-state wait forced to time out (`setForceStableTimeoutForTest`): it asserts one `stable_timeout` give-up",
+    "ruledOut": "stableTimeoutMs has no effect on the new core: no recovery attempt waits for stable state there (lead, 27 Nov 11:25; arch ruling (std theme f), 27 Nov)"
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > keeps a submission running while transient recovery finishes it",
+    "reason": "injects the error through the class's private `_transformInferenceResult` (`testTransientSubmissionForTest`) and runs the class's scheduled recovery by hand; the successor fails the model's own stream with an error the app calls transient and asserts what an app sees: the submission stays running, never reported failed, and completes once with one reply",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > while a submission runs > stays running while a transient model error is tried again, then completes once"
+    }
   }
 ]

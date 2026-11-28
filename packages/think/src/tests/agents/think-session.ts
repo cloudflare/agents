@@ -1104,9 +1104,10 @@ function clientToolThenSlowAnswerModelForTest(delayMs: number): LanguageModel {
  */
 function failingModelForTest(
   model: LanguageModel,
-  options: { inStream: boolean; message: string },
+  options: { inStream: boolean; message: string; error?: () => unknown },
   fails: () => boolean
 ): LanguageModel {
+  const errorOf = () => options.error?.() ?? new Error(options.message);
   const inner = model as unknown as {
     doStream(options: unknown): Promise<{
       stream: ReadableStream<{ type: string }>;
@@ -1116,7 +1117,7 @@ function failingModelForTest(
     ...(model as object),
     async doStream(callOptions: unknown) {
       const fail = fails();
-      if (fail && !options.inStream) throw new Error(options.message);
+      if (fail && !options.inStream) throw errorOf();
       const result = await inner.doStream(callOptions);
       if (!fail) return result;
       const reader = result.stream.getReader();
@@ -1127,7 +1128,7 @@ function failingModelForTest(
             if (sent >= 2) {
               controller.enqueue({
                 type: "error",
-                error: new Error(options.message)
+                error: errorOf()
               } as { type: string });
               controller.close();
               return;
@@ -5911,31 +5912,70 @@ export class ThinkTestAgent extends Think {
    * chat() runs. Returns what the caller was told; read the transcript and
    * the model's calls afterwards.
    */
-  async chatWithClassifiedErrorForTest(options: {
+  async chatWithClassifiedErrorForTest(
+    options: Parameters<ThinkTestAgent["armClassifiedErrorForTest"]>[0]
+  ): Promise<TestChatResult> {
+    await this.armClassifiedErrorForTest(options);
+    return this.testChat("trigger a classified error");
+  }
+
+  /**
+   * The next model call fails (before its stream opens, or in it), and
+   * `classifyChatError` gives `classification`, recording the name of each
+   * error it is asked about. A `providerError` fails with the provider's
+   * error object (`AI_APICallError`, that status) instead of a plain error.
+   */
+  async armClassifiedErrorForTest(options: {
     classification: ChatErrorClassification | undefined;
     inStream: boolean;
     message?: string;
-  }): Promise<TestChatResult> {
+    providerError?: { statusCode: number };
+    overflowRecovery?: boolean;
+  }): Promise<void> {
+    const message = options.message ?? "upstream connection reset";
+    const provider = options.providerError;
     this._classifiedErrorForTest = {
       failures: 1,
       calls: 0,
       inStream: options.inStream,
-      message: options.message ?? "upstream connection reset"
+      message,
+      ...(provider && {
+        error: () =>
+          Object.assign(new Error(message), {
+            name: "AI_APICallError",
+            statusCode: provider.statusCode,
+            isRetryable: provider.statusCode >= 500
+          })
+      })
     };
-    this.classifyChatError = () => options.classification;
-    return this.testChat("trigger a classified error");
+    this._classifiedNamesForTest = [];
+    this.classifyChatError = (error: unknown) => {
+      this._classifiedNamesForTest.push(
+        error instanceof Error ? error.name : typeof error
+      );
+      return options.classification;
+    };
+    if (options.overflowRecovery) this.contextOverflow = { reactive: true };
   }
 
-  /** Model calls made since {@link chatWithClassifiedErrorForTest}. */
+  /** Model calls made since {@link armClassifiedErrorForTest}. */
   async classifiedErrorModelCallsForTest(): Promise<number> {
     return this._classifiedErrorForTest?.calls ?? 0;
   }
+
+  /** The names of the errors classifyChatError was asked about. */
+  async classifiedErrorNamesForTest(): Promise<string[]> {
+    return this._classifiedNamesForTest;
+  }
+
+  private _classifiedNamesForTest: string[] = [];
 
   private _classifiedErrorForTest: {
     failures: number;
     calls: number;
     inStream: boolean;
     message: string;
+    error?: () => unknown;
   } | null = null;
 
   async testChatWithTransientErrorForTest(
@@ -11830,7 +11870,44 @@ export class ThinkProgrammaticTestAgent extends Think {
     };
   }
 
+  /** When set, the next model call fails; the app classifies it transient. */
+  private _transientFailureForTest: { left: number; calls: number } | null =
+    null;
+
+  /**
+   * The next model call fails in its stream with `message`, and the app's
+   * `classifyChatError` calls it transient. Read the model's calls with
+   * {@link transientFailureModelCallsForTest}.
+   */
+  async failNextModelCallTransientlyForTest(message: string): Promise<void> {
+    this._transientFailureForTest = { left: 1, calls: 0 };
+    this._transientFailureMessageForTest = message;
+    this.classifyChatError = () => "transient";
+  }
+
+  private _transientFailureMessageForTest = "";
+
+  async transientFailureModelCallsForTest(): Promise<number> {
+    return this._transientFailureForTest?.calls ?? 0;
+  }
+
   override getModel(): LanguageModel {
+    const model = this._programmaticModelForTest();
+    const failing = this._transientFailureForTest;
+    if (!failing) return model;
+    return failingModelForTest(
+      model,
+      { inStream: true, message: this._transientFailureMessageForTest },
+      () => {
+        failing.calls++;
+        if (failing.left <= 0) return false;
+        failing.left--;
+        return true;
+      }
+    );
+  }
+
+  private _programmaticModelForTest(): LanguageModel {
     const toolModel = this._recoveryToolModelForTest();
     if (toolModel) {
       const model = createToolCallingMockModel();

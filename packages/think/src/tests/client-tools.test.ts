@@ -5598,16 +5598,30 @@ describe("Think — messageConcurrency", () => {
     const { ws } = await connectWS(room);
     await collectMessages(ws, 3);
 
+    // The first turn's stream is held, so it runs until the test lets it go.
     await agent.setSlowStreamMode(true, 30, 3);
+    await agent.holdSlowStreamForTest();
+    onTestFinished(() => agent.releaseSlowStreamForTest());
 
-    const done1 = waitForDone(ws, 10000);
-    sendChatRequest(ws, [makeUserMessage("First")]);
-    // The second overlaps the first: it arrives while the first turn runs.
+    const request1 = sendChatRequest(ws, [makeUserMessage("First")]);
+    const done1 = waitForDoneId(ws, request1, 10000);
+    // The second overlaps the first: the agent has it while the first turn
+    // runs.
     await waitForActiveTurn(agent);
-    sendChatRequest(ws, [makeUserMessage("Second")]);
+    const request2 = sendChatRequest(ws, [makeUserMessage("Second")]);
+    const done2 = waitForDoneId(ws, request2, 10000);
+    await waitUntil(
+      async () =>
+        (await agent.receivedMessageCountForTest(
+          "cf_agent_use_chat_request"
+        )) >= 2,
+      5000,
+      10
+    );
+    await agent.releaseSlowStreamForTest();
 
     await done1;
-    await waitForDone(ws, 10000);
+    await done2;
     await settled(agent);
 
     const log = (await agent.getResponseLog()) as ChatResponseResult[];
