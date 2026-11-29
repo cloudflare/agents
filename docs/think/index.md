@@ -645,6 +645,34 @@ export class MyAgent extends Think<Env> {
 
 The same recovery events are available through `agents/observability` on the `chat` channel. Transcript repairs are emitted on the `transcript` channel.
 
+#### A server tool a restart cut off
+
+A server tool whose call a restart cut off is not run again by default. When the turn recovers, the model is told the call was interrupted and may or may not have taken effect, and it decides what to do next. This keeps a payment, an email or any other side effect from happening twice without the model knowing.
+
+A tool that is safe to run twice, such as a read or an idempotent write, can opt back into running again after a restart. Mark it with `recovery: "rerun"`:
+
+```typescript
+import { tool } from "ai";
+import { z } from "zod";
+
+export class MyAgent extends Think<Env> {
+  getTools() {
+    return {
+      lookup: {
+        ...tool({
+          description: "Look up an order",
+          inputSchema: z.object({ id: z.string() }),
+          execute: async ({ id }) => this.env.ORDERS.get(id)
+        }),
+        recovery: "rerun"
+      }
+    };
+  }
+}
+```
+
+Calls the conversation moved past (an approval that was never given, an approved call that never ran, a client tool that was never answered) are repaired as described below; `recovery` does not change them.
+
 #### Repairing interrupted tool calls
 
 When a turn is interrupted mid-flight, the transcript can contain a tool call with no settled result. Before the next provider call, Think repairs each such call so the model does not silently re-run it and the provider does not reject the transcript with `AI_MissingToolResultsError`. The default flips the interrupted call to an errored tool result, so the record survives and conversion still has a tool result for it.
