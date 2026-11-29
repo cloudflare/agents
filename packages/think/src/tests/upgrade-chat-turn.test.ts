@@ -16,6 +16,9 @@ type Upgraded = {
   leaveReleasedChatTurnForTest(as: "task" | "fiber"): Promise<void>;
   transcriptForTest(): Promise<string[]>;
   recoveriesForTest(): Promise<unknown[]>;
+  leaveReleasedFinishedTurnForTest(as: "task" | "fiber"): Promise<void>;
+  responsesForTest(): Promise<unknown[]>;
+  resetIsolateForTest(): Promise<void>;
 };
 
 /** Whether this run is the class Think (not the harness-backed one). */
@@ -132,6 +135,47 @@ describe.each(places)(
         );
         expect((await ended).error).toBeUndefined();
         ws.close();
+      },
+      25_000
+    );
+  }
+);
+
+describe.each(places)(
+  "Think upgraded over a turn a release had finished but for its response hook, $where",
+  ({ open }) => {
+    it.each(["task", "fiber"] as const)(
+      "does not answer it again: the owed hook runs once, marked recovered (kept as a %s run)",
+      async (as) => {
+        const { agent } = await open(`done-turn-${crypto.randomUUID()}`);
+        await (
+          await agent()
+        )
+          .leaveReleasedFinishedTurnForTest(as)
+          .catch(() => {});
+
+        await vi.waitFor(
+          async () => {
+            expect(await (await agent()).responsesForTest()).toEqual([
+              {
+                requestId: "req-open",
+                messageId: "a-done",
+                continuation: false,
+                recovered: true
+              }
+            ]);
+          },
+          { timeout: 10_000, interval: 100 }
+        );
+        // A second restart: nothing of the turn is left to take up, so the
+        // reply stands as the release stored it and no hook runs again.
+        await (await agent()).resetIsolateForTest().catch(() => {});
+        expect(await (await agent()).transcriptForTest()).toEqual([
+          "user: asked before the upgrade",
+          "assistant: answered before the upgrade"
+        ]);
+        expect(await (await agent()).recoveriesForTest()).toEqual([]);
+        expect(await (await agent()).responsesForTest()).toHaveLength(1);
       },
       25_000
     );

@@ -4,11 +4,13 @@ import {
   type ChatRecoveryContext,
   type ChatRecoveryOptions
 } from "agents/chat";
+import type { ChatResponseResult } from "../../think";
 import type { LanguageModel, UIMessage } from "ai";
 import { Think } from "../../think";
 import { createMockModel } from "./think-session";
 
 const RECOVERIES_KEY = "test:recoveries";
+const RESPONSES_KEY = "test:responses";
 
 /**
  * An agent upgraded over a chat turn think@0.24.0 was running: its Tasks
@@ -29,6 +31,53 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     return {};
   }
 
+  override onChatResponse(result: ChatResponseResult): void {
+    const kv = this.ctx.storage.kv;
+    const seen = kv.get<unknown[]>(RESPONSES_KEY) ?? [];
+    seen.push({
+      requestId: result.requestId,
+      messageId: result.message.id,
+      continuation: result.continuation,
+      recovered: result.recovered === true
+    });
+    kv.put(RESPONSES_KEY, seen);
+  }
+
+  /**
+   * Leave what the release left when a reset fell while a finished turn's
+   * `onChatResponse` was running: the question and the whole reply stored,
+   * the hook owed under its key (as `_rememberPendingResponseHook` wrote
+   * it), and the turn's run still open, as a Tasks run or as a fiber. Then
+   * the isolate ends.
+   */
+  async leaveReleasedFinishedTurnForTest(as: "task" | "fiber"): Promise<void> {
+    return this.leaveReleasedChatTurnForTest(as, true);
+  }
+
+  async #storeReleasedReply(): Promise<void> {
+    await this.session.appendMessage({
+      id: "a-done",
+      role: "assistant",
+      parts: [{ type: "text", text: "answered before the upgrade" }]
+    } as UIMessage);
+    await this.ctx.storage.put("cf_think_pending_response_hook:req-open", {
+      requestId: "req-open",
+      messageId: "a-done",
+      continuation: false,
+      status: "completed"
+    });
+  }
+
+  /** End this isolate, as an eviction or a deploy does. */
+  async resetIsolateForTest(): Promise<void> {
+    await this.ctx.storage.sync();
+    this.ctx.abort("test reset");
+  }
+
+  async responsesForTest(): Promise<unknown[]> {
+    return this.ctx.storage.kv.get(RESPONSES_KEY) ?? [];
+  }
+
   /**
    * Leave what the release left when a reset cut a turn before any text:
    * the question stored, the turn's run (`chat_<nonce>`, definition
@@ -38,15 +87,17 @@ export class ThinkUpgradeChatTurnAgent extends Think {
    * the isolate ends.
    */
   async leaveReleasedChatTurnForTest(
-    as: "task" | "fiber" = "task"
+    as: "task" | "fiber" = "task",
+    finished = false
   ): Promise<void> {
-    if (as === "fiber") return this.#leaveReleasedFiberTurn();
+    if (as === "fiber") return this.#leaveReleasedFiberTurn(finished);
     const question = {
       id: "u-open",
       role: "user",
       parts: [{ type: "text", text: "asked before the upgrade" }]
     } as UIMessage;
     await this.session.appendMessage(question);
+    if (finished) await this.#storeReleasedReply();
     const now = Date.now();
     await this.ctx.storage.put(
       "__cf_chat_turn_snapshot:chat_n1",
@@ -85,13 +136,14 @@ export class ThinkUpgradeChatTurnAgent extends Think {
    * fiber rows' carry: a fiber run named `__cf_internal_chat_turn:<request>`
    * with the turn's snapshot as its checkpoint.
    */
-  async #leaveReleasedFiberTurn(): Promise<void> {
+  async #leaveReleasedFiberTurn(finished: boolean): Promise<void> {
     const question = {
       id: "u-open",
       role: "user",
       parts: [{ type: "text", text: "asked before the upgrade" }]
     } as UIMessage;
     await this.session.appendMessage(question);
+    if (finished) await this.#storeReleasedReply();
     const now = Date.now();
     await this.tasks.importRun({
       runId: "fiber_n1",

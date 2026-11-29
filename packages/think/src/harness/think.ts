@@ -356,6 +356,8 @@ function submissionStatus(
 
 /** The Tasks definition think@0.24.0 ran a chat turn under. */
 const RELEASED_CHAT_TURN_DEFINITION = "__cf_internal_chat_turn";
+/** Where a release kept a response hook its turn still owed. */
+const RELEASED_OWED_RESPONSE_HOOK_PREFIX = "cf_think_pending_response_hook:";
 
 /** What Think reports for a submission interrupted and not recovered. */
 const SUBMISSION_INTERRUPTED =
@@ -1694,6 +1696,7 @@ export class Think<
     requestId: string,
     turn: { persisted: unknown; createdAt: number; startedAt?: number }
   ): Promise<void> {
+    if (await this.#settleReleasedTurn(requestId)) return;
     const session = this.harness.session().id;
     // The turn of an agent-tool run the release left open carries on as
     // that run's turn, so its parent still gets its result.
@@ -1728,6 +1731,45 @@ export class Think<
         : {}
     });
     if (toolRun) this.#turns.set(operationId, { trigger: "agent-tool" });
+  }
+
+  /**
+   * A release's turn that had stored its reply and was cut off in its
+   * response hook is finished: the release kept the hook it owed under a
+   * key, with the reply's id. Nothing is asked of the model again. The hook
+   * runs once, marked recovered, as the release runs it; the key goes.
+   */
+  async #settleReleasedTurn(requestId: string): Promise<boolean> {
+    const key = RELEASED_OWED_RESPONSE_HOOK_PREFIX + requestId;
+    const owed = await this.ctx.storage.get<{
+      messageId?: string;
+      continuation?: boolean;
+      status?: "completed" | "error" | "aborted";
+      error?: string;
+    }>(key);
+    if (!owed?.messageId) return false;
+    const message = await (await this.#rootHandle()).getMessage(owed.messageId);
+    if (!message) return false;
+    // Deleted first: a hook that fails is not run again on every wake.
+    await this.ctx.storage.delete(key);
+    try {
+      await this.onChatResponse({
+        // After a restart the turn's attachments are gone, as on the release.
+        attachments: [],
+        message: message as UIMessage,
+        requestId,
+        continuation: owed.continuation === true,
+        status: owed.status ?? "completed",
+        ...(owed.error !== undefined && { error: owed.error }),
+        recovered: true
+      });
+    } catch (error) {
+      console.error(
+        "[Think] The response hook a released version left owed failed",
+        error
+      );
+    }
+    return true;
   }
 
   /** The chat-turn runs a release left open. */
