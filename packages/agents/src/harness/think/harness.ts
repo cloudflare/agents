@@ -211,6 +211,11 @@ function callerAbortReason(record: TaskRecord): string | undefined {
 }
 const DEFINITIONS = [OPERATION_DEFINITION, SUBMISSION_DEFINITION] as const;
 /**
+ * The run checkpoint under which the chat-turn definition keeps what a
+ * turn stashed for its recovery (`STASH_CHECKPOINT` in `chat/chat-host.ts`).
+ */
+const CHAT_STASH_CHECKPOINT = "chat:stash";
+/**
  * The run metadata key under which the harness records the reply a
  * cancelled operation kept (`{ messageId }`). Not part of the caller's
  * metadata.
@@ -431,6 +436,12 @@ type OperationRunInput = {
    * shared dispatch's): it is answered again, after this stored message.
    */
   readonly asksAgain?: string;
+  /**
+   * A tab's list, reconciled against the stored transcript (the shared
+   * dispatch's): the replies in it that the transcript lacks are stored with
+   * its questions, as Think stores them.
+   */
+  readonly reconciled?: true;
 };
 
 /**
@@ -1109,8 +1120,24 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           const history = asUIMessages(
             await this.#handle(session).getHistory()
           );
+          // The request holds only what differed from the transcript when
+          // it arrived. The replies the tab sent as stored are put back for
+          // the matching, so each stored row is matched by its own copy
+          // first, as when Think reconciles the tab's whole list.
+          const sent = this.#options.repliesSentWith?.(
+            this.#operationOf(run.id)[1]
+          );
+          const given = new Set(stored.input.messages.map((m) => m.id));
+          const echoed = sent
+            ? history.filter(
+                (message) =>
+                  message.role === "assistant" &&
+                  sent.has(message.id) &&
+                  !given.has(message.id)
+              )
+            : [];
           const reconciled = keepStoredReplies(
-            reconcileMessages([...stored.input.messages], history),
+            reconcileMessages([...echoed, ...stored.input.messages], history),
             history
           );
           const known = await this.storedIds(
@@ -1126,9 +1153,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             {
               ...stored,
               input: { ...stored.input, messages: fresh },
+              reconciled: true,
               ...(fresh.length === 0 &&
                 leaf !== undefined &&
-                reconciled.at(-1)?.role === "user" && { asksAgain: leaf.id })
+                stored.input.messages.at(-1)?.role === "user" && {
+                  asksAgain: leaf.id
+                })
             },
             run
           );
@@ -1381,6 +1411,160 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
+   * @internal Write a chat turn its host was running under older code as
+   * this harness's operation, cut off: its next attempt answers the latest
+   * question again, or continues a reply stored after it, and asks
+   * `onRecovery` first, with `stash` as its `recoveryData`. Once: an
+   * operation already under `operationId` is left alone.
+   *
+   * @returns False when the operation exists.
+   */
+  async importInterruptedTurn(
+    session: ThinkSessionId,
+    turn: {
+      readonly operationId: string;
+      /** What the turn had stashed for its recovery. */
+      readonly stash?: TaskJson;
+      readonly createdAt: number;
+      readonly startedAt?: number;
+      /** The turn is a submission's: its key and metadata. */
+      readonly submission?: {
+        readonly idempotencyKey?: string;
+        readonly metadata?: Record<string, TaskJson>;
+      };
+      /**
+       * The run is named by `operationId` itself, as the shared chat
+       * dispatch names its runs (an agent-tool turn's `agent-tool:<runId>`),
+       * with this metadata.
+       */
+      readonly dispatched?: { readonly metadata?: Record<string, TaskJson> };
+    }
+  ): Promise<boolean> {
+    await this.lifecycle.ready();
+    await this.#ensureSession(session);
+    const stored: OperationRunInput = {
+      input: { kind: "continue" },
+      source: "server"
+    };
+    const runId = turn.dispatched
+      ? turn.operationId
+      : runIdOf(session, turn.operationId);
+    const imported = await this.#tasks.importRun({
+      runId,
+      definition: turn.submission
+        ? SUBMISSION_DEFINITION
+        : OPERATION_DEFINITION,
+      ...(turn.submission?.idempotencyKey !== undefined && {
+        idempotencyKey: keyOf(session, turn.submission.idempotencyKey)
+      }),
+      ...(turn.submission?.metadata !== undefined && {
+        metadata: turn.submission.metadata
+      }),
+      // Running: Tasks runs it again as an attempt after an interruption.
+      status: "running",
+      attempt: 1,
+      // A dispatch run's input is the turn definition's: a server turn that
+      // continues, in this session.
+      // SAFETY: as for enqueue's input.
+      input: (turn.dispatched
+        ? { trigger: "server", session }
+        : stored) as unknown as TaskJson,
+      ...(turn.dispatched?.metadata !== undefined && {
+        metadata: turn.dispatched.metadata,
+        // Kept after it settles, as an agent-tool turn's run is.
+        retain: true
+      }),
+      lane: laneOf(session),
+      createdAt: turn.createdAt,
+      startedAt: turn.startedAt ?? turn.createdAt,
+      ...(turn.stash !== undefined &&
+        turn.stash !== null && {
+          checkpoint: { [CHAT_STASH_CHECKPOINT]: turn.stash }
+        })
+    });
+    if (!imported) return false;
+    // The turn's stream, open and empty, as an attempt that was cut off
+    // before its first chunk leaves it: the definition asks `onRecovery`
+    // only for a turn whose stream an earlier attempt opened.
+    await this.#streams.open(chatTurnStreamId(runId), { tag: runId });
+    return true;
+  }
+
+  /**
+   * @internal Write a submission its host kept in older storage of its own
+   * as this harness's run, once: an operation already under `operationId`
+   * is left alone. A `queued` one runs in its turn on the session's lane.
+   *
+   * @returns False when the operation exists.
+   */
+  async importSubmission(
+    session: ThinkSessionId,
+    submission: {
+      readonly operationId: string;
+      readonly state: "queued" | "done" | "failed" | "aborted";
+      readonly messages: readonly UIMessage[];
+      readonly idempotencyKey?: string;
+      readonly metadata?: Record<string, TaskJson>;
+      readonly createdAt: number;
+      readonly startedAt?: number;
+      readonly settledAt?: number;
+      /** A failed one's error; an aborted one's reason. */
+      readonly reason?: string;
+      /** The reply it stored, or the partial it kept. */
+      readonly messageId?: string;
+    }
+  ): Promise<boolean> {
+    await this.lifecycle.ready();
+    await this.#ensureSession(session);
+    const { state, messageId } = submission;
+    const stored: OperationRunInput = {
+      input: { kind: "messages", messages: [...submission.messages] },
+      source: "server"
+    };
+    const outcome: OperationOutcome | undefined =
+      state === "done"
+        ? { status: "done", text: "", ...(messageId && { messageId }) }
+        : undefined;
+    const metadata: Record<string, TaskJson> = {
+      ...submission.metadata,
+      ...(state !== "done" &&
+        state !== "queued" &&
+        messageId && { [KEPT_REPLY_KEY]: { messageId } })
+    };
+    return this.#tasks.importRun({
+      runId: runIdOf(session, submission.operationId),
+      definition: SUBMISSION_DEFINITION,
+      status:
+        state === "queued"
+          ? "pending"
+          : state === "done"
+            ? "completed"
+            : state === "failed"
+              ? "error"
+              : "aborted",
+      // An aborted one had started: it is reported aborted, not withdrawn.
+      attempt: state === "queued" ? 0 : 1,
+      // SAFETY: as for enqueue's input.
+      input: stored as unknown as TaskJson,
+      ...(Object.keys(metadata).length > 0 && { metadata }),
+      ...(submission.idempotencyKey !== undefined && {
+        idempotencyKey: keyOf(session, submission.idempotencyKey)
+      }),
+      lane: laneOf(session),
+      ...(submission.reason !== undefined && { error: submission.reason }),
+      // SAFETY: an OperationOutcome is plain JSON.
+      ...(outcome && { result: outcome as unknown as TaskJson }),
+      createdAt: submission.createdAt,
+      ...(submission.startedAt !== undefined && {
+        startedAt: submission.startedAt
+      }),
+      ...(submission.settledAt !== undefined && {
+        settledAt: submission.settledAt
+      })
+    });
+  }
+
+  /**
    * @internal A session's submissions (operations submitted with the
    * internal `submission` option), newest first unless asked: at most
    * `limit`, each read with its result, as `inspect` reads one.
@@ -1575,6 +1759,24 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       this.#operationOf(operationId)[0] === session
       ? operationId
       : own;
+  }
+
+  /** The body of the chat's last request, from its request context. */
+  async #requestBody(
+    session: ThinkSessionId
+  ): Promise<Record<string, unknown> | undefined> {
+    const context = await this.#handle(session).internal_config(
+      CHAT_REQUEST_CONTEXT_KEY
+    );
+    if (!context) return undefined;
+    try {
+      const body = (JSON.parse(context) as { readonly body?: unknown }).body;
+      return body !== null && typeof body === "object" && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /** A run's status. */
@@ -2131,6 +2333,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           },
           this.#chatHost(run, session, operationId, built, placed, live)
         );
+        const body = stored.body ?? (await this.#requestBody(session));
         const input: ChatTurnInput = {
           session,
           trigger: placed.trigger,
@@ -2144,7 +2347,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           }),
           // As declared, schemas and all: the turn keeps them as the
           // chat's request context, which later turns read.
-          clientTools: [...built.clientTools]
+          clientTools: [...built.clientTools],
+          // A turn that brings no body runs with the chat's last request's,
+          // as on Think.
+          ...(body && { body })
         };
         const result = await turn(input, run);
         if (result instanceof TaskSettlement) return result;
@@ -2411,16 +2617,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // model is told so, whatever the tool's recovery.
           const streaming =
             (part as { state?: unknown }).state === "input-streaming";
-          if (tool && !streaming && toolRecovery(tool) === "rerun") return part;
-          return {
-            ...part,
-            state: "output-error",
-            errorText: !tool
-              ? `Tool "${name}" is no longer available.`
-              : streaming
-                ? INPUT_CUT_OFF_ERROR
-                : INTERRUPTED_TOOL_ERROR
-          } as InterruptedToolPart;
+          const repaired =
+            tool && !streaming && toolRecovery(tool) === "rerun"
+              ? part
+              : ({
+                  ...part,
+                  state: "output-error",
+                  errorText: !tool
+                    ? `Tool "${name}" is no longer available.`
+                    : streaming
+                      ? INPUT_CUT_OFF_ERROR
+                      : INTERRUPTED_TOOL_ERROR
+                } as InterruptedToolPart);
+          const own = this.#options.repairInterruptedToolPart;
+          return own ? (own(part, repaired) as InterruptedToolPart) : repaired;
         }
       }
     };
@@ -2455,7 +2665,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // Untrusted input may only add user messages. It may not rewrite
           // a stored message, even one off the active path, by reusing its
           // id: those are dropped.
-          if (messages.some((message) => message.role !== "user")) {
+          // A tab's reconciled list may also bring replies the transcript
+          // lacks, before the question it ends in.
+          const allowed = (message: UIMessage, index: number) =>
+            message.role === "user" ||
+            (stored.reconciled === true &&
+              message.role === "assistant" &&
+              index < messages.length - 1);
+          if (!messages.every(allowed)) {
             unanswered = "client_role";
             break;
           }
@@ -3203,7 +3420,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // message of its own does not move it.
     const keep = await this.#truncation(session, turn, history);
     request = keep.cut(request);
-    const body = operationInputOf(this.#tasks.inputOf(turn.run.id)).body;
+    const body = call.body as Record<string, unknown> | undefined;
     const config =
       (await hooks?.beforeTurn?.({
         session,
@@ -3260,10 +3477,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       });
     }
     // Messages a `beforeTurn` returned are sent as returned.
+    const asSent = this.#options.providerMessage;
     const messages: ModelMessage[] =
       config.messages ??
       keep.cutResults(
-        await convertToModelMessages(request, {
+        await convertToModelMessages(asSent ? request.map(asSent) : request, {
           tools,
           ignoreIncompleteToolCalls: true
         }),

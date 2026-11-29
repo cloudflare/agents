@@ -78,6 +78,110 @@ export class ThinkProgressChild extends Think {
 
   private reported = false;
 
+  /**
+   * Leave an agent-tool run think@0.24.0 was still running: its row in
+   * `cf_agent_tool_child_runs` (`running`, with the request of its turn),
+   * its input stored, and its turn's run under the release's definition.
+   * Then the isolate ends, as the upgrade's deploy ends it.
+   */
+  async leaveReleasedOpenRunForTest(
+    runId: string,
+    as: "task" | "fiber" | "legacy-fiber" = "task"
+  ): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_agent_tool_child_runs (
+        run_id TEXT PRIMARY KEY,
+        request_id TEXT,
+        stream_id TEXT,
+        status TEXT NOT NULL,
+        summary TEXT,
+        output_json TEXT,
+        error_message TEXT,
+        started_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        progress_json TEXT,
+        last_signal_at INTEGER,
+        event_delivery TEXT
+      )`);
+    const now = Date.now();
+    sql.exec(
+      `INSERT OR REPLACE INTO cf_agent_tool_child_runs
+         (run_id, request_id, status, started_at)
+       VALUES (?, 'req-live', 'running', ?)`,
+      runId,
+      now - 2_000
+    );
+    await this.session.appendMessage({
+      id: "u-live",
+      role: "user",
+      parts: [{ type: "text", text: "work a release started" }]
+    });
+    if (as === "legacy-fiber") {
+      // As think@0.24.0 left a sub-agent's turn: a row in the fiber table
+      // of that release, which this version's start carries forward. The
+      // host's schema version is put back to that release's, so the carry
+      // runs at the next start as it does after the upgrade.
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS cf_agents_runs (
+          id TEXT PRIMARY KEY NOT NULL,
+          name TEXT NOT NULL,
+          snapshot TEXT,
+          created_at INTEGER NOT NULL,
+          completed_at INTEGER,
+          outcome TEXT,
+          error_message TEXT
+        )`);
+      sql.exec(
+        `INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
+         VALUES ('fiber-live', '__cf_internal_chat_turn:req-live', NULL, ?)`,
+        now - 2_000
+      );
+      const kv = this.ctx.storage.kv;
+      const versions = {
+        ...kv.get<Record<string, number>>("cf_agents:schema_versions")
+      };
+      delete versions[" "];
+      kv.put("cf_agents:schema_versions", versions);
+      kv.put("cf_agents:schema_version", 14);
+      await this.ctx.storage.sync();
+      this.ctx.abort("test: the upgrade");
+      return;
+    }
+    await this.tasks.importRun(
+      as === "fiber"
+        ? {
+            // As the release kept a sub-agent's turn: a fiber, carried
+            // forward as a fiber run named after the request.
+            runId: "fiber_live",
+            definition: "__cf_fiber",
+            status: "running",
+            attempt: 1,
+            input: { name: "__cf_internal_chat_turn:req-live" },
+            retain: false,
+            createdAt: now - 2_000,
+            startedAt: now - 2_000
+          }
+        : {
+            runId: "chat_live",
+            definition: "__cf_internal_chat_turn",
+            status: "running",
+            attempt: 1,
+            input: {
+              requestId: "req-live",
+              continuation: false,
+              nonce: "live"
+            },
+            metadata: { requestId: "req-live" },
+            retain: false,
+            createdAt: now - 2_000,
+            startedAt: now - 2_000
+          }
+    );
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the upgrade");
+  }
+
   /** Once its reply has started streaming, so a parent is following it. */
   override async onChunk(): Promise<void> {
     if (this.reported) return;

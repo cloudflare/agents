@@ -1,7 +1,13 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { Think } from "../think";
+
+/** Whether this run is the class Think (not the harness-backed one). */
+const classThink = !String(
+  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
+).includes("not supported by the harness-backed Think");
 
 /**
  * Upgrade test for a released row (H11, arch's B3): an agent-tool run
@@ -93,4 +99,42 @@ describe("Think upgraded over an agent-tool run a release kept", () => {
       ]
     });
   });
+
+  it.each(["task", "fiber", "legacy-fiber"] as const)(
+    "settles a run the release was still running, for the parent that asks again (its turn kept as a %s run)",
+    async (as) => {
+      const name = `agent-tool-open-${crypto.randomUUID()}`;
+      // A reset stub stays broken: each call takes a new one.
+      const agent = () => getAgentByName(env.ThinkProgressChild, name);
+      // Ends the isolate itself, as the deploy does.
+      await (
+        await agent()
+      )
+        .leaveReleasedOpenRunForTest("run-live", as)
+        .catch(() => {});
+
+      // The parent is not left waiting: the run ends. The harness-backed
+      // Think carries the run's turn on and finishes it. On this seed, which
+      // leaves no stream behind, the class ends the run as an error.
+      type Inspection = { status?: string; summary?: string } | null;
+      const inspect = async () =>
+        (await (
+          await agent()
+        ).inspectAgentToolRun("run-live")) as unknown as Inspection;
+      await vi.waitFor(
+        async () => {
+          expect(["completed", "error", "aborted"]).toContain(
+            (await inspect())?.status
+          );
+        },
+        { timeout: 10_000, interval: 100 }
+      );
+      const ended = await inspect();
+      if (!classThink) expect(ended?.status).toBe("completed");
+      if (ended?.status === "completed") {
+        expect(ended.summary).toBe("the child's answer");
+      }
+    },
+    20_000
+  );
 });

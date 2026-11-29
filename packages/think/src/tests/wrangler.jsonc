@@ -280,6 +280,14 @@
         "name": "ThinkProgressParent"
       },
       {
+        "class_name": "ThinkUpgradeChatTurnAgent",
+        "name": "ThinkUpgradeChatTurnAgent"
+      },
+      {
+        "class_name": "ThinkUpgradeSubmissionsAgent",
+        "name": "ThinkUpgradeSubmissionsAgent"
+      },
+      {
         "class_name": "ThinkUpgradeFrozenPromptAgent",
         "name": "ThinkUpgradeFrozenPromptAgent"
       },
@@ -392,6 +400,8 @@
         "ThinkUpgradeResponseHookAgent",
         "ThinkProgressChild",
         "ThinkProgressParent",
+        "ThinkUpgradeChatTurnAgent",
+        "ThinkUpgradeSubmissionsAgent",
         "ThinkUpgradeFrozenPromptAgent",
         "ThinkUpgradeRecoveryIncidentAgent",
         "ThinkMediaEvictionAutoAgent",

@@ -6365,6 +6365,32 @@ describe("repairInterruptedToolPart override (#1631)", () => {
     expect(part.text).toBe("Ship it tonight?");
   });
 
+  it("sends an interrupted ask_user to the model as text carrying its prompt", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    await agent.setTextOnlyMode(true);
+    // A question the user never answered through the tool: they type instead.
+    await agent.persistToolCallMessage([
+      makeUserMessage("what is the plan?"),
+      makeToolMessage("tc-ask", "ask_user", "input-available", {
+        input: { prompt: "Ship it tonight?" }
+      })
+    ]);
+    const done = waitForDone(ws);
+    sendChatRequest(ws, [makeUserMessage("yes, tonight")]);
+    await done;
+    const prompt = (await agent.getTextOnlyPromptTextsForTest()).at(-1);
+    // The app's override turned the call into prose: the model reads the
+    // question, not a tool error.
+    expect(prompt).toContainEqual({
+      role: "assistant",
+      text: "Ship it tonight?"
+    });
+    ws.close();
+  });
+
   it("falls back to the default errored-result repair for non-ask_user tools", async () => {
     const agent = await freshAgent();
     const messages = [

@@ -11,13 +11,23 @@ import {
   type AgentContext,
   type Connection,
   type ConnectionContext,
+  type FiberRecoveryContext,
   type SubAgentClass,
   type WSMessage,
   callable,
   isPlatformTransientError
 } from "agents";
 import {
+  CHAT_LAST_TERMINAL_KEY,
+  CHAT_REQUEST_CONTEXT_KEY,
+  recordRecentChatTerminal,
+  type ChatTerminalRecord,
   DEFAULT_CHAT_RECOVERY_MAX_ATTEMPTS,
+  requestContextFromLegacy,
+  storableRequestContext,
+  unwrapChatFiberSnapshot,
+  interruptedToolPartAsError,
+  sweepStaleChatRecoveryIncidents,
   unexecutedToolNames,
   type ChatRecoveryConfig,
   type ChatRecoveryContext,
@@ -44,6 +54,7 @@ import {
   inspectAgentToolTurn,
   liveTurnsOf,
   recordAgentToolProgress,
+  releasedAgentToolRunOfRequest,
   resumeChat,
   startAgentToolTurn,
   tailAgentToolTurn,
@@ -124,10 +135,28 @@ import {
 } from "../action-tools";
 import {
   createEffectState,
+  decisionIdOf,
+  DECISION_TASK,
+  decisionRunId,
+  isPendingDecision,
+  pendingDecisions,
+  migrateLegacyActionRecords,
+  registerDecisionTask,
   registerEffectTask,
   stableStringify,
-  sweepEffects
+  sweepEffects,
+  type DecisionInput,
+  type DecisionVerdict
 } from "../action-ledger";
+import {
+  dropGenerationAfterToolCall,
+  executionToolCallIn
+} from "../execution-parts";
+import { truncatePausedExecutionOutput } from "../tools/execute";
+import type {
+  CodemodeRuntimeHandle,
+  PendingAction
+} from "@cloudflare/codemode";
 import { runLedgeredAction } from "../action-run";
 import { ReplyAttachments } from "../reply-attachments";
 import { defaultAttachmentText, deliverReplyAttachments } from "../attachments";
@@ -165,6 +194,8 @@ import { declaredOverrides } from "../overrides";
 import type { SkillScriptRunner, SkillSource } from "agents/skills";
 import {
   CONTEXT_REMINDER_MESSAGE_ID,
+  FIBER_TASK,
+  legacyFiberOpen,
   mcpConnectionsExtension,
   mcpExtension,
   registerDeliverySink
@@ -188,6 +219,7 @@ import {
   SubmissionStatusQueue,
   TERMINAL_SUBMISSION_STATUSES,
   type DeleteSubmissionsOptions,
+  type LegacySubmissionRow,
   type ListSubmissionsOptions,
   type ThinkSubmissionStatus
 } from "../submissions";
@@ -195,7 +227,7 @@ import type { TaskJson, TaskStatus } from "agents/tasks";
 import type { CreateFetchToolsOptions } from "../tools/fetch";
 import { isLocalWorkspace, type ThinkWorkspace } from "../workspace-files";
 import { ThinkSession } from "../session";
-import { ThinkConfigStore } from "../config-store";
+import { tableExists, ThinkConfigStore } from "../config-store";
 import { DEFAULT_SYSTEM_PROMPT, systemPromptForTurn } from "../system-prompt";
 import { Think as LegacyThink } from "../think";
 import type {
@@ -216,7 +248,11 @@ import {
   resolveMediaEvictionConfig,
   type MediaEvictionConfig
 } from "../media-eviction";
-import { MODEL_TRUNCATION_STEP } from "../inference/model-messages";
+import {
+  EXECUTION_OUTCOME_MESSAGE_PREFIX,
+  MODEL_TRUNCATION_STEP,
+  toProviderSafeExecutionOutcomeMessage
+} from "../inference/model-messages";
 import { WorkspaceFiles } from "../workspace-files";
 import {
   HYDRATION_MESSAGE_OVERHEAD_BYTES,
@@ -316,6 +352,9 @@ function submissionStatus(
         : "error";
   }
 }
+
+/** The Tasks definition think@0.24.0 ran a chat turn under. */
+const RELEASED_CHAT_TURN_DEFINITION = "__cf_internal_chat_turn";
 
 /** What Think reports for a submission interrupted and not recovered. */
 const SUBMISSION_INTERRUPTED =
@@ -757,6 +796,11 @@ export class Think<
       )
     );
     registerEffectTask(this.tasks, this.#effects);
+    // Decisions a released Think parked for durable-pause actions
+    // (`actpause_…`) are carried forward: listed, and decided here (H11).
+    registerDecisionTask(this.tasks, (runId) =>
+      this.#onReleasedDecisionSettled(runId)
+    );
     const self = this;
     this.harness = new ThinkHarness({
       // The Agent's own Tasks, which Think's runs already use.
@@ -864,6 +908,21 @@ export class Think<
       tools: () => this.getTools(),
       // The harness cuts older messages as Think does, by its step.
       truncationStep: () => this.truncationStep,
+      // As on Think: an execution-outcome note is stored as a system
+      // message and sent to the model as user context.
+      providerMessage: toProviderSafeExecutionOutcomeMessage,
+      // The replies a tab's request sent, for the reconciling of its list.
+      repliesSentWith: (operationId) => this.#repliesSent.get(operationId),
+      // An app's `repairInterruptedToolPart` decides, as in Think; its
+      // `super` call answers what the harness would.
+      repairInterruptedToolPart: (part, repaired) => {
+        this.#harnessRepair = repaired;
+        try {
+          return this.repairInterruptedToolPart(part);
+        } finally {
+          this.#harnessRepair = undefined;
+        }
+      },
       // A turn's `beforeTurn` may set its own, as in Think.
       get maxSteps() {
         return self.#turnMaxSteps ?? self.maxSteps;
@@ -1285,6 +1344,7 @@ export class Think<
       ) {
         this.#turns.delete(event.status.operationId);
         this.#webRequests.delete(event.status.operationId);
+        this.#repliesSent.delete(event.status.operationId);
         const grant = this.#grantSignals.get(event.status.operationId);
         if (grant) {
           // As Think's turn signal: it fires on a stop, not on a failure.
@@ -1521,6 +1581,34 @@ export class Think<
       );
       if (!hydrated) this.#transcript.replace([]);
       this.#installProtocol();
+      // What a release left, carried before the app's onStart (it may read a
+      // submission): the request context; the submissions, a running one
+      // with its own turn's run; the chat turns left; the agent-tool runs,
+      // whose running ones end here (nothing of this version owns them).
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => this.#carryReleasedLastTerminal(),
+        "The end of the last failed turn an earlier version kept was not " +
+          "carried forward on this wake; the next successful wake will carry it."
+      );
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => this.#carryReleasedRequestContext(),
+        "The request context an earlier version stored was not carried " +
+          "forward on this wake; the next successful wake will carry it."
+      );
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => this.#carryReleasedSubmissions(),
+        "Submissions an earlier version stored were not carried forward on " +
+          "this wake; the next successful wake will carry them."
+      );
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => this.#carryReleasedChatTurns(),
+        "Chat turns an earlier version was running were not carried " +
+          "forward on this wake; the next successful wake will carry them."
+      );
       await this.#bestEffortStartStep(
         "durable-work-recovery",
         () => this.#carryReleasedAgentToolRuns(),
@@ -1530,6 +1618,13 @@ export class Think<
       await onStart(props);
       // Best-effort, as in Think: a getScheduledTasks() that throws must
       // not stop the agent from starting.
+      // As in Think: what a release stored for actions (ledger rows, parked
+      // approvals, resolved pauses) becomes runs, once, before the sweep.
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => migrateLegacyActionRecords(this.ctx.storage, this.tasks),
+        "Action records an earlier version stored were not carried forward."
+      );
       // As in Think: expired action ledger rows are deleted at start.
       try {
         await this.#sweepActionLedger();
@@ -1543,6 +1638,285 @@ export class Think<
           "next successful wake will reconcile them."
       );
     };
+  }
+
+  /**
+   * The chat turns a release was running when the upgrade came: each is a
+   * Tasks run under the release's definition, with what the turn stashed in
+   * storage under its run id. Each becomes this harness's operation, cut
+   * off, so it is recovered as any interrupted turn is: `onChatRecovery` is
+   * asked, with the stash, and the question is answered. The release's run
+   * and stash go.
+   */
+  async #carryReleasedChatTurns(): Promise<void> {
+    for (const run of this.#releasedChatTurns()) {
+      const requestId = this.#releasedRequestOf(run);
+      if (requestId !== undefined) {
+        await this.#importReleasedTurn(requestId, {
+          persisted: await this.ctx.storage.get(
+            `__cf_chat_turn_snapshot:${run.runId}`
+          ),
+          createdAt: run.createdAt,
+          ...(run.startedAt !== undefined && { startedAt: run.startedAt })
+        });
+      }
+      await this.#dropReleasedChatTurn(run);
+    }
+  }
+
+  /**
+   * A chat turn a release ran as a fiber (think@0.24.0 in a sub-agent, and
+   * older releases everywhere), carried forward as a fiber run: recovered
+   * like its Tasks run would be. Every other fiber is the app's.
+   * @internal
+   */
+  protected override async _handleInternalFiberRecovery(
+    ctx: FiberRecoveryContext
+  ): Promise<boolean> {
+    const prefix = `${RELEASED_CHAT_TURN_DEFINITION}:`;
+    if (!ctx.name.startsWith(prefix)) return false;
+    await this.#importReleasedTurn(ctx.name.slice(prefix.length), {
+      persisted: ctx.snapshot,
+      createdAt: ctx.createdAt
+    });
+    // An agent-tool run that waited for this turn is the turn's run now:
+    // what its row held goes onto it, and the row goes.
+    await this.#carryReleasedAgentToolRuns();
+    return true;
+  }
+
+  /**
+   * A release's open chat turn becomes this version's, cut off, under the
+   * id its tab knows it by: its frames, and its end, name that request.
+   */
+  async #importReleasedTurn(
+    requestId: string,
+    turn: { persisted: unknown; createdAt: number; startedAt?: number }
+  ): Promise<void> {
+    const session = this.harness.session().id;
+    // The turn of an agent-tool run the release left open carries on as
+    // that run's turn, so its parent still gets its result.
+    const toolRun = releasedAgentToolRunOfRequest(
+      this.ctx.storage.sql,
+      RELEASED_THINK_AGENT_TOOL_TABLES.runs,
+      requestId
+    );
+    const { user } = unwrapChatFiberSnapshot(
+      "__cfThinkChatFiberSnapshot",
+      turn.persisted
+    );
+    const operationId = toolRun ? agentToolTurnId(toolRun.runId) : requestId;
+    await this.harness.importInterruptedTurn(session, {
+      operationId,
+      ...(user !== null && { stash: user as TaskJson }),
+      createdAt: turn.createdAt,
+      ...(turn.startedAt !== undefined && { startedAt: turn.startedAt }),
+      dispatched: toolRun
+        ? {
+            metadata: {
+              agentTool: {
+                runId: toolRun.runId,
+                startMessageId: null,
+                ...(toolRun.terminalOnly && { terminalOnly: true })
+              },
+              // Its reply's stream is kept for its parent, as every
+              // agent-tool turn's is.
+              chat: { keepStream: true }
+            }
+          }
+        : {}
+    });
+    if (toolRun) this.#turns.set(operationId, { trigger: "agent-tool" });
+  }
+
+  /** The chat-turn runs a release left open. */
+  #releasedChatTurns() {
+    return this.tasks.peekList({
+      definition: RELEASED_CHAT_TURN_DEFINITION,
+      status: ["pending", "running"]
+    });
+  }
+
+  /** The request a release's chat-turn run answers. */
+  #releasedRequestOf(run: { readonly runId: string }): string | undefined {
+    const requestId = this.tasks.inputOf<{ requestId?: unknown }>(
+      run.runId
+    )?.requestId;
+    return typeof requestId === "string" ? requestId : undefined;
+  }
+
+  /** What a release's chat turn had stashed, from its snapshot. */
+  async #releasedStashOf(run: {
+    readonly runId: string;
+  }): Promise<{ stash?: TaskJson }> {
+    const { user } = unwrapChatFiberSnapshot(
+      "__cfThinkChatFiberSnapshot",
+      await this.ctx.storage.get(`__cf_chat_turn_snapshot:${run.runId}`)
+    );
+    return user !== null ? { stash: user as TaskJson } : {};
+  }
+
+  /** The operation holds the turn now: the release's run must not run. */
+  async #dropReleasedChatTurn(run: { readonly runId: string }): Promise<void> {
+    await this.tasks.cancel(run.runId, "carried forward");
+    this.tasks.deleteRun(run.runId);
+    await this.ctx.storage.delete(`__cf_chat_turn_snapshot:${run.runId}`);
+  }
+
+  /**
+   * A Think from an earlier release kept the end of its last failed turn
+   * under one key, for a tab that was away. Carried once into the chat's
+   * record of its last requests' ends, which a tab's resume reads.
+   */
+  #carryReleasedLastTerminal(): void {
+    const kv = this.ctx.storage.kv;
+    const last = kv.get<ChatTerminalRecord>(CHAT_LAST_TERMINAL_KEY);
+    if (last === undefined) return;
+    recordRecentChatTerminal(kv, {
+      id: last.requestId,
+      body: last.body,
+      done: true,
+      error: true,
+      ...(last.messageIds && { messageIds: last.messageIds })
+    });
+    kv.delete(CHAT_LAST_TERMINAL_KEY);
+  }
+
+  /**
+   * A Think from an earlier release kept the last request's client tools
+   * and body in `think_config` (`lastClientTools`, `lastBody`): carried
+   * once into the session's request context, which turns read, then
+   * deleted. One over the row budget is not kept; the old keys go either
+   * way, so they cannot come back.
+   */
+  async #carryReleasedRequestContext(): Promise<void> {
+    const lastClientTools = this.#config.get("lastClientTools");
+    const lastBody = this.#config.get("lastBody");
+    if (lastClientTools === undefined && lastBody === undefined) return;
+    try {
+      const handle = await this.#rootHandle();
+      if ((await handle.internal_config(CHAT_REQUEST_CONTEXT_KEY)) === null) {
+        await handle.internal_setConfig(
+          CHAT_REQUEST_CONTEXT_KEY,
+          storableRequestContext(
+            requestContextFromLegacy(lastClientTools, lastBody)
+          )
+        );
+      }
+    } finally {
+      this.#config.delete("lastClientTools");
+      this.#config.delete("lastBody");
+    }
+  }
+
+  /**
+   * Move the submissions a release kept in `cf_think_submissions` into the
+   * harness's runs, once, and drop the table: a pending one runs in its
+   * turn, a settled one keeps its status, key, metadata and times. One the
+   * release left running is recovered with its turn when the turn's run is
+   * there (`#carryReleasedChatTurns`); with none, it is asked again from its
+   * question when its messages were not applied yet, and ends interrupted
+   * when they were, as Think ends a submission whose turn it cannot recover. The item the release queued
+   * to run each one goes with it.
+   */
+  async #carryReleasedSubmissions(): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    if (!tableExists(sql, "cf_think_submissions")) return;
+    const rows = sql
+      .exec(
+        "SELECT * FROM cf_think_submissions ORDER BY created_at ASC, submission_id ASC"
+      )
+      .toArray() as unknown as LegacySubmissionRow[];
+    // The running one first: it holds the lane, and the pending ones follow.
+    rows.sort(
+      (a, b) => Number(b.status === "running") - Number(a.status === "running")
+    );
+    const session = this.harness.session().id;
+    // The turn a running submission was in, by its request.
+    const turns = new Map(
+      this.#releasedChatTurns().map((run) => [
+        this.#releasedRequestOf(run),
+        run
+      ])
+    );
+    let failed = 0;
+    for (const row of rows) {
+      try {
+        const turn =
+          row.status === "running" && row.request_id !== null
+            ? turns.get(row.request_id)
+            : undefined;
+        const metadata: unknown = row.metadata_json
+          ? JSON.parse(row.metadata_json)
+          : undefined;
+        const submission = {
+          ...(row.idempotency_key !== null && {
+            idempotencyKey: row.idempotency_key
+          }),
+          ...(metadata !== null &&
+            typeof metadata === "object" &&
+            !Array.isArray(metadata) && {
+              metadata: metadata as Record<string, TaskJson>
+            })
+        };
+        if (turn) {
+          // Its turn was running: the submission is recovered with it.
+          await this.harness.importInterruptedTurn(session, {
+            operationId: row.submission_id,
+            ...(await this.#releasedStashOf(turn)),
+            createdAt: row.created_at,
+            ...(row.started_at !== null && { startedAt: row.started_at }),
+            submission
+          });
+          await this.#dropReleasedChatTurn(turn);
+          sql.exec(
+            "DELETE FROM cf_think_submissions WHERE submission_id = ?",
+            row.submission_id
+          );
+          await this.dequeue(`submission:${row.submission_id}`);
+          continue;
+        }
+        const applied = row.messages_applied_at !== null;
+        const state =
+          row.status === "completed"
+            ? "done"
+            : row.status === "pending" || (row.status === "running" && !applied)
+              ? "queued"
+              : row.status === "error" || row.status === "running"
+                ? "failed"
+                : "aborted";
+        const messages: unknown = JSON.parse(row.messages_json);
+        await this.harness.importSubmission(session, {
+          operationId: row.submission_id,
+          state,
+          messages: Array.isArray(messages) ? (messages as UIMessage[]) : [],
+          ...submission,
+          createdAt: row.created_at,
+          ...(row.started_at !== null && { startedAt: row.started_at }),
+          ...(row.completed_at !== null && { settledAt: row.completed_at }),
+          ...(row.status === "running"
+            ? { reason: SUBMISSION_INTERRUPTED }
+            : row.status === "skipped"
+              ? { reason: SKIPPED_BY_RESET }
+              : row.error_message !== null && { reason: row.error_message }),
+          ...(row.message_id != null && { messageId: row.message_id })
+        });
+      } catch (error) {
+        // Left in the old table for the next start; the rest still move.
+        failed++;
+        console.error(
+          `[Think] Submission ${row.submission_id} was not moved`,
+          error
+        );
+        continue;
+      }
+      sql.exec(
+        "DELETE FROM cf_think_submissions WHERE submission_id = ?",
+        row.submission_id
+      );
+      await this.dequeue(`submission:${row.submission_id}`);
+    }
+    if (failed === 0) sql.exec("DROP TABLE cf_think_submissions");
   }
 
   #onStartDegradations: OnStartDegradation[] = [];
@@ -1842,6 +2216,19 @@ export class Think<
       compileActionTools(actions, this.#actionToolHost, this.#actionMetadata);
     }
     const out: PendingApproval[] = [];
+    // A released Think's parked durable-pause decisions, with the
+    // descriptor it kept for each.
+    for (const record of pendingDecisions(this.tasks)) {
+      const id = decisionIdOf(record.runId);
+      if (executionId !== undefined && id !== executionId) continue;
+      const descriptor = record.metadata?.descriptor;
+      if (descriptor === undefined) continue;
+      out.push({
+        executionId: id,
+        source: "action",
+        descriptor: descriptor as unknown as PendingApproval["descriptor"]
+      });
+    }
     for (const call of await this.harness.pendingApprovals(
       this.harness.session().id
     )) {
@@ -1889,8 +2276,338 @@ export class Think<
     return out;
   }
 
+  /**
+   * A released decision's verdict arrived: run the approved action (or
+   * build the rejection), write its outcome into the paused tool call the
+   * released reply holds, where the caller reads it.
+   */
+  async #onReleasedDecisionSettled(runId: string): Promise<void> {
+    const input = this.tasks.inputOf<{
+      kind: string;
+      action: string;
+      toolCallId: string;
+      input: unknown;
+    }>(runId);
+    const record = this.tasks.peek(runId);
+    if (!input || !record) return;
+    if (input.kind === "codemode") {
+      // An execution its runtime decided: only the outcome is written.
+      const decided = this.tasks.inputOf<{
+        executionId: string;
+        verdict: DecisionVerdict;
+        output: unknown;
+      }>(runId);
+      if (decided) {
+        await this.#applyExecutionOutcome(
+          decided.executionId,
+          decided.output,
+          decided.verdict
+        );
+      }
+      this.tasks.deleteRun(runId);
+      return;
+    }
+    if (input.kind !== "action") return;
+    const executionId = decisionIdOf(runId);
+    const verdict = (record.result ?? {}) as {
+      approved?: boolean;
+      reason?: string;
+    };
+    let output: unknown;
+    const kept = record.metadata?.outcome as { output?: unknown } | undefined;
+    if (kept !== undefined) {
+      // The action already ran and its outcome was kept: a reset before
+      // the transcript write does not run it again, as on Think.
+      output = kept.output;
+    } else if (verdict.approved) {
+      const tools = compileActionTools(
+        await this.getActions(),
+        this.#actionToolHost,
+        new Map()
+      );
+      const tool = tools[input.action] as
+        | { execute?: (input: unknown, options: unknown) => unknown }
+        | undefined;
+      try {
+        output = tool?.execute
+          ? await tool.execute(input.input, {
+              toolCallId: input.toolCallId,
+              messages: []
+            })
+          : {
+              status: "error",
+              executionId,
+              error: `Action "${input.action}" is no longer available.`
+            };
+      } catch (error) {
+        output = {
+          status: "error",
+          executionId,
+          error: error instanceof Error ? error.message : String(error)
+        };
+      }
+    } else {
+      output = {
+        status: "rejected",
+        executionId,
+        reason: verdict.reason ?? "Rejected by user"
+      };
+    }
+    if (kept === undefined) {
+      // Kept, and synced, before the transcript write. (An action run
+      // through the ledger is also claimed there, so a reset while it ran
+      // replays its record.)
+      this.tasks.updateMetadata(runId, (metadata) => ({
+        ...metadata,
+        outcome: { output: output as TaskJson }
+      }));
+      await this.ctx.storage.sync();
+    }
+    // The paused tool call in the released reply takes the outcome.
+    const handle = await this.#rootHandle();
+    for (const message of await this.harness.session().messages()) {
+      const index = message.parts.findIndex(
+        (part) => "toolCallId" in part && part.toolCallId === input.toolCallId
+      );
+      if (index === -1) continue;
+      const parts = [...message.parts];
+      parts[index] = {
+        ...parts[index],
+        state: "output-available",
+        output
+      } as UIMessage["parts"][number];
+      await handle.updateMessage({ ...message, parts } as never);
+      break;
+    }
+    await this.#sync();
+    this.tasks.deleteRun(runId);
+  }
+
+  /** Decide a released Think's parked durable-pause. */
+  async #decideReleased(
+    executionId: string,
+    approved: boolean,
+    reason?: string
+  ): Promise<unknown> {
+    const runId = decisionRunId(executionId);
+    if (!isPendingDecision(this.tasks.peek(runId))) {
+      return {
+        status: "error",
+        executionId,
+        error: `Execution "${executionId}" is no longer pending — it was approved or rejected elsewhere.`
+      };
+    }
+    const toolCallId = this.tasks.inputOf<{ toolCallId?: string }>(
+      runId
+    )?.toolCallId;
+    await this.tasks.settle(runId, {
+      approved,
+      ...(reason !== undefined && { reason })
+    });
+    // The outcome, read where it was written: the decided tool call.
+    for (const message of await this.harness.session().messages()) {
+      const part = message.parts.find(
+        (candidate) =>
+          "toolCallId" in candidate && candidate.toolCallId === toolCallId
+      ) as { state?: string; output?: unknown } | undefined;
+      if (part)
+        return part.state === "output-available" ? part.output : undefined;
+    }
+    return undefined;
+  }
+
+  /**
+   * Set by `createExecuteTool(this)`: the codemode runtime whose paused
+   * executions `pendingExecutions`, `approveExecution` and `rejectExecution`
+   * reach, as on Think.
+   */
+  codemode?: CodemodeRuntimeHandle;
+
+  /** The codemode runtime, building the tools once to find it. */
+  async #codemodeRuntime(): Promise<CodemodeRuntimeHandle | undefined> {
+    if (!this.codemode) {
+      try {
+        await this.getTools();
+      } catch {
+        // getTools may need a turn's context; without it there is no
+        // runtime to resolve.
+      }
+    }
+    return this.codemode;
+  }
+
+  /**
+   * The actions awaiting approval across the execute tool's paused
+   * executions, with their full args, as on Think.
+   */
+  async pendingExecutions(executionId?: string): Promise<PendingAction[]> {
+    const runtime = await this.#codemodeRuntime();
+    return runtime ? runtime.pending(executionId) : [];
+  }
+
+  /**
+   * Decide a paused execution of the execute tool. Its runtime holds the
+   * pending call and runs the decision itself; the outcome is recorded as a
+   * decision run that completes at once, so the transcript write survives a
+   * reset and the runtime is not asked twice.
+   */
+  async #decideExecution(
+    executionId: string,
+    verdict: DecisionVerdict
+  ): Promise<unknown> {
+    const runtime = await this.#codemodeRuntime();
+    if (!runtime) {
+      return {
+        status: "error",
+        executionId,
+        error: `Execution "${executionId}" is no longer pending — it was approved or rejected elsewhere.`
+      };
+    }
+    const pending = await runtime.pending(executionId);
+    let output: unknown;
+    if (verdict.approved) {
+      output = truncatePausedExecutionOutput(
+        await runtime.approve({ executionId })
+      );
+    } else {
+      if (pending.length === 0) {
+        return {
+          status: "error",
+          executionId,
+          error: `Execution "${executionId}" is no longer pending.`
+        };
+      }
+      // False: the call was resolved between the read above and here.
+      const terminated = await runtime.reject({
+        executionId,
+        seq: pending[0].seq
+      });
+      if (!terminated) {
+        return {
+          status: "error",
+          executionId,
+          error: `Execution "${executionId}" is no longer pending — it was approved or rejected elsewhere.`
+        };
+      }
+      output = {
+        status: "rejected",
+        executionId,
+        reason: verdict.reason ?? "Rejected by user"
+      };
+    }
+    if (pending.length === 0) {
+      // Nothing was pending (expired, settled, unknown): the runtime's
+      // answer still corrects a stale card, and nothing is recorded.
+      await this.#applyExecutionOutcome(executionId, output, verdict);
+      return output;
+    }
+    try {
+      await this.tasks.run(
+        DECISION_TASK,
+        {
+          kind: "codemode",
+          executionId,
+          verdict: verdict as unknown as TaskJson,
+          output: output as TaskJson
+        } satisfies DecisionInput,
+        {
+          runId: decisionRunId(`codemode_${crypto.randomUUID()}`),
+          start: "now"
+        }
+      );
+    } catch (error) {
+      // Too large to record: the runtime has decided, so the outcome is
+      // written now; only its safety across a reset is lost.
+      console.error(
+        `[Think] The outcome of "${executionId}" was not recorded`,
+        error
+      );
+      await this.#applyExecutionOutcome(executionId, output, verdict);
+    }
+    return output;
+  }
+
+  /**
+   * Write a decided execution's outcome over the paused output of its tool
+   * call, drop what the reply said while it waited, and continue the turn
+   * so the model reads the outcome, unless the verdict says not to or the
+   * execution paused again.
+   */
+  async #applyExecutionOutcome(
+    executionId: string,
+    output: unknown,
+    verdict: DecisionVerdict
+  ): Promise<void> {
+    const handle = await this.#rootHandle();
+    const messages = await this.harness.session().messages();
+    let written = false;
+    for (let at = messages.length - 1; at >= 0 && !written; at--) {
+      const message = messages[at];
+      const toolCallId = executionToolCallIn(message, executionId, true);
+      if (toolCallId === null) continue;
+      const repaused =
+        (output as { status?: unknown } | null)?.status === "paused";
+      const withOutcome = message.parts.map((part) =>
+        "toolCallId" in part && part.toolCallId === toolCallId
+          ? ({ ...part, output } as UIMessage["parts"][number])
+          : part
+      );
+      await handle.updateMessage({
+        ...message,
+        // One that paused again still waits, as the text after it says.
+        parts: repaused
+          ? withOutcome
+          : dropGenerationAfterToolCall(withOutcome, toolCallId)
+      } as never);
+      written = true;
+      await this.#sync();
+      if (repaused) return;
+    }
+    // Already resolved in place (from another tab): nothing more to do.
+    if (
+      !written &&
+      messages.some(
+        (message) => executionToolCallIn(message, executionId, false) !== null
+      )
+    ) {
+      return;
+    }
+    if (!written) {
+      // Its tool call is gone (compacted away): the outcome is kept as a
+      // note the model reads, as on Think.
+      let summary: string;
+      try {
+        summary = JSON.stringify(output)?.slice(0, 4_000) ?? String(output);
+      } catch {
+        summary = String(output);
+      }
+      await this.appendMessageToHistory({
+        id: `${EXECUTION_OUTCOME_MESSAGE_PREFIX}${executionId}-${crypto.randomUUID()}`,
+        role: "system",
+        parts: [
+          {
+            type: "text",
+            text:
+              `[execute tool] The paused execution "${executionId}" was ` +
+              `resolved, but its tool call is no longer in the transcript ` +
+              `(it may have been compacted). Outcome: ${summary}`
+          }
+        ]
+      } as UIMessage);
+    }
+    if (verdict.autoContinue !== false) {
+      await this.harness.session().continue();
+    }
+  }
+
   /** Approve a pending action call; the turn continues and runs it. */
   async approveExecution(executionId: string): Promise<unknown> {
+    if (executionId.startsWith("actpause_")) {
+      return this.#decideReleased(executionId, true);
+    }
+    if ((await this.pendingApprovals(executionId)).length === 0) {
+      return this.#decideExecution(executionId, { approved: true });
+    }
     return this.#decide(executionId, true);
   }
 
@@ -1903,6 +2620,18 @@ export class Think<
     reason?: string,
     options?: RejectExecutionOptions
   ): Promise<unknown> {
+    if (executionId.startsWith("actpause_")) {
+      return this.#decideReleased(executionId, false, reason);
+    }
+    if ((await this.pendingApprovals(executionId)).length === 0) {
+      return this.#decideExecution(executionId, {
+        approved: false,
+        ...(reason !== undefined && { reason }),
+        ...(options?.autoContinue !== undefined && {
+          autoContinue: options.autoContinue
+        })
+      });
+    }
     return this.#decide(executionId, false, reason, options?.autoContinue);
   }
 
@@ -2345,6 +3074,13 @@ export class Think<
   #explicitChannels = new Map<string, string>();
   /** Operations a browser's chat request started: they run on `web`. */
   #webRequests = new Set<string>();
+
+  /**
+   * The ids of the replies each open tab request sent with its list, until
+   * the request settles. In memory: after a reset the list is reconciled
+   * without them.
+   */
+  #repliesSent = new Map<string, ReadonlySet<string>>();
   /** The channel registry, read at start (none on a sub-agent). */
   #channels: Map<string, NormalizedChannelDefinition> | undefined;
   /** The running operation's channel, resolved at its first model call. */
@@ -2739,6 +3475,22 @@ export class Think<
     return await callThinkHostApi(this.#hostApi, operation, args);
   }
 
+  /** The harness's own repair of the part being repaired now. */
+  #harnessRepair: UIMessage["parts"][number] | undefined;
+
+  /**
+   * Repair a single interrupted tool call: a tool part with no settled
+   * result, left behind when a stream was cut off. Returns the part that
+   * takes its place in the transcript, as on Think. The default is the
+   * harness's repair: a call to a tool safe to run again stays as it was,
+   * any other becomes an errored result.
+   */
+  protected repairInterruptedToolPart(
+    part: UIMessage["parts"][number]
+  ): UIMessage["parts"][number] {
+    return this.#harnessRepair ?? interruptedToolPartAsError(part);
+  }
+
   protected async appendMessageToHistory(
     message: UIMessage,
     parentId?: string | null
@@ -2748,6 +3500,17 @@ export class Think<
     ).appendMessage(message as unknown as SessionMessage, {
       parentId
     });
+    await this.#sync();
+    return message;
+  }
+
+  /** Update a stored message, and the message view with it, as on Think. */
+  protected async updateMessageInHistory(
+    message: UIMessage
+  ): Promise<UIMessage> {
+    await (
+      await this.#rootHandle()
+    ).updateMessage(message as unknown as SessionMessage);
     await this.#sync();
     return message;
   }
@@ -3749,6 +4512,17 @@ export class Think<
     readonly partial: UIMessage | undefined;
     readonly recoveryData?: unknown;
   }): Promise<"continue" | "abandon" | ChatRecoveryOptions> {
+    // The recovery incidents a release kept: the ones inactive past their
+    // TTL go when a recovery runs, as Think swept them. Nothing writes new
+    // ones here. Best-effort: a failed sweep must not fail the recovery.
+    try {
+      await sweepStaleChatRecoveryIncidents(this.ctx.storage, Date.now());
+    } catch (error) {
+      console.error(
+        "[Think] Released recovery incidents were not swept",
+        error
+      );
+    }
     // As on Think: a submission cut off by a reset whose turn started
     // longer ago than the stale window is not recovered. It ends `error`.
     // An attempt that already asked the model in this isolate is a live
@@ -4785,8 +5559,12 @@ export class Think<
         return onMessage(connection, message);
       }
       // As in Think: a browser's chat request runs on the `web` channel.
-      const request = chatRequestId(message);
-      if (request !== undefined) this.#webRequests.add(request);
+      const asked = chatRequestOf(message);
+      const request = asked?.id;
+      if (asked) {
+        this.#webRequests.add(asked.id);
+        if (asked.replies) this.#repliesSent.set(asked.id, asked.replies);
+      }
       // A tab's chat frames go through the shared chat dispatch (H2c), onto
       // the harness's root session.
       const session = this.harness.session().id;
@@ -4824,6 +5602,7 @@ export class Think<
             !(await this.harness.inspection(this.harness.session().id, request))
           ) {
             this.#webRequests.delete(request);
+            this.#repliesSent.delete(request);
           }
           return;
         }
@@ -5037,9 +5816,26 @@ export class Think<
       this.ctx.storage.sql,
       RELEASED_THINK_AGENT_TOOL_TABLES,
       this.harness.chatLane(this.harness.session().id).definition,
-      () => false,
+      // A run whose turn the release kept as a fiber waits for that fiber's
+      // recovery, which carries the turn on as the run's and comes here
+      // again.
+      (requestId) => this.#releasedFiberTurnWaits(requestId),
       () => this.parentPath.length === 0
     );
+  }
+
+  /** Whether a release's fiber for the turn of `requestId` is still open. */
+  #releasedFiberTurnWaits(requestId: string): boolean {
+    const name = `${RELEASED_CHAT_TURN_DEFINITION}:${requestId}`;
+    // Still in the release's own fiber table: this start's carry of that
+    // table comes after this step.
+    if (legacyFiberOpen(this.ctx.storage, name)) return true;
+    return this.tasks
+      .peekList({ definition: FIBER_TASK, status: ["pending", "running"] })
+      .some(
+        (record) =>
+          this.tasks.inputOf<{ name?: unknown }>(record.runId)?.name === name
+      );
   }
 
   /** The chat module's side of this agent, for its agent-tool turns. */
@@ -5732,6 +6528,7 @@ function changesOf(own: TurnConfig, folded: TurnConfig): TurnConfig {
 
 // The approval methods are client-callable, as on Think.
 for (const method of [
+  Think.prototype.pendingExecutions,
   Think.prototype.pendingApprovals,
   Think.prototype.approveExecution,
   Think.prototype.rejectExecution
@@ -5739,15 +6536,43 @@ for (const method of [
   callable()(method, undefined as unknown as ClassMethodDecoratorContext);
 }
 
-/** The id of a browser's chat request, if `message` is one. */
-function chatRequestId(message: WSMessage): string | undefined {
+/**
+ * A browser's chat request, if `message` is one: its id, and the ids of the
+ * assistant messages it sent, if any. The frame is parsed once here. Its
+ * body is parsed only when it names an assistant message, which a tab's
+ * list does once the chat has a reply: one parse of the list per such
+ * request, beside the dispatch's own.
+ */
+function chatRequestOf(
+  message: WSMessage
+): { id: string; replies?: ReadonlySet<string> } | undefined {
   if (typeof message !== "string") return undefined;
   try {
-    const parsed = JSON.parse(message) as { type?: unknown; id?: unknown };
-    return parsed.type === "cf_agent_use_chat_request" &&
-      typeof parsed.id === "string"
-      ? parsed.id
-      : undefined;
+    const frame = JSON.parse(message) as {
+      type?: unknown;
+      id?: unknown;
+      init?: { body?: unknown };
+    };
+    if (
+      frame.type !== "cf_agent_use_chat_request" ||
+      typeof frame.id !== "string"
+    ) {
+      return undefined;
+    }
+    const body = frame.init?.body;
+    if (typeof body !== "string" || !body.includes('"assistant"')) {
+      return { id: frame.id };
+    }
+    const messages = (JSON.parse(body) as { messages?: unknown }).messages;
+    const replies = new Set<string>();
+    if (Array.isArray(messages)) {
+      for (const sent of messages as Array<{ id?: unknown; role?: unknown }>) {
+        if (sent.role === "assistant" && typeof sent.id === "string") {
+          replies.add(sent.id);
+        }
+      }
+    }
+    return { id: frame.id, ...(replies.size > 0 && { replies }) };
   } catch {
     return undefined;
   }

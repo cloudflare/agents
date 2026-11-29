@@ -72,6 +72,8 @@ export {
 } from "./prompt-cache";
 export { ThinkUpgradeResponseHookAgent } from "./upgrade-response-hook";
 export { ThinkProgressChild, ThinkProgressParent } from "./agent-tool-progress";
+export { ThinkUpgradeChatTurnAgent } from "./upgrade-chat-turn";
+export { ThinkUpgradeSubmissionsAgent } from "./upgrade-submissions";
 export { ThinkUpgradeFrozenPromptAgent } from "./upgrade-frozen-prompt";
 export { ThinkUpgradeRecoveryIncidentAgent } from "./upgrade-recovery-incident";
 export { ThinkPrefixChangedAgent } from "./prefix-changed";

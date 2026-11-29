@@ -579,6 +579,37 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
    */
   readonly truncationStep?: PerSession<number | undefined>;
   /**
+   * A stored message as the model is sent it, when that differs from how it
+   * is stored. The transcript is not changed.
+   *
+   * @internal The harness-backed Think sends its execution-outcome notes,
+   * stored as system messages, as user context.
+   */
+  readonly providerMessage?: (message: UIMessage) => UIMessage;
+  /**
+   * The ids of the replies a tab's request sent, when the host still holds
+   * them. A reply among them that is stored as sent is the tab's copy of
+   * that row, so another reply of the request is not taken for it.
+   *
+   * @internal The harness-backed Think reads them from the tab's frame.
+   */
+  readonly repliesSentWith?: (
+    operationId: string
+  ) => ReadonlySet<string> | undefined;
+  /**
+   * Settle a tool call an interruption left without a result, before the
+   * next model call. `repaired` is the harness's own answer: the call as it
+   * was for a tool safe to run again, an errored result otherwise. What is
+   * returned takes the call's place. Unset, the harness's answer stands.
+   *
+   * @internal The harness-backed Think passes its protected
+   * `repairInterruptedToolPart`.
+   */
+  readonly repairInterruptedToolPart?: (
+    part: UIMessage["parts"][number],
+    repaired: UIMessage["parts"][number]
+  ) => UIMessage["parts"][number];
+  /**
    * Server tools, which the harness runs itself, one durable call at a
    * time, and tools without `execute`, which a client runs. A server tool
    * may carry `recovery: "rerun"` (see `ToolRecovery`).
