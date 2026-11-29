@@ -198,6 +198,65 @@ function makeToolMessage(
  * chat protocol starts that apply without awaiting it): the event a test
  * waits for after it sends one, not a time.
  */
+/**
+ * What a tab has seen of the live reply's tool calls: a result the server
+ * applied, or else each call's latest streamed state while the reply's
+ * stream is open (undefined once it ends).
+ */
+function watchToolFrames(ws: WebSocket): {
+  state(toolCallId: string): string | undefined;
+  open(): boolean;
+} {
+  const states = new Map<string, string>();
+  const applied = new Map<string, string>();
+  let open = false;
+  ws.addEventListener("message", (event: MessageEvent) => {
+    const frame = JSON.parse(event.data as string) as {
+      type?: string;
+      body?: string;
+      done?: boolean;
+    };
+    // A result the server applied to the reply, mid-stream or after it.
+    if (frame.type === MSG_MESSAGE_UPDATED) {
+      const message = (frame as { message?: UIMessage }).message;
+      for (const part of (message?.parts ?? []) as Array<{
+        toolCallId?: string;
+        state?: string;
+      }>) {
+        if (part.toolCallId && part.state?.startsWith("output-")) {
+          applied.set(part.toolCallId, part.state);
+        }
+      }
+      return;
+    }
+    if (frame.type !== MSG_CHAT_RESPONSE) return;
+    if (frame.done) {
+      open = false;
+      states.clear();
+      return;
+    }
+    open = true;
+    if (!frame.body) return;
+    const chunk = JSON.parse(frame.body) as {
+      type?: string;
+      toolCallId?: string;
+    };
+    if (!chunk.toolCallId) return;
+    if (chunk.type === "tool-input-available") {
+      states.set(chunk.toolCallId, "input-available");
+    } else if (chunk.type === "tool-output-available") {
+      states.set(chunk.toolCallId, "output-available");
+    } else if (chunk.type === "tool-output-error") {
+      states.set(chunk.toolCallId, "output-error");
+    }
+  });
+  return {
+    state: (toolCallId) =>
+      applied.get(toolCallId) ?? (open ? states.get(toolCallId) : undefined),
+    open: () => open
+  };
+}
+
 async function handled(
   agent: {
     handledMessageCountForTest(type: string): Promise<number>;
@@ -241,24 +300,9 @@ async function settled(agent: {
  * no turn active. Nothing can continue from there without a new result.
  */
 async function batchParked(agent: {
-  isChatTurnActiveForTest(): Promise<boolean>;
-  hasPendingInteractionForTest(): Promise<boolean>;
-  getContinuationBarrierState(): Promise<{
-    hasPending: boolean;
-    barrierActive: boolean;
-    timerArmed: boolean;
-  }>;
+  batchParkedForTest(): Promise<boolean>;
 }): Promise<void> {
-  await waitUntil(async () => {
-    const barrier = await agent.getContinuationBarrierState();
-    return (
-      barrier.hasPending &&
-      !barrier.barrierActive &&
-      !barrier.timerArmed &&
-      !(await agent.hasPendingInteractionForTest()) &&
-      !(await agent.isChatTurnActiveForTest())
-    );
-  }, 8000);
+  await waitUntil(() => agent.batchParkedForTest(), 8000);
 }
 
 /** Wait until `count` chat turns wait in the agent's queue. */
@@ -300,17 +344,6 @@ async function waitForActiveTurn(
   timeoutMs = 4000
 ) {
   await waitUntil(() => agent.isChatTurnActiveForTest(), timeoutMs);
-}
-
-async function waitForOverlappingSubmits(
-  agent: { getOverlappingSubmitCountForTest(): Promise<number> | number },
-  expected: number,
-  timeoutMs = 4000
-) {
-  await waitUntil(async () => {
-    const observed = await agent.getOverlappingSubmitCountForTest();
-    return observed >= expected;
-  }, timeoutMs);
 }
 
 function closeWS(ws: WebSocket): Promise<void> {
@@ -1669,6 +1702,7 @@ describe("Think — auto-continuation", () => {
     // before the end-of-stream persist (the real #1649 window).
     await agent.setSlowClientToolStreamMode(true, 25, 16);
     const { ws } = await connectWS(room);
+    const tools = watchToolFrames(ws);
     await collectMessages(ws, 3);
 
     const repairedToolCallIds: Array<string[] | undefined> = [];
@@ -1688,7 +1722,7 @@ describe("Think — auto-continuation", () => {
       // guess. On `main` this result lands before the message is persisted and
       // is dropped.
       await waitUntil(async () => {
-        const state = await agent.streamingToolCallState("tc-client-1");
+        const state = tools.state("tc-client-1");
         if (state === undefined) return false;
         if (state !== "input-available") {
           throw new Error(`unexpected streaming tool state: ${state}`);
@@ -1740,13 +1774,14 @@ describe("Think — auto-continuation", () => {
     const agent = await freshAgent(room);
     await agent.setSlowClientToolStreamMode(true, 25, 16, "stop");
     const { ws } = await connectWS(room);
+    const tools = watchToolFrames(ws);
     await collectMessages(ws, 3);
 
     sendChatRequest(ws, [makeUserMessage("do the thing")], {
       clientTools: [{ name: "client_action", description: "A client tool" }]
     });
     await waitUntil(async () => {
-      const state = await agent.streamingToolCallState("tc-client-1");
+      const state = tools.state("tc-client-1");
       return state === "input-available";
     }, 8000);
     ws.send(
@@ -2137,6 +2172,60 @@ describe("Think — auto-continuation", () => {
     }
   }, 20000);
 
+  // Successor of the next test through a real batch: once the last result
+  // of a parallel batch arrives, waitUntilStable reports stable only after
+  // the continuation it arms has run.
+  it("reports stable only after the continuation the batch's last result armed has run", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    await agent.setTextOnlyMode(true);
+    await agent.persistToolCallMessage([
+      makeUserMessage("use two tools"),
+      {
+        id: "assistant-stable-armed",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-client_action",
+            toolCallId: "tc-one",
+            toolName: "client_action",
+            state: "input-available",
+            input: { action: "one" }
+          },
+          {
+            type: "tool-client_action",
+            toolCallId: "tc-two",
+            toolName: "client_action",
+            state: "input-available",
+            input: { action: "two" }
+          }
+        ]
+      } as unknown as UIMessage
+    ]);
+    await agent.clearResponseLog();
+    const result = (toolCallId: string) =>
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId,
+        toolName: "client_action",
+        output: "done",
+        autoContinue: true
+      });
+    ws.send(result("tc-one"));
+    await handled(agent, MSG_TOOL_RESULT);
+    ws.send(result("tc-two"));
+    await handled(agent, MSG_TOOL_RESULT, 2);
+
+    // Asked the moment the batch completes: stable means the continuation
+    // has run, not that it has yet to start.
+    expect(await agent.waitUntilStableForTest({ timeout: 15_000 })).toBe(true);
+    const log = (await agent.getResponseLog()) as ChatResponseResult[];
+    expect(log.filter((entry) => entry.continuation)).toHaveLength(1);
+    await closeWS(ws);
+  });
+
   it("waitUntilStable does not report stable while an auto-continuation is armed (#1650)", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
@@ -2505,6 +2594,7 @@ describe("Think — auto-continuation", () => {
     // ~800ms of open stream after the fast tool before the slow tool is emitted.
     await agent.setMidStreamParallelToolMode(true, 40, 20);
     const { ws } = await connectWS(room);
+    const tools = watchToolFrames(ws);
     await collectMessages(ws, 3);
 
     const repairedToolCallIds: Array<string[] | undefined> = [];
@@ -2525,14 +2615,14 @@ describe("Think — auto-continuation", () => {
       // Wait until the fast tool is streamed and still mid-stream — and assert
       // the slow tool has NOT been emitted yet (the crux of the race).
       await waitUntil(async () => {
-        const fast = await agent.streamingToolCallState("tc-fast");
+        const fast = tools.state("tc-fast");
         if (fast === undefined) return false;
         if (fast !== "input-available") {
           throw new Error(`unexpected tc-fast state: ${fast}`);
         }
         return true;
       }, 8000);
-      expect(await agent.streamingToolCallState("tc-slow")).toBeUndefined();
+      expect(tools.state("tc-slow")).toBeUndefined();
 
       // Resolve the fast tool mid-stream, before the slow sibling exists.
       ws.send(
@@ -2548,9 +2638,7 @@ describe("Think — auto-continuation", () => {
       // Wait for the stream to finalize and the slow tool to materialize in the
       // persisted transcript (still awaiting its client result).
       await waitUntil(async () => {
-        if ((await agent.streamingToolCallState("tc-fast")) !== undefined) {
-          return false; // stream still open
-        }
+        if (tools.open()) return false; // stream still open
         const messages = (await agent.getMessages()) as UIMessage[];
         const slow = messages
           .flatMap((m) => m.parts as Array<Record<string, unknown>>)
@@ -2606,6 +2694,7 @@ describe("Think — auto-continuation", () => {
     const agent = await freshAgent(room);
     await agent.setMidStreamParallelToolMode(true, 40, 20);
     const { ws } = await connectWS(room);
+    const tools = watchToolFrames(ws);
     await collectMessages(ws, 3);
 
     const repairedToolCallIds: Array<string[] | undefined> = [];
@@ -2626,9 +2715,7 @@ describe("Think — auto-continuation", () => {
 
       // Resolve the fast tool as soon as it streams.
       await waitUntil(async () => {
-        return (
-          (await agent.streamingToolCallState("tc-fast")) === "input-available"
-        );
+        return tools.state("tc-fast") === "input-available";
       }, 8000);
       ws.send(
         JSON.stringify({
@@ -2643,9 +2730,7 @@ describe("Think — auto-continuation", () => {
       // Resolve the slow tool the moment it streams — still DURING the stream,
       // so no result event survives past stream end.
       await waitUntil(async () => {
-        return (
-          (await agent.streamingToolCallState("tc-slow")) === "input-available"
-        );
+        return tools.state("tc-slow") === "input-available";
       }, 8000);
       ws.send(
         JSON.stringify({
@@ -2695,6 +2780,7 @@ describe("Think — auto-continuation", () => {
     // the stream open (~960ms) so the fast result + timer land mid-stream.
     await agent.setMidStreamParallelToolMode(true, 40, 0, 24);
     const { ws } = await connectWS(room);
+    const tools = watchToolFrames(ws);
     await collectMessages(ws, 3);
 
     const repairedToolCallIds: Array<string[] | undefined> = [];
@@ -2714,8 +2800,8 @@ describe("Think — auto-continuation", () => {
 
       // Wait until BOTH parallel calls are exposed in the accumulator.
       await waitUntil(async () => {
-        const fast = await agent.streamingToolCallState("tc-fast");
-        const slow = await agent.streamingToolCallState("tc-slow");
+        const fast = tools.state("tc-fast");
+        const slow = tools.state("tc-slow");
         return fast === "input-available" && slow === "input-available";
       }, 8000);
 
@@ -2733,7 +2819,7 @@ describe("Think — auto-continuation", () => {
       // Let the stream finish and persist (tc-slow still `input-available`)
       // WITHOUT answering the slow tool yet.
       await waitUntil(async () => {
-        return (await agent.streamingToolCallState("tc-slow")) === undefined;
+        return tools.state("tc-slow") === undefined;
       }, 8000);
       await batchParked(agent);
 
@@ -3017,6 +3103,154 @@ describe("Think — client tool schemas", () => {
 
     await closeWS(ws);
   });
+});
+
+// Successors of "Think — client tool schemas", through the tools each turn
+// is offered (`beforeTurn`'s `ctx.tools`), not the class's stored registry.
+describe("Think — the client tools a turn is offered", () => {
+  async function chatTurn(
+    ws: WebSocket,
+    text: string,
+    extra?: Record<string, unknown>
+  ) {
+    const done = waitForDone(ws);
+    sendChatRequest(ws, [makeUserMessage(text)], extra);
+    await done;
+  }
+
+  it("offers the model the client tools a tab's request declares", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    await agent.setTextOnlyMode(true);
+
+    await chatTurn(ws, "hello", {
+      clientTools: [
+        { name: "tool_a", description: "Tool A" },
+        {
+          name: "tool_b",
+          description: "Tool B",
+          parameters: { type: "object" }
+        }
+      ]
+    });
+
+    expect(await agent.getLastTurnToolNames()).toEqual(
+      expect.arrayContaining(["tool_a", "tool_b"])
+    );
+    await closeWS(ws);
+  });
+
+  it("offers the continuation the client tools its tool result declares", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    await agent.setTextOnlyMode(true);
+    const toolCallId = "tc-offered-update";
+    await agent.persistToolCallMessage([
+      makeUserMessage("hello"),
+      makeToolMessage(toolCallId, "client_action", "input-available")
+    ]);
+
+    const done = waitForDone(ws);
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId,
+        toolName: "client_action",
+        output: "result",
+        autoContinue: true,
+        clientTools: [{ name: "new_tool", description: "New tool" }]
+      })
+    );
+    await done;
+
+    expect(await agent.getLastTurnToolNames()).toContain("new_tool");
+    await closeWS(ws);
+  });
+
+  it("offers a server turn the tab's client tools, and none once the chat is cleared", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    await agent.setTextOnlyMode(true);
+    await chatTurn(ws, "hello", {
+      clientTools: [{ name: "tool_a", description: "Tool A" }]
+    });
+
+    await agent.saveMessagesForTest("from the server");
+    expect(await agent.getLastTurnToolNames()).toContain("tool_a");
+
+    ws.send(JSON.stringify({ type: MSG_CHAT_CLEAR }));
+    await handled(agent, MSG_CHAT_CLEAR);
+    await agent.saveMessagesForTest("from the server, after the clear");
+    expect(await agent.getLastTurnToolNames()).not.toContain("tool_a");
+    await closeWS(ws);
+  });
+
+  // Successor of "a duplicate tool result from another tab leaves the stored
+  // tools".
+  it("offers a server turn the tools of the tab whose result settled the call, not a late duplicate's", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws: tabA } = await connectWS(room);
+    await collectMessages(tabA, 3);
+    const { ws: tabB } = await connectWS(room);
+    await collectMessages(tabB, 3);
+    await agent.setTextOnlyMode(true);
+    await agent.persistToolCallMessage([
+      makeUserMessage("hello"),
+      makeToolMessage("tc-two-tabs-offered", "client_action", "input-available")
+    ]);
+    const result = (name: string) =>
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId: "tc-two-tabs-offered",
+        toolName: "client_action",
+        output: "result",
+        clientTools: [{ name, description: "A tab's tool" }]
+      });
+
+    tabA.send(result("tool_of_a"));
+    await handled(agent, MSG_TOOL_RESULT);
+    tabB.send(result("tool_of_b"));
+    await handled(agent, MSG_TOOL_RESULT, 2);
+
+    await agent.saveMessagesForTest("from the server");
+    const offered = await agent.getLastTurnToolNames();
+    expect(offered).toContain("tool_of_a");
+    expect(offered).not.toContain("tool_of_b");
+    await closeWS(tabA);
+    await closeWS(tabB);
+  });
+
+  it.each([
+    ["an empty clientTools", { clientTools: [] }],
+    ["no clientTools key", undefined]
+  ] as const)(
+    "offers no earlier client tools to a request with %s",
+    async (_label, extra) => {
+      const room = crypto.randomUUID();
+      const agent = await freshAgent(room);
+      const { ws } = await connectWS(room);
+      await collectMessages(ws, 3);
+      await agent.setTextOnlyMode(true);
+      await chatTurn(ws, "hello", {
+        clientTools: [{ name: "tool_a", description: "Tool A" }]
+      });
+      expect(await agent.getLastTurnToolNames()).toContain("tool_a");
+
+      await chatTurn(ws, "hello again", extra);
+      expect(await agent.getLastTurnToolNames()).not.toContain("tool_a");
+      // Nor does a server turn after it.
+      await agent.saveMessagesForTest("from the server");
+      expect(await agent.getLastTurnToolNames()).not.toContain("tool_a");
+      await closeWS(ws);
+    }
+  );
 });
 
 describe("Think — before-turn repair", () => {
@@ -4135,6 +4369,7 @@ describe("Think — a tool result while the reply is being stored", () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
     const { ws } = await connectWS(room);
+    const tools = watchToolFrames(ws);
     await collectMessages(ws, 3);
 
     // The turn ends on a client tool call. Its store is held open after the
@@ -4155,9 +4390,7 @@ describe("Think — a tool result while the reply is being stored", () => {
       })
     );
     await waitUntil(
-      async () =>
-        (await agent.streamingToolCallState("tc-client-1")) ===
-        "output-available"
+      async () => tools.state("tc-client-1") === "output-available"
     );
     await handled(agent, MSG_TOOL_RESULT);
     await agent.releaseReplyStoreForTest();
@@ -4825,6 +5058,7 @@ describe("Think — stop means stop for continuations", () => {
     // The reply streams a client tool call and keeps the stream open.
     await agent.setSlowClientToolStreamMode(true, 25, 40);
     const { ws } = await connectWS(room);
+    const tools = watchToolFrames(ws);
     await collectMessages(ws, 3);
 
     const requestId = sendChatRequest(ws, [makeUserMessage("do the thing")], {
@@ -4832,7 +5066,7 @@ describe("Think — stop means stop for continuations", () => {
     });
     const done = waitForDoneId(ws, requestId, 10000);
     await waitUntil(async () => {
-      const state = await agent.streamingToolCallState("tc-client-1");
+      const state = tools.state("tc-client-1");
       return state === "input-available";
     }, 8000);
     // The tab answers the call while the reply streams, then the user stops
@@ -4847,7 +5081,7 @@ describe("Think — stop means stop for continuations", () => {
       })
     );
     await waitUntil(async () => {
-      const state = await agent.streamingToolCallState("tc-client-1");
+      const state = tools.state("tc-client-1");
       return state === "output-available";
     }, 8000);
     ws.send(
@@ -4999,6 +5233,7 @@ describe("Think — stop means stop for continuations", () => {
     // race 5: a late stop used to land after the continuation had started).
     await agent.holdSlowClientToolStreamForTest();
     const { ws } = await connectWS(room);
+    const tools = watchToolFrames(ws);
     await collectMessages(ws, 3);
 
     const requestId = sendChatRequest(ws, [makeUserMessage("do the thing")], {
@@ -5006,7 +5241,7 @@ describe("Think — stop means stop for continuations", () => {
     });
     const done = waitForDoneId(ws, requestId, 10000);
     await waitUntil(async () => {
-      const state = await agent.streamingToolCallState("tc-client-1");
+      const state = tools.state("tc-client-1");
       return state === "input-available";
     }, 8000);
     ws.send(
@@ -5653,13 +5888,24 @@ describe("Think — messageConcurrency", () => {
 
     await agent.setSlowStreamMode(true, 100, 15);
     await agent.setMessageConcurrency("latest");
+    // The first turn is held until the agent has the overlapping requests.
+    await agent.holdSlowStreamForTest();
+    onTestFinished(() => agent.releaseSlowStreamForTest());
 
     const request1 = sendChatRequest(ws, [makeUserMessage("First")]);
     const done1 = waitForDoneId(ws, request1, 10000);
     await waitForActiveTurn(agent);
     sendChatRequest(ws, [makeUserMessage("Second")]);
     sendChatRequest(ws, [makeUserMessage("Third")]);
-    await waitForOverlappingSubmits(agent, 2);
+    await waitUntil(
+      async () =>
+        (await agent.receivedMessageCountForTest(
+          "cf_agent_use_chat_request"
+        )) >= 3,
+      5000,
+      10
+    );
+    await agent.releaseSlowStreamForTest();
 
     await done1;
     await waitForDone(ws, 10000);
@@ -5737,7 +5983,14 @@ describe("Think — messageConcurrency", () => {
     // The second request queues behind the first; the user stops it there.
     const request2 = sendChatRequest(ws, [makeUserMessage("Second")]);
     const done2 = waitForDoneId(ws, request2, 10000);
-    await queued(agent);
+    await waitUntil(
+      async () =>
+        (await agent.receivedMessageCountForTest(
+          "cf_agent_use_chat_request"
+        )) >= 2,
+      5000,
+      10
+    );
     ws.send(
       JSON.stringify({ type: "cf_agent_chat_request_cancel", id: request2 })
     );
@@ -5784,7 +6037,14 @@ describe("Think — messageConcurrency", () => {
       clientTools: [{ name: "second_tool", description: "From request 2" }]
     });
     const done2 = waitForDoneId(ws, request2, 10000);
-    await queued(agent);
+    await waitUntil(
+      async () =>
+        (await agent.receivedMessageCountForTest(
+          "cf_agent_use_chat_request"
+        )) >= 2,
+      5000,
+      10
+    );
     expect(
       (await agent.getCapturedClientTools())?.map((tool) => tool.name)
     ).toEqual(["first_tool"]);
@@ -5859,13 +6119,24 @@ describe("Think — messageConcurrency", () => {
 
     await agent.setSlowStreamMode(true, 100, 15);
     await agent.setMessageConcurrency("merge");
+    // The first turn is held until the agent has the overlapping requests.
+    await agent.holdSlowStreamForTest();
+    onTestFinished(() => agent.releaseSlowStreamForTest());
 
     const request1 = sendChatRequest(ws, [makeUserMessage("First")]);
     const done1 = waitForDoneId(ws, request1, 10000);
     await waitForActiveTurn(agent);
     sendChatRequest(ws, [makeUserMessage("Second")]);
     sendChatRequest(ws, [makeUserMessage("Third")]);
-    await waitForOverlappingSubmits(agent, 2);
+    await waitUntil(
+      async () =>
+        (await agent.receivedMessageCountForTest(
+          "cf_agent_use_chat_request"
+        )) >= 3,
+      5000,
+      10
+    );
+    await agent.releaseSlowStreamForTest();
 
     await done1;
     await waitForDone(ws, 10000);
@@ -5889,12 +6160,23 @@ describe("Think — messageConcurrency", () => {
       strategy: "debounce",
       debounceMs: 100
     });
+    // The first turn is held until the agent has the overlapping requests.
+    await agent.holdSlowStreamForTest();
+    onTestFinished(() => agent.releaseSlowStreamForTest());
 
     const request1 = sendChatRequest(ws, [makeUserMessage("First")]);
     const done1 = waitForDoneId(ws, request1, 10000);
     await waitForActiveTurn(agent);
     sendChatRequest(ws, [makeUserMessage("Second")]);
-    await waitForOverlappingSubmits(agent, 1);
+    await waitUntil(
+      async () =>
+        (await agent.receivedMessageCountForTest(
+          "cf_agent_use_chat_request"
+        )) >= 2,
+      5000,
+      10
+    );
+    await agent.releaseSlowStreamForTest();
 
     await done1;
     await waitForDone(ws, 10000);
@@ -5946,7 +6228,14 @@ describe("Think — messageConcurrency", () => {
     sendChatRequest(ws, [makeUserMessage("First")]);
     await waitForActiveTurn(agent);
     sendChatRequest(ws, [makeUserMessage("Second")]);
-    await waitForOverlappingSubmits(agent, 1);
+    await waitUntil(
+      async () =>
+        (await agent.receivedMessageCountForTest(
+          "cf_agent_use_chat_request"
+        )) >= 2,
+      5000,
+      10
+    );
 
     ws.send(JSON.stringify({ type: MSG_CHAT_CLEAR }));
     await handled(agent, MSG_CHAT_CLEAR);
@@ -5993,13 +6282,24 @@ describe("Think — messageConcurrency", () => {
 
     await agent.setSlowStreamMode(true, 100, 15);
     await agent.setMessageConcurrency("latest");
+    // The first turn is held until the agent has the overlapping requests.
+    await agent.holdSlowStreamForTest();
+    onTestFinished(() => agent.releaseSlowStreamForTest());
 
     const request1 = sendChatRequest(ws, [makeUserMessage("First")]);
     const done1 = waitForDoneId(ws, request1, 10000);
     await waitForActiveTurn(agent);
     sendChatRequest(ws, [makeUserMessage("Second")]);
     sendChatRequest(ws, [makeUserMessage("Third")]);
-    await waitForOverlappingSubmits(agent, 2);
+    await waitUntil(
+      async () =>
+        (await agent.receivedMessageCountForTest(
+          "cf_agent_use_chat_request"
+        )) >= 3,
+      5000,
+      10
+    );
+    await agent.releaseSlowStreamForTest();
 
     await done1;
     await waitForDone(ws, 10000);
@@ -6170,6 +6470,158 @@ describe("malformed tool_use.input repair (provider 400 wedge)", () => {
   });
 });
 
+// Successors of the before-turn repair tests above ("repairInterruptedToolPart
+// override", "malformed tool_use.input repair" and "a repair after a
+// continuation turn ended…"): what the next turn sends the model for a stored
+// transcript.
+describe("Think — the transcript the next turn repairs", () => {
+  type PromptPart = {
+    type: string;
+    text?: string;
+    toolCallId?: string;
+    input?: unknown;
+    output?: { type: string };
+  };
+
+  async function promptOfNextTurn(
+    agent: Awaited<ReturnType<typeof freshAgent>>,
+    messages: UIMessage[]
+  ): Promise<PromptPart[]> {
+    await agent.setTextOnlyMode(true);
+    await agent.persistToolCallMessage(messages);
+    expect(await agent.saveMessagesForTest("and now?")).toBe("completed");
+    const prompt = ((await agent.getTextOnlyPromptsForTest()) as unknown[]).at(
+      -1
+    ) as Array<{
+      role: string;
+      content: string | PromptPart[];
+    }>;
+    return prompt.flatMap((message) =>
+      typeof message.content === "string" ? [] : message.content
+    );
+  }
+
+  function assistant(part: Record<string, unknown>): UIMessage {
+    return {
+      id: `a-${crypto.randomUUID()}`,
+      role: "assistant",
+      parts: [part]
+    } as unknown as UIMessage;
+  }
+
+  const call = (parts: PromptPart[], id: string) =>
+    parts.find((part) => part.type === "tool-call" && part.toolCallId === id);
+  const result = (parts: PromptPart[], id: string) =>
+    parts.find((part) => part.type === "tool-result" && part.toolCallId === id);
+
+  it("sends an interrupted ask_user as text carrying its prompt", async () => {
+    const agent = await freshAgent();
+    const parts = await promptOfNextTurn(agent, [
+      makeUserMessage("hi"),
+      assistant({
+        type: "tool-ask_user",
+        toolCallId: "tc1",
+        state: "input-available",
+        input: { prompt: "Ship it tonight?" }
+      })
+    ]);
+    expect(call(parts, "tc1")).toBeUndefined();
+    expect(parts).toContainEqual(
+      expect.objectContaining({ type: "text", text: "Ship it tonight?" })
+    );
+  });
+
+  it("sends another interrupted tool call with an errored result", async () => {
+    const agent = await freshAgent();
+    const parts = await promptOfNextTurn(agent, [
+      makeUserMessage("hi"),
+      assistant({
+        type: "tool-client_action",
+        toolCallId: "tc1",
+        state: "input-available",
+        input: {}
+      })
+    ]);
+    expect(call(parts, "tc1")).toBeDefined();
+    expect(result(parts, "tc1")?.output?.type).toBe("error-text");
+  });
+
+  it("sends a settled ask_user as it was", async () => {
+    const agent = await freshAgent();
+    const parts = await promptOfNextTurn(agent, [
+      makeUserMessage("hi"),
+      assistant({
+        type: "tool-ask_user",
+        toolCallId: "tc1",
+        state: "output-available",
+        input: { prompt: "Q?" },
+        output: { answer: "yes" }
+      })
+    ]);
+    expect(call(parts, "tc1")?.input).toEqual({ prompt: "Q?" });
+    expect(result(parts, "tc1")?.output?.type).not.toBe("error-text");
+  });
+
+  it.each([
+    ["empty string", ""],
+    ["null", null],
+    ["array", [{ id: 1 }]],
+    ["number", 7]
+  ])("sends a settled tool input %s as {}", async (_label, value) => {
+    const agent = await freshAgent();
+    const parts = await promptOfNextTurn(agent, [
+      makeUserMessage("hi"),
+      assistant({
+        type: "tool-doThing",
+        toolCallId: "tc1",
+        state: "output-available",
+        input: value,
+        output: { ok: true }
+      })
+    ]);
+    expect(call(parts, "tc1")?.input).toEqual({});
+    expect(result(parts, "tc1")?.output?.type).not.toBe("error-text");
+  });
+
+  it("sends a stringified-JSON object input parsed", async () => {
+    const agent = await freshAgent();
+    const parts = await promptOfNextTurn(agent, [
+      makeUserMessage("hi"),
+      assistant({
+        type: "tool-doThing",
+        toolCallId: "tc1",
+        state: "output-available",
+        input: '{"prompt":"a cat"}',
+        output: { ok: true }
+      })
+    ]);
+    expect(call(parts, "tc1")?.input).toEqual({ prompt: "a cat" });
+  });
+
+  it("settles a client's call for a new turn after a continuation turn ended", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    await agent.setTextOnlyMode(true);
+    const done = waitForDone(ws);
+    sendChatRequest(ws, [makeUserMessage("hello")], {
+      clientTools: [{ name: "client_action", description: "A client tool" }]
+    });
+    await done;
+    // A continuation turn runs to its end.
+    expect((await agent.continueLastTurnForTest()).status).toBe("completed");
+
+    // The next turn is not a continuation: it settles the client's call.
+    const parts = await promptOfNextTurn(agent, [
+      makeUserMessage("do it"),
+      makeToolMessage("tc-after", "client_action", "input-available")
+    ]);
+    expect(result(parts, "tc-after")?.output?.type).toBe("error-text");
+    await closeWS(ws);
+  });
+});
+
 // ── Client tools over the sub-agent RPC chat() path (#1709) ──────
 
 describe("Think — client tools via chat() RPC", () => {
@@ -6213,6 +6665,20 @@ describe("Think — client tools via chat() RPC", () => {
     // interaction (no SPA can replay it — the executor died with the isolate),
     // wedging recovery into parking forever instead of repairing the orphan.
     expect(await agent.getCapturedClientTools()).toBeUndefined();
+  });
+
+  it("offers a later turn none of the client tools an RPC chat() brought for its own turn", async () => {
+    const agent = await freshAgent();
+
+    await agent.runChatWithClientTools("use client tool", {
+      withExecutor: true
+    });
+    expect(await agent.getLastTurnToolNames()).toContain("client_action");
+
+    // A later server turn is not offered the RPC caller's tool: it was the
+    // caller's turn's only.
+    expect(await agent.saveMessagesForTest("and now?")).toBe("completed");
+    expect(await agent.getLastTurnToolNames()).not.toContain("client_action");
   });
 
   it("does not classify an interrupted RPC client-tool call as a pending human interaction (recovers, not parks)", async () => {

@@ -565,15 +565,6 @@
   },
   {
     "file": "messengers.test.ts",
-    "test": "think messengers core > recovered replies reach the thread (#2106) > releases the reply with its outcome before recovery reports completion",
-    "reason": "reads the class's staged reply state (`tasks.checkpointOf` of `recoveredReplyId`) when its recovery emits `chat:recovery:completed`",
-    "successor": {
-      "file": "messengers.test.ts",
-      "test": "think messengers core > recovered replies reach the thread (#2106) > posts the recovered answer instead of the apology (conversation: self)"
-    }
-  },
-  {
-    "file": "messengers.test.ts",
     "test": "think messengers core > burst replies end to end (#2312) > drains messages queued behind a reply recovered after a restart",
     "reason": "drives the class's private messenger runtime (`_messengerRuntime.chat`'s state queue) and its reply recovery (`recoverMessengerReply`, `messengerReplySink`) directly; the successor queues a message behind a reply and resets the object mid-reply",
     "successor": {
@@ -1684,5 +1675,119 @@
       "file": "submissions.test.ts",
       "test": "Think durable submissions > while a submission runs > stays running while a transient model error is tried again, then completes once"
     }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — client tool schemas > clientTools from chat request are passed to the inference loop",
+    "reason": "reads the class's stored client tools (`getCapturedClientTools`, its private `_turns.lastClientTools`); the successor asserts what an app sees: the model is offered the client tools a tab's request declares",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the client tools a turn is offered > offers the model the client tools a tab's request declares"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — client tool schemas > clientTools from TOOL_RESULT update stored tools",
+    "reason": "reads the class's stored client tools (`getCapturedClientTools`, its private `_turns.lastClientTools`); the successor asserts what an app sees: the continuation a tool result starts is offered the client tools that result declares",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the client tools a turn is offered > offers the continuation the client tools its tool result declares"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — client tool schemas > new request without clientTools clears stored tools",
+    "reason": "reads the class's stored client tools (`getCapturedClientTools`, its private `_turns.lastClientTools`); the successor asserts what an app sees: a request with an empty clientTools is offered no earlier client tools",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the client tools a turn is offered > offers no earlier client tools to a request with an empty clientTools"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — before-turn repair > a repair after a continuation turn ended does not run as a continuation",
+    "reason": "runs the class's private before-turn repair by hand (`repairToolTranscriptPartsForTest`, `_turns.settleBeforeTurn`) and reads the parts it returns after a continuation turn, reading the class's continuation flag (`_turnIsContinuation`); the successor asserts what an app sees: the next turn's model request settles the client's call",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the transcript the next turn repairs > settles a client's call for a new turn after a continuation turn ended"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "repairInterruptedToolPart override (#1631) > falls back to the default errored-result repair for non-ask_user tools",
+    "reason": "runs the class's private before-turn repair by hand (`repairToolTranscriptPartsForTest`, `_turns.settleBeforeTurn`) and reads the parts it returns; the successor asserts what an app sees: the next turn's model request carries the interrupted call with an errored result",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the transcript the next turn repairs > sends another interrupted tool call with an errored result"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "repairInterruptedToolPart override (#1631) > leaves a settled ask_user untouched (only interrupted calls are repaired)",
+    "reason": "runs the class's private before-turn repair by hand (`repairToolTranscriptPartsForTest`, `_turns.settleBeforeTurn`) and reads the parts it returns; the successor asserts what an app sees: the next turn's model request carries the settled ask_user as it was",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the transcript the next turn repairs > sends a settled ask_user as it was"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "malformed tool_use.input repair (provider 400 wedge) > normalizes settled tool input empty string to {}",
+    "reason": "runs the class's private before-turn repair by hand (`repairToolTranscriptPartsForTest`, `_turns.settleBeforeTurn`) and reads the parts it returns; the successor asserts what an app sees: the next turn's model request carries the settled input (empty string) as {}",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the transcript the next turn repairs > sends a settled tool input empty string as {}"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "malformed tool_use.input repair (provider 400 wedge) > normalizes settled tool input null to {}",
+    "reason": "runs the class's private before-turn repair by hand (`repairToolTranscriptPartsForTest`, `_turns.settleBeforeTurn`) and reads the parts it returns; the successor asserts what an app sees: the next turn's model request carries the settled input (null) as {}",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the transcript the next turn repairs > sends a settled tool input null as {}"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "malformed tool_use.input repair (provider 400 wedge) > normalizes settled tool input array to {}",
+    "reason": "runs the class's private before-turn repair by hand (`repairToolTranscriptPartsForTest`, `_turns.settleBeforeTurn`) and reads the parts it returns; the successor asserts what an app sees: the next turn's model request carries the settled input (array) as {}",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the transcript the next turn repairs > sends a settled tool input array as {}"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "malformed tool_use.input repair (provider 400 wedge) > normalizes settled tool input number to {}",
+    "reason": "runs the class's private before-turn repair by hand (`repairToolTranscriptPartsForTest`, `_turns.settleBeforeTurn`) and reads the parts it returns; the successor asserts what an app sees: the next turn's model request carries the settled input (number) as {}",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the transcript the next turn repairs > sends a settled tool input number as {}"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "malformed tool_use.input repair (provider 400 wedge) > parses a stringified-JSON object input",
+    "reason": "runs the class's private before-turn repair by hand (`repairToolTranscriptPartsForTest`, `_turns.settleBeforeTurn`) and reads the parts it returns; the successor asserts what an app sees: the next turn's model request carries the input parsed",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the transcript the next turn repairs > sends a stringified-JSON object input parsed"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > a run left open for recovery is settled aborted when its request is stopped (abortAllRequests)",
+    "reason": "reads the class's agent-tool run store (`_agentToolRuns.isLive`, `store.read`) and runs its detached chat recovery by hand (`runRecoveryWorkForTest`); the successor stalls the run's model, stops every request while its recovery waits in onChatRecovery, and asserts what an app sees: the run ends aborted and the model is asked nothing more",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > ends a stalled run aborted when its request is stopped while it recovers (abortAllRequests), and asks the model nothing more"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — client tools via chat() RPC > would wedge recovery if the RPC client tool were persisted (guards the fix)",
+    "reason": "writes the client tool into the class's private registry by hand (`probeClientToolOrphanPending({ polluteRegistry: true })`) to show how the class's own pending-interaction check would then read an orphan: a demonstration of a private lever, with nothing an app sees asserted",
+    "mechanicsOnly": true
   }
 ]

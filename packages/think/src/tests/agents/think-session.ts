@@ -1966,6 +1966,13 @@ export class ThinkTestAgent extends Think {
     const calls =
       (this.ctx.storage.kv.get<number>(RECOVERY_CALLS_KEY) ?? 0) + 1;
     this.ctx.storage.kv.put(RECOVERY_CALLS_KEY, calls);
+    // A test can hold this hook until it lets it go.
+    const latch = this._recoveryLatchForTest;
+    if (latch) {
+      this._recoveryLatchForTest = null;
+      latch.held = true;
+      await latch.released;
+    }
     // A test can hold this hook once, to cut the recovery attempt there.
     if (this.ctx.storage.kv.get<boolean>(RECOVERY_GATE_KEY)) {
       this.ctx.storage.kv.delete(RECOVERY_GATE_KEY);
@@ -1982,6 +1989,72 @@ export class ThinkTestAgent extends Think {
       this.ctx.storage.kv.get<ChatRecoveryOptions>(RECOVERY_ANSWER_KEY) ??
       {}
     );
+  }
+
+  private _recoveryLatchForTest: {
+    held: boolean;
+    released: Promise<void>;
+    release: () => void;
+  } | null = null;
+
+  /**
+   * An agent-tool run whose model stalls, stopped by its request while its
+   * recovery waits in onChatRecovery; then the recovery is let go. Public
+   * API only: `startAgentToolRun`, `inspectAgentToolRun` for the run's
+   * request id, and the stop `how` names.
+   */
+  async stopStalledAgentToolRunWhileRecoveringForTest(
+    how: "cancelChat" | "abortRequest" | "abortAllRequests"
+  ): Promise<{
+    status: string | undefined;
+    error: string | undefined;
+    modelCallsAfterStop: number;
+  }> {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const latch = { held: false, released, release };
+    this._recoveryLatchForTest = latch;
+    this._modelStallForTest = { afterParts: 2, calls: 1 };
+    this.chatStreamStallTimeoutMs = 50;
+    const runId = crypto.randomUUID();
+    try {
+      await this.startAgentToolRun("stall, then get stopped", { runId });
+      const deadline = Date.now() + 10_000;
+      while (!latch.held && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      if (!latch.held) throw new Error("the recovery never asked");
+      const requestId = (await this.inspectAgentToolRun(runId))?.requestId;
+      if (!requestId) throw new Error("the run has no request id");
+      const callsAtStop = this._modelPromptsForTest.length;
+      if (how === "cancelChat") this.cancelChat(requestId, "stopped");
+      else if (how === "abortRequest") this.abortRequest(requestId, "stopped");
+      else this.abortAllRequests();
+      latch.release();
+      let inspection = await this.inspectAgentToolRun(runId);
+      while (
+        inspection?.status !== "completed" &&
+        inspection?.status !== "error" &&
+        inspection?.status !== "aborted" &&
+        Date.now() < deadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inspection = await this.inspectAgentToolRun(runId);
+      }
+      await this.waitUntilStable({ timeout: 5000 });
+      return {
+        status: inspection?.status,
+        error: inspection?.error,
+        modelCallsAfterStop: this._modelPromptsForTest.length - callsAtStop
+      };
+    } finally {
+      latch.release();
+      this._recoveryLatchForTest = null;
+      this._modelStallForTest = null;
+      this.chatStreamStallTimeoutMs = 0;
+    }
   }
 
   override onChatError(error: unknown): unknown {
@@ -2780,14 +2853,7 @@ export class ThinkTestAgent extends Think {
       await this.startAgentToolRun("answer, then a follow-up follows", {
         runId
       });
-      const runs = this["_agentToolRuns"];
       const deadline = Date.now() + 8000;
-      while (runs.isLive(runId) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      if (recoveryWorkCountForTest(this, "_chatRecoveryContinue") > 0) {
-        await runRecoveryWorkForTest(this, "_chatRecoveryContinue");
-      }
       let inspection = await this.inspectAgentToolRun(runId);
       while (
         (inspection?.status === "running" || !this._followUpSubmissionId) &&
@@ -2801,13 +2867,13 @@ export class ThinkTestAgent extends Think {
             timeoutMs: 5000
           })
         : null;
-      const row = runs.store.read(runId);
+      // The run's request, as its parent reads it.
       return {
         status: inspection?.status,
         followUp: followUp?.status ?? "never ran",
         rowIsFollowUp:
           followUp?.requestId !== undefined &&
-          row?.requestId === followUp.requestId
+          inspection?.requestId === followUp.requestId
       };
     } finally {
       this._stallAfterChunks = null;
