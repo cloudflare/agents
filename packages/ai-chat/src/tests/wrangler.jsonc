@@ -89,6 +89,10 @@
         "name": "WaitMcpFalseAgent"
       },
       {
+        "class_name": "ContinueOverrideAgent",
+        "name": "ContinueOverrideAgent"
+      },
+      {
         "class_name": "ChatRecoveryTestAgent",
         "name": "ChatRecoveryTestAgent"
       },
@@ -125,14 +129,6 @@
       {
         "class_name": "StuckAgentToolChild",
         "name": "StuckAgentToolChild"
-      },
-      {
-        "class_name": "OverridingPersistAgent",
-        "name": "OverridingPersistAgent"
-      },
-      {
-        "class_name": "OverridingPersistMergeAgent",
-        "name": "OverridingPersistMergeAgent"
       }
       // Agent-tool children are addressed as facets of
       // `AIChatAgentToolParent`, so they do not need migration entries.
@@ -215,20 +211,16 @@
       "tag": "v14"
     },
     {
-      "new_sqlite_classes": ["OverridingPersistAgent"],
-      "tag": "v15"
-    },
-    {
       "new_sqlite_classes": ["LogOnlyOnErrorAgent"],
       "tag": "v16"
     },
     {
-      "new_sqlite_classes": ["OverridingPersistMergeAgent"],
-      "tag": "v17"
-    },
-    {
       "new_sqlite_classes": ["OnStartTurnAgent"],
       "tag": "v18"
+    },
+    {
+      "new_sqlite_classes": ["ContinueOverrideAgent"],
+      "tag": "v19"
     }
   ]
 }

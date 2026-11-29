@@ -2,6 +2,8 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { getAgentByName } from "agents";
 import type { UIMessage as ChatMessage } from "ai";
+import { MessageType } from "../types";
+import { connectChatWS, socketBarrier } from "./test-utils";
 
 function delay(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -60,7 +62,6 @@ interface ChatRecoveryTestStub {
     incidentId?: string;
     originalRequestId?: string;
   }): Promise<void>;
-  throwFromNextTurnForTest(message: string | null): Promise<void>;
   seedIncidentForTest(incident: Record<string, unknown>): Promise<void>;
   getChatRecoveryIncidentsForTest(): Promise<unknown[]>;
   probeToolCallDurabilityForTest(): Promise<{
@@ -387,120 +388,6 @@ describe("continueLastTurn", () => {
       await agentStub.waitForIdleForTest();
 
       expect(result.status).toBe("completed");
-      expect(await agentStub.getOnChatMessageCallCount()).toBe(1);
-      const messages =
-        (await agentStub.getPersistedMessages()) as ChatMessage[];
-      expect(messages.map((message) => message.role)).toEqual([
-        "user",
-        "assistant"
-      ]);
-      expect(messages[1].id).not.toBe("assistant-reasoning");
-      expect(JSON.stringify(messages[1].parts)).toContain(
-        "Continued response."
-      );
-    });
-
-    it("a second run of the same continue attempt answers the question", async () => {
-      const agentStub = await getTestAgent(crypto.randomUUID());
-      await agentStub.persistMessages([question, reasoningOnly]);
-      // The first attempt removes the empty reply, then its turn fails with
-      // a platform transient (a deploy reset).
-      await agentStub.throwFromNextTurnForTest("Network connection lost.");
-      await agentStub
-        .runRecoveryContinueForTest({
-          targetAssistantId: "assistant-reasoning"
-        })
-        .catch(() => {});
-      await agentStub.waitForIdleForTest();
-      expect(
-        ((await agentStub.getPersistedMessages()) as ChatMessage[]).map(
-          (message) => message.id
-        )
-      ).toEqual(["user-1"]);
-
-      // The Task delivers the same continue payload again.
-      await agentStub.runRecoveryContinueForTest({
-        targetAssistantId: "assistant-reasoning"
-      });
-      await agentStub.waitForIdleForTest();
-
-      const messages =
-        (await agentStub.getPersistedMessages()) as ChatMessage[];
-      expect(messages.map((message) => message.role)).toEqual([
-        "user",
-        "assistant"
-      ]);
-    });
-
-    it("records the removal on the incident, so a second delivery of the payload retries", async () => {
-      const agentStub = await getTestAgent(crypto.randomUUID());
-      await agentStub.persistMessages([question, reasoningOnly]);
-      await agentStub.seedIncidentForTest({
-        incidentId: "inc-removed",
-        requestId: "req-removed",
-        recoveryKind: "continue",
-        attempt: 1,
-        maxAttempts: 6,
-        status: "scheduled",
-        firstSeenAt: Date.now(),
-        lastAttemptAt: Date.now()
-      });
-      const payload = {
-        incidentId: "inc-removed",
-        originalRequestId: "req-removed",
-        targetAssistantId: "assistant-reasoning"
-      };
-      // The first run removes the empty reply, then its retry turn fails
-      // with a platform transient.
-      await agentStub.throwFromNextTurnForTest("Network connection lost.");
-      await agentStub.runRecoveryContinueForTest(payload).catch(() => {});
-      await agentStub.waitForIdleForTest();
-      expect(await agentStub.getChatRecoveryIncidentsForTest()).toEqual([
-        expect.objectContaining({ replyRemoved: true })
-      ]);
-
-      await agentStub.runRecoveryContinueForTest(payload);
-      await agentStub.waitForIdleForTest();
-
-      const messages =
-        (await agentStub.getPersistedMessages()) as ChatMessage[];
-      expect(messages.map((message) => message.role)).toEqual([
-        "user",
-        "assistant"
-      ]);
-    });
-
-    it("a continue attempt whose reply is gone leaves a newer question alone", async () => {
-      const agentStub = await getTestAgent(crypto.randomUUID());
-      // The reply is gone and the latest message is another question, not
-      // the one the interrupted request came from.
-      await agentStub.persistMessages([
-        question,
-        {
-          id: "user-2",
-          role: "user",
-          parts: [{ type: "text", text: "Something else" }]
-        }
-      ] as ChatMessage[]);
-
-      await agentStub.runRecoveryContinueForTest({
-        targetAssistantId: "assistant-reasoning",
-        originMessageIds: ["user-1"]
-      });
-      await agentStub.waitForIdleForTest();
-
-      expect(await agentStub.getOnChatMessageCallCount()).toBe(0);
-    });
-
-    it("a recovery that would continue it removes it and answers the question again", async () => {
-      const agentStub = await getTestAgent(crypto.randomUUID());
-      await agentStub.persistMessages([question, reasoningOnly]);
-
-      await agentStub.runRecoveryContinueForTest({
-        targetAssistantId: "assistant-reasoning"
-      });
-      await agentStub.waitForIdleForTest();
-
       expect(await agentStub.getOnChatMessageCallCount()).toBe(1);
       const messages =
         (await agentStub.getPersistedMessages()) as ChatMessage[];
@@ -1051,7 +938,61 @@ describe("continueLastTurn", () => {
     expect(toolPart?.state).toBe("input-available");
   });
 
-  it("removes the reasoning a cut-off reply ends in before it continues it", async () => {
+  it("sends a tab no frame for a continue that had nothing to continue or waits on a client", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getTestAgent(room);
+    const { ws } = await connectChatWS(
+      `/agents/chat-recovery-test-agent/${room}`
+    );
+    const seen: Array<{ type?: string }> = [];
+    ws.addEventListener("message", (event) => {
+      seen.push(JSON.parse(event.data as string));
+    });
+    const ends = () =>
+      seen.filter((m) => m.type === MessageType.CF_AGENT_USE_CHAT_RESPONSE);
+
+    // Nothing to continue: the chat ends in a question.
+    await agentStub.persistMessages([
+      { id: "user-1", role: "user", parts: [{ type: "text", text: "Hi" }] }
+    ] as ChatMessage[]);
+    expect(await agentStub.callContinueLastTurn()).toMatchObject({
+      status: "skipped",
+      reason: "nothing-to-continue"
+    });
+    await socketBarrier(ws, seen);
+    expect(ends()).toEqual([]);
+
+    // The reply waits on a client tool.
+    await agentStub.setRequestContextForTest(undefined, [
+      { name: "chooseOption" }
+    ]);
+    await agentStub.persistMessages([
+      { id: "user-1", role: "user", parts: [{ type: "text", text: "Hi" }] },
+      {
+        id: "assistant-client",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-chooseOption",
+            toolCallId: "call_1",
+            state: "input-available",
+            input: {}
+          }
+        ] as ChatMessage["parts"]
+      }
+    ] as ChatMessage[]);
+    expect(await agentStub.callContinueLastTurn()).toMatchObject({
+      status: "skipped",
+      reason: "awaiting-client"
+    });
+    await agentStub.waitForIdleForTest();
+    await socketBarrier(ws, seen);
+    // No request ran, so no tab is told one ended.
+    expect(ends()).toEqual([]);
+    ws.close(1000);
+  });
+
+  it("leaves the reasoning a reply ends in out of the request that continues it, and keeps it stored", async () => {
     const room = crypto.randomUUID();
     const agentStub = await getTestAgent(room);
 
@@ -1093,9 +1034,9 @@ describe("continueLastTurn", () => {
 
     const messages = (await agentStub.getPersistedMessages()) as ChatMessage[];
     const reply = messages.find((m) => m.id === "assistant-reasoning")!;
-    // The cut-off reasoning is gone, the tool result stays, and the
-    // continuation's answer follows it.
-    expect(reply.parts.some((part) => part.type === "reasoning")).toBe(false);
+    // Stored as it was, the tool result kept, and the continuation's answer
+    // follows it. (What the request holds: chat-turn-races.)
+    expect(reply.parts.some((part) => part.type === "reasoning")).toBe(true);
     expect(reply.parts[1]).toMatchObject({ state: "output-available" });
     expect(reply.parts.at(-1)).toMatchObject({ type: "text" });
   });

@@ -56,6 +56,20 @@ class WakeProbe extends LifecycleCapability {
       this.lifecycle.trackAlarmWork(work);
       return { rescheduleAt: Date.now() + 100 };
     }
+    // `counted-*` tells the Lifecycle its owner counts its cut-off attempts
+    // itself, then hands off work like `handoff-*`.
+    if (job.id.startsWith("counted")) {
+      this.lifecycle.jobs.attemptsCounted(job.id);
+      let work = this.#handedOff.get(job.id);
+      if (!work) {
+        work = new Promise((resolve) => setTimeout(resolve, 1_500));
+        this.#handedOff.set(job.id, work);
+        void work.then(() => this.#handedOffDone.add(job.id));
+      }
+      if (this.#handedOffDone.has(job.id)) return undefined;
+      this.lifecycle.trackAlarmWork(work);
+      return { rescheduleAt: Date.now() + 100 };
+    }
     // `slow-*` outruns the root's drive budget; `fail-*` throws; `abort-*`
     // ends the isolate, the way a job over the memory limit does.
     if (job.id.startsWith("abort")) {

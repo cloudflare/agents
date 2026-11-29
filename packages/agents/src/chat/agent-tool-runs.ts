@@ -38,6 +38,7 @@
  * `@cloudflare/think`, not a public API.
  */
 
+import { abortReasonText } from "./turn-stop";
 import type { SaveMessagesResult } from "./lifecycle";
 import { allChunks } from "../agent-tool-chunks";
 import { REPLAY_PAGE_BYTES, utf8Length } from "../internal/platform-limits";
@@ -208,12 +209,6 @@ function startAnchor(
     return message.id;
   }
   return null;
-}
-
-/** An abort reason as text, or `null` when none was given. */
-export function abortReasonText(reason: unknown): string | null {
-  if (reason === undefined || reason === null) return null;
-  return reason instanceof Error ? reason.message : String(reason);
 }
 
 const chunkEncoder = new TextEncoder();

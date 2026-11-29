@@ -498,6 +498,13 @@ export interface TaskRegisterOptions {
    */
   maxAttempts?: number;
   /**
+   * Called in host context when the alarm's memory-limit breaker seals a
+   * run of this definition, before the run is failed and its row dropped:
+   * the definition's last chance to say how the run ended. A throw is
+   * logged and the seal goes on.
+   */
+  onSealed?(runId: string): void | Promise<void>;
+  /**
    * Keep a run's checkpoint after it settles, until the run is deleted:
    * managed fibers are inspected with their last snapshot.
    */

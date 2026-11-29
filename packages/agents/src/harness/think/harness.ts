@@ -1847,6 +1847,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             tasks: this.#tasks,
             streams: this.#streams,
             sessions: this.#sessions,
+            kv: this.lifecycle.storage.kv,
             session
           },
           this.#chatHost(run, session, operationId, built, placed, live)
@@ -1854,6 +1855,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         const input: ChatTurnInput = {
           session,
           trigger: placed.trigger,
+          ...(placed.trigger === "server" &&
+            placed.continues && { mode: "continue" as const }),
           ...(placed.questionId !== undefined && {
             questionId: placed.questionId
           }),
@@ -2345,8 +2348,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           progress(
             latest.role === "assistant"
               ? {
-                  // Continuing a reply is the turn a tool answer runs.
-                  trigger: "tool-answer",
+                  // "Continue the last turn": the reply is extended.
+                  trigger: "server",
                   continues: true,
                   ...(owner !== undefined && { owner })
                 }

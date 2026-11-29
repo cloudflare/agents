@@ -138,7 +138,9 @@ function wakeTime(
 ): number | null {
   if (row?.next_at == null) return null;
   // A claimed run only: a struck one (claim stripped) waits out its backoff.
-  return row.status === "running" && row.generation !== null
+  return row.status === "running" &&
+    row.generation !== null &&
+    row.generation !== STRUCK_GENERATION
     ? Math.min(row.next_at, Date.now() + LIVE_WAKE_MS)
     : row.next_at;
 }
@@ -182,6 +184,12 @@ const PLATFORM_RETRY_MS = 30_000;
  * killed it (#2847). One alarm write per interval while a run executes.
  */
 const LIVE_WAKE_MS = 5_000;
+/**
+ * The generation of a run whose attempt a platform failure ended in a live
+ * isolate: no attempt holds it, so it is not polled, and a fresh isolate
+ * replays it at once, as it does a claimed run.
+ */
+const STRUCK_GENERATION = "struck";
 
 const UTF8 = new TextEncoder();
 
@@ -286,9 +294,17 @@ export class Tasks<
   readonly #reporting = new Set<string>();
   /** Lanes {@link holdLane} holds in this isolate. */
   readonly #heldLanes = new Set<string>();
+  /**
+   * Lanes whose cancelled head's attempt is still returning in this
+   * isolate, with how many such attempts: the lane's next run waits for
+   * them, so no two handlers of a lane run at once.
+   */
+  readonly #drainingLanes = new Map<string, number>();
   #storeInstance: TaskStore | undefined;
   readonly #stepDefaults: ResolvedStepPolicy;
   readonly #onError: ((error: unknown) => void | Promise<void>) | undefined;
+  /** When this isolate's start began: runs accepted before it are older. */
+  #isolateStartedAt = 0;
   /** This instance's tables, resolved once. */
   readonly #tables: TaskTables;
   /** This instance's schema version key. */
@@ -429,6 +445,7 @@ export class Tasks<
     this.#registered.set(name, definition);
     if (
       options.onStatus ||
+      options.onSealed ||
       options.maxAttempts !== undefined ||
       options.keepCheckpoint ||
       options.claimMs !== undefined ||
@@ -510,8 +527,41 @@ export class Tasks<
 
   // ── Lifecycle capability hooks ───────────────────────────────────────────
 
+  /**
+   * During startup: give a new run of `lane` the position of the lane's
+   * first open run accepted before this isolate started, moving those
+   * runs one place back. Returns the run's placement, or undefined when the
+   * lane holds no such run.
+   */
+  #placeAheadOfEarlier(
+    lane: string,
+    now: number
+  ): { open: boolean; seq: number } | undefined {
+    const since = this.#isolateStartedAt;
+    const [first] = this.#store.sql<{ seq: number }>`
+      SELECT seq FROM ${this.#tables.runs}
+      WHERE lane = ${lane} AND status IN ('pending', 'running')
+        AND created_at < ${since}
+      ORDER BY seq LIMIT 1
+    `;
+    if (first === undefined) return undefined;
+    this.#store.sql`
+      UPDATE ${this.#tables.runs} SET seq = seq + 1, updated_at = ${now}
+      WHERE lane = ${lane} AND status IN ('pending', 'running')
+        AND created_at < ${since}
+    `;
+    // Runs this startup already placed ahead stay ahead of this one.
+    const [ahead] = this.#store.sql<{ n: number }>`
+      SELECT COUNT(*) AS n FROM ${this.#tables.runs}
+      WHERE lane = ${lane} AND status IN ('pending', 'running')
+        AND created_at >= ${since} AND seq < ${first.seq}
+    `;
+    return { open: (ahead?.n ?? 0) > 0, seq: first.seq };
+  }
+
   /** Migrate storage and reconcile run deadlines during Lifecycle startup. */
   async onStart(): Promise<void> {
+    this.#isolateStartedAt = Date.now();
     // Each step looks at what is there, so a step a reset repeats, or one
     // a newer table makes moot, does nothing.
     const sql = this.lifecycle.storage.sql;
@@ -738,6 +788,18 @@ export class Tasks<
     context: MemoryLimitContext
   ): Promise<void> {
     if (context.sealed) {
+      const row = this.#store.getRun(runId);
+      const onSealed =
+        row && (row.status === "pending" || row.status === "running")
+          ? this.#registeredOptions.get(row.definition)?.onSealed
+          : undefined;
+      if (onSealed) {
+        try {
+          await onSealed(runId);
+        } catch (error) {
+          console.error("[agents/tasks] onSealed threw", error);
+        }
+      }
       await this.#settleFailed(runId, null, {
         name: "TaskMemoryLimitSealed",
         message:
@@ -936,6 +998,9 @@ export class Tasks<
 
     const active = this.#liveAttempt(runId);
     if (active) {
+      // The run's lane waits for the attempt to return: it may still be
+      // writing (a stopped reply stores what it streamed).
+      if (row.lane != null) this.#drainLane(row.lane, active.promise);
       // Settled now: the attempt's signal aborts, and nothing it writes
       // afterwards lands (its generation no longer owns the run).
       active.controller.abort(new TaskCancellation(reason));
@@ -1132,7 +1197,19 @@ export class Tasks<
     // no wake job) until that run settles. A debounced arrival at a busy
     // lane keeps its quiet period as its deadline, wait reason `debounce`:
     // it starts when it is the head and the period is over.
-    const place = lane === null ? null : this.#store.lanePlace(lane);
+    let place = lane === null ? null : this.#store.lanePlace(lane);
+    // A caller waiting here during startup (an `onStart` that awaits its
+    // own run) goes ahead of the lane's runs left from before this isolate:
+    // those run only after startup, so behind them it would wait forever.
+    if (
+      lane !== null &&
+      place?.open &&
+      options.local !== undefined &&
+      startMode !== "queued" &&
+      this.lifecycle.status() === "starting"
+    ) {
+      place = this.#placeAheadOfEarlier(lane, now) ?? place;
+    }
     const queued = place?.open ?? false;
     const debounceUntil = busy && debounceMs > 0 ? now + debounceMs : null;
     this.#store.sql`
@@ -1235,7 +1312,7 @@ export class Tasks<
     // A caller that just found this run at its lane's head need not read
     // the lane again; a run since queued behind another has no deadline.
     const known =
-      laneHead && row.next_at !== null && !this.#heldLanes.has(row.lane ?? "");
+      laneHead && row.next_at !== null && !this.#laneHeld(row.lane ?? "");
     if (!known && !this.#laneAllows(row)) {
       // A debounced run still queued when its quiet period ends just waits
       // its turn from now on: no deadline, no wake, until the lane moves;
@@ -1710,9 +1787,9 @@ export class Tasks<
             runId,
             generation,
             `UPDATE ${this.#tables.runs}
-             SET generation = NULL, next_at = ?, updated_at = ?
+             SET generation = ?, next_at = ?, updated_at = ?
              WHERE run_id = ? AND generation = ? AND status = 'running'`,
-            [Date.now() + PLATFORM_RETRY_MS, Date.now()]
+            [STRUCK_GENERATION, Date.now() + PLATFORM_RETRY_MS, Date.now()]
           );
           if (struck) await this.#syncWake(runId);
         } catch {
@@ -2173,7 +2250,7 @@ export class Tasks<
    */
   #laneAllows(row: TaskRunRow | undefined): boolean {
     if (row?.lane == null) return true;
-    if (this.#heldLanes.has(row.lane)) return false;
+    if (this.#laneHeld(row.lane)) return false;
     return this.#store.laneHead(row.lane)?.run_id === row.run_id;
   }
 
@@ -2198,7 +2275,7 @@ export class Tasks<
     lane: string,
     head = this.#store.laneHead(lane)
   ): Promise<void> {
-    if (this.#heldLanes.has(lane)) return;
+    if (this.#laneHeld(lane)) return;
     if (!head) return;
     if (
       head.status === "pending" &&
@@ -2410,6 +2487,16 @@ export class Tasks<
   /** @internal Whether {@link holdLane} holds `lane` in this isolate. */
   isLaneHeld(lane: string): boolean {
     return this.#heldLanes.has(lane);
+  }
+
+  /**
+   * @internal The run's handler has counted the attempts of this run that
+   * ended with their isolate and bounds them itself (a chat turn's recovery
+   * budget): the Lifecycle's own count for the run's wake starts again, so
+   * the handler's bound is the one that ends the run.
+   */
+  interruptionsCounted(runId: string): void {
+    this.lifecycle.jobs.attemptsCounted(`${WAKE_JOB_PREFIX}${runId}`);
   }
 
   /** @internal A checkpoint entry of a run, read from host code. */
@@ -2627,6 +2714,30 @@ export class Tasks<
     this.#heldLanes.add(lane);
   }
 
+  /** Whether a lane's runs may not start now, in this isolate. */
+  #laneHeld(lane: string): boolean {
+    return this.#heldLanes.has(lane) || this.#drainingLanes.has(lane);
+  }
+
+  /** Hold `lane` until `attempt` returns, then wake its head. */
+  #drainLane(lane: string, attempt: Promise<void>): void {
+    this.#drainingLanes.set(lane, (this.#drainingLanes.get(lane) ?? 0) + 1);
+    void attempt
+      .catch(() => {})
+      .then(async () => {
+        const left = (this.#drainingLanes.get(lane) ?? 1) - 1;
+        if (left > 0) {
+          this.#drainingLanes.set(lane, left);
+          return;
+        }
+        this.#drainingLanes.delete(lane);
+        await this.#wakeLane(lane);
+      })
+      .catch((error) => {
+        console.error("[Tasks] could not wake a lane after a cancel", error);
+      });
+  }
+
   /** @internal Let a held lane run again. */
   async releaseLane(lane: string): Promise<void> {
     if (!this.#heldLanes.delete(lane)) return;
@@ -2638,6 +2749,8 @@ export class Tasks<
     const now = Date.now();
     // A fresh isolate has no live attempts, so every claimed row is an
     // interrupted attempt: make it due immediately for reclaim and replay.
+    // A struck run's short wait was for the isolate it failed in: it goes
+    // now too.
     this.#store.sql`
       UPDATE ${this.#tables.runs} SET next_at = ${now}, updated_at = ${now}
       WHERE status = 'running' AND generation IS NOT NULL

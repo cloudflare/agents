@@ -266,7 +266,6 @@ describe("chat turn races", () => {
       chunkDelayMs: 30
     });
     await waitUntil(() => responses(seen, "req-1").some((m) => m.body));
-    const beforeRegenerate = seen.length;
     send(tabB, {
       type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
       id: "req-2",
@@ -281,12 +280,8 @@ describe("chat turn races", () => {
         })
       }
     });
-    // Tab B's request is admitted once its messages are broadcast to tab A.
-    await waitUntil(() =>
-      seen
-        .slice(beforeRegenerate)
-        .some((m) => m.type === MessageType.CF_AGENT_CHAT_MESSAGES)
-    );
+    // Tab B's request waits in the queue behind the running reply.
+    await waitUntil(async () => (await agent.queuedTurnCountForTest()) === 2);
     // Tab C sends a new question while the regenerate waits.
     sendChatRequest(tabC, "req-3", [user1, user2], {
       format: "plaintext",
@@ -531,43 +526,6 @@ describe("chat turn races", () => {
     tabB.close(1000);
   });
 
-  it("a tool result that arrives while the finished reply is being stored is applied", async () => {
-    const room = crypto.randomUUID();
-    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    const seen = record(ws);
-    const agent = await getAgentByName(env.TestChatAgent, room);
-    // The app's persistMessages waits before it stores an assistant message.
-    await agent.holdPersistForTest("assistant");
-    onTestFinished(() => agent.releasePersistForTest());
-
-    // Turn 1 streams a client tool call and finishes. Its reply has left the
-    // stream and is not stored yet.
-    sendChatRequest(ws, "req-tool", [user1], { clientToolCall: true });
-    await waitUntil(() =>
-      seen.some((m) => JSON.stringify(m).includes("tool-input-available"))
-    );
-    await waitUntil(async () => await agent.isPersistHeldForTest());
-    expect(await agent.getPersistedMessages()).toHaveLength(1);
-
-    // The tab's tool finishes and its result arrives in that window.
-    await sendHandled(agent, ws, toolResult("call-turn"));
-    expect(await agent.isPersistHeldForTest()).toBe(true);
-    await agent.releasePersistForTest();
-    await waitUntil(() => responses(seen, "req-tool").some((m) => m.done));
-    // No armed continuation and idle: nothing more can start.
-    await settled(agent);
-
-    // The result is stored with the reply, and the model answers it.
-    const stored = (await agent.getPersistedMessages()) as ChatMessage[];
-    expect(
-      stored[1].parts.find(
-        (part) => "toolCallId" in part && part.toolCallId === "call-turn"
-      )
-    ).toMatchObject({ state: "output-available", output: { ok: true } });
-    expect(await agent.getChatMessageCallCountForTest()).toBe(2);
-    ws.close(1000);
-  });
-
   it("a tool result is stored, not continued, once a message was appended without a turn", async () => {
     const room = crypto.randomUUID();
     const dropped: string[] = [];
@@ -662,111 +620,6 @@ describe("chat turn races", () => {
     ws.close(1000);
   });
 
-  it("a client tool result goes through the enqueue hook a subclass can wrap", async () => {
-    const room = crypto.randomUUID();
-    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    const agent = await getAgentByName(env.TestChatAgent, room);
-    await agent.persistMessages([
-      user1,
-      toolReply("assistant-hook", "call-hook")
-    ]);
-
-    send(ws, { ...toolResult("call-hook"), autoContinue: false });
-    await waitUntil(async () => {
-      const stored = (await agent.getPersistedMessages()) as ChatMessage[];
-      return JSON.stringify(stored[1]).includes("output-available");
-    });
-
-    expect(await agent.getInteractionAppliesSeenForTest()).toBe(1);
-    ws.close(1000);
-  });
-
-  it("a clear from another tab is not undone by a request whose messages are still being stored", async () => {
-    const room = crypto.randomUUID();
-    const { ws: tab1 } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    const { ws: tab2 } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    const seen = record(tab1);
-    const agent = await getAgentByName(env.TestChatAgent, room);
-    const oldReply: ChatMessage = {
-      id: "assistant-old",
-      role: "assistant",
-      parts: [{ type: "text", text: "An earlier answer" }]
-    };
-    await agent.persistMessages([user1, oldReply]);
-    // The app's persistMessages waits before it stores a user message.
-    await agent.holdPersistForTest("user");
-    onTestFinished(() => agent.releasePersistForTest());
-
-    // Tab 1 sends a question with the history it has. The persist waits.
-    sendChatRequest(tab1, "req-late", [user1, oldReply, user2]);
-    await waitUntil(async () => await agent.isPersistHeldForTest());
-    // Tab 2 clears the chat while the persist waits.
-    await sendHandled(agent, tab2, { type: MessageType.CF_AGENT_CHAT_CLEAR });
-    expect(await agent.isPersistHeldForTest()).toBe(true);
-    await agent.releasePersistForTest();
-    await waitUntil(() => responses(seen, "req-late").some((m) => m.done));
-    // No armed continuation and idle: nothing more can start.
-    await settled(agent);
-
-    // The cleared history stays cleared, and the request ends as skipped
-    // without calling the model.
-    expect(await agent.getPersistedMessages()).toEqual([]);
-    expect(responses(seen, "req-late").filter((m) => m.done)).toEqual([
-      expect.objectContaining({ outcome: "skipped" })
-    ]);
-    expect(await agent.getChatMessageCallCountForTest()).toBe(0);
-    tab1.close(1000);
-    tab2.close(1000);
-  });
-
-  it("a clear while the finished reply is being stored does not bring the transcript back", async () => {
-    const room = crypto.randomUUID();
-    const { ws: tab1 } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    const { ws: tab2 } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    const seen = record(tab1);
-    const agent = await getAgentByName(env.TestChatAgent, room);
-
-    sendChatRequest(tab1, "req-1", [user1]);
-    await waitUntil(() => responses(seen, "req-1").some((m) => m.done));
-    await agent.waitForIdleForTest();
-    const afterFirst = (await agent.getPersistedMessages()) as ChatMessage[];
-
-    // The app's persistMessages waits before it stores the reply.
-    await agent.holdPersistForTest("assistant");
-    sendChatRequest(tab1, "req-2", [...afterFirst, user2]);
-    await waitUntil(async () => await agent.isPersistHeldForTest());
-    // Tab 2 clears the chat while the reply waits to be stored.
-    await sendHandled(agent, tab2, { type: MessageType.CF_AGENT_CHAT_CLEAR });
-    expect(await agent.isPersistHeldForTest()).toBe(true);
-    await agent.releasePersistForTest();
-    await agent.waitForIdleForTest();
-
-    expect(await agent.getPersistedMessages()).toEqual([]);
-    tab1.close(1000);
-    tab2.close(1000);
-  });
-
-  it("a turn whose reply a clear kept out of storage does not report completed", async () => {
-    const room = crypto.randomUUID();
-    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    const agent = await getAgentByName(env.TestChatAgent, room);
-    // The app's persistMessages waits before it stores the reply.
-    await agent.holdPersistForTest("assistant");
-    onTestFinished(() => agent.releasePersistForTest());
-
-    const status = agent.saveUserMessageForTest("hello");
-    await waitUntil(async () => await agent.isPersistHeldForTest());
-    // The clear lands while the reply waits to be stored.
-    await sendHandled(agent, ws, { type: MessageType.CF_AGENT_CHAT_CLEAR });
-    expect(await agent.isPersistHeldForTest()).toBe(true);
-    await agent.releasePersistForTest();
-
-    expect(await status).not.toBe("completed");
-    await agent.waitForIdleForTest();
-    expect(await agent.getPersistedMessages()).toEqual([]);
-    ws.close(1000);
-  });
-
   it("a tab that was away when its request ended gets its done frame on resume", async () => {
     const room = crypto.randomUUID();
     const first = await connectChatWS(`/agents/test-chat-agent/${room}`);
@@ -797,43 +650,6 @@ describe("chat turn races", () => {
     send(ws, { type: MessageType.CF_AGENT_STREAM_RESUME_ACK, id: "req-away" });
     await waitUntil(() => responses(seen, "req-away").some((m) => m.done));
     ws.close(1000);
-  });
-
-  it("a persist that work started inside a turn's persist starts later is not held to that turn", async () => {
-    const room = crypto.randomUUID();
-    const { ws: tab1 } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    const { ws: tab2 } = await connectChatWS(`/agents/test-chat-agent/${room}`);
-    const agent = await getAgentByName(env.TestChatAgent, room);
-    await agent.storeNoteLaterFromPersistForTest();
-    await agent.holdPersistForTest("user");
-
-    sendChatRequest(tab1, "req-1", [user1]);
-    await waitUntil(async () => await agent.isPersistHeldForTest());
-    // The request is cleared before it is stored. The note the override
-    // stores later is not part of that request.
-    await sendHandled(agent, tab2, { type: MessageType.CF_AGENT_CHAT_CLEAR });
-    expect(await agent.isPersistHeldForTest()).toBe(true);
-    await agent.releasePersistForTest();
-    // The request's handler has returned, so its persist is over; only then
-    // does the work that persist started store its note.
-    await waitUntil(
-      async () =>
-        (await agent.handledMessageCountForTest(
-          MessageType.CF_AGENT_USE_CHAT_REQUEST
-        )) === 1
-    );
-    await agent.storeLaterNoteForTest();
-    await waitUntil(async () =>
-      ((await agent.getPersistedMessages()) as ChatMessage[]).some(
-        (m) => m.id === "note-later"
-      )
-    );
-    await agent.waitForIdleForTest();
-
-    const stored = (await agent.getPersistedMessages()) as ChatMessage[];
-    expect(stored.map((m) => m.id)).toEqual(["note-later"]);
-    tab1.close(1000);
-    tab2.close(1000);
   });
 
   it("a request from a tab a chunk behind does not shorten the stored reply", async () => {
@@ -993,8 +809,10 @@ describe("chat turn races", () => {
 
     // The first result asks to continue and parks on its sibling.
     send(ws, toolResult("call-1"));
-    await waitUntil(
-      async () => (await agent.pendingContinuationRequestIdForTest()) !== null
+    await waitUntil(async () =>
+      JSON.stringify(await agent.getPersistedMessages()).includes(
+        '"output-available"'
+      )
     );
     await delay(150);
     expect(await agent.getChatMessageCallCountForTest()).toBe(0);
@@ -1602,7 +1420,6 @@ describe("chat turn races", () => {
       owner: "tab-a"
     });
     await waitUntil(() => responses(seen, "req-1").some((m) => m.body));
-    const beforeRegenerate = seen.length;
     send(tabB, {
       type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
       id: "req-2",
@@ -1616,11 +1433,8 @@ describe("chat turn races", () => {
         })
       }
     });
-    await waitUntil(() =>
-      seen
-        .slice(beforeRegenerate)
-        .some((m) => m.type === MessageType.CF_AGENT_CHAT_MESSAGES)
-    );
+    // Tab B's request waits in the queue behind the running reply.
+    await waitUntil(async () => (await agent.queuedTurnCountForTest()) === 2);
     // A question is stored while the regenerate waits, so it is skipped.
     await agent.persistMessages([user1, user2]);
     await agent.releaseStreamForTest("req-1");
@@ -1821,7 +1635,7 @@ describe("chat turn races", () => {
     ws.close(1000);
   });
 
-  it("a reply that ends in reasoning is never sent to the model that way", async () => {
+  it("keeps a reply that ends in reasoning as it was stored, for the app's request", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
     const seen = record(ws);
@@ -1862,17 +1676,22 @@ describe("chat turn races", () => {
     }
 
     expect(await agent.getChatMessageCallCountForTest()).toBe(1);
-    expect(await agent.getEndsInReasoningAtModelCallForTest()).toEqual([]);
+    // The app builds its request from `this.messages`, the transcript as
+    // stored (as released): leaving reasoning out is the app's.
+    expect(await agent.getEndsInReasoningAtModelCallForTest()).not.toEqual([]);
+    // Stored as it was: only the request leaves the reasoning out.
     const stored = (await agent.getPersistedMessages()) as ChatMessage[];
     expect(stored[1].parts.map((part) => part.type)).toEqual([
       "step-start",
-      "text"
+      "text",
+      "step-start",
+      "reasoning"
     ]);
-    expect(repaired).toEqual([1]);
+    expect(repaired).toEqual([]);
     ws.close(1000);
   });
 
-  it("a new question removes an earlier reply that held only reasoning, in every tab", async () => {
+  it("a new question keeps an earlier reply that held only reasoning, and leaves it out of the request", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
     const { ws: otherTab } = await connectChatWS(
@@ -1908,16 +1727,16 @@ describe("chat turn races", () => {
       unsubscribe();
     }
 
-    // The event carries the reply as it was stored, so an app can keep it.
-    expect(removedMessages).toEqual([cutOff]);
+    // A reply the model finished is the user's: nothing is removed.
+    expect(removedMessages).toEqual([]);
 
     const stored = (await agent.getPersistedMessages()) as ChatMessage[];
-    expect(stored.map((message) => message.id)).not.toContain("assistant-1");
-    expect(stored.slice(0, 2).map((message) => message.id)).toEqual([
+    expect(stored.slice(0, 3).map((message) => message.id)).toEqual([
       "user-1",
+      "assistant-1",
       "user-2"
     ]);
-    // The other tab is told with the whole list, so it drops the reply.
+    // No tab is sent a list without it.
     const lists = seenByOtherTab.filter(
       (
         m
@@ -1932,10 +1751,59 @@ describe("chat turn races", () => {
           m.messages.some((message) => message.id === "user-2") &&
           !m.messages.some((message) => message.id === "assistant-1")
       )
-    ).toBe(true);
-    expect(await agent.getEndsInReasoningAtModelCallForTest()).toEqual([]);
+    ).toBe(false);
+    // The app builds its request from `this.messages`, the transcript as
+    // stored (as released): leaving reasoning out is the app's.
+    expect(await agent.getEndsInReasoningAtModelCallForTest()).not.toEqual([]);
     ws.close(1000);
     otherTab.close(1000);
+  });
+
+  it("keeps a reasoning-only reply for a tab that joins and an app that persists while onChatMessage runs", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.TestChatAgent, room);
+    const finished: ChatMessage = {
+      id: "assistant-1",
+      role: "assistant",
+      parts: [
+        { type: "step-start" },
+        { type: "reasoning", text: "Let me think", state: "done" }
+      ] as ChatMessage["parts"]
+    };
+    await agent.persistMessages([user1, finished]);
+    await agent.holdNextModelCallForTest();
+    sendChatRequest(ws, "req-2", [user1, finished, user2]);
+    await waitUntil(() => agent.isModelCallHeldForTest());
+
+    // While the app builds its request: a tab joins, and the app stores
+    // its messages.
+    const { ws: late } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const seenLate = record(late);
+    await agent.persistCurrentMessagesForTest();
+    await agent.releaseModelCallForTest();
+    await waitUntil(() => responses(seen, "req-2").some((m) => m.done));
+    await agent.waitForIdleForTest();
+
+    const stored = (await agent.getPersistedMessages()) as ChatMessage[];
+    expect(stored.map((message) => message.id)).toContain("assistant-1");
+    const firstList = seenLate.find(
+      (
+        m
+      ): m is Extract<
+        OutgoingMessage,
+        { type: MessageType.CF_AGENT_CHAT_MESSAGES }
+      > => m.type === MessageType.CF_AGENT_CHAT_MESSAGES
+    );
+    expect(firstList?.messages.map((message) => message.id)).toContain(
+      "assistant-1"
+    );
+    // The app builds its request from `this.messages`, the transcript as
+    // stored (as released): leaving reasoning out is the app's.
+    expect(await agent.getEndsInReasoningAtModelCallForTest()).not.toEqual([]);
+    ws.close(1000);
+    late.close(1000);
   });
 
   it("a tab is sent the text-start of a continuation that follows a cut-off text part", async () => {

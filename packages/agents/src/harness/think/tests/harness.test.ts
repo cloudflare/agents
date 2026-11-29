@@ -571,6 +571,17 @@ describe("ThinkHarness turns", () => {
 });
 
 describe("ThinkHarness hooks", () => {
+  it("keeps a reply that finished with reasoning only, and leaves the reasoning out of the next request", async () => {
+    const stub = fresh();
+    await stub.seedReasoningOnlyReply();
+    expect(text(await stub.prompt("hello"))).toBe("echo: hello");
+    // Still in the transcript, as the user saw it.
+    expect(await stub.messageIds()).toContain("a-reasoning");
+    // No assistant message of the request ends in reasoning (Anthropic
+    // rejects that), and the reasoning-only reply is not sent at all.
+    expect(await stub.lastPromptAssistantEnds()).not.toContain("reasoning");
+  });
+
   it("lets beforeTurn replace the system prompt", async () => {
     const stub = fresh();
     await stub.setSystem("Be brief.");
@@ -2732,5 +2743,19 @@ describe("ThinkHarness sessions", () => {
     ]) {
       expect(types).toContain(type);
     }
+  });
+});
+
+describe("ThinkHarness: continuing the last reply", () => {
+  it("calls the model again when the reply had ended in its answer", async () => {
+    const stub = fresh();
+    await stub.prompt("hello");
+    expect(await stub.modelCalls()).toBe(1);
+    const receipt = await stub.continueLast();
+    const result = await stub.wait(receipt.operationId);
+    expect(result.status).toBe("done");
+    expect(await stub.modelCalls()).toBe(2);
+    // The reply is extended in place: no second assistant message.
+    expect(await stub.messages()).toHaveLength(2);
   });
 });

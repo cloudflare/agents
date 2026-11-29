@@ -399,6 +399,25 @@ describe("facet wake", () => {
     });
   });
 
+  it("starts a facet job's count again when its owner says it counts its cut-off attempts itself", async () => {
+    const agent = await root();
+    await agent.middlePush("m", "counted-x", 60_000);
+    // Two attempts ended with the isolate; this drive is the third.
+    await agent.middleMarkUnsettled("m", "counted-x", 2);
+    await agent.makeFacetWakesDueKeepingDrives();
+    await agent.middleMakeDue("m");
+
+    await runDurableObjectAlarm(agent);
+
+    // The attempt has not settled (its work is still running), and the
+    // count is gone: the owner's own bound decides, not the facet's seal.
+    await vi.waitFor(async () => {
+      expect(await agent.middlePending("m")).toEqual(["counted-x"]);
+      expect(await agent.middleUnsettled("m", "counted-x")).toBeUndefined();
+    });
+    expect(await agent.middleRan("m")).not.toContain("sealed:counted-x");
+  });
+
   it("does not count a wake of a facet job whose handed-off work still runs", async () => {
     const agent = await root();
     // Woken every 100 ms while its 1.5 s of handed-off work runs.
