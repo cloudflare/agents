@@ -1382,7 +1382,9 @@ function createMultiChunkMockModel(chunks: string[]): LanguageModel {
 function createInBandErrorMockModel(
   errorText: string,
   textChunks: string[] = [],
-  afterErrorTextChunks: string[] = []
+  afterErrorTextChunks: string[] = [],
+  /** Held after the text chunks, before the error, until released. */
+  hold?: ChunkHoldForTest | null
 ): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -1396,7 +1398,7 @@ function createInBandErrorMockModel(
       _mockCallCount++;
       const callId = _mockCallCount;
       const stream = new ReadableStream({
-        start(controller) {
+        async start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
           if (textChunks.length > 0) {
             controller.enqueue({ type: "text-start", id: `t-${callId}` });
@@ -1407,6 +1409,10 @@ function createInBandErrorMockModel(
                 delta: chunk
               });
             }
+          }
+          if (hold) {
+            hold.reached = true;
+            await hold.released;
           }
           controller.enqueue({ type: "error", error: new Error(errorText) });
           if (afterErrorTextChunks.length > 0) {
@@ -12015,7 +12021,9 @@ export class ThinkProgrammaticTestAgent extends Think {
     if (this._inBandErrorResponse) {
       return createInBandErrorMockModel(
         this._inBandErrorResponse.errorText,
-        this._inBandErrorResponse.textChunks
+        this._inBandErrorResponse.textChunks,
+        [],
+        this._chunkHold
       );
     }
     if (this._finalAnswerResponse !== undefined) {

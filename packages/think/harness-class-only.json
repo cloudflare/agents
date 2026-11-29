@@ -1789,5 +1789,275 @@
     "test": "Think — client tools via chat() RPC > would wedge recovery if the RPC client tool were persisted (guards the fix)",
     "reason": "writes the client tool into the class's private registry by hand (`probeClientToolOrphanPending({ polluteRegistry: true })`) to show how the class's own pending-interaction check would then read an orphan: a demonstration of a private lever, with nothing an app sees asserted",
     "mechanicsOnly": true
+  },
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — onConnect broadcast policy > resumes broadcasting CHAT_MESSAGES once the stream completes",
+    "reason": "starts and completes a stream in the class's resumable stream store (`testStartResumableStream`, `testCompleteResumableStream`) with no turn",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "Think — resume offers through real turns > sends a tab that connects after the turn ended the message list, and offers it nothing"
+    }
+  },
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — onConnect broadcast policy > does not send parent resume protocol on a sub-agent WebSocket",
+    "reason": "starts a stream in the parent's resumable stream store (`testStartResumableStream`) with no turn",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "Think — resume offers through real turns > gives a tab on a sub-agent's socket none of its parent's turn, whatever it asks"
+    }
+  },
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — onConnect broadcast policy > does not handle child resume protocol messages in the parent agent",
+    "reason": "starts a stream in the parent's resumable stream store (`testStartResumableStream`) with no turn",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "Think — resume offers through real turns > gives a tab on a sub-agent's socket none of its parent's turn, whatever it asks"
+    }
+  },
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — onConnect broadcast policy > finalizes resume if the stream completes before the client ACK arrives",
+    "reason": "starts, feeds and completes a stream in the class's resumable stream store (`testStartResumableStream`, `testStoreResumableChunk`, `testCompleteResumableStream`) with no turn",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "Think — resume offers through real turns > ends the turn once for a tab that acknowledges its offer only after the turn ended"
+    }
+  },
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — terminal replay on reconnect (#1645) > delivers the terminal over the resume handshake to a client that reconnects after it ended",
+    "reason": "writes the class's terminal record by hand (`recordTerminalForTest`, `_recordTerminalChatStatus`)",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "the terminal a reconnecting tab is told > tells a tab that reconnects after a turn failed, and stops once a later turn completes"
+    }
+  },
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — terminal replay on reconnect (#1645) > drops the terminal record when the conversation is cleared",
+    "reason": "writes and reads the class's terminal record by hand (`recordTerminalForTest`, `getPendingChatTerminalForTest`)",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "the terminal a reconnecting tab is told > tells no reconnecting tab of a failed turn once the chat is cleared"
+    }
+  },
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — terminal replay on reconnect (#1645) > eagerly drops the terminal record when a new turn is submitted, before it streams (#1645)",
+    "reason": "writes and reads the class's terminal record by hand (`recordTerminalForTest`, `getPendingChatTerminalForTest`)",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "the terminal a reconnecting tab is told > tells no reconnecting tab of a failed turn once a new question is asked, while its reply has not started"
+    }
+  },
+  {
+    "file": "terminal-frame-order.test.ts",
+    "test": "Think — terminal frame ordering (#2119) > broadcasts the persisted partial before the error frame when chat() fails mid-stream",
+    "reason": "fails the stream through the class's `_transformInferenceResult` (`testChatWithError`)",
+    "successor": {
+      "file": "terminal-frame-order.test.ts",
+      "test": "Think — terminal frame ordering (#2119) > broadcasts the persisted partial before the error frame when chat()'s model fails mid-stream"
+    }
+  },
+  {
+    "file": "origin-message-ids.test.ts",
+    "test": "Think terminal frames carry originating message ids (#2280) > carries the ids onto a recovered turn's successor request",
+    "reason": "stalls the class's reply by hand (`armStallOnceForTest`, `runStallContinuationForTest`) and reads its stream store (`getStreamOutcomeForTest`)",
+    "successor": {
+      "file": "origin-message-ids.test.ts",
+      "test": "Think terminal frames carry originating message ids (#2280), through real resets > carries the ids onto the end of a turn a reset cut off mid-reply, for a tab that comes back"
+    }
+  },
+  {
+    "file": "origin-message-ids.test.ts",
+    "test": "Think terminal frames carry originating message ids (#2280) > keeps a recovery's ids off requests running outside its scope",
+    "reason": "probes the class's recovery-origin scope directly (`probeRecoveryOriginScopeForTest`)",
+    "successor": {
+      "file": "origin-message-ids.test.ts",
+      "test": "Think terminal frames carry originating message ids (#2280), through real resets > carries the ids onto the end of a turn a reset cut off mid-reply, for a tab that comes back"
+    }
+  },
+  {
+    "file": "origin-message-ids.test.ts",
+    "test": "Think terminal frames carry originating message ids (#2280) > echoes the ids on the error terminal and in the durable terminal record",
+    "reason": "reads the class's terminal record (`getPendingChatTerminalForTest`)",
+    "successor": {
+      "file": "origin-message-ids.test.ts",
+      "test": "Think terminal frames carry originating message ids (#2280), through real resets > echoes the ids on the error frames, and on the end a tab that comes back is told"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — client tool schemas > clear clears stored client tools",
+    "reason": "reads the class's stored client tools (`getCapturedClientTools`, its private `_turns.lastClientTools`); the successor asserts what an app sees: a server turn is offered the tab's client tools, and none once the chat is cleared",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the client tools a turn is offered > offers a server turn the tab's client tools, and none once the chat is cleared"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — client tool schemas > new request with no clientTools key clears stored tools",
+    "reason": "reads the class's stored client tools (`getCapturedClientTools`, its private `_turns.lastClientTools`); the successor asserts what an app sees: a request with no clientTools key is offered no earlier client tools",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the client tools a turn is offered > offers no earlier client tools to a request with no clientTools key"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — before-turn repair > a duplicate tool result from another tab leaves the stored tools",
+    "reason": "reads the class's stored client tools (`getCapturedClientTools`, its private `_turns.lastClientTools`) after a second tab's late result; the successor asserts what an app sees: the server turn is offered the tools of the tab whose result settled the call",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the client tools a turn is offered > offers a server turn the tools of the tab whose result settled the call, not a late duplicate's"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > serializes a fast-path/backbone detached delivery behind an active turn",
+    "reason": "the class's turn queue (`_turnQueue.enqueue`) held by hand, and its protected `_runDetachedDelivery` called directly; the successor holds a real chat turn and asserts a detached delivery waits for the busy chat lane without holding the alarm",
+    "successor": {
+      "file": "detached-reconcile-lane.test.ts",
+      "test": "Think detached delivery and the chat lane > does not hold the alarm on a detached delivery that waits for a busy chat lane"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — auto-continuation > applies a tool result without reading the transcript, whatever its length",
+    "reason": "counts the class's own storage reads and writes for a tool update (`measureToolUpdateRowsForTest`): a cost of the class's transcript cache, nothing an app sees; the harness-backed Think's costs are measured by the perf suite",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — auto-continuation > starts a turn without re-reading or re-writing the echoed transcript",
+    "reason": "counts the class's own storage reads and writes at a turn's start (`measureTurnStartRowsForTest`): a cost of the class's reconciliation, nothing an app sees; the harness-backed Think's costs are measured by the perf suite",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — auto-continuation > serializes overlapping tool-result applies so neither clobbers the other (#1649)",
+    "reason": "runs two read-modify-writes through the class's private interaction-apply queue (`_enqueueInteractionApply`)",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — auto-continuation > does not clobber siblings when parallel results arrive concurrently (#1649)"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — auto-continuation > applies a client tool result delivered before the assistant message is persisted (#1649)",
+    "reason": "sets the class's live reply by hand (`liveReply`) to land a result before the reply is stored",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — auto-continuation > applies a client tool result that arrives mid-stream over the WebSocket (#1649)"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — auto-continuation > applies a client tool approval delivered before the assistant message is persisted (#1649)",
+    "reason": "sets the class's live reply by hand (`liveReply`) to land an approval before the reply is stored",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — auto-continuation > applies a client tool result that arrives mid-stream over the WebSocket (#1649)"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — auto-continuation > does not pin the isolate when a sibling result never arrives — client disconnect mid-batch (#1650)",
+    "reason": "reads the class's continuation barrier and keep-alive state (`continuation`)",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — auto-continuation > waits for ALL parallel client-tool results before continuing (#1649)"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — before-turn repair > refuses to build a continuation's request over a call a client still owns",
+    "reason": "asks the class's private request assembly (`_assembleModelMessages`) to refuse",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — before-turn repair > a continuation turn keeps the client tool call its reply still waits on, and does not call the model"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — chained client tools across continuations (#2443) > runs one continuation, not two, when a result repeats before the stream",
+    "reason": "reads the class's continuation slot (`continuation`) to see one armed",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — auto-continuation > continues exactly once, from the tool result, when a mid-stream result's stream stops (#2352)"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not let stream errors override aborted or skipped submission results",
+    "reason": "calls the class's private final-status rule directly (`_getSubmissionFinalStatus`)",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > aborts a running submission without letting late completion overwrite it"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > ignores stream errors from non-submission callers",
+    "reason": "counts the class's own programmatic stream-error bookkeeping (`getProgrammaticStreamErrorCountForTest`): nothing an app sees",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not count a message id that was already in the conversation",
+    "reason": "seeds a running submission in the class's shape (`insertSubmissionForTest`, `markSubmissionRunningHereForTest`)",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > while a submission runs > a cancel says its messages were not stored while it starts, and were once its reply streams"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > recovers a request-aborted submission as aborted, not completed",
+    "reason": "runs the class's settlement recovery by hand (`recoverSubmissionSettlementForTest`)",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > stays aborted when it is cancelled while its reply is being recovered"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > strips the internal final-answer tool from a recovered assistant message",
+    "reason": "writes a recovered message through the class's re-persist path by hand (`persistAssistantMessageForTest`)",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > does not persist the internal final-answer tool into the conversation"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — tool results with nothing to continue > a recovered turn runs with the interrupted request's body and leaves the stored one",
+    "reason": "sets the class's stored request body by hand (`lastBody`) and runs its recovery continuation directly",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > onChatRecovery's context after a reset > continues a reset-cut reply with the request's body and client tools"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > recovers an interrupted continuation into one assistant message, however often it is persisted",
+    "reason": "writes an interrupted continuation's orphan rows in the class's shape (`persistContinuationOrphanForTest`)",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > recovers a continuation a reset cut off after a tool answer: the tool's result once, then the text to its end"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > recovers an interrupted continuation into the leaf when its start chunk carries a provider id",
+    "reason": "writes an interrupted continuation's orphan rows in the class's shape (`persistContinuationOrphanForTest`)",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > finishes a reply a reset cut off in that same message, and a runTurn after it adds one question and one answer"
+    }
   }
 ]

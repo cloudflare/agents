@@ -1,6 +1,6 @@
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ThinkTestAgent } from "./agents";
 
 /**
@@ -58,5 +58,132 @@ describe("Think errored stream replay (#1575)", () => {
     const firstReplayIndex = frames.findIndex((f) => f.replay === true);
     expect(firstReplayIndex).toBeGreaterThanOrEqual(0);
     expect(firstReplayIndex).toBeLessThan(terminalIndex);
+  });
+});
+
+describe("Think errored stream replay (#1575), through a real turn", () => {
+  const CHAT_RESPONSE = "cf_agent_use_chat_response";
+  type Tab = {
+    frames: Frame[];
+    send(frame: Frame): void;
+    next(match: (frame: Frame) => boolean): Promise<Frame>;
+    close(): void;
+  };
+
+  async function tab(path: string): Promise<Tab> {
+    const res = await exports.default.fetch(`http://example.com${path}`, {
+      headers: { Upgrade: "websocket" }
+    });
+    expect(res.status).toBe(101);
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    const frames: Frame[] = [];
+    const waiters = new Set<() => void>();
+    ws.addEventListener("message", (event: MessageEvent) => {
+      frames.push(JSON.parse(event.data as string) as Frame);
+      for (const wake of waiters) wake();
+    });
+    return {
+      frames,
+      send: (frame) => ws.send(JSON.stringify(frame)),
+      next: (match) =>
+        new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            waiters.delete(check);
+            reject(
+              new Error(
+                `No such frame; received ${JSON.stringify(frames.map((f) => [f.type, f.id, f.done, f.error]))}`
+              )
+            );
+          }, 8000);
+          const check = () => {
+            const found = frames.find(match);
+            if (!found) return;
+            clearTimeout(timer);
+            waiters.delete(check);
+            resolve(found);
+          };
+          waiters.add(check);
+          check();
+        }),
+      close: () => ws.close(1000)
+    };
+  }
+
+  it("replays what the reply streamed before its error, then the error, to a tab that resumes while it is held", async () => {
+    const room = crypto.randomUUID();
+    const agent = (await getAgentByName(
+      env.ThinkProgrammaticTestAgent,
+      room
+    )) as unknown as {
+      setInBandStreamErrorResponse(
+        errorText: string,
+        textChunks?: string[]
+      ): Promise<void>;
+      holdChunksAfterForTest(after: number): Promise<void>;
+      isChunkStreamHeldForTest(): Promise<boolean>;
+      releaseChunksForTest(): Promise<void>;
+    };
+    const path = `/agents/think-programmatic-test-agent/${room}`;
+    await agent.setInBandStreamErrorResponse("boom", ["partial response"]);
+    await agent.holdChunksAfterForTest(1);
+    onTestFinished(() => agent.releaseChunksForTest());
+    const asker = await tab(path);
+    asker.send({
+      type: "cf_agent_use_chat_request",
+      id: "req-boom",
+      init: {
+        method: "POST",
+        body: JSON.stringify({
+          messages: [
+            {
+              id: "user-boom",
+              role: "user",
+              parts: [{ type: "text", text: "hello" }]
+            }
+          ]
+        })
+      }
+    });
+    await vi.waitUntil(() => agent.isChunkStreamHeldForTest(), {
+      timeout: 8000
+    });
+
+    const back = await tab(path);
+    back.send({ type: "cf_agent_stream_resume_request" });
+    await back.next(
+      (frame) =>
+        frame.type === "cf_agent_stream_resuming" && frame.id === "req-boom"
+    );
+    back.send({ type: "cf_agent_stream_resume_ack", id: "req-boom" });
+    await back.next(
+      (frame) =>
+        frame.type === CHAT_RESPONSE &&
+        frame.replay === true &&
+        typeof frame.body === "string" &&
+        frame.body.includes("partial response")
+    );
+    await agent.releaseChunksForTest();
+    const terminal = await back.next(
+      (frame) =>
+        frame.type === CHAT_RESPONSE &&
+        frame.id === "req-boom" &&
+        frame.error === true
+    );
+    expect(terminal.body).toBe("boom");
+    const frames = back.frames.filter(
+      (frame) => frame.type === CHAT_RESPONSE && frame.id === "req-boom"
+    );
+    const firstReplay = frames.findIndex((frame) => frame.replay === true);
+    expect(firstReplay).toBeGreaterThanOrEqual(0);
+    expect(firstReplay).toBeLessThan(frames.indexOf(terminal));
+    await back.next(
+      (frame) =>
+        frame.type === CHAT_RESPONSE &&
+        frame.id === "req-boom" &&
+        frame.done === true
+    );
+    back.close();
+    asker.close();
   });
 });

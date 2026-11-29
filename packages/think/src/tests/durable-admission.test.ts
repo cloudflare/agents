@@ -155,10 +155,26 @@ async function admitted(binding: Binding, room: string, id: string) {
 async function queueBehindSlowTurn(binding: Binding, room: string) {
   const ws = await connect(binding, room);
   const frames = record(ws);
+  // Another tab, which is shown the queued question.
+  const observer = await connect(binding, room);
+  const observed = record(observer);
   send(ws, "r1", [user("u1", "one")], SLOW);
   await streaming(frames, "r1");
   send(ws, "r2", [user("u1", "one"), user("u2", "two")], QUICK);
   await admitted(binding, room, "r2");
+  // And, as the tabs see it: its question is shown as queued.
+  const queued = await waitFor(
+    async () =>
+      observed.some(
+        (f) =>
+          Array.isArray(f.queuedMessageIds) &&
+          (f.queuedMessageIds as string[]).includes("u2")
+      ),
+    (ok) => ok,
+    5000
+  );
+  if (!queued) throw new Error("r2 was never shown as queued");
+  observer.close();
   return ws;
 }
 
@@ -239,6 +255,64 @@ describe("durable admission: a request queued behind a turn a reset cuts off", (
     );
     expect(frames.some((f) => f.id === "r2" && f.done !== true)).toBe(true);
     expect(await restarted.getAdmissionsForTest()).toEqual([]);
+    tab.close();
+  }, 40_000);
+
+  it("gets its own reply after the recovered one, and its tab its stream, by what its tabs and the transcript show", async () => {
+    const binding = "ThinkAdmissionTestAgent";
+    const room = crypto.randomUUID();
+    await queueBehindSlowTurn(binding, room);
+
+    await reset(binding, room);
+    const tab = await connect(binding, room);
+    const frames = record(tab);
+    const restarted = await agent(binding, room);
+    const messages = await waitFor(
+      () => restarted.getMessagesForTest(),
+      (m) => m.some((x) => x.role === "assistant" && textOf(x) === QUICK_REPLY)
+    );
+    await idle(restarted);
+    const final = await restarted.getMessagesForTest();
+    const assistants = final.filter((m) => m.role === "assistant");
+    expect(
+      assistants.map(textOf).filter((t) => t === QUICK_REPLY)
+    ).toHaveLength(1);
+    // The recovered turn answered first, then the queued request.
+    expect(assistants).toHaveLength(2);
+    expect(textOf(assistants[0])).toContain("s");
+    expect(textOf(assistants[1])).toBe(QUICK_REPLY);
+    // Each reply follows the question it answers.
+    expect(final.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant"
+    ]);
+    expect(final[0].id).toBe("u1");
+    expect(final[2].id).toBe("u2");
+    expect(messages.filter((m) => m.role === "user").map((m) => m.id)).toEqual([
+      "u1",
+      "u2"
+    ]);
+    // The recovered turn never saw the queued question, and the queued
+    // turn's request ends in it.
+    const requests = await restarted.getModelRequestsForTest();
+    expect(requests.length).toBeGreaterThanOrEqual(2);
+    for (const request of requests) {
+      if (request.some((m) => m.text.includes("two"))) {
+        expect(request.at(-1)?.role).toBe("user");
+        expect(request.at(-1)?.text).toContain("two");
+      }
+    }
+    expect(
+      requests.filter((r) => r.some((m) => m.text.includes("two")))
+    ).toHaveLength(1);
+    await waitFor(
+      async () => doneFrame(frames, "r2"),
+      (f) => f !== undefined,
+      5000
+    );
+    expect(frames.some((f) => f.id === "r2" && f.done !== true)).toBe(true);
     tab.close();
   }, 40_000);
 
@@ -537,6 +611,72 @@ describe("a client tool call a reset cut off", () => {
     expect(await restarted.getIncidentsForTest()).toEqual([
       "skipped:continued_by_interaction"
     ]);
+    // Its done frame is sent after the reply is stored.
+    const completed = (list: Array<Record<string, unknown>>) =>
+      list.some(
+        (frame) =>
+          frame.type === MSG_CHAT_RESPONSE &&
+          frame.done === true &&
+          frame.id !== "r1" &&
+          frame.error !== true &&
+          (frame.outcome ?? "completed") === "completed"
+      );
+    expect(completed(await waitFor(async () => frames, completed))).toBe(true);
+    // The cut-off request is not reported as failed.
+    expect(JSON.stringify(doneFrame(frames, "r1") ?? {})).not.toContain(
+      "interrupted"
+    );
+    tab.close();
+  }, 40_000);
+
+  it("continues with the client's answer, without waiting out recovery, and recovery adds nothing", async () => {
+    const binding = "ThinkAdmissionTestAgent";
+    const room = crypto.randomUUID();
+    const ws = await connect(binding, room);
+    const sent = record(ws);
+    send(ws, "r1", [user("u1", "one")], {
+      clientToolThenHang: true,
+      clientTools: [{ name: "client_action", description: "A client tool" }]
+    });
+    // The call reached the tab before the reset cut the reply.
+    await waitFor(
+      async () => sent,
+      (frames) => JSON.stringify(frames).includes("tc-client-1")
+    );
+    await reset(binding, room);
+
+    const tab = await connect(binding, room);
+    const frames = record(tab);
+    const restarted = await agent(binding, room);
+    // Recovery stores the cut-off reply, its call waiting on the client.
+    await waitFor(
+      () => restarted.getMessagesForTest(),
+      (messages) => JSON.stringify(messages).includes("tc-client-1")
+    );
+    const answeredAt = Date.now();
+    tab.send(
+      JSON.stringify({
+        type: "cf_agent_tool_result",
+        toolCallId: "tc-client-1",
+        toolName: "client_action",
+        output: "done",
+        autoContinue: true
+      })
+    );
+    const messages = await waitFor(
+      () => restarted.getMessagesForTest(),
+      (m) => JSON.stringify(m).includes("Continuation after tool")
+    );
+    expect(JSON.stringify(messages)).toContain("Continuation after tool");
+    expect(Date.now() - answeredAt).toBeLessThan(15_000);
+    // The answer's continuation took the reply; recovery stepped aside:
+    // once the agent is idle, the continuation is there once.
+    await idle(restarted);
+    expect(
+      JSON.stringify(await restarted.getMessagesForTest()).split(
+        "Continuation after tool"
+      )
+    ).toHaveLength(2);
     // Its done frame is sent after the reply is stored.
     const completed = (list: Array<Record<string, unknown>>) =>
       list.some(
