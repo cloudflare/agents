@@ -77,6 +77,8 @@ export {
   ThinkUpgradeTestAgent,
   ThinkUpgradeCustomStoreTestAgent,
   ThinkUpgradeResponseHookAgent,
+  ThinkProgressChild,
+  ThinkProgressParent,
   ThinkUpgradeFrozenPromptAgent,
   ThinkUpgradeRecoveryIncidentAgent,
   ThinkMediaEvictionAutoAgent,
@@ -150,6 +152,8 @@ import type {
   ThinkUpgradeTestAgent,
   ThinkUpgradeCustomStoreTestAgent,
   ThinkUpgradeResponseHookAgent,
+  ThinkProgressChild,
+  ThinkProgressParent,
   ThinkUpgradeFrozenPromptAgent,
   ThinkUpgradeRecoveryIncidentAgent,
   ThinkMediaEvictionAutoAgent,
@@ -325,6 +329,8 @@ export type Env = {
   ThinkUpgradeTestAgent: DurableObjectNamespace<ThinkUpgradeTestAgent>;
   ThinkUpgradeCustomStoreTestAgent: DurableObjectNamespace<ThinkUpgradeCustomStoreTestAgent>;
   ThinkUpgradeResponseHookAgent: DurableObjectNamespace<ThinkUpgradeResponseHookAgent>;
+  ThinkProgressChild: DurableObjectNamespace<ThinkProgressChild>;
+  ThinkProgressParent: DurableObjectNamespace<ThinkProgressParent>;
   ThinkUpgradeFrozenPromptAgent: DurableObjectNamespace<ThinkUpgradeFrozenPromptAgent>;
   ThinkUpgradeRecoveryIncidentAgent: DurableObjectNamespace<ThinkUpgradeRecoveryIncidentAgent>;
   ThinkMediaEvictionAutoAgent: DurableObjectNamespace<ThinkMediaEvictionAutoAgent>;

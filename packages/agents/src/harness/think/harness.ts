@@ -575,6 +575,42 @@ function operationInputOf(input: unknown): OperationRunInput {
   };
 }
 
+/**
+ * The host side of the shared chat dispatch: its key-value store, sockets
+ * and observability. `observed` says the host reads the turns' frames
+ * itself, so they are made with no tab connected.
+ */
+type ChatHostDeps = Pick<ChatDeps, "kv" | "emit"> & {
+  readonly webSockets?: NonNullable<ChatDeps["webSockets"]> & {
+    observed?(): boolean;
+  };
+};
+
+/**
+ * The turn's stop as its tools see it. A stop nobody gave a reason for is
+ * recorded by the harness under its own word ("aborted"); a tool is given a
+ * plain abort for it, so what it passes on (an agent tool stopping its
+ * child) carries no text of the harness's. A caller's reason is passed on.
+ */
+function stopAsToolsSeeIt(signal: AbortSignal): AbortSignal {
+  const own = (reason: unknown) =>
+    isTaskCancellation(reason) &&
+    (reason.reason === undefined ||
+      reason.reason === "aborted" ||
+      reason.reason === "withdrawn");
+  if (signal.aborted) {
+    return own(signal.reason) ? AbortSignal.abort() : signal;
+  }
+  const controller = new AbortController();
+  signal.addEventListener(
+    "abort",
+    () =>
+      own(signal.reason) ? controller.abort() : controller.abort(signal.reason),
+    { once: true }
+  );
+  return controller.signal;
+}
+
 /** A session's lane: its operations run one at a time, in order. */
 function laneOf(session: ThinkSessionId): string {
   return `think:${session}`;
@@ -1513,89 +1549,6 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
-   * @internal The chunks an operation's reply has streamed so far, while it
-   * runs: none once its reply is stored, or for an operation that never ran.
-   * Chunks recovery discarded (`persist: false`) are left out but keep
-   * their stream positions: `first` is the position of `chunks[0]`, so an
-   * agent-tool reader's cursor stays valid.
-   */
-  async operationChunks(
-    session: ThinkSessionId,
-    operationId: string
-  ): Promise<{ first: number; chunks: UIMessageChunk[] }> {
-    await this.lifecycle.ready();
-    const runId = this.#runIdFor(session, operationId);
-    const all = this.#streamChunks(chatTurnStreamId(runId));
-    const first = Math.min(this.#discardedOf(runId), all.length);
-    return { first, chunks: all.slice(first) };
-  }
-
-  /**
-   * @internal Follow an operation: the chunks its reply holds now (as this
-   * isolate streams it, earlier attempts' included, or as its stream stores
-   * them), then each chunk it streams after that, then its end (it
-   * settled: an attempt that ends for a retry is not the end), to
-   * `listener`. The end comes once: every settled status (an abort
-   * too, queued or running) is reported as `done` or `unanswered`.
-   * Snapshot and subscription are one synchronous step, so no chunk is
-   * missed or seen twice: keep any `await` out of this method. Call after
-   * `lifecycle.ready()`.
-   */
-  followOperation(
-    session: ThinkSessionId,
-    operationId: string,
-    listener: (
-      event: { type: "chunk"; chunk: UIMessageChunk } | { type: "end" }
-    ) => void
-  ): { first: number; chunks: UIMessageChunk[]; stop(): void } {
-    const stop = this.#events.subscribe(session, (event) => {
-      if (event.type === "chunk" && event.operationId === operationId) {
-        listener({ type: "chunk", chunk: event.chunk });
-      } else if (
-        event.type === "operation" &&
-        event.status.operationId === operationId &&
-        (event.status.status === "done" || event.status.status === "unanswered")
-      ) {
-        listener({ type: "end" });
-      }
-    });
-    // An attempt still building its session has not read its earlier
-    // attempts' chunks back yet (its partial is empty): the stored stream
-    // has them then. A live partial with chunks already holds them.
-    const live = this.#live.get(session);
-    const runId = this.#runIdFor(session, operationId);
-    const [all, discarded] =
-      live?.operationId === operationId && live.partial.length > 0
-        ? [live.partial, live.discarded]
-        : [
-            this.#streamChunks(chatTurnStreamId(runId)),
-            this.#discardedOf(runId)
-          ];
-    // As `operationChunks`: what recovery discarded is left out, at its
-    // positions.
-    const first = Math.min(discarded, all.length);
-    return { first, chunks: all.slice(first), stop };
-  }
-
-  /**
-   * @internal Replace fields of one key of an operation's metadata (one
-   * statement, no read), as `Tasks.patchMetadata` does. `false` when the
-   * operation does not exist or the bound would be passed.
-   */
-  patchOperationMetadata(
-    session: ThinkSessionId,
-    operationId: string,
-    key: string,
-    patch: Record<string, TaskJson | null>
-  ): boolean {
-    return this.#tasks.patchMetadata(
-      this.#runIdFor(session, operationId),
-      key,
-      patch
-    );
-  }
-
-  /**
    * @internal An operation's status with its run's times, key and
    * metadata, for the harness-backed Think's submissions.
    */
@@ -1787,7 +1740,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /** The host the shared chat dispatch runs for, once it has (H2c). */
-  #chatHostDeps: Pick<ChatDeps, "kv" | "webSockets" | "emit"> | undefined;
+  #chatHostDeps: ChatHostDeps | undefined;
 
   /**
    * @internal The shared chat dispatch's lane for a session's operations
@@ -1802,10 +1755,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * (H2c): the harness's own Tasks, Streams and Sessions, with the host's
    * key-value store, sockets and observability.
    */
-  chatDeps(
-    session: ThinkSessionId,
-    host: Pick<ChatDeps, "kv" | "webSockets" | "emit">
-  ): ChatDeps {
+  chatDeps(session: ThinkSessionId, host: ChatHostDeps): ChatDeps {
     // The host that dispatches tabs' frames is the one the turns frame to.
     this.#chatHostDeps = host;
     return {
@@ -2168,7 +2118,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // With a host on the shared dispatch, the turn frames its own
             // reply to the tabs, as AIChatAgent's does (H2c), and keeps its
             // end for a tab that is away.
-            ...(host?.webSockets && { webSockets: host.webSockets }),
+            // Read per frame: with no tab connected, and no host watching
+            // the frames itself (a parent following an agent-tool run),
+            // the turn is given no sender, so no frame is serialized.
+            get webSockets() {
+              const sockets = host?.webSockets;
+              if (!sockets?.broadcast || sockets.observed?.()) return sockets;
+              for (const _ of sockets.getConnections()) return sockets;
+              return { getConnections: () => sockets.getConnections() };
+            },
             ...(host?.emit && { emit: host.emit })
           },
           this.#chatHost(run, session, operationId, built, placed, live)
@@ -3875,7 +3833,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               };
               // The turn's stop, or the park when a call inside it waits
               // for approval.
-              const toolSignal = AbortSignal.any([signal, parking.signal]);
+              const toolSignal = AbortSignal.any([
+                stopAsToolsSeeIt(signal),
+                parking.signal
+              ]);
               const running = executeTool(tool, input, {
                 toolCallId,
                 messages: modelMessages,

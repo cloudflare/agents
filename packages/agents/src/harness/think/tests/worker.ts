@@ -48,8 +48,6 @@ const RECOVERY_ANSWER_KEY = "test:recovery:answer";
 /** The `beforeTurn` call (1-based) that throws, once a test sets it. */
 const THROW_AT_KEY = "test:before-turn:throw-at";
 const BEFORE_TURN_CALLS_KEY = "test:before-turn:calls";
-/** `operationChunks` and `followOperation` lengths at each `beforeTurn`. */
-const OPERATION_CHUNKS_KEY = "test:before-turn:operation-chunks";
 const SYSTEM_KEY = "test:system";
 const CODE_COUNT_KEY = "test:code-count";
 const SANDBOXED_KEY = "test:sandboxed";
@@ -755,13 +753,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         this.ctx.storage.kv.put(ABANDON_AT_KEY, left - 1);
         return left <= 1 ? "abandon" : "continue";
       },
-      beforeTurn: async ({
-        toolSet,
-        session,
-        operationId,
-        system: built,
-        signal
-      }) => {
+      beforeTurn: async ({ toolSet, session, system: built, signal }) => {
         // A platform blip while the call is prepared, once.
         if (this.ctx.storage.kv.get<boolean>(PREPARE_BLIP_KEY)) {
           this.ctx.storage.kv.put(PREPARE_BLIP_KEY, false);
@@ -770,21 +762,6 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         const calls =
           (this.ctx.storage.kv.get<number>(BEFORE_TURN_CALLS_KEY) ?? 0) + 1;
         this.ctx.storage.kv.put(BEFORE_TURN_CALLS_KEY, calls);
-        // What an agent-tool reader of this operation is handed as each
-        // call begins: the position of its first chunk, and how many.
-        const stored = await this.harness.operationChunks(session, operationId);
-        const followed = this.harness.followOperation(
-          session,
-          operationId,
-          () => {}
-        );
-        followed.stop();
-        this.ctx.storage.kv.put(`${OPERATION_CHUNKS_KEY}:${calls}`, [
-          stored.first,
-          stored.chunks.length,
-          followed.first,
-          followed.chunks.length
-        ]);
         if (this.ctx.storage.kv.get<number>(THROW_AT_KEY) === calls) {
           throw new Error("beforeTurn failed");
         }
@@ -1616,35 +1593,6 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return JSON.stringify(settled ?? null);
   }
 
-  /**
-   * Follow an operation, abort it, and say whether the follower got its
-   * end. The operation must be queued or running.
-   */
-  async followThenAbort(operationId: string): Promise<boolean> {
-    let ended!: () => void;
-    const end = new Promise<boolean>((resolve) => {
-      ended = () => resolve(true);
-    });
-    const { stop } = this.harness.followOperation(
-      this.harness.session().id,
-      operationId,
-      (event) => {
-        if (event.type === "end") ended();
-      }
-    );
-    await this.harness.abort(this.harness.session().id, operationId);
-    try {
-      return await Promise.race([
-        end,
-        new Promise<boolean>((resolve) =>
-          setTimeout(() => resolve(false), 2000)
-        )
-      ]);
-    } finally {
-      stop();
-    }
-  }
-
   /** Abort with the caller's own reason, through the internal method. */
   abortWithReason(operationId: string, reason: string): Promise<boolean> {
     return this.harness.abort(this.harness.session().id, operationId, reason);
@@ -1993,13 +1941,6 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   /** Make `onRecovery` answer `answer`. */
   answerRecovery(answer: { continue?: boolean; persist?: boolean }): void {
     this.ctx.storage.kv.put(RECOVERY_ANSWER_KEY, answer);
-  }
-
-  /** What `operationChunks` and `followOperation` held at `beforeTurn` `call`. */
-  operationChunksAt(
-    call: number
-  ): [number, number, number, number] | undefined {
-    return this.ctx.storage.kv.get(`${OPERATION_CHUNKS_KEY}:${call}`);
   }
 
   /** Make the `call`-th `beforeTurn` throw. */
