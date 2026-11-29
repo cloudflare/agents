@@ -3524,10 +3524,25 @@ describe("resume coordination during pending continuation", () => {
     );
     ws.send(JSON.stringify({ type: MSG_STREAM_RESUME_REQUEST }));
 
+    // The tab takes the stream it is offered, as a tab does: the end
+    // follows the replay.
+    const offered = waitForMessageOfType(ws, MSG_STREAM_RESUMING, 5000).then(
+      (frame) => {
+        ws.send(
+          JSON.stringify({
+            type: "cf_agent_stream_resume_ack",
+            id: (frame as { id?: string }).id
+          })
+        );
+      },
+      () => undefined
+    );
+    const done = waitForDone(ws, 10000);
     const result = await resumeResponse;
     expect(result).toBe("resuming");
+    await offered;
 
-    await waitForDone(ws, 10000);
+    await done;
     await closeWS(ws);
   });
 

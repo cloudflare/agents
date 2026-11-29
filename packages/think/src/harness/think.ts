@@ -34,6 +34,12 @@ import type {
   SaveMessagesResult
 } from "agents/chat";
 import {
+  chatDispatch,
+  resumeChat,
+  type ChatArrival,
+  type MessageConcurrency
+} from "agents/chat";
+import {
   ThinkChat,
   ThinkHarness,
   type ThinkErrorClass,
@@ -412,6 +418,36 @@ function saveResult(result: ThinkOperationResult): SaveMessagesResult {
     status: "error",
     ...(result.reason !== undefined && { error: result.reason })
   };
+}
+
+/** The request a tab's stop frame names, if `message` is one. */
+function cancelledRequestOf(message: WSMessage): string | undefined {
+  if (typeof message !== "string" || !message.includes("_cancel")) {
+    return undefined;
+  }
+  try {
+    const frame = JSON.parse(message) as { type?: unknown; id?: unknown };
+    return frame.type === "cf_agent_chat_request_cancel" &&
+      typeof frame.id === "string"
+      ? frame.id
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a tab's frame is a chat clear. */
+function isChatClear(message: WSMessage): boolean {
+  if (typeof message !== "string" || !message.includes("chat_clear")) {
+    return false;
+  }
+  try {
+    return (
+      (JSON.parse(message) as { type?: unknown }).type === "cf_agent_chat_clear"
+    );
+  } catch {
+    return false;
+  }
 }
 
 export class Think<
@@ -1182,8 +1218,15 @@ export class Think<
           this.#classify(error, context?.operationId)
       }
     });
+    // Turns frame their replies to the tabs themselves (H2c): the harness
+    // hands them this host from the start, so an RPC turn frames too.
+    this.harness.chatDeps("", this.#chatHostDeps());
     this.#chat = new ThinkChat({
       harness: this.harness,
+      // Turns frame their own replies and the shared dispatch answers
+      // resumes (H2c): ThinkChat keeps the transcript, clear and connect
+      // frames.
+      turnFrames: false,
       webSockets: {
         getConnections: () => this.getConnections(),
         use: (handlers) => {
@@ -2347,6 +2390,30 @@ export class Think<
 
   #wakeStableWaiters(): void {
     for (const wake of this.#stableWaiters.splice(0)) wake();
+  }
+
+  /**
+   * Controls how overlapping user submit requests behave while another
+   * chat turn is already active or queued, as on Think.
+   *
+   * @default "queue"
+   */
+  messageConcurrency: MessageConcurrency = "queue";
+
+  /** How a tab's request joins the lane, as `messageConcurrency` says. */
+  #arrival(): ChatArrival {
+    const concurrency = this.messageConcurrency;
+    if (typeof concurrency !== "object") return concurrency;
+    // A missing or invalid window falls back to Think's default.
+    const { debounceMs } = concurrency;
+    return {
+      debounceMs:
+        typeof debounceMs === "number" &&
+        Number.isFinite(debounceMs) &&
+        debounceMs >= 0
+          ? debounceMs
+          : 750
+    };
   }
 
   async getMessages(): Promise<UIMessage[]> {
@@ -3624,14 +3691,11 @@ export class Think<
     // Think's released config, as it is: the turn definition's recovery
     // budget honours its fields.
     const onExhausted = config === true ? undefined : config.onExhausted;
-    // A give-up is announced, then the app is told, as on Think. The
-    // definition names a turn by its run; an app knows it by its request
-    // (the operation) id.
-    const exhausted = (ctx: ChatRecoveryExhaustedContext) => {
-      const event = withOperationIds(ctx);
-      this._emit("chat:recovery:exhausted", event);
-      return onExhausted?.(event);
-    };
+    // The definition announces a give-up (see the host's `emit`), then
+    // the app is told, as on Think. The definition names a turn by its
+    // run; an app knows it by its request (the operation) id.
+    const exhausted = (ctx: ChatRecoveryExhaustedContext) =>
+      onExhausted?.(withOperationIds(ctx));
     if (config === true) {
       return { stallTimeoutMs, chatRecovery: { onExhausted: exhausted } };
     }
@@ -3895,6 +3959,8 @@ export class Think<
         return resolveDefault();
       },
       continuation,
+      // The tab's request body, as on Think.
+      ...(turn.body !== undefined && { body: turn.body }),
       requestId: turn.operationId,
       trigger: identity.trigger,
       abortSignal: turn.signal,
@@ -4620,20 +4686,94 @@ export class Think<
     await this.#transcript.sync();
   }
 
+  /** The host side of the shared chat dispatch: storage, sockets, events. */
+  #chatHostDeps() {
+    return {
+      kv: this.ctx.storage.kv,
+      webSockets: { getConnections: () => this.getConnections() },
+      emit: (type: string, payload: Record<string, unknown>) => {
+        // A reply that failed as it streamed is reported once, by the
+        // turn's end below (a message error, then the failed request, as
+        // on Think): the definition's own report of it is not repeated.
+        if (type === "chat:request:failed" && payload.stage === "stream") {
+          return;
+        }
+        // A give-up names the turn by its request id, as an app knows it.
+        if (type === "chat:recovery:exhausted") {
+          payload = withOperationIds(
+            payload as unknown as ChatRecoveryExhaustedContext
+          ) as unknown as Record<string, unknown>;
+        }
+        (
+          this._emit as unknown as (
+            type: string,
+            payload: Record<string, unknown>
+          ) => void
+        ).call(this, type, payload);
+      }
+    };
+  }
+
   /** Route this Agent's connections through ThinkChat's handlers. */
   #installProtocol(): void {
     const onConnect = this.onConnect.bind(this);
     this.onConnect = async (connection: Connection, ctx: ConnectionContext) => {
+      // A sub-agent's tab is the sub-agent's to answer, as in Think. Asked
+      // of the request: the connection is not marked as the child's yet.
+      if (this._cf_requestTargetsSubAgent(ctx.request)) {
+        return onConnect(connection, ctx);
+      }
       for (const handlers of this.#handlers) {
         await handlers.onConnect?.(connection, ctx);
+      }
+      // A turn streams or waits to: the tab is offered its stream through
+      // the shared dispatch, the one resume path (H2c), as AIChatAgent's is.
+      const session = this.harness.session().id;
+      if ((await this.harness.session().pending()).length > 0) {
+        await resumeChat(
+          this.harness.chatDeps(session, this.#chatHostDeps()),
+          { ...this.harness.chatLane(session), arrival: this.#arrival() },
+          connection
+        );
       }
       return onConnect(connection, ctx);
     };
     const onMessage = this.onMessage.bind(this);
     this.onMessage = async (connection: Connection, message: WSMessage) => {
+      if (this._cf_connectionTargetsSubAgent(connection)) {
+        return onMessage(connection, message);
+      }
       // As in Think: a browser's chat request runs on the `web` channel.
       const request = chatRequestId(message);
       if (request !== undefined) this.#webRequests.add(request);
+      // A tab's chat frames go through the shared chat dispatch (H2c), onto
+      // the harness's root session.
+      const session = this.harness.session().id;
+      // A stop of a turn that has started goes to the harness, the one
+      // keeper of what it streamed (its reply's branch, client tools and
+      // events); a request still waiting keeps its place on the dispatch.
+      const stopped = cancelledRequestOf(message);
+      if (stopped !== undefined) {
+        const status = await this.harness.session().inspect(stopped);
+        if (status?.status === "running") {
+          await this.harness.session().abort(stopped);
+          return;
+        }
+      }
+      if (
+        await chatDispatch(
+          this.harness.chatDeps(session, this.#chatHostDeps()),
+          { ...this.harness.chatLane(session), arrival: this.#arrival() },
+          connection,
+          message
+        )
+      ) {
+        // A clear drops the client tools the tabs declared, with the chat.
+        if (isChatClear(message)) {
+          await this.harness.forgetClientTools(session);
+        }
+        return;
+      }
       for (const handlers of this.#handlers) {
         if ((await handlers.onMessage?.(connection, message)) === true) {
           // A request that started nothing (refused, or a resend of one
@@ -4651,6 +4791,9 @@ export class Think<
     };
     const onClose = this.onClose.bind(this);
     this.onClose = async (connection, code, reason, wasClean) => {
+      if (this._cf_connectionTargetsSubAgent(connection)) {
+        return onClose(connection, code, reason, wasClean);
+      }
       for (const handlers of this.#handlers) {
         await handlers.onClose?.(connection, code, reason, wasClean);
       }

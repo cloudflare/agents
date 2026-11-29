@@ -245,6 +245,23 @@ export interface ChatOptions {
   readonly hydrationByteBudget?: number;
   /** Keep at most this many messages: the oldest go after each reply. */
   readonly maxPersistedMessages?: number;
+  /**
+   * Send the tab that asked the stored transcript before its turn's end
+   * too, as Think does (#2119). Unset, it reads the reply from the stream
+   * and the other tabs get the transcript.
+   */
+  readonly transcriptToOrigin?: boolean;
+}
+
+/** Whether any tab is connected to the host. */
+function hasConnection(sockets: NonNullable<ChatDeps["webSockets"]>): boolean {
+  for (const _ of sockets.getConnections()) return true;
+  return false;
+}
+
+/** Whether a frame sent now goes anywhere: a tab, or the host's own sender. */
+function reachesATab(sockets: NonNullable<ChatDeps["webSockets"]>): boolean {
+  return sockets.broadcast !== undefined || hasConnection(sockets);
 }
 
 /** What a host supplies. */
@@ -1308,7 +1325,9 @@ export function chatTurnDefinition(
         ...fields
       };
       const sockets = deps.webSockets;
-      const text = sockets ? frameText(frame) : undefined;
+      // Nothing is serialized for a host no tab is connected to (#2724).
+      const text =
+        sockets && reachesATab(sockets) ? frameText(frame) : undefined;
       if (sockets && text !== undefined) {
         const offered = offeredIn(deps.streams);
         // A tab offered this stream gets it from the ack's replay.
@@ -1442,7 +1461,7 @@ export function chatTurnDefinition(
       )?.origin;
       const sendTranscript = async (exceptOrigin: boolean) => {
         const sockets = deps.webSockets;
-        if (!sockets) return;
+        if (!sockets || !hasConnection(sockets)) return;
         // The transcript the turn read, with its stored reply: read again
         // only when the turn ended before it read one.
         const history = turnTranscript
@@ -1481,7 +1500,9 @@ export function chatTurnDefinition(
       if (result.messageId !== undefined && result.status !== "aborted") {
         // A continuation's tab gets it too: it answered, it did not send
         // the reply's question.
-        await sendTranscript(client && !recovered);
+        await sendTranscript(
+          client && !recovered && host.options?.transcriptToOrigin !== true
+        );
       }
       if (inBand && result.error !== undefined) {
         send({

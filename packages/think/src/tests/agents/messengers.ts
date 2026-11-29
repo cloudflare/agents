@@ -204,17 +204,13 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
       type === "chat:recovery:completed" &&
       this._recoveryMode() === "later"
     ) {
-      const internal = this as unknown as {
-        _cfTranscript: { messages: UIMessage[] };
-      };
-      internal._cfTranscript.messages = [
-        ...internal._cfTranscript.messages,
-        {
-          id: crypto.randomUUID(),
-          role: "assistant",
-          parts: [{ type: "text", text: "a later reply" }]
-        }
-      ];
+      // Through the public view: the same on Think and on the
+      // harness-backed Think.
+      (this.messages as UIMessage[]).push({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        parts: [{ type: "text", text: "a later reply" }]
+      });
     }
   }
 
