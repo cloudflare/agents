@@ -1859,10 +1859,14 @@ when the server no longer has a record of the request.
 Upgrade `agents`, `@cloudflare/ai-chat` and `@cloudflare/think` together. What changes for an app:
 
 - **Recovery is another attempt of the same turn.** A recovered `AIChatAgent` request keeps its request id and ends once; a tab no longer sees an end with `outcome: "recovering"` followed by a new request. `saveMessages()` and `continueLastTurn()` resolve once recovery has finished the turn, with how it ended.
-- **Recovery no longer calls `continueLastTurn()` or `waitUntilStable()`.** An override of either does not see or change a recovery; move that code to [`onChatRecovery`](#onchatrecovery). `chatRecovery.stableTimeoutMs` has no effect and can be removed.
+- **Recovery no longer calls `continueLastTurn()` or `waitUntilStable()`.** An override of either does not see or change a recovery; move that code to [`onChatRecovery`](#onchatrecovery). `AIChatAgent` logs a warning once when it finds a `continueLastTurn()` override; calls you make to `continueLastTurn()` yourself still go through it. Recovery no longer calls `hasPendingClientInteraction()` either. `chatRecovery.stableTimeoutMs` has no effect and can be removed.
 - **A turn stores its own messages.** An override of `persistMessages()` does not see a turn's writes; use [`sanitizeMessageForPersistence()`](#sanitizemessageforpersistence) to change what is stored, and [`onChatResponse`](#onchatresponse) to act after a reply is stored.
 - **A reply that finished with reasoning alone is kept** in the transcript. If your `onChatMessage` sends `this.messages` to Anthropic, leave a reply's trailing reasoning out of the request yourself, as before; see [Reasoning at the end of a reply](./client-tools-continuation.md#reasoning-at-the-end-of-a-reply).
 - **After a tool answer or an approval**, the continuation's chunks reach each tab once, live; the tab that answered is no longer also sent a replay of them.
+- **A turn recovery gives up on reports its end.** `onChatResponse` is called once with `status: "error"` and the terminal message, after `onExhausted`; on 0.12 only `onExhausted` heard of it. `onError` hears of an `onChatMessage` failure once per turn.
+- **Ends a tab sees.** A request whose `onChatMessage` returns no response, and a request a clear reaches while it waits, end with `outcome: "skipped"`. A clear that reaches a streaming reply ends it `aborted`, as before, and keeps nothing of it.
+- **A turn cut off before the upgrade** is carried over under its request id, with the recovery budget of a new turn.
+- **A recovered reply that waits on a client tool or approval** ends its recovery at once (`chat:recovery:skipped`, reason `awaiting_client_interaction`); the client's answer then starts an ordinary continuation. Tabs are sent `cf_agent_chat_recovering` off before `cf_agent_message_updated` in that case, and on then off when `onChatRecovery` declines to recover a stalled stream.
 
 ## Related Docs
 
