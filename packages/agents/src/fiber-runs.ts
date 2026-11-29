@@ -825,6 +825,22 @@ export function legacyFiberOpen(
     .some((row) => (row.completed_at ?? null) === null);
 }
 
+/**
+ * @internal What such an unsettled fiber stashed, as its carry would read
+ * it. For a host whose start hands it on before the carry runs.
+ */
+export function legacyFiberSnapshot(
+  storage: DurableObjectStorage,
+  name: string
+): TaskJson | undefined {
+  if (!legacyTables(storage).has(LEGACY_RUNS)) return undefined;
+  const row = storage.sql
+    .exec(`SELECT * FROM ${LEGACY_RUNS} WHERE name = ? LIMIT 1`, name)
+    .toArray()
+    .find((found) => (found.completed_at ?? null) === null);
+  return row ? parseJson((row.snapshot as string | null) ?? null) : undefined;
+}
+
 /** Which of the old fiber tables exist, in one read of the schema. */
 function legacyTables(storage: DurableObjectStorage): Set<string> {
   return new Set(

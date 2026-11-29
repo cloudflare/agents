@@ -200,6 +200,7 @@ import {
   CONTEXT_REMINDER_MESSAGE_ID,
   FIBER_TASK,
   legacyFiberOpen,
+  legacyFiberSnapshot,
   mcpConnectionsExtension,
   mcpExtension,
   registerDeliverySink
@@ -359,6 +360,12 @@ function submissionStatus(
 
 /** The Tasks definition think@0.24.0 ran a chat turn under. */
 const RELEASED_CHAT_TURN_DEFINITION = "__cf_internal_chat_turn";
+/**
+ * TEMPORARY (the import): a release's fiber turn that went on as its
+ * submission's operation at start, by the turn's request id, until the
+ * fiber's recovery has seen it.
+ */
+const RELEASED_FIBER_SUBMISSION_PREFIX = "cf_think_released_fiber_turn:";
 /** Where a release kept a response hook its turn still owed. */
 const RELEASED_OWED_RESPONSE_HOOK_PREFIX = "cf_think_pending_response_hook:";
 
@@ -1706,12 +1713,14 @@ export class Think<
     const prefix = `${RELEASED_CHAT_TURN_DEFINITION}:`;
     if (!ctx.name.startsWith(prefix)) return false;
     const requestId = ctx.name.slice(prefix.length);
-    // A submission's turn (the release named it by the submission's id) was
-    // carried with its submission at start, as that submission's operation:
-    // the fiber has nothing more to give.
-    if (
-      !(await this.harness.inspection(this.harness.session().id, requestId))
-    ) {
+    // A submission's turn was carried with its submission at start, as
+    // that submission's operation, with what this fiber stashed: the fiber
+    // has nothing more to give.
+    const kv = this.ctx.storage.kv;
+    const carried = RELEASED_FIBER_SUBMISSION_PREFIX + requestId;
+    if (kv.get(carried) !== undefined) {
+      kv.delete(carried);
+    } else {
       await this.#importReleasedTurn(requestId, {
         persisted: ctx.snapshot,
         createdAt: ctx.createdAt
@@ -1941,9 +1950,26 @@ export class Think<
           row.status === "running" &&
           row.request_id !== null &&
           this.#releasedFiberTurnWaits(row.request_id);
-        if (fiber && !(await this.#settleReleasedTurn(row.submission_id))) {
+        if (
+          fiber &&
+          row.request_id !== null &&
+          !(await this.#settleReleasedTurn(row.request_id))
+        ) {
+          // The fiber is named by the turn's request, which the release's
+          // own recovery may have renamed since the submission began: it
+          // is told, durably, that its turn went on as this submission.
+          this.ctx.storage.kv.put(
+            RELEASED_FIBER_SUBMISSION_PREFIX + row.request_id,
+            row.submission_id
+          );
+          const { user } = unwrapChatFiberSnapshot(
+            "__cfThinkChatFiberSnapshot",
+            this.#releasedFiberSnapshot(row.request_id)
+          );
           await this.harness.importInterruptedTurn(session, {
             operationId: row.submission_id,
+            // What the turn stashed for its recovery, from the fiber.
+            ...(user !== null && { stash: user as TaskJson }),
             createdAt: row.created_at,
             ...(row.started_at !== null && { startedAt: row.started_at }),
             submission
@@ -5999,6 +6025,20 @@ export class Think<
         (record) =>
           this.tasks.inputOf<{ name?: unknown }>(record.runId)?.name === name
       );
+  }
+
+  /** What a release's fiber turn stashed, before or after its carry. */
+  #releasedFiberSnapshot(requestId: string): unknown {
+    const name = `${RELEASED_CHAT_TURN_DEFINITION}:${requestId}`;
+    const legacy = legacyFiberSnapshot(this.ctx.storage, name);
+    if (legacy !== undefined) return legacy;
+    const run = this.tasks
+      .peekList({ definition: FIBER_TASK, status: ["pending", "running"] })
+      .find(
+        (record) =>
+          this.tasks.inputOf<{ name?: unknown }>(record.runId)?.name === name
+      );
+    return run ? this.tasks.checkpointOf(run.runId, "snapshot") : undefined;
   }
 
   /** The chat module's side of this agent, for its agent-tool turns. */

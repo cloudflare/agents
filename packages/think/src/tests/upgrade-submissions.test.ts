@@ -98,9 +98,9 @@ describe("Think upgraded over the submissions a release kept", () => {
 
   // The harness-backed Think's: the class marks this submission interrupted
   // though its reply recovers, and drops the table in a sub-agent.
-  it.skipIf(classThink)(
-    "in a sub-agent, the running one's turn kept as a fiber carries on as that submission, and the table is emptied, not dropped",
-    async () => {
+  it.skipIf(classThink).each(["legacy-fiber", "legacy-fiber-retried"] as const)(
+    "in a sub-agent, the running one's turn kept as a fiber carries on as that submission, once, with what it stashed, and the table is emptied, not dropped (%s)",
+    async (as) => {
       const name = `submissions-${crypto.randomUUID()}`;
       const agent = async () =>
         (await getSubAgentByName(
@@ -111,16 +111,17 @@ describe("Think upgraded over the submissions a release kept", () => {
           ThinkUpgradeSubmissionsAgent,
           "kid"
         )) as unknown as {
-          leaveReleasedSubmissionsForTest(as: "legacy-fiber"): Promise<void>;
+          leaveReleasedSubmissionsForTest(
+            as: "legacy-fiber" | "legacy-fiber-retried"
+          ): Promise<void>;
+          recoveriesForTest(): Promise<unknown[]>;
+          openFibersForTest(): Promise<number>;
+          submitAndWaitForTest(text: string): Promise<string>;
           inspectForTest(id: string): Promise<Record<string, unknown> | null>;
           transcriptForTest(): Promise<string[]>;
           rowsLeftForTest(): Promise<number | null>;
         };
-      await (
-        await agent()
-      )
-        .leaveReleasedSubmissionsForTest("legacy-fiber")
-        .catch(() => {});
+      await (await agent()).leaveReleasedSubmissionsForTest(as).catch(() => {});
 
       // The pending one runs after the running one: it is the barrier.
       await vi.waitFor(
@@ -152,6 +153,36 @@ describe("Think upgraded over the submissions a release kept", () => {
           .slice(asked + 1, transcript.indexOf("user: a queued question"))
           .filter((line) => line.startsWith("assistant:")).length
       ).toBe(1);
+      // The barrier: the release's fiber has been taken up, and a
+      // submission sent after it has run, so any turn the fiber started has
+      // had its turn too.
+      await vi.waitFor(
+        async () => {
+          expect(await (await agent()).openFibersForTest()).toBe(0);
+        },
+        { timeout: 10_000, interval: 100 }
+      );
+      expect(await (await agent()).submitAndWaitForTest("and after")).toBe(
+        "completed"
+      );
+      const after = await (await agent()).transcriptForTest();
+      expect(
+        after
+          .slice(
+            after.indexOf("user: a running question") + 1,
+            after.indexOf("user: a queued question")
+          )
+          .filter((line) => line.startsWith("assistant:")).length
+      ).toBe(1);
+      expect(after.filter((line) => line.startsWith("assistant:")).length).toBe(
+        // The old answer, the running one's, the queued one's, this one's.
+        4
+      );
+      // One recovery, given what the turn stashed. (The fiber the release's
+      // own recovery renamed is the one with a stash in this seed.)
+      expect(await (await agent()).recoveriesForTest()).toEqual([
+        as === "legacy-fiber-retried" ? { job: "provider-job-1" } : null
+      ]);
       // A sub-agent keeps the release's table, with nothing in it.
       expect(await (await agent()).rowsLeftForTest()).toBe(0);
     },

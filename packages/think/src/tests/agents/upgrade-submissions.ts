@@ -1,3 +1,9 @@
+import {
+  createChatFiberSnapshot,
+  wrapChatFiberSnapshot,
+  type ChatRecoveryContext,
+  type ChatRecoveryOptions
+} from "agents/chat";
 import type { LanguageModel, UIMessage } from "ai";
 import { Think } from "../../think";
 import { createMockModel } from "./think-session";
@@ -14,6 +20,50 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     return createMockModel("upgraded answer");
   }
 
+  protected override async onChatRecovery(
+    ctx: ChatRecoveryContext
+  ): Promise<ChatRecoveryOptions> {
+    const kv = this.ctx.storage.kv;
+    const seen = kv.get<unknown[]>("test:recoveries") ?? [];
+    seen.push(ctx.recoveryData);
+    kv.put("test:recoveries", seen);
+    return {};
+  }
+
+  /** The fibers still open: the release's own rows, and carried runs. */
+  async openFibersForTest(): Promise<number> {
+    const sql = this.ctx.storage.sql;
+    const legacy =
+      sql
+        .exec(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cf_agents_runs'"
+        )
+        .toArray().length > 0
+        ? sql
+            .exec("SELECT id FROM cf_agents_runs WHERE completed_at IS NULL")
+            .toArray().length
+        : 0;
+    return (
+      legacy +
+      this.tasks.peekList({
+        definition: "__cf_fiber",
+        status: ["pending", "running"]
+      }).length
+    );
+  }
+
+  /** A new submission, run to its end: every turn queued before it ran. */
+  async submitAndWaitForTest(text: string): Promise<string> {
+    const { submissionId } = await this.submitMessages([
+      user(`u-${crypto.randomUUID()}`, text)
+    ]);
+    return (await this.waitForSubmission(submissionId))?.status ?? "none";
+  }
+
+  async recoveriesForTest(): Promise<unknown[]> {
+    return this.ctx.storage.kv.get("test:recoveries") ?? [];
+  }
+
   /**
    * Leave the table, its indexes and rows as think@0.24.0 (8d8acd0dd) wrote
    * them: one completed with a key and metadata, one failed, one cancelled,
@@ -21,7 +71,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
    * running with its turn's run. Then the isolate ends.
    */
   async leaveReleasedSubmissionsForTest(
-    as: "task" | "legacy-fiber" = "task"
+    as: "task" | "legacy-fiber" | "legacy-fiber-retried" = "task"
   ): Promise<void> {
     const sql = this.ctx.storage.sql;
     sql.exec(`
@@ -68,7 +118,10 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
          ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
         row.id,
         row.key,
-        row.id,
+        // The release's own recovery renames a running submission's turn.
+        row.id === "s-running" && as === "legacy-fiber-retried"
+          ? "r-retry"
+          : row.id,
         row.status,
         JSON.stringify([user(`u-${row.id}`, row.text)]),
         row.metadata,
@@ -155,7 +208,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       resultStatus: null,
       messageId: null
     });
-    if (as === "legacy-fiber") {
+    if (as !== "task") {
       // As think@0.24.0 kept a sub-agent's running turn: a row in that
       // release's fiber table. The host's schema version is put back to
       // the release's, so this version carries the table at the restart.
@@ -171,7 +224,26 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         )`);
       sql.exec(
         `INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
-         VALUES ('fiber-running', '__cf_internal_chat_turn:s-running', NULL, ?)`,
+         VALUES ('fiber-running', ?, ?, ?)`,
+        as === "legacy-fiber-retried"
+          ? "__cf_internal_chat_turn:r-retry"
+          : "__cf_internal_chat_turn:s-running",
+        // What the turn stashed, in the release's envelope.
+        as === "legacy-fiber-retried"
+          ? JSON.stringify(
+              wrapChatFiberSnapshot(
+                "__cfThinkChatFiberSnapshot",
+                createChatFiberSnapshot({
+                  kind: "think-chat-turn",
+                  requestId: "r-retry",
+                  recoveryRootRequestId: "s-running",
+                  continuation: false,
+                  messages: []
+                }),
+                { job: "provider-job-1" }
+              )
+            )
+          : null,
         now - 1_900
       );
       const kv = this.ctx.storage.kv;
