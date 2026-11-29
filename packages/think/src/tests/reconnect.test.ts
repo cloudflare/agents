@@ -299,6 +299,32 @@ describe.each(places)("Think — a tab that reconnects, $where", (place) => {
     await tab.close();
   });
 
+  it.each([
+    ["a stored question", 1],
+    ["the whole stored list", 2]
+  ] as const)(
+    "answers again a request that resends %s exactly as it is stored",
+    async (_what, count) => {
+      const { agent, path } = await open();
+      await agent.setDelayedChunkResponse(["an ", "answer"], 0);
+      const tab = await connect(path);
+      ask(tab, "req-first", "hello");
+      await tab.next(ended("req-first"));
+      // As the transcript holds them, byte for byte: nothing in the request
+      // differs from what is stored.
+      const stored = (await agent.getMessages()).slice(0, count);
+      tab.send({
+        type: CHAT_REQUEST,
+        id: "req-same",
+        init: { method: "POST", body: JSON.stringify({ messages: stored }) }
+      });
+      const end = await tab.next(ended("req-same"));
+      expect(end).toMatchObject({ outcome: "completed" });
+      expect(await replies(agent)).toEqual(["an answer", "an answer"]);
+      await tab.close();
+    }
+  );
+
   it("is told the end of each of two requests that ended while it was away", async () => {
     const { agent, path } = await open();
     await agent.setDelayedChunkResponse(["an ", "answer"], 0);

@@ -1762,6 +1762,113 @@ describe("Think — auto-continuation", () => {
     await closeWS(ws);
   }, 25000);
 
+  it("a tool answer's continuation runs with the body of the request it continues", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+
+    const firstDone = waitForDone(ws);
+    sendChatRequest(ws, [makeUserMessage("use client tool")], {
+      clientTools: [{ name: "client_action", description: "A client tool" }],
+      language: "fr"
+    });
+    await firstDone;
+    const continued = waitForDone(ws, 10000);
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId: "tc-client-1",
+        toolName: "client_action",
+        output: "done",
+        autoContinue: true
+      })
+    );
+    await continued;
+    await settled(agent);
+
+    // The request's own turn, then the continuation: the same body.
+    expect(await agent.getTurnBodiesForTest()).toEqual([
+      { language: "fr" },
+      { language: "fr" }
+    ]);
+    await closeWS(ws);
+  });
+
+  it("a request stopped while it waited leaves the client tools as they were", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    await agent.setTextOnlyMode(true);
+    await agent.setSlowStreamMode(true, 100, 15);
+
+    // The first request declares no client tools and streams slowly.
+    const first = sendChatRequest(ws, [makeUserMessage("first")]);
+    const firstDone = waitForDoneId(ws, first, 10000);
+    await waitForActiveTurn(agent);
+    // The second declares one, waits behind the first, and is stopped.
+    const second = sendChatRequest(ws, [makeUserMessage("second")], {
+      clientTools: [{ name: "pick_file", description: "Pick a file" }]
+    });
+    const secondDone = waitForDoneId(ws, second, 10000);
+    ws.send(
+      JSON.stringify({ type: "cf_agent_chat_request_cancel", id: second })
+    );
+    await firstDone;
+    await secondDone;
+    await settled(agent);
+
+    // A turn the agent starts next is offered no tool of the stopped
+    // request.
+    await agent.setSlowStreamMode(false, 0, 0);
+    await agent.saveMessagesForTest("and now");
+    expect(await agent.getLastTurnToolNames()).not.toContain("pick_file");
+
+    await closeWS(ws);
+  }, 25000);
+
+  it("a stop after a client tool's answer drops the continuation that answer asked for", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    // The stream stays open after the client tool's call, so the answer
+    // and the stop both arrive while the reply streams.
+    await agent.setSlowClientToolStreamMode(true, 25, 16);
+    const { ws } = await connectWS(room);
+    const tools = watchToolFrames(ws);
+    await collectMessages(ws, 3);
+
+    const requestId = sendChatRequest(ws, [makeUserMessage("do the thing")], {
+      clientTools: [{ name: "client_action", description: "A client tool" }]
+    });
+    const done = waitForDoneId(ws, requestId, 10000);
+    await waitUntil(
+      async () => tools.state("tc-client-1") === "input-available",
+      8000
+    );
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId: "tc-client-1",
+        toolName: "client_action",
+        output: "answered before the stop",
+        autoContinue: true
+      })
+    );
+    ws.send(
+      JSON.stringify({ type: "cf_agent_chat_request_cancel", id: requestId })
+    );
+    await done;
+    await settled(agent);
+
+    // The stopped reply is not continued: no turn ran for the answer.
+    const log = (await agent.getResponseLog()) as ChatResponseResult[];
+    expect(log.filter((entry) => entry.continuation)).toEqual([]);
+    expect(log.map((entry) => entry.status)).toEqual(["aborted"]);
+
+    await closeWS(ws);
+  }, 25000);
+
   // Port of ai-chat's "does not fire a stale continuation when the active
   // stream completes with stop" (#2171, #2352). There the stream consumed the
   // mid-stream result in a later step, so the held continuation was stale.

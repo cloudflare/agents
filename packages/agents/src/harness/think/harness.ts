@@ -51,6 +51,7 @@ import {
   runningChatTurn,
   CHAT_REQUEST_CONTEXT_KEY,
   messageIdsOf,
+  STOPPED_METADATA,
   type ChatHost,
   type ChatModelCall,
   type ChatTurnInput,
@@ -1091,7 +1092,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               input.source === "server" &&
               run.checkpoint.get(PLACED_KEY) === undefined
             ) {
-              await this.#declareClientTools(this.#operationOf(run.id)[0]);
+              await this.#declareClientTools(
+                this.#operationOf(run.id)[0],
+                undefined,
+                run.id
+              );
             }
             return this.#operate(input, run);
           }
@@ -1100,13 +1105,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // a tab's request runs with exactly the tools it sent; a
           // continuation or a server turn with the ones the chat's request
           // context holds, which a taken answer updates and a clear drops.
-          if (run.checkpoint.get(PLACED_KEY) === undefined) {
+          // A request stopped while it waited never runs: it stores its
+          // question and ends, and leaves the tools as they were.
+          const stoppedEarly =
+            (
+              this.#tasks.peek(run.id)?.metadata?.[STOPPED_METADATA.key] as
+                | Record<string, unknown>
+                | undefined
+            )?.[STOPPED_METADATA.field] === true;
+          if (run.checkpoint.get(PLACED_KEY) === undefined && !stoppedEarly) {
             const trigger = (input as { readonly trigger?: unknown }).trigger;
             const fromTab =
               trigger === "submit-message" || trigger === "regenerate-message";
             await this.#declareClientTools(
               session,
-              fromTab ? (clientTools ?? []) : undefined
+              fromTab ? (clientTools ?? []) : undefined,
+              run.id
             );
           }
           const stored = operationInputOf(input);
@@ -1149,6 +1163,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // again, as Think does: the reply follows what the transcript
           // already holds.
           const leaf = history.at(-1);
+          // The dispatch drops from the request what the transcript holds
+          // word for word, so a question resent as stored arrives as an
+          // empty list: the question the dispatch named says it was there.
+          const asked = (input as { readonly questionId?: unknown }).questionId;
+          const endsInQuestion =
+            stored.input.messages.length > 0
+              ? stored.input.messages.at(-1)?.role === "user"
+              : typeof asked === "string" &&
+                history.some(
+                  (message) => message.id === asked && message.role === "user"
+                );
           return this.#operate(
             {
               ...stored,
@@ -1156,9 +1181,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               reconciled: true,
               ...(fresh.length === 0 &&
                 leaf !== undefined &&
-                stored.input.messages.at(-1)?.role === "user" && {
-                  asksAgain: leaf.id
-                })
+                endsInQuestion && { asksAgain: leaf.id })
             },
             run
           );
@@ -1610,7 +1633,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     operationId: string
   ): Promise<boolean> {
     await this.lifecycle.ready();
-    const record = this.#tasks.peek(this.#runIdFor(session, operationId));
+    const record = this.#recordFor(session, operationId);
     if (
       !record ||
       record.definition !== SUBMISSION_DEFINITION ||
@@ -1637,7 +1660,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const targets =
       operationId === undefined
         ? this.#open(session)
-        : [this.#tasks.peek(this.#runIdFor(session, operationId))].filter(
+        : [this.#recordFor(session, operationId)].filter(
             (record): record is TaskRecord =>
               record !== undefined && !TERMINAL.includes(record.status)
           );
@@ -1728,7 +1751,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     operationId: string
   ): Promise<ThinkOperationStatus | undefined> {
     await this.lifecycle.ready();
-    const record = this.#tasks.peek(this.#runIdFor(session, operationId));
+    const record = this.#recordFor(session, operationId);
     return record && this.#status(record);
   }
 
@@ -1741,7 +1764,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     operationId: string
   ): Promise<ThinkOperationInspection | undefined> {
     await this.lifecycle.ready();
-    const record = this.#tasks.peek(this.#runIdFor(session, operationId));
+    const record = this.#recordFor(session, operationId);
     return record && this.#inspection(record);
   }
 
@@ -1751,23 +1774,52 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * its request id, which is the operation's id then.
    */
   #runIdFor(session: ThinkSessionId, operationId: string): string {
-    const own = runIdOf(session, operationId);
-    if (this.#tasks.peek(own)) return own;
+    return (
+      this.#recordFor(session, operationId)?.runId ??
+      runIdOf(session, operationId)
+    );
+  }
+
+  /** That run's record, in one read when it is the harness's own. */
+  #recordFor(
+    session: ThinkSessionId,
+    operationId: string
+  ): TaskRecord | undefined {
+    const own = this.#tasks.peek(runIdOf(session, operationId));
+    if (own) return own;
     const dispatched = this.#tasks.peek(operationId);
     return dispatched &&
       (DEFINITIONS as readonly string[]).includes(dispatched.definition) &&
       this.#operationOf(operationId)[0] === session
-      ? operationId
-      : own;
+      ? dispatched
+      : undefined;
   }
+
+  /**
+   * The chat's request context as stored, read once for a run being
+   * placed: its client tools and its body come from the same row. A host
+   * that is not on the shared chat dispatch has none, and reads nothing.
+   */
+  async #requestContext(
+    session: ThinkSessionId,
+    runId: string
+  ): Promise<string | null> {
+    if (this.#chatHostDeps === undefined) return null;
+    const read = this.#contextRead;
+    this.#contextRead = undefined;
+    if (read?.runId === runId) return read.context;
+    return this.#handle(session).internal_config(CHAT_REQUEST_CONTEXT_KEY);
+  }
+
+  /** The context a run's placement just read, for that run's body. */
+  #contextRead: { runId: string; context: string | null } | undefined;
 
   /** The body of the chat's last request, from its request context. */
   async #requestBody(
-    session: ThinkSessionId
+    session: ThinkSessionId,
+    runId: string
   ): Promise<Record<string, unknown> | undefined> {
-    const context = await this.#handle(session).internal_config(
-      CHAT_REQUEST_CONTEXT_KEY
-    );
+    const context = await this.#requestContext(session, runId);
     if (!context) return undefined;
     try {
       const body = (JSON.parse(context) as { readonly body?: unknown }).body;
@@ -1786,27 +1838,49 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * its request id, and its input names the session (the root when none).
    */
   #operationOf(runId: string): [ThinkSessionId, string] {
+    const known = this.#operations.get(runId);
+    if (known) return known;
+    const named = this.#operationNamed(runId);
+    // Kept while its run's input is there: what a run names never changes.
+    if (named.read) {
+      if (this.#operations.size >= 1024) this.#operations.clear();
+      this.#operations.set(runId, named.operation);
+    }
+    return named.operation;
+  }
+
+  /** What each run names, once read (a read of the run's input each). */
+  readonly #operations = new Map<string, [ThinkSessionId, string]>();
+
+  #operationNamed(runId: string): {
+    operation: [ThinkSessionId, string];
+    read: boolean;
+  } {
     const input = this.#tasks.inputOf(runId);
-    if (input !== undefined && !isOperationRunInput(input)) {
-      const session = (input as { readonly session?: unknown }).session;
-      return [typeof session === "string" ? session : "", runId];
-    }
-    // The harness names its own runs with runIdOf, a JSON pair. A run whose
-    // row is gone is read by its name: a dispatch run's is its request id.
-    try {
-      const pair: unknown = JSON.parse(runId);
-      if (
-        Array.isArray(pair) &&
-        pair.length === 2 &&
-        typeof pair[0] === "string" &&
-        typeof pair[1] === "string"
-      ) {
-        return [pair[0], pair[1]];
+    const read = input !== undefined;
+    const operation = ((): [ThinkSessionId, string] => {
+      if (input !== undefined && !isOperationRunInput(input)) {
+        const session = (input as { readonly session?: unknown }).session;
+        return [typeof session === "string" ? session : "", runId];
       }
-    } catch {
-      // Not a pair: a request id.
-    }
-    return ["", runId];
+      // The harness names its own runs with runIdOf, a JSON pair. A run whose
+      // row is gone is read by its name: a dispatch run's is its request id.
+      try {
+        const pair: unknown = JSON.parse(runId);
+        if (
+          Array.isArray(pair) &&
+          pair.length === 2 &&
+          typeof pair[0] === "string" &&
+          typeof pair[1] === "string"
+        ) {
+          return [pair[0], pair[1]];
+        }
+      } catch {
+        // Not a pair: a request id.
+      }
+      return ["", runId];
+    })();
+    return { operation, read };
   }
 
   #status(record: TaskRecord): ThinkOperationStatus {
@@ -1923,11 +1997,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    */
   async #declareClientTools(
     session: ThinkSessionId,
-    tools?: unknown
+    tools?: unknown,
+    runId?: string
   ): Promise<void> {
     const handle = this.#handle(session);
     if (tools === undefined) {
+      if (this.#chatHostDeps === undefined) return;
       const context = await handle.internal_config(CHAT_REQUEST_CONTEXT_KEY);
+      if (runId !== undefined) this.#contextRead = { runId, context };
       tools = context
         ? (JSON.parse(context) as { readonly clientTools?: unknown })
             .clientTools
@@ -2333,7 +2410,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           },
           this.#chatHost(run, session, operationId, built, placed, live)
         );
-        const body = stored.body ?? (await this.#requestBody(session));
+        const body = stored.body ?? (await this.#requestBody(session, run.id));
         const input: ChatTurnInput = {
           session,
           trigger: placed.trigger,

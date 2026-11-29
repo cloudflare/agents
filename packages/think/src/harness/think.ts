@@ -51,6 +51,7 @@ import {
   agentToolTurnOf,
   carryForwardAgentToolRuns,
   chatDispatch,
+  forgetTab,
   inspectAgentToolTurn,
   liveTurnsOf,
   recordAgentToolProgress,
@@ -5611,6 +5612,15 @@ export class Think<
     };
     const onClose = this.onClose.bind(this);
     this.onClose = async (connection, code, reason, wasClean) => {
+      // The chat's in-memory records of the tab go with it: the stream it
+      // was offered, the resume it waited for.
+      if (!this._cf_connectionTargetsSubAgent(connection)) {
+        const session = this.harness.session().id;
+        forgetTab(
+          this.harness.chatDeps(session, this.#chatHostDeps()),
+          connection.id
+        );
+      }
       if (this._cf_connectionTargetsSubAgent(connection)) {
         return onClose(connection, code, reason, wasClean);
       }
