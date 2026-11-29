@@ -1208,6 +1208,45 @@ describe("onChatRecovery", () => {
     expect(await agentStub.openChatTurnRunsForTest()).toBe(0);
   });
 
+  it("answers the latest question when an earlier version stored later questions behind the cut-off turn's own (F33)", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getTestAgent(room);
+
+    // An earlier version stored the questions of submits it superseded or
+    // merged before their turn ran (`latest`, `merge`, `debounce`), and
+    // kept its queue in memory: after the upgrade the cut-off turn's
+    // question is followed by them, and nothing else answers them.
+    await agentStub.persistMessages([
+      { id: "u-1", role: "user", parts: [{ type: "text", text: "One" }] },
+      { id: "u-2", role: "user", parts: [{ type: "text", text: "Two" }] },
+      { id: "u-3", role: "user", parts: [{ type: "text", text: "Three" }] }
+    ] as ChatMessage[]);
+    await agentStub.insertInterruptedFiber("__cf_internal_chat_turn:req-f33", {
+      __cfAIChatFiberSnapshot: {
+        kind: "ai-chat-turn",
+        version: 1,
+        requestId: "req-f33",
+        continuation: false,
+        latestMessageId: "u-1",
+        latestMessageRole: "user",
+        latestUserMessageId: "u-1",
+        startedAt: Date.now()
+      }
+    });
+    await agentStub.triggerFiberRecovery();
+    await agentStub.waitForIdleForTest();
+
+    // One reply, after the last question.
+    expect(await agentStub.getOnChatMessageCallCount()).toBe(1);
+    const stored = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    expect(stored.map((message) => message.role)).toEqual([
+      "user",
+      "user",
+      "user",
+      "assistant"
+    ]);
+  });
+
   it("should retry a pre-stream interrupted user turn by default", async () => {
     const room = crypto.randomUUID();
     const agentStub = await getTestAgent(room);

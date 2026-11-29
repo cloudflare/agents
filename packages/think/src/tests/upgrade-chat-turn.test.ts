@@ -182,6 +182,43 @@ describe.each(places)(
   }
 );
 
+describe("Think upgraded over a chat turn a release left running with questions queued behind it (F33)", () => {
+  it("answers the latest question: the release's queue was in memory and is gone", async () => {
+    const name = `chat-turn-queue-${crypto.randomUUID()}`;
+    const agent = () =>
+      getAgentByName(
+        env.ThinkUpgradeChatTurnAgent,
+        name
+      ) as unknown as Promise<{
+        leaveReleasedChatTurnForTest(
+          as: "task",
+          finished: boolean,
+          queued: number
+        ): Promise<void>;
+        transcriptForTest(): Promise<string[]>;
+      }>;
+    await (
+      await agent()
+    )
+      .leaveReleasedChatTurnForTest("task", false, 4)
+      .catch(() => {});
+
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).transcriptForTest()).toEqual([
+          "user: asked before the upgrade",
+          "user: queued 1",
+          "user: queued 2",
+          "user: queued 3",
+          "user: queued 4",
+          "assistant: answered after the upgrade"
+        ]);
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+  }, 20_000);
+});
+
 describe("Think upgraded over a chat turn a release left running", () => {
   it("answers the question once, and hands onChatRecovery what the turn stashed", async () => {
     const name = `chat-turn-${crypto.randomUUID()}`;

@@ -88,7 +88,13 @@ export class ThinkUpgradeChatTurnAgent extends Think {
    */
   async leaveReleasedChatTurnForTest(
     as: "task" | "fiber" = "task",
-    finished = false
+    finished = false,
+    /**
+     * Questions sent while the turn ran: the release stored each when it
+     * was sent and kept its queue in memory, so the upgrade finds them in
+     * the transcript with nothing to run them.
+     */
+    queued = 0
   ): Promise<void> {
     if (as === "fiber") return this.#leaveReleasedFiberTurn(finished);
     const question = {
@@ -98,6 +104,13 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     } as UIMessage;
     await this.session.appendMessage(question);
     if (finished) await this.#storeReleasedReply();
+    for (let i = 1; i <= queued; i++) {
+      await this.session.appendMessage({
+        id: `u-queued-${i}`,
+        role: "user",
+        parts: [{ type: "text", text: `queued ${i}` }]
+      } as UIMessage);
+    }
     const now = Date.now();
     await this.ctx.storage.put(
       "__cf_chat_turn_snapshot:chat_n1",
