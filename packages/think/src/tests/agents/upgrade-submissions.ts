@@ -20,7 +20,9 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
    * one still pending with the queue item the release ran it from, and one
    * running with its turn's run. Then the isolate ends.
    */
-  async leaveReleasedSubmissionsForTest(): Promise<void> {
+  async leaveReleasedSubmissionsForTest(
+    as: "task" | "legacy-fiber" = "task"
+  ): Promise<void> {
     const sql = this.ctx.storage.sql;
     sql.exec(`
       CREATE TABLE IF NOT EXISTS cf_think_submissions (
@@ -153,17 +155,49 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       resultStatus: null,
       messageId: null
     });
-    await this.tasks.importRun({
-      runId: "chat_running",
-      definition: "__cf_internal_chat_turn",
-      status: "running",
-      attempt: 1,
-      input: { requestId: "s-running", continuation: false, nonce: "running" },
-      metadata: { requestId: "s-running" },
-      retain: false,
-      createdAt: now - 1_900,
-      startedAt: now - 1_900
-    });
+    if (as === "legacy-fiber") {
+      // As think@0.24.0 kept a sub-agent's running turn: a row in that
+      // release's fiber table. The host's schema version is put back to
+      // the release's, so this version carries the table at the restart.
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS cf_agents_runs (
+          id TEXT PRIMARY KEY NOT NULL,
+          name TEXT NOT NULL,
+          snapshot TEXT,
+          created_at INTEGER NOT NULL,
+          completed_at INTEGER,
+          outcome TEXT,
+          error_message TEXT
+        )`);
+      sql.exec(
+        `INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
+         VALUES ('fiber-running', '__cf_internal_chat_turn:s-running', NULL, ?)`,
+        now - 1_900
+      );
+      const kv = this.ctx.storage.kv;
+      const versions = {
+        ...kv.get<Record<string, number>>("cf_agents:schema_versions")
+      };
+      delete versions[" "];
+      kv.put("cf_agents:schema_versions", versions);
+      kv.put("cf_agents:schema_version", 14);
+    } else {
+      await this.tasks.importRun({
+        runId: "chat_running",
+        definition: "__cf_internal_chat_turn",
+        status: "running",
+        attempt: 1,
+        input: {
+          requestId: "s-running",
+          continuation: false,
+          nonce: "running"
+        },
+        metadata: { requestId: "s-running" },
+        retain: false,
+        createdAt: now - 1_900,
+        startedAt: now - 1_900
+      });
+    }
     // 0.24 queued each pending submission's run under this id, to a method
     // of that release. The method stands in for the seed only: the restart
     // drops it, as the upgrade does.
@@ -201,6 +235,14 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         )
         .toArray().length > 0
     );
+  }
+
+  /** How many rows the release's table still holds; null with no table. */
+  async rowsLeftForTest(): Promise<number | null> {
+    if (!(await this.tableLeftForTest())) return null;
+    return this.ctx.storage.sql
+      .exec("SELECT submission_id FROM cf_think_submissions")
+      .toArray().length;
   }
 
   async queuedItemLeftForTest(): Promise<boolean> {

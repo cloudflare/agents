@@ -1705,10 +1705,18 @@ export class Think<
   ): Promise<boolean> {
     const prefix = `${RELEASED_CHAT_TURN_DEFINITION}:`;
     if (!ctx.name.startsWith(prefix)) return false;
-    await this.#importReleasedTurn(ctx.name.slice(prefix.length), {
-      persisted: ctx.snapshot,
-      createdAt: ctx.createdAt
-    });
+    const requestId = ctx.name.slice(prefix.length);
+    // A submission's turn (the release named it by the submission's id) was
+    // carried with its submission at start, as that submission's operation:
+    // the fiber has nothing more to give.
+    if (
+      !(await this.harness.inspection(this.harness.session().id, requestId))
+    ) {
+      await this.#importReleasedTurn(requestId, {
+        persisted: ctx.snapshot,
+        createdAt: ctx.createdAt
+      });
+    }
     // An agent-tool run that waited for this turn is the turn's run now:
     // what its row held goes onto it, and the row goes.
     await this.#carryReleasedAgentToolRuns();
@@ -1891,12 +1899,8 @@ export class Think<
    */
   async #carryReleasedSubmissions(): Promise<void> {
     const sql = this.ctx.storage.sql;
-    if (!tableExists(sql, "cf_think_submissions")) return;
-    const rows = sql
-      .exec(
-        "SELECT * FROM cf_think_submissions ORDER BY created_at ASC, submission_id ASC"
-      )
-      .toArray() as unknown as LegacySubmissionRow[];
+    const rows = this.#releasedSubmissionRows();
+    if (rows === undefined) return;
     // The running one first: it holds the lane, and the pending ones follow.
     rows.sort(
       (a, b) => Number(b.status === "running") - Number(a.status === "running")
@@ -1929,6 +1933,24 @@ export class Think<
               metadata: metadata as Record<string, TaskJson>
             })
         };
+        // Its turn is a fiber the release left (a sub-agent's shape), taken
+        // up after this start: the submission carries on as that turn, as
+        // with a Tasks run, and the fiber finds it carried.
+        const fiber =
+          !turn &&
+          row.status === "running" &&
+          row.request_id !== null &&
+          this.#releasedFiberTurnWaits(row.request_id);
+        if (fiber && !(await this.#settleReleasedTurn(row.submission_id))) {
+          await this.harness.importInterruptedTurn(session, {
+            operationId: row.submission_id,
+            createdAt: row.created_at,
+            ...(row.started_at !== null && { startedAt: row.started_at }),
+            submission
+          });
+          await this.#dropReleasedSubmission(row.submission_id);
+          continue;
+        }
         if (turn) {
           // Its turn was running: the submission is recovered with it.
           await this.harness.importInterruptedTurn(session, {
@@ -1939,11 +1961,7 @@ export class Think<
             submission
           });
           await this.#dropReleasedChatTurn(turn);
-          sql.exec(
-            "DELETE FROM cf_think_submissions WHERE submission_id = ?",
-            row.submission_id
-          );
-          await this.dequeue(`submission:${row.submission_id}`);
+          await this.#dropReleasedSubmission(row.submission_id);
           continue;
         }
         const applied = row.messages_applied_at !== null;
@@ -1980,13 +1998,34 @@ export class Think<
         );
         continue;
       }
-      sql.exec(
-        "DELETE FROM cf_think_submissions WHERE submission_id = ?",
-        row.submission_id
-      );
-      await this.dequeue(`submission:${row.submission_id}`);
+      await this.#dropReleasedSubmission(row.submission_id);
     }
-    if (failed === 0) sql.exec("DROP TABLE cf_think_submissions");
+    // Only the root drops the table. A facet that dropped a release's
+    // indexed table reset the storage of its whole tree on a deployment
+    // (as the fiber rows' carry found), so in a sub-agent it stays, empty.
+    if (failed === 0 && this.parentPath.length === 0) {
+      sql.exec("DROP TABLE cf_think_submissions");
+    }
+  }
+
+  /** A carried submission's row goes, with the queue item that ran it. */
+  async #dropReleasedSubmission(submissionId: string): Promise<void> {
+    this.ctx.storage.sql.exec(
+      "DELETE FROM cf_think_submissions WHERE submission_id = ?",
+      submissionId
+    );
+    await this.dequeue(`submission:${submissionId}`);
+  }
+
+  /** The submissions a release kept, oldest first; none when no table. */
+  #releasedSubmissionRows(): LegacySubmissionRow[] | undefined {
+    const sql = this.ctx.storage.sql;
+    if (!tableExists(sql, "cf_think_submissions")) return undefined;
+    return sql
+      .exec(
+        "SELECT * FROM cf_think_submissions ORDER BY created_at ASC, submission_id ASC"
+      )
+      .toArray() as unknown as LegacySubmissionRow[];
   }
 
   #onStartDegradations: OnStartDegradation[] = [];
@@ -5696,6 +5735,15 @@ export class Think<
         // A clear drops the client tools the tabs declared, with the chat.
         if (isChatClear(message)) {
           await this.harness.forgetClientTools(session);
+        }
+        // A request the dispatch ended without a run (dropped, or refused)
+        // is forgotten now; one that runs, when it settles.
+        if (
+          request !== undefined &&
+          !(await this.harness.inspection(session, request))
+        ) {
+          this.#webRequests.delete(request);
+          this.#repliesSent.delete(request);
         }
         return;
       }
