@@ -9,12 +9,14 @@ import type { Connection } from "agents";
 import type { UIMessageChunk } from "ai";
 import type { ChatTurnHostObject } from "../capabilities/chat-turn";
 import { backdateTaskWake } from "../capabilities/tasks";
+import { recentChatTerminal } from "../../chat/recent-terminals";
 import {
   type ChatLane,
   answerTool,
   cancelTurn,
   chatDispatch,
   clearChat,
+  endUnstarted,
   forgetTab,
   replayTurn,
   resumeChat,
@@ -388,6 +390,45 @@ describe("chat functions over a minimal host", () => {
       send: (text: string) => sent.push(JSON.parse(text))
     } as unknown as Connection;
   }
+
+  it("ends a request its host settled outside a turn: an error end carries its text and is kept for a tab that comes back", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const sent: Array<Record<string, unknown>> = [];
+      instance.tabs.push(recordingTab("tab-e", sent));
+      endUnstarted(
+        instance.deps,
+        "req-e",
+        "error",
+        undefined,
+        undefined,
+        "boom"
+      );
+      endUnstarted(instance.deps, "req-c", "completed", undefined);
+      expect(sent).toEqual([
+        {
+          type: "cf_agent_use_chat_response",
+          id: "req-e",
+          body: "boom",
+          done: true,
+          outcome: "error",
+          error: true
+        },
+        {
+          type: "cf_agent_use_chat_response",
+          id: "req-c",
+          body: "",
+          done: true,
+          outcome: "completed"
+        }
+      ]);
+      expect(recentChatTerminal(instance.kv, ["req-e"])).toMatchObject({
+        error: true,
+        body: "boom"
+      });
+    });
+  });
 
   it("a parked tab gets its probe id back when it is offered the stream", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());

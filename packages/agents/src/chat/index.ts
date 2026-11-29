@@ -383,6 +383,7 @@ export {
 export {
   cancelTurn,
   chatDispatch,
+  endUnstarted,
   clearChat,
   forgetTab,
   stopAllTurns,
