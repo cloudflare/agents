@@ -2052,15 +2052,6 @@
     }
   },
   {
-    "file": "attachment-consumption.test.ts",
-    "test": "attachment consumption (Phase 5) > delivers known attachments to the channel and skips unknown ones",
-    "reason": "calls the class's private `_renderChannelAttachments` by hand (`renderAttachmentsForTest`)",
-    "successor": {
-      "file": "attachment-consumption.test.ts",
-      "test": "attachment consumption (Phase 5) > delivers a turn's attachments to its channel, skipping the ones it cannot render"
-    }
-  },
-  {
     "file": "media-eviction.test.ts",
     "test": "mediaEviction — aged media leaves the conversation (#1710) > keeps a request that lands while a pass is running",
     "reason": "starts the pass by calling the class's protected `_evictAgedMediaBestEffort()` and appends while it runs",
@@ -2184,15 +2175,6 @@
     "successor": {
       "file": "harness-actions.test.ts",
       "test": "harness-backed Think: actions that need a human > carries a released durable-pause forward: listed, and run once on approve"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > sweeps abandoned pending rows past the TTL but keeps fresh ones",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > deletes settled ledger rows past their retention at start"
     }
   },
   {
@@ -2342,13 +2324,13 @@
   {
     "file": "hooks.test.ts",
     "test": "Think — actions compile into guarded tools > keeps a running action's claim through a sweep, however old",
-    "reason": "the ledger sweep's internals, run by hand through the class's private `_compileActionTools` / `_sweepApprovals`: which rows a sweep deletes or keeps",
-    "mechanicsOnly": "the sweep's row bookkeeping; nothing an app sees beyond replay, which the ledger successors cover (the conductor's decision from the class-only ruling, 29 Nov)"
+    "reason": "the ledger sweep's internals, run by hand through the class's private `_compileActionTools` / `_sweepApprovals`: which rows a sweep deletes or keeps; the sweep's row bookkeeping; nothing an app sees beyond replay, which the ledger successors cover (the conductor's decision from the class-only ruling, 29 Nov)",
+    "mechanicsOnly": true
   },
   {
     "file": "hooks.test.ts",
     "test": "Think — actions compile into guarded tools > sweeps expired action ledger rows without deleting fresh rows",
-    "reason": "the ledger sweep's internals, run by hand through the class's private `_compileActionTools` / `_sweepApprovals`: which rows a sweep deletes or keeps",
-    "mechanicsOnly": "the sweep's row bookkeeping; nothing an app sees beyond replay, which the ledger successors cover (the conductor's decision from the class-only ruling, 29 Nov)"
+    "reason": "the ledger sweep's internals, run by hand through the class's private `_compileActionTools` / `_sweepApprovals`: which rows a sweep deletes or keeps; the sweep's row bookkeeping; nothing an app sees beyond replay, which the ledger successors cover (the conductor's decision from the class-only ruling, 29 Nov)",
+    "mechanicsOnly": true
   }
 ]
