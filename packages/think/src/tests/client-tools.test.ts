@@ -5197,6 +5197,14 @@ describe("Think — stop means stop for continuations", () => {
     expect((await done).at(-1)?.outcome).toBe("aborted");
     await settled(agent);
 
+    // The barrier: turns run in order, so once a request sent after the
+    // stop has ended, a continuation queued behind the stopped reply has
+    // had its turn.
+    await agent.setSlowClientToolStreamMode(false);
+    const after = sendChatRequest(ws, [makeUserMessage("and then?")]);
+    await waitForDoneId(ws, after, 10000);
+    await settled(agent);
+
     // Stop means stop: no continuation turn starts.
     expect(await agent.continuationTurnCountForTest()).toBe(0);
     expect(await agent.pendingContinuationRequestIdForTest()).toBeNull();
