@@ -257,6 +257,7 @@ describe("chatTurnDefinition", () => {
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
       await cutOff(instance, "run-1");
       const exhausted: Array<{ reason: string; attempt: number }> = [];
+      const told: Array<Record<string, unknown>> = [];
       // Two attempts were made before, the last a minute ago, and none has
       // streamed more since the first was counted.
       const counted = new Map<string, unknown>([
@@ -284,6 +285,7 @@ describe("chatTurnDefinition", () => {
             maxAttempts: 2,
             terminalMessage: "Sorry, that did not work.",
             onExhausted: (context) => {
+              told.push(context as unknown as Record<string, unknown>);
               exhausted.push({
                 reason: context.reason,
                 attempt: context.attempt
@@ -306,6 +308,13 @@ describe("chatTurnDefinition", () => {
       expect(exhausted).toEqual([
         { reason: "max_attempts_exceeded", attempt: 3 }
       ]);
+      // The app is told which request, the message its client gets, and
+      // what the turn had streamed.
+      expect(told[0]).toMatchObject({
+        recoveryRootRequestId: "run-1",
+        terminalMessage: "Sorry, that did not work.",
+        partialText: "Hel"
+      });
       expect(
         instance.events.find(
           (event) => event.type === "chat:recovery:exhausted"

@@ -3890,6 +3890,57 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     this.chatRecovery = config;
   }
 
+  /**
+   * A chat turn's run, cut off mid-attempt, that the alarm's memory-limit
+   * breaker then seals. Returns what the app and Tasks were left with.
+   */
+  async sealCutOffTurnForTest(requestId: string): Promise<{
+    exhausted: string[];
+    run: string | null;
+    responses: Array<{ requestId: string; status: string; parts: number }>;
+  }> {
+    const exhausted: string[] = [];
+    this.chatRecovery = {
+      terminalMessage: "Gave up.",
+      onExhausted: (context) => void exhausted.push(context.reason)
+    };
+    await this.tasks.run("__cf_ai_chat_turn", { trigger: "server" } as never, {
+      runId: requestId,
+      lane: "chat",
+      start: "alarm"
+    });
+    this.sql`
+      UPDATE cf_agents_task_runs
+      SET status = 'running', generation = 'dead-isolate', attempt = 2,
+          next_at = ${Date.now() + 60_000}
+      WHERE run_id = ${requestId}
+    `;
+    await this.tasks.onMemoryLimit({
+      sealed: true,
+      executing: {
+        id: `task:${requestId}`,
+        capability: "tasks",
+        fn: "wake",
+        time: Date.now() - 1_000,
+        payload: undefined,
+        retry: { maxAttempts: 1 },
+        singleflight: false,
+        exclusive: false,
+        recoveryLoop: false,
+        createdAt: Math.floor(Date.now() / 1000)
+      }
+    } as never);
+    await this.waitUntilStable({ timeout: 5_000 });
+    return {
+      exhausted,
+      run:
+        this.sql<{ status: string }>`
+          SELECT status FROM cf_agents_task_runs WHERE run_id = ${requestId}
+        `[0]?.status ?? null,
+      responses: this._endedResponses
+    };
+  }
+
   async seedIncidentForTest(incident: {
     incidentId: string;
     requestId: string;
