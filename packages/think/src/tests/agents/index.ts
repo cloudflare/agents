@@ -61,7 +61,8 @@ export {
 } from "./extension-hooks";
 export {
   ThinkMessengerDeliveryTestAgent,
-  ThinkMessengerRouteTestAgent
+  ThinkMessengerRouteTestAgent,
+  ThinkThreadWithoutMessengersTestAgent
 } from "./messengers";
 export { ThinkMcpToolMaterializationAgent } from "./mcp-tool-materialization";
 export {

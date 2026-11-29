@@ -11,6 +11,7 @@ import {
   type AgentContext,
   type Connection,
   type ConnectionContext,
+  type SubAgentClass,
   type WSMessage,
   callable,
   isPlatformTransientError
@@ -81,6 +82,7 @@ import {
   DEFAULT_MESSENGER_CONCURRENCY,
   type MessengerConcurrency,
   type MessengerContext,
+  type MessengerThinkTarget,
   type ThinkMessengers
 } from "../messengers";
 import { resolveChannels } from "../channels";
@@ -1333,7 +1335,14 @@ export class Think<
       kv: this.ctx.storage.kv,
       storage: this.ctx.storage,
       parent: this,
-      concurrency: () => this.messengerConcurrency
+      concurrency: () => this.messengerConcurrency,
+      // A thread's conversation: a sub-agent of this class unless the
+      // resolver names another, as on Think.
+      subAgent: async (agentClass, name) =>
+        (await this.subAgent(
+          (agentClass ?? this.constructor) as SubAgentClass<Think>,
+          name
+        )) as unknown as Required<MessengerThinkTarget>
     });
     if (this.#messengers) {
       this.lifecycle

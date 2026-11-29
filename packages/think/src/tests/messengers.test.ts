@@ -1580,6 +1580,63 @@ describe("think messengers core", () => {
       return agent;
     }
 
+    it('answers each thread in its own conversation (conversation: "thread")', async () => {
+      const name = `threads-${crypto.randomUUID()}`;
+      await sendBurst(name, [
+        { id: "a1", text: "alpha one", threadId: "fake:dm-a" }
+      ]);
+      await sendBurst(name, [
+        { id: "b1", text: "beta one", threadId: "fake:dm-b" }
+      ]);
+      const agent = await sendBurst(name, [
+        { id: "a2", text: "alpha two", threadId: "fake:dm-a" }
+      ]);
+
+      // Each thread is its own sub-agent, named for the thread, as on Think;
+      // the root answers none of them itself.
+      expect(await agent.getRecorded("prompt")).toEqual([]);
+      expect(
+        await agent.getThreadRecordedForTest(
+          "messenger:fake:fake:dm-a",
+          "prompt"
+        )
+      ).toEqual(["alpha one", "alpha two"]);
+      expect(
+        await agent.getThreadRecordedForTest(
+          "messenger:fake:fake:dm-b",
+          "prompt"
+        )
+      ).toEqual(["beta one"]);
+      // A thread's second turn sees its own history and not the other's.
+      expect(
+        (
+          await agent.getThreadRecordedForTest(
+            "messenger:fake:fake:dm-a",
+            "history"
+          )
+        ).at(-1)
+      ).toBe("alpha one|alpha two");
+    });
+
+    it("answers a resolver's target of a class with no messengers, and posts its reply from here", async () => {
+      const agent = await sendBurst(`other-thread-${crypto.randomUUID()}`, [
+        { id: "o1", text: "hello other", threadId: "fake:dm-other" }
+      ]);
+
+      expect(
+        await agent.getOtherThreadRecordedForTest("other:fake:dm-other")
+      ).toEqual(["hello other"]);
+      expect(await agent.getRecorded("prompt")).toEqual([]);
+      // The reply reaches the thread once, through this agent's messenger.
+      const posted = (await agent.getAdapterCalls()).map(
+        (call) => call.content
+      );
+      expect(posted.at(-1)).toBe("Other reply");
+      expect(new Set(await agent.getPostThreadsForTest())).toEqual(
+        new Set(["fake:dm-other"])
+      );
+    });
+
     it("answers a direct-message burst once, with every line in order", async () => {
       const agent = await sendBurst("burst-dm", [
         { id: "b1", text: "summarize the thread", threadId: "fake:dm-burst" },
