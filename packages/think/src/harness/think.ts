@@ -90,10 +90,13 @@ import {
   type UIMessageChunk
 } from "ai";
 import { ThinkModelResolver } from "../model";
+import type { RecoveredReplyPost } from "../messengers/recovered-reply";
+import { releasedReplies, type ReleasedReplies } from "./released-replies";
 import {
   DEFAULT_MESSENGER_CONCURRENCY,
   type MessengerConcurrency,
   type MessengerContext,
+  type MessengerDeliverySurface,
   type MessengerThinkTarget,
   type ThinkMessengers
 } from "../messengers";
@@ -542,6 +545,8 @@ export class Think<
   readonly #chat: ThinkChat;
   /** The messengers from `getMessengers()`, as Chat SDK Channels. */
   readonly #messengers: ThinkMessengerChannels | undefined;
+  /** TEMPORARY (the import): the recovered replies think@0.24.0 kept. */
+  readonly #releasedReplies: ReleasedReplies;
   readonly #handlers: WebSocketHandlers[] = [];
 
   /** The conversation, configured by {@link configureSession}. */
@@ -1407,6 +1412,22 @@ export class Think<
           name
         )) as unknown as Required<MessengerThinkTarget>
     });
+    // TEMPORARY (the import): the recovered replies think@0.24.0 kept, on
+    // the root and in any sub-agent, as Think carries them. A sub-agent
+    // posts through the agent that owns the messenger, as on Think.
+    this.#releasedReplies = releasedReplies({
+      tasks: this.tasks,
+      storage: this.ctx.storage,
+      post: async () => {
+        const parent = this.parentPath.at(-1);
+        const host = parent
+          ? ((await this.parentAgent({
+              name: parent.className
+            } as unknown as SubAgentClass<Think>)) as unknown as Think)
+          : this;
+        return (input) => host._cf_deliverRecoveredMessengerReply(input);
+      }
+    });
     if (this.#messengers) {
       this.lifecycle
         .use(this.#messengers.channels.streams)
@@ -1441,10 +1462,16 @@ export class Think<
       });
       await this.#context.load();
       // As in Think: the channel registry, read at start on the root.
+      // TEMPORARY: remove in the next minor. The recovered replies
+      // think@0.24.0 kept, delivered as deliveries: on the root, and in any
+      // sub-agent, where 0.24 kept them by default.
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => this.#releasedReplies.importAll(),
+        "Messenger replies an earlier version kept were not carried " +
+          "forward on this wake; the next successful wake will carry them."
+      );
       if (this.parentPath.length === 0) {
-        // TEMPORARY: remove in the next minor. The recovered replies
-        // think@0.24.0 kept, delivered as deliveries.
-        await this.#messengers?.importReleasedReplies();
         // Read again at start, once its subclass is set up: the registry
         // is what it answers now.
         const resolved = resolveChannels(
@@ -2767,6 +2794,23 @@ export class Think<
     return {};
   }
 
+  /** The surface `bindActiveDeliverySurface()` bound, while it is bound. */
+  #boundSurface: MessengerDeliverySurface | undefined;
+
+  /**
+   * Bind a messenger reply's delivery surface, as Think does, so a
+   * `deliverNotice` while it is bound posts there. Returns the restore
+   * function; nested binds restore in order. Called by
+   * `deliverMessengerReply`.
+   */
+  bindActiveDeliverySurface(surface: MessengerDeliverySurface): () => void {
+    const previous = this.#boundSurface;
+    this.#boundSurface = surface;
+    return () => {
+      this.#boundSurface = previous;
+    };
+  }
+
   /**
    * Post a notice outside a turn, as Think does: to the web transcript
    * (`"web"`, the default) as an assistant message that starts no turn, or
@@ -2797,7 +2841,8 @@ export class Think<
       channelId,
       registry: this.#channels,
       surface: async () =>
-        this.#messengers?.noticeSurface(channelId, thread) as never,
+        this.#boundSurface ??
+        (this.#messengers?.noticeSurface(channelId, thread) as never),
       addMessages: (messages) => this.addMessages(messages),
       emit: (event) => {
         const emit = this._emit as unknown as (
@@ -4390,7 +4435,11 @@ export class Think<
     this.#stopForCaller(requestId);
   }
 
-  async cancelChat(requestId: string): Promise<void> {
+  /**
+   * Stop one turn by its request id, as Think does. The reason is taken as
+   * on Think; what an agent-tool run reports for it is H11's open row.
+   */
+  async cancelChat(requestId: string, _reason?: string): Promise<void> {
     await this.#stopForCaller(requestId);
   }
 
@@ -4637,10 +4686,24 @@ export class Think<
 
   async #releaseHeldReply(data?: { incidentId?: string }): Promise<void> {
     if (typeof data?.incidentId !== "string") return;
-    await this.#messengers?.releaseReleasedReply(
-      data.incidentId,
-      "interrupted"
-    );
+    await this.#releasedReplies.release(data.incidentId, "interrupted");
+  }
+
+  /**
+   * Post a piece of a recovered messenger reply, for a thread's sub-agent,
+   * as Think does: only the agent that owns the messenger posts it.
+   *
+   * @internal
+   */
+  async _cf_deliverRecoveredMessengerReply(
+    input: RecoveredReplyPost
+  ): Promise<{ chunks: number }> {
+    if (!this.#messengers) {
+      throw new Error(
+        `Cannot deliver a recovered reply for messenger "${input.messengerId}": this agent has no messenger runtime`
+      );
+    }
+    return this.#messengers.deliverRecoveredReply(input);
   }
 
   /**
@@ -4649,7 +4712,7 @@ export class Think<
    * @internal
    */
   async _replayMessengerRecoveryDeliveries(): Promise<void> {
-    await this.#messengers?.importReleasedReplies();
+    await this.#releasedReplies.importAll();
   }
 
   /**
@@ -4662,7 +4725,7 @@ export class Think<
     outcome: "completed" | "interrupted",
     text?: string
   ): Promise<void> {
-    await this.#messengers?.releaseReleasedReply(incidentId, outcome, text);
+    await this.#releasedReplies.release(incidentId, outcome, text);
   }
   async _cfRetryMessengerRecoveryDelivery(): Promise<void> {}
 

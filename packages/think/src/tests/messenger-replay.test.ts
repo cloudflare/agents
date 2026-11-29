@@ -169,4 +169,14 @@ describe("Telegram messenger replies (recorded webhooks)", () => {
       1
     );
   }, 30_000);
+
+  it("posts a notice to the surface deliverMessengerReply binds", async () => {
+    const agent = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      `tg-bound-${crypto.randomUUID()}`
+    );
+    expect(await agent.noticeThroughBoundSurfaceForTest("on its way")).toEqual([
+      "on its way"
+    ]);
+  });
 });

@@ -2050,5 +2050,14 @@
       "file": "chat-recovery-public.test.ts",
       "test": "chat recovery, through public behaviour > finishes a reply a reset cut off in that same message, and a runTurn after it adds one question and one answer"
     }
+  },
+  {
+    "file": "attachment-consumption.test.ts",
+    "test": "attachment consumption (Phase 5) > delivers known attachments to the channel and skips unknown ones",
+    "reason": "calls the class's private `_renderChannelAttachments` by hand (`renderAttachmentsForTest`)",
+    "successor": {
+      "file": "attachment-consumption.test.ts",
+      "test": "attachment consumption (Phase 5) > delivers a turn's attachments to its channel, skipping the ones it cannot render"
+    }
   }
 ]

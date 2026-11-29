@@ -804,6 +804,52 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     return child.getRecorded(kind);
   }
 
+  /** Write `value` under `key` in this object's storage. */
+  async putForTest(key: string, value: unknown): Promise<void> {
+    await this.ctx.storage.put(key, value);
+  }
+
+  /** Write `value` under `key` in thread sub-agent `name`'s storage. */
+  async seedThreadChildForTest(
+    name: string,
+    key: string,
+    value: unknown
+  ): Promise<void> {
+    const child = await this.subAgent(ThinkMessengerDeliveryTestAgent, name);
+    await child.putForTest(key, value);
+  }
+
+  /**
+   * Write `value` under `key` in a resolver's sub-agent `name` of a class
+   * with no messengers.
+   */
+  async seedOtherThreadChildForTest(
+    name: string,
+    key: string,
+    value: unknown
+  ): Promise<void> {
+    const child = await this.subAgent(
+      ThinkThreadWithoutMessengersTestAgent,
+      name
+    );
+    await child.putForTest(key, value);
+  }
+
+  /** Start a resolver's sub-agent `name` of a class with no messengers. */
+  async wakeOtherThreadChildForTest(name: string): Promise<void> {
+    const child = await this.subAgent(
+      ThinkThreadWithoutMessengersTestAgent,
+      name
+    );
+    await child.getPromptsForTest();
+  }
+
+  /** What thread sub-agent `name`'s adapter posted (starting it). */
+  async threadPostsForTest(name: string): Promise<string[]> {
+    const child = await this.subAgent(ThinkMessengerDeliveryTestAgent, name);
+    return (await child.getAdapterCalls()).map((call) => call.content);
+  }
+
   /** What a resolver's sub-agent of another class recorded. */
   async getOtherThreadRecordedForTest(name: string): Promise<string[]> {
     const child = await this.subAgent(
@@ -1101,6 +1147,31 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     ].length;
   }
 
+  /**
+   * A notice to the messenger while a surface is bound, as
+   * `deliverMessengerReply` binds its reply's; returns what it posted.
+   */
+  async noticeThroughBoundSurfaceForTest(text: string): Promise<string[]> {
+    const posts: string[] = [];
+    const restore = this.bindActiveDeliverySurface({
+      post: async (message) => {
+        posts.push(
+          typeof message === "string"
+            ? message
+            : "markdown" in message
+              ? message.markdown
+              : "(stream)"
+        );
+      }
+    });
+    try {
+      await this.deliverNotice(text, { channel: "telegram" });
+    } finally {
+      restore();
+    }
+    return posts;
+  }
+
   /** A notice to a messenger with no thread; returns the error's text. */
   async deliverNoticeWithoutThreadForTest(): Promise<string> {
     try {
@@ -1307,6 +1378,11 @@ export class ThinkMessengerRouteTestAgent extends Think {
  * another class: it declares no messengers, so its parent posts its reply.
  */
 export class ThinkThreadWithoutMessengersTestAgent extends Think {
+  /** Write `value` under `key` in this object's storage. */
+  async putForTest(key: string, value: unknown): Promise<void> {
+    await this.ctx.storage.put(key, value);
+  }
+
   override getModel(): LanguageModel {
     const record = (text: string) =>
       this.ctx.storage.kv.put("prompts", [

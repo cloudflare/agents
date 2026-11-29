@@ -22,23 +22,14 @@ import type { StreamCallback } from "../turn-types";
 import {
   chatSdkChannel,
   deliverToSurfaces,
-  deliveryDefinition,
-  registerDeliverySink,
-  releaseDelivery,
   sendDelivery
 } from "agents/internal";
 import {
-  CHAT_RECOVERY_INCIDENT_KEY_PREFIX,
-  CHAT_RECOVERY_TASK_NAME,
-  type ChatRecoveryIncident
-} from "agents/chat";
-import {
-  migrateLegacyRecoveredReplies,
   RECOVERED_REPLY_SINK,
   recoveredReplyId,
   recoveredReplyOutcome,
-  recoveredReplySink,
-  type RecoveredReplyClaim
+  type RecoveredReplyClaim,
+  type RecoveredReplyPost
 } from "../messengers/recovered-reply";
 import {
   Channels,
@@ -107,20 +98,8 @@ export type ThinkMessengerChannels = {
   channelOf(messageId: string): string | undefined;
   /** The messenger context of user message `messageId`, while its turn runs. */
   contextOf(messageId: string): MessengerContext | undefined;
-  /**
-   * TEMPORARY: remove in the next minor. Deliver the recovered replies
-   * think@0.24.0 kept under `cf_think_messenger_recovery:`. Called at start.
-   */
-  importReleasedReplies(): Promise<void>;
-  /**
-   * TEMPORARY: remove in the next minor. Release the reply held for a
-   * think@0.24.0 recovery incident with its outcome.
-   */
-  releaseReleasedReply(
-    incidentId: string,
-    outcome: "completed" | "interrupted",
-    text?: string
-  ): Promise<void>;
+  /** Post one piece of a recovered reply with this object's messenger. */
+  deliverRecoveredReply(input: RecoveredReplyPost): Promise<{ chunks: number }>;
   /** Where a notice to messenger `id`'s `thread` is posted, if anywhere. */
   noticeSurface(
     id: string,
@@ -482,64 +461,22 @@ export function messengerChannels(options: {
     await options.storage.delete(key);
   });
 
-  // TEMPORARY: remove in the next minor. A recovery job think@0.24.0
-  // queued: that recovery does not run after the move, so the reply held
-  // for its incident is released as interrupted (the apology).
-  options.tasks.register(CHAT_RECOVERY_TASK_NAME, async (input: unknown) => {
-    const incidentId = (input as { data?: { incidentId?: unknown } } | null)
-      ?.data?.incidentId;
-    if (typeof incidentId === "string") {
-      await release(incidentId, "interrupted");
+  // A recovered reply is posted as Think posts it (the sink is the
+  // released-replies module's): the rest of the answer, from its cursor,
+  // the apology, or the empty-response text.
+  /** Post piece `input.chunk` of a recovered reply; how many there are. */
+  async function deliverRecoveredReply(
+    input: RecoveredReplyPost
+  ): Promise<{ chunks: number }> {
+    const definition = definitions.find((d) => d.id === input.messengerId);
+    if (!definition) return { chunks: 0 };
+    const posts = recoveredReplyPosts(definition, input);
+    const post = posts[input.chunk];
+    if (post !== undefined) {
+      await chat().initialize();
+      await definition.adapter.postMessage(input.threadId, post);
     }
-  });
-
-  // A recovered reply is posted as Think posts it: the rest of the answer,
-  // from its cursor, the apology, or the empty-response text. A reply whose
-  // model call was tried again posts through it (`postRetried`), and so do
-  // the replies think@0.24.0 kept (TEMPORARY: that import goes in the next
-  // minor; this sink stays).
-  registerDeliverySink(
-    options.tasks,
-    RECOVERED_REPLY_SINK,
-    recoveredReplySink(async () => async (input) => {
-      const definition = definitions.find((d) => d.id === input.messengerId);
-      if (!definition) return { chunks: 0 };
-      const posts = recoveredReplyPosts(definition, input);
-      const post = posts[input.chunk];
-      if (post !== undefined) {
-        await chat().initialize();
-        await definition.adapter.postMessage(input.threadId, post);
-      }
-      return { chunks: posts.length };
-    })
-  );
-
-  /** Whether a think@0.24.0 recovery incident is over (or never was). */
-  async function incidentGone(incidentId: string): Promise<boolean> {
-    const incident = await options.storage.get<ChatRecoveryIncident>(
-      CHAT_RECOVERY_INCIDENT_KEY_PREFIX + encodeURIComponent(incidentId)
-    );
-    return (
-      !incident ||
-      incident.status === "skipped" ||
-      incident.status === "exhausted"
-    );
-  }
-
-  /** Release the reply held for `incidentId`, as Think releases it. */
-  async function release(
-    incidentId: string,
-    outcome: "completed" | "interrupted",
-    text?: string
-  ): Promise<void> {
-    const id = recoveredReplyId(incidentId);
-    const claim = options.tasks.inputOf<RecoveredReplyClaim>(id);
-    if (!claim) return;
-    await releaseDelivery(
-      options.tasks,
-      id,
-      recoveredReplyOutcome(claim, outcome, text)
-    );
+    return { chunks: posts.length };
   }
 
   /** Drain the thread `asker` names, in the background. */
@@ -749,38 +686,7 @@ export function messengerChannels(options: {
     contextOf(messageId) {
       return options.kv.get<MessengerContext>(contextKey(messageId));
     },
-    async importReleasedReplies() {
-      // As Think moves them: settled ones are delivered; one whose incident
-      // still recovers is held, at once, so a release finds it; the rest
-      // are apologized for.
-      await migrateLegacyRecoveredReplies(
-        options.storage,
-        incidentGone,
-        (id, claim, progress) =>
-          progress.outcome === undefined
-            ? sendDelivery(options.tasks, RECOVERED_REPLY_SINK, id, claim)
-            : sendDelivery(options.tasks, RECOVERED_REPLY_SINK, id, claim, {
-                sentAt: Date.now(),
-                attempts: 0,
-                progress
-              })
-      );
-      // A held reply whose incident is gone: nothing will release it now.
-      const prefix = recoveredReplyId("");
-      for (const held of options.tasks.peekList({
-        definition: deliveryDefinition(RECOVERED_REPLY_SINK),
-        status: ["pending"],
-        parked: true,
-        results: false
-      })) {
-        const incidentId = held.runId.slice(prefix.length);
-        if (await incidentGone(incidentId)) {
-          await release(incidentId, "interrupted");
-        }
-      }
-    },
-    releaseReleasedReply: (incidentId, outcome, text) =>
-      release(incidentId, outcome, text),
+    deliverRecoveredReply,
     noticeSurface(id, thread) {
       const definition = definitions.find((d) => d.id === id);
       if (!definition || thread === undefined) return undefined;
