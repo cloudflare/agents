@@ -749,6 +749,171 @@ describe("Think — actions compile into guarded tools", () => {
     });
   });
 
+  // The ledger through turns, as an app reaches it: each turn, on a cleared
+  // conversation, has the model call the echo action once (call `tc1`).
+  async function ledgerTurn(
+    agent: Awaited<ReturnType<typeof freshToolAgent>>
+  ): Promise<unknown> {
+    await agent.clearMessages();
+    const before = (await agent.getAfterToolCallLog()).length;
+    await agent.testChat("call echo action");
+    const after = await agent.getAfterToolCallLog();
+    expect(after.length).toBe(before + 1);
+    const last = after[after.length - 1]?.outputJson;
+    return last === undefined ? undefined : JSON.parse(last);
+  }
+
+  it("replays a settled action on a later turn without running it again", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-replay-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-key");
+    await agent.setActionIdempotencyKey("turn-replay");
+    expect(await ledgerTurn(agent)).toBe("action echo: hello");
+    expect(await ledgerTurn(agent)).toBe("action echo: hello");
+    expect((await agent.getActionProbe()).count).toBe(1);
+    expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
+      { key: "action:echo:turn-replay", status: "settled" }
+    ]);
+  });
+
+  it("replays a void action as void on a later turn", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-void-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-void");
+    expect(await ledgerTurn(agent)).toBeUndefined();
+    expect(await ledgerTurn(agent)).toBeUndefined();
+    expect((await agent.getActionProbe()).count).toBe(1);
+    expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
+      {
+        status: "settled",
+        result_json: JSON.stringify({ valuePresent: false })
+      }
+    ]);
+  });
+
+  it("replays a capped output on a later turn as it was first answered", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-oversize-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-oversize-output");
+    await agent.setActionIdempotencyKey("turn-oversize");
+    const first = (await ledgerTurn(agent)) as string;
+    expect(first.length).toBeLessThan(25_000);
+    expect(first).toContain("[truncated");
+    expect(await ledgerTurn(agent)).toBe(first);
+    expect((await agent.getActionProbe()).count).toBe(1);
+  });
+
+  it("answers a key conflict on a turn whose input differs from the settled row", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-conflict-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-key");
+    await agent.setActionIdempotencyKey("turn-conflict");
+    await agent.insertActionLedgerRowForTest({
+      key: "action:echo:turn-conflict",
+      status: "settled",
+      input: { message: "different" },
+      output: "action echo: different"
+    });
+    expect(await ledgerTurn(agent)).toEqual({
+      error: {
+        name: "ActionKeyConflict",
+        message:
+          'Idempotency key "action:echo:turn-conflict" for action "echo" was reused with different input. This is a programming error; do not retry.'
+      }
+    });
+    expect((await agent.getActionProbe()).count).toBe(0);
+  });
+
+  it("reclaims a stale pending row on a turn once its lease has passed, and runs it once", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-reclaim-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-key");
+    await agent.setActionIdempotencyKey("turn-reclaim");
+    await agent.setActionLedgerPendingRetryLeaseForTest(50);
+    await agent.insertActionLedgerRowForTest({
+      key: "action:echo:turn-reclaim",
+      status: "pending",
+      updatedAt: Date.now() - 1_000
+    });
+    expect(await ledgerTurn(agent)).toBe("action echo: hello");
+    expect(await ledgerTurn(agent)).toBe("action echo: hello");
+    expect((await agent.getActionProbe()).count).toBe(1);
+    expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
+      { key: "action:echo:turn-reclaim", status: "settled" }
+    ]);
+  });
+
+  it("leaves a stale pending row alone on a turn when the lease is off or the key is a fallback", async () => {
+    const off = await freshToolAgent(
+      `action-ledger-turn-lease-off-${crypto.randomUUID()}`
+    );
+    await off.useEchoActionForTest("ledger-key");
+    await off.setActionIdempotencyKey("turn-lease-off");
+    await off.setActionLedgerPendingRetryLeaseForTest(false);
+    await off.insertActionLedgerRowForTest({
+      key: "action:echo:turn-lease-off",
+      status: "pending",
+      updatedAt: Date.now() - 60_000
+    });
+    expect(await ledgerTurn(off)).toMatchObject({
+      error: { name: "ActionPendingError" }
+    });
+    expect((await off.getActionProbe()).count).toBe(0);
+
+    // No idempotency key: the row is keyed by the call, never reclaimed.
+    const fallback = await freshToolAgent(
+      `action-ledger-turn-fallback-${crypto.randomUUID()}`
+    );
+    await fallback.useEchoActionForTest("default");
+    await fallback.setActionLedgerPendingRetryLeaseForTest(50);
+    await fallback.insertActionLedgerRowForTest({
+      key: "tool:tc1",
+      status: "pending",
+      updatedAt: Date.now() - 1_000
+    });
+    expect(await ledgerTurn(fallback)).toMatchObject({
+      error: { name: "ActionPendingError" }
+    });
+    expect((await fallback.getActionProbe()).count).toBe(0);
+  });
+
+  it("runs a failed action again on a later turn, from a fresh or a reclaimed row", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-throw-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-throw");
+    await agent.setActionIdempotencyKey("turn-throw");
+    await agent.setActionLedgerPendingRetryLeaseForTest(50);
+    await agent.insertActionLedgerRowForTest({
+      key: "action:echo:turn-throw",
+      status: "pending",
+      updatedAt: Date.now() - 1_000
+    });
+    const failed = {
+      error: { name: "Error", message: "ledger action failed" }
+    };
+    expect(await ledgerTurn(agent)).toEqual(failed);
+    expect(await ledgerTurn(agent)).toEqual(failed);
+    expect((await agent.getActionProbe()).count).toBe(2);
+    expect(await agent.listActionLedgerRowsForTest()).toEqual([]);
+  });
+
+  it("keeps no row for an action whose result cannot be stored, on a turn", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-symbol-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-symbol-output");
+    await agent.setActionIdempotencyKey("turn-symbol");
+    await agent.testChat("call echo action");
+    expect((await agent.getActionProbe()).count).toBe(1);
+    expect(await agent.listActionLedgerRowsForTest()).toEqual([]);
+  });
+
   it("records and replays settled action ledger rows", async () => {
     const agent = await freshToolAgent(
       `action-ledger-replay-${crypto.randomUUID()}`

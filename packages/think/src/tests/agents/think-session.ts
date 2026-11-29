@@ -18248,6 +18248,68 @@ export class ThinkMediaEvictionAgent extends Think {
   }
 
   /**
+   * Media an append ages while a pass the agent queued on its own is
+   * running, through public steps only: the pass is held open once it has
+   * read its candidates (the session's stored-path read), the appends land,
+   * then it goes on.
+   * Seeds two aged media rows (their last append queues the pass), then a
+   * third media message and the fillers that age it. Returns the ids every
+   * pass together must evict.
+   */
+  async ageMediaWhileAPassRunsForTest(): Promise<string[]> {
+    this.mediaEviction = { keepRecentMessages: 2, minPartBytes: 10_000 };
+    const session = this.session as unknown as {
+      internal_storedPathRows: (
+        options: Record<string, unknown>
+      ) => Promise<unknown>;
+    };
+    const rows = session.internal_storedPathRows.bind(session);
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered = () => {};
+    const held = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let holding = true;
+    // Held after the pass has read its candidates (its first measured
+    // page), so it cannot see what the appends below add.
+    session.internal_storedPathRows = async (options) => {
+      const page = await rows(options);
+      if (holding && options.measure) {
+        holding = false;
+        entered();
+        await gate;
+      }
+      return page;
+    };
+    await this.seedMediaHistoryForTest("h");
+    await held;
+    await this.appendMessageToHistory({
+      id: "h-late",
+      role: "user",
+      parts: [
+        { type: "text", text: "one more" },
+        {
+          type: "file",
+          mediaType: "image/png",
+          url: `data:image/png;base64,${"C".repeat(BIG_MEDIA_CHARS)}`
+        }
+      ]
+    } as UIMessage);
+    for (let i = 0; i < 4; i++) {
+      await this.appendMessageToHistory({
+        id: `h-late-${i}`,
+        role: i % 2 === 0 ? "assistant" : "user",
+        parts: [{ type: "text", text: `late ${i}` }]
+      } as UIMessage);
+    }
+    release();
+    return ["h0", "h1", "h-late"];
+  }
+
+  /**
    * An append that lands while a pass is running. The pass read its
    * candidates before the append, so it cannot evict what the append aged;
    * the request must survive the pass and run afterwards. Seeds two aged
