@@ -201,6 +201,8 @@ describe("chat recovery, through public behaviour", () => {
     });
 
     expect(result.first.error).toBeUndefined();
+    // The stalled call did begin the internal call, on either Think.
+    expect(await agent.finalAnswerCallsStalledForTest()).toBe(1);
     // Nothing an app keeps had streamed: the hook is handed no partial.
     expect(result.recoveryCalls).toMatchObject([
       { attempt: 1, partialText: "" }
@@ -275,6 +277,12 @@ describe("chat recovery, through public behaviour", () => {
         // The tab is not told of an error: the question is answered.
         expect(done.error).toBeFalsy();
         const messages = await answered(agent);
+        // The first call did stall, and the question was asked again:
+        // the recovery hook was given the retry, with nothing streamed.
+        expect(await agent.recoveryCallsForTest()).toMatchObject([
+          { recoveryKind: "retry", attempt: 1, partialText: "" }
+        ]);
+        expect(await agent.modelStallsLeftForTest()).toBe(0);
         expect(messages.map((message) => message.role)).toEqual([
           "user",
           "assistant"
