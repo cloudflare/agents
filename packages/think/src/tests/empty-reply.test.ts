@@ -361,17 +361,15 @@ async function resetWhileReasoning(stage: "reasoning" | "text-open" | "tool") {
   if (!ws) throw new Error("no socket");
   ws.accept();
   let reasoningDeltas = 0;
+  let textOpened = false;
   ws.addEventListener("message", (event) => {
     const frame = JSON.parse(String(event.data)) as {
       type?: string;
       body?: string;
     };
-    if (
-      frame.type === "cf_agent_use_chat_response" &&
-      frame.body?.includes('"reasoning-delta"')
-    ) {
-      reasoningDeltas++;
-    }
+    if (frame.type !== "cf_agent_use_chat_response") return;
+    if (frame.body?.includes('"reasoning-delta"')) reasoningDeltas++;
+    if (frame.body?.includes('"text-start"')) textOpened = true;
   });
   const userId = crypto.randomUUID();
   ws.send(
@@ -397,6 +395,8 @@ async function resetWhileReasoning(stage: "reasoning" | "text-open" | "tool") {
   await vi.waitFor(
     async () => {
       expect(reasoningDeltas).toBe(REASONING_DELTAS_FOR_TEST);
+      // For "text-open", the tab has seen the text part open.
+      if (stage === "text-open") expect(textOpened).toBe(true);
       if (stage === "tool") {
         expect(await (await agent()).slowToolRunsForTest()).toBe(1);
       }

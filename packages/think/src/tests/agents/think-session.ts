@@ -1894,6 +1894,8 @@ type ChunkHoldForTest = {
   reached: boolean;
   released: Promise<void>;
   open: () => void;
+  /** The final-answer model waits halfway through its call's input. */
+  midInput?: boolean;
 };
 
 export function createDelayedMultiChunkMockModel(
@@ -10992,7 +10994,24 @@ function createFinalAnswerMockModel(
         async start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
           controller.enqueue({ type: "tool-input-start", id, toolName });
-          controller.enqueue({ type: "tool-input-delta", id, delta: input });
+          if (hold?.midInput) {
+            // Half of the arguments, then a wait: the call is incomplete.
+            const half = Math.floor(input.length / 2);
+            controller.enqueue({
+              type: "tool-input-delta",
+              id,
+              delta: input.slice(0, half)
+            });
+            hold.reached = true;
+            await hold.released;
+            controller.enqueue({
+              type: "tool-input-delta",
+              id,
+              delta: input.slice(half)
+            });
+          } else {
+            controller.enqueue({ type: "tool-input-delta", id, delta: input });
+          }
           controller.enqueue({ type: "tool-input-end", id });
           controller.enqueue({
             type: "tool-call",
@@ -11000,7 +11019,7 @@ function createFinalAnswerMockModel(
             toolName,
             input
           });
-          if (hold) {
+          if (hold && !hold.midInput) {
             hold.reached = true;
             await hold.released;
           }
@@ -13742,6 +13761,21 @@ export class ThinkProgrammaticTestAgent extends Think {
       open = resolve;
     });
     this._chunkHold = { after, reached: false, released, open };
+  }
+
+  /** The next final-answer call waits halfway through its arguments. */
+  async holdFinalAnswerMidInputForTest(): Promise<void> {
+    let open = () => {};
+    const released = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    this._chunkHold = {
+      after: 0,
+      reached: false,
+      released,
+      open,
+      midInput: true
+    };
   }
 
   /** Resolve once no turn runs or waits. */

@@ -30,6 +30,7 @@ type ThinkSubmissionTestStub = {
   resetIsolateForTest(): Promise<void>;
   setDelayedChunkResponse(chunks: string[], delayMs: number): Promise<void>;
   holdChunksAfterForTest(after: number): Promise<void>;
+  holdFinalAnswerMidInputForTest(): Promise<void>;
   isChunkStreamHeldForTest(): Promise<boolean>;
   setStallTimeoutForTest(timeoutMs: number): Promise<void>;
   failInBandAfterResetForTest(errorText: string): Promise<void>;
@@ -3613,7 +3614,33 @@ describe("Think durable submissions", () => {
         restarted.waitForSubmissionForTest(id, { timeoutMs: 20_000 })
       ).resolves.toMatchObject({ status: "completed" });
       await tasksIdle(restarted);
-      const events = await restarted.getWorkflowEventsForTest();
+      // Every event sent, before and after the reset: one.
+      const events = await restarted.workflowEventsKeptForTest();
+      expect(events.map((entry) => entry.event.payload)).toEqual([
+        { submissionId: id, status: "completed", output }
+      ]);
+    }, 30_000);
+
+    it("completes a structured submission a reset cut off halfway through its final answer's arguments, with the output, once", async () => {
+      const name = crypto.randomUUID();
+      const agent = await freshAgent(name);
+      const id = "sub-structured-mid-input";
+      await agent.keepFinalAnswerResponseForTest(output);
+      // The final answer's call streams half its arguments, then waits.
+      await agent.holdFinalAnswerMidInputForTest();
+      await agent.testSubmitMessages("Draft the report", {
+        submissionId: id,
+        metadata: structuredMetadata(id)
+      });
+      await chunkStreamHeld(agent);
+      await agent.resetIsolateForTest().catch(() => {});
+      const restarted = await freshAgent(name);
+
+      await expect(
+        restarted.waitForSubmissionForTest(id, { timeoutMs: 20_000 })
+      ).resolves.toMatchObject({ status: "completed" });
+      await tasksIdle(restarted);
+      const events = await restarted.workflowEventsKeptForTest();
       expect(events.map((entry) => entry.event.payload)).toEqual([
         { submissionId: id, status: "completed", output }
       ]);
@@ -3639,7 +3666,8 @@ describe("Think durable submissions", () => {
         restarted.waitForSubmissionForTest(id, { timeoutMs: 20_000 })
       ).resolves.toMatchObject({ status: "completed" });
       await tasksIdle(restarted);
-      const events = await restarted.getWorkflowEventsForTest();
+      // Every event sent, before and after the reset: one.
+      const events = await restarted.workflowEventsKeptForTest();
       expect(events.map((entry) => entry.event.payload)).toEqual([
         { submissionId: id, status: "completed", output }
       ]);

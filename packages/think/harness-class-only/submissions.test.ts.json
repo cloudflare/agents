@@ -305,10 +305,10 @@
   {
     "file": "submissions.test.ts",
     "test": "Think durable submissions > structured turn interrupted mid-stream (#1727) > retries a turn cut off inside its final answer and completes with the output",
-    "reason": "seeds a running structured submission in the class's submission table (`insertSubmissionForTest`) and an interrupted chat fiber, then runs the class's private recovery schedule by hand (`interruptChatTurnForTest`, `runScheduledRecovery…ForTest`); the successor submits a structured workflow prompt, resets the isolate mid-reply and asserts what an app sees after the restart: the submission completes and its workflow gets one event with the output",
+    "reason": "seeds a running structured submission in the class's submission table (`insertSubmissionForTest`) and an interrupted chat fiber, then runs the class's private recovery schedule by hand (`interruptChatTurnForTest`, `runScheduledRecovery…ForTest`); the successor submits a structured workflow prompt whose final-answer call is cut off by a real reset halfway through its arguments, and checks the submission completes with the output and its workflow is told once across the reset",
     "successor": {
       "file": "submissions.test.ts",
-      "test": "Think durable submissions > structured turn interrupted mid-stream (#1727) > completes a structured submission a reset cut off in its final answer, with the output, once"
+      "test": "Think durable submissions > structured turn interrupted mid-stream (#1727) > completes a structured submission a reset cut off halfway through its final answer's arguments, with the output, once"
     }
   },
   {
