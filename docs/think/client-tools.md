@@ -172,7 +172,7 @@ See [Client Tools Continuation](https://github.com/cloudflare/agents/blob/main/d
 
 ## Auto-Continuation
 
-After a client tool result is received, Think can automatically continue the conversation without a new user message. A result sent with `state: "output-error"` is the exception: it is stored, and the turn does not continue. This is the default behavior — when all pending tool results are received, Think starts a new model turn with the tool results in context.
+After a client tool result is received, Think can automatically continue the conversation without a new user message. This is the default behavior — when all pending tool results are received, Think starts a new model turn with the tool results in context. A result sent with `state: "output-error"` does not ask for that continuation itself: when it is the only result, it is stored and the turn does not continue; when another result in the same batch asks to continue, the turn continues with both.
 
 The continuation turn has `continuation: true` in the `TurnContext`, which you can use in `beforeTurn` to adjust model or tool selection:
 
