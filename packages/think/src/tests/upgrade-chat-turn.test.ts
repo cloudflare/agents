@@ -460,6 +460,7 @@ describe.each(places)(
       askAndWaitForTest(text: string): Promise<string>;
       promptsForTest(): Promise<string[][]>;
       compactForTest(): Promise<unknown>;
+      toolOutputsForTest(): Promise<Record<string, unknown>>;
     };
 
     it("keeps the release's two-message reply as stored, and answers and compacts over it", async () => {
@@ -487,6 +488,10 @@ describe.each(places)(
         }
       ];
       expect(await (await reach()).storedShapeForTest()).toEqual(released);
+      // With the result the release recorded.
+      expect(await (await reach()).toolOutputsForTest()).toEqual({
+        "tc-pick": { picked: 42 }
+      });
 
       // A new question is answered with both in its request, in order.
       await (await reach()).askAndWaitForTest("and one more?");
@@ -569,6 +574,10 @@ describe.each(places)(
             ]
           }
         ]);
+        // The stored answer is the one the tab gave.
+        expect(await (await reach()).toolOutputsForTest()).toEqual({
+          "tc-pick": { picked: 7 }
+        });
         // The model was asked once, after the answer.
         expect(await (await reach()).promptsForTest()).toHaveLength(1);
       },

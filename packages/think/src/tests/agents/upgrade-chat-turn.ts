@@ -356,6 +356,19 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     );
   }
 
+  /** The output stored on each tool call, by its call id. */
+  async toolOutputsForTest(): Promise<Record<string, unknown>> {
+    const outputs: Record<string, unknown> = {};
+    for (const message of (await this.session.getHistory()) as UIMessage[]) {
+      for (const part of message.parts) {
+        if ("toolCallId" in part && "output" in part) {
+          outputs[part.toolCallId] = part.output;
+        }
+      }
+    }
+    return outputs;
+  }
+
   /**
    * Compact the conversation, as an app does: a summary over everything
    * but the newest message.
