@@ -2260,5 +2260,29 @@
       "file": "agent-tools.test.ts",
       "test": "Think agent tools > reads a run whose reply ended in an error as error after its child resets"
     }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > realigns a cold live counter when re-attaching after the last stored chunk",
+    "reason": "the class's child-run stream store by hand (`_agentToolRuns.store`, `_replyStreams`, `liveSequences`): the in-memory live sequence counter after a restart",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > forwards a child's chunks to its parent once each, in order, across a reset and re-attach"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > keeps stored numbering across a re-attach after a chunk too large to store",
+    "reason": "the class's child-run stream store by hand (`_agentToolRuns.store`, `_replyStreams`): the store's own numbering past a chunk it could not store; what a parent sees across a re-attach is held by 'forwards a child's chunks to its parent once each, in order, across a reset and re-attach'",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > forwards a chunk broadcast while a cold re-attach drains",
+    "reason": "the class's child-run stream store by hand (`_agentToolRuns.store`, `_replyStreams`, `liveSequences`): a broadcast racing the store's cold drain",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > forwards a child's chunks to its parent once each, in order, across a reset and re-attach"
+    }
   }
 ]

@@ -7819,6 +7819,47 @@ export class ThinkAgentToolParent extends Agent {
     });
   }
 
+  /**
+   * A Think child cut off mid-reply by a reset, followed by the parent to
+   * its end, public steps only. Returns the agent-tool events the parent
+   * broadcast and the child's stored reply text.
+   */
+  async followThinkChildThroughResetForTest(): Promise<{
+    status: string;
+    events: AgentToolEventMessage[];
+    reply: string;
+  }> {
+    this.events = [];
+    const runId = crypto.randomUUID();
+    const child = await this.subAgent(ThinkTestAgent, runId);
+    await child.useSlowModelForTest(["one ", "two ", "three ", "four "], 100);
+    const running = this.runAgentTool(ThinkTestAgent, {
+      runId,
+      parentToolCallId: "think-tool-call",
+      input: "count through a reset",
+      inputPreview: "count through a reset"
+    });
+    const streaming = Date.now() + 5000;
+    while (
+      (await child.getAgentToolChunks(runId)).length === 0 &&
+      Date.now() < streaming
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await child.resetIsolateForTest().catch(() => {});
+    const result = await running;
+    const fresh = await this.subAgent(ThinkTestAgent, runId);
+    const reply = (await fresh.getMessages())
+      .filter((message) => message.role === "assistant")
+      .flatMap((message) =>
+        message.parts.flatMap((part) =>
+          part.type === "text" ? [part.text] : []
+        )
+      )
+      .join("");
+    return { status: result.status, events: this.events, reply };
+  }
+
   /** Set the parent's concurrency cap at runtime (default `Infinity`). */
   async setMaxConcurrentAgentToolsForTest(limit: number): Promise<void> {
     this.maxConcurrentAgentTools = limit;

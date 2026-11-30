@@ -436,6 +436,50 @@ describe("Think agent tools", () => {
     });
   });
 
+  it("forwards a child's chunks to its parent once each, in order, across a reset and re-attach", async () => {
+    const parent = await getAgentByName(
+      env.ThinkAgentToolParent,
+      crypto.randomUUID()
+    );
+    const out = await (
+      parent as unknown as {
+        followThinkChildThroughResetForTest(): Promise<{
+          status: string;
+          events: Array<{
+            sequence: number;
+            event: { kind: string; body?: string };
+          }>;
+          reply: string;
+        }>;
+      }
+    ).followThinkChildThroughResetForTest();
+    expect(out.status).toBe("completed");
+    // Every event once, in order: no chunk is lost to, or repeated by, the
+    // re-attach after the reset.
+    expect(out.events.map((event) => event.sequence)).toEqual(
+      out.events.map((_event, index) => index)
+    );
+    // The recovered reply the child stored is what the parent forwarded,
+    // delta by delta, after the reply's last start.
+    const bodies = out.events
+      .filter((event) => event.event.kind === "chunk")
+      .map(
+        (event) =>
+          JSON.parse(event.event.body ?? "{}") as {
+            type?: string;
+            delta?: string;
+          }
+      );
+    const lastStart = bodies.map((body) => body.type).lastIndexOf("start");
+    const forwarded = bodies
+      .slice(lastStart)
+      .filter((body) => body.type === "text-delta")
+      .map((body) => body.delta)
+      .join("");
+    expect(out.reply).not.toBe("");
+    expect(forwarded).toBe(out.reply);
+  }, 30_000);
+
   it("waits for a run whose child isolate reset, and returns the status the child's recovery reached", async () => {
     const parent = await getAgentByName(
       env.ThinkAgentToolParent,
