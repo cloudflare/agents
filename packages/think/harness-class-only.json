@@ -2602,5 +2602,68 @@
       "file": "eviction-recovery.test.ts",
       "test": "Think chat recovery after forced Durable Object eviction > after the isolate is lost mid-reply, the next start continues the reply once, from what was stored"
     }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > { continue: false } surfaces a terminal error on reconnect",
+    "reason": "seeds the class's interrupted stream and chat-turn fiber rows (`insertInterruptedStream`, `insertInterruptedFiber`) as a stand-in for a reset and runs its fiber recovery by hand (`triggerFiberRecovery`); the released fiber row itself has its upgrade test. The successor cuts the turn with a real reset and asserts what an app sees: a tab that reconnects after onChatRecovery says continue: false is told the turn ended in an error",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > onChatRecovery's answer after a reset > tells a tab that reconnects after onChatRecovery says continue: false that the turn ended in an error"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > continues a cut-off turn whose stream a reconnecting tab closed before recovery ran",
+    "reason": "seeds the class's interrupted stream and chat-turn fiber rows (`insertInterruptedStream`, `insertInterruptedFiber`) as a stand-in for a reset and runs its fiber recovery by hand (`triggerFiberRecovery`); the released fiber row itself has its upgrade test. The successor cuts the turn with a real reset and asserts what an app sees: a reply whose stream a reconnecting tab closed before the recovery decided is still continued",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > continues a reset-cut reply whose stream a reconnecting tab closed before the recovery decided"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > a progressing turn survives past the old wall-clock ceiling (rfc-chat-recovery-work-budget)",
+    "reason": "credits progress on the class's recovery engine by hand (`creditProgress`, its progress marker); the successor asserts what an app sees: a turn whose resets keep making progress is recovered past the no-progress window and answered",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > the recovery budget > keeps recovering a turn that makes progress past the no-progress window, then answers"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > PARKS a continuation (no reschedule, no budget spent) while a CLIENT interaction is pending",
+    "reason": "drives the class's recovery engine by hand (`_chatRecoveryEngine`, a seeded incident and its running submission); on the harness-backed Think a recovery is the turn's own next attempt (arch ruling (std theme f, 6238)). The successor cuts the turn with a real reset and asserts what an app sees: a turn waiting on the client's tool answer across a reset gives nothing up and finishes once the answer comes",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > waits for the client's tool answer after a reset, giving nothing up, then finishes the reply"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > PARKS a pre-stream retry (no reschedule, no budget spent) while a CLIENT interaction is pending",
+    "reason": "drives the class's recovery engine by hand (`_chatRecoveryEngine`, a seeded incident and its running submission); on the harness-backed Think a recovery is the turn's own next attempt (arch ruling (std theme f, 6238)). The successor cuts the turn with a real reset and asserts what an app sees: a turn waiting on the client's tool answer across a reset gives nothing up and finishes once the answer comes",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > waits for the client's tool answer after a reset, giving nothing up, then finishes the reply"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > does NOT seal on no-progress while a CLIENT interaction is pending (HITL turn waiting on the human)",
+    "reason": "drives the class's recovery engine by hand (`_chatRecoveryEngine`: a seeded incident, its request context and client tools set on private fields); on the harness-backed Think a recovery is the turn's own next attempt (arch ruling (std theme f, 6238)). The successor cuts the turn with a real reset and asserts what an app sees: a turn waiting on the client's tool answer across a reset gives nothing up and finishes once the answer comes",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > waits for the client's tool answer after a reset, giving nothing up, then finishes the reply"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > does NOT seal a client-tool HITL turn re-detected on a fresh wake before onStart restores client tools (hibernation ordering)",
+    "reason": "drives the class's recovery engine by hand (`_chatRecoveryEngine`: a seeded incident, its request context and client tools set on private fields); on the harness-backed Think a recovery is the turn's own next attempt (arch ruling (std theme f, 6238)). The successor cuts the turn with a real reset and asserts what an app sees: after a reset (a fresh wake) a turn waiting on the client's tool answer gives nothing up and finishes once the answer comes",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > waits for the client's tool answer after a reset, giving nothing up, then finishes the reply"
+    }
   }
 ]
