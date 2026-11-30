@@ -1041,12 +1041,21 @@ describe("Think — auto-continuation", () => {
           part.state === "output-available"
       );
     });
+    // Or in the continuation's own stream, as the tool's output chunk.
+    const outputChunkFrame = continuationFrames.find(
+      (frame) =>
+        frame.type === MSG_CHAT_RESPONSE &&
+        typeof frame.body === "string" &&
+        frame.body.includes('"tool-output-available"') &&
+        frame.body.includes("tc-server-approval-1")
+    );
     const continuationComplete = continuationFrames.find(
       (frame) => frame.type === MSG_CHAT_RESPONSE && frame.done === true
     );
 
     expect(await agent.getServerApprovalToolExecutions()).toBe(1);
-    expect(outputUpdateFrame).toBeDefined();
+    // The tab is shown the tool's output before the turn ends.
+    expect(outputUpdateFrame ?? outputChunkFrame).toBeDefined();
     expect(continuationComplete?.continuation).toBe(true);
 
     const messages = (await agent.getMessages()) as UIMessage[];
@@ -5249,6 +5258,77 @@ describe("Think — the continuation turn", () => {
     await closeWS(ws);
     return turns;
   }
+
+  /**
+   * The same through public steps only: two client tool calls wait, the
+   * first answer asks to continue (its continuation waits on the sibling),
+   * the app stops everything, then the sibling answers.
+   */
+  async function stopAllThenAnswerSibling(siblingContinues: boolean) {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    await agent.persistToolCallMessage([
+      makeUserMessage("use two tools"),
+      {
+        id: "assistant-pair",
+        role: "assistant",
+        parts: ["tc-a", "tc-b"].map((toolCallId) => ({
+          type: "tool-client_action",
+          toolCallId,
+          toolName: "client_action",
+          state: "input-available",
+          input: {}
+        }))
+      } as unknown as UIMessage
+    ]);
+    const result = (toolCallId: string, autoContinue: boolean) =>
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId,
+        toolName: "client_action",
+        output: "done",
+        autoContinue
+      });
+    ws.send(result("tc-a", true));
+    await handled(agent, MSG_TOOL_RESULT);
+    await agent.cancelAllChats();
+
+    const done = siblingContinues ? waitForDone(ws, 15000) : null;
+    ws.send(result("tc-b", siblingContinues));
+    await handled(agent, MSG_TOOL_RESULT, 2);
+    await done;
+    await settled(agent);
+    const turns = await agent.continuationTurnCountForTest();
+    const stored = (await agent.getMessages()) as UIMessage[];
+    await closeWS(ws);
+    return {
+      turns,
+      // Both answers are stored, whatever continued.
+      answered: stored
+        .flatMap((message) => message.parts)
+        .filter(
+          (part) =>
+            "state" in part &&
+            (part as { state?: string }).state === "output-available"
+        ).length
+    };
+  }
+
+  it("a stop of everything drops a continuation waiting on a sibling: the sibling's answer alone does not continue", async () => {
+    expect(await stopAllThenAnswerSibling(false)).toEqual({
+      turns: 0,
+      answered: 2
+    });
+  });
+
+  it("a stop of everything drops a continuation waiting on a sibling: the sibling's own opt-in continues once", async () => {
+    expect(await stopAllThenAnswerSibling(true)).toEqual({
+      turns: 1,
+      answered: 2
+    });
+  });
 
   it("a stop for a continuation parked on a sibling drops it: the sibling's result alone does not continue", async () => {
     expect(await stopParkedContinuation(false)).toBe(0);
