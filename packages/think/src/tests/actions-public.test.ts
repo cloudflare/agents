@@ -1,0 +1,225 @@
+import { env } from "cloudflare:workers";
+import { getAgentByName } from "agents";
+import { describe, expect, it } from "vitest";
+import type { PendingApproval } from "../think";
+
+type ActionsStub = {
+  say(text: string): Promise<void>;
+  loseConnectionsForTest(count: number): Promise<void>;
+  failWithProvider503ForTest(count: number): Promise<void>;
+  modelCallsForTest(): Promise<number>;
+  classifyErrorsAsForTest(
+    as: "fatal" | "transient" | "rate_limit"
+  ): Promise<void>;
+  seedReleasedPauseForTest(amount: number): Promise<string>;
+  charged(): Promise<number>;
+  toolStates(): Promise<string[]>;
+  lastText(): Promise<string>;
+  resetForTest(): Promise<void>;
+  grantForTest(permissions: string[] | undefined): Promise<void>;
+  toolOutputs(): Promise<unknown[]>;
+  rewriteForTest(amount: number): Promise<void>;
+  sweepSettledForTest(): Promise<void>;
+  ledgerRowsForTest(): Promise<number>;
+  attachmentsForTest(requestId?: string): Promise<unknown[]>;
+  pendingApprovals(executionId?: string): Promise<PendingApproval[]>;
+  approveExecution(executionId: string): Promise<unknown>;
+  grantContext(): Promise<
+    { trigger: string | null; hasSignal: boolean } | undefined
+  >;
+  failModelForTest(): Promise<void>;
+  holdModelForTest(): Promise<void>;
+  modelEnteredForTest(): Promise<boolean>;
+  releaseModelForTest(): Promise<void>;
+  idleForTest(): Promise<boolean>;
+  abortAllRequests(): Promise<void>;
+  rejectExecution(
+    executionId: string,
+    reason?: string,
+    options?: { autoContinue?: boolean }
+  ): Promise<unknown>;
+};
+
+async function agent(name = crypto.randomUUID()): Promise<ActionsStub> {
+  return (await getAgentByName(
+    env.ThinkActionsAgent,
+    name
+  )) as unknown as ActionsStub;
+}
+
+describe("Think: actions that need a human, through its turns", () => {
+  it("parks a durable-pause call from a turn, runs nothing while it waits, and lists it with its descriptor", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    expect(await think.charged()).toBe(0);
+    const pending = await think.pendingApprovals();
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({
+      executionId: expect.any(String),
+      descriptor: {
+        action: "pauseCharge",
+        summary: "Charge the card after a human approves",
+        input: { amount: 5 },
+        kind: "durable-pause"
+      }
+    });
+  });
+
+  it("runs a parked durable-pause call once on approve, and a second approve runs nothing", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+
+    await think.approveExecution(pending.executionId);
+    expect(await think.charged()).toBe(1);
+    expect(await think.pendingApprovals()).toEqual([]);
+
+    expect(await think.approveExecution(pending.executionId)).toMatchObject({
+      status: "error"
+    });
+    expect(await think.charged()).toBe(1);
+  });
+
+  it("runs nothing for a parked durable-pause call that is rejected, and leaves nothing pending", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+
+    expect(
+      await think.rejectExecution(pending.executionId, "too much")
+    ).toMatchObject({
+      status: "rejected",
+      executionId: pending.executionId,
+      reason: "too much"
+    });
+    expect(await think.charged()).toBe(0);
+    expect(await think.pendingApprovals()).toEqual([]);
+    // Approving after the rejection runs nothing either.
+    expect(await think.approveExecution(pending.executionId)).toMatchObject({
+      status: "error"
+    });
+    expect(await think.charged()).toBe(0);
+  });
+
+  it("runs a parked durable-pause call once when two approvals race", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+
+    await Promise.all([
+      think.approveExecution(pending.executionId),
+      think.approveExecution(pending.executionId)
+    ]);
+    expect(await think.charged()).toBe(1);
+    expect(await think.pendingApprovals()).toEqual([]);
+  });
+
+  it("gives two racing rejections the reason of the one that was applied", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+
+    const answers = (await Promise.all([
+      think.rejectExecution(pending.executionId, "first reason"),
+      think.rejectExecution(pending.executionId, "second reason")
+    ])) as Array<{ status?: string; reason?: string }>;
+
+    const rejected = answers.filter((answer) => answer.status === "rejected");
+    expect(rejected.length).toBeGreaterThanOrEqual(1);
+    const applied = rejected[0].reason;
+    expect(["first reason", "second reason"]).toContain(applied);
+    for (const answer of rejected) expect(answer.reason).toBe(applied);
+  });
+
+  it("reports the reason of the rejection that was applied", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+
+    const answer = await think.rejectExecution(pending.executionId, "too much");
+    expect(answer).toMatchObject({ status: "rejected", reason: "too much" });
+  });
+
+  it("tells authorizeTurn what started the turn, and gives it the turn's signal", async () => {
+    const think = await agent();
+    await think.say("charge 5");
+    expect(await think.grantContext()).toEqual({
+      trigger: "rpc",
+      hasSignal: true
+    });
+  });
+
+  it("refuses an action whose permission the turn was not granted, without asking", async () => {
+    const think = await agent();
+    await think.grantForTest([]);
+    await think.say("charge 5");
+    expect(await think.pendingApprovals()).toEqual([]);
+    expect(await think.charged()).toBe(0);
+    expect(await think.toolOutputs()).toEqual([
+      expect.objectContaining({
+        error: expect.objectContaining({
+          name: "ActionAuthorizationError",
+          permissions: ["billing:charge"]
+        })
+      })
+    ]);
+  });
+
+  it("carries a released durable-pause forward: listed, and run once on approve", async () => {
+    const think = await agent();
+    const executionId = await think.seedReleasedPauseForTest(7);
+
+    const [pending] = await think.pendingApprovals();
+    expect(pending).toMatchObject({
+      executionId,
+      descriptor: { action: "pauseCharge", kind: "durable-pause" }
+    });
+    expect(await think.approveExecution(executionId)).toEqual({ charged: 7 });
+    expect(await think.charged()).toBe(1);
+    expect(await think.pendingApprovals()).toEqual([]);
+  });
+
+  it("carries a released durable-pause forward: a rejection runs nothing", async () => {
+    const think = await agent();
+    const executionId = await think.seedReleasedPauseForTest(7);
+
+    expect(await think.rejectExecution(executionId, "no")).toMatchObject({
+      status: "rejected",
+      executionId
+    });
+    expect(await think.charged()).toBe(0);
+    expect(await think.pendingApprovals()).toEqual([]);
+  });
+
+  it("lists permissions computed from the input, also after a restart", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.say("pause and charge 5");
+    const [before] = await think.pendingApprovals();
+    expect(before.descriptor.permissions).toEqual(["billing:charge:5"]);
+    await think.resetForTest().catch(() => {});
+    const [after] = await (await agent(name)).pendingApprovals();
+    expect(after.descriptor.permissions).toEqual(["billing:charge:5"]);
+  });
+
+  it("keeps the reply attachments an action recorded in its turn", async () => {
+    const think = await agent();
+    await think.say("send a receipt for 5");
+    expect(await think.attachmentsForTest()).toEqual([
+      { type: "receipt", amount: 5 }
+    ]);
+    expect(await think.attachmentsForTest("another-turn")).toEqual([]);
+  });
+});
+
+describe("Think: a lost connection to the model, through its turns", () => {
+  it("ends the turn when classifyChatError says fatal", async () => {
+    const stub = await agent();
+    await stub.classifyErrorsAsForTest("fatal");
+    await stub.loseConnectionsForTest(1);
+    const before = await stub.modelCallsForTest();
+    await stub.say("send a receipt");
+    expect((await stub.modelCallsForTest()) - before).toBe(1);
+    expect(await stub.toolStates()).toEqual([]);
+  });
+});

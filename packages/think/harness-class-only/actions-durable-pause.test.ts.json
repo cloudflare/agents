@@ -1,0 +1,65 @@
+[
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > parks for approval without running the side effect",
+    "reason": "parks the call by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending row (`listActionPendingForTest`); the successor parks it from a real turn and asserts what an app sees: nothing runs while it waits, and it is listed for approval",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > parks a durable-pause call from a turn, runs nothing while it waits, and lists it with its descriptor"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > lists the parked action via pendingApprovals with its descriptor",
+    "reason": "parks the call by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending row (`listActionPendingForTest`); the successor parks it from a real turn and asserts what an app sees: pendingApprovals lists it with its action, summary, input and kind",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > parks a durable-pause call from a turn, runs nothing while it waits, and lists it with its descriptor"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > runs the action exactly once on approve and clears the pending row",
+    "reason": "parks the call by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending row (`listActionPendingForTest`); the successor parks it from a real turn and asserts what an app sees: approving runs it once and leaves nothing pending",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > runs a parked durable-pause call once on approve, and a second approve runs nothing"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > errors on a second approve and never double-executes (claim-by-delete)",
+    "reason": "parks the call by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending row (`listActionPendingForTest`); the successor parks it from a real turn and asserts what an app sees: a second approve answers an error and runs nothing",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > runs a parked durable-pause call once on approve, and a second approve runs nothing"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > rejects without running the action and clears the pending row",
+    "reason": "parks the call by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending row (`listActionPendingForTest`); the successor parks it from a real turn and asserts what an app sees: rejecting runs nothing, answers rejected with the reason, and leaves nothing pending",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > runs nothing for a parked durable-pause call that is rejected, and leaves nothing pending"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > errors on approve-after-reject",
+    "reason": "parks the call by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending row (`listActionPendingForTest`); the successor parks it from a real turn and asserts what an app sees: approving after a rejection answers an error and runs nothing",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > runs nothing for a parked durable-pause call that is rejected, and leaves nothing pending"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > picks a single winner under concurrent approves",
+    "reason": "parks the call by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending row (`listActionPendingForTest`); the successor parks it from a real turn and asserts what an app sees: two racing approvals run it once",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > runs a parked durable-pause call once when two approvals race"
+    }
+  }
+]
