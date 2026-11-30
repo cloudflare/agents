@@ -1208,6 +1208,60 @@ function toolInputHangsModelForTest(
   } as unknown as LanguageModel;
 }
 
+/**
+ * Asks the server's `slowTool` until its result (or its interruption) is in
+ * the prompt; then answers "Continued response.".
+ */
+function slowToolThenAnswerModelForTest(): LanguageModel {
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "mock-slow-tool-then-answer",
+    supportedUrls: {},
+    doGenerate() {
+      throw new Error("doGenerate not implemented in mock");
+    },
+    async doStream(options: { prompt?: Array<{ role: string }> }) {
+      const answered = (options.prompt ?? []).some(
+        (message) => message.role === "tool"
+      );
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          if (!answered) {
+            controller.enqueue({
+              type: "tool-call",
+              toolCallId: "tc-slow-tool",
+              toolName: "slowTool",
+              input: JSON.stringify({})
+            });
+            controller.enqueue({
+              type: "finish",
+              finishReason: "tool-calls",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }
+            });
+          } else {
+            controller.enqueue({ type: "text-start", id: "t-after" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "t-after",
+              delta: "Continued response."
+            });
+            controller.enqueue({ type: "text-end", id: "t-after" });
+            controller.enqueue({
+              type: "finish",
+              finishReason: "stop",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }
+            });
+          }
+          controller.close();
+        }
+      });
+      return { stream };
+    }
+  } as unknown as LanguageModel;
+}
+
 function clientToolThenSlowAnswerModelForTest(delayMs: number): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -2069,6 +2123,8 @@ const SLOW_CONTINUATION_MODEL_KEY = "test:slow-continuation-model";
 const SERVER_TOOL_THEN_SLOW_KEY = "test:server-tool-then-slow-model";
 const TOOL_INPUT_HANGS_KEY = "test:tool-input-hangs-model";
 const TOOL_INPUT_STARTED_KEY = "test:tool-input-started";
+const TOOL_HANGS_KEY = "test:server-tool-hangs";
+const TOOL_RUNS_KEY = "test:server-tool-runs";
 /** Where a test keeps a model that never answers, across resets. */
 const HANG_MODEL_KEY = "test:hang-model";
 /** Where a test keeps a slow model across resets: chunks and delay. */
@@ -4740,7 +4796,36 @@ export class ThinkTestAgent extends Think {
     return this.ctx.storage.kv.get<boolean>(TOOL_INPUT_STARTED_KEY) === true;
   }
 
+  /**
+   * From now on, across resets: the model calls the server's `slowTool`,
+   * which never returns, then answers once the call is settled.
+   */
+  async callToolThatHangsForTest(): Promise<void> {
+    this.ctx.storage.kv.put(TOOL_HANGS_KEY, true);
+  }
+
+  /** How many times `slowTool`'s execute has started, across resets. */
+  async slowToolRunsForTest(): Promise<number> {
+    return this.ctx.storage.kv.get<number>(TOOL_RUNS_KEY) ?? 0;
+  }
+
   override getTools(): ToolSet {
+    if (this.ctx.storage.kv.get<boolean>(TOOL_HANGS_KEY)) {
+      return {
+        ...super.getTools(),
+        slowTool: tool({
+          description: "Never returns",
+          inputSchema: z.object({}),
+          execute: async () => {
+            this.ctx.storage.kv.put(
+              TOOL_RUNS_KEY,
+              (this.ctx.storage.kv.get<number>(TOOL_RUNS_KEY) ?? 0) + 1
+            );
+            await new Promise<never>(() => {});
+          }
+        })
+      };
+    }
     if (
       !this.ctx.storage.kv.get<boolean>(SERVER_TOOL_THEN_SLOW_KEY) &&
       !this.ctx.storage.kv.get<boolean>(TOOL_INPUT_HANGS_KEY)
@@ -7600,6 +7685,9 @@ export class ThinkTestAgent extends Think {
     }
     if (this.ctx.storage.kv.get<boolean>(SERVER_TOOL_THEN_SLOW_KEY)) {
       return serverToolThenSlowAnswerModelForTest(150);
+    }
+    if (this.ctx.storage.kv.get<boolean>(TOOL_HANGS_KEY)) {
+      return slowToolThenAnswerModelForTest();
     }
     if (this.ctx.storage.kv.get<boolean>(TOOL_INPUT_HANGS_KEY)) {
       return toolInputHangsModelForTest(

@@ -5086,6 +5086,68 @@ describe("Think — onChatRecovery", () => {
     expect(afterToolOutputCount).toBeGreaterThan(bufferedTextCount);
   });
 
+  it("keeps a record of a server tool call a reset cut off while it ran, and does not run it again", async () => {
+    const room = `tool-run-cut-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkTestAgent, room);
+    await (await agent()).callToolThatHangsForTest();
+    const ws = await connectThinkTestAgentWS(room);
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: crypto.randomUUID(),
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: crypto.randomUUID(),
+                role: "user",
+                parts: [{ type: "text", text: "run the slow tool" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    // The tool is running, and nothing more is streamed while it runs.
+    await vi.waitFor(
+      async () => expect(await (await agent()).slowToolRunsForTest()).toBe(1),
+      { timeout: 10_000, interval: 20 }
+    );
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+    ws.close();
+
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).lastAssistantTextForTest()).toContain(
+          "Continued response."
+        ),
+      { timeout: 20_000, interval: 100 }
+    );
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).stableWithinForTest(1_000)).toBe(true),
+      { timeout: 20_000, interval: 100 }
+    );
+    const messages = (await (await agent()).getMessages()) as UIMessage[];
+    // The call was stored before the tool ran, so the reset left a record
+    // of it: settled as interrupted, once.
+    const calls = messages
+      .flatMap((message) => message.parts)
+      .filter((part) => part.type === "tool-slowTool") as Array<{
+      toolCallId?: string;
+      state?: string;
+    }>;
+    expect(calls).toEqual([
+      expect.objectContaining({
+        toolCallId: "tc-slow-tool",
+        state: "output-error"
+      })
+    ]);
+    // Not run again by the recovery.
+    expect(await (await agent()).slowToolRunsForTest()).toBe(1);
+  }, 40_000);
+
   it("stores a tool call before the tool runs, so a reset mid-run leaves a record of it", async () => {
     const agent = await freshRecoveryAgent("tool-call-durability");
 

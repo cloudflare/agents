@@ -2758,5 +2758,14 @@
       "file": "think-session.test.ts",
       "test": "Think — onChatRecovery > settles a tool call a reset cut off mid-input and answers on (#1781)"
     }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > stores a tool call before the tool runs, so a reset mid-run leaves a record of it",
+    "reason": "reads the class's reply-stream buffer and its stored chunk counts around a tool's `execute` (`probeToolCallDurabilityForTest`); the successor resets the isolate while a real server tool runs and asserts what an app sees: the stored reply keeps that call, settled as interrupted, once, and the recovery does not run the tool again",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatRecovery > keeps a record of a server tool call a reset cut off while it ran, and does not run it again"
+    }
   }
 ]
