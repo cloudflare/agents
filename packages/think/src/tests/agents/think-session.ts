@@ -3522,7 +3522,12 @@ export class ThinkTestAgent extends Think {
       return continuation ? { ...stamp, ...continuationMetadata } : stamp;
     };
     try {
-      const result = await this.testChatWithStallThenRecover(3, 50);
+      // The watchdog is well above the time a loaded machine takes to
+      // deliver the first chunks: a stall that fires before them is a retry
+      // of the question, not the continuation this test is about.
+      const result = await this.testChatWithStallThenRecover(3, 500);
+      // The continuation has ended before its writer calls are read.
+      await this.waitUntilStable({ timeout: 8_000 });
       const assistant = (await this.getMessages()).filter(
         (message) => message.role === "assistant"
       );
