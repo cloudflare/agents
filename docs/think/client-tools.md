@@ -26,10 +26,10 @@ const tools = {
     parameters: { type: "object" as const, properties: {} },
     execute: async () => Intl.DateTimeFormat().resolvedOptions().timeZone
   },
-  getClipboard: {
-    description: "Read text from the user's clipboard",
+  getUserLanguage: {
+    description: "Get the language the user's browser is set to",
     parameters: { type: "object" as const, properties: {} },
-    execute: async () => navigator.clipboard.readText()
+    execute: async () => navigator.language
   }
 };
 
@@ -52,7 +52,7 @@ function Chat() {
 }
 ```
 
-The `parameters` field is a JSON Schema object describing the tool's input. A tool without an `execute` is not sent, so the model cannot call it. `useAgentChat` does not run `execute` by itself: without an `onToolCall` that answers the call, the turn waits for a result.
+The `parameters` field is a JSON Schema object describing the tool's input. A tool in `tools` without an `execute` is not sent. A tool the server declares in `getTools()` without an `execute` still reaches the client: its calls come to `onToolCall` the same way. `useAgentChat` does not run `execute` by itself: without an `onToolCall` that answers the call, the turn waits for a result. A tool that reads something private, such as the clipboard, should ask the user in `onToolCall` before it runs, or be an approval tool (see [Tool Approval](#tool-approval)).
 
 ## Client Tools over the Sub-Agent RPC `chat()` Path
 
