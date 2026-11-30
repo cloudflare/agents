@@ -1581,6 +1581,49 @@ describe("onChatRecovery", () => {
     expect(request.join("\n")).not.toContain("Continue your previous response");
   });
 
+  it("ends in the continue message when the reply ends in a tool the provider ran itself", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getTestAgent(room);
+    await agentStub.recordModelRequestsForTest();
+    await agentStub.persistMessages([
+      {
+        id: "user-provider",
+        role: "user",
+        parts: [{ type: "text", text: "What is the weather?" }]
+      },
+      {
+        id: "assistant-provider",
+        role: "assistant",
+        parts: [
+          { type: "text", text: "Searching." },
+          {
+            type: "tool-web_search",
+            toolCallId: "call-1",
+            state: "output-available",
+            input: { query: "weather" },
+            output: { results: [] },
+            providerExecuted: true
+          }
+        ]
+      }
+    ] as ChatMessage[]);
+    (await agentStub.callContinueLastTurn()) as unknown;
+    await agentStub.waitForIdleForTest();
+    // The provider's own call and result stay in the assistant's message,
+    // so the request would end in the assistant: it ends in the continue
+    // message instead.
+    const [request] = await agentStub.getModelRequests();
+    expect(request.slice(-2)).toEqual([
+      "assistant: Searching.[tool-call][tool-result]",
+      "user: Continue your previous response from exactly where it left off. Do not repeat any of it."
+    ]);
+    const stored = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    expect(stored.map((message) => message.id)).toEqual([
+      "user-provider",
+      "assistant-provider"
+    ]);
+  });
+
   it("ends an app's own continueLastTurn() over a reply that ends in text in the continue message", async () => {
     const room = crypto.randomUUID();
     const agentStub = await getTestAgent(room);

@@ -1,3 +1,4 @@
+import { convertToModelMessages } from "ai";
 import type { ModelMessage, UIMessage } from "ai";
 import { describe, expect, it } from "vitest";
 import {
@@ -60,6 +61,21 @@ describe("a continuation's request", () => {
       ],
       prompted: false
     },
+    {
+      cut: "after a tool the provider ran itself, whose result stays in the assistant's message",
+      parts: [
+        { type: "text", text: "Searching." },
+        {
+          type: "tool-web_search",
+          toolCallId: "c1",
+          state: "output-available",
+          input: { query: "weather" },
+          output: { results: [] },
+          providerExecuted: true
+        }
+      ],
+      prompted: true
+    },
     { cut: "before it held anything", parts: [], prompted: false }
   ])(
     "ends in the continue prompt when the reply was cut $cut: $prompted",
@@ -77,6 +93,102 @@ describe("a continuation's request", () => {
         role: "user",
         parts: [{ type: "text", text: CONTINUE_CHECKPOINT_PROMPT }]
       });
+    }
+  );
+
+  // The rule is about the request the SDK builds: it must agree with the
+  // SDK's own conversion on whether that request ends in the assistant.
+  it.each([
+    { ending: "text", parts: [{ type: "text", text: "One, two" }] },
+    { ending: "reasoning", parts: [{ type: "reasoning", text: "Counting" }] },
+    {
+      ending: "a tool's result",
+      parts: [
+        { type: "text", text: "Looking it up." },
+        {
+          type: "tool-search",
+          toolCallId: "c1",
+          state: "output-available",
+          input: { q: "x" },
+          output: "found"
+        }
+      ]
+    },
+    {
+      ending: "a tool's error",
+      parts: [
+        {
+          type: "tool-search",
+          toolCallId: "c1",
+          state: "output-error",
+          input: { q: "x" },
+          errorText: "interrupted"
+        }
+      ]
+    },
+    {
+      ending: "text after a tool's result",
+      parts: [
+        {
+          type: "tool-search",
+          toolCallId: "c1",
+          state: "output-available",
+          input: { q: "x" },
+          output: "found"
+        },
+        { type: "step-start" },
+        { type: "text", text: "It says" }
+      ]
+    },
+    {
+      ending: "the result of a tool the provider ran",
+      parts: [
+        { type: "text", text: "Searching." },
+        {
+          type: "tool-web_search",
+          toolCallId: "c1",
+          state: "output-available",
+          input: { query: "weather" },
+          output: { results: [] },
+          providerExecuted: true
+        }
+      ]
+    },
+    {
+      ending: "a dynamic tool's result",
+      parts: [
+        {
+          type: "dynamic-tool",
+          toolName: "lookup",
+          toolCallId: "c1",
+          state: "output-available",
+          input: {},
+          output: "ok"
+        }
+      ]
+    },
+    {
+      ending: "the result of a dynamic tool the provider ran",
+      parts: [
+        {
+          type: "dynamic-tool",
+          toolName: "lookup",
+          toolCallId: "c1",
+          state: "output-available",
+          input: {},
+          output: "ok",
+          providerExecuted: true
+        }
+      ]
+    }
+  ])(
+    "agrees with the SDK's conversion for a reply ending in $ending",
+    async ({ parts }) => {
+      const messages = [user("u1", "Count"), assistant("a1", parts)];
+      const converted = await convertToModelMessages(messages);
+      expect(endsInAssistantReply(messages)).toBe(
+        converted.at(-1)?.role === "assistant"
+      );
     }
   );
 

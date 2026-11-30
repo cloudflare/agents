@@ -40,9 +40,10 @@ export function ensureValidContinueCheckpoint(
 /**
  * Whether the model request built from `messages` ends in an assistant
  * message: the last message is the assistant's and it ends in something the
- * model wrote (text, reasoning, a file), not in a tool call. A reply that
- * ends in a tool's result is sent as that result, which the model answers;
- * one that ends in a call still waiting for its result is not continued.
+ * model wrote (text, reasoning, a file) or in a tool the provider ran itself,
+ * not in a call the agent or a client runs. A reply that ends in such a
+ * tool's result is sent as that result, which the model answers; one that
+ * ends in a call still waiting for its result is not continued.
  *
  * @internal
  */
@@ -53,7 +54,13 @@ export function endsInAssistantReply(messages: readonly UIMessage[]): boolean {
     const type = last.parts[i].type;
     // A step boundary is not content.
     if (type === "step-start") continue;
-    return !(type === "dynamic-tool" || type.startsWith("tool-"));
+    if (type !== "dynamic-tool" && !type.startsWith("tool-")) return true;
+    // A tool the provider ran itself: its call and its result both stay in
+    // the assistant's message, so the request still ends in the assistant.
+    return (
+      (last.parts[i] as { providerExecuted?: boolean }).providerExecuted ===
+      true
+    );
   }
   return false;
 }
