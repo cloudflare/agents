@@ -1253,6 +1253,47 @@ describe("onChatRecovery", () => {
     ]);
   });
 
+  it("runs that later question with the request body the cut-off turn stored, the only one an earlier version kept", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getTestAgent(room);
+
+    // An earlier version stored a request's body when its turn ran and
+    // kept a waiting request's own body in memory, so the later
+    // question's body did not outlive the restart. The most recent
+    // request that ran is what every turn with no request of its own
+    // runs with.
+    await agentStub.persistMessages([
+      { id: "u-1", role: "user", parts: [{ type: "text", text: "One" }] },
+      { id: "u-2", role: "user", parts: [{ type: "text", text: "Two" }] }
+    ] as ChatMessage[]);
+    await agentStub.insertInterruptedFiber("__cf_internal_chat_turn:req-ctx", {
+      __cfAIChatFiberSnapshot: {
+        kind: "ai-chat-turn",
+        version: 1,
+        requestId: "req-ctx",
+        continuation: false,
+        latestMessageId: "u-1",
+        latestMessageRole: "user",
+        latestUserMessageId: "u-1",
+        lastBody: { language: "en" },
+        startedAt: Date.now()
+      }
+    });
+    await agentStub.triggerFiberRecovery();
+    await agentStub.waitForIdleForTest();
+
+    expect(await agentStub.getOnChatMessageCallCount()).toBe(1);
+    expect(await agentStub.getOnChatMessageBodies()).toEqual([
+      { language: "en" }
+    ]);
+    const stored = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    expect(stored.map((message) => message.role)).toEqual([
+      "user",
+      "user",
+      "assistant"
+    ]);
+  });
+
   it("should retry a pre-stream interrupted user turn by default", async () => {
     const room = crypto.randomUUID();
     const agentStub = await getTestAgent(room);
