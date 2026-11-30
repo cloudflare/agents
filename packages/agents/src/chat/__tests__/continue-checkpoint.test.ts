@@ -168,6 +168,62 @@ describe("a continuation's request", () => {
       ]
     },
     {
+      ending:
+        "a provider-run tool in a step that also holds a local tool's result",
+      parts: [
+        { type: "text", text: "Checking both." },
+        {
+          type: "tool-search",
+          toolCallId: "c1",
+          state: "output-available",
+          input: { q: "x" },
+          output: "found"
+        },
+        {
+          type: "tool-web_search",
+          toolCallId: "c2",
+          state: "output-available",
+          input: { query: "weather" },
+          output: { results: [] },
+          providerExecuted: true
+        }
+      ]
+    },
+    {
+      ending: "text in the same step as a local tool's result",
+      parts: [
+        {
+          type: "tool-search",
+          toolCallId: "c1",
+          state: "output-available",
+          input: { q: "x" },
+          output: "found"
+        },
+        { type: "text", text: "It says" }
+      ]
+    },
+    {
+      ending: "a provider-run tool in a step after a local tool's step",
+      parts: [
+        {
+          type: "tool-search",
+          toolCallId: "c1",
+          state: "output-available",
+          input: { q: "x" },
+          output: "found"
+        },
+        { type: "step-start" },
+        {
+          type: "tool-web_search",
+          toolCallId: "c2",
+          state: "output-available",
+          input: { query: "weather" },
+          output: { results: [] },
+          providerExecuted: true
+        }
+      ]
+    },
+    {
       ending: "the result of a dynamic tool the provider ran",
       parts: [
         {

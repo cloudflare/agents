@@ -1624,6 +1624,48 @@ describe("onChatRecovery", () => {
     ]);
   });
 
+  it("adds no continue message when the reply's last step also holds a tool the agent ran", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getTestAgent(room);
+    await agentStub.recordModelRequestsForTest();
+    await agentStub.persistMessages([
+      {
+        id: "user-mixed",
+        role: "user",
+        parts: [{ type: "text", text: "What is the weather?" }]
+      },
+      {
+        id: "assistant-mixed",
+        role: "assistant",
+        parts: [
+          { type: "text", text: "Checking both." },
+          {
+            type: "tool-weather",
+            toolCallId: "call-1",
+            state: "output-available",
+            input: { city: "Lisbon" },
+            output: "sunny"
+          },
+          {
+            type: "tool-web_search",
+            toolCallId: "call-2",
+            state: "output-available",
+            input: { query: "weather" },
+            output: { results: [] },
+            providerExecuted: true
+          }
+        ]
+      }
+    ] as ChatMessage[]);
+    (await agentStub.callContinueLastTurn()) as unknown;
+    await agentStub.waitForIdleForTest();
+    // The agent's tool result is sent after the assistant's block, so the
+    // request ends in it: the model answers that, with no continue message.
+    const [request] = await agentStub.getModelRequests();
+    expect(request.at(-1)).toMatch(/^tool: /);
+    expect(request.join("\n")).not.toContain("Continue your previous response");
+  });
+
   it("ends an app's own continueLastTurn() over a reply that ends in text in the continue message", async () => {
     const room = crypto.randomUUID();
     const agentStub = await getTestAgent(room);

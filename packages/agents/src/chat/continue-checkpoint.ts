@@ -39,30 +39,41 @@ export function ensureValidContinueCheckpoint(
 
 /**
  * Whether the model request built from `messages` ends in an assistant
- * message: the last message is the assistant's and it ends in something the
- * model wrote (text, reasoning, a file) or in a tool the provider ran itself,
- * not in a call the agent or a client runs. A reply that ends in such a
- * tool's result is sent as that result, which the model answers; one that
- * ends in a call still waiting for its result is not continued.
+ * message, as the SDK's `convertToModelMessages` builds it.
+ *
+ * The SDK sends each step of the last assistant message as one assistant
+ * block, followed by the results of the tools the agent or a client ran in
+ * that step. So the request ends in the assistant when the reply's last
+ * step holds something and none of it is such a tool: text, reasoning, a
+ * file, or a tool the provider ran itself (its call and result both stay in
+ * the assistant's block). A step that holds a local tool ends in that
+ * tool's result, which the model answers; one whose call still waits for
+ * its result is not continued.
  *
  * @internal
  */
 export function endsInAssistantReply(messages: readonly UIMessage[]): boolean {
   const last = messages.at(-1);
   if (last?.role !== "assistant") return false;
-  for (let i = last.parts.length - 1; i >= 0; i--) {
-    const type = last.parts[i].type;
-    // A step boundary is not content.
-    if (type === "step-start") continue;
-    if (type !== "dynamic-tool" && !type.startsWith("tool-")) return true;
-    // A tool the provider ran itself: its call and its result both stay in
-    // the assistant's message, so the request still ends in the assistant.
-    return (
-      (last.parts[i] as { providerExecuted?: boolean }).providerExecuted ===
-      true
-    );
+  // The last step that holds anything: the parts after the last
+  // `step-start` that has parts after it.
+  let end = last.parts.length;
+  while (end > 0 && last.parts[end - 1].type === "step-start") end--;
+  if (end === 0) return false;
+  let start = end;
+  while (start > 0 && last.parts[start - 1].type !== "step-start") start--;
+  for (let i = start; i < end; i++) {
+    const part = last.parts[i];
+    const isTool =
+      part.type === "dynamic-tool" || part.type.startsWith("tool-");
+    if (
+      isTool &&
+      (part as { providerExecuted?: boolean }).providerExecuted !== true
+    ) {
+      return false;
+    }
   }
-  return false;
+  return true;
 }
 
 /**
