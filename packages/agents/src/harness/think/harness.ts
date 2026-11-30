@@ -68,6 +68,7 @@ import {
 import type { ChatLane } from "../../chat/chat-functions";
 import { frameText } from "../../chat/chat-frames";
 import { reconcileMessages } from "../../chat/message-reconciler";
+import { TURN_NOT_CONTINUED } from "./not-continued";
 import { keepStoredReplies } from "../../chat/stored-replies";
 import { sendIfOpen } from "../../chat/connection";
 import { CHAT_MESSAGE_TYPES } from "../../chat/protocol";
@@ -261,12 +262,6 @@ const CHAT_BASE_CHECKPOINT = "chat:base";
 const PINNED_CONTEXT_KEY = "think:pinned-context";
 /** The turn definition's count of stream chunks recovery discarded. */
 const CHAT_DISCARDED_CHECKPOINT = "chat:discarded";
-/**
- * What a turn's end says when it was interrupted and the app declined to
- * continue it: Think's released words, given to the turn definition.
- */
-const TURN_NOT_CONTINUED =
-  "Submission was interrupted and automatic continuation was declined.";
 const DEFAULT_MAX_STEPS = 10;
 const DEFAULT_MAX_ATTEMPTS = 10;
 const DEFAULT_STALL_TIMEOUT_MS = 120_000;
@@ -2811,7 +2806,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       if (streams.getStream(streamId)) streams.deleteUnchecked(streamId);
       return {
         status: "unanswered",
-        reason: "interrupted",
+        // A turn the app declined to continue says so; one recovery gave
+        // up on was interrupted.
+        reason:
+          result.error === TURN_NOT_CONTINUED
+            ? TURN_NOT_CONTINUED
+            : "interrupted",
         ...(stored && { messageId: stored.id })
       };
     }
