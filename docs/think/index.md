@@ -963,10 +963,6 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 ### Upgrading from 0.24
 
-<!-- HELD (V5): pending Matt's review of 'Visible changes for Think at the flip' (H11-DIFF.md); not for the release notes until then. -->
-
-- **A durable pause is an approval request.** While an action waits for approval, its tool call is stored in the `approval-requested` state. It was stored as `output-available` with a placeholder output (`{ status: "paused", executionId, … }`), and the model was asked once more to write a "waiting for approval" text. That extra model call and its text are gone, and after the approval the reply continues in the same assistant message. A UI that showed the pause from the placeholder output or from that text reads it from the tool call's `approval-requested` state, or from `pendingApprovals()`, which lists it as before.
-
 <!-- HELD (V3): pending Matt's review of 'Visible changes for Think at the flip' (H11-DIFF.md); not for the release notes until then. -->
 
 - **A continuation after a tool answer or an approval extends the same assistant message.** When a client answers a tool call, or a user approves one, the reply that follows is stored in the assistant message that asked, not in a second one. A UI that counts messages, or keys anything on the id of the message after the tool call, sees one assistant message per reply now; read the parts of that message instead.
