@@ -259,5 +259,29 @@
       "file": "client-tools.test.ts",
       "test": "Think — messageConcurrency > offers a server turn the running request's tools, not those of a request cancelled in the queue"
     }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — a subclass that wraps tool result applies > sees a client tool result",
+    "reason": "overrides the class's protected `_enqueueInteractionApply` to count applies; that member is `@internal` in think@0.24.0's declarations and not in docs/, so no app overrides it",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — tool results with nothing to continue > a recovery still continues a reply whose answer's turn ended before the model call",
+    "reason": "starts and finishes the class's detached recovery continuation by hand (`startRecoveryContinueForTest`, `finishRecoveryContinueForTest`) around a client answer whose turn throws before its model call",
+    "ruledOut": "no public path reaches it: a real reset puts the reply's recovery in its awaiting-client state, and the class itself then does not continue once the answer's turn fails (tried, 30 Nov); the state exists only with a recovery attempt started by hand (the lead, 30 Nov: Q2)"
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — tool results with nothing to continue > a recovery still continues a reply whose answer's model call failed in its stream",
+    "reason": "starts and finishes the class's detached recovery continuation by hand (`startRecoveryContinueForTest`, `finishRecoveryContinueForTest`) around a client answer whose model call fails in its stream",
+    "ruledOut": "no public path reaches it: as for the answer's turn that ends before its model call, the state exists only with a recovery attempt started by hand (the lead, 30 Nov: Q2)"
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — auto-continuation > documents the known gap: eviction + an errored autoContinue:false completing result drops the held continuation (#1650)",
+    "reason": "drops the class's in-memory continuation state by hand (`evictInMemoryContinuationState`, `resetContinuationBarrier`) between two sibling results",
+    "ruledOut": "it pins a known gap, not a behaviour: #1650's note says the dropped continuation is not a regression and a later user message or chat recovery repairs the transcript; a real reset between siblings is covered by 'continues once when a reset falls between two sibling client tool results' (the lead, 30 Nov: Q2)"
   }
 ]
