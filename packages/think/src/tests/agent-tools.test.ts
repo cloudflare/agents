@@ -918,6 +918,8 @@ describe("Think agent tools", () => {
     const result = await held.finishStalledRunAfterTabCancelForTest();
     ws.close();
     expect(result.status).toBe("aborted");
+    // A tab's cancel carries no reason, so the run reports no error.
+    expect(result.error).toBeUndefined();
     expect(result.modelCallsAfterStop).toBe(0);
   });
 

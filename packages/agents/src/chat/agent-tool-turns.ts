@@ -213,7 +213,13 @@ export function inspectAgentToolTurn(
       : { ...base, status: "aborted", error: cancelled };
   }
   if (record.status === "aborted" || record.status === "skipped") {
-    const error = cancelled ?? record.reason;
+    // The error is the reason the caller gave, or the reason the run was
+    // ended for (a cleared chat). A stop with no reason (a tab's cancel)
+    // leaves only the status as its reason, and reports no error, as the
+    // release did.
+    const error =
+      cancelled ??
+      (record.reason === record.status ? undefined : record.reason);
     return { ...base, status: "aborted", ...(error ? { error } : {}) };
   }
   const result = record.result as ChatTurnResult | undefined;
