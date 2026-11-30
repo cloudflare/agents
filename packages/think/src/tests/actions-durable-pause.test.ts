@@ -391,6 +391,20 @@ describe("durable-pause actions in a facet", () => {
   });
 });
 
+/**
+ * The parked calls an app lists (`pendingApprovals()`), by the id it decides
+ * them with; the shape the class's own pending rows had, so the assertions
+ * read the same.
+ */
+async function pendingOf(agent: {
+  pendingApprovals(): Promise<unknown>;
+}): Promise<Array<{ execution_id: string }>> {
+  const pending = (await agent.pendingApprovals()) as Array<{
+    executionId: string;
+  }>;
+  return pending.map((entry) => ({ execution_id: entry.executionId }));
+}
+
 describe("durable-pause actions (turn-driven, connection-less)", () => {
   it("attaches the descriptor to the paused part and continues with no open connection on approve", async () => {
     const agent = await freshPauseAgent(`dp-turn-${crypto.randomUUID()}`);
@@ -402,7 +416,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
     expect(first.done).toBe(true);
 
     expect(await agent.getDurablePauseExecCount()).toBe(0);
-    const pending = await agent.listActionPendingForTest();
+    const pending = await pendingOf(agent);
     expect(pending).toHaveLength(1);
     const executionId = pending[0].execution_id;
 
@@ -458,7 +472,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
       { timeout: 5000, interval: 50 }
     );
 
-    expect(await agent.listActionPendingForTest()).toHaveLength(0);
+    expect(await pendingOf(agent)).toHaveLength(0);
   });
 
   it("reports a connection-less continuation that fails before streaming (#2381)", async () => {
@@ -467,7 +481,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
 
     const first = await agent.testChat("call pauseAction");
     expect(first.done).toBe(true);
-    const [pending] = await agent.listActionPendingForTest();
+    const [pending] = await pendingOf(agent);
 
     await agent.failContinuationBeforeStreamForTest();
     await agent.approveExecutionForTest(pending.execution_id);
@@ -491,7 +505,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
     const first = await agent.testChat("call pauseAction");
     expect(first.done).toBe(true);
 
-    const pending = await agent.listActionPendingForTest();
+    const pending = await pendingOf(agent);
     expect(pending).toHaveLength(1);
     const executionId = pending[0].execution_id;
     await agent.stripDurablePausePartsForTest();
@@ -528,7 +542,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
           .flatMap((message) => message.parts)
           .filter((part) => part.type === "text").length;
         expect(textPartsAfter).toBeGreaterThan(textPartsBefore);
-        expect(await agent.listActionPendingForTest()).toHaveLength(0);
+        expect(await pendingOf(agent)).toHaveLength(0);
       },
       { timeout: 5000, interval: 50 }
     );
@@ -543,7 +557,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
     const first = await agent.testChat("call pauseAction");
     expect(first.done).toBe(true);
 
-    const pending = await agent.listActionPendingForTest();
+    const pending = await pendingOf(agent);
     expect(pending).toHaveLength(1);
     const modelCallsBefore = await agent.getDurablePauseModelCallCount();
 
@@ -556,7 +570,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
     expect(rejected.status).toBe("rejected");
     expect(rejected.reason).toBe("pause here");
     expect(await agent.getDurablePauseExecCount()).toBe(0);
-    expect(await agent.listActionPendingForTest()).toHaveLength(0);
+    expect(await pendingOf(agent)).toHaveLength(0);
 
     expect(await agent.waitUntilStableForTest()).toBe(true);
     expect(await agent.getDurablePauseModelCallCount()).toBe(modelCallsBefore);
@@ -568,7 +582,7 @@ describe("durable-pause actions (turn-driven, connection-less)", () => {
     await agent.useDurablePauseActionForTest();
     const first = await agent.testChat("call pauseAction");
     expect(first.done).toBe(true);
-    const [pending] = await agent.listActionPendingForTest();
+    const [pending] = await pendingOf(agent);
     const modelCallsBefore = await agent.getDurablePauseModelCallCount();
 
     const ws = await connectWS(room);
@@ -716,7 +730,7 @@ describe("a resolved pause continues like any other result", () => {
     await agent.useDurablePauseActionForTest();
     const first = await agent.testChat("call pauseAction");
     expect(first.done).toBe(true);
-    const [pending] = await agent.listActionPendingForTest();
+    const [pending] = await pendingOf(agent);
     // The user kept chatting while the action waited for approval.
     await agent.appendMessagesForTest(movedOn);
     const modelCallsBefore = await agent.getDurablePauseModelCallCount();
@@ -744,7 +758,7 @@ describe("a resolved pause continues like any other result", () => {
     await agent.useDurablePauseActionForTest();
     const first = await agent.testChat("call pauseAction");
     expect(first.done).toBe(true);
-    const [pending] = await agent.listActionPendingForTest();
+    const [pending] = await pendingOf(agent);
     await agent.appendMessagesForTest(movedOn);
     const modelCallsBefore = await agent.getDurablePauseModelCallCount();
 
@@ -1186,7 +1200,7 @@ describe("resolving a durable pause drops pending-state generation (#2054)", () 
     );
     await agent.useDurablePauseActionForTest({ execThrows: true });
     expect((await agent.testChat("call pauseAction")).done).toBe(true);
-    const [pending] = await agent.listActionPendingForTest();
+    const [pending] = await pendingOf(agent);
     await agent.failNextToolUpdateForTest();
 
     await agent.approveExecutionForTest(pending.execution_id);
@@ -1211,7 +1225,7 @@ describe("resolving a durable pause drops pending-state generation (#2054)", () 
     );
     await agent.useDurablePauseActionForTest({ execThrows: "large" });
     expect((await agent.testChat("call pauseAction")).done).toBe(true);
-    const [pending] = await agent.listActionPendingForTest();
+    const [pending] = await pendingOf(agent);
     await agent.failNextToolUpdateForTest();
 
     await agent.approveExecutionForTest(pending.execution_id);
@@ -1241,7 +1255,7 @@ describe("resolving a durable pause drops pending-state generation (#2054)", () 
     );
     await agent.useDurablePauseActionForTest({ largeOutput: true });
     expect((await agent.testChat("call pauseAction")).done).toBe(true);
-    const [pending] = await agent.listActionPendingForTest();
+    const [pending] = await pendingOf(agent);
 
     const output = (await agent.approveExecutionForTest(
       pending.execution_id
@@ -1282,7 +1296,7 @@ describe("resolving a durable pause drops pending-state generation (#2054)", () 
     await agent.useDurablePauseActionForTest({ idempotencyKey: "dp-key" });
     await agent.setActionLedgerPendingRetryLeaseForTest(60_000);
     expect((await agent.testChat("call pauseAction")).done).toBe(true);
-    const [pending] = await agent.listActionPendingForTest();
+    const [pending] = await pendingOf(agent);
     await agent.insertActionLedgerRowForTest({
       key: "action:pauseAction:dp-key",
       actionName: "pauseAction",
