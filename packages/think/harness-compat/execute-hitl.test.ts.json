@@ -1,0 +1,22 @@
+{
+  "total": 18,
+  "passed": 16,
+  "passing": [
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > applies a recorded approval after a reset without calling the runtime again",
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > applies a recorded outcome larger than one row to the paused call, whole",
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > approve after expiry returns a graceful error and reconciles the transcript",
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > approveExecution works after the in-memory handle is lost (DO restart path)",
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > continues a session containing a legacy system-role execution outcome",
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > continues after an approval whose paused part was compacted away",
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > double-approve is graceful: the second returns an error and leaves the transcript alone",
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > lists a paused execution among the pending approvals, described by describePausedExecution",
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > pause → approve → output replaced → continuation sees the result",
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > pause-again: the next gated call re-pauses; a second approve completes",
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > reject after approve is graceful: returns an error, never marks the run rejected",
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > reject applies a rejected output with the reason and continues",
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > reject can preserve the outcome without auto-continuing",
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > stores nothing for approvals of ids nothing is pending under",
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > supports concurrent paused executions — one approval card per part",
+    "execute-hitl.test.ts > Think HITL — approve/reject paused executions > truncates pending args in the transcript while pendingExecutions returns full args"
+  ]
+}

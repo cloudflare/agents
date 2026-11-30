@@ -1,0 +1,10 @@
+{
+  "total": 4,
+  "passed": 4,
+  "passing": [
+    "cold-rpc-initialization.test.ts > native RPC initialization > hydrates persisted Think history before a cold host-bridge RPC",
+    "cold-rpc-initialization.test.ts > native RPC initialization > hydrates persisted Think history when native RPC is first after eviction",
+    "cold-rpc-initialization.test.ts > native RPC initialization > initializes Think before the first inherited RPC method executes",
+    "cold-rpc-initialization.test.ts > native RPC initialization > initializes Think before the first subclass RPC method executes"
+  ]
+}

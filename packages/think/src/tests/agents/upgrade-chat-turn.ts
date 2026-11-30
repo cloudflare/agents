@@ -299,6 +299,92 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     this.ctx.abort("test: the upgrade");
   }
 
+  /**
+   * Leave a transcript think@0.24.0 stored for a question answered through
+   * a tool: the reply that called the tool and holds its result, and the
+   * continuation the release stored as a SECOND assistant message. With
+   * `answered: false` the release stopped earlier: the reply waits on a
+   * client tool's answer and no continuation exists yet.
+   */
+  async leaveReleasedToolTranscriptForTest(answered: boolean): Promise<void> {
+    await this.session.appendMessage({
+      id: "u-tool",
+      role: "user",
+      parts: [{ type: "text", text: "pick a number" }]
+    });
+    await this.session.appendMessage({
+      id: "a-call",
+      role: "assistant",
+      parts: [
+        { type: "step-start" },
+        {
+          type: "tool-pick",
+          toolCallId: "tc-pick",
+          input: {},
+          ...(answered
+            ? { state: "output-available", output: { picked: 42 } }
+            : { state: "input-available" })
+        }
+      ]
+    } as unknown as UIMessage);
+    if (answered) {
+      await this.session.appendMessage({
+        id: "a-continued",
+        role: "assistant",
+        parts: [
+          { type: "step-start" },
+          { type: "text", text: "the release said 42", state: "done" }
+        ]
+      } as unknown as UIMessage);
+    }
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the upgrade's deploy");
+  }
+
+  /** The stored transcript: each message's id, role and part types. */
+  async storedShapeForTest(): Promise<
+    { id: string; role: string; parts: string[] }[]
+  > {
+    return ((await this.session.getHistory()) as UIMessage[]).map(
+      (message) => ({
+        id: message.id,
+        role: message.role,
+        parts: message.parts.map((part) =>
+          "state" in part ? `${part.type}:${String(part.state)}` : part.type
+        )
+      })
+    );
+  }
+
+  /** The output stored on each tool call, by its call id. */
+  async toolOutputsForTest(): Promise<Record<string, unknown>> {
+    const outputs: Record<string, unknown> = {};
+    for (const message of (await this.session.getHistory()) as UIMessage[]) {
+      for (const part of message.parts) {
+        if ("toolCallId" in part && "output" in part) {
+          outputs[part.toolCallId] = part.output;
+        }
+      }
+    }
+    return outputs;
+  }
+
+  /**
+   * Compact the conversation, as an app does: a summary over everything
+   * but the newest message.
+   */
+  async compactForTest(): Promise<unknown> {
+    this.session.onCompaction(async (messages) => {
+      if (messages.length < 2) return null;
+      return {
+        summary: "summary of the earlier conversation",
+        fromMessageId: messages[0].id,
+        toMessageId: messages[messages.length - 2].id
+      };
+    });
+    return this.session.compact();
+  }
+
   async recoveriesForTest(): Promise<unknown[]> {
     return this.ctx.storage.kv.get(RECOVERIES_KEY) ?? [];
   }

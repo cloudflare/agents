@@ -1,0 +1,17 @@
+[
+  {
+    "file": "execute-hitl.test.ts",
+    "test": "Think HITL — approve/reject paused executions > applies a recorded approval whose outcome is past one row",
+    "reason": "also counts the class's private decision runs and in-memory outcomes (`decisionRunCountForTest`, `_decisionOutputs.size`); the successor asserts what an app sees: the paused call ends completed with the whole outcome",
+    "successor": {
+      "file": "execute-hitl.test.ts",
+      "test": "Think HITL — approve/reject paused executions > applies a recorded outcome larger than one row to the paused call, whole"
+    }
+  },
+  {
+    "file": "execute-hitl.test.ts",
+    "test": "Think HITL — approve/reject paused executions > holds no outcome in memory after a codemode approval",
+    "reason": "asserts only that the class's private `_decisionOutputs` map is empty after an approval (memory the class holds); nothing an app sees, and the approval's result is asserted by the file's public approve tests",
+    "mechanicsOnly": true
+  }
+]

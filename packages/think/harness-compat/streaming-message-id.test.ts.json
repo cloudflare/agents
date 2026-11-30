@@ -1,0 +1,7 @@
+{
+  "total": 1,
+  "passed": 1,
+  "passing": [
+    "streaming-message-id.test.ts > Think — streaming assistant message-id alignment > stamps the persisted assistant id onto a new turn's start chunk"
+  ]
+}

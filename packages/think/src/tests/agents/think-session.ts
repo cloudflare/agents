@@ -997,6 +997,18 @@ export type MockModelCallOptions = {
   }>;
 };
 
+/** The tools a model call's prompt names, in its tool-call and tool-result parts. */
+function promptToolNamesForTest(callOptions: MockModelCallOptions): string[] {
+  return (callOptions.prompt ?? []).flatMap((message) =>
+    typeof message.content === "string"
+      ? []
+      : (message.content ?? []).flatMap((part) => {
+          const name = (part as { toolName?: unknown }).toolName;
+          return typeof name === "string" ? [name] : [];
+        })
+  );
+}
+
 /** A model call's prompt as `role: text` lines, for prompt assertions. */
 function promptLinesForTest(callOptions: MockModelCallOptions): string[] {
   return (callOptions.prompt ?? []).map((message) => {
@@ -1386,7 +1398,9 @@ function failingModelForTest(
 function stallingModelForTest(
   model: LanguageModel,
   afterParts: number,
-  stalls: () => boolean
+  stalls: () => boolean,
+  /** Parts the model sends before its own, in a call that stalls. */
+  prefix: () => Array<{ type: string }> = () => []
 ): LanguageModel {
   const inner = model as unknown as {
     doStream(options: { abortSignal?: AbortSignal }): Promise<{
@@ -1401,9 +1415,15 @@ function stallingModelForTest(
       const { stream } = result;
       const reader = stream.getReader();
       let sent = 0;
+      const first = prefix();
       return {
         stream: new ReadableStream<{ type: string }>({
           async pull(controller) {
+            const leading = first.shift();
+            if (leading) {
+              controller.enqueue(leading);
+              return;
+            }
             if (sent >= afterParts) {
               // Silence until the watchdog aborts the call.
               await new Promise<void>((resolve) => {
@@ -2216,6 +2236,12 @@ export class ThinkTestAgent extends Think {
   // The stalling attempt streams only an internal final-answer tool call, which
   // persistence strips, before it hangs.
   private _stallWithFinalAnswerOnlyForTest = false;
+  private _finalAnswerCallsStalledForTest = 0;
+
+  /** Model calls that stalled after beginning the internal final-answer call. */
+  async finalAnswerCallsStalledForTest(): Promise<number> {
+    return this._finalAnswerCallsStalledForTest;
+  }
   private _streamChunkDelayMs: number | null = null;
   // Runs once, on the first inference that does not stall, before it yields
   // its `afterChunks`-th chunk.
@@ -3522,7 +3548,12 @@ export class ThinkTestAgent extends Think {
       return continuation ? { ...stamp, ...continuationMetadata } : stamp;
     };
     try {
-      const result = await this.testChatWithStallThenRecover(3, 50);
+      // The watchdog is well above the time a loaded machine takes to
+      // deliver the first chunks: a stall that fires before them is a retry
+      // of the question, not the continuation this test is about.
+      const result = await this.testChatWithStallThenRecover(3, 500);
+      // The continuation has ended before its writer calls are read.
+      await this.waitUntilStable({ timeout: 8_000 });
       const assistant = (await this.getMessages()).filter(
         (message) => message.role === "assistant"
       );
@@ -3995,6 +4026,13 @@ export class ThinkTestAgent extends Think {
     return this._modelPromptsForTest;
   }
 
+  private _modelPromptToolNamesForTest: string[][] = [];
+
+  /** The tools each model call's prompt names, oldest call first. */
+  async getModelPromptToolNamesForTest(): Promise<string[][]> {
+    return this._modelPromptToolNamesForTest;
+  }
+
   async getBeforeStepLog(): Promise<
     Array<{
       stepNumber: number;
@@ -4042,6 +4080,9 @@ export class ThinkTestAgent extends Think {
       }
     }
     const stallAfter = willStall ? this._stallAfterChunks : null;
+    if (willStall && this._stallWithFinalAnswerOnlyForTest) {
+      this._finalAnswerCallsStalledForTest++;
+    }
     const stallPrefix: unknown[] =
       willStall && this._stallWithFinalAnswerOnlyForTest
         ? [
@@ -4415,6 +4456,24 @@ export class ThinkTestAgent extends Think {
    * as long as the agent lives; then ask once. Read the ids with
    * {@link recoveryIdsForTest}.
    */
+  /**
+   * The model's next call goes silent after `afterParts` parts, and the
+   * stall watchdog is armed: for a turn a test starts itself, over a socket.
+   */
+  async armModelStallForTest(
+    afterParts: number,
+    timeoutMs: number
+  ): Promise<void> {
+    this._modelStallForTest = { afterParts, calls: 1 };
+    this.chatStreamStallTimeoutMs = timeoutMs;
+    this._recoveryCallsForTest = [];
+  }
+
+  /** How many armed stalls the model has not gone through yet. */
+  async modelStallsLeftForTest(): Promise<number> {
+    return this._modelStallForTest?.calls ?? 0;
+  }
+
   async armGiveUpForTest(maxAttempts: number): Promise<void> {
     this._modelStallForTest = { afterParts: 2, calls: 1000 };
     this.chatStreamStallTimeoutMs = 50;
@@ -7839,12 +7898,29 @@ export class ThinkTestAgent extends Think {
     }
     // Counted per model call, as `_transformInferenceResult` counts them:
     // a turn reads its model more than once.
-    return stallingModelForTest(model, this._stallAfterChunks, () => {
-      if (this._stallAttemptsRemaining == null) return true;
-      if (this._stallAttemptsRemaining <= 0) return false;
-      this._stallAttemptsRemaining--;
-      return true;
-    });
+    return stallingModelForTest(
+      model,
+      this._stallAfterChunks,
+      () => {
+        if (this._stallAttemptsRemaining == null) return true;
+        if (this._stallAttemptsRemaining <= 0) return false;
+        this._stallAttemptsRemaining--;
+        return true;
+      },
+      // As `_transformInferenceResult` does on the class: the stalled call
+      // had begun the model's internal final-answer call, and nothing else.
+      () =>
+        this._stallWithFinalAnswerOnlyForTest
+          ? [
+              (this._finalAnswerCallsStalledForTest++,
+              {
+                type: "tool-input-start",
+                id: "final-answer-1",
+                toolName: "think_final_answer"
+              } as { type: string })
+            ]
+          : []
+    );
   }
 
   /** When set, the model answers with a stream that holds nothing. */
@@ -7882,6 +7958,9 @@ export class ThinkTestAgent extends Think {
     return createMockModel(
       (callOptions) => {
         this._modelPromptsForTest.push(promptLinesForTest(callOptions));
+        this._modelPromptToolNamesForTest.push(
+          promptToolNamesForTest(callOptions)
+        );
         return this._response;
       },
       {

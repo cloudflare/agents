@@ -1,0 +1,18 @@
+{
+  "total": 12,
+  "passed": 12,
+  "passing": [
+    "periphery-extensions.test.ts > ThinkExtensionHooks observations > does nothing without an extension manager",
+    "periphery-extensions.test.ts > ThinkExtensionHooks observations > sends a snapshot to each subscriber and ignores failures",
+    "periphery-extensions.test.ts > ThinkExtensionHooks.beforeTurn > pipes the config through extensions in order",
+    "periphery-extensions.test.ts > ThinkExtensionHooks.beforeTurn > returns the subclass config when no extension subscribes",
+    "periphery-extensions.test.ts > ThinkExtensionHooks.beforeTurn > skips an extension that fails or times out",
+    "periphery-extensions.test.ts > ThinkSkills > logs and continues when getSkills throws",
+    "periphery-extensions.test.ts > ThinkSkills > registers the catalog block and gives the turn skill tools",
+    "periphery-extensions.test.ts > ThinkSkills > stays off without sources",
+    "periphery-extensions.test.ts > createThinkHostApi > appends a sent message as a user message",
+    "periphery-extensions.test.ts > createThinkHostApi > dispatches by name and rejects unknown operations",
+    "periphery-extensions.test.ts > createThinkHostApi > reads and writes context blocks",
+    "periphery-extensions.test.ts > createThinkHostApi > reads messages as text, sliced from the end"
+  ]
+}

@@ -1,0 +1,11 @@
+[
+  {
+    "file": "queued-order.test.ts",
+    "test": "a message queued behind a running turn > a request whose admission record cannot be written ends with an error frame",
+    "reason": "the write failure is injected by wrapping the class's chat-lane `tasks.run` for an `admission` input (`failNextAdmissionForTest`); a 2.2 MB request is admitted and answered on both, so no public input reaches it",
+    "successor": {
+      "file": "origin-message-ids.test.ts",
+      "test": "Think terminal frames carry originating message ids (#2280), through real resets > echoes the ids on the error frames, and on the end a tab that comes back is told"
+    }
+  }
+]

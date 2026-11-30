@@ -1,0 +1,17 @@
+{
+  "total": 13,
+  "passed": 11,
+  "passing": [
+    "prompt-cache.test.ts > prompt-cache prefix stability (#2200) > carries a reminder after a partial assistant reply without adjacent user messages",
+    "prompt-cache.test.ts > prompt-cache prefix stability (#2200) > cuts every turn when truncationStep is 1",
+    "prompt-cache.test.ts > prompt-cache prefix stability (#2200) > evicts media sent every turn once per truncation step, by passes that run on their own",
+    "prompt-cache.test.ts > prompt-cache prefix stability (#2200) > extends the previous request every turn with no reduction",
+    "prompt-cache.test.ts > prompt-cache prefix stability (#2200) > never rewrites the prefix when truncationStep is Infinity",
+    "prompt-cache.test.ts > prompt-cache prefix stability (#2200) > rewrites the prefix once per compaction",
+    "prompt-cache.test.ts > prompt-cache prefix stability (#2200) > rewrites the prefix once when media is evicted by passes that run on their own",
+    "prompt-cache.test.ts > prompt-cache prefix stability (#2200) > rewrites truncated long text once per step, not every turn",
+    "prompt-cache.test.ts > prompt-cache prefix stability (#2200) > rewrites truncated tool outputs once per step, not every turn",
+    "prompt-cache.test.ts > prompt-cache prefix stability (#2200) > sends a changed remind block once, where it was delivered, until a refresh promotes it (#2089)",
+    "prompt-cache.test.ts > prompt-cache prefix stability (#2200) > sends the messages a beforeTurn edited in place and returned"
+  ]
+}

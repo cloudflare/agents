@@ -1,0 +1,15 @@
+{
+  "total": 9,
+  "passed": 9,
+  "passing": [
+    "scheduled-tasks.test.ts > Think scheduled tasks > arms declared tasks on a sub-agent too, without a warning",
+    "scheduled-tasks.test.ts > Think scheduled tasks > arms the next occurrence when prompt resolution fails",
+    "scheduled-tasks.test.ts > Think scheduled tasks > arms the next occurrence when scheduled task handlers keep failing",
+    "scheduled-tasks.test.ts > Think scheduled tasks > does not arm a keepAlive heartbeat on alarm() when no workflow notifications are pending (#1703)",
+    "scheduled-tasks.test.ts > Think scheduled tasks > leaves the application's own declared schedules alone",
+    "scheduled-tasks.test.ts > Think scheduled tasks > reconciles declared tasks without touching unrelated schedules",
+    "scheduled-tasks.test.ts > Think scheduled tasks > retries scheduled task handlers before recording failure",
+    "scheduled-tasks.test.ts > Think scheduled tasks > runs scheduled task handlers with stable occurrence context",
+    "scheduled-tasks.test.ts > Think scheduled tasks > submits scheduled prompts idempotently and arms the next occurrence"
+  ]
+}

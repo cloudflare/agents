@@ -1,0 +1,16 @@
+{
+  "total": 10,
+  "passed": 10,
+  "passing": [
+    "upgrade-chat-turn.test.ts > Think upgraded over a chat turn a release left running > answers the question once, and hands onChatRecovery what the turn stashed",
+    "upgrade-chat-turn.test.ts > Think upgraded over a chat turn a release left running with questions queued behind it (F33) > answers the latest question: the release's queue was in memory and is gone",
+    "upgrade-chat-turn.test.ts > Think upgraded over a chat turn a release left running, 'at the root' > answers the question once, hands onChatRecovery the stash, and ends the request its tab names (kept as a fiber run)",
+    "upgrade-chat-turn.test.ts > Think upgraded over a chat turn a release left running, 'at the root' > answers the question once, hands onChatRecovery the stash, and ends the request its tab names (kept as a task run)",
+    "upgrade-chat-turn.test.ts > Think upgraded over a chat turn a release left running, 'in a sub-agent' > answers the question once, hands onChatRecovery the stash, and ends the request its tab names (kept as a fiber run)",
+    "upgrade-chat-turn.test.ts > Think upgraded over a chat turn a release left running, 'in a sub-agent' > answers the question once, hands onChatRecovery the stash, and ends the request its tab names (kept as a task run)",
+    "upgrade-chat-turn.test.ts > Think upgraded over a turn a release had finished but for its response hook, 'at the root' > does not answer it again: the owed hook runs once, marked recovered (kept as a fiber run)",
+    "upgrade-chat-turn.test.ts > Think upgraded over a turn a release had finished but for its response hook, 'at the root' > does not answer it again: the owed hook runs once, marked recovered (kept as a task run)",
+    "upgrade-chat-turn.test.ts > Think upgraded over a turn a release had finished but for its response hook, 'in a sub-agent' > does not answer it again: the owed hook runs once, marked recovered (kept as a fiber run)",
+    "upgrade-chat-turn.test.ts > Think upgraded over a turn a release had finished but for its response hook, 'in a sub-agent' > does not answer it again: the owed hook runs once, marked recovered (kept as a task run)"
+  ]
+}

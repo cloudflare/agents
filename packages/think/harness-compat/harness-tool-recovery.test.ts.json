@@ -1,0 +1,8 @@
+{
+  "total": 2,
+  "passed": 2,
+  "passing": [
+    "harness-tool-recovery.test.ts > the shipped tools' recovery on the harness > runs a public fetch again, and reports a binding's",
+    "harness-tool-recovery.test.ts > the shipped tools' recovery on the harness > runs the workspace's reads again after an interruption, and reports its writes"
+  ]
+}

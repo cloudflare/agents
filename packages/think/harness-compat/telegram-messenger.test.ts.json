@@ -1,0 +1,8 @@
+{
+  "total": 2,
+  "passed": 2,
+  "passing": [
+    "telegram-messenger.test.ts > telegram messenger adapter config (#2397) > allows unverified adapter webhooks only when Think verifies them",
+    "telegram-messenger.test.ts > telegram messenger adapter config (#2397) > forwards nativeStreaming to the adapter"
+  ]
+}

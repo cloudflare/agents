@@ -1,0 +1,11 @@
+{
+  "total": 5,
+  "passed": 5,
+  "passing": [
+    "mcp-tool-materialization.test.ts > Think MCP tool materialization > automatically exposes MCP tools by default for compatibility",
+    "mcp-tool-materialization.test.ts > Think MCP tool materialization > hands the model an MCP tool's result when it calls one",
+    "mcp-tool-materialization.test.ts > Think MCP tool materialization > sends the MCP tools as getAITools() gives them, byte for byte, after the workspace's",
+    "mcp-tool-materialization.test.ts > Think MCP tool materialization > skips automatic AI tool conversion while preserving MCP connector access",
+    "mcp-tool-materialization.test.ts > Think MCP tool materialization > waits for MCP connections before it builds the agent's own tools"
+  ]
+}

@@ -1,0 +1,11 @@
+[
+  {
+    "file": "turn-metadata.test.ts",
+    "test": "turn metadata > strips reserved metadata keys from client-supplied messages at intake",
+    "reason": "Writes through Think's private intake seam `_persistIncomingMessage`, without a request.",
+    "successor": {
+      "file": "turn-metadata.test.ts",
+      "test": "turn metadata > strips reserved metadata keys a client's chat request sends"
+    }
+  }
+]

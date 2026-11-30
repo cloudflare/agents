@@ -1,0 +1,20 @@
+[
+  {
+    "file": "run-turn-recovery.test.ts",
+    "test": "recovery × runTurn > lets a fresh runTurn build on a transcript resolved by recovery continue",
+    "reason": "a chat fiber and a stream seeded in the class's shapes (`insertInterruptedFiber`, `insertInterruptedStream`) and the class's recovery run by hand",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > finishes a reply a reset cut off in that same message, and a runTurn after it adds one question and one answer"
+    }
+  },
+  {
+    "file": "run-turn-recovery.test.ts",
+    "test": "recovery × runTurn > continues an interrupted assistant message instead of appending a duplicate assistant",
+    "reason": "a chat fiber and a stream seeded in the class's shapes (`insertInterruptedFiber`, `insertInterruptedStream`) and the class's recovery run by hand",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > finishes a reply a reset cut off in that same message, and a runTurn after it adds one question and one answer"
+    }
+  }
+]

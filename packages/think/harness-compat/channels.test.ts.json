@@ -1,0 +1,14 @@
+{
+  "total": 8,
+  "passed": 8,
+  "passing": [
+    "channels.test.ts > resolveChannels > absorbs getMessengers() entries as messenger channels and feeds the runtime",
+    "channels.test.ts > resolveChannels > allows overriding the web channel's policy with a kind: web entry",
+    "channels.test.ts > resolveChannels > always includes an implicit web channel",
+    "channels.test.ts > resolveChannels > feeds messenger-kind configureChannels entries into the runtime",
+    "channels.test.ts > resolveChannels > registers configureChannels web/voice entries without feeding the runtime",
+    "channels.test.ts > resolveChannels > throws on a duplicate id across configureChannels() and getMessengers()",
+    "channels.test.ts > resolveChannels > throws when configureChannels() replaces web with a non-web kind",
+    "channels.test.ts > resolveChannels > throws when getMessengers() declares a messenger named web"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "total": 11,
+  "passed": 9,
+  "passing": [
+    "assistant-message-metadata.test.ts > Think — server-authored assistant-message metadata > applies the instance-level messageMetadata property with no per-turn override",
+    "assistant-message-metadata.test.ts > Think — server-authored assistant-message metadata > broadcasts the metadata on the live start/finish chunks so the client sees it while streaming",
+    "assistant-message-metadata.test.ts > Think — server-authored assistant-message metadata > calls the writer once for the turn's start and once for its finish, around a tool round",
+    "assistant-message-metadata.test.ts > Think — server-authored assistant-message metadata > forwards TurnConfig.messageMetadata onto the persisted assistant message, merging start and finish parts",
+    "assistant-message-metadata.test.ts > Think — server-authored assistant-message metadata > keeps the original createdAt when a recovery continuation extends the message (#2321)",
+    "assistant-message-metadata.test.ts > Think — server-authored assistant-message metadata > lets a per-turn TurnConfig.messageMetadata override the instance-level writer",
+    "assistant-message-metadata.test.ts > Think — server-authored assistant-message metadata > stamps no metadata keys when no writer is configured (opt-in)",
+    "assistant-message-metadata.test.ts > Think — server-authored assistant-message metadata > writes metadata on the sub-agent chat() RPC path too",
+    "assistant-message-metadata.test.ts > Think — server-authored assistant-message metadata > writes the finish metadata on a reply that pauses for an approval"
+  ]
+}

@@ -448,3 +448,140 @@ describe("Think upgraded over a chat turn a release left running", () => {
     expect(await (await agent()).snapshotLeftForTest()).toBe(false);
   }, 20_000);
 });
+
+describe.each(places)(
+  "Think upgraded over a conversation a release answered through a tool, $where",
+  ({ open }) => {
+    type Shaped = {
+      leaveReleasedToolTranscriptForTest(answered: boolean): Promise<void>;
+      storedShapeForTest(): Promise<
+        { id: string; role: string; parts: string[] }[]
+      >;
+      askAndWaitForTest(text: string): Promise<string>;
+      promptsForTest(): Promise<string[][]>;
+      compactForTest(): Promise<unknown>;
+      toolOutputsForTest(): Promise<Record<string, unknown>>;
+    };
+
+    it("keeps the release's two-message reply as stored, and answers and compacts over it", async () => {
+      const { agent } = await open(`two-messages-${crypto.randomUUID()}`);
+      const reach = async () => (await agent()) as unknown as Shaped;
+      await (
+        await reach()
+      )
+        .leaveReleasedToolTranscriptForTest(true)
+        .catch(() => {});
+
+      // The release stored the tool's reply and its continuation as two
+      // assistant messages: both are there, as they were.
+      const released = [
+        { id: "u-tool", role: "user", parts: ["text"] },
+        {
+          id: "a-call",
+          role: "assistant",
+          parts: ["step-start", "tool-pick:output-available"]
+        },
+        {
+          id: "a-continued",
+          role: "assistant",
+          parts: ["step-start", "text:done"]
+        }
+      ];
+      expect(await (await reach()).storedShapeForTest()).toEqual(released);
+      // With the result the release recorded.
+      expect(await (await reach()).toolOutputsForTest()).toEqual({
+        "tc-pick": { picked: 42 }
+      });
+
+      // A new question is answered with both in its request, in order.
+      await (await reach()).askAndWaitForTest("and one more?");
+      const [prompt] = await (await reach()).promptsForTest();
+      const asked = prompt.join("\n");
+      expect(asked.indexOf("pick a number")).toBeLessThan(
+        asked.indexOf("the release said 42")
+      );
+      expect(asked.indexOf("the release said 42")).toBeLessThan(
+        asked.indexOf("and one more?")
+      );
+      const after = await (await reach()).storedShapeForTest();
+      expect(after.slice(0, 3)).toEqual(released);
+      expect(after).toHaveLength(5);
+
+      // Compacting takes the two-message reply into its summary: what is
+      // left to read is the summary's range replaced and the newest reply.
+      await (await reach()).compactForTest();
+      const compacted = await (await reach()).storedShapeForTest();
+      expect(compacted.length).toBeLessThan(after.length);
+      expect(compacted.at(-1)?.id).toBe(after.at(-1)?.id);
+    }, 25_000);
+
+    // The class stores the continuation as a second assistant message.
+    it.skipIf(classThink)(
+      "puts the answer of a tool call a release left waiting, and its continuation, into the one reply",
+      async () => {
+        const { agent, path } = await open(
+          `pending-tool-${crypto.randomUUID()}`
+        );
+        const reach = async () => (await agent()) as unknown as Shaped;
+        await (
+          await reach()
+        )
+          .leaveReleasedToolTranscriptForTest(false)
+          .catch(() => {});
+
+        const res = await exports.default.fetch(`http://example.com${path}`, {
+          headers: { Upgrade: "websocket" }
+        });
+        const ws = res.webSocket;
+        if (!ws) throw new Error("no socket");
+        ws.accept();
+        const ended = new Promise<void>((resolve) => {
+          ws.addEventListener("message", (event) => {
+            const frame = JSON.parse(String(event.data)) as {
+              type?: string;
+              done?: boolean;
+            };
+            if (frame.type === "cf_agent_use_chat_response" && frame.done) {
+              resolve();
+            }
+          });
+        });
+        // The tab answers the call the release left waiting.
+        ws.send(
+          JSON.stringify({
+            type: "cf_agent_tool_result",
+            toolCallId: "tc-pick",
+            toolName: "pick",
+            output: { picked: 7 },
+            autoContinue: true
+          })
+        );
+        await ended;
+        ws.close();
+
+        // One reply: the call with its answer, once, then the continuation.
+        // No second assistant message, no part twice, none lost.
+        expect(await (await reach()).storedShapeForTest()).toEqual([
+          { id: "u-tool", role: "user", parts: ["text"] },
+          {
+            id: "a-call",
+            role: "assistant",
+            parts: [
+              "step-start",
+              "tool-pick:output-available",
+              "step-start",
+              "text:done"
+            ]
+          }
+        ]);
+        // The stored answer is the one the tab gave.
+        expect(await (await reach()).toolOutputsForTest()).toEqual({
+          "tc-pick": { picked: 7 }
+        });
+        // The model was asked once, after the answer.
+        expect(await (await reach()).promptsForTest()).toHaveLength(1);
+      },
+      25_000
+    );
+  }
+);
