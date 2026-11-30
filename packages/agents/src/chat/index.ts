@@ -7,17 +7,14 @@ export {
   type StreamChunkData
 } from "./message-builder";
 
-export { sanitizeMessage, byteLength } from "../sessions/sanitize";
+export { sanitizeMessage } from "../sessions/sanitize";
 export {
-  CONTINUE_CHECKPOINT_MESSAGE_ID,
   CONTINUE_CHECKPOINT_PROMPT,
   ensureValidContinueCheckpoint,
   withContinueCheckpoint,
   withoutContinueCheckpoint
 } from "./continue-checkpoint";
 export {
-  KV_DELETE_MAX_KEYS,
-  MAX_BOUND_PARAMS,
   REPLAY_CHUNK_BYTES,
   ROW_VALUE_BYTES
 } from "../internal/platform-limits";
@@ -74,7 +71,7 @@ export {
  * @internal Platform-failure classifier shared with the chat hosts'
  * queue-dispatch deferral (#1730); sibling-package support, not a public API.
  */
-export { isPlatformFailure, isDurableObjectResetError } from "../retries";
+export { isDurableObjectResetError } from "../retries";
 
 export {
   createToolsFromClientSchemas,
@@ -182,7 +179,7 @@ export { progressCreditOf } from "./chat-host";
  * id, cancel, the terminal status, and the reconcile of a run an earlier
  * isolate started. Not a public API. See `agent-tool-runs.ts`.
  */
-export { AgentToolRuns, type AgentToolStreams } from "./agent-tool-runs";
+export { AgentToolRuns } from "./agent-tool-runs";
 export { createAgentToolRunStore } from "./agent-tool-run-store";
 
 /**
@@ -362,10 +359,6 @@ export {
   recentChatTerminal,
   recordRecentChatTerminal
 } from "./recent-terminals";
-
-/** @internal The SDK's one backoff formula, for `Think`. Not a public API. */
-export { backoffDelay } from "../retries";
-
 /**
  * Whether a host's broadcast reaches sockets it does not list yet (a
  * starting sub-agent). Sibling-package support, not a public API.
