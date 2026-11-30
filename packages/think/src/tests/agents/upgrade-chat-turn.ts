@@ -1,6 +1,8 @@
 import {
   createChatFiberSnapshot,
+  createChatStreams,
   wrapChatFiberSnapshot,
+  ReplyStreams,
   type ChatRecoveryContext,
   type ChatRecoveryOptions
 } from "agents/chat";
@@ -18,7 +20,47 @@ const RESPONSES_KEY = "test:responses";
  */
 export class ThinkUpgradeChatTurnAgent extends Think {
   override getModel(): LanguageModel {
-    return createMockModel("answered after the upgrade");
+    return createMockModel((call) => {
+      // Each model call's request, as `role: text` lines.
+      const kv = this.ctx.storage.kv;
+      const seen = kv.get<string[][]>("test:prompts") ?? [];
+      seen.push(
+        (call.prompt ?? []).map((message) => {
+          const text =
+            typeof message.content === "string"
+              ? message.content
+              : (message.content ?? [])
+                  .map((part) =>
+                    part.type === "text" ? (part.text ?? "") : ""
+                  )
+                  .join("");
+          return `${message.role}: ${text}`;
+        })
+      );
+      kv.put("test:prompts", seen);
+      return "answered after the upgrade";
+    });
+  }
+
+  /** Whether this is the harness-backed Think (not the class). */
+  #onTheHarness(): boolean {
+    return "harness" in this;
+  }
+
+  async promptsForTest(): Promise<string[][]> {
+    return this.ctx.storage.kv.get("test:prompts") ?? [];
+  }
+
+  /**
+   * Where think@0.24.0 streamed its replies: the default Streams tables.
+   * (The harness-backed Think streams into the harness's own.)
+   */
+  readonly #releasedStreams = createChatStreams();
+
+  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
+    super(ctx, env);
+    // The class Think's own `streams` are those tables already.
+    if (this.#onTheHarness()) this.lifecycle.use(this.#releasedStreams);
   }
 
   protected override async onChatRecovery(
@@ -28,10 +70,15 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     const seen = kv.get<unknown[]>(RECOVERIES_KEY) ?? [];
     seen.push({ recoveryData: ctx.recoveryData, partialText: ctx.partialText });
     kv.put(RECOVERIES_KEY, seen);
-    return {};
+    return kv.get<ChatRecoveryOptions>("test:recovery") ?? {};
   }
 
-  override onChatResponse(result: ChatResponseResult): void {
+  /** What `onChatRecovery` answers from now on. */
+  async recoverWithForTest(options: ChatRecoveryOptions): Promise<void> {
+    this.ctx.storage.kv.put("test:recovery", options);
+  }
+
+  override async onChatResponse(result: ChatResponseResult): Promise<void> {
     const kv = this.ctx.storage.kv;
     const seen = kv.get<unknown[]>(RESPONSES_KEY) ?? [];
     seen.push({
@@ -41,6 +88,29 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       recovered: result.recovered === true
     });
     kv.put(RESPONSES_KEY, seen);
+    // Asked to: the isolate ends while this hook runs, once.
+    if (kv.get("test:die-in-hook") === true) {
+      kv.delete("test:die-in-hook");
+      await this.ctx.storage.sync();
+      this.ctx.abort("test: reset while the response hook runs");
+    }
+  }
+
+  /** The next response hook call ends the isolate while it runs. */
+  async dieInNextHookForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:die-in-hook", true);
+  }
+
+  /** A new question, run to its end: every turn queued before it ran. */
+  async askAndWaitForTest(text: string): Promise<string> {
+    const { submissionId } = await this.submitMessages([
+      {
+        id: `u-${crypto.randomUUID()}`,
+        role: "user",
+        parts: [{ type: "text", text }]
+      } as UIMessage
+    ]);
+    return (await this.waitForSubmission(submissionId))?.status ?? "none";
   }
 
   /**
@@ -72,6 +142,50 @@ export class ThinkUpgradeChatTurnAgent extends Think {
   async resetIsolateForTest(): Promise<void> {
     await this.ctx.storage.sync();
     this.ctx.abort("test reset");
+  }
+
+  /**
+   * Leave what the release left when the upgrade cut a turn off in the
+   * middle of its reply: the question stored, the turn's run open (a Tasks
+   * run or a fiber), and the reply's stream open under its request, with
+   * the text a tab was already shown. Then the isolate ends.
+   */
+  async leaveReleasedStreamingTurnForTest(
+    as: "task" | "fiber",
+    streamed = "streamed before the upgrade; "
+  ): Promise<void> {
+    const streams = new ReplyStreams({
+      streamStarted: () => {},
+      streamEnded: () => {},
+      originMessageIds: () => undefined,
+      transaction: (fn) => this.ctx.storage.transactionSync(fn)
+    });
+    streams.open(
+      this.#onTheHarness() ? this.#releasedStreams : this.streams,
+      this.sql.bind(this)
+    );
+    const streamId = streams.start("req-open", { messageId: "a-partial" });
+    for (const chunk of [
+      { type: "start", messageId: "a-partial" },
+      { type: "start-step" },
+      { type: "text-start", id: "t1" },
+      { type: "text-delta", id: "t1", delta: streamed }
+    ]) {
+      streams.storeChunk(streamId, JSON.stringify(chunk));
+    }
+    streams.flushBuffer();
+    return this.leaveReleasedChatTurnForTest(as);
+  }
+
+  async repliesForTest(): Promise<{ id: string; text: string }[]> {
+    return ((await this.session.getHistory()) as UIMessage[])
+      .filter((message) => message.role === "assistant")
+      .map((message) => ({
+        id: message.id,
+        text: message.parts
+          .map((part) => (part.type === "text" ? part.text : ""))
+          .join("")
+      }));
   }
 
   async responsesForTest(): Promise<unknown[]> {

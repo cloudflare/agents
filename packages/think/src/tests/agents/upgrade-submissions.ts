@@ -27,6 +27,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     const seen = kv.get<unknown[]>("test:recoveries") ?? [];
     seen.push(ctx.recoveryData);
     kv.put("test:recoveries", seen);
+    if (kv.get("test:at-start") === "decline") return { continue: false };
     return {};
   }
 
@@ -60,6 +61,31 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     return (await this.waitForSubmission(submissionId))?.status ?? "none";
   }
 
+  /** What the next start does to the running submission, before it runs. */
+  async atNextStartForTest(what: "stop" | "decline"): Promise<void> {
+    this.ctx.storage.kv.put("test:at-start", what);
+  }
+
+  override async onStart(): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    if (kv.get("test:at-start") !== "stop") return;
+    kv.delete("test:at-start");
+    await this.cancelSubmission("s-running", "stopped at start");
+  }
+
+  override onChatResponse(result: { requestId: string; status: string }): void {
+    const kv = this.ctx.storage.kv;
+    const seen = kv.get<string[]>("test:responses") ?? [];
+    seen.push(
+      `${result.requestId}:${result.status}${(result as { recovered?: boolean }).recovered ? ":recovered" : ""}`
+    );
+    kv.put("test:responses", seen);
+  }
+
+  async responsesForTest(): Promise<string[]> {
+    return this.ctx.storage.kv.get("test:responses") ?? [];
+  }
+
   async recoveriesForTest(): Promise<unknown[]> {
     return this.ctx.storage.kv.get("test:recoveries") ?? [];
   }
@@ -76,7 +102,17 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       | "legacy-fiber"
       | "legacy-fiber-retried"
       | "carried-fiber"
-      | "legacy-fiber-oversized" = "task"
+      | "legacy-fiber-oversized"
+      | "task-retried"
+      | "not-applied"
+      | "no-turn"
+      | "no-queue-item"
+      | "legacy-fiber-oversized-alone"
+      | "task-finished"
+      | "legacy-fiber-finished"
+      | "settled-oversized"
+      | "again"
+      | "stray-fiber" = "task"
   ): Promise<void> {
     const sql = this.ctx.storage.sql;
     sql.exec(`
@@ -124,7 +160,8 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         row.id,
         row.key,
         // The release's own recovery renames a running submission's turn.
-        row.id === "s-running" && as === "legacy-fiber-retried"
+        row.id === "s-running" &&
+          (as === "legacy-fiber-retried" || as === "task-retried")
           ? "r-retry"
           : row.id,
         row.status,
@@ -139,18 +176,27 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         row.messageId
       );
     // The completed one's question and reply are in the transcript.
-    await this.session.appendMessage(user("u-s-done", "an old question"));
-    await this.session.appendMessage({
-      id: "a-s-done",
-      role: "assistant",
-      parts: [{ type: "text", text: "an old answer" }]
-    } as UIMessage);
+    // `again`: the rows only, as a start leaves them when it is cut off
+    // after it carried them and before it deleted them.
+    const again = as === "again";
+    if (!again) {
+      await this.session.appendMessage(user("u-s-done", "an old question"));
+      await this.session.appendMessage({
+        id: "a-s-done",
+        role: "assistant",
+        parts: [{ type: "text", text: "an old answer" }]
+      } as UIMessage);
+    }
     insert({
       id: "s-done",
       key: "order-1",
       status: "completed",
       text: "an old question",
-      metadata: JSON.stringify({ kind: "report" }),
+      // `settled-oversized`: over what a run's metadata may hold.
+      metadata:
+        as === "settled-oversized"
+          ? JSON.stringify({ kind: "report", blob: "x".repeat(1_950_000) })
+          : JSON.stringify({ kind: "report" }),
       error: null,
       ago: 5_000,
       applied: true,
@@ -184,44 +230,85 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       resultStatus: null,
       messageId: null
     });
-    insert({
-      id: "s-pending",
-      key: "order-2",
-      status: "pending",
-      text: "a queued question",
-      metadata: null,
-      error: null,
-      ago: 1_000,
-      applied: false,
-      settled: false,
-      resultStatus: null,
-      messageId: null
-    });
+    // `alone`: nothing else waits when the running one's turn is taken up.
+    const alone = as === "legacy-fiber-oversized-alone";
+    if (!alone) {
+      insert({
+        id: "s-pending",
+        key: "order-2",
+        status: "pending",
+        text: "a queued question",
+        metadata: null,
+        error: null,
+        ago: 1_000,
+        applied: false,
+        settled: false,
+        resultStatus: null,
+        messageId: null
+      });
+    }
     // One whose turn was running: its messages applied, its question in
     // the transcript, and the turn's run under the release's definition.
-    await this.session.appendMessage(user("u-s-running", "a running question"));
-    insert({
-      id: "s-running",
-      key: "order-3",
-      status: "running",
-      text: "a running question",
-      // Over what a run's metadata may hold: this row cannot be carried.
-      metadata:
-        as === "legacy-fiber-oversized"
-          ? JSON.stringify({ kind: "live", blob: "x".repeat(1_950_000) })
-          : JSON.stringify({ kind: "live" }),
-      error: null,
-      ago: 2_000,
-      applied: true,
-      settled: false,
-      resultStatus: null,
-      messageId: null
-    });
+    // Not applied: the release had not stored its question yet.
+    if (as !== "not-applied" && !again) {
+      await this.session.appendMessage(
+        user("u-s-running", "a running question")
+      );
+    }
+    // `finished`: the release had stored the reply and was cut off in its
+    // response hook, which it kept owed under the turn's request.
+    if (as === "task-finished" || as === "legacy-fiber-finished") {
+      await this.session.appendMessage({
+        id: "a-s-running",
+        role: "assistant",
+        parts: [{ type: "text", text: "answered before the upgrade" }]
+      } as UIMessage);
+      await this.ctx.storage.put("cf_think_pending_response_hook:s-running", {
+        requestId: "s-running",
+        messageId: "a-s-running",
+        continuation: false,
+        status: "completed"
+      });
+    }
+    // `stray-fiber`: the running turn is a plain chat turn, not a
+    // submission's: there is no row for it, only its fiber.
+    if (as !== "stray-fiber") {
+      insert({
+        id: "s-running",
+        key: "order-3",
+        status: "running",
+        text: "a running question",
+        // Over what a run's metadata may hold: this row cannot be carried.
+        metadata:
+          as === "legacy-fiber-oversized" || alone
+            ? JSON.stringify({ kind: "live", blob: "x".repeat(1_950_000) })
+            : JSON.stringify({ kind: "live" }),
+        error: null,
+        ago: 2_000,
+        applied: as !== "not-applied",
+        settled: false,
+        resultStatus: null,
+        messageId: null
+      });
+    }
     // What the turn stashed, in the release's envelope (the plain
     // `legacy-fiber` seed has none).
-    const turnRequest = as === "legacy-fiber-retried" ? "r-retry" : "s-running";
+    const turnRequest =
+      as === "legacy-fiber-retried" || as === "task-retried"
+        ? "r-retry"
+        : as === "stray-fiber"
+          ? "req-stray"
+          : "s-running";
     const stash =
-      as === "legacy-fiber" || as === "task"
+      as === "legacy-fiber" ||
+      as === "task" ||
+      as === "not-applied" ||
+      as === "no-turn" ||
+      as === "no-queue-item" ||
+      as === "task-finished" ||
+      as === "legacy-fiber-finished" ||
+      as === "settled-oversized" ||
+      again
         ? null
         : wrapChatFiberSnapshot(
             "__cfThinkChatFiberSnapshot",
@@ -248,7 +335,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         createdAt: now - 1_900,
         startedAt: now - 1_900
       });
-    } else if (as !== "task") {
+    } else if (as.includes("fiber")) {
       // As think@0.24.0 kept a sub-agent's running turn: a row in that
       // release's fiber table. The host's schema version is put back to
       // the release's, so this version carries the table at the restart.
@@ -276,18 +363,31 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       delete versions[" "];
       kv.put("cf_agents:schema_versions", versions);
       kv.put("cf_agents:schema_version", 14);
-    } else {
+    } else if (
+      as === "task" ||
+      as === "task-retried" ||
+      as === "task-finished" ||
+      as === "no-queue-item" ||
+      as === "settled-oversized"
+    ) {
+      // What the turn stashed, under its run's id, as the release kept it.
+      if (stash !== null) {
+        await this.ctx.storage.put(
+          "__cf_chat_turn_snapshot:chat_running",
+          stash
+        );
+      }
       await this.tasks.importRun({
         runId: "chat_running",
         definition: "__cf_internal_chat_turn",
         status: "running",
         attempt: 1,
         input: {
-          requestId: "s-running",
+          requestId: turnRequest,
           continuation: false,
           nonce: "running"
         },
-        metadata: { requestId: "s-running" },
+        metadata: { requestId: turnRequest },
         retain: false,
         createdAt: now - 1_900,
         startedAt: now - 1_900
@@ -300,11 +400,15 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       value: () => {},
       configurable: true
     });
-    await this.queue(
-      "_cfRunSubmission" as keyof this,
-      { submissionId: "s-pending" },
-      { id: "submission:s-pending" }
-    );
+    // `no-queue-item`: the release's item for it is gone (it had been
+    // taken off the queue when the reset came).
+    if (as !== "no-queue-item" && !alone && !again) {
+      await this.queue(
+        "_cfRunSubmission" as keyof this,
+        { submissionId: "s-pending" },
+        { id: "submission:s-pending" }
+      );
+    }
     // The isolate ends here, as the upgrade's deploy ends it: nothing of
     // the old code runs the turn again first.
     await this.ctx.storage.sync();

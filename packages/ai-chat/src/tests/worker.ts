@@ -19,7 +19,7 @@ import type {
   LanguageModel,
   ToolSet
 } from "ai";
-import { APICallError, streamText } from "ai";
+import { APICallError, convertToModelMessages, streamText } from "ai";
 import {
   Agent,
   type AgentContext,
@@ -3494,6 +3494,10 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   onChatMessageBodies: Array<Record<string, unknown> | undefined> = [];
   onChatMessageClientTools: Array<ClientToolSchema[] | undefined> = [];
   includeReasoningInResponse = false;
+  private _recordModelRequests = false;
+  private _rejectPrefill = false;
+  modelRequests: string[][] = [];
+  messageIdsAfterCalls: string[][] = [];
   private _stashData: unknown = null;
   private _stashResult: { success: boolean; error?: string } | null = null;
 
@@ -3637,6 +3641,105 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
         { type: "start" },
         { type: "error", errorText: this._emitStreamError }
       ]);
+    }
+
+    if (this._recordModelRequests) {
+      // The app's usual path: the request is built from `this.messages`.
+      const requests = this.modelRequests;
+      const rejectPrefill = this._rejectPrefill;
+      const model = {
+        specificationVersion: "v3",
+        provider: "test",
+        modelId: "recording",
+        supportedUrls: {},
+        doGenerate: () => {
+          throw new Error("not used");
+        },
+        doStream: async (options: {
+          prompt: Array<{ role: string; content: unknown }>;
+        }) => {
+          requests.push(
+            options.prompt.map(
+              (message) =>
+                `${message.role}: ${
+                  typeof message.content === "string"
+                    ? message.content
+                    : (
+                        message.content as Array<{
+                          type: string;
+                          text?: string;
+                        }>
+                      )
+                        .map((part) => part.text ?? `[${part.type}]`)
+                        .join("")
+                }`
+            )
+          );
+          if (rejectPrefill && options.prompt.at(-1)?.role === "assistant") {
+            throw new APICallError({
+              message:
+                "This model does not support assistant message prefill. The conversation must end with a user message.",
+              url: "https://api.example.com/v1/messages",
+              requestBodyValues: {},
+              statusCode: 400
+            });
+          }
+          return {
+            stream: new ReadableStream({
+              start(controller) {
+                controller.enqueue({ type: "stream-start", warnings: [] });
+                controller.enqueue({ type: "text-start", id: "t" });
+                controller.enqueue({
+                  type: "text-delta",
+                  id: "t",
+                  delta: " and the rest."
+                });
+                controller.enqueue({ type: "text-end", id: "t" });
+                controller.enqueue({
+                  type: "finish",
+                  finishReason: { unified: "stop", raw: undefined },
+                  usage: {
+                    inputTokens: {
+                      total: 1,
+                      noCache: 1,
+                      cacheRead: 0,
+                      cacheWrite: 0
+                    },
+                    outputTokens: { total: 1, text: 1, reasoning: 0 }
+                  }
+                });
+                controller.close();
+              }
+            })
+          };
+        }
+      } as unknown as LanguageModel;
+      const response = streamText({
+        model,
+        messages: await convertToModelMessages(this.messages)
+      }).toUIMessageStreamResponse();
+      // The chat reads the reply after `onChatMessage` has returned: what
+      // `this.messages` holds then is recorded at its first read.
+      const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+      let seen = false;
+      return new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            pull: async (controller) => {
+              if (!seen) {
+                seen = true;
+                this.messageIdsAfterCalls.push(this.messages.map((m) => m.id));
+              }
+              const { done, value } = await reader.read();
+              if (done) controller.close();
+              else controller.enqueue(value);
+            },
+            cancel: (reason) => reader.cancel(reason)
+          },
+          { highWaterMark: 0 }
+        ),
+        { headers: response.headers }
+      );
     }
 
     const chunks: Array<Record<string, unknown>> = [];
@@ -4820,6 +4923,26 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
 
   getOnChatMessageBodies(): Array<Record<string, unknown> | undefined> {
     return this.onChatMessageBodies;
+  }
+
+  /**
+   * Turns go to a model that records each request it receives. With
+   * `rejectPrefill` it refuses a request that ends in an assistant message
+   * with a 400, as Claude 4.6 and later do.
+   */
+  recordModelRequestsForTest(rejectPrefill = false): void {
+    this._recordModelRequests = true;
+    this._rejectPrefill = rejectPrefill;
+  }
+
+  /** Each request the recording model received: its messages, as `role: text`. */
+  getModelRequests(): string[][] {
+    return this.modelRequests;
+  }
+
+  /** What `this.messages` held when the chat first read each reply. */
+  getMessageIdsAfterCalls(): string[][] {
+    return this.messageIdsAfterCalls;
   }
 
   getOnChatMessageClientTools(): Array<ClientToolSchema[] | undefined> {

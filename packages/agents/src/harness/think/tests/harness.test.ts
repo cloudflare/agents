@@ -148,6 +148,41 @@ describe("ThinkHarness turns", () => {
     );
   });
 
+  it("lets a chat() caller wait in onDone for the operation it completes", async () => {
+    const stub = fresh();
+    // The callback waits for its own operation, which ends after the
+    // turn-end hook: the hook must not wait for the callback to return.
+    const { read, order } = await stub.chatWaitingInDone("multiply 2");
+    expect(read).toBe("done");
+    // The caller hears it is done before the host's hook runs.
+    expect(order).toEqual(["onDone", "turn-end"]);
+  });
+
+  it("runs the server tool when a client declares a tool of its name, and says so once for each list declared", async () => {
+    const stub = fresh();
+    await stub.captureWarnings();
+    const ask = async (id: string, tools: { name: string }[]) => {
+      const receipt = await stub.submitAsClient(
+        [{ id, role: "user", text: "multiply 2" }],
+        tools
+      );
+      return stub.wait(receipt.operationId);
+    };
+    // The client's `multiply` is a schema only; the server's runs.
+    const first = await ask("q1", [{ name: "multiply" }]);
+    expect(first.status).toBe("done");
+    expect(text(first)).toBe("tool said: 6");
+    // The same list again: nothing more is said.
+    expect((await ask("q2", [{ name: "multiply" }])).status).toBe("done");
+    const clash = (line: string) => line.includes('named "multiply"');
+    expect((await stub.warnings()).filter(clash)).toHaveLength(1);
+    // Another list that clashes is another registration.
+    expect(
+      (await ask("q3", [{ name: "multiply" }, { name: "other" }])).status
+    ).toBe("done");
+    expect((await stub.warnings()).filter(clash)).toHaveLength(2);
+  });
+
   it("streams an answer to a chat() callback", async () => {
     const stub = fresh();
     const { types, end } = await stub.chatCallback("multiply 2");
@@ -1215,6 +1250,23 @@ describe("ThinkHarness: a continued turn", () => {
 });
 
 describe("ThinkHarness durability", () => {
+  it("puts the chat's request context back when a turn that brought its own body is reset and then stopped before it runs again", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    expect(await stub.requestContext()).toBeNull();
+    const operationId = await stub.replyWithBody("gate", { model: "fast" });
+    await stub.gateStarted(1);
+    // The turn runs with its own body, stored as the chat's context.
+    expect(await stub.requestContext()).toContain("fast");
+
+    // A reset, then a stop before the turn is tried again: no attempt ends.
+    stub = await crash(name);
+    expect(await stub.abort(operationId)).toBe(true);
+    expect((await stub.wait(operationId)).status).toBe("unanswered");
+    // The next turn that brings no body runs with the chat's own context.
+    expect(await stub.requestContext()).toBeNull();
+  });
+
   it("reports a tool call an eviction cut short, instead of rerunning it", async () => {
     const name = crypto.randomUUID();
     let stub = fresh(name);

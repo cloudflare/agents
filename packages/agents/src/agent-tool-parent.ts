@@ -930,7 +930,19 @@ export class AgentToolParent {
 
       if (signal.aborted) return aborted();
 
-      const inspected = await adapter.inspectAgentToolRun(runId);
+      let inspected: AgentToolRunInspection | null;
+      try {
+        inspected = await adapter.inspectAgentToolRun(runId);
+      } catch (error) {
+        // The child may not answer: its isolate is going away, whether it
+        // broke the tail or reset just after the tail ended. That says
+        // nothing about the run either: wait for it as a recovered parent
+        // does, within the same budgets. A start that failed ends the call
+        // with the failure, as before.
+        if (startFailure !== undefined) throw error;
+        adapter = await resolveAdapter();
+        return await this._reattachUntilGivenUp(adapter, meta, runId, sequence);
+      }
       if (
         tailBroke &&
         (inspected?.status === "running" || inspected?.status === "starting")

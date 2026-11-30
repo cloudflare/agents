@@ -15,6 +15,7 @@ import { openHarnessStore, type JsonValue } from "../../store/store";
 import type { ClientToolSchema } from "../../../chat/client-tools";
 import { Streams } from "../../../streams/streams";
 import { submitTurn } from "../../../chat/chat-functions";
+import { CHAT_REQUEST_CONTEXT_KEY } from "../../../chat/chat-host";
 import { Tasks } from "../../../tasks/tasks";
 import type { Session } from "../../../sessions/handle";
 import { WebSockets } from "../../../websockets/websockets";
@@ -833,6 +834,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         kv.put(AFTER_KEY, "returned");
       },
       onTurnEnd: ({ status }) => {
+        this.turnEndProbe?.();
         const ended = this.ctx.storage.kv.get<string[]>(ENDED_KEY) ?? [];
         this.ctx.storage.kv.put(ENDED_KEY, [...ended, status]);
       }
@@ -919,7 +921,18 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         }
       });
     }
-    const last = prompt.filter((m) => m.role !== "system").at(-1);
+    // A request that continues a partial reply ends in the harness's
+    // continue prompt, not in the reply: the fixture answers the reply.
+    const spoken = prompt.filter((m) => m.role !== "system");
+    const prompted = spoken.at(-1);
+    const last =
+      prompted?.role === "user" &&
+      spoken.at(-2)?.role === "assistant" &&
+      contentText(prompted.content).startsWith(
+        "Continue your previous response"
+      )
+        ? spoken.at(-2)
+        : prompted;
     let parts: StreamPart[];
     const first = prompt.find((m) => m.role === "user");
     if (
@@ -1594,6 +1607,55 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   }
 
   /** Abort with the caller's own reason, through the internal method. */
+  /**
+   * A question in the transcript, then "continue the last turn" with a
+   * body of its own: the operation's id.
+   */
+  async replyWithBody(
+    question: string,
+    body: Record<string, unknown>
+  ): Promise<string> {
+    await this.harness.session().messages();
+    await this.#handles.get("")?.appendMessage({
+      id: "q-pinned",
+      role: "user",
+      parts: [{ type: "text", text: question }]
+    });
+    const receipt = await this.harness.enqueue(
+      this.harness.session().id,
+      { kind: "reply" },
+      { body }
+    );
+    return receipt.operationId;
+  }
+
+  /** Collect what is warned from now on, in this isolate. */
+  captureWarnings(): void {
+    const seen: string[] = [];
+    this.#warnings = seen;
+    const warn = console.warn.bind(console);
+    console.warn = (...args: unknown[]) => {
+      seen.push(args.map(String).join(" "));
+      warn(...args);
+    };
+  }
+
+  #warnings: string[] = [];
+
+  warnings(): string[] {
+    return this.#warnings;
+  }
+
+  /** The chat's request context as stored, or null. */
+  async requestContext(): Promise<string | null> {
+    await this.harness.session().messages();
+    return (
+      (await this.#handles
+        .get("")
+        ?.internal_config(CHAT_REQUEST_CONTEXT_KEY)) ?? null
+    );
+  }
+
   abortWithReason(operationId: string, reason: string): Promise<boolean> {
     return this.harness.abort(this.harness.session().id, operationId, reason);
   }
@@ -2211,6 +2273,41 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       options
     );
     return { types, end };
+  }
+
+  /** Called when a turn-end hook runs, while a test watches the order. */
+  turnEndProbe: (() => void) | undefined;
+
+  /**
+   * Think's chat() with an `onDone` that waits for the operation it
+   * completes and reads its result: what it read, and the order of the
+   * caller's `onDone` and the host's turn-end hook.
+   */
+  async chatWaitingInDone(
+    text: string
+  ): Promise<{ read: string; order: string[] }> {
+    const order: string[] = [];
+    this.turnEndProbe = () => order.push("turn-end");
+    let operationId = "";
+    let read = "";
+    try {
+      await this.harness.session().chat(text, {
+        onStart: (started) => {
+          operationId = started.operationId;
+        },
+        onEvent: () => {},
+        onDone: async () => {
+          order.push("onDone");
+          read = (await this.harness.session().wait(operationId)).status;
+        },
+        onError: (error) => {
+          read = `error: ${error}`;
+        }
+      });
+    } finally {
+      this.turnEndProbe = undefined;
+    }
+    return { read, order };
   }
 
   /** Every submission status report so far, as `<id>:<status>`. */
