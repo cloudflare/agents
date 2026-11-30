@@ -163,6 +163,26 @@ describe("pi-ai: image generation", () => {
     expect(warnings?.[0]?.message).toContain("width and height");
   });
 
+  it("does not point flux-1 at width and height for pi-ai's aspectRatio and size", async () => {
+    const binding = fakeBinding(() => jsonResponse({ image: JPEG_BASE64 }));
+    const ai = createAI({ binding: asAi(binding) });
+    const result = await ai.generateImages(ai.images(FLUX), prompt, {
+      aspectRatio: "16:9",
+      size: "2K",
+      width: 1024
+    });
+
+    expect(binding.calls[0]?.input).toEqual({ prompt: "a cat" });
+    const warnings = result.diagnostics?.[0]?.details.warnings ?? [];
+    expect(warnings.map((warning) => warning.feature)).toEqual([
+      "size",
+      "aspectRatio"
+    ]);
+    for (const warning of warnings) {
+      expect(warning.message).toBe(`${FLUX} takes only a prompt and steps.`);
+    }
+  });
+
   it("warns that gateway options do not apply to FLUX.2", async () => {
     const binding = fakeBinding(() => jsonResponse({ image: JPEG_BASE64 }));
     const ai = createAI({ binding: asAi(binding), cacheTtl: 60 });
