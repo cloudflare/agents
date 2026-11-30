@@ -8589,7 +8589,9 @@ export class ThinkAgentToolParent extends Agent {
    * its end, public steps only. Returns the agent-tool events the parent
    * broadcast and the child's stored reply text.
    */
-  async followThinkChildThroughResetForTest(): Promise<{
+  async followThinkChildThroughResetForTest(
+    eventDelivery?: "full" | "terminal"
+  ): Promise<{
     status: string;
     events: AgentToolEventMessage[];
     reply: string;
@@ -8602,7 +8604,8 @@ export class ThinkAgentToolParent extends Agent {
       runId,
       parentToolCallId: "think-tool-call",
       input: "count through a reset",
-      inputPreview: "count through a reset"
+      inputPreview: "count through a reset",
+      ...(eventDelivery && { eventDelivery })
     });
     const streaming = Date.now() + 5000;
     while (

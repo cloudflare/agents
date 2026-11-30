@@ -1437,6 +1437,58 @@ describe("Think agent tools", () => {
       expect(await chatChunksBroadcast("terminal")).toBe(0);
     });
 
+    it("forwards none of a child's reply under terminal delivery across its reset and recovery, and all of it under full", async () => {
+      const follow = async (eventDelivery: "full" | "terminal") => {
+        const parent = await getAgentByName(
+          env.ThinkAgentToolParent,
+          crypto.randomUUID()
+        );
+        return (
+          parent as unknown as {
+            followThinkChildThroughResetForTest(
+              eventDelivery: "full" | "terminal"
+            ): Promise<{
+              status: string;
+              events: Array<{ event: { kind: string; body?: string } }>;
+              reply: string;
+            }>;
+          }
+        ).followThinkChildThroughResetForTest(eventDelivery);
+      };
+      const replyChunks = (
+        events: Array<{ event: { kind: string; body?: string } }>
+      ) =>
+        events.filter(
+          ({ event }) =>
+            event.kind === "chunk" &&
+            (JSON.parse(event.body ?? "{}") as { type?: string }).type ===
+              "text-delta"
+        ).length;
+
+      const terminal = await follow("terminal");
+      expect(terminal.status).toBe("completed");
+      // The child recovered its reply after the reset, and none of it
+      // reached the parent.
+      expect(terminal.reply.length).toBeGreaterThan(0);
+      expect(replyChunks(terminal.events)).toBe(0);
+      expect(terminal.events.map(({ event }) => event.kind)).toContain(
+        "finished"
+      );
+
+      const full = await follow("full");
+      expect(full.status).toBe("completed");
+      // Under full, the recovered reply itself reaches the parent: so the
+      // recovery did stream chunks that terminal delivery held back.
+      const forwarded = full.events
+        .filter(({ event }) => event.kind === "chunk")
+        .map(
+          ({ event }) =>
+            (JSON.parse(event.body ?? "{}") as { delta?: string }).delta ?? ""
+        )
+        .join("");
+      expect(forwarded).toContain(full.reply.slice(-8));
+    }, 30_000);
+
     it("keeps suppressing a recovered child's chunks after a restart", async () => {
       async function recoveredChunksBroadcast(
         eventDelivery: "full" | "terminal"

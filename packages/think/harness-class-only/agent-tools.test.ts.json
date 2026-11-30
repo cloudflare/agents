@@ -244,5 +244,14 @@
       "file": "upgrade-agent-tool-runs.test.ts",
       "test": "Think upgraded over an agent-tool run a release kept > settles a run the release was still running, for the parent that asks again (its turn kept as a task run)"
     }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > keeps suppressing a recovered child's chunks after a restart",
+    "reason": "seeds a terminal-delivery row in the class's child stream store (`_agentToolRuns.store`, `rebind`) and broadcasts a hand-built chunk under the recovered request id; the successor runs a real Think child under `eventDelivery: \"terminal\"`, resets the child mid-reply and lets its recovery finish the reply, then asserts the parent was forwarded no `text-delta` of it while the run completed; under `full` the same run forwards the recovered reply's text",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > forwards none of a child's reply under terminal delivery across its reset and recovery, and all of it under full"
+    }
   }
 ]
