@@ -716,6 +716,13 @@ export type EvaluateChatRecoveryIncidentInput = {
   /** Current value of the durable monotonic progress counter. */
   currentProgress: number;
   /**
+   * What the turn has produced so far, when that is not the progress
+   * counter: a caller whose progress leaves something out (chunks that only
+   * frame a reply) still charges the recovery only for what came after it
+   * began. Monotonic. Default: the progress counter.
+   */
+  currentWork?: number;
+  /**
    * Whether the turn is parked on a pending CLIENT interaction (an
    * `input-available` client-tool part or an `approval-requested` part). Such a
    * turn is waiting on the human, not stuck, so it is budget-free.
@@ -775,6 +782,7 @@ export async function evaluateChatRecoveryIncident(
     config,
     existing,
     currentProgress,
+    currentWork,
     awaitingClientInteraction,
     now
   } = input;
@@ -804,9 +812,10 @@ export async function evaluateChatRecoveryIncident(
 
   // Reuse the durable progress counter as a work meter. Baseline is captured
   // when the incident opens; `work` is what the turn produced since.
-  const workBaseline = existing?.workBaseline ?? currentProgress;
   const progress = Math.max(prevProgress, currentProgress);
-  const work = progress - workBaseline;
+  const produced = Math.max(progress, currentWork ?? progress);
+  const workBaseline = existing?.workBaseline ?? currentWork ?? currentProgress;
+  const work = Math.max(0, produced - workBaseline);
   const workBudgetExceeded =
     existing != null &&
     Number.isFinite(config.maxRecoveryWork) &&

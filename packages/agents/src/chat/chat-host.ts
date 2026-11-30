@@ -1428,17 +1428,14 @@ export function chatTurnDefinition(
         (step.checkpoint.get(INCIDENT_CHECKPOINT) !== undefined ||
           step.checkpoint.get(FAILED_CHECKPOINT) !== undefined)
       ) {
-        const recoveryKind =
-          step.checkpoint.get<ChatRecoveryIncident>(
-            INCIDENT_CHECKPOINT
-          )?.recoveryKind;
         // What the recovery was of (a reply to continue, a question to
-        // answer again), as the released events said.
-        const ended = {
-          incidentId: requestId,
-          requestId,
-          ...(recoveryKind !== undefined && { recoveryKind })
-        };
+        // answer again), as the released events said. A turn tried again
+        // after it failed before it streamed has no incident: its question
+        // is answered again.
+        const recoveryKind =
+          step.checkpoint.get<ChatRecoveryIncident>(INCIDENT_CHECKPOINT)
+            ?.recoveryKind ?? "retry";
+        const ended = { incidentId: requestId, requestId, recoveryKind };
         if (result.status === "completed") {
           publish("chat:recovery:completed", ended);
         } else if (result.status === "error") {
@@ -1991,6 +1988,9 @@ export function chatTurnDefinition(
               // `chat.progressCredit`).
               currentProgress:
                 progressCount + progressCreditOf(deps, requestId),
+              // Work is every chunk streamed, framing included: what the
+              // reply held when the recovery began is not charged to it.
+              currentWork: streamedCount + progressCreditOf(deps, requestId),
               awaitingClientInteraction: awaitsClient,
               now: Date.now(),
               onShouldKeepRecoveringError: (error) =>

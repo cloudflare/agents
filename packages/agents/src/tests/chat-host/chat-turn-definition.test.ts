@@ -1640,6 +1640,92 @@ describe("chatTurnDefinition", () => {
     });
   });
 
+  it("says a turn tried again after it failed before it streamed was a retry, when it then completes", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const counted = new Map<string, unknown>();
+      // The model call fails before anything is streamed: no stream, and
+      // no incident, only the failure to try again after.
+      await definitionOf(instance, {
+        respond: async () => {
+          throw new Error("Network connection lost.");
+        },
+        hooks: { classifyError: () => "transient" }
+      })(
+        { trigger: "submit-message" },
+        laterAttempt("rk-1", 1, undefined, counted)
+      );
+      const result = await definitionOf(instance, instance.host)(
+        { trigger: "submit-message" },
+        laterAttempt("rk-1", 2, undefined, counted)
+      );
+      expect(result).toMatchObject({ requestId: "rk-1", status: "completed" });
+      // The question is answered again: a retry, as the event's type says
+      // every recovery's end names.
+      expect(
+        instance.events.find(
+          (event) => event.type === "chat:recovery:completed"
+        )
+      ).toMatchObject({
+        payload: { requestId: "rk-1", recoveryKind: "retry" }
+      });
+    });
+  });
+
+  it("does not charge the chunks that framed a reply before recovery began to the recovery's work once the reply has content", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      // The first attempt began a reply and was cut off before the model
+      // sent any of it.
+      const cut = await instance.streams.open(chatTurnStreamId("wk-1"), {
+        tag: "wk-1"
+      });
+      cut.append({ type: "start", messageId: "a0" } as never);
+      const reasons: string[] = [];
+      const counted = new Map<string, unknown>();
+      // One unit of work is ten chunks.
+      const recovery = {
+        maxAttempts: 50,
+        maxRecoveryWork: 1,
+        onExhausted: (context: { reason: string }) =>
+          void reasons.push(context.reason)
+      };
+      // The recovery begins here; its attempt fails before it streams.
+      await definitionOf(instance, {
+        respond: async () => {
+          throw new Error("Network connection lost.");
+        },
+        hooks: { classifyError: () => "transient" },
+        options: { recovery }
+      })(
+        { trigger: "submit-message" },
+        laterAttempt("wk-1", 2, undefined, counted)
+      );
+      expect(reasons).toEqual([]);
+      // The next attempt streamed exactly the ten chunks the budget allows
+      // and was cut off.
+      const more = await instance.streams.open(chatTurnStreamId("wk-1"), {
+        tag: "wk-1"
+      });
+      more.append({ type: "text-start", id: "t" } as never);
+      for (let i = 0; i < 9; i++) {
+        more.append({ type: "text-delta", id: "t", delta: "x" } as never);
+      }
+      const result = await definitionOf(instance, {
+        ...instance.host,
+        options: { recovery }
+      })(
+        { trigger: "submit-message" },
+        laterAttempt("wk-1", 3, undefined, counted)
+      );
+      // Ten chunks since the recovery began: within the budget.
+      expect(reasons).toEqual([]);
+      expect(result).toMatchObject({ requestId: "wk-1", status: "completed" });
+    });
+  });
+
   it("retries at once a stall the host's own watchdog caught and classified as transient", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
