@@ -40,7 +40,14 @@ function Chat() {
     tools,
     onToolCall: async ({ toolCall, addToolOutput }) => {
       const tool = tools[toolCall.toolName as keyof typeof tools];
-      if (!tool) return;
+      if (!tool) {
+        addToolOutput({
+          toolCallId: toolCall.toolCallId,
+          state: "output-error",
+          errorText: `No client tool named ${toolCall.toolName}`
+        });
+        return;
+      }
       addToolOutput({
         toolCallId: toolCall.toolCallId,
         output: await tool.execute()
@@ -52,25 +59,7 @@ function Chat() {
 }
 ```
 
-The `parameters` field is a JSON Schema object describing the tool's input. A tool in `tools` without an `execute` is not sent. A tool the server declares in `getTools()` without an `execute` still reaches the client: its calls come to `onToolCall` the same way. `useAgentChat` does not run `execute` by itself: without an `onToolCall` that answers the call, the turn waits for a result. A tool that reads something private, such as the clipboard, should ask the user in `onToolCall` before it runs, and answer with an error when they decline:
-
-```tsx
-onToolCall: async ({ toolCall, addToolOutput }) => {
-  if (toolCall.toolName !== "getClipboard") return;
-  if (!window.confirm("Share your clipboard with the assistant?")) {
-    addToolOutput({
-      toolCallId: toolCall.toolCallId,
-      state: "output-error",
-      errorText: "The user declined to share the clipboard."
-    });
-    return;
-  }
-  addToolOutput({
-    toolCallId: toolCall.toolCallId,
-    output: await navigator.clipboard.readText()
-  });
-};
-```
+The `parameters` field is a JSON Schema object describing the tool's input. A tool in `tools` without an `execute` is not sent. A tool the server declares in `getTools()` without an `execute` still reaches the client: its calls come to `onToolCall` the same way. `useAgentChat` does not run `execute` by itself: `onToolCall` must answer every call, with an output or an error, or the turn waits for a result.
 
 ## Client Tools over the Sub-Agent RPC `chat()` Path
 
@@ -183,7 +172,7 @@ See [Client Tools Continuation](https://github.com/cloudflare/agents/blob/main/d
 
 ## Auto-Continuation
 
-After a client tool result is received, Think can automatically continue the conversation without a new user message. This is the default behavior — when all pending tool results are received, Think starts a new model turn with the tool results in context.
+After a client tool result is received, Think can automatically continue the conversation without a new user message. A result sent with `state: "output-error"` is the exception: it is stored, and the turn does not continue. This is the default behavior — when all pending tool results are received, Think starts a new model turn with the tool results in context.
 
 The continuation turn has `continuation: true` in the `TurnContext`, which you can use in `beforeTurn` to adjust model or tool selection:
 
