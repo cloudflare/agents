@@ -217,5 +217,14 @@
       "file": "agent-tools.test.ts",
       "test": "Think agent tools > a child's reportProgress reaches the parent's clients live (LC-11) > forwards its progress and milestone once each, reported from onChunk (eventDelivery: full)"
     }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > reconciles a stale run before reporting it to a parent that starts it again",
+    "reason": "inserts a `running` row into the class's `cf_agent_tool_child_runs` after the agent started (no release leaves a row that way) and starts it again through `startAgentToolRun`; the successor is the real form of a stale run, a row think@0.24.0 left `running` with its turn, and asserts what a parent that asks again sees: the run ends (completed when its turn is carried on, error when nothing can), never left running",
+    "successor": {
+      "file": "upgrade-agent-tool-runs.test.ts",
+      "test": "Think upgraded over an agent-tool run a release kept > settles a run the release was still running, for the parent that asks again (its turn kept as a task run)"
+    }
   }
 ]
