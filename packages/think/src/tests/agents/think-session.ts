@@ -10789,6 +10789,55 @@ function createAttachReplyMockModel(): LanguageModel {
 // connection-independent continuation after approval). While the latest tool
 // result is still paused, that text (and a reasoning part) describes the
 // pending state, as a real model would.
+/**
+ * A model call that never ends on its own: by `stage`, it waits before any
+ * stream (`connect`) or after 12 text deltas (`after-text`), until it is
+ * aborted. `started` runs as it waits.
+ */
+function hangingCallModelForTest(
+  stage: "connect" | "after-text",
+  started: () => void
+): LanguageModel {
+  const aborted = (signal: AbortSignal | undefined) =>
+    new Promise<void>((resolve) => {
+      if (!signal || signal.aborted) return resolve();
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "mock-hanging-call",
+    supportedUrls: {},
+    doGenerate() {
+      throw new Error("doGenerate not implemented in mock");
+    },
+    async doStream(options: { abortSignal?: AbortSignal }) {
+      if (stage === "connect") {
+        started();
+        await aborted(options.abortSignal);
+        throw new Error("aborted");
+      }
+      const stream = new ReadableStream({
+        async start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          controller.enqueue({ type: "text-start", id: "t-partial" });
+          for (let i = 0; i < 12; i++) {
+            controller.enqueue({
+              type: "text-delta",
+              id: "t-partial",
+              delta: "partial "
+            });
+          }
+          started();
+          await aborted(options.abortSignal);
+          controller.close();
+        }
+      });
+      return { stream };
+    }
+  } as LanguageModel;
+}
+
 function createDurablePauseMockModel(
   onPrompt?: (prompt: string) => void
 ): LanguageModel {
@@ -10967,6 +11016,10 @@ function createFinalAnswerMockModel(
     }
   } as LanguageModel;
 }
+
+const KEPT_DURABLE_PAUSE_KEY = "test:kept-durable-pause";
+const PAUSE_NEXT_CALL_HANGS_KEY = "test:next-call-hangs";
+const DURABLE_PAUSE_RUNS_KEY = "test:durable-pause-runs";
 
 export class ThinkToolsTestAgent extends Think {
   override maxSteps = 3;
@@ -11243,6 +11296,15 @@ export class ThinkToolsTestAgent extends Think {
 
   override getModel(): LanguageModel {
     if (this._useAttachReplyAction) return createAttachReplyMockModel();
+    const hang = this.ctx.storage.kv.get<"connect" | "after-text">(
+      PAUSE_NEXT_CALL_HANGS_KEY
+    );
+    if (hang) {
+      this.ctx.storage.kv.delete(PAUSE_NEXT_CALL_HANGS_KEY);
+      return hangingCallModelForTest(hang, () => {
+        this._nextCallHangingForTest = true;
+      });
+    }
     if (this._useDurablePauseAction) {
       return createDurablePauseMockModel((prompt) =>
         this._durablePausePrompts.push(prompt)
@@ -11449,6 +11511,10 @@ export class ThinkToolsTestAgent extends Think {
         ...(approval !== undefined && { approval }),
         execute: async ({ message }, ctx): Promise<unknown> => {
           this._durablePauseExecCount++;
+          this.ctx.storage.kv.put(
+            DURABLE_PAUSE_RUNS_KEY,
+            (this.ctx.storage.kv.get<number>(DURABLE_PAUSE_RUNS_KEY) ?? 0) + 1
+          );
           if (this._durablePauseAttachReply) {
             ctx.attachReply({ type: "voice_note" });
           }
@@ -11642,6 +11708,38 @@ export class ThinkToolsTestAgent extends Think {
     super(ctx, env);
     // Before this isolate's start, whose sweep reads the retention.
     this._applyKeptLedgerAction();
+    if (this.ctx.storage.kv.get<boolean>(KEPT_DURABLE_PAUSE_KEY)) {
+      this._useDurablePauseAction = true;
+    }
+  }
+
+  /** The durable-pause action, kept across resets. */
+  async keepDurablePauseActionForTest(): Promise<void> {
+    this.ctx.storage.kv.put(KEPT_DURABLE_PAUSE_KEY, true);
+    this._useDurablePauseAction = true;
+  }
+
+  /**
+   * The next model call (in this isolate or a later one) hangs, before any
+   * stream or after some text, until the isolate is reset.
+   */
+  async hangNextModelCallForTest(
+    stage: "connect" | "after-text"
+  ): Promise<void> {
+    this._nextCallHangingForTest = false;
+    this.ctx.storage.kv.put(PAUSE_NEXT_CALL_HANGS_KEY, stage);
+  }
+
+  private _nextCallHangingForTest = false;
+
+  /** Whether that call has started and hangs. */
+  async nextCallHangingForTest(): Promise<boolean> {
+    return this._nextCallHangingForTest;
+  }
+
+  /** What the durable-pause action has run, across resets. */
+  async durablePauseRunsKeptForTest(): Promise<number> {
+    return this.ctx.storage.kv.get<number>(DURABLE_PAUSE_RUNS_KEY) ?? 0;
   }
 
   /**
