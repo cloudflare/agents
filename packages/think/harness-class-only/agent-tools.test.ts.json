@@ -154,12 +154,6 @@
   },
   {
     "file": "agent-tools.test.ts",
-    "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > forwards only lifecycle events to the parent's clients, live and on replay",
-    "reason": "The lead's ruling on LC-4 (30 Nov): the promise is what the released class does on the public path, where eventDelivery 'terminal' forwards no progress chunk of a child that reports progress through `reportProgress`; this test injects progress frames through the class's hand-built seam (`armProgressInjectionForTest`) and replays through the private `_replayAgentToolRuns`, so it pins class mechanics. The shell's forwarding of progress under terminal is harness's to fix.",
-    "mechanicsOnly": true
-  },
-  {
-    "file": "agent-tools.test.ts",
     "test": "Think agent tools > finalizes a stranded child run row when its own recovery CONTINUES (#1630)",
     "reason": "seeds a stranded child-run row by hand in the class's `cf_agent_tool_child_runs` and drives the class's recovery callback (`reconcileStaleChildRunViaRecoveryForTest`); the successor cuts a real agent-tool run's child with a reset mid-reply, lets the child's own chat recovery continue the turn (answered, then declined with continue: false), and asserts what the parent and the child report: completed when the recovery answers, error when it declines, never left running",
     "successor": {
@@ -196,5 +190,32 @@
     "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > replays persisted milestones when the child's chunk read fails",
     "reason": "Class mechanics (the conductor's decision, 30 Nov, under the lead's class-only ruling): makes the class's child stream store's chunk read fail (`_agentToolRuns.store`) and reads its milestone fallback; that store is deleted on the shell. The user-visible promise (a child's milestone replayed once to a tab that connects afterwards) is the public test 'Think agent tools > eventDelivery: \"terminal\", through a child that reports progress > replays the child's milestone to a tab that connects afterwards, under terminal delivery', which passes on both configs.",
     "mechanicsOnly": true
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > forwards only lifecycle events to the parent's clients, live and on replay",
+    "reason": "injects progress and milestone frames into the child through the class's hand-built seam (`armProgressInjectionForTest`) and replays through the parent's private `_replayAgentToolRuns`. LC-4 was withdrawn (the lead, 17:20): under `terminal` a child's progress does reach the parent's clients, as the docs and the released type say. The successor asserts through the public `reportProgress`, under `terminal`, that the parent's clients get the progress and the milestone once each and no `text-delta` of the reply, live and on a tab's replay afterwards.",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > a child's reportProgress reaches the parent's clients live (LC-11) > forwards its progress and milestone once each, reported from a tool's execute (eventDelivery: terminal)"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > forwards non-stored progress + milestone frames through the replay→live handoff",
+    "reason": "injects progress and milestone frames at the class's replay→live handoff of its child stream store (`_progressInjection`); the successor has a real child report through the public `reportProgress` once the parent follows the run, and asserts what the parent's clients get: the progress and the milestone, once each",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > a child's reportProgress reaches the parent's clients live (LC-11) > forwards its progress and milestone once each, reported from a tool's execute (eventDelivery: full)"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > forwards progress and stored chunks exactly once across a tail's drain",
+    "reason": "drives the drain of the class's child stream store with frames injected through its seams; the successor has a real child report through the public `reportProgress` while the parent follows the run, and asserts the progress and the milestone reach the parent's clients once each. The text-once half is held by 'Think agent tools > forwards a child's chunks to its parent once each, in order, across a reset and re-attach'.",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > a child's reportProgress reaches the parent's clients live (LC-11) > forwards its progress and milestone once each, reported from onChunk (eventDelivery: full)"
+    }
   }
 ]

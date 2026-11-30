@@ -1798,7 +1798,7 @@ type ChunkHoldForTest = {
   open: () => void;
 };
 
-function createDelayedMultiChunkMockModel(
+export function createDelayedMultiChunkMockModel(
   chunks: string[],
   delayMs: number,
   hold?: ChunkHoldForTest | null
