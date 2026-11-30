@@ -965,7 +965,6 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 - **A continuation after a tool answer or an approval extends the same assistant message.** When a client answers a tool call, or a user approves one, the reply that follows is stored in the assistant message that asked, not in a second one. A UI that counts messages, or keys anything on the id of the message after the tool call, sees one assistant message per reply now; read the parts of that message instead.
 - **A tool that finishes after its tab closed keeps its result.** When the browser tab that started a turn closes while a server tool is running, the tool runs to its end and its result is stored. Before, the call was stored as interrupted (an error), although the tool had run. Code that treated such an error as "the tool did not run" now sees the tool's output.
-- **A client tool no longer replaces a server tool of the same name.** If a browser registers a client tool under the name of one of your server tools, the server tool now always runs, and Think logs a warning naming the client tool. Rename the client tool. See [Client Tools](./client-tools.md).
 
 ### Upgrading from 0.17
 
