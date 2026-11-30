@@ -658,6 +658,9 @@ export function applyChunkToParts(
         const p = toolPart as Record<string, unknown>;
         p.state = "output-error";
         p.errorText = chunk.errorText;
+        // The failure is final: progress reported before it no longer
+        // marks the call as still running.
+        delete p.preliminary;
       }
       return true;
     }

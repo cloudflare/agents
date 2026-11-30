@@ -15,6 +15,7 @@ import { openHarnessStore, type JsonValue } from "../../store/store";
 import type { ClientToolSchema } from "../../../chat/client-tools";
 import { Streams } from "../../../streams/streams";
 import { submitTurn } from "../../../chat/chat-functions";
+import { CHAT_REQUEST_CONTEXT_KEY } from "../../../chat/chat-host";
 import { Tasks } from "../../../tasks/tasks";
 import type { Session } from "../../../sessions/handle";
 import { WebSockets } from "../../../websockets/websockets";
@@ -1606,6 +1607,55 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   }
 
   /** Abort with the caller's own reason, through the internal method. */
+  /**
+   * A question in the transcript, then "continue the last turn" with a
+   * body of its own: the operation's id.
+   */
+  async replyWithBody(
+    question: string,
+    body: Record<string, unknown>
+  ): Promise<string> {
+    await this.harness.session().messages();
+    await this.#handles.get("")?.appendMessage({
+      id: "q-pinned",
+      role: "user",
+      parts: [{ type: "text", text: question }]
+    });
+    const receipt = await this.harness.enqueue(
+      this.harness.session().id,
+      { kind: "reply" },
+      { body }
+    );
+    return receipt.operationId;
+  }
+
+  /** Collect what is warned from now on, in this isolate. */
+  captureWarnings(): void {
+    const seen: string[] = [];
+    this.#warnings = seen;
+    const warn = console.warn.bind(console);
+    console.warn = (...args: unknown[]) => {
+      seen.push(args.map(String).join(" "));
+      warn(...args);
+    };
+  }
+
+  #warnings: string[] = [];
+
+  warnings(): string[] {
+    return this.#warnings;
+  }
+
+  /** The chat's request context as stored, or null. */
+  async requestContext(): Promise<string | null> {
+    await this.harness.session().messages();
+    return (
+      (await this.#handles
+        .get("")
+        ?.internal_config(CHAT_REQUEST_CONTEXT_KEY)) ?? null
+    );
+  }
+
   abortWithReason(operationId: string, reason: string): Promise<boolean> {
     return this.harness.abort(this.harness.session().id, operationId, reason);
   }

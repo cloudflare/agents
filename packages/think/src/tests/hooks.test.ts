@@ -2,6 +2,7 @@ import { stableHash } from "../action-ledger";
 import { describe, expect, it, vi } from "vitest";
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
+import { subscribe } from "agents/observability";
 import type { UIMessage } from "ai";
 
 const MSG_CHAT_REQUEST = "cf_agent_use_chat_request";
@@ -948,6 +949,55 @@ describe("Think — actions compile into guarded tools", () => {
     ]);
   });
 
+  it("answers a key conflict to a turn's second call with another input while the first still runs", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-running-conflict-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-slow");
+    await agent.setActionIdempotencyKey("turn-running-conflict");
+    await agent.setActionDelayForTest(50);
+    await agent.setEchoInputsForTest(["hello", "different"]);
+    await agent.testChat("call echo action");
+    const outputs = (await agent.getAfterToolCallLog()).map((entry) =>
+      JSON.parse(entry.outputJson)
+    );
+    // One step, both calls at once: the first runs, the second is answered
+    // the conflict, not the first one's value.
+    expect(outputs).toContainEqual("action echo: hello");
+    expect(outputs).toContainEqual(
+      expect.objectContaining({
+        error: expect.objectContaining({ name: "ActionKeyConflict" })
+      })
+    );
+    expect(outputs).toHaveLength(2);
+    expect((await agent.getActionProbe()).count).toBe(1);
+  });
+
+  it("runs a stale pending row once when a turn's step reclaims it twice at once", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-reclaim-twice-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-slow");
+    await agent.setActionIdempotencyKey("turn-reclaim-twice");
+    await agent.setActionDelayForTest(50);
+    await agent.setActionLedgerPendingRetryLeaseForTest(50);
+    await agent.insertActionLedgerRowForTest({
+      key: "action:echo:turn-reclaim-twice",
+      status: "pending",
+      updatedAt: Date.now() - 1_000
+    });
+    await agent.setEchoCallsForTest(2);
+    await agent.testChat("call echo action");
+    const outputs = (await agent.getAfterToolCallLog()).map((entry) =>
+      JSON.parse(entry.outputJson)
+    );
+    expect(outputs).toEqual(["action echo: hello", "action echo: hello"]);
+    expect((await agent.getActionProbe()).count).toBe(1);
+    expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
+      { key: "action:echo:turn-reclaim-twice", status: "settled" }
+    ]);
+  });
+
   it("records and replays settled action ledger rows", async () => {
     const agent = await freshToolAgent(
       `action-ledger-replay-${crypto.randomUUID()}`
@@ -1297,6 +1347,60 @@ describe("Think — actions compile into guarded tools", () => {
     expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
       { key: "action:echo:running-sweep", status: "settled" }
     ]);
+  });
+
+  it("sweeps expired ledger rows at start: an expired key runs again, a fresh row stays", async () => {
+    const name = `action-ledger-start-sweep-${crypto.randomUUID()}`;
+    const agent = () => freshToolAgent(name);
+    await (
+      await agent()
+    ).keepLedgerActionAcrossResetsForTest({
+      key: "sweep-key",
+      // Far wider than the test takes, so the fresh row is not old yet.
+      retention: { settledMs: 30_000, pendingMs: 30_000, maxSweepRows: 10 }
+    });
+    const old = Date.now() - 60_000;
+    await (
+      await agent()
+    ).insertActionLedgerRowForTest({
+      key: "action:echo:sweep-key",
+      status: "settled",
+      output: "swept away",
+      updatedAt: old
+    });
+    await (
+      await agent()
+    ).insertActionLedgerRowForTest({
+      key: "action:echo:old-pending",
+      status: "pending",
+      updatedAt: old
+    });
+    await (
+      await agent()
+    ).insertActionLedgerRowForTest({
+      key: "action:echo:fresh-settled",
+      status: "settled",
+      output: "fresh"
+    });
+    const swept: Array<{ settled: number; pending: number }> = [];
+    const unsubscribe = subscribe("message", (event) => {
+      if (event.type === "action:ledger:swept" && event.name === name) {
+        swept.push(event.payload as { settled: number; pending: number });
+      }
+    });
+    try {
+      await (await agent()).resetIsolateForTest().catch(() => undefined);
+      // The next start sweeps the two expired rows, and keeps the fresh one.
+      expect(await (await agent()).listActionLedgerRowsForTest()).toMatchObject(
+        [{ key: "action:echo:fresh-settled", status: "settled" }]
+      );
+      expect(swept).toContainEqual({ settled: 1, pending: 1 });
+      // The swept key's guarantee ended: a turn runs the action again.
+      expect(await ledgerTurn(await agent())).toBe("action echo: hello");
+      expect((await (await agent()).getActionProbe()).count).toBe(1);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("sweeps expired action ledger rows without deleting fresh rows", async () => {
@@ -2012,6 +2116,36 @@ describe("Think — streaming tool preservation", () => {
     const after = await agent.getAfterToolCallLog();
     expect(JSON.parse(after[0].outputJson)).toBe("echo: hello");
     expect(await agent.getEchoExecuteCount()).toBe(1);
+  });
+
+  it("sends a tab each preliminary output of a streaming tool, then its result", async () => {
+    const room = `stream-tab-${crypto.randomUUID()}`;
+    const agent = await freshToolAgent(room);
+    await agent.setEchoExecuteMode("async-generator");
+    const ws = await connectWS("ThinkToolsTestAgent", room);
+
+    const done = waitForDone(ws);
+    sendChatRequest(ws, "call echo");
+    const outputs = (await done)
+      .filter(
+        (frame) =>
+          frame.type === MSG_CHAT_RESPONSE &&
+          typeof frame.body === "string" &&
+          frame.body.length > 0
+      )
+      .map(
+        (frame) => JSON.parse(frame.body as string) as Record<string, unknown>
+      )
+      .filter((chunk) => chunk.type === "tool-output-available")
+      .map((chunk) => [chunk.output, chunk.preliminary === true]);
+    // In the order the tool gave them: what it reported while it ran, then
+    // what it returned.
+    expect(outputs.slice(0, 2)).toEqual([
+      ["echo-prelim-1: hello", true],
+      ["echo-prelim-2: hello", true]
+    ]);
+    expect(outputs.at(-1)).toEqual(["echo: hello", false]);
+    ws.close();
   });
 
   it("emits no synthetic preliminary chunk for a scalar execute", async () => {

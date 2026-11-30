@@ -40,6 +40,7 @@ import {
   truncateOlderToolResults,
   truncationKeepRecent
 } from "agents/chat";
+import { partialHasSettledToolResults } from "agents/chat";
 import type {
   ChatResponseResult,
   SaveMessagesOptions,
@@ -51,6 +52,7 @@ import {
   agentToolTurnId,
   agentToolTurnOf,
   carryForwardAgentToolRuns,
+  ReplyStreams,
   chatDispatch,
   type ChatDeps,
   createToolsFromClientSchemas,
@@ -203,6 +205,7 @@ import {
   CONTEXT_REMINDER_MESSAGE_ID,
   FIBER_TASK,
   legacyFiberOpen,
+  SUPERSEDED_BY,
   legacyFiberSnapshot,
   mcpConnectionsExtension,
   mcpExtension,
@@ -1242,9 +1245,31 @@ export class Think<
             end.status === "unanswered" &&
             end.message === undefined &&
             end.reason !== undefined &&
-            NEVER_RAN.has(end.reason)
+            // A request a later one took the place of while it waited
+            // (`messageConcurrency: "latest"`) never ran either.
+            (NEVER_RAN.has(end.reason) || end.reason.startsWith(SUPERSEDED_BY))
           ) {
             return;
+          }
+          // A request stopped while it waited in the queue never ran: as on
+          // Think it gets no response hook. Its run says so (the dispatch
+          // marks it); read only for a stopped turn that wrote nothing and
+          // never reached `beforeTurn`.
+          if (
+            end.status === "unanswered" &&
+            end.reason === "aborted" &&
+            end.message === undefined &&
+            continued === undefined &&
+            !streamed
+          ) {
+            const record = await this.harness.inspection(
+              this.harness.session().id,
+              end.operationId
+            );
+            const chat = record?.metadata?.chat as
+              | { stopped?: unknown }
+              | undefined;
+            if (chat?.stopped === true) return;
           }
           if (end.status === "unanswered" && end.reason !== "aborted") {
             // As on Think, a failed turn is reported to observability: in its
@@ -1698,7 +1723,8 @@ export class Think<
             `__cf_chat_turn_snapshot:${run.runId}`
           ),
           createdAt: run.createdAt,
-          ...(run.startedAt !== undefined && { startedAt: run.startedAt })
+          ...(run.startedAt !== undefined && { startedAt: run.startedAt }),
+          finished: () => this.#dropReleasedChatTurn(run)
         });
       }
       await this.#dropReleasedChatTurn(run);
@@ -1747,9 +1773,15 @@ export class Think<
    */
   async #importReleasedTurn(
     requestId: string,
-    turn: { persisted: unknown; createdAt: number; startedAt?: number }
+    turn: {
+      persisted: unknown;
+      createdAt: number;
+      startedAt?: number;
+      /** Drops the release's run of a turn that turns out to be finished. */
+      finished?: () => Promise<void>;
+    }
   ): Promise<void> {
-    if (await this.#settleReleasedTurn(requestId)) return;
+    if (await this.#settleReleasedTurn(requestId, turn.finished)) return;
     const session = this.harness.session().id;
     // The turn of an agent-tool run the release left open carries on as
     // that run's turn, so its parent still gets its result.
@@ -1763,6 +1795,7 @@ export class Think<
       turn.persisted
     );
     const operationId = toolRun ? agentToolTurnId(toolRun.runId) : requestId;
+    await this.#storeReleasedPartial(requestId, operationId);
     await this.harness.importInterruptedTurn(session, {
       operationId,
       ...(user !== null && { stash: user as TaskJson }),
@@ -1787,12 +1820,79 @@ export class Think<
   }
 
   /**
+   * What a release's turn had streamed when the upgrade cut it off is
+   * stored as its reply, as the release stores a stream that lost its
+   * producer: the carried turn then continues that reply, so nothing a tab
+   * was shown is lost. The release's stream is closed.
+   */
+  async #storeReleasedPartial(
+    requestId: string,
+    operationId: string
+  ): Promise<void> {
+    const released = new ReplyStreams({
+      streamStarted: () => {},
+      streamEnded: () => {},
+      originMessageIds: () => undefined,
+      transaction: (fn) => this.ctx.storage.transactionSync(fn)
+    });
+    released.open(
+      this.streams,
+      this.sql.bind(this),
+      () => this.parentPath.length > 0
+    );
+    // The release streamed its replies into the default Streams tables;
+    // this version's are the harness's own. Its stream is moved over first.
+    await this.harness.adoptStreamTagged(requestId);
+    const stream = released.latestStreamInfoForRequest(requestId);
+    if (!stream || (stream.status !== "streaming" && !stream.cutOff)) return;
+    const handle = await this.#rootHandle();
+    const stored = await released.persistOrphan(stream.id, {
+      store: {
+        getMessage: async (id) =>
+          ((await handle.getMessage(id)) as UIMessage | null) ?? null,
+        appendMessage: async (message, parentId) => {
+          await handle.appendMessage(message as never, {
+            ...(parentId !== undefined && { parentId })
+          });
+        },
+        updateMessage: async (message) => {
+          await handle.upsertMessage(message as never);
+        }
+      },
+      // The carried turn settles what the reply left open, as any
+      // interrupted turn's recovery does.
+      settle: (message) => message
+    });
+    released.complete(stream.id);
+    // The app's `onChatRecovery` is told what was streamed, as the release
+    // told it. In memory: the recovery runs in this isolate, right after.
+    const reply = stored ? await handle.getMessage(stored) : null;
+    if (reply) {
+      this.#releasedPartials.set(operationId, reply as unknown as UIMessage);
+    }
+  }
+
+  /**
+   * The reply each carried turn's release had streamed, as stored, until
+   * its recovery.
+   */
+  readonly #releasedPartials = new Map<string, UIMessage>();
+
+  /**
    * A release's turn that had stored its reply and was cut off in its
    * response hook is finished: the release kept the hook it owed under a
    * key, with the reply's id. Nothing is asked of the model again. The hook
-   * runs once, marked recovered, as the release runs it; the key goes.
+   * runs, marked recovered, as the release runs it, and then the key goes.
+   *
+   * `finish` writes that the turn is over (its run dropped, its submission
+   * settled) BEFORE the hook runs: a reset while the hook runs then finds a
+   * finished turn, never one to answer again. The hook itself is delivered
+   * at least once, as on the release: cut off, it is owed still.
    */
-  async #settleReleasedTurn(requestId: string): Promise<boolean> {
+  async #settleReleasedTurn(
+    requestId: string,
+    finish?: (messageId: string) => Promise<void>
+  ): Promise<string | undefined> {
     const key = RELEASED_OWED_RESPONSE_HOOK_PREFIX + requestId;
     const owed = await this.ctx.storage.get<{
       messageId?: string;
@@ -1800,11 +1900,10 @@ export class Think<
       status?: "completed" | "error" | "aborted";
       error?: string;
     }>(key);
-    if (!owed?.messageId) return false;
+    if (!owed?.messageId) return undefined;
     const message = await (await this.#rootHandle()).getMessage(owed.messageId);
-    if (!message) return false;
-    // Deleted first: a hook that fails is not run again on every wake.
-    await this.ctx.storage.delete(key);
+    if (!message) return undefined;
+    await finish?.(owed.messageId);
     try {
       await this.onChatResponse({
         // After a restart the turn's attachments are gone, as on the release.
@@ -1822,7 +1921,10 @@ export class Think<
         error
       );
     }
-    return true;
+    // After the hook returned or threw: one that fails is not run again
+    // on every wake.
+    await this.ctx.storage.delete(key);
+    return owed.messageId;
   }
 
   /** The chat-turn runs a release left open. */
@@ -1959,11 +2061,41 @@ export class Think<
           row.status === "running" &&
           row.request_id !== null &&
           this.#releasedFiberTurnWaits(row.request_id);
-        if (
-          fiber &&
-          row.request_id !== null &&
-          !(await this.#settleReleasedTurn(row.request_id))
-        ) {
+        // Its reply was stored and only its response hook was owed: the
+        // hook runs, marked recovered, and the submission is done with that
+        // reply. Nothing is asked of the model.
+        const turnRequest = row.request_id;
+        const replied =
+          (turn || fiber) && turnRequest !== null
+            ? await this.#settleReleasedTurn(turnRequest, async (messageId) => {
+                const messages: unknown = JSON.parse(row.messages_json);
+                await this.harness.importSubmission(session, {
+                  operationId: row.submission_id,
+                  state: "done",
+                  messages: Array.isArray(messages)
+                    ? (messages as UIMessage[])
+                    : [],
+                  ...submission,
+                  createdAt: row.created_at,
+                  ...(row.started_at !== null && {
+                    startedAt: row.started_at
+                  }),
+                  settledAt: Date.now(),
+                  messageId
+                });
+                if (turn) await this.#dropReleasedChatTurn(turn);
+                // Its fiber, taken up after this start, finds it carried.
+                if (fiber) {
+                  this.ctx.storage.kv.put(
+                    RELEASED_FIBER_SUBMISSION_PREFIX + turnRequest,
+                    row.submission_id
+                  );
+                }
+                await this.#dropReleasedSubmission(row.submission_id);
+              })
+            : undefined;
+        if (replied !== undefined) continue;
+        if (fiber && row.request_id !== null) {
           // The fiber is named by the turn's request, which the release's
           // own recovery may have renamed since the submission began: it
           // is told, durably, that its turn went on as this submission.
@@ -1975,6 +2107,9 @@ export class Think<
             "__cfThinkChatFiberSnapshot",
             this.#releasedFiberSnapshot(row.request_id)
           );
+          // What the release had streamed is kept (its stream is tagged
+          // with the turn's request).
+          await this.#storeReleasedPartial(row.request_id, row.submission_id);
           await this.harness.importInterruptedTurn(session, {
             operationId: row.submission_id,
             // What the turn stashed for its recovery, from the fiber.
@@ -1987,7 +2122,12 @@ export class Think<
           continue;
         }
         if (turn) {
-          // Its turn was running: the submission is recovered with it.
+          // Its turn was running: the submission is recovered with it, and
+          // what it had streamed is kept.
+          await this.#storeReleasedPartial(
+            row.request_id ?? row.submission_id,
+            row.submission_id
+          );
           await this.harness.importInterruptedTurn(session, {
             operationId: row.submission_id,
             ...(await this.#releasedStashOf(turn)),
@@ -4637,6 +4777,13 @@ export class Think<
       options?.channel,
       options?.metadata
     );
+    // As on Think: a caller that stopped its request while its message was
+    // worked out hears the request start and nothing more. Nothing is
+    // stored and the model is not asked.
+    if (options?.signal?.aborted) {
+      await callback.onStart({ requestId: operationId });
+      return;
+    }
     // As on Think: a message under an id the transcript already holds is
     // not written again; the stored one stands.
     const held = await this.harness.storedIds(
@@ -4957,7 +5104,14 @@ export class Think<
         return "abandon";
       }
     }
-    const parts = [...(context.partial?.parts ?? [])];
+    // A turn carried over an upgrade continues the reply its release had
+    // streamed, which was stored before it: that is its partial.
+    const carried = this.#releasedPartials.get(context.operationId);
+    this.#releasedPartials.delete(context.operationId);
+    const ownPartial = (context.partial?.parts.length ?? 0) > 0;
+    const parts = [
+      ...(ownPartial ? (context.partial?.parts ?? []) : (carried?.parts ?? []))
+    ];
     const config = this.chatRecovery;
     const decision = await this.onChatRecovery({
       // One incident per operation: the harness attempts an operation
@@ -4982,6 +5136,25 @@ export class Think<
       // queue), so an app can refuse stale work.
       createdAt: await this.#turnStartedAt(context.operationId)
     });
+    // `persist: false` drops what the release had streamed too, unless it
+    // holds a tool's settled result. The turn definition drops only what
+    // its own run streamed, and this reply was stored before the run.
+    if (
+      carried &&
+      !ownPartial &&
+      decision?.persist === false &&
+      !partialHasSettledToolResults(carried.parts as never)
+    ) {
+      const handle = await this.#rootHandle();
+      if (decision.continue === false) {
+        await handle.deleteMessages([carried.id]);
+      } else {
+        // The turn goes on: the reply is left holding nothing, which the
+        // turn definition removes before it answers the question again.
+        // Deleted here, the turn would find no reply to continue and end.
+        await handle.upsertMessage({ ...carried, parts: [] } as never);
+      }
+    }
     // The app's answer goes to the turn definition as given: it drops the
     // partial for `persist: false`, as Think's recovery does.
     if (decision?.continue !== false && decision?.persist !== false) {

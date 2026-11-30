@@ -64,7 +64,7 @@ import {
   clearRecentChatTerminals,
   storedAsFacet
 } from "agents/chat";
-import { type ClientToolSchema } from "agents/chat";
+import { type ClientToolSchema, withoutContinueCheckpoint } from "agents/chat";
 import {
   clearChatTerminal,
   buildChatRecoveringFrame,
@@ -345,7 +345,7 @@ export class AIChatAgent<
     deps: () => this._chatDeps(),
     lane: () => this._chatLane(),
     frames: this._frames,
-    messages: () => this.messages,
+    messages: () => this._stored(),
     persistMessages: (messages) => this.persistMessages(messages),
     requestContext: () => this._requestContextNow(),
     repairInterruptedToolPart: (part) => this.repairInterruptedToolPart(part),
@@ -370,7 +370,7 @@ export class AIChatAgent<
   private readonly _agentTool: AgentToolChild = new AgentToolChild({
     deps: () => this._chatDeps(),
     lane: () => this._chatLane(),
-    messages: () => this.messages,
+    messages: () => this._stored(),
     openTurns: () => this._openChatTurns(),
     holdForStop: (settled) => this._holdForStop(settled),
     sql: this.ctx.storage.sql,
@@ -388,7 +388,7 @@ export class AIChatAgent<
     agent: this as unknown as Agent<Cloudflare.Env>,
     deps: () => this._chatDeps(),
     lane: () => this._chatLane(),
-    messages: () => this.messages,
+    messages: () => this._stored(),
     openTurns: () => this._openChatTurns(),
     holdForStop: (settled) => this._holdForStop(settled),
     keepAliveWhile: (fn) => this.keepAliveWhile(fn),
@@ -694,6 +694,13 @@ export class AIChatAgent<
    */
   messages: UIMessage[] = [];
 
+  /** The stored messages: `messages` without a continuation's prompt. */
+  private _stored(): UIMessage[] {
+    return this._turns.continuePromptShown > 0
+      ? withoutContinueCheckpoint(this.messages)
+      : this.messages;
+  }
+
   override broadcast(
     msg: string | ArrayBuffer | ArrayBufferView,
     without?: string[]
@@ -789,7 +796,7 @@ export class AIChatAgent<
       // One read of the lane answers both questions below.
       const open = this._openChatTurns();
       if (open.some((run) => run.status === "pending")) {
-        const view = this._clientView(this.messages);
+        const view = this._clientView(this._stored());
         if (view.queuedMessageIds) {
           this._frames.send(connection, {
             type: MessageType.CF_AGENT_CHAT_MESSAGES,
@@ -855,7 +862,7 @@ export class AIChatAgent<
             event.type === "chat-request" &&
             this.tasks.peek(event.id)?.status === "pending"
           ) {
-            this._frames.broadcastMessages(this.messages, [connection.id]);
+            this._frames.broadcastMessages(this._stored(), [connection.id]);
             this._turns.shownQueued.add(event.id);
           }
           return;
@@ -942,7 +949,7 @@ export class AIChatAgent<
     // Every unanswered call in the stored transcript counts, as the release
     // counts them; the client tools are the stored request's.
     return hasPendingToolInteraction({
-      messages: this.messages,
+      messages: this._stored(),
       streaming: null,
       clientToolNames: new Set(
         (this._lastClientTools ?? []).map((tool) => tool.name)
@@ -1466,7 +1473,9 @@ export class AIChatAgent<
       return { requestId: nanoid(), status: "aborted", reason: "stopped" };
     }
     const resolved =
-      typeof messages === "function" ? await messages(this.messages) : messages;
+      typeof messages === "function"
+        ? await messages(this._stored())
+        : messages;
     return this._turns.serverTurn(
       { trigger: "server", messages: resolved },
       { ...(options?.signal && { signal: options.signal }) }
@@ -1610,9 +1619,9 @@ export class AIChatAgent<
   ) {
     // Snapshot the pre-write transcript: `this.messages` is mirrored from the
     // change feed and therefore mutates as the writes below land.
-    const priorMessages = [...this.messages];
+    const priorMessages = [...this._stored()];
     const { merged: mergedMessages, toWrite } = planPersist(
-      messages,
+      withoutContinueCheckpoint(messages),
       priorMessages,
       (message) => this._sanitizeMessageForPersistence(message)
     );
@@ -1621,7 +1630,7 @@ export class AIChatAgent<
     }
     if (options?._deleteStaleRows) {
       await this._deleteMessagesByIds(
-        staleMessageIds(mergedMessages, priorMessages, this.messages)
+        staleMessageIds(mergedMessages, priorMessages, this._stored())
       );
     }
     if (this.maxPersistedMessages != null) {

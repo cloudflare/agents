@@ -547,6 +547,31 @@ describe("Think — agentic loop", () => {
       ws.close();
     });
 
+    it("sends a tab the error frame for a retried turn whose overflow persists", async () => {
+      const room = crypto.randomUUID();
+      const { ws } = await connectWS("OverflowRecoveryTestAgent", room);
+      const agent = (await getAgentByName(
+        env.OverflowRecoveryTestAgent,
+        room
+      )) as unknown as OverflowAgent;
+      const done = waitForDone(ws);
+
+      const result = await agent.testChat("trigger overflow", true, {
+        alwaysOverflow: true
+      });
+
+      // Retried once after a compaction, then given up.
+      expect(result.errorClassification).toBe("context_overflow");
+      expect(result.modelCalls).toBe(2);
+      // The tab following the turn is told it ended in an error.
+      expect((await done).at(-1)).toMatchObject({
+        type: MSG_CHAT_RESPONSE,
+        done: true,
+        error: true
+      });
+      ws.close();
+    });
+
     it("sends a tab the error frame for a continued turn whose overflow cannot be recovered", async () => {
       const room = crypto.randomUUID();
       const { ws } = await connectWS("OverflowRecoveryTestAgent", room);

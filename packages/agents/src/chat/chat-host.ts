@@ -1846,9 +1846,12 @@ export function chatTurnDefinition(
           ? stored.length
           : 0);
       // What this run streamed, not the reply it extends: a tool's result.
+      // What a streaming tool reported while it ran (a preliminary
+      // output) is not its result.
       settledWork = stored.some(
         (chunk) =>
-          chunk.type === "tool-output-available" ||
+          (chunk.type === "tool-output-available" &&
+            (chunk as { preliminary?: unknown }).preliminary !== true) ||
           chunk.type === "tool-output-error" ||
           chunk.type === "tool-output-denied"
       );

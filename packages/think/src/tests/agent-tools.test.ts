@@ -507,6 +507,39 @@ describe("Think agent tools", () => {
     expect(outcome.parentRow).toBe("completed");
   }, 30_000);
 
+  for (const { kind, beforeFirstChunk } of [
+    { kind: "continues", beforeFirstChunk: false },
+    { kind: "retries", beforeFirstChunk: true }
+  ]) {
+    it(`ends a run whose child's own recovery ${kind} its turn after a reset: completed when it answers, error when it declines (#1630)`, async () => {
+      async function through(declined: boolean) {
+        const parent = await getAgentByName(
+          env.ThinkAgentToolParent,
+          crypto.randomUUID()
+        );
+        return (
+          parent as unknown as {
+            runThinkChildThroughResetForTest(options: {
+              beforeFirstChunk: boolean;
+              declined: boolean;
+            }): Promise<{
+              result: { status: string; error?: string };
+              child: { status: string; error?: string } | null;
+            }>;
+          }
+        ).runThinkChildThroughResetForTest({ beforeFirstChunk, declined });
+      }
+      const answered = await through(false);
+      expect(answered.child?.status).toBe("completed");
+      expect(answered.result.status).toBe("completed");
+      // The child's recovery is declined: no recovered turn, and the run's
+      // row is not left running.
+      const declined = await through(true);
+      expect(declined.child?.status).toBe("error");
+      expect(declined.result.status).toBe("error");
+    }, 40_000);
+  }
+
   it("does not run a finished reply again when its child resets after the run ended", async () => {
     const parent = await getAgentByName(
       env.ThinkAgentToolParent,
@@ -668,6 +701,52 @@ describe("Think agent tools", () => {
     expect(outcome.modelCallsAfterReset).toBe(0);
   }, 30_000);
 
+  it("ends a cancelled run aborted when its child cannot be asked right after its reset", async () => {
+    const parent = await getAgentByName(
+      env.ThinkAgentToolParent,
+      crypto.randomUUID()
+    );
+    const outcome = await (
+      parent as unknown as {
+        cancelThinkChildThenResetForTest(options: {
+          inspectionFails: boolean;
+        }): Promise<{
+          result: { status: string; error?: string };
+          child: { status: string; error?: string } | null;
+          modelCallsAfterReset: number;
+        }>;
+      }
+    ).cancelThinkChildThenResetForTest({ inspectionFails: true });
+    // The tail broke under the reset, and the child could not say at once
+    // how its run ended: the parent asks again, and reports the cancel.
+    expect(outcome.child).toEqual({ status: "aborted", error: "stop" });
+    expect(outcome.result).toEqual({ status: "aborted", error: "stop" });
+    expect(outcome.modelCallsAfterReset).toBe(0);
+  }, 30_000);
+
+  it("ends a cancelled run aborted when its child resets as the parent asks how it ended", async () => {
+    const parent = await getAgentByName(
+      env.ThinkAgentToolParent,
+      crypto.randomUUID()
+    );
+    const outcome = await (
+      parent as unknown as {
+        cancelThinkChildThenResetForTest(options: {
+          resetWhenAsked: boolean;
+        }): Promise<{
+          result: { status: string; error?: string };
+          child: { status: string; error?: string } | null;
+          modelCallsAfterReset: number;
+        }>;
+      }
+    ).cancelThinkChildThenResetForTest({ resetWhenAsked: true });
+    // The cancel ended the run and its tail; the child then went away under
+    // the parent's question. The parent asks again, and reports the cancel.
+    expect(outcome.child).toEqual({ status: "aborted", error: "stop" });
+    expect(outcome.result).toEqual({ status: "aborted", error: "stop" });
+    expect(outcome.modelCallsAfterReset).toBe(0);
+  }, 30_000);
+
   it("a cancel of a run being recovered stops the requests on its row and nothing else", async () => {
     const agent = await freshAgent();
     await expect(agent.cancelRecoveredRunForTest()).resolves.toEqual({
@@ -811,6 +890,36 @@ describe("Think agent tools", () => {
       if (how !== "abortAllRequests") expect(result.error).toBe("stopped");
     });
   }
+
+  it("ends a stalled run aborted when a tab cancels its request while it recovers, and asks the model nothing more", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const ws = (
+      await exports.default.fetch(
+        `http://example.com/agents/think-test-agent/${room}`,
+        { headers: { Upgrade: "websocket" } }
+      )
+    ).webSocket as WebSocket;
+    ws.accept();
+    const held = agent as unknown as {
+      holdStalledAgentToolRunRecoveryForTest(): Promise<{ requestId: string }>;
+      finishStalledRunAfterTabCancelForTest(): Promise<{
+        status: string | undefined;
+        error: string | undefined;
+        modelCallsAfterStop: number;
+      }>;
+    };
+    const { requestId } = await held.holdStalledAgentToolRunRecoveryForTest();
+    // The tab stops the request, as useAgentChat's stop does.
+    ws.send(
+      JSON.stringify({ type: "cf_agent_chat_request_cancel", id: requestId })
+    );
+    await socketBarrier(ws);
+    const result = await held.finishStalledRunAfterTabCancelForTest();
+    ws.close();
+    expect(result.status).toBe("aborted");
+    expect(result.modelCallsAfterStop).toBe(0);
+  });
 
   it("the parent's signal cancels a queued run at once, and the run never starts", async () => {
     const agent = await freshAgent();

@@ -9,7 +9,8 @@
     "harnesses": "vitest run -c harnesses/vitest.config.ts",
     "soak": "vitest run -c soak/vitest.config.ts",
     "perf": "tsx perf/report.ts",
-    "fuzz": "vitest run -c faults/fuzz.config.ts"
+    "fuzz": "vitest run -c faults/fuzz.config.ts",
+    "providers-continuation": "vitest run -c providers-continuation/vitest.config.ts"
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.0",

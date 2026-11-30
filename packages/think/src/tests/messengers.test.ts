@@ -1868,13 +1868,19 @@ describe("think messengers core", () => {
         `slow-dm-${crypto.randomUUID()}`
       );
       const first = send("l1", "first");
-      for (let i = 0; i < 100; i++) {
-        if ((await agent.getModelLog()).length > 0) break;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      // Past the 1s lock TTL, while the first turn's model call is held.
-      // This waits out the lock's own timer; the turn cannot end meanwhile.
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await vi.waitFor(
+        async () =>
+          expect((await agent.getModelLog()).length).toBeGreaterThan(0),
+        { timeout: 5000, interval: 50 }
+      );
+      // Past the lock's TTL while the first turn's model call is held: the
+      // heartbeat extends the lock every third of its TTL, so four
+      // extensions mean it has been held longer than the TTL itself.
+      await vi.waitFor(
+        async () =>
+          expect(await agent.lockExtensionsForTest()).toBeGreaterThanOrEqual(4),
+        { timeout: 20_000, interval: 50 }
+      );
       await send("l2", "second");
       // Queued behind the running turn, not handled under a lock of its own.
       expect(await agent.queueDepthForTest(threadId)).toBe(1);

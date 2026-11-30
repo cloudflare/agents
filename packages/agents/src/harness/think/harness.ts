@@ -30,6 +30,7 @@ import {
   isTaskSuspension
 } from "../../tasks/replay";
 import { Tasks } from "../../tasks/tasks";
+import { MAX_FRAMEWORK_METADATA_BYTES } from "../../tasks/serialization";
 import { hasTable } from "../../lifecycle/schema";
 import type {
   TaskJson,
@@ -453,6 +454,13 @@ type OperationRunInput = {
    * its questions, as Think stores them.
    */
   readonly reconciled?: true;
+  /**
+   * For a turn carried from older code behind other work: the transcript's
+   * latest message when it was carried (`""` for none). When the
+   * conversation has moved on by the time the turn runs, the turn is not
+   * run: it would extend a reply that is not its own.
+   */
+  readonly carriedAt?: string;
 };
 
 /**
@@ -515,6 +523,29 @@ type Put = (
   }
 ) => void;
 
+/**
+ * The metadata a submission carried from older storage keeps: all of it,
+ * unless it is over what a run's metadata may hold. Then none of it, with a
+ * warning: the submission is still carried, where a write that cannot fit
+ * would leave it behind at every start.
+ */
+function carriedMetadata(
+  operationId: string,
+  metadata: Record<string, TaskJson> | undefined
+): Record<string, TaskJson> {
+  if (metadata === undefined) return {};
+  if (
+    new TextEncoder().encode(JSON.stringify(metadata)).byteLength <=
+    MAX_FRAMEWORK_METADATA_BYTES
+  ) {
+    return metadata;
+  }
+  console.warn(
+    `Submission ${operationId} was carried forward without its metadata, which is too large to keep.`
+  );
+  return {};
+}
+
 /** An operation's run id: unique per session and operation id. */
 function runIdOf(session: ThinkSessionId, operationId: string): string {
   return JSON.stringify([session, operationId]);
@@ -571,6 +602,7 @@ function operationInputOf(input: unknown): OperationRunInput {
     readonly mode?: string;
     readonly replyId?: string;
     readonly questionId?: string;
+    readonly carriedAt?: unknown;
   };
   const body = chat.body;
   // What the tab asked for, as the harness's own operation kinds: a
@@ -595,6 +627,9 @@ function operationInputOf(input: unknown): OperationRunInput {
     // A turn the host started itself is the server's, as on the harness.
     source: chat.trigger === "server" ? "server" : "client",
     ...(chat.trigger === "tool-answer" && { toolAnswer: true as const }),
+    ...(typeof chat.carriedAt === "string" && {
+      carriedAt: chat.carriedAt
+    }),
     ...(body !== null &&
       typeof body === "object" &&
       !Array.isArray(body) && { body: body as Record<string, unknown> })
@@ -1493,13 +1528,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   ): Promise<boolean> {
     await this.lifecycle.ready();
     await this.#ensureSession(session);
-    const stored: OperationRunInput = {
-      input: { kind: "continue" },
-      source: "server"
-    };
-    const runId = turn.dispatched
-      ? turn.operationId
-      : this.#runIdFor(session, turn.operationId);
+    // Checked before the read below: nothing may run in between.
     const busy =
       this.#tasks.peekList({
         definition: DEFINITIONS,
@@ -1508,6 +1537,18 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         results: false,
         limit: 1
       }).length > 0;
+    // Behind other work, the turn notes where the conversation stood.
+    const carriedAt = busy
+      ? ((await this.#handle(session).getLatestLeaf())?.id ?? "")
+      : undefined;
+    const stored: OperationRunInput = {
+      input: { kind: "continue" },
+      source: "server",
+      ...(carriedAt !== undefined && { carriedAt })
+    };
+    const runId = turn.dispatched
+      ? turn.operationId
+      : this.#runIdFor(session, turn.operationId);
     const imported = await this.#tasks.importRun({
       runId,
       definition: turn.submission
@@ -1517,7 +1558,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         idempotencyKey: keyOf(session, turn.submission.idempotencyKey)
       }),
       ...(turn.submission?.metadata !== undefined && {
-        metadata: turn.submission.metadata
+        metadata: carriedMetadata(turn.operationId, turn.submission.metadata)
       }),
       // Running: Tasks runs it again as an attempt after an interruption.
       // Behind another operation of the session (a turn carried after its
@@ -1529,7 +1570,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // continues, in this session.
       // SAFETY: as for enqueue's input.
       input: (turn.dispatched
-        ? { trigger: "server", session }
+        ? {
+            trigger: "server",
+            session,
+            ...(carriedAt !== undefined && { carriedAt })
+          }
         : stored) as unknown as TaskJson,
       ...(turn.dispatched?.metadata !== undefined && {
         metadata: turn.dispatched.metadata,
@@ -1588,7 +1633,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         ? { status: "done", text: "", ...(messageId && { messageId }) }
         : undefined;
     const metadata: Record<string, TaskJson> = {
-      ...submission.metadata,
+      ...carriedMetadata(submission.operationId, submission.metadata),
       ...(state !== "done" &&
         state !== "queued" &&
         messageId && { [KEPT_REPLY_KEY]: { messageId } })
@@ -2101,6 +2146,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
 
   /** The host the shared chat dispatch runs for, once it has (H2c). */
   #chatHostDeps: ChatHostDeps | undefined;
+
+  /**
+   * The client tool list of each session whose name clashes with a server
+   * tool were last warned about. In memory.
+   */
+  readonly #shadowWarned = new Map<ThinkSessionId, string>();
 
   /** Tools lent to one operation, by run: in memory, gone with a reset. */
   readonly #lentTools = new Map<string, ToolSet>();
@@ -3119,6 +3170,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         const latest = await handle.getLatestLeaf();
         if (!latest) {
           unanswered = "not_found";
+          break;
+        }
+        // A turn carried behind other work, whose conversation that work
+        // moved on before it was taken up, is not run: it would extend a
+        // reply that is not its own.
+        if (stored.carriedAt !== undefined && latest.id !== stored.carriedAt) {
+          unanswered = "interrupted";
           break;
         }
         const owner = ownerOf(latest.metadata);
@@ -4231,6 +4289,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // Each call's result is streamed as it finishes, so a reset after one
     // of several leaves the finished ones in the reply.
     const finished: { toolCallId: string; outcome: ToolOutcome }[] = [];
+    /** Preliminary outputs the running tools reported, not yet streamed. */
+    const interim: UIMessageChunk[] = [];
     // Calls that parked for an approval inside them.
     const parkedCalls: { toolCallId: string; approvalId: string }[] = [];
     let wake = () => {};
@@ -4350,11 +4410,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                     output,
                     preliminary: true
                   };
-                  this.#events.emit(session, {
-                    type: "chunk",
-                    operationId,
-                    chunk
-                  });
+                  // Into the reply's stream, like the call's result: the
+                  // turn's tabs and its `chunk` events get it from there.
+                  interim.push(chunk);
+                  wake();
                 }
               });
               // A tool that parks is aborted; what it returns is dropped.
@@ -4444,8 +4503,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
       })
     );
-    while (left > 0 || finished.length > 0) {
-      if (finished.length === 0) {
+    while (left > 0 || finished.length > 0 || interim.length > 0) {
+      if (finished.length === 0 && interim.length === 0) {
         await Promise.race([
           new Promise<void>((resolve) => {
             wake = resolve;
@@ -4456,7 +4515,21 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
       // Aborted while they ran: the stop settles the calls.
       if (signal.aborted) return current;
+      // What the tools reported so far, before any result that followed.
+      for (const chunk of interim.splice(0)) yield chunk;
       for (const { toolCallId, outcome } of finished.splice(0)) {
+        // What this call reported while an earlier chunk was being sent
+        // goes before its result: sent after it, the progress would be
+        // stored over the result.
+        for (let at = 0; at < interim.length;) {
+          const chunk = interim[at];
+          if ("toolCallId" in chunk && chunk.toolCallId === toolCallId) {
+            interim.splice(at, 1);
+            yield chunk;
+          } else {
+            at += 1;
+          }
+        }
         current = withToolPart(current, toolCallId, (part) =>
           withOutcome(part, outcome)
         );
@@ -4675,6 +4748,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         } catch (error) {
           console.warn("ThinkHarness could not record a kept reply", error);
         }
+      }
+    }
+    // A turn that brought a body of its own puts the chat's request context
+    // back when an attempt ends. One that ended with no attempt to do it (a
+    // reset, then a stop before it ran again) has it put back here, from
+    // what the run kept. Only a run that did not end done is read.
+    if (result.status !== "done") {
+      const kept = this.#tasks.checkpointOf<{ context: string | null }>(
+        record.runId,
+        PINNED_CONTEXT_KEY
+      );
+      if (kept) {
+        await this.#handle(session).internal_setConfig(
+          CHAT_REQUEST_CONTEXT_KEY,
+          kept.context
+        );
       }
     }
     this.#events.emit(session, {
@@ -5048,15 +5137,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // tool: the server's definition, its execute and its approval policy
     // win on a name clash.
     const merged: ToolSet = { ...tools };
+    // Said once for each list a client declares, not at every turn.
+    const warn = this.#shadowWarned.get(session) !== declared;
     for (const [name, tool] of Object.entries(client)) {
       if (Object.hasOwn(tools, name)) {
-        console.warn(
-          `ThinkHarness ignored a client tool named "${name}": a server tool has that name`
-        );
+        if (warn) {
+          console.warn(
+            `A client tool named "${name}" was ignored: a server tool has that name, and the server tool runs. Rename the client tool.`
+          );
+        }
         continue;
       }
       merged[name] = tool;
     }
+    if (warn && declared !== null) this.#shadowWarned.set(session, declared);
     return {
       tools: merged,
       system,
@@ -5123,6 +5217,36 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
+   * The default Streams tables' synchronous operations, when those tables
+   * exist: an earlier version of the host streamed into them. The instance
+   * is never started here, so it records no schema under the harness's id.
+   */
+  #defaultStreams() {
+    if (!hasTable(this.lifecycle.storage.sql, "cf_agents_streams")) {
+      return undefined;
+    }
+    if (!this.#sharedStreams) {
+      this.#sharedStreams = new Streams({ maxChunkBytes: REPLAY_ITEM_BYTES });
+      bindLifecycleCapability(this.#sharedStreams, this.lifecycle);
+    }
+    return this.#sharedStreams.__DO_NOT_USE_WILL_BREAK__sync();
+  }
+
+  /**
+   * @internal The newest stream tagged `tag` that an earlier version of the
+   * host kept in the default Streams tables (a reply it was streaming,
+   * tagged with its request), moved into the harness's own so the host's
+   * stream code reads it. Nothing when there is none.
+   *
+   * @returns The stream's id.
+   */
+  async adoptStreamTagged(tag: string): Promise<string | undefined> {
+    await this.lifecycle.ready();
+    const [row] = this.#defaultStreams()?.rowsByTag(tag) ?? [];
+    return row && this.#adoptStream(row.stream_id) ? row.stream_id : undefined;
+  }
+
+  /**
    * Move stream `streamId` out of the default Streams tables into the
    * harness's own, in one transaction: its row and its chunks as they are
    * (times included), then deleted there. Through the default instance's
@@ -5132,14 +5256,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * @returns Whether there was such a stream.
    */
   #adoptStream(streamId: string): boolean {
-    if (!hasTable(this.lifecycle.storage.sql, "cf_agents_streams")) {
-      return false;
-    }
-    if (!this.#sharedStreams) {
-      this.#sharedStreams = new Streams({ maxChunkBytes: REPLAY_ITEM_BYTES });
-      bindLifecycleCapability(this.#sharedStreams, this.lifecycle);
-    }
-    const from = this.#sharedStreams.__DO_NOT_USE_WILL_BREAK__sync();
+    const from = this.#defaultStreams();
+    if (!from) return false;
     const row = from.getStream(streamId);
     if (!row) return false;
     const to = this.#streams.__DO_NOT_USE_WILL_BREAK__sync();

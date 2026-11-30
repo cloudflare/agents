@@ -9,8 +9,10 @@
  * with "[approve]". Server tool runs and fiber steps are counted in the
  * probe's own table, so a run that happens twice shows.
  *
- * `/ctl/<chat|think|agent>/<room>/<method>` (POST, a JSON array of
- * arguments) calls the object's `probe*` method.
+ * `/ctl/<chat|think|fchat|fthink|agent>/<room>/<method>` (POST, a JSON
+ * array of arguments) calls the object's `probe*` method. `fchat` and
+ * `fthink` are the same classes as facet sub-agents of a `ProbeHub`
+ * (`h-<room>`), reached at `/agents/probe-hub/h-<room>/sub/<class>/<room>`.
  */
 import { AIChatAgent } from "@cloudflare/ai-chat";
 import { Think } from "@cloudflare/think";
@@ -26,9 +28,15 @@ type Env = {
   ProbeChat: DurableObjectNamespace<ProbeChat>;
   ProbeThink: DurableObjectNamespace<ProbeThink>;
   ProbeAgent: DurableObjectNamespace<ProbeAgent>;
+  ProbeHub: DurableObjectNamespace<ProbeHub>;
 };
 
-type Pace = { tokens: number; delayMs: number };
+type Pace = {
+  tokens: number;
+  delayMs: number;
+  /** On this build, the model holds before its first chunk until the isolate ends. */
+  holdOn?: string;
+};
 const DEFAULT_PACE: Pace = { tokens: 6, delayMs: 20 };
 
 type Sql = (
@@ -124,6 +132,14 @@ function fakeModel(sql: Sql, build: string): LanguageModel {
       const stream = new ReadableStream({
         async start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
+          // A turn the deploy cuts off before any of its reply exists.
+          while (pace.holdOn === build) {
+            await sleep(500);
+            if (options.abortSignal?.aborted) {
+              controller.error(new Error("aborted"));
+              return;
+            }
+          }
           if (callTool) {
             controller.enqueue({
               type: "tool-call",
@@ -284,6 +300,25 @@ export class ProbeAgent extends Agent<Env> {
   }
 }
 
+/** A hub whose ProbeChat and ProbeThink children are facet sub-agents. */
+export class ProbeHub extends Agent<Env> {
+  async probeChild(
+    kind: "chat" | "think",
+    name: string,
+    method: string,
+    args: unknown[]
+  ): Promise<unknown> {
+    const child =
+      kind === "chat"
+        ? await this.subAgent(ProbeChat, name)
+        : await this.subAgent(ProbeThink, name);
+    const call = (
+      child as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>
+    )[method];
+    return call(...args);
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -294,12 +329,22 @@ export default {
     }
     if (url.pathname === "/ready") return new Response(`ready:${env.BUILD}`);
     const m = url.pathname.match(
-      /^\/ctl\/(chat|think|agent)\/([^/]+)\/(probe\w+)$/
+      /^\/ctl\/(chat|think|fchat|fthink|agent)\/([^/]+)\/(probe\w+)$/
     );
     if (m) {
       const [, cls, room, method] = m;
       const args = (await request.json()) as unknown[];
       try {
+        if (cls === "fchat" || cls === "fthink") {
+          const hub = await getAgentByName(env.ProbeHub, `h-${room}`);
+          const value = await hub.probeChild(
+            cls === "fchat" ? "chat" : "think",
+            room,
+            method,
+            args
+          );
+          return Response.json({ ok: true, value: value ?? null });
+        }
         const stub =
           cls === "chat"
             ? await getAgentByName(env.ProbeChat, room)

@@ -17,7 +17,7 @@ export type BaseEnv = {
   Witness: DurableObjectNamespace<Witness>;
 };
 
-export const REAL_MODEL = "@cf/zai-org/glm-4.7-flash";
+export { TEST_MODEL as REAL_MODEL } from "../../scripts/test-model";
 export const RELEASE_KEY = "probe:release";
 
 export function textOf(content: unknown): string {

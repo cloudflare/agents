@@ -19,6 +19,8 @@ type Upgraded = {
   leaveReleasedFinishedTurnForTest(as: "task" | "fiber"): Promise<void>;
   responsesForTest(): Promise<unknown[]>;
   resetIsolateForTest(): Promise<void>;
+  leaveReleasedStreamingTurnForTest(as: "task" | "fiber"): Promise<void>;
+  repliesForTest(): Promise<{ id: string; text: string }[]>;
 };
 
 /** Whether this run is the class Think (not the harness-backed one). */
@@ -218,6 +220,207 @@ describe("Think upgraded over a chat turn a release left running with questions 
     );
   }, 20_000);
 });
+
+// The harness-backed Think's (the lead's ruling): the class ends the tab's
+// request aborted and continues under a new id.
+describe.skipIf(classThink).each(places)(
+  "Think upgraded over a reply a release was streaming, $where",
+  ({ open }) => {
+    it.each(["task", "fiber"] as const)(
+      "keeps what was streamed and continues it under the same request (kept as a %s run)",
+      async (as) => {
+        const { agent } = await open(`streaming-${crypto.randomUUID()}`);
+        const reach = async () =>
+          (await agent()) as unknown as Upgraded & {
+            leaveReleasedStreamingTurnForTest(
+              as: "task" | "fiber",
+              streamed: string
+            ): Promise<void>;
+            promptsForTest(): Promise<string[][]>;
+          };
+        // Text no second call could produce again: what is kept must be
+        // the release's own.
+        const streamed = `the release said ${crypto.randomUUID()}; `;
+        await (
+          await reach()
+        )
+          .leaveReleasedStreamingTurnForTest(as, streamed)
+          .catch(() => {});
+
+        // One reply, under the id the release streamed it with: what the
+        // tab was shown, then what the model added after the upgrade.
+        await vi.waitFor(
+          async () => {
+            expect(await (await reach()).repliesForTest()).toEqual([
+              { id: "a-partial", text: `${streamed}answered after the upgrade` }
+            ]);
+          },
+          { timeout: 10_000, interval: 100 }
+        );
+        // The app is told what was streamed.
+        expect(await (await reach()).recoveriesForTest()).toEqual([
+          {
+            recoveryData: { note: "stashed before the upgrade" },
+            partialText: streamed
+          }
+        ]);
+        // One end, under the request the release's tab asked with: the
+        // response hook is called once, for that request and that reply.
+        expect(await (await reach()).responsesForTest()).toEqual([
+          expect.objectContaining({
+            requestId: "req-open",
+            messageId: "a-partial"
+          })
+        ]);
+        // The model is asked once, with the kept partial and then the
+        // user message asking it to continue.
+        const prompts = await (await reach()).promptsForTest();
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0].slice(-3)).toEqual([
+          "user: asked before the upgrade",
+          `assistant: ${streamed}`,
+          "user: Continue your previous response from exactly where it left off. Do not repeat any of it."
+        ]);
+      },
+      25_000
+    );
+
+    it("answers the question again, without what was streamed, when onChatRecovery says persist: false", async () => {
+      const { agent } = await open(`streaming-again-${crypto.randomUUID()}`);
+      const reach = async () =>
+        (await agent()) as unknown as Upgraded & {
+          leaveReleasedStreamingTurnForTest(
+            as: "task" | "fiber",
+            streamed: string
+          ): Promise<void>;
+          recoverWithForTest(options: { persist?: boolean }): Promise<void>;
+          promptsForTest(): Promise<string[][]>;
+          askAndWaitForTest(text: string): Promise<string>;
+        };
+      await (await reach()).recoverWithForTest({ persist: false });
+      await (
+        await reach()
+      )
+        .leaveReleasedStreamingTurnForTest("task", "half a reply; ")
+        .catch(() => {});
+
+      // A later question runs after the carried turn: by its end the first
+      // question has its own answer, with nothing of the dropped partial.
+      await (await reach()).askAndWaitForTest("a new question");
+      const replies = (await (await reach()).repliesForTest()) as Array<{
+        text: string;
+      }>;
+      expect(replies.map((reply) => reply.text)).toEqual([
+        "answered after the upgrade",
+        "answered after the upgrade"
+      ]);
+      // The first question was asked again from the start: its request
+      // ends in the user's message, not in a partial to continue.
+      const prompts = await (await reach()).promptsForTest();
+      expect(prompts).toHaveLength(2);
+      expect(prompts[0].at(-1)).toBe("user: asked before the upgrade");
+      expect(prompts.flat().join("\n")).not.toContain("half a reply");
+    }, 25_000);
+
+    it("drops what was streamed when onChatRecovery says persist: false and does not continue", async () => {
+      const { agent } = await open(`streaming-dropped-${crypto.randomUUID()}`);
+      const reach = async () =>
+        (await agent()) as unknown as Upgraded & {
+          leaveReleasedStreamingTurnForTest(
+            as: "task" | "fiber",
+            streamed: string
+          ): Promise<void>;
+          recoverWithForTest(options: {
+            persist?: boolean;
+            continue?: boolean;
+          }): Promise<void>;
+          promptsForTest(): Promise<string[][]>;
+          askAndWaitForTest(text: string): Promise<string>;
+        };
+      await (
+        await reach()
+      ).recoverWithForTest({
+        persist: false,
+        continue: false
+      });
+      await (
+        await reach()
+      )
+        .leaveReleasedStreamingTurnForTest("task", "half a reply; ")
+        .catch(() => {});
+
+      // A later question is answered after the carried turn has ended:
+      // the app was asked, and what the release streamed is not kept.
+      await (await reach()).askAndWaitForTest("a new question");
+      expect(await (await reach()).recoveriesForTest()).toEqual([
+        expect.objectContaining({ partialText: "half a reply; " })
+      ]);
+      const replies = (await (await reach()).repliesForTest()) as Array<{
+        text: string;
+      }>;
+      expect(replies).toHaveLength(1);
+      expect(replies[0].text).not.toContain("half a reply");
+      // The model was asked the new question only, without the partial.
+      const prompts = await (await reach()).promptsForTest();
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0].join("\n")).not.toContain("half a reply");
+    }, 25_000);
+  }
+);
+
+// The harness-backed Think's: on the class the task seed's barrier (a
+// question asked after the reset) does not end.
+describe.skipIf(classThink).each(places)(
+  "Think upgraded over a finished turn, reset while its owed response hook runs, $where",
+  ({ open }) => {
+    it.each(["task", "fiber"] as const)(
+      "does not answer the turn again after the reset (kept as a %s run)",
+      async (as) => {
+        const { agent } = await open(`hook-reset-${crypto.randomUUID()}`);
+        const reach = async () =>
+          (await agent()) as unknown as Upgraded & {
+            dieInNextHookForTest(): Promise<void>;
+            askAndWaitForTest(text: string): Promise<string>;
+          };
+        await (await reach()).dieInNextHookForTest();
+        await (
+          await reach()
+        )
+          .leaveReleasedFinishedTurnForTest(as)
+          .catch(() => {});
+        // The hook started, and its isolate ended under it.
+        await vi.waitFor(
+          async () => {
+            const seen = await (
+              await reach()
+            )
+              .responsesForTest()
+              .catch(() => []);
+            expect(seen.length).toBeGreaterThan(0);
+          },
+          { timeout: 10_000, interval: 100 }
+        );
+        // The barrier: a question asked after the reset has been answered,
+        // so a turn carried at that start has had its turn.
+        await vi.waitFor(
+          async () => {
+            expect(await (await reach()).askAndWaitForTest("and then?")).toBe(
+              "completed"
+            );
+          },
+          { timeout: 15_000, interval: 200 }
+        );
+        const transcript = await (await reach()).transcriptForTest();
+        expect(transcript.slice(0, 2)).toEqual([
+          "user: asked before the upgrade",
+          "assistant: answered before the upgrade"
+        ]);
+        expect(await (await reach()).recoveriesForTest()).toEqual([]);
+      },
+      40_000
+    );
+  }
+);
 
 describe("Think upgraded over a chat turn a release left running", () => {
   it("answers the question once, and hands onChatRecovery what the turn stashed", async () => {
