@@ -253,6 +253,12 @@ export type TaskDeleteOptions = {
 };
 
 /**
+ * @internal How the end of a run that a later arrival took the place of
+ * (the `latest` policy) begins: the reason is this, then that run's id.
+ */
+export const SUPERSEDED_BY = "superseded by ";
+
+/**
  * Durable replayable execution for a Lifecycle Object.
  *
  * Declare named definitions in the constructor and install the instance with
@@ -1188,7 +1194,7 @@ export class Tasks<
       // From here to the insert nothing awaits, so a second arrival sees
       // this one's skip and its run together.
       if (busy)
-        skipped = this.#skipLaneRows(lane, `superseded by ${runId}`, false);
+        skipped = this.#skipLaneRows(lane, `${SUPERSEDED_BY}${runId}`, false);
     }
     const superseded = skipped.map((row) => row.run_id);
     const now = Date.now();
@@ -1238,7 +1244,7 @@ export class Tasks<
     // The runs it replaced settle after its `pending` report: settling them
     // can move the lane on to this run and start it.
     if (skipped.length > 0) {
-      await this.#finishSkipped(skipped, `superseded by ${runId}`);
+      await this.#finishSkipped(skipped, `${SUPERSEDED_BY}${runId}`);
     }
     // A run started now outside a lane, or a lane's free head that this
     // isolate starts at once for a caller holding its `local`, gets its first

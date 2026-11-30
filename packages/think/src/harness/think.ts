@@ -204,6 +204,7 @@ import {
   CONTEXT_REMINDER_MESSAGE_ID,
   FIBER_TASK,
   legacyFiberOpen,
+  SUPERSEDED_BY,
   legacyFiberSnapshot,
   mcpConnectionsExtension,
   mcpExtension,
@@ -1243,9 +1244,31 @@ export class Think<
             end.status === "unanswered" &&
             end.message === undefined &&
             end.reason !== undefined &&
-            NEVER_RAN.has(end.reason)
+            // A request a later one took the place of while it waited
+            // (`messageConcurrency: "latest"`) never ran either.
+            (NEVER_RAN.has(end.reason) || end.reason.startsWith(SUPERSEDED_BY))
           ) {
             return;
+          }
+          // A request stopped while it waited in the queue never ran: as on
+          // Think it gets no response hook. Its run says so (the dispatch
+          // marks it); read only for a stopped turn that wrote nothing and
+          // never reached `beforeTurn`.
+          if (
+            end.status === "unanswered" &&
+            end.reason === "aborted" &&
+            end.message === undefined &&
+            continued === undefined &&
+            !streamed
+          ) {
+            const record = await this.harness.inspection(
+              this.harness.session().id,
+              end.operationId
+            );
+            const chat = record?.metadata?.chat as
+              | { stopped?: unknown }
+              | undefined;
+            if (chat?.stopped === true) return;
           }
           if (end.status === "unanswered" && end.reason !== "aborted") {
             // As on Think, a failed turn is reported to observability: in its
