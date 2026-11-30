@@ -73,7 +73,7 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     return {};
   }
 
-  override onChatResponse(result: ChatResponseResult): void {
+  override async onChatResponse(result: ChatResponseResult): Promise<void> {
     const kv = this.ctx.storage.kv;
     const seen = kv.get<unknown[]>(RESPONSES_KEY) ?? [];
     seen.push({
@@ -83,6 +83,29 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       recovered: result.recovered === true
     });
     kv.put(RESPONSES_KEY, seen);
+    // Asked to: the isolate ends while this hook runs, once.
+    if (kv.get("test:die-in-hook") === true) {
+      kv.delete("test:die-in-hook");
+      await this.ctx.storage.sync();
+      this.ctx.abort("test: reset while the response hook runs");
+    }
+  }
+
+  /** The next response hook call ends the isolate while it runs. */
+  async dieInNextHookForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:die-in-hook", true);
+  }
+
+  /** A new question, run to its end: every turn queued before it ran. */
+  async askAndWaitForTest(text: string): Promise<string> {
+    const { submissionId } = await this.submitMessages([
+      {
+        id: `u-${crypto.randomUUID()}`,
+        role: "user",
+        parts: [{ type: "text", text }]
+      } as UIMessage
+    ]);
+    return (await this.waitForSubmission(submissionId))?.status ?? "none";
   }
 
   /**

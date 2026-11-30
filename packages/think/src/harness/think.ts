@@ -1699,7 +1699,8 @@ export class Think<
             `__cf_chat_turn_snapshot:${run.runId}`
           ),
           createdAt: run.createdAt,
-          ...(run.startedAt !== undefined && { startedAt: run.startedAt })
+          ...(run.startedAt !== undefined && { startedAt: run.startedAt }),
+          finished: () => this.#dropReleasedChatTurn(run)
         });
       }
       await this.#dropReleasedChatTurn(run);
@@ -1748,9 +1749,15 @@ export class Think<
    */
   async #importReleasedTurn(
     requestId: string,
-    turn: { persisted: unknown; createdAt: number; startedAt?: number }
+    turn: {
+      persisted: unknown;
+      createdAt: number;
+      startedAt?: number;
+      /** Drops the release's run of a turn that turns out to be finished. */
+      finished?: () => Promise<void>;
+    }
   ): Promise<void> {
-    if (await this.#settleReleasedTurn(requestId)) return;
+    if (await this.#settleReleasedTurn(requestId, turn.finished)) return;
     const session = this.harness.session().id;
     // The turn of an agent-tool run the release left open carries on as
     // that run's turn, so its parent still gets its result.
@@ -1851,9 +1858,17 @@ export class Think<
    * A release's turn that had stored its reply and was cut off in its
    * response hook is finished: the release kept the hook it owed under a
    * key, with the reply's id. Nothing is asked of the model again. The hook
-   * runs once, marked recovered, as the release runs it; the key goes.
+   * runs, marked recovered, as the release runs it, and then the key goes.
+   *
+   * `finish` writes that the turn is over (its run dropped, its submission
+   * settled) BEFORE the hook runs: a reset while the hook runs then finds a
+   * finished turn, never one to answer again. The hook itself is delivered
+   * at least once, as on the release: cut off, it is owed still.
    */
-  async #settleReleasedTurn(requestId: string): Promise<string | undefined> {
+  async #settleReleasedTurn(
+    requestId: string,
+    finish?: (messageId: string) => Promise<void>
+  ): Promise<string | undefined> {
     const key = RELEASED_OWED_RESPONSE_HOOK_PREFIX + requestId;
     const owed = await this.ctx.storage.get<{
       messageId?: string;
@@ -1864,8 +1879,7 @@ export class Think<
     if (!owed?.messageId) return undefined;
     const message = await (await this.#rootHandle()).getMessage(owed.messageId);
     if (!message) return undefined;
-    // Deleted first: a hook that fails is not run again on every wake.
-    await this.ctx.storage.delete(key);
+    await finish?.(owed.messageId);
     try {
       await this.onChatResponse({
         // After a restart the turn's attachments are gone, as on the release.
@@ -1883,6 +1897,9 @@ export class Think<
         error
       );
     }
+    // After the hook returned or threw: one that fails is not run again
+    // on every wake.
+    await this.ctx.storage.delete(key);
     return owed.messageId;
   }
 
@@ -2023,33 +2040,37 @@ export class Think<
         // Its reply was stored and only its response hook was owed: the
         // hook runs, marked recovered, and the submission is done with that
         // reply. Nothing is asked of the model.
+        const turnRequest = row.request_id;
         const replied =
-          (turn || fiber) && row.request_id !== null
-            ? await this.#settleReleasedTurn(row.request_id)
+          (turn || fiber) && turnRequest !== null
+            ? await this.#settleReleasedTurn(turnRequest, async (messageId) => {
+                const messages: unknown = JSON.parse(row.messages_json);
+                await this.harness.importSubmission(session, {
+                  operationId: row.submission_id,
+                  state: "done",
+                  messages: Array.isArray(messages)
+                    ? (messages as UIMessage[])
+                    : [],
+                  ...submission,
+                  createdAt: row.created_at,
+                  ...(row.started_at !== null && {
+                    startedAt: row.started_at
+                  }),
+                  settledAt: Date.now(),
+                  messageId
+                });
+                if (turn) await this.#dropReleasedChatTurn(turn);
+                // Its fiber, taken up after this start, finds it carried.
+                if (fiber) {
+                  this.ctx.storage.kv.put(
+                    RELEASED_FIBER_SUBMISSION_PREFIX + turnRequest,
+                    row.submission_id
+                  );
+                }
+                await this.#dropReleasedSubmission(row.submission_id);
+              })
             : undefined;
-        if (replied !== undefined && row.request_id !== null) {
-          const messages: unknown = JSON.parse(row.messages_json);
-          await this.harness.importSubmission(session, {
-            operationId: row.submission_id,
-            state: "done",
-            messages: Array.isArray(messages) ? (messages as UIMessage[]) : [],
-            ...submission,
-            createdAt: row.created_at,
-            ...(row.started_at !== null && { startedAt: row.started_at }),
-            settledAt: Date.now(),
-            messageId: replied
-          });
-          if (turn) await this.#dropReleasedChatTurn(turn);
-          // Its fiber, taken up after this start, finds it carried.
-          if (fiber) {
-            this.ctx.storage.kv.put(
-              RELEASED_FIBER_SUBMISSION_PREFIX + row.request_id,
-              row.submission_id
-            );
-          }
-          await this.#dropReleasedSubmission(row.submission_id);
-          continue;
-        }
+        if (replied !== undefined) continue;
         if (fiber && row.request_id !== null) {
           // The fiber is named by the turn's request, which the release's
           // own recovery may have renamed since the submission began: it
@@ -4732,6 +4753,13 @@ export class Think<
       options?.channel,
       options?.metadata
     );
+    // As on Think: a caller that stopped its request while its message was
+    // worked out hears the request start and nothing more. Nothing is
+    // stored and the model is not asked.
+    if (options?.signal?.aborted) {
+      await callback.onStart({ requestId: operationId });
+      return;
+    }
     // As on Think: a message under an id the transcript already holds is
     // not written again; the stored one stands.
     const held = await this.harness.storedIds(

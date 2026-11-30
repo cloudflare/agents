@@ -4283,6 +4283,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // Each call's result is streamed as it finishes, so a reset after one
     // of several leaves the finished ones in the reply.
     const finished: { toolCallId: string; outcome: ToolOutcome }[] = [];
+    /** Preliminary outputs the running tools reported, not yet streamed. */
+    const interim: UIMessageChunk[] = [];
     // Calls that parked for an approval inside them.
     const parkedCalls: { toolCallId: string; approvalId: string }[] = [];
     let wake = () => {};
@@ -4402,11 +4404,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                     output,
                     preliminary: true
                   };
-                  this.#events.emit(session, {
-                    type: "chunk",
-                    operationId,
-                    chunk
-                  });
+                  // Into the reply's stream, like the call's result: the
+                  // turn's tabs and its `chunk` events get it from there.
+                  interim.push(chunk);
+                  wake();
                 }
               });
               // A tool that parks is aborted; what it returns is dropped.
@@ -4496,8 +4497,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
       })
     );
-    while (left > 0 || finished.length > 0) {
-      if (finished.length === 0) {
+    while (left > 0 || finished.length > 0 || interim.length > 0) {
+      if (finished.length === 0 && interim.length === 0) {
         await Promise.race([
           new Promise<void>((resolve) => {
             wake = resolve;
@@ -4508,6 +4509,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
       // Aborted while they ran: the stop settles the calls.
       if (signal.aborted) return current;
+      // What the tools reported so far, before any result that followed.
+      for (const chunk of interim.splice(0)) yield chunk;
       for (const { toolCallId, outcome } of finished.splice(0)) {
         current = withToolPart(current, toolCallId, (part) =>
           withOutcome(part, outcome)

@@ -279,6 +279,60 @@ describe.skipIf(classThink).each(places)(
   }
 );
 
+// The harness-backed Think's: on the class the task seed's barrier (a
+// question asked after the reset) does not end.
+describe.skipIf(classThink).each(places)(
+  "Think upgraded over a finished turn, reset while its owed response hook runs, $where",
+  ({ open }) => {
+    it.each(["task", "fiber"] as const)(
+      "does not answer the turn again after the reset (kept as a %s run)",
+      async (as) => {
+        const { agent } = await open(`hook-reset-${crypto.randomUUID()}`);
+        const reach = async () =>
+          (await agent()) as unknown as Upgraded & {
+            dieInNextHookForTest(): Promise<void>;
+            askAndWaitForTest(text: string): Promise<string>;
+          };
+        await (await reach()).dieInNextHookForTest();
+        await (
+          await reach()
+        )
+          .leaveReleasedFinishedTurnForTest(as)
+          .catch(() => {});
+        // The hook started, and its isolate ended under it.
+        await vi.waitFor(
+          async () => {
+            const seen = await (
+              await reach()
+            )
+              .responsesForTest()
+              .catch(() => []);
+            expect(seen.length).toBeGreaterThan(0);
+          },
+          { timeout: 10_000, interval: 100 }
+        );
+        // The barrier: a question asked after the reset has been answered,
+        // so a turn carried at that start has had its turn.
+        await vi.waitFor(
+          async () => {
+            expect(await (await reach()).askAndWaitForTest("and then?")).toBe(
+              "completed"
+            );
+          },
+          { timeout: 15_000, interval: 200 }
+        );
+        const transcript = await (await reach()).transcriptForTest();
+        expect(transcript.slice(0, 2)).toEqual([
+          "user: asked before the upgrade",
+          "assistant: answered before the upgrade"
+        ]);
+        expect(await (await reach()).recoveriesForTest()).toEqual([]);
+      },
+      40_000
+    );
+  }
+);
+
 describe("Think upgraded over a chat turn a release left running", () => {
   it("answers the question once, and hands onChatRecovery what the turn stashed", async () => {
     const name = `chat-turn-${crypto.randomUUID()}`;

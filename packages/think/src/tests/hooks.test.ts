@@ -2014,6 +2014,36 @@ describe("Think — streaming tool preservation", () => {
     expect(await agent.getEchoExecuteCount()).toBe(1);
   });
 
+  it("sends a tab each preliminary output of a streaming tool, then its result", async () => {
+    const room = `stream-tab-${crypto.randomUUID()}`;
+    const agent = await freshToolAgent(room);
+    await agent.setEchoExecuteMode("async-generator");
+    const ws = await connectWS("ThinkToolsTestAgent", room);
+
+    const done = waitForDone(ws);
+    sendChatRequest(ws, "call echo");
+    const outputs = (await done)
+      .filter(
+        (frame) =>
+          frame.type === MSG_CHAT_RESPONSE &&
+          typeof frame.body === "string" &&
+          frame.body.length > 0
+      )
+      .map(
+        (frame) => JSON.parse(frame.body as string) as Record<string, unknown>
+      )
+      .filter((chunk) => chunk.type === "tool-output-available")
+      .map((chunk) => [chunk.output, chunk.preliminary === true]);
+    // In the order the tool gave them: what it reported while it ran, then
+    // what it returned.
+    expect(outputs.slice(0, 2)).toEqual([
+      ["echo-prelim-1: hello", true],
+      ["echo-prelim-2: hello", true]
+    ]);
+    expect(outputs.at(-1)).toEqual(["echo: hello", false]);
+    ws.close();
+  });
+
   it("emits no synthetic preliminary chunk for a scalar execute", async () => {
     // The scalar wrapper must not turn an ordinary tool into a streaming one.
     const agent = await freshToolAgent("stream-scalar");
