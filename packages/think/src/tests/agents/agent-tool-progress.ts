@@ -292,6 +292,33 @@ export class ThinkProgressParent extends Think {
   }
 
   /**
+   * Run the child as a tool with `eventDelivery`: the kinds of the events
+   * this agent broadcast, and the types of the chunks among them.
+   */
+  async runChildDeliveringForTest(
+    eventDelivery: "full" | "terminal"
+  ): Promise<{ status: string; kinds: string[]; chunkTypes: string[] }> {
+    this.events = [];
+    const runId = crypto.randomUUID();
+    const result = await this.runAgentTool(ThinkProgressChild, {
+      runId,
+      parentToolCallId: "progress-call",
+      input: "do the work",
+      inputPreview: "do the work",
+      eventDelivery
+    });
+    return {
+      status: result.status,
+      kinds: this.events.map((event) => event.event.kind),
+      chunkTypes: this.events.flatMap((event) =>
+        event.event.kind === "chunk"
+          ? [(JSON.parse(event.event.body) as { type: string }).type]
+          : []
+      )
+    };
+  }
+
+  /**
    * Run the child as a tool: how it ended, the types of the chunks this
    * agent forwarded to its clients, and what the child reports of the run.
    */

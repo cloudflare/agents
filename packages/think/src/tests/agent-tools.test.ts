@@ -941,6 +941,56 @@ describe("Think agent tools", () => {
     expect(chunkBodies).toContain(milestoneBody);
   });
 
+  describe('eventDelivery: "terminal", through a child that reports progress', () => {
+    /** Run the child from a parent, then what a tab connecting afterwards is replayed. */
+    async function deliver(eventDelivery: "full" | "terminal") {
+      const room = crypto.randomUUID();
+      const parent = await getAgentByName(env.ThinkProgressParent, room);
+      const live = await (
+        parent as unknown as {
+          runChildDeliveringForTest(
+            eventDelivery: "full" | "terminal"
+          ): Promise<{ status: string; kinds: string[]; chunkTypes: string[] }>;
+        }
+      ).runChildDeliveringForTest(eventDelivery);
+      const res = await exports.default.fetch(
+        `http://example.com/agents/think-progress-parent/${room}`,
+        { headers: { Upgrade: "websocket" } }
+      );
+      const ws = res.webSocket as WebSocket;
+      ws.accept();
+      const replayed: Array<{ kind: string; type?: string }> = [];
+      ws.addEventListener("message", (e: MessageEvent) => {
+        try {
+          const frame = JSON.parse(e.data as string) as {
+            type?: string;
+            event?: { kind: string; body?: string };
+          };
+          if (frame.type !== "agent-tool-event" || !frame.event) return;
+          replayed.push({
+            kind: frame.event.kind,
+            ...(frame.event.kind === "chunk" && {
+              type: (JSON.parse(frame.event.body ?? "{}") as { type?: string })
+                .type
+            })
+          });
+        } catch {
+          // Not JSON: not an agent-tool event.
+        }
+      });
+      await socketBarrier(ws);
+      ws.close();
+      return { live, replayed };
+    }
+
+    it("forwards every chunk of the reply by default, live and on replay", async () => {
+      const { live, replayed } = await deliver("full");
+      expect(live.status).toBe("completed");
+      expect(live.chunkTypes).toContain("text-delta");
+      expect(replayed.map((event) => event.type)).toContain("text-delta");
+    });
+  });
+
   describe('eventDelivery: "terminal" (#2298)', () => {
     const progressBody = JSON.stringify({
       type: AGENT_TOOL_PROGRESS_PART,

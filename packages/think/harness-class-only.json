@@ -2575,5 +2575,14 @@
       "file": "upgrade-chat-turn.test.ts",
       "test": "Think upgraded over a turn a release had finished but for its response hook, 'at the root' > does not answer it again: the owed hook runs once, marked recovered (kept as a fiber run)"
     }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > still forwards every chunk by default",
+    "reason": "injects progress and milestone frames into the child through the class's hand-built seam (`armProgressInjectionForTest`) and replays through the parent's private `_replayAgentToolRuns`",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > eventDelivery: \"terminal\", through a child that reports progress > forwards every chunk of the reply by default, live and on replay"
+    }
   }
 ]
