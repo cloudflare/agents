@@ -1306,11 +1306,11 @@ describe("ThinkHarness durability", () => {
     stub = await crash(name);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     const result = await stub.wait(receipt.operationId);
-    // The app declined to continue it: the operation says so.
+    // The host abandoned it ("abandon"): the operation was interrupted.
+    // (An app's own `{ continue: false }` reads as declined instead.)
     expect(result).toMatchObject({
       status: "unanswered",
-      reason:
-        "Submission was interrupted and automatic continuation was declined."
+      reason: "interrupted"
     });
     // The stored partial is named, and its call is failed, not left open.
     expect((result as { messageId?: string }).messageId).toBe(

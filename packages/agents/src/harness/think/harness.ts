@@ -358,6 +358,11 @@ type SessionBuild = {
 
 /** The operation a session is running in this isolate. */
 type LiveRun = {
+  /**
+   * The host abandoned this attempt's recovery itself (a turn too stale to
+   * recover), which is not the app declining to continue it.
+   */
+  abandoned?: boolean;
   readonly operationId: string;
   /** What the turn's stream holds, earlier attempts' chunks included. */
   partial: UIMessageChunk[];
@@ -2807,9 +2812,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       return {
         status: "unanswered",
         // A turn the app declined to continue says so; one recovery gave
-        // up on was interrupted.
+        // up on, or the host abandoned, was interrupted.
         reason:
-          result.error === TURN_NOT_CONTINUED
+          result.error === TURN_NOT_CONTINUED && !live.abandoned
             ? TURN_NOT_CONTINUED
             : "interrupted",
         ...(stored && { messageId: stored.id })
@@ -2943,11 +2948,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           });
           // What was streamed is dropped: the reply is not rebuilt from it.
           // An options object is the definition's own answer, as given.
-          return decision === "abandon"
-            ? { continue: false }
-            : typeof decision === "object"
-              ? decision
-              : undefined;
+          if (decision === "abandon") {
+            live.abandoned = true;
+            return { continue: false };
+          }
+          return typeof decision === "object" ? decision : undefined;
         },
         // A server tool call an interruption cut off is reported to the
         // model as interrupted, unless its tool is safe to run again.
