@@ -35,7 +35,8 @@ query {
       updatedAt
       comments(last: 3) { nodes { author { login } body } }
     }
-    refs(refPrefix: "refs/heads/", query: "gardener/issue-<number>", first: 20) {
+    refs(refPrefix: "refs/heads/", query: "gardener/issue-<number>", first: 100) {
+      pageInfo { hasNextPage endCursor }
       nodes { name associatedPullRequests(states: OPEN, first: 1) { totalCount } }
     }
   }
@@ -44,7 +45,8 @@ query {
 
 The issue must be open. Of the refs, count only `gardener/issue-<number>` and
 `gardener/issue-<number>-<n>` (another issue's branch, such as `gardener/issue-<number>3`, doesn't
-count); none of them may have an open pull request. If either check fails, send nothing.
+count); none of them may have an open pull request. If `hasNextPage` is true, read the next page
+of `refs` (`after: "<endCursor>"`) before deciding. If either check fails, send nothing.
 
 Otherwise post it to the team's chat with `message.send`. The fix task's last comment on the issue
 says why it stopped. Its summary is one lower-case line of plain text, under about 200 characters,

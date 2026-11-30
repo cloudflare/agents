@@ -63,16 +63,17 @@ the repository root before anything else.
 - **Keep output small.** Pipe install, build, check and test output through `tail -n 80`, not
   `grep` (which exits 1 when nothing matches, failing a passing command). Commands run with
   `pipefail`, so the exit status, not the shortened output, says whether it passed.
-- **Build before testing.** Packages import each other through their built `dist`, which install
-  doesn't create. Before the first test run, build the package you're testing and what it depends
-  on with `pnpm exec nx run <package>:build` from the repository root, and rebuild it the same way
-  after each change before rerunning a test.
+- **Build before testing.** Packages and examples import each other through their built `dist`,
+  which install doesn't create. Before the first test run, run `pnpm run build` from the repository
+  root, and run it again after each change before rerunning a test (Nx caches, so it rebuilds only
+  what changed).
 - **Run a test the way its package does.** Read the package's `test` scripts in its
   `package.json`: many select a config (`--config src/tests/vitest.config.ts`) or a project
   (`--project workers`) that sets up the Workers runtime, so add the same flags plus the file
   (`pnpm exec vitest --run <flags> <test file>` from the package directory). Use the same command
-  for the failing run and the passing run. Tests under `react-tests/` or `browser-tests/` need
-  Chromium: run `pnpm exec playwright install chromium` first.
+  for the failing run and the passing run. A test that runs in a browser (its Vitest config
+  enables `browser`, as under `react-tests/`, `browser-tests/` or a `vitest.browser.config.ts`)
+  needs Chromium: run `pnpm exec playwright install chromium` first.
 - If installing or running tests fails for a reason unrelated to the issue, open nothing, say so in
   your comment on the issue, and start `fix-blocked` (step 7).
 

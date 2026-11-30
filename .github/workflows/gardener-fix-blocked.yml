@@ -2,7 +2,7 @@
 #
 # Source: .gardener/tasks/fix-blocked/TASK.md
 # Task: fix-blocked
-# Bundle: sha256:e7fb9197784a1d21b5dcb885d56dd47259d480fbb72437d622824917a554f76b
+# Bundle: sha256:a125f1a283905c10012aee18bd64203be48400e7dde14e070ff25af11fe4a20e
 # Regenerate: gardener generate
 # Do not edit this workflow directly.
 name: "Gardener · Fix blocked"
@@ -41,7 +41,7 @@ jobs:
       task-id: "fix-blocked"
       task-name: "Fix blocked"
       task-source: ".gardener/tasks/fix-blocked/TASK.md"
-      task-bundle-hash: e7fb9197784a1d21b5dcb885d56dd47259d480fbb72437d622824917a554f76b
+      task-bundle-hash: a125f1a283905c10012aee18bd64203be48400e7dde14e070ff25af11fe4a20e
       plan-timeout-minutes: 13
     secrets:
       chat-webhook: ${{ secrets.GARDENER_CHAT_WEBHOOK }}
