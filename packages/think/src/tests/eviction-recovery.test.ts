@@ -195,7 +195,9 @@ describe("Think chat recovery after forced Durable Object eviction", () => {
     const continuation = "Hello from the assistant!";
     expect(text.endsWith(continuation)).toBe(true);
     const partial = text.slice(0, -continuation.length);
-    expect(partial.length).toBeGreaterThan(0);
-    expect("one two three four five six ".startsWith(partial)).toBe(true);
+    // Whole deltas only: the first one, or more of them in order.
+    const deltas = ["one ", "two ", "three ", "four ", "five ", "six "];
+    const prefixes = deltas.map((_, n) => deltas.slice(0, n + 1).join(""));
+    expect(prefixes).toContain(partial);
   }, 40_000);
 });
