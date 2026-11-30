@@ -2839,5 +2839,23 @@
       "file": "agent-tools.test.ts",
       "test": "Think agent tools > ends a stalled run aborted when a tab cancels its request while it recovers, and asks the model nothing more"
     }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > forwards a chunk that lands in the tail attach window (#1589)",
+    "reason": "Class mechanics (the conductor's decision, 30 Nov, under the lead's class-only ruling): injects a chunk into the window between the class's stored-chunk read and its live tail (`_attachRaceInjection`, the class's child stream store); that store and its windows are deleted on the shell, so no public step reaches them. As for its three siblings rv-2 accepted (cold counter, numbering, broadcast during a drain), the user-visible promise (a child's chunks reach the parent once each, in order, across a reset and re-attach) is the public test 'Think agent tools > forwards a child's chunks to its parent once each, in order, across a reset and re-attach', which passes on both configs.",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > inspects a stale run read-only when asked not to reconcile",
+    "reason": "Class mechanics (the conductor's decision, 30 Nov, under the lead's class-only ruling): seeds a stale row in the class's child stream store (`_agentToolRuns.store`) and reads it with `reconcile: false`, the store's own read-only path; that store is deleted on the shell and the read has no public form.",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > replays persisted milestones when the child's chunk read fails",
+    "reason": "Class mechanics (the conductor's decision, 30 Nov, under the lead's class-only ruling): makes the class's child stream store's chunk read fail (`_agentToolRuns.store`) and reads its milestone fallback; that store is deleted on the shell. The user-visible promise (a child's milestone replayed once to a tab that connects afterwards) is the public test 'Think agent tools > eventDelivery: \"terminal\", through a child that reports progress > replays the child's milestone to a tab that connects afterwards, under terminal delivery', which passes on both configs.",
+    "mechanicsOnly": true
   }
 ]
