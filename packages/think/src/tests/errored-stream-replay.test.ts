@@ -186,4 +186,75 @@ describe("Think errored stream replay (#1575), through a real turn", () => {
     back.close();
     asker.close();
   });
+
+  // The class-only test above: the reply has already ended in its error
+  // when a tab comes back, asks to resume and acks.
+  it("replays what the reply streamed before its error, then the error, to a tab that comes back after the error ended it", async () => {
+    const room = crypto.randomUUID();
+    const agent = (await getAgentByName(
+      env.ThinkProgrammaticTestAgent,
+      room
+    )) as unknown as {
+      setInBandStreamErrorResponse(
+        errorText: string,
+        textChunks?: string[]
+      ): Promise<void>;
+    };
+    const path = `/agents/think-programmatic-test-agent/${room}`;
+    await agent.setInBandStreamErrorResponse("boom", ["partial response"]);
+    const asker = await tab(path);
+    asker.send({
+      type: "cf_agent_use_chat_request",
+      id: "req-boom",
+      init: {
+        method: "POST",
+        body: JSON.stringify({
+          messages: [
+            {
+              id: "user-boom",
+              role: "user",
+              parts: [{ type: "text", text: "hello" }]
+            }
+          ]
+        })
+      }
+    });
+    await asker.next(
+      (frame) =>
+        frame.type === CHAT_RESPONSE &&
+        frame.id === "req-boom" &&
+        frame.error === true
+    );
+    asker.close();
+
+    const back = await tab(path);
+    back.send({ type: "cf_agent_stream_resume_request" });
+    await back.next(
+      (frame) =>
+        frame.type === "cf_agent_stream_resuming" && frame.id === "req-boom"
+    );
+    back.send({ type: "cf_agent_stream_resume_ack", id: "req-boom" });
+    const terminal = await back.next(
+      (frame) =>
+        frame.type === CHAT_RESPONSE &&
+        frame.id === "req-boom" &&
+        frame.error === true
+    );
+    expect(terminal.done).toBe(true);
+    expect(terminal.body).toBe("boom");
+    const frames = back.frames.filter(
+      (frame) => frame.type === CHAT_RESPONSE && frame.id === "req-boom"
+    );
+    const replayed = frames
+      .filter(
+        (frame) => frame.replay === true && typeof frame.body === "string"
+      )
+      .map((frame) => frame.body as string)
+      .join("");
+    expect(replayed).toContain("partial response");
+    const firstReplay = frames.findIndex((frame) => frame.replay === true);
+    expect(firstReplay).toBeGreaterThanOrEqual(0);
+    expect(firstReplay).toBeLessThan(frames.indexOf(terminal));
+    back.close();
+  });
 });

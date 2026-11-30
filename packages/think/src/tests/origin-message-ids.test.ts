@@ -484,4 +484,143 @@ describe("Think terminal frames carry originating message ids (#2280), through r
     for (const end of told) expect(end.messageIds).toEqual(["msg-err"]);
     back.close();
   });
+
+  /** A tab comes back, asks to resume `requestId` and acks what it is offered. */
+  async function comeBack(room: string, requestId: string) {
+    const back = await tabOf(room);
+    const after = frames(back);
+    back.addEventListener("message", (e: MessageEvent) => {
+      const frame = JSON.parse(e.data as string) as Frame & { id?: string };
+      if (frame.type === "cf_agent_stream_resuming") {
+        back.send(
+          JSON.stringify({ type: "cf_agent_stream_resume_ack", id: frame.id })
+        );
+      }
+    });
+    back.send(
+      JSON.stringify({
+        type: "cf_agent_stream_resume_request",
+        requestIds: [requestId]
+      })
+    );
+    return { back, after };
+  }
+
+  it("carries the ids onto the end of a turn a reset cut off before its stream started, for a tab that comes back", async () => {
+    const room = crypto.randomUUID();
+    const agent = () =>
+      getAgentByName(
+        env.ThinkTestAgent as unknown as DurableObjectNamespace<ThinkTestAgent>,
+        room
+      ) as unknown as Promise<{
+        hangModelAtConnectForTest(): Promise<void>;
+        modelConnectingForTest(): Promise<boolean>;
+        resetIsolateForTest(): Promise<void>;
+        stableWithinForTest(timeout: number): Promise<boolean>;
+      }>;
+    // Only this isolate's model hangs at its connect: after the reset the
+    // recovered turn is answered.
+    await (await agent()).hangModelAtConnectForTest();
+    const first = await tabOf(room);
+    first.send(
+      JSON.stringify({
+        type: MSG_CHAT_REQUEST,
+        id: "req-pre",
+        init: {
+          method: "POST",
+          body: JSON.stringify({ messages: [user("msg-p")] })
+        }
+      })
+    );
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).modelConnectingForTest()).toBe(true),
+      { timeout: 10_000, interval: 10 }
+    );
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+    first.close();
+
+    const { back, after } = await comeBack(room, "req-pre");
+    await vi.waitFor(
+      () =>
+        expect(
+          after.some((f) => f.type === MSG_CHAT_RESPONSE && f.done === true)
+        ).toBe(true),
+      { timeout: 20_000, interval: 20 }
+    );
+    const ends = after.filter(
+      (f) => f.type === MSG_CHAT_RESPONSE && f.done === true
+    );
+    expect(ends.some((end) => end.error)).toBe(false);
+    for (const end of ends) expect(end.messageIds).toEqual(["msg-p"]);
+    back.close();
+  }, 40_000);
+
+  it("carries the ids onto the error end of a turn the resets cut off before its stream started until recovery gives up", async () => {
+    const room = crypto.randomUUID();
+    const agent = () =>
+      getAgentByName(
+        env.ThinkTestAgent as unknown as DurableObjectNamespace<ThinkTestAgent>,
+        room
+      ) as unknown as Promise<{
+        hangAcrossResetsForTest(config: {
+          maxAttempts?: number;
+          maxInterruptedAttempts?: number;
+        }): Promise<void>;
+        modelConnectingForTest(): Promise<boolean>;
+        resetIsolateForTest(): Promise<void>;
+      }>;
+    // Every model call waits on the provider, across resets, and recovery
+    // has one interrupted attempt to give.
+    await (
+      await agent()
+    ).hangAcrossResetsForTest({ maxInterruptedAttempts: 1 });
+    let ws = await tabOf(room);
+    ws.send(
+      JSON.stringify({
+        type: MSG_CHAT_REQUEST,
+        id: "req-x",
+        init: {
+          method: "POST",
+          body: JSON.stringify({ messages: [user("msg-x")] })
+        }
+      })
+    );
+    let errors: Frame[] = [];
+    let resuming: WebSocket | undefined;
+    for (let resets = 0; resets < 5 && errors.length === 0; resets++) {
+      await vi.waitFor(
+        async () =>
+          expect(await (await agent()).modelConnectingForTest()).toBe(true),
+        { timeout: 15_000, interval: 20 }
+      );
+      await (await agent()).resetIsolateForTest().catch(() => undefined);
+      ws.close();
+      resuming?.close();
+      // Two tabs come back: one that only connects, and one that asks to
+      // resume the request, as useChat does. Either may be the one told.
+      ws = await tabOf(room);
+      const after = frames(ws);
+      const resumed = await comeBack(room, "req-x");
+      resuming = resumed.back;
+      // The wake either tries the turn again (its model call waits on the
+      // provider again) or gives it up (a tab is told the error end).
+      await vi.waitFor(
+        async () => {
+          errors = [...after, ...resumed.after].filter(
+            (f) => f.type === MSG_CHAT_RESPONSE && f.done === true && f.error
+          );
+          expect(
+            errors.length > 0 ||
+              (await (await agent()).modelConnectingForTest())
+          ).toBe(true);
+        },
+        { timeout: 15_000, interval: 20 }
+      );
+    }
+    expect(errors.length).toBeGreaterThan(0);
+    for (const frame of errors) expect(frame.messageIds).toEqual(["msg-x"]);
+    ws.close();
+    resuming?.close();
+  }, 90_000);
 });
