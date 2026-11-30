@@ -758,6 +758,26 @@ describe("Think agent tools", () => {
     });
   });
 
+  it("cancels a run while its recovery waits, and answers the message sent behind it", async () => {
+    const agent = await freshAgent();
+    const result = await (
+      agent as unknown as {
+        cancelRecoveringRunBesideAnotherForTest(): Promise<{
+          status: string | undefined;
+          error: string | undefined;
+          otherAnswered: boolean;
+          runModelCallsAfterCancel: number;
+        }>;
+      }
+    ).cancelRecoveringRunBesideAnotherForTest();
+    expect(result).toEqual({
+      status: "aborted",
+      error: "cancelled",
+      otherAnswered: true,
+      runModelCallsAfterCancel: 0
+    });
+  });
+
   for (const path of ["continue", "retry"] as const) {
     it(`does not ${path} the turn of a run cancelled before the isolate died, and says why`, async () => {
       const agent = await freshAgent();

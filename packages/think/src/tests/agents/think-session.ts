@@ -2581,6 +2581,81 @@ export class ThinkTestAgent extends Think {
     }
   }
 
+  /**
+   * A run stalls and its recovery waits; another message is sent and waits
+   * behind it. The run is cancelled with `cancelAgentToolRun`: how the run
+   * ends, whether the other message was still answered, and the model calls
+   * made for the run after the cancel.
+   */
+  async cancelRecoveringRunBesideAnotherForTest(): Promise<{
+    status: string | undefined;
+    error: string | undefined;
+    otherAnswered: boolean;
+    runModelCallsAfterCancel: number;
+  }> {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const latch = { held: false, released, release };
+    this._recoveryLatchForTest = latch;
+    this._modelStallForTest = { afterParts: 2, calls: 1 };
+    this.chatStreamStallTimeoutMs = 50;
+    const runId = crypto.randomUUID();
+    try {
+      await this.startAgentToolRun("stall, then get cancelled", { runId });
+      const deadline = Date.now() + 10_000;
+      while (!latch.held && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      if (!latch.held) throw new Error("the recovery never asked");
+      const other = this.saveMessages([
+        {
+          id: "other-message",
+          role: "user",
+          parts: [{ type: "text", text: "another question" }]
+        }
+      ]);
+      const callsAtCancel = this._modelPromptsForTest.length;
+      // The cancel is asked while the recovery waits, then the recovery
+      // is let go: whichever way the host orders the two, the run ends.
+      const cancelled = this.cancelAgentToolRun(runId, "cancelled");
+      latch.release();
+      await cancelled;
+      let inspection = await this.inspectAgentToolRun(runId);
+      while (
+        inspection?.status !== "completed" &&
+        inspection?.status !== "error" &&
+        inspection?.status !== "aborted" &&
+        Date.now() < deadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inspection = await this.inspectAgentToolRun(runId);
+      }
+      await other;
+      await this.waitUntilStable({ timeout: 5000 });
+      const asked = this.messages.findIndex(
+        (message) => message.id === "other-message"
+      );
+      const prompts = this._modelPromptsForTest.slice(callsAtCancel);
+      return {
+        status: inspection?.status,
+        error: inspection?.error,
+        otherAnswered:
+          asked !== -1 && this.messages[asked + 1]?.role === "assistant",
+        runModelCallsAfterCancel: prompts.filter(
+          (prompt) =>
+            !prompt.some((line) => String(line).includes("another question"))
+        ).length
+      };
+    } finally {
+      latch.release();
+      this._recoveryLatchForTest = null;
+      this._modelStallForTest = null;
+      this.chatStreamStallTimeoutMs = 0;
+    }
+  }
+
   override onChatError(error: unknown): unknown {
     const msg = error instanceof Error ? error.message : String(error);
     this._chatErrorLog.push(msg);
