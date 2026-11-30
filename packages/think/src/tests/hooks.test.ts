@@ -929,6 +929,25 @@ describe("Think — actions compile into guarded tools", () => {
     await closeWS(ws);
   });
 
+  it("runs a keyed action once when a turn's step calls it twice", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-twice-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-slow");
+    await agent.setActionIdempotencyKey("turn-twice");
+    await agent.setActionDelayForTest(50);
+    await agent.setEchoCallsForTest(2);
+    await agent.testChat("call echo action");
+    const outputs = (await agent.getAfterToolCallLog()).map((entry) =>
+      JSON.parse(entry.outputJson)
+    );
+    expect(outputs).toEqual(["action echo: hello", "action echo: hello"]);
+    expect((await agent.getActionProbe()).count).toBe(1);
+    expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
+      { key: "action:echo:turn-twice", status: "settled" }
+    ]);
+  });
+
   it("records and replays settled action ledger rows", async () => {
     const agent = await freshToolAgent(
       `action-ledger-replay-${crypto.randomUUID()}`

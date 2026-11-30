@@ -9719,7 +9719,8 @@ export class ThinkConfigInSessionAgent extends Think<Cloudflare.Env> {
 /** Create a two-step model that calls `echo` before its final text answer. */
 export function createToolCallingMockModel(
   toolInput = JSON.stringify({ message: "hello" }),
-  onPrompt?: (prompt: string) => void
+  onPrompt?: (prompt: string) => void,
+  calls = 1
 ): LanguageModel {
   let callCount = 0;
   return {
@@ -9744,25 +9745,28 @@ export function createToolCallingMockModel(
         start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
           if (!hasToolResult && callCount === 1) {
-            controller.enqueue({
-              type: "tool-input-start",
-              id: "tc1",
-              toolName: "echo"
-            });
-            controller.enqueue({
-              type: "tool-input-delta",
-              id: "tc1",
-              delta: toolInput
-            });
-            controller.enqueue({ type: "tool-input-end", id: "tc1" });
-            // v3 spec also requires an explicit `tool-call` chunk so the
-            // streamText pipeline records a TypedToolCall on the StepResult.
-            controller.enqueue({
-              type: "tool-call",
-              toolCallId: "tc1",
-              toolName: "echo",
-              input: toolInput
-            });
+            for (let n = 1; n <= calls; n++) {
+              const id = `tc${n}`;
+              controller.enqueue({
+                type: "tool-input-start",
+                id,
+                toolName: "echo"
+              });
+              controller.enqueue({
+                type: "tool-input-delta",
+                id,
+                delta: toolInput
+              });
+              controller.enqueue({ type: "tool-input-end", id });
+              // v3 spec also requires an explicit `tool-call` chunk so the
+              // streamText pipeline records a TypedToolCall on the StepResult.
+              controller.enqueue({
+                type: "tool-call",
+                toolCallId: id,
+                toolName: "echo",
+                input: toolInput
+              });
+            }
             controller.enqueue({
               type: "finish",
               finishReason: v3FinishReason("tool-calls"),
@@ -10336,7 +10340,14 @@ export class ThinkToolsTestAgent extends Think {
         this._toolPrompts.push(prompt)
       );
     }
-    return createToolCallingMockModel();
+    return createToolCallingMockModel(undefined, undefined, this._echoCalls);
+  }
+
+  /** How many `echo` calls the tool model makes in its one tool step. */
+  private _echoCalls = 1;
+
+  async setEchoCallsForTest(calls: number): Promise<void> {
+    this._echoCalls = calls;
   }
 
   override getTools(): ToolSet {

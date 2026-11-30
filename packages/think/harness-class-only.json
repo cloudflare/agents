@@ -2341,5 +2341,14 @@
       "file": "hooks.test.ts",
       "test": "Think — actions compile into guarded tools > runs a ledgered action with the connection of the tab whose turn called it"
     }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > coalesces same-isolate duplicate action ledger executions",
+    "reason": "runs the echo action's tool twice at once by hand through the class's private `_compileActionTools` (`executeEchoActionToolParallelForTest`)",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > runs a keyed action once when a turn's step calls it twice"
+    }
   }
 ]
