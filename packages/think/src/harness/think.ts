@@ -3005,14 +3005,39 @@ export class Think<
       };
     }
     const session = this.harness.session();
+    // As on Think: an approval for an action the app no longer offers runs
+    // nothing. The call is refused, so the approval is consumed, and the
+    // caller is told why.
+    const action = pending.descriptor.action;
+    const registered = new Map<string, CompiledActionMetadata>();
+    compileActionTools(
+      await this.getActions(),
+      this.#actionToolHost,
+      registered
+    );
+    const removed = approved && !registered.has(action);
+    const removedError =
+      `Action "${action}" is no longer registered, so the ` +
+      `approved call cannot run. The approval was consumed.`;
     const receipt = await session.submit(
-      {
-        type: "approval",
-        approvalId: executionId,
-        approved,
-        ...(reason !== undefined && { reason })
-      },
-      autoContinue === undefined ? {} : { autoContinue }
+      removed
+        ? {
+            type: "approval",
+            approvalId: executionId,
+            approved: false,
+            reason: removedError
+          }
+        : {
+            type: "approval",
+            approvalId: executionId,
+            approved,
+            ...(reason !== undefined && { reason })
+          },
+      removed
+        ? { autoContinue: false }
+        : autoContinue === undefined
+          ? {}
+          : { autoContinue }
     );
     // Recorded, so the call is never listed again. A decision stopped
     // before this point leaves the call pending with its descriptor.
@@ -3032,6 +3057,8 @@ export class Think<
             : (result.reason ?? result.status)
       };
     }
+    if (removed)
+      return { status: "error", executionId, action, error: removedError };
     // As on Think: the action's outcome, or the rejection. Read from the
     // call's final state, not from this decision: when two decisions race,
     // the one the harness applied is what happened.
