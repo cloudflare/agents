@@ -2803,5 +2803,32 @@
       "file": "hooks.test.ts",
       "test": "Think — actions compile into guarded tools > sweeps expired ledger rows at start: an expired key runs again, a fresh row stays"
     }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > seals a recovery callback whose attempts die before starting a turn (#2613)",
+    "reason": "seeds the class's recovery incident and a dead attempt record by hand (`seedIncidentForTest`, `simulateDeadAttemptForTest`), runs its recovery callback by hand and reads its incident rows; the successor cuts a real reply with a reset, then cuts every recovery attempt with a reset while onChatRecovery runs, before it can start a turn, and asserts what an app sees: onExhausted once with `interrupted_attempts_exceeded` after `maxInterruptedAttempts`, and no model call",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatRecovery > gives up a recovery whose attempts each die before starting a turn (#2613)"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > finalizes a stranded child run row when its own recovery CONTINUES (#1630)",
+    "reason": "seeds a stranded child-run row by hand in the class's `cf_agent_tool_child_runs` and drives the class's recovery callback (`reconcileStaleChildRunViaRecoveryForTest`); the successor cuts a real agent-tool run's child with a reset mid-reply, lets the child's own chat recovery continue the turn (answered, then declined with continue: false), and asserts what the parent and the child report: completed when the recovery answers, error when it declines, never left running",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > ends a run whose child's own recovery continues its turn after a reset: completed when it answers, error when it declines (#1630)"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > finalizes a stranded child run row when its own recovery RETRIES a pre-stream turn (#1630)",
+    "reason": "seeds a stranded child-run row by hand in the class's `cf_agent_tool_child_runs` and drives the class's recovery callback (`reconcileStaleChildRunViaRecoveryForTest`); the successor cuts a real agent-tool run's child with a reset before the reply's first chunk, lets the child's own chat recovery retrie the turn (answered, then declined with continue: false), and asserts what the parent and the child report: completed when the recovery answers, error when it declines, never left running",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > ends a run whose child's own recovery retries its turn after a reset: completed when it answers, error when it declines (#1630)"
+    }
   }
 ]

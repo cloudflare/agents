@@ -507,6 +507,39 @@ describe("Think agent tools", () => {
     expect(outcome.parentRow).toBe("completed");
   }, 30_000);
 
+  for (const { kind, beforeFirstChunk } of [
+    { kind: "continues", beforeFirstChunk: false },
+    { kind: "retries", beforeFirstChunk: true }
+  ]) {
+    it(`ends a run whose child's own recovery ${kind} its turn after a reset: completed when it answers, error when it declines (#1630)`, async () => {
+      async function through(declined: boolean) {
+        const parent = await getAgentByName(
+          env.ThinkAgentToolParent,
+          crypto.randomUUID()
+        );
+        return (
+          parent as unknown as {
+            runThinkChildThroughResetForTest(options: {
+              beforeFirstChunk: boolean;
+              declined: boolean;
+            }): Promise<{
+              result: { status: string; error?: string };
+              child: { status: string; error?: string } | null;
+            }>;
+          }
+        ).runThinkChildThroughResetForTest({ beforeFirstChunk, declined });
+      }
+      const answered = await through(false);
+      expect(answered.child?.status).toBe("completed");
+      expect(answered.result.status).toBe("completed");
+      // The child's recovery is declined: no recovered turn, and the run's
+      // row is not left running.
+      const declined = await through(true);
+      expect(declined.child?.status).toBe("error");
+      expect(declined.result.status).toBe("error");
+    }, 40_000);
+  }
+
   it("does not run a finished reply again when its child resets after the run ended", async () => {
     const parent = await getAgentByName(
       env.ThinkAgentToolParent,

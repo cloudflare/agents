@@ -4904,6 +4904,82 @@ describe("Think — onChatRecovery", () => {
     expect(await agent.getRecoveryContexts()).toHaveLength(4);
   });
 
+  it("gives up a recovery whose attempts each die before starting a turn (#2613)", async () => {
+    const room = `pre-turn-deaths-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkTestAgent, room);
+    const exhausted: Array<{ reason?: string }> = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.type === "chat:recovery:exhausted" && event.name === room) {
+        exhausted.push(event.payload as { reason?: string });
+      }
+    });
+    try {
+      await (
+        await agent()
+      ).keepAcrossResetsForTest({
+        chunks: ["one ", "two ", "three ", "four ", "five ", "six "],
+        delayMs: 150,
+        config: { maxInterruptedAttempts: 2 }
+      });
+      const ws = await connectThinkTestAgentWS(room);
+      let deltas = 0;
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as { body?: string };
+        if (frame.body?.includes('"text-delta"')) deltas++;
+      });
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: crypto.randomUUID(),
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: crypto.randomUUID(),
+                  role: "user",
+                  parts: [{ type: "text", text: "cut me" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      await vi.waitFor(() => expect(deltas).toBeGreaterThanOrEqual(2), {
+        timeout: 10_000,
+        interval: 20
+      });
+      // From here every recovery attempt is cut while onChatRecovery runs,
+      // before it can start a turn.
+      await (await agent()).holdEveryRecoveryForTest();
+      await (await agent()).resetIsolateForTest().catch(() => undefined);
+      ws.close();
+      let calls = 0;
+      for (let cut = 0; cut < 6 && exhausted.length === 0; cut++) {
+        await vi.waitFor(
+          async () =>
+            expect(
+              exhausted.length > 0 ||
+                (await (await agent()).recoveryHoldForTest()).calls > calls
+            ).toBe(true),
+          { timeout: 15_000, interval: 50 }
+        );
+        if (exhausted.length > 0) break;
+        calls = (await (await agent()).recoveryHoldForTest()).calls;
+        await (await agent()).resetIsolateForTest().catch(() => undefined);
+      }
+      await vi.waitFor(() => expect(exhausted).toHaveLength(1), {
+        timeout: 15_000,
+        interval: 50
+      });
+      expect(exhausted[0].reason).toBe("interrupted_attempts_exceeded");
+      // No attempt started a turn: the model was asked nothing after the cut.
+      expect(await (await agent()).modelCallsForTest()).toBe(0);
+    } finally {
+      unsubscribe();
+    }
+  }, 90_000);
+
   it("seals a recovery callback whose attempts die before starting a turn (#2613)", async () => {
     const agent = await freshRecoveryAgent("recovery-pre-turn-deaths");
     await agent.enableExhaustedCaptureForTest(100);

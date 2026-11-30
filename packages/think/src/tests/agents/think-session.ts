@@ -2285,6 +2285,12 @@ export class ThinkTestAgent extends Think {
       latch.held = true;
       await latch.released;
     }
+    // A test can hold every call of this hook, across resets: no recovery
+    // attempt gets past it to start a turn.
+    if (this.ctx.storage.kv.get<boolean>("test:hold-every-recovery")) {
+      this.ctx.storage.kv.put(RECOVERY_HELD_KEY, true);
+      await new Promise<never>(() => {});
+    }
     // A test can hold this hook once, to cut the recovery attempt there.
     if (this.ctx.storage.kv.get<boolean>(RECOVERY_GATE_KEY)) {
       this.ctx.storage.kv.delete(RECOVERY_GATE_KEY);
@@ -4868,6 +4874,11 @@ export class ThinkTestAgent extends Think {
     return (last?.parts ?? [])
       .map((p) => (p.type === "text" ? p.text : ""))
       .join("");
+  }
+
+  /** From now on, across resets: every onChatRecovery waits for good. */
+  async holdEveryRecoveryForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:hold-every-recovery", true);
   }
 
   /** The next onChatRecovery waits until released, or the isolate is reset. */
@@ -8678,25 +8689,39 @@ export class ThinkAgentToolParent extends Agent {
    * what the parent's `runAgentTool` handed back and what the child's row
    * says once its chat recovery has finished the turn.
    */
-  async runThinkChildThroughResetForTest(): Promise<{
+  async runThinkChildThroughResetForTest(options?: {
+    /** Reset while the model call waits, before the reply's first chunk. */
+    beforeFirstChunk?: boolean;
+    /** The child's onChatRecovery answers `continue: false`. */
+    declined?: boolean;
+  }): Promise<{
     result: { status: string; error?: string; summary?: string };
     parentRow: string | null;
     child: { status: string; error?: string } | null;
   }> {
     const runId = crypto.randomUUID();
     const child = await this.subAgent(ThinkTestAgent, runId);
-    await child.useSlowModelForTest(["one ", "two ", "three ", "four "], 100);
+    if (options?.declined) {
+      await child.answerRecoveryForTest({ continue: false });
+    }
+    if (options?.beforeFirstChunk) await child.hangModelAtConnectForTest();
+    else {
+      await child.useSlowModelForTest(["one ", "two ", "three ", "four "], 100);
+    }
     const running = this.runAgentTool(ThinkTestAgent, {
       runId,
       parentToolCallId: "think-tool-call",
       input: "work through a reset",
       inputPreview: "work through a reset"
     });
-    // Reset once the run's reply is streaming: a turn that had not
-    // started cannot be recovered.
+    // Reset once the run's reply is streaming (or, before its first chunk,
+    // once the model call is waiting): a turn that had not started cannot
+    // be recovered.
     const streaming = Date.now() + 5000;
     while (
-      (await child.getAgentToolChunks(runId)).length === 0 &&
+      (options?.beforeFirstChunk
+        ? !(await child.modelConnectingForTest())
+        : (await child.getAgentToolChunks(runId)).length === 0) &&
       Date.now() < streaming
     ) {
       await new Promise((resolve) => setTimeout(resolve, 10));
