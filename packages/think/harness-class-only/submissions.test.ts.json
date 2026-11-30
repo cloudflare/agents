@@ -355,5 +355,113 @@
     "test": "Think durable submissions > leaves no stream evidence or outcome stamp after a submission settles",
     "reason": "reads the class's own stream rows and outcome stamp for a settled submission (`inspectSubmissionStreamEvidenceForTest`: streamStatus, resultStatus, active-stream flags) and runs its private recovery twice: the class's cutover and stamp-clearing mechanics in its own tables",
     "mechanicsOnly": true
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > waitForSubmission resolves when a terminal submission is deleted before its status is emitted",
+    "reason": "a submission row written in the class's shape (`insertSubmissionForTest`) and its status rewritten by hand (`setSubmissionRowStatusForTest`) so it is terminal with no report run; the successor completes a real submission, holds its `completed` report while the wait is open, deletes it, and the wait resolves with its end",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > while a submission runs > a wait on a submission deleted after it completed, before its report ran, resolves with its end"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not append a running submission cancelled before its queued turn slot",
+    "reason": "waits for the submission to read `running` before its turn slot (`cancelQueuedRunningSubmissionBeforeSlotForTest`) and on the class's private `_turnQueue`. That `running` is the release's and contradicts docs/think/programmatic-submissions.md:61-62 ('`pending` | Accepted and waiting for its turn'); fixed by the flip (H11-DIFF V20, exception (i), lead 20:50). The successor parks a real turn in `beforeTurn`, cancels the submission while it waits, and waits for no open run; the documented `pending` is asserted on the harness-backed Think by 'reads pending while it waits, as documented, and reports pending then aborted'",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission cancelled while it waits behind a turn > is not appended, ends aborted with the reason, and gets no response"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not partially append multi-message submissions cancelled before their queued turn slot",
+    "reason": "waits for the submission to read `running` before its turn slot (`cancelQueuedRunningSubmissionBeforeSlotForTest`) and on the class's private `_turnQueue`. That `running` is the release's and contradicts docs/think/programmatic-submissions.md:61-62 ('`pending` | Accepted and waiting for its turn'); fixed by the flip (H11-DIFF V20, exception (i), lead 20:50). The successor parks a real turn in `beforeTurn`, cancels the submission while it waits, and waits for no open run; the documented `pending` is asserted on the harness-backed Think by 'reads pending while it waits, as documented, and reports pending then aborted'",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission cancelled while it waits behind a turn > appends none of a multi-message submission"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > emits an aborted workflow notification without appending a queued cancelled prompt",
+    "reason": "waits for the submission to read `running` before its turn slot (`cancelQueuedRunningSubmissionBeforeSlotForTest`) and on the class's private `_turnQueue`. That `running` is the release's and contradicts docs/think/programmatic-submissions.md:61-62 ('`pending` | Accepted and waiting for its turn'); fixed by the flip (H11-DIFF V20, exception (i), lead 20:50). The successor parks a real turn in `beforeTurn`, cancels the submission while it waits, and waits for no open run; the documented `pending` is asserted on the harness-backed Think by 'reads pending while it waits, as documented, and reports pending then aborted'",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission cancelled while it waits behind a turn > tells its workflow it was aborted, and appends nothing"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not let a cancelled submission's skipped turn pick a continuation's channel",
+    "reason": "waits for the submission to read `running` before its turn slot (`cancelQueuedRunningSubmissionBeforeSlotForTest`) and on the class's private `_turnQueue`. That `running` is the release's and contradicts docs/think/programmatic-submissions.md:61-62 ('`pending` | Accepted and waiting for its turn'); fixed by the flip (H11-DIFF V20, exception (i), lead 20:50). The successor parks a real turn in `beforeTurn`, cancels the submission while it waits, and waits for no open run; the documented `pending` is asserted on the harness-backed Think by 'reads pending while it waits, as documented, and reports pending then aborted'",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission cancelled while it waits behind a turn > does not give a later continuation its channel"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > keeps the continued message's metadata when recovering an interrupted continuation",
+    "reason": "writes an interrupted continuation's orphan rows in the class's shape and replays them through the class's private orphan persistence (`persistContinuationOrphanForTest` -> `_replyStreams`, `_persistOrphanedStream`); the successor stalls a real reply, its recovery continuation extends that message, and the app's `messageMetadata` writer stamps both attempts: the stored message keeps the first attempt's metadata with the continuation's new key beside it",
+    "successor": {
+      "file": "assistant-message-metadata.test.ts",
+      "test": "Think — server-authored assistant-message metadata > keeps the original createdAt when a recovery continuation extends the message (#2321)"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > uses the subclass submission recovery stale window",
+    "reason": "a `running` submission and its recoverable fiber seeded in the class's shape with a start 30 minutes back (`insertSubmissionForTest`, `insertRecoverableFiberForTest`), and the class's start-up reconciliation run by hand (`recoverSubmissionsForTest`), to show a subclass window longer than the default keeps it recoverable. The successor shows the same promise from the other side through a real reset: a subclass window (20 ms, kept across the reset) shorter than the default 15 minutes is the one judged, so the submission ends `error` where the default would recover it; a real start 30 minutes back cannot be reached without a seed",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > ends in error, without asking the model again, when its turn started longer ago than the stale window"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > defers a recovered continuation on a platform transient and completes it on the re-run (#1730)",
+    "reason": "a `running` submission seeded in the class's shape (`insertSubmissionForTest`) and the class's recovered-continuation callback run by hand twice with a platform storage error ('Network connection lost.') thrown in the first (`failNextRecoveredContinueForTest`, `continueRecoveredChatCatchingForTest`): an error the runtime throws, which a Workers test cannot raise",
+    "probeCovered": {
+      "scenario": "vTransientPlain / vTransientSqlWrapped / vTransientRetryableFlag (htfaults.mjs, the shell, every scenario a submission: the recovered continuation throws once and the re-run completes, 3/3 root and sub-agent) / subtransient.mjs (the class, a submission: running then completed across the throw, one user and one assistant message, the transient thrown once, 3/3 root and sub-agent, plain and sql-wrapped)",
+      "verified": "#3513@53959f573"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > moves a legacy completed submission's output into its result, with metadata past 1 MiB",
+    "reason": "seeds the retired table (think@0.24.0's `cf_think_submissions`) and runs the class's start-up step by hand (`recoverSubmissionsForTest` -> `_recoverSubmissionsOnStart`), and reads the output from the class's Tasks record (`submissionResultForTest` -> `tasks.peek`), which no public API reads; the successor seeds the same row and carries it by a real restart, and checks what an app reads: completed, the metadata past 1 MiB whole, its key still naming it",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > the retired table's rows, carried by a real restart > keeps a completed row's metadata past 1 MiB, and its key"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > moves a retired-table row with oversized metadata, and the rows after it",
+    "reason": "seeds the retired table (think@0.24.0's `cf_think_submissions`) and runs the class's start-up step by hand (`recoverSubmissionsForTest` -> `_recoverSubmissionsOnStart`); the successor seeds the same rows and carries them by a real restart",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > the retired table's rows, carried by a real restart > keeps a row with large metadata whole, and the rows after it"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > migrates legacy submission rows and preserves completed stream fallback",
+    "reason": "a `running` submission seeded in the class's Tasks record shape with its cutover facts removed (`insertSubmissionForTest`, `useLegacySubmissionSchemaForTest`), a reply stream seeded in the class's stream store (`seedSubmissionStreamForTest`), and the class's start-up step run by hand twice: the submission's end is read from that stream",
+    "ruledOut": "a submission's end is its run's status, not stream evidence (THINK-HARNESS.md: operations on Tasks; arch ruling (std theme f, follow-up), 27 Nov)"
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > migrates legacy submission rows and preserves error stream fallback",
+    "reason": "a `running` submission seeded in the class's Tasks record shape with its cutover facts removed (`insertSubmissionForTest`, `useLegacySubmissionSchemaForTest`), a reply stream seeded in the class's stream store (`seedSubmissionStreamForTest`), and the class's start-up step run by hand twice: the submission's end is read from that stream",
+    "ruledOut": "a submission's end is its run's status, not stream evidence (THINK-HARNESS.md: operations on Tasks; arch ruling (std theme f, follow-up), 27 Nov)"
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > records a turn's result without an output its metadata has no room for",
+    "reason": "calls the class's private `_recordSubmissionTurnResult` on a seeded `running` row (`recordLargeTurnOutputForTest`) and reads back the progress record it keeps in its Tasks metadata (`tasks.peek(...).metadata[PROGRESS_KEY]`): how the class keeps room for its own progress bookkeeping, which no app reads",
+    "mechanicsOnly": true
   }
 ]

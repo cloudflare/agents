@@ -12889,6 +12889,7 @@ const STALE_WINDOW_KEY = "test:submission-stale-ms";
 const HOLD_AFTER_RESET_KEY = "test:hold-chunks-after-reset";
 const FAIL_AFTER_RESET_KEY = "test:fail-in-band-after-reset";
 const FINAL_ANSWER_KEY = "test:final-answer";
+const WORKFLOW_EVENTS_KEY = "test:workflow-events";
 
 export class ThinkProgrammaticTestAgent extends Think {
   protected static override submissionRecoveryStaleMs = 15 * 60 * 1000;
@@ -13353,6 +13354,30 @@ export class ThinkProgrammaticTestAgent extends Think {
       throw new Error("simulated workflow event failure");
     }
     this._workflowEventLog.push({ workflowName, workflowId, event });
+    // Kept in storage too, so a test can count events across a reset.
+    this.ctx.storage.kv.put(WORKFLOW_EVENTS_KEY, [
+      ...(this.ctx.storage.kv.get<unknown[]>(WORKFLOW_EVENTS_KEY) ?? []),
+      { workflowName, workflowId, event }
+    ]);
+  }
+
+  /** Every workflow event sent, across resets. */
+  async workflowEventsKeptForTest(): Promise<
+    Array<{
+      workflowName: string;
+      workflowId: string;
+      event: { type: string; payload?: unknown };
+    }>
+  > {
+    return (
+      this.ctx.storage.kv.get<
+        Array<{
+          workflowName: string;
+          workflowId: string;
+          event: { type: string; payload?: unknown };
+        }>
+      >(WORKFLOW_EVENTS_KEY) ?? []
+    );
   }
 
   override async onSubmissionStatus(
@@ -14402,6 +14427,84 @@ export class ThinkProgrammaticTestAgent extends Think {
       await this.drainWorkflowNotificationsForTest();
 
       return {
+        submission: await this.inspectSubmission(submissionId),
+        messages: await this.getMessages(),
+        responses: this._responseLog,
+        submissionLog: this._submissionLog,
+        workflowEvents: this._workflowEventLog
+      };
+    } finally {
+      active.release();
+      await activeTurn.catch(() => {});
+    }
+  }
+
+  /**
+   * The same as `cancelQueuedRunningSubmissionBeforeSlotForTest`, through
+   * public steps only: a turn is parked in `beforeTurn`, a submission is
+   * accepted behind it and cancelled while it waits, then the turn is let
+   * go and the agent is left with no open run. A submission waiting behind
+   * a turn reads `running` on Think and, today, `pending` on the
+   * harness-backed Think (H11-DIFF section 3); the cancel lands on whichever
+   * it reads.
+   */
+  async cancelSubmissionWaitingBehindTurnForTest(options?: {
+    submissionId?: string;
+    metadata?: Record<string, unknown>;
+    messageTexts?: string[];
+    channel?: string;
+  }): Promise<{
+    waitingAs: ThinkSubmissionInspection["status"];
+    submission: ThinkSubmissionInspection | null;
+    messages: UIMessage[];
+    responses: ChatResponseResult[];
+    submissionLog: ThinkSubmissionInspection[];
+    workflowEvents: Array<{
+      workflowName: string;
+      workflowId: string;
+      event: { type: string; payload?: unknown };
+    }>;
+  }> {
+    const active = await this._holdActiveTurnForTest("active turn");
+    const activeTurn = active.turn;
+    try {
+      const submissionId = options?.submissionId ?? "sub-waiting-cancel";
+      const messageTexts = options?.messageTexts ?? ["queued then cancelled"];
+      await this.submitMessages(
+        messageTexts.map((text, index) => ({
+          id: `${submissionId}-message-${index}`,
+          role: "user" as const,
+          parts: [{ type: "text" as const, text }]
+        })),
+        {
+          submissionId,
+          metadata: options?.metadata,
+          channel: options?.channel
+        }
+      );
+      // Think reads `running` here; the harness-backed Think reads
+      // `pending` (H11-DIFF section 3). The cancel lands on whichever the
+      // waiting submission reads.
+      const waiting = await this._waitForSubmissionForTest(
+        submissionId,
+        (submission) =>
+          submission.status === "running" ||
+          (isHarnessBackedForTest(this) && submission.status === "pending")
+      );
+      const waitingAs = waiting.status;
+      await this.cancelSubmission(submissionId, "cancelled before queue slot");
+
+      active.release();
+      await activeTurn;
+      const deadline = Date.now() + 10_000;
+      while (!(await this.isTasksIdleForTest())) {
+        if (Date.now() > deadline) throw new Error("runs never settled");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await this.drainWorkflowNotificationsForTest();
+
+      return {
+        waitingAs,
         submission: await this.inspectSubmission(submissionId),
         messages: await this.getMessages(),
         responses: this._responseLog,
