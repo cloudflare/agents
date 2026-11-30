@@ -15,7 +15,8 @@ import {
   type SubAgentClass,
   type WSMessage,
   callable,
-  isPlatformTransientError
+  isPlatformTransientError,
+  __DO_NOT_USE_WILL_BREAK__agentContext as agentContext
 } from "agents";
 import {
   CHAT_LAST_TERMINAL_KEY,
@@ -922,7 +923,8 @@ export class Think<
         const frozen = (await this.#context?.freezeSystemPrompt()) ?? "";
         return frozen ? undefined : this.getSystemPrompt();
       },
-      tools: () => this.getTools(),
+      // As in Think: a tool a tab's turn runs sees that tab's connection.
+      tools: async () => this.#withTurnConnection(await this.getTools()),
       // The harness cuts older messages as Think does, by its step.
       truncationStep: () => this.truncationStep,
       // As on Think: an execution-outcome note is stored as a system
@@ -2289,6 +2291,7 @@ export class Think<
   /** What the actions call on this agent. */
   readonly #actionToolHost: ActionToolHost = {
     agent: this as unknown as LegacyThink,
+    insideTurn: (run) => this.#insideTurn(run),
     env: () => this.env as Cloudflare.Env,
     requestId: () => this.#actionTurn?.operationId ?? "",
     // An approved call runs without asking again: the harness decides that
@@ -2922,6 +2925,63 @@ export class Think<
   }
   getMessengers(): ThinkMessengers {
     return {};
+  }
+
+  /**
+   * Run each tool's `execute` with the connection of the tab whose turn
+   * calls it, as Think runs a turn inside its tab's connection: the
+   * operation the call runs inside names the tab (`chat.origin` in its
+   * run's metadata, a tool answer's continuation included). A tab that has
+   * gone, or a turn no tab sent, gives none.
+   */
+  #withTurnConnection(tools: ToolSet): ToolSet {
+    const wrapped: ToolSet = {};
+    for (const [name, tool] of Object.entries(tools)) {
+      const execute = tool.execute;
+      // Exactly what `execute` returns, an async iterable included, so a
+      // streaming tool's preliminary outputs still stream: the connection
+      // is found without an await.
+      wrapped[name] = execute
+        ? ({
+            ...tool,
+            execute: (input: unknown, options: never) => {
+              const connection = this.#turnConnectionNow();
+              if (!connection) return execute(input, options);
+              const store = {
+                agent: this,
+                connection,
+                request: undefined,
+                email: undefined
+              };
+              const result = agentContext.run(store, () =>
+                execute(input, options)
+              );
+              // A generator's body runs as it is read: each step inside
+              // the connection too.
+              return isAsyncIterable(result)
+                ? stepsInside(result, (step) => agentContext.run(store, step))
+                : result;
+            }
+          } as ToolSet[string])
+        : tool;
+    }
+    return wrapped;
+  }
+
+  /** The open connection of the tab whose turn the caller runs inside. */
+  #turnConnectionNow(): Connection | undefined {
+    const origin = this.harness.originOf(this.harness.session().id);
+    return origin === undefined ? undefined : this.getConnection(origin);
+  }
+
+  /** Run `run` with the connection of the tab whose turn calls it, if any. */
+  async #insideTurn<T>(run: () => Promise<T>): Promise<T> {
+    const connection = this.#turnConnectionNow();
+    if (!connection) return run();
+    return agentContext.run(
+      { agent: this, connection, request: undefined, email: undefined },
+      run
+    );
   }
 
   /** The surface `bindActiveDeliverySurface()` bound, while it is bound. */
@@ -6963,4 +7023,38 @@ function messengerOf(
   return messenger && typeof messenger === "object"
     ? (messenger as MessengerContext)
     : undefined;
+}
+
+/** Whether `value` is an async iterable (not a promise of one). */
+function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { [Symbol.asyncIterator]?: unknown })[
+      Symbol.asyncIterator
+    ] === "function"
+  );
+}
+
+/** `source`, each of its steps run through `inside`. */
+function stepsInside<T>(
+  source: AsyncIterable<T>,
+  inside: <R>(step: () => R) => R
+): AsyncIterable<T> {
+  return {
+    [Symbol.asyncIterator]() {
+      const iterator = inside(() => source[Symbol.asyncIterator]());
+      return {
+        next: (...args: [] | [unknown]) => inside(() => iterator.next(...args)),
+        return: (value?: unknown) =>
+          inside(
+            () =>
+              iterator.return?.(value) ??
+              Promise.resolve({ done: true as const, value: undefined as T })
+          ),
+        throw: (error?: unknown) =>
+          inside(() => iterator.throw?.(error) ?? Promise.reject(error))
+      };
+    }
+  };
 }

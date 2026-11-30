@@ -914,6 +914,21 @@ describe("Think — actions compile into guarded tools", () => {
     expect(await agent.listActionLedgerRowsForTest()).toEqual([]);
   });
 
+  it("runs a ledgered action with the connection of the tab whose turn called it", async () => {
+    const room = `action-ledger-turn-connection-${crypto.randomUUID()}`;
+    const agent = await freshToolAgent(room);
+    await agent.useEchoActionForTest("ledger-key");
+    await agent.setActionIdempotencyKey("turn-connection");
+    const ws = await connectWS("ThinkToolsTestAgent", room);
+    const done = waitForDone(ws);
+    sendChatRequest(ws, "call echo action");
+    await done;
+    const { ran, open } = await agent.actionConnectionForTest();
+    expect(open).toHaveLength(1);
+    expect(ran).toBe(open[0]);
+    await closeWS(ws);
+  });
+
   it("records and replays settled action ledger rows", async () => {
     const agent = await freshToolAgent(
       `action-ledger-replay-${crypto.randomUUID()}`
@@ -1992,6 +2007,22 @@ describe("Think — streaming tool preservation", () => {
       .filter((c) => !c.preliminary)
       .map((c) => JSON.parse(c.outputJson));
     expect(final).toEqual(["echo: hello"]);
+  });
+
+  it("streams a generator tool's preliminary outputs in a tab's turn, its first step with the tab's connection", async () => {
+    const room = `stream-tab-connection-${crypto.randomUUID()}`;
+    const agent = await freshToolAgent(room);
+    await agent.setEchoExecuteMode("async-generator");
+    const ws = await connectWS("ThinkToolsTestAgent", room);
+    const done = waitForDone(ws);
+    sendChatRequest(ws, "call echo");
+    await done;
+    const chunks = await agent.getToolResultChunkLog();
+    expect(chunks.some((chunk) => chunk.preliminary)).toBe(true);
+    const { ran, open } = await agent.echoConnectionForTest();
+    expect(open).toHaveLength(1);
+    expect(ran).toBe(open[0]);
+    await closeWS(ws);
   });
 
   it("collapses a Promise<AsyncIterable> (non-canonical) execute", async () => {

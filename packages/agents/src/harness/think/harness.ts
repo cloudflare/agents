@@ -1752,6 +1752,23 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       : undefined;
   }
 
+  /**
+   * @internal The tab (the run's `chat.origin`, which the shared dispatch
+   * sets for a tab's request and for a tool answer's continuation) whose
+   * operation of `session` the caller runs inside, read synchronously.
+   */
+  originOf(session: ThinkSessionId): string | undefined {
+    if (this.insideOperation(session) === undefined) return undefined;
+    const runId = runningChatTurn();
+    if (runId === undefined) return undefined;
+    const origin = (
+      this.#tasks.peek(runId)?.metadata?.chat as
+        | { origin?: unknown }
+        | undefined
+    )?.origin;
+    return typeof origin === "string" ? origin : undefined;
+  }
+
   /** @internal Wait for an operation to settle. */
   async wait(
     session: ThinkSessionId,

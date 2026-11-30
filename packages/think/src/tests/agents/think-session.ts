@@ -10392,6 +10392,7 @@ export class ThinkToolsTestAgent extends Think {
           inputSchema: z.object({ message: z.string() }),
           execute: async function* ({ message }: { message: string }) {
             self._echoExecuteCount++;
+            self._echoConnectionId = getCurrentAgent().connection?.id;
             yield `echo-prelim-1: ${message}`;
             yield `echo-prelim-2: ${message}`;
             yield `echo: ${message}`;
@@ -11385,6 +11386,30 @@ export class ThinkToolsTestAgent extends Think {
       () => this.executeEchoActionToolForTest()
     );
     return { output, connectionId: this._lastActionConnectionId };
+  }
+
+  /** The connection an async-generator `echo` saw on its first step. */
+  private _echoConnectionId: string | undefined;
+
+  async echoConnectionForTest(): Promise<{
+    ran: string | undefined;
+    open: string[];
+  }> {
+    return {
+      ran: this._echoConnectionId,
+      open: [...this.getConnections()].map((connection) => connection.id)
+    };
+  }
+
+  /** The connection the last ledgered action ran with, and this agent's open connections. */
+  async actionConnectionForTest(): Promise<{
+    ran: string | undefined;
+    open: string[];
+  }> {
+    return {
+      ran: this._lastActionConnectionId,
+      open: [...this.getConnections()].map((connection) => connection.id)
+    };
   }
 
   async getActionProbe(): Promise<{
