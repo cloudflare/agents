@@ -1703,6 +1703,13 @@ export class Think<
         () => migrateLegacyActionRecords(this.ctx.storage, this.tasks),
         "Action records an earlier version stored were not carried forward."
       );
+      // As Think does at the next interaction: the durable pauses a release
+      // had resolved but not yet written into the transcript.
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => this.#writeReleasedResolvedPauses(),
+        "Resolved durable pauses an earlier version kept were not written."
+      );
       // As in Think: expired action ledger rows are deleted at start.
       try {
         await this.#sweepActionLedger();
@@ -2731,6 +2738,43 @@ export class Think<
     }
     await this.#sync();
     this.tasks.deleteRun(runId);
+  }
+
+  /**
+   * Write each durable pause a release had resolved but not written (its
+   * completed decision run keeps `resolvedPause`) into the paused call of
+   * the transcript, once: the action is not run again. The run goes after.
+   */
+  async #writeReleasedResolvedPauses(): Promise<void> {
+    const records = this.tasks.peekList({
+      definition: DECISION_TASK,
+      status: ["completed"],
+      order: "oldest"
+    });
+    if (records.length === 0) return;
+    const handle = await this.#rootHandle();
+    for (const record of records) {
+      const pause = record.metadata?.resolvedPause as
+        | { toolCallId: string; executionId: string; output: unknown }
+        | undefined;
+      if (!pause) continue;
+      for (const message of await this.harness.session().messages()) {
+        const index = message.parts.findIndex(
+          (part) => "toolCallId" in part && part.toolCallId === pause.toolCallId
+        );
+        if (index === -1) continue;
+        const parts = [...message.parts];
+        parts[index] = {
+          ...parts[index],
+          state: "output-available",
+          output: pause.output
+        } as UIMessage["parts"][number];
+        await handle.updateMessage({ ...message, parts } as never);
+        break;
+      }
+      this.tasks.deleteRun(record.runId);
+    }
+    await this.#sync();
   }
 
   /** A released decision's outcome, until its decide call reads it. */
