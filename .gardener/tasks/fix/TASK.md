@@ -60,9 +60,19 @@ the repository root before anything else.
 
 - **Set `timeoutMs`.** A command is killed after 30 seconds unless you pass `timeoutMs`. Give every
   install, build, check and test command `timeoutMs: 600000` (the maximum, 10 minutes).
-- **Keep output small.** Pipe install, build, check and test output through `tail -n 80` or a
-  `grep -E` for errors and summaries. Commands run with `pipefail`, so the exit status, not the
-  shortened output, says whether it passed.
+- **Keep output small.** Pipe install, build, check and test output through `tail -n 80`, not
+  `grep` (which exits 1 when nothing matches, failing a passing command). Commands run with
+  `pipefail`, so the exit status, not the shortened output, says whether it passed.
+- **Build before testing.** Packages import each other through their built `dist`, which install
+  doesn't create. Before the first test run, build the package you're testing and what it depends
+  on with `pnpm exec nx run <package>:build` from the repository root, and rebuild it the same way
+  after each change before rerunning a test.
+- **Run a test the way its package does.** Read the package's `test` scripts in its
+  `package.json`: many select a config (`--config src/tests/vitest.config.ts`) or a project
+  (`--project workers`) that sets up the Workers runtime, so add the same flags plus the file
+  (`pnpm exec vitest --run <flags> <test file>` from the package directory). Use the same command
+  for the failing run and the passing run. Tests under `react-tests/` or `browser-tests/` need
+  Chromium: run `pnpm exec playwright install chromium` first.
 - If installing or running tests fails for a reason unrelated to the issue, open nothing, say so in
   your comment on the issue, and start `fix-blocked` (step 7).
 
@@ -76,8 +86,8 @@ the repository root before anything else.
    maintainer.
 4. Make the new test pass: confirm it fails without your change and passes with it. Then format
    what you touched with `pnpm exec oxfmt <files>`, run `pnpm run build` and `pnpm run check` from
-   the repository root, and run the tests closest to the fix (`pnpm exec vitest --run <test file>`
-   from the package directory; not the whole suite). All must pass. Never open a pull request whose
+   the repository root, and run the tests closest to the fix the way their package does (not the
+   whole suite). All must pass. Never open a pull request whose
    new test you haven't seen fail and then pass. If you can't reach a fix you're confident in, open
    nothing and comment on the issue with what you found.
 5. Add these steps, in this order:
@@ -89,8 +99,8 @@ the repository root before anything else.
    3. `open-pr`: `pull_request.open` from that branch into the default branch, with the reference
       `{"/expectedHeadSha": {"step": "commit", "output": "commitSha"}}` so it opens on your commit.
 
-   The pull request's body starts with `Fixes #<number>`, then explains the cause (citing `path:line`), the change and why
-   it's the best option, the alternatives you considered, and the exact commands you ran with
+   The pull request's body starts with `Fixes #<number>`, then explains the cause (citing
+   `path:line`), the change and why it's the best option, the alternatives you considered, and the exact commands you ran with
    whether each passed. It ends by noting that CI on this pull request waits for a maintainer to
    approve it (**Approve and run** on the Checks tab), and that a maintainer can mention
    @ask-gardener on the pull request to switch to an alternative or ask for changes.
