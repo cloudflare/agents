@@ -473,6 +473,21 @@ function actionToTool(
           );
         }
         if (signal.aborted) throw abortError();
+        // A durable pause the host approves as a tool approval (ThinkHarness)
+        // runs here once approved. As on Think, a run that waited for its
+        // approval keeps no reply attachment: the turn that asked has ended.
+        // The approval predicate, pure by contract, says whether it waited.
+        const runContext =
+          kind === "durable-pause" &&
+          !host.parkDurablePause &&
+          (typeof approval === "function"
+            ? await approval({
+                input,
+                ctx: actionContextWithoutReply(actionContext)
+              })
+            : (approval ?? true))
+            ? actionContextWithoutReply(actionContext)
+            : actionContext;
         const abortPromise = new Promise<never>((_, reject) => {
           onAbort = () => reject(abortError());
           signal.addEventListener("abort", onAbort, { once: true });
@@ -480,8 +495,8 @@ function actionToTool(
         const runAction = async () => {
           const output = await Promise.race([
             host.insideTurn
-              ? host.insideTurn(async () => executeAction(input, actionContext))
-              : Promise.resolve(executeAction(input, actionContext)),
+              ? host.insideTurn(async () => executeAction(input, runContext))
+              : Promise.resolve(executeAction(input, runContext)),
             abortPromise
           ]);
           return prepareActionOutputForModel(output);
