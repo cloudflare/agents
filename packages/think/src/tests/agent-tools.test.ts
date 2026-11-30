@@ -1121,9 +1121,17 @@ describe("Think agent tools", () => {
               )
             ).toEqual([]);
           } else {
-            expect(replayed).toContain(
-              from === "onChunk" ? "text-delta" : "tool-output-available"
-            );
+            // The whole reply: its text, and from execute the tool's
+            // result with the answer after it.
+            expect(replayed).toContain("text-delta");
+            if (from === "execute") {
+              expect(replayed.indexOf("tool-output-available")).toBeGreaterThan(
+                -1
+              );
+              expect(replayed.lastIndexOf("text-delta")).toBeGreaterThan(
+                replayed.indexOf("tool-output-available")
+              );
+            }
           }
         });
       }
