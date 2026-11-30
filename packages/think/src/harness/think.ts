@@ -2699,6 +2699,10 @@ export class Think<
         reason: verdict.reason ?? "Rejected by user"
       };
     }
+    // For the `approveExecution` / `rejectExecution` call that settled the
+    // decision in this isolate: it returns the outcome, as Think does, also
+    // when the released reply holds no paused part to write it to.
+    this.#releasedOutcomes.set(runId, output);
     if (kept === undefined) {
       // Kept, and synced, before the transcript write. (An action run
       // through the ledger is also claimed there, so a reset while it ran
@@ -2729,6 +2733,9 @@ export class Think<
     this.tasks.deleteRun(runId);
   }
 
+  /** A released decision's outcome, until its decide call reads it. */
+  readonly #releasedOutcomes = new Map<string, unknown>();
+
   /** Decide a released Think's parked durable-pause. */
   async #decideReleased(
     executionId: string,
@@ -2750,6 +2757,11 @@ export class Think<
       approved,
       ...(reason !== undefined && { reason })
     });
+    if (this.#releasedOutcomes.has(runId)) {
+      const output = this.#releasedOutcomes.get(runId);
+      this.#releasedOutcomes.delete(runId);
+      return output;
+    }
     // The outcome, read where it was written: the decided tool call.
     for (const message of await this.harness.session().messages()) {
       const part = message.parts.find(
