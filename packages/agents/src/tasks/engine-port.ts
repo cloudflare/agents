@@ -7,6 +7,7 @@
 
 import {
   AttemptSupersededError,
+  MAX_STEPS_PER_RUN,
   TaskCancellation,
   type TaskStepEngine,
   type ResolvedStepPolicy
@@ -60,6 +61,13 @@ export function createTaskStepEngine(deps: TaskStepEngineDeps): TaskStepEngine {
   // When that count found no rows, every step the run has was inserted by
   // this attempt and is named here: a name not in it has no row to read.
   let ownSteps: Set<string> | undefined;
+  // Sleeps are not held to the run's step limit, so the names are: past
+  // that many the set is dropped, and a step is read for again.
+  const own = (name: string) => {
+    if (ownSteps === undefined) return;
+    if (ownSteps.size >= MAX_STEPS_PER_RUN) ownSteps = undefined;
+    else ownSteps.add(name);
+  };
   // Every journal write carries the attempt's fence in its own statement
   // (no read of the run row first): a write that lands nothing means a
   // newer attempt owns the run.
@@ -109,7 +117,7 @@ export function createTaskStepEngine(deps: TaskStepEngineDeps): TaskStepEngine {
         ]
       );
       if (stepCount !== undefined) stepCount++;
-      ownSteps?.add(name);
+      own(name);
     },
     insertCompletedSleep: (name) => {
       const now = Date.now();
@@ -125,7 +133,7 @@ export function createTaskStepEngine(deps: TaskStepEngineDeps): TaskStepEngine {
         [runId, name, now, now, now]
       );
       if (stepCount !== undefined) stepCount++;
-      ownSteps?.add(name);
+      own(name);
     },
     claimStepAttempt: (name) => {
       const now = Date.now();
