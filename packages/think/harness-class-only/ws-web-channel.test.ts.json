@@ -1,0 +1,38 @@
+[
+  {
+    "file": "ws-web-channel.test.ts",
+    "test": "Think — WebSocket chat runs on the web channel (#2255) > continues a regeneration of another channel's message on web",
+    "reason": "reads the class's private `_channelForAutoContinuation`, the channel a tool-result continuation would take",
+    "successor": {
+      "file": "ws-web-channel.test.ts",
+      "test": "Think — WebSocket chat runs on the web channel (#2255) > continues a web regeneration of another channel's message on web"
+    }
+  },
+  {
+    "file": "ws-web-channel.test.ts",
+    "test": "Think — WebSocket chat runs on the web channel (#2255) > extends the channel an explicit-channel continuation ran on",
+    "reason": "reads the class's private `_channelForAutoContinuation`, the channel a tool-result continuation would take",
+    "successor": {
+      "file": "channel-threading.test.ts",
+      "test": "channel threading (Phase 4a) > runs an explicit-channel continuation on it, and the next continuation extends it"
+    }
+  },
+  {
+    "file": "ws-web-channel.test.ts",
+    "test": "Think — WebSocket chat runs on the web channel (#2255) > keeps the previous turn's channel when a turn fails in beforeTurn",
+    "reason": "reads the class's private `_channelForAutoContinuation`, the channel a tool-result continuation would take",
+    "successor": {
+      "file": "ws-web-channel.test.ts",
+      "test": "Think — WebSocket chat runs on the web channel (#2255) > continues a voice reply on voice after its web regeneration fails in beforeTurn"
+    }
+  },
+  {
+    "file": "ws-web-channel.test.ts",
+    "test": "Think — WebSocket chat runs on the web channel (#2255) > resolves a queued continuation's channel when it runs, not when it is admitted",
+    "reason": "holds the class's private `_turnQueue` with a blocker so the continuations queue behind it",
+    "successor": {
+      "file": "ws-web-channel.test.ts",
+      "test": "Think — WebSocket chat runs on the web channel (#2255) > resolves a continuation's channel when it runs, behind another"
+    }
+  }
+]

@@ -1,0 +1,10 @@
+{
+  "total": 5,
+  "passed": 4,
+  "passing": [
+    "rpc-chat-turns.test.ts > Think.chat() admission > never runs a request its caller cancelled while it waited in the queue",
+    "rpc-chat-turns.test.ts > Think.chat() admission > stores nothing in a chat cleared while the reply streams, and tells the caller",
+    "rpc-chat-turns.test.ts > Think.chat() admission > tells a caller that cancelled its request nothing more when the chat is then cleared",
+    "rpc-chat-turns.test.ts > Think.chat() admission > tells the caller when the chat is cleared while its request waits in the queue"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "total": 3,
+  "passed": 3,
+  "passing": [
+    "upgrade-action-ledger.test.ts > action-ledger rows think@0.24.0 left, after the upgrade > does not run an effect it left cut off while its lease holds",
+    "upgrade-action-ledger.test.ts > action-ledger rows think@0.24.0 left, after the upgrade > replays an effect it ran, without running it again",
+    "upgrade-action-ledger.test.ts > action-ledger rows think@0.24.0 left, after the upgrade > runs an effect it left cut off once, past its lease, and not twice"
+  ]
+}

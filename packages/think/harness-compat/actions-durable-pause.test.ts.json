@@ -1,0 +1,9 @@
+{
+  "total": 56,
+  "passed": 3,
+  "passing": [
+    "actions-durable-pause.test.ts > action() durable-pause validation > allows kind durable-pause without an approval policy",
+    "actions-durable-pause.test.ts > action() durable-pause validation > rejects kind durable-pause with approval: false",
+    "actions-durable-pause.test.ts > durable-pause actions > keeps a parked approval's JSON null input when it moves forward"
+  ]
+}

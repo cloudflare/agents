@@ -1,0 +1,14 @@
+[
+  {
+    "file": "agent-tool-reattach-recovery.test.ts",
+    "test": "agent-tool child re-attach: request_id rebinding across recovery > re-binds the child-run request_id on a CONTINUE recovery so frames stay attributable",
+    "reason": "drives the class's child-run request-id rebind (`_agentToolRuns.store`) by hand; what a parent sees of the child's frames across a reset is held by agent-tools' 'forwards a child's chunks to its parent once each, in order, across a reset and re-attach'",
+    "ruledOut": "R3-identity (arch ruling, 27 Nov; CLOSEOUT 1b): a child's turn is one run keyed `agent-tool:<runId>` that keeps its id across attempts, so the child-run request-id rebind is deleted; the class's rebind goes with the class at the flip"
+  },
+  {
+    "file": "agent-tool-reattach-recovery.test.ts",
+    "test": "agent-tool child re-attach: request_id rebinding across recovery > re-binds the child-run request_id on a RETRY recovery so frames stay attributable",
+    "reason": "drives the class's child-run request-id rebind (`_agentToolRuns.store`) by hand; what a parent sees of the child's frames across a reset is held by agent-tools' 'forwards a child's chunks to its parent once each, in order, across a reset and re-attach'",
+    "ruledOut": "R3-identity (arch ruling, 27 Nov; CLOSEOUT 1b): a child's turn is one run keyed `agent-tool:<runId>` that keeps its id across attempts, so the child-run request-id rebind is deleted; the class's rebind goes with the class at the flip"
+  }
+]

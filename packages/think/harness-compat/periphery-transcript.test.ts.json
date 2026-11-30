@@ -1,0 +1,18 @@
+{
+  "total": 12,
+  "passed": 12,
+  "passing": [
+    "periphery-transcript.test.ts > ThinkTranscriptCache > hydrates a window and reports it once per change",
+    "periphery-transcript.test.ts > ThinkTranscriptCache > leaves the cache unreliable when a refresh throws",
+    "periphery-transcript.test.ts > ThinkTranscriptCache > measures messages in UTF-8 bytes",
+    "periphery-transcript.test.ts > ThinkTranscriptCache > reads everything when no budget applies",
+    "periphery-transcript.test.ts > ThinkTranscriptCache > stops covering the path once growth passes the budget",
+    "periphery-transcript.test.ts > action() > brands and freezes the descriptor",
+    "periphery-transcript.test.ts > action() > rejects a durable pause that never parks",
+    "periphery-transcript.test.ts > incomingMessageWrite > keeps the stored reserved metadata over the client's",
+    "periphery-transcript.test.ts > incomingMessageWrite > skips a message the server already holds",
+    "periphery-transcript.test.ts > incomingMessageWrite > stamps a new user message with the channel",
+    "periphery-transcript.test.ts > incomingMessageWrite > writes a new message without reserved metadata as the client sent it",
+    "periphery-transcript.test.ts > withoutFinalAnswerParts > drops the final-answer tool parts only"
+  ]
+}

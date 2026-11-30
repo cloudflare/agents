@@ -1,0 +1,11 @@
+{
+  "total": 5,
+  "passed": 5,
+  "passing": [
+    "onstart-degraded.test.ts > Think onStart degradation (#1710) > scheduled-task reconcile failure > agent starts and serves despite getScheduledTasks() throwing",
+    "onstart-degraded.test.ts > Think onStart degradation (#1710) > scheduled-task reconcile failure > chat still works on the degraded agent",
+    "onstart-degraded.test.ts > Think onStart degradation (#1710) > scheduled-task reconcile failure > emits a chat:onstart:degraded observability event",
+    "onstart-degraded.test.ts > Think onStart degradation (#1710) > transcript hydration failure (simulated SQLITE_NOMEM) > agent starts with an empty in-memory view instead of bricking",
+    "onstart-degraded.test.ts > Think onStart degradation (#1710) > transcript hydration failure (simulated SQLITE_NOMEM) > persistence keeps working and a later sync recovers the history"
+  ]
+}

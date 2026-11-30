@@ -1,0 +1,10 @@
+{
+  "total": 10,
+  "passed": 4,
+  "passing": [
+    "origin-message-ids.test.ts > Think terminal frames carry originating message ids (#2280) > echoes every trailing user message of the request",
+    "origin-message-ids.test.ts > Think terminal frames carry originating message ids (#2280) > echoes the request's user message id on the done frame",
+    "origin-message-ids.test.ts > Think terminal frames carry originating message ids (#2280), through real resets > carries the ids onto the end of a turn a reset cut off mid-reply, for a tab that comes back",
+    "origin-message-ids.test.ts > Think terminal frames carry originating message ids (#2280), through real resets > echoes the ids on the error frames, and on the end a tab that comes back is told"
+  ]
+}

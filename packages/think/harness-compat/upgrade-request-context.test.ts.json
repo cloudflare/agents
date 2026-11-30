@@ -1,0 +1,7 @@
+{
+  "total": 1,
+  "passed": 1,
+  "passing": [
+    "upgrade-request-context.test.ts > Think upgraded over the request context a release kept > runs a server turn with the tab's client tools and body, and deletes the old keys"
+  ]
+}

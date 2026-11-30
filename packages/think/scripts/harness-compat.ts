@@ -1,13 +1,14 @@
 /**
  * Run Think's workers suite against the harness-backed Think and keep score.
  *
- *   pnpm test:harness          run everything, rewrite harness-compat.{md,json}
+ *   pnpm test:harness          run everything, rewrite harness-compat.md and
+ *                              the score records in harness-compat/
  *   pnpm test:harness --check  run everything, fail if a test that passed in
- *                              harness-compat.json fails now
+ *                              the records fails now
  *
  * The denominator is every test the normal suite collects, so a file that
  * fails to load under the harness counts all its tests as failing. Tests
- * listed in harness-class-only.json are left out of the headline: each has
+ * listed in harness-class-only/ are left out of the headline: each has
  * a successor, which must exist and pass in the same run.
  */
 import { spawnSync } from "node:child_process";
@@ -23,6 +24,11 @@ import {
   readClassOnly,
   testId
 } from "./harness-class-only";
+import {
+  readScoreRecords,
+  writeScoreRecords,
+  type FileRecord
+} from "./harness-records";
 
 type ListedTest = { name: string; file: string };
 type AssertionResult = {
@@ -53,9 +59,9 @@ type Scoreboard = {
 };
 
 const packageDir = path.join(import.meta.dirname, "..");
-const scoreboardJson = path.join(packageDir, "harness-compat.json");
+const scoreDir = path.join(packageDir, "harness-compat");
 const scoreboardMd = path.join(packageDir, "harness-compat.md");
-const classOnlyJson = path.join(packageDir, "harness-class-only.json");
+const classOnlyDir = path.join(packageDir, "harness-class-only");
 const check = process.argv.includes("--check");
 const work = mkdtempSync(path.join(tmpdir(), "think-harness-"));
 
@@ -131,7 +137,7 @@ const withoutThink = passedIn(absentFile);
 
 // 3. Score against the inventory. A class-only test is in the per-file
 // counts and in `passing` like any other, and out of the headline.
-const classOnly = readClassOnly(classOnlyJson);
+const classOnly = readClassOnly(classOnlyDir);
 const mechanicsOnly = classOnly.entries.filter(isMechanicsOnly).length;
 const probeCovered = classOnly.entries.filter(isProbeCovered).length;
 const ruledOut = classOnly.entries.filter(isRuledOut).length;
@@ -196,15 +202,17 @@ console.log(
 );
 // A list that does not hold is never recorded, and fails the check.
 if (classOnlyProblems.length > 0) {
-  console.error("\nharness-class-only.json does not hold:");
+  console.error("\nharness-class-only/ does not hold:");
   for (const problem of classOnlyProblems) console.error(`  ${problem}`);
   process.exit(1);
 }
 
 if (check) {
-  const recorded = existsSync(scoreboardJson)
-    ? (JSON.parse(readFileSync(scoreboardJson, "utf8")) as Scoreboard)
-    : { passing: [] as string[] };
+  const recorded = {
+    passing: Object.values(readScoreRecords(scoreDir)).flatMap(
+      (record) => record.passing
+    )
+  };
   const now = new Set(passing);
   // A class-only test is meant to fail on the harness once its successor
   // replaces it: its leaving the passing list is not a regression.
@@ -215,7 +223,7 @@ if (check) {
   const gains = passing.filter((test) => !recordedSet.has(test));
   if (gains.length > 0) {
     console.log(
-      `${gains.length} more tests pass than harness-compat.json records. Run pnpm test:harness to record them.`
+      `${gains.length} more tests pass than harness-compat/ records. Run pnpm test:harness to record them.`
     );
   }
   if (regressions.length > 0) {
@@ -226,7 +234,15 @@ if (check) {
   process.exit(0);
 }
 
-writeFileSync(scoreboardJson, `${JSON.stringify(scoreboard, null, 2)}\n`);
+const records: Record<string, FileRecord> = {};
+for (const [file, { total, passed }] of Object.entries(scoreboard.files)) {
+  records[file] = {
+    total,
+    passed,
+    passing: passing.filter((test) => test.startsWith(`${file} > `))
+  };
+}
+writeScoreRecords(scoreDir, records);
 const rows = Object.entries(scoreboard.files).map(
   ([file, { total, passed }]) =>
     `| \`${file}\` | ${passed} / ${total} | ${percent(passed, total)} |`
@@ -260,8 +276,8 @@ end. The per-file counts below include it.
 ${rows.join("\n")}
 ${classOnlyTable(classOnly.entries)}`
 );
-spawnSync("pnpm", ["exec", "oxfmt", scoreboardMd, scoreboardJson], {
+spawnSync("pnpm", ["exec", "oxfmt", scoreboardMd, scoreDir], {
   cwd: packageDir,
   stdio: "ignore"
 });
-console.log("Wrote harness-compat.md and harness-compat.json.");
+console.log("Wrote harness-compat.md and harness-compat/.");

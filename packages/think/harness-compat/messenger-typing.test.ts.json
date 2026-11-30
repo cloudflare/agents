@@ -1,0 +1,12 @@
+{
+  "total": 6,
+  "passed": 6,
+  "passing": [
+    "messenger-typing.test.ts > typing indicator (#2324) > never overlaps slow typing requests or lets one land after the first post",
+    "messenger-typing.test.ts > typing indicator (#2324) > refreshes until the first text, then stops",
+    "messenger-typing.test.ts > typing indicator (#2324) > still posts the reply when the first typing request never settles",
+    "messenger-typing.test.ts > typing indicator (#2324) > still posts the reply when the refresh typing request never settles",
+    "messenger-typing.test.ts > typing indicator (#2324) > still runs the turn when the typing indicator fails",
+    "messenger-typing.test.ts > typing indicator (#2324) > stops refreshing when the turn fails"
+  ]
+}

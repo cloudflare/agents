@@ -1,0 +1,23 @@
+{
+  "total": 17,
+  "passed": 17,
+  "passing": [
+    "periphery-turn-policy.test.ts > ThinkContextOverflow > compacts before a step over budget and keeps the in-flight tail",
+    "periphery-turn-policy.test.ts > ThinkContextOverflow > finalizes an overflow through onChatError",
+    "periphery-turn-policy.test.ts > ThinkContextOverflow > finds the run's prompt for a guard turned on after the run began",
+    "periphery-turn-policy.test.ts > ThinkContextOverflow > finds transient errors",
+    "periphery-turn-policy.test.ts > ThinkContextOverflow > is off without config",
+    "periphery-turn-policy.test.ts > ThinkContextOverflow > keeps a step's tool result that repeats the one its continuation started from",
+    "periphery-turn-policy.test.ts > ThinkContextOverflow > keeps only the step's own messages when beforeStep put context in front of a prompt that repeats its question",
+    "periphery-turn-policy.test.ts > ThinkContextOverflow > keeps the compacted head on a later step whether or not the AI SDK carried it",
+    "periphery-turn-policy.test.ts > ThinkContextOverflow > lets the app's classifier win over the provider's error",
+    "periphery-turn-policy.test.ts > ThinkContextOverflow > reads the provider's error when no classifier is overridden, with no warning",
+    "periphery-turn-policy.test.ts > ThinkContextOverflow > reports whether compaction shortened history",
+    "periphery-turn-policy.test.ts > ThinkContextOverflow > treats a thrown classifier as unclassified",
+    "periphery-turn-policy.test.ts > wrapToolsWithDecision > collapses a promised iterable to its last value",
+    "periphery-turn-policy.test.ts > wrapToolsWithDecision > leaves a tool without execute alone",
+    "periphery-turn-policy.test.ts > wrapToolsWithDecision > refuses changed input for an approved action",
+    "periphery-turn-policy.test.ts > wrapToolsWithDecision > runs, blocks or substitutes as the decision says",
+    "periphery-turn-policy.test.ts > wrapToolsWithDecision > streams an async generator tool through"
+  ]
+}

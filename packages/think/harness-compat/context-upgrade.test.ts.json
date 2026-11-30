@@ -1,0 +1,18 @@
+{
+  "total": 13,
+  "passed": 12,
+  "passing": [
+    "context-upgrade.test.ts > Think context upgrade > carries a frozen prompt it could not have rendered itself",
+    "context-upgrade.test.ts > Think context upgrade > delivers a change made since the freeze once, after the next user message",
+    "context-upgrade.test.ts > Think context upgrade > does not send a change twice when the turn that recorded it failed",
+    "context-upgrade.test.ts > Think context upgrade > ignores a context record a client sends in message metadata",
+    "context-upgrade.test.ts > Think context upgrade > keeps the row a release froze its prompt in, for the turns before the upgrade",
+    "context-upgrade.test.ts > Think context upgrade > never puts the record on a message a client reads",
+    "context-upgrade.test.ts > Think context upgrade > never sends the frozen prompt after the transcript is cleared",
+    "context-upgrade.test.ts > Think context upgrade > opens the first request with the frozen prompt, byte for byte",
+    "context-upgrade.test.ts > Think context upgrade > opens with a custom store's frozen prompt alone when there are no blocks",
+    "context-upgrade.test.ts > Think context upgrade > rebuilds the prompt from the blocks at the turn after a compaction",
+    "context-upgrade.test.ts > Think context upgrade > sends a retried attempt as its first; a change since waits for the next message",
+    "context-upgrade.test.ts > Think context upgrade > stores the prompt only on the session, never in a _system_prompt row"
+  ]
+}

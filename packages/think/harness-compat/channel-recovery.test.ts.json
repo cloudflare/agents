@@ -1,0 +1,9 @@
+{
+  "total": 8,
+  "passed": 3,
+  "passing": [
+    "channel-recovery.test.ts > recovery × channels, after a real reset > re-applies a channel's policy to a turn a reset cut off",
+    "channel-recovery.test.ts > recovery × channels, after a real reset > re-applies the channel's policy to a continuation a reset cut off mid-reply",
+    "channel-recovery.test.ts > recovery × channels, after a real reset > recovers a turn with no channel stamp on no channel"
+  ]
+}

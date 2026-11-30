@@ -1,0 +1,11 @@
+[
+  {
+    "file": "context-upgrade.test.ts",
+    "test": "Think context upgrade > sends a recovered turn as its first attempt; a change since waits",
+    "reason": "drives the class's recovery callback by hand (`_chatRecoveryRetry({ targetUserId })`)",
+    "successor": {
+      "file": "context-upgrade.test.ts",
+      "test": "Think context upgrade > sends a retried attempt as its first; a change since waits for the next message"
+    }
+  }
+]

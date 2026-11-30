@@ -1,0 +1,11 @@
+{
+  "total": 6,
+  "passed": 5,
+  "passing": [
+    "turn-metadata.test.ts > turn metadata > re-resolves turn metadata from durable history (recovery read path)",
+    "turn-metadata.test.ts > turn metadata > returns undefined when the latest user message carries none",
+    "turn-metadata.test.ts > turn metadata > stamps chat() metadata on the user message and exposes it during the turn",
+    "turn-metadata.test.ts > turn metadata > stamps no channel for an empty channel name, as Think",
+    "turn-metadata.test.ts > turn metadata > strips reserved metadata keys a client's chat request sends"
+  ]
+}

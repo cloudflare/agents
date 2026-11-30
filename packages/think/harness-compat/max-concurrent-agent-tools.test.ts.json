@@ -1,0 +1,11 @@
+{
+  "total": 5,
+  "passed": 5,
+  "passing": [
+    "max-concurrent-agent-tools.test.ts > maxConcurrentAgentTools > DOES count an in-flight `running` run toward the cap",
+    "max-concurrent-agent-tools.test.ts > maxConcurrentAgentTools > allows the rejected slot to be reused once a run settles",
+    "max-concurrent-agent-tools.test.ts > maxConcurrentAgentTools > allows unlimited concurrency by default (Infinity)",
+    "max-concurrent-agent-tools.test.ts > maxConcurrentAgentTools > does not count soft-terminal `interrupted` runs toward the cap",
+    "max-concurrent-agent-tools.test.ts > maxConcurrentAgentTools > rejects over-cap runs fail-fast with a clear error (no queue)"
+  ]
+}

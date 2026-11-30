@@ -1,0 +1,12 @@
+{
+  "total": 6,
+  "passed": 6,
+  "passing": [
+    "extension-runtime-changes.test.ts > Think upgraded over an extension a release loaded at run time > enforces its network hosts after a real restart",
+    "extension-runtime-changes.test.ts > Think upgraded over an extension a release loaded at run time > enforces its network hosts in a sub-agent after a real restart",
+    "extension-runtime-changes.test.ts > Think upgraded over an extension a release loaded at run time > keeps its tool's name, its hook and its context block after a real restart",
+    "extension-runtime-changes.test.ts > extensions changed at run time > finishes a turn on its own tools when an extension is unloaded during it",
+    "extension-runtime-changes.test.ts > extensions changed at run time > gives the next turn a replaced extension's new tool",
+    "extension-runtime-changes.test.ts > extensions changed at run time > gives the next turn the tools without the unloaded extension, named as removed at most once"
+  ]
+}

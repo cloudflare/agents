@@ -1,0 +1,18 @@
+{
+  "total": 12,
+  "passed": 12,
+  "passing": [
+    "periphery-channels.test.ts > MediaEvictionPasses > does nothing when eviction is off",
+    "periphery-channels.test.ts > MediaEvictionPasses > writes every payload of a pass to the workspace it opened with",
+    "periphery-channels.test.ts > channel runtime > appends a web notice to the transcript",
+    "periphery-channels.test.ts > channel runtime > posts to a messenger surface and fails without one",
+    "periphery-channels.test.ts > channel runtime > resolves a registered channel and reports it",
+    "periphery-channels.test.ts > channel runtime > warns about an unknown channel only when a registry exists",
+    "periphery-channels.test.ts > declaredOverrides > tells a subclass declaration from an inherited method",
+    "periphery-channels.test.ts > reply attachments > posts what renders and survives failures",
+    "periphery-channels.test.ts > reply attachments > renders cards and email drafts, skips the rest",
+    "periphery-channels.test.ts > turn metadata > reads the latest user message's stamp",
+    "periphery-channels.test.ts > turn metadata > stamps user messages only",
+    "periphery-channels.test.ts > turn metadata > strips and reads the reserved keys"
+  ]
+}

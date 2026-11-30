@@ -1,0 +1,7 @@
+{
+  "total": 2,
+  "passed": 1,
+  "passing": [
+    "errored-stream-replay.test.ts > Think errored stream replay (#1575), through a real turn > replays what the reply streamed before its error, then the error, to a tab that resumes while it is held"
+  ]
+}

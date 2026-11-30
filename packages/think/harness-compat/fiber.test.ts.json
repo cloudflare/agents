@@ -1,0 +1,13 @@
+{
+  "total": 7,
+  "passed": 7,
+  "passing": [
+    "fiber.test.ts > Think — fiber recovery > should clean up the fiber row after recovery",
+    "fiber.test.ts > Think — fiber recovery > should detect and recover an interrupted fiber",
+    "fiber.test.ts > Think — runFiber > should clean up the fiber row on completion",
+    "fiber.test.ts > Think — runFiber > should propagate errors from fiber execution",
+    "fiber.test.ts > Think — runFiber > should run a fiber to completion and return the result",
+    "fiber.test.ts > Think — runFiber > should support checkpointing via ctx.stash()",
+    "fiber.test.ts > Think — runFiber > should support fire-and-forget fibers"
+  ]
+}

@@ -1,0 +1,206 @@
+[
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > a run whose reply is cut off stays open while chat recovery finishes its turn, then ends completed",
+    "reason": "the class's run tracker (`_agentToolRuns.isLive`) and its recovery work run by hand (`runRecoveryWorkForTest`)",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > follows a Think child whose reply stalls and is retried, to its result"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > reads the stored chunks of a run that is still running",
+    "reason": "a reply stream opened through the class's `_replyStreams` and a `running` row inserted into `cf_agent_tool_child_runs`",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > follows a Think child that is still streaming when the parent attaches, to its result"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > cleans in-memory agent-tool bookkeeping after a run completes",
+    "reason": "the class's in-memory maps `lastErrors` and `preTurnAssistantIds` are empty after a run",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > attributes frames via the persisted request id after a DO restart (#1575)",
+    "reason": "the class's request-id to run lookup in `_agentToolRuns` after a restart",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > never starts a run cancelled while its turn waited in the queue",
+    "reason": "the class's run tracker (`_agentToolRuns.controllers`) waited on, and the status read from the class's run row (`_readChildRunStatusForTest`)",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > a run cancelled by cancelAgentToolRun while it waits behind a running turn ends aborted before that turn ends, and never runs"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > the parent's signal cancels a queued run at once, and the run never starts",
+    "reason": "the class's run tracker (`_agentToolRuns.isLive`) waited on",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > a run cancelled by its caller's signal while it waits behind a running turn ends aborted before that turn ends, and never runs"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > a run left open for recovery is settled aborted when its request is stopped (abortAllRequests)",
+    "reason": "reads the class's agent-tool run store (`_agentToolRuns.isLive`, `store.read`) and runs its detached chat recovery by hand (`runRecoveryWorkForTest`); the successor stalls the run's model, stops every request while its recovery waits in onChatRecovery, and asserts what an app sees: the run ends aborted and the model is asked nothing more",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > ends a stalled run aborted when its request is stopped while it recovers (abortAllRequests), and asks the model nothing more"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > recovers the turn of a run that is aborted but that no parent cancelled",
+    "reason": "seeds an aborted run in the class's child-run table and reads the class's recovery incident",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > follows a Think child whose reply stalls and is retried, to its result"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > cancelAgentToolRun aborts an in-flight recovery turn and seals the child aborted (#1630)",
+    "reason": "seeds a row in the class's child-run table and runs the class's recovery by hand",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > cancels the child when the caller stops while the parent re-attaches"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > ends a run whose child reset after its recovered turn ended, before the recovery recorded it",
+    "reason": "arms a reset at the class's recovery outcome by hand (`resetBeforeRecoveryOutcomeForTest`) and reads the class's recovery incidents",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > does not run a finished reply again when its child resets after the run ended"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > reconciles a child evicted after a stream error as error, not completed",
+    "reason": "seeds a running row in the class's child-run table after the class's stream error, then reconciles it by hand",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > reads a run whose reply ended in an error as error after its child resets"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > realigns a cold live counter when re-attaching after the last stored chunk",
+    "reason": "the class's child-run stream store by hand (`_agentToolRuns.store`, `_replyStreams`, `liveSequences`): the in-memory live sequence counter after a restart",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > forwards a child's chunks to its parent once each, in order, across a reset and re-attach"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > keeps stored numbering across a re-attach after a chunk too large to store",
+    "reason": "the class's child-run stream store by hand (`_agentToolRuns.store`, `_replyStreams`): the store's own numbering past a chunk it could not store; what a parent sees across a re-attach is held by 'forwards a child's chunks to its parent once each, in order, across a reset and re-attach'",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > forwards a chunk broadcast while a cold re-attach drains",
+    "reason": "the class's child-run stream store by hand (`_agentToolRuns.store`, `_replyStreams`, `liveSequences`): a broadcast racing the store's cold drain",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > forwards a child's chunks to its parent once each, in order, across a reset and re-attach"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > does not continue the turn of a run cancelled before the isolate died, and says why",
+    "reason": "seeds a cancelled row in the class's child-run table and runs the class's chat recovery by hand (`recoverCancelledAgentToolRunForTest`), reading its incident",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > does not run a cancelled run's turn again when its child resets right after the cancel"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > does not retry the turn of a run cancelled before the isolate died, and says why",
+    "reason": "seeds a cancelled row in the class's child-run table and runs the class's chat recovery by hand (`recoverCancelledAgentToolRunForTest`), reading its incident",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > does not run a cancelled run's turn again when its child resets right after the cancel"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > still forwards every chunk by default",
+    "reason": "injects progress and milestone frames into the child through the class's hand-built seam (`armProgressInjectionForTest`) and replays through the parent's private `_replayAgentToolRuns`",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > eventDelivery: \"terminal\", through a child that reports progress > forwards every chunk of the reply by default, live and on replay"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > replays the child's persisted milestones to a fresh connection",
+    "reason": "injects progress through the class's hand-built seam and persists a milestone by hand (`persistAgentToolMilestoneForTest`), then replays through the parent's private `_replayAgentToolRuns`",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > eventDelivery: \"terminal\", through a child that reports progress > replays the child's milestone to a tab that connects afterwards, under terminal delivery"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > forwards only lifecycle events to the parent's clients, live and on replay",
+    "reason": "The lead's ruling on LC-4 (30 Nov): the promise is what the released class does on the public path, where eventDelivery 'terminal' forwards no progress chunk of a child that reports progress through `reportProgress`; this test injects progress frames through the class's hand-built seam (`armProgressInjectionForTest`) and replays through the private `_replayAgentToolRuns`, so it pins class mechanics. The shell's forwarding of progress under terminal is harness's to fix.",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > finalizes a stranded child run row when its own recovery CONTINUES (#1630)",
+    "reason": "seeds a stranded child-run row by hand in the class's `cf_agent_tool_child_runs` and drives the class's recovery callback (`reconcileStaleChildRunViaRecoveryForTest`); the successor cuts a real agent-tool run's child with a reset mid-reply, lets the child's own chat recovery continue the turn (answered, then declined with continue: false), and asserts what the parent and the child report: completed when the recovery answers, error when it declines, never left running",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > ends a run whose child's own recovery continues its turn after a reset: completed when it answers, error when it declines (#1630)"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > finalizes a stranded child run row when its own recovery RETRIES a pre-stream turn (#1630)",
+    "reason": "seeds a stranded child-run row by hand in the class's `cf_agent_tool_child_runs` and drives the class's recovery callback (`reconcileStaleChildRunViaRecoveryForTest`); the successor cuts a real agent-tool run's child with a reset before the reply's first chunk, lets the child's own chat recovery retrie the turn (answered, then declined with continue: false), and asserts what the parent and the child report: completed when the recovery answers, error when it declines, never left running",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > ends a run whose child's own recovery retries its turn after a reset: completed when it answers, error when it declines (#1630)"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > a run left open for recovery is settled aborted when its request is stopped (client-cancel)",
+    "reason": "leaves the run open for recovery through the class's turn internals (`stopLeftOpenAgentToolRunForTest`: its live-turn registry, `isLive`) and stops it there; the successor stalls a real run's reply, holds its recovery's onChatRecovery, and has a tab send `cf_agent_chat_request_cancel` for the run's request, then asserts what an app sees: the run ends aborted and the model is asked nothing more",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > ends a stalled run aborted when a tab cancels its request while it recovers, and asks the model nothing more"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > forwards a chunk that lands in the tail attach window (#1589)",
+    "reason": "Class mechanics (the conductor's decision, 30 Nov, under the lead's class-only ruling): injects a chunk into the window between the class's stored-chunk read and its live tail (`_attachRaceInjection`, the class's child stream store); that store and its windows are deleted on the shell, so no public step reaches them. As for its three siblings rv-2 accepted (cold counter, numbering, broadcast during a drain), the user-visible promise (a child's chunks reach the parent once each, in order, across a reset and re-attach) is the public test 'Think agent tools > forwards a child's chunks to its parent once each, in order, across a reset and re-attach', which passes on both configs.",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > inspects a stale run read-only when asked not to reconcile",
+    "reason": "Class mechanics (the conductor's decision, 30 Nov, under the lead's class-only ruling): seeds a stale row in the class's child stream store (`_agentToolRuns.store`) and reads it with `reconcile: false`, the store's own read-only path; that store is deleted on the shell and the read has no public form.",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > replays persisted milestones when the child's chunk read fails",
+    "reason": "Class mechanics (the conductor's decision, 30 Nov, under the lead's class-only ruling): makes the class's child stream store's chunk read fail (`_agentToolRuns.store`) and reads its milestone fallback; that store is deleted on the shell. The user-visible promise (a child's milestone replayed once to a tab that connects afterwards) is the public test 'Think agent tools > eventDelivery: \"terminal\", through a child that reports progress > replays the child's milestone to a tab that connects afterwards, under terminal delivery', which passes on both configs.",
+    "mechanicsOnly": true
+  }
+]

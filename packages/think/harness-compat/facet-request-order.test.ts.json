@@ -1,0 +1,7 @@
+{
+  "total": 1,
+  "passed": 1,
+  "passing": [
+    "facet-request-order.test.ts > Think request order inside a facet > answers requests sent right after the socket opens in send order"
+  ]
+}

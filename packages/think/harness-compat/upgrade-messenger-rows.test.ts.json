@@ -1,0 +1,15 @@
+{
+  "total": 9,
+  "passed": 9,
+  "passing": [
+    "upgrade-messenger-rows.test.ts > messenger rows think@0.24.0 left, after the upgrade > answers a reply run it left before any text went out",
+    "upgrade-messenger-rows.test.ts > messenger rows think@0.24.0 left, after the upgrade > apologizes for a recovered reply it held when its recovery job runs",
+    "upgrade-messenger-rows.test.ts > messenger rows think@0.24.0 left, after the upgrade > apologizes for a recovered reply it left unsettled, its incident gone",
+    "upgrade-messenger-rows.test.ts > messenger rows think@0.24.0 left, after the upgrade > apologizes for a recovered reply it settled as interrupted",
+    "upgrade-messenger-rows.test.ts > messenger rows think@0.24.0 left, after the upgrade > apologizes for a reply run it left mid-stream",
+    "upgrade-messenger-rows.test.ts > messenger rows think@0.24.0 left, after the upgrade > posts a recovered reply a resolver's sub-agent without messengers kept, through its parent",
+    "upgrade-messenger-rows.test.ts > messenger rows think@0.24.0 left, after the upgrade > posts a recovered reply a thread's sub-agent kept, once, after the upgrade",
+    "upgrade-messenger-rows.test.ts > messenger rows think@0.24.0 left, after the upgrade > posts nothing more for a reply run it left completed",
+    "upgrade-messenger-rows.test.ts > messenger rows think@0.24.0 left, after the upgrade > posts the rest of a recovered reply it settled, from its cursor"
+  ]
+}
