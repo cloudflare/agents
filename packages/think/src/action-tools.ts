@@ -70,6 +70,11 @@ export interface ActionToolHost {
     permissions: string[];
     risk?: "low" | "medium" | "high";
   }): Promise<unknown>;
+  /**
+   * Run an action's `execute` in the context its turn's caller gives it
+   * (the tab's connection). Without it, the action runs in the caller's.
+   */
+  insideTurn?<T>(run: () => Promise<T>): Promise<T>;
 }
 
 /** @internal */
@@ -474,7 +479,9 @@ function actionToTool(
         });
         const runAction = async () => {
           const output = await Promise.race([
-            Promise.resolve(executeAction(input, actionContext)),
+            host.insideTurn
+              ? host.insideTurn(async () => executeAction(input, actionContext))
+              : Promise.resolve(executeAction(input, actionContext)),
             abortPromise
           ]);
           return prepareActionOutputForModel(output);

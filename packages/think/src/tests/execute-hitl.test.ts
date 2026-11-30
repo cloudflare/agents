@@ -229,6 +229,26 @@ describe("Think HITL — approve/reject paused executions", () => {
     ws.close();
   });
 
+  it("applies a recorded outcome larger than one row to the paused call, whole", async () => {
+    const room = crypto.randomUUID();
+    const { agent, ws, executionId } = await runTurnToPause(room);
+    const result = "x".repeat(1_500_000);
+
+    await agent.recordCodemodeOutcomeForTest(executionId, {
+      status: "completed",
+      executionId,
+      result
+    });
+
+    await waitUntil(async () => {
+      const parts = await agent.executeParts();
+      return (parts[0].output as PausedOutput).status === "completed";
+    });
+    const parts = await agent.executeParts();
+    expect((parts[0].output as { result?: unknown }).result).toBe(result);
+    ws.close();
+  });
+
   it("holds no outcome in memory after a codemode approval", async () => {
     const room = crypto.randomUUID();
     const { agent, ws, executionId } = await runTurnToPause(room);
@@ -531,6 +551,44 @@ describe("Think HITL — approve/reject paused executions", () => {
     ])) as PausedOutput;
     expect(outcome.status).toBe("completed");
     expect(await agent.gatedCallCount()).toBe(1);
+
+    ws.close();
+  });
+
+  it("lists a paused execution among the pending approvals, described by describePausedExecution", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const ws = await connectWS(room);
+    sendChatRequest(ws, "deploy");
+    await waitForDone(ws);
+
+    const [part] = await agent.executeParts();
+    const paused = part.output as PausedOutput;
+    expect(paused.status).toBe("paused");
+
+    const approvals = (await callRpc(ws, "pendingApprovals", [])) as Array<{
+      executionId: string;
+      source: string;
+      descriptor: Record<string, unknown>;
+    }>;
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]).toMatchObject({
+      executionId: paused.executionId,
+      source: "codemode",
+      descriptor: {
+        // Derived from the first pending call, enriched by the agent.
+        action: "tools.deploy",
+        input: { target: "prod" },
+        summary: "Deploy to prod",
+        risk: "high",
+        kind: "durable-pause",
+        toolCallId: part.toolCallId
+      }
+    });
+    // One execution asked for: only that one.
+    expect(
+      await callRpc(ws, "pendingApprovals", ["no-such-execution"])
+    ).toEqual([]);
 
     ws.close();
   });

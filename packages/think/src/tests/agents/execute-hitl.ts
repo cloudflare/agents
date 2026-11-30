@@ -179,6 +179,16 @@ export class ThinkExecuteHitlAgent extends Think {
     this.#codes = codes;
   }
 
+  /** The approval card says what is deployed, and that it is risky. */
+  override describePausedExecution(pending: Array<{ args: unknown }>): {
+    summary: string;
+    risk: "high";
+  } {
+    const target = (pending[0]?.args as { target?: string } | undefined)
+      ?.target;
+    return { summary: `Deploy to ${target}`, risk: "high" };
+  }
+
   override getModel(): LanguageModel {
     return createHitlMockModel(this);
   }

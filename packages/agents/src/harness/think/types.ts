@@ -110,6 +110,12 @@ export type ThinkSubmitOptions = {
    */
   readonly clientTools?: readonly ClientToolSchema[];
   /**
+   * @internal The request body this operation's turn runs with, for a host
+   * that hands it to its own `beforeTurn` (the harness-backed Think's
+   * `continueLastTurn(body)`). Kept on the operation.
+   */
+  readonly body?: Record<string, unknown>;
+  /**
    * For a tool result or an approval: whether to continue the turn once
    * nothing else is awaited. Default `true`. With `false` the answer is
    * recorded and the turn waits for `session.continue()`.
@@ -305,6 +311,12 @@ export type ThinkTurnContext = ThinkHookContext & {
    * messages), for a host that hands it to its own `beforeTurn`.
    */
   readonly body?: Record<string, unknown>;
+  /**
+   * @internal `messages` as the model request would carry them: converted,
+   * with older tool results cut as the harness cuts them. For a host whose
+   * own `beforeTurn` takes model messages.
+   */
+  readonly modelMessages: () => Promise<ModelMessage[]>;
 };
 
 /**
@@ -607,7 +619,9 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
    */
   readonly repairInterruptedToolPart?: (
     part: UIMessage["parts"][number],
-    repaired: UIMessage["parts"][number]
+    repaired: UIMessage["parts"][number],
+    /** The names of the tools the session's client runs. */
+    clientToolNames: ReadonlySet<string>
   ) => UIMessage["parts"][number];
   /**
    * Server tools, which the harness runs itself, one durable call at a

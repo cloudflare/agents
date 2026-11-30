@@ -5971,8 +5971,10 @@ describe("Think — messageConcurrency", () => {
     const request1 = sendChatRequest(ws, [makeUserMessage("First")]);
     const done1 = waitForDoneId(ws, request1, 10000);
     // The second overlaps the first: the agent has it while the first turn
-    // runs.
-    await waitForActiveTurn(agent);
+    // runs. The held stream keeps that turn running, so this wait can't miss
+    // it; its bound covers the turn's start under load (4 s ran out once in
+    // a full run).
+    await waitForActiveTurn(agent, 15_000);
     const request2 = sendChatRequest(ws, [makeUserMessage("Second")]);
     const done2 = waitForDoneId(ws, request2, 10000);
     await waitUntil(
@@ -6789,6 +6791,38 @@ describe("Think — client tools via chat() RPC", () => {
     // The tool call was resolved (not left dangling at input-available).
     expect(result.toolPartStates).toContain("output-available");
     expect(result.toolPartStates).not.toContain("input-available");
+  });
+
+  it("runs the caller's executor for a tool a tab had declared under the same name", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    // A tab's request declares `client_action`: a schema, run by that tab.
+    // The model answers it in text, so nothing waits on the tab.
+    await agent.setTextOnlyMode(true);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    const requestId = sendChatRequest(ws, [makeUserMessage("hello")], {
+      clientTools: [{ name: "client_action", description: "A client tool" }]
+    });
+    await waitForDoneId(ws, requestId, 10000);
+    await settled(agent);
+    await agent.setTextOnlyMode(false);
+
+    // A caller then runs a turn with its own `client_action` and the
+    // function that runs it.
+    const result = await agent.runChatWithClientTools("use client tool", {
+      withExecutor: true
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.done).toBe(true);
+    expect(result.executorCalls).toEqual([
+      {
+        toolName: "client_action",
+        inputJson: JSON.stringify({ action: "do_thing" })
+      }
+    ]);
+    expect(result.toolPartStates).not.toContain("input-available");
+    await closeWS(ws);
   });
 
   it("registers client tools for the turn WITHOUT polluting the persisted registry (recovery safety)", async () => {

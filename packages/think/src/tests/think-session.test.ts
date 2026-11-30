@@ -1979,6 +1979,53 @@ describe("Think — Session integration", () => {
     expect(after.filter((m) => m.id.startsWith("compaction_"))).toHaveLength(1);
   });
 
+  it("does not store the compaction overlay a tab echoes back in its request", async () => {
+    const room = `session-compaction-echo-ws-${crypto.randomUUID()}`;
+    const agent = await freshAgent(room);
+    await agent.enableCompactionForTest();
+    await agent.testChat("Trigger compaction");
+
+    const history = (await agent.getSessionHistoryForTest()) as UIMessage[];
+    const overlay = history.find((m) => m.id.startsWith("compaction_"));
+    expect(overlay).toBeDefined();
+
+    // A tab sends back the transcript it was shown, overlay included, with
+    // a new question.
+    const ws = await connectThinkTestAgentWS(room);
+    try {
+      const done = waitForProtocolMessage(
+        ws,
+        (m) => m.type === "cf_agent_use_chat_response" && m.done === true
+      );
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: crypto.randomUUID(),
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                ...history,
+                {
+                  id: crypto.randomUUID(),
+                  role: "user",
+                  parts: [{ type: "text", text: "and now?" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      await done;
+    } finally {
+      ws.close();
+    }
+
+    expect(await agent.getSessionMessageForTest(overlay!.id)).toBeNull();
+    const after = (await agent.getSessionHistoryForTest()) as UIMessage[];
+    expect(after.filter((m) => m.id.startsWith("compaction_"))).toHaveLength(1);
+  });
+
   it("returns a copy from getMessages", async () => {
     const agent = await freshAgent("session-get-messages-copy");
     await agent.testChat("Hello!");
@@ -4037,6 +4084,29 @@ describe("Think — body persistence", () => {
     expect(lastOption.body).toEqual({ model: "fast", temperature: 0.5 });
   });
 
+  it("a body given to continueLastTurn is that turn's only: the next turn does not inherit it", async () => {
+    const agent = await freshProgrammaticAgent("body-continue-once");
+
+    await agent.testChat("Start");
+    await agent.testContinueLastTurnWithBody({ model: "fast" });
+    await agent.testSaveMessages([
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        parts: [{ type: "text", text: "No body" }]
+      }
+    ]);
+
+    const options = (await agent.getCapturedOptions()) as Array<{
+      body?: Record<string, unknown>;
+    }>;
+    expect(options.map((option) => option.body)).toEqual([
+      undefined,
+      { model: "fast" },
+      undefined
+    ]);
+  });
+
   it("should default to undefined when no body set", async () => {
     const agent = await freshProgrammaticAgent("body-default");
 
@@ -4056,6 +4126,38 @@ describe("Think — body persistence", () => {
 });
 
 describe("Think — chat() over RPC", () => {
+  it("tells a caller that is slow to take its chunks the reply is done before onChatResponse runs", async () => {
+    const agent = await getAgentByName(env.ThinkTestAgent, crypto.randomUUID());
+    expect(await agent.rpcDoneOrderForTest(true)).toEqual([
+      "onDone",
+      "onChatResponse:completed"
+    ]);
+  });
+
+  it("tells the caller the reply is done before onChatResponse runs when chat() brought only a stored message", async () => {
+    const agent = await getAgentByName(env.ThinkTestAgent, crypto.randomUUID());
+    expect(await agent.rpcDoneOrderForTest(true, true)).toEqual([
+      "onDone",
+      "onChatResponse:completed"
+    ]);
+  });
+
+  it.each([
+    ["a new message", false],
+    ["only a stored message", true]
+  ] as const)(
+    "gives the caller what its onDone threw when chat() brought %s",
+    async (_what, storedOnly) => {
+      const agent = await getAgentByName(
+        env.ThinkTestAgent,
+        crypto.randomUUID()
+      );
+      expect(await agent.rpcDoneThrowsForTest(storedOnly)).toBe(
+        "the caller's onDone failed"
+      );
+    }
+  );
+
   it("tells the caller the reply is done before onChatResponse runs", async () => {
     const agent = await getAgentByName(env.ThinkTestAgent, crypto.randomUUID());
     expect(await agent.rpcDoneOrderForTest()).toEqual([
@@ -5912,7 +6014,7 @@ describe("Think — onChatRecovery", () => {
       }
     );
 
-    const scheduled = await agent.triggerFiberRecovery();
+    const scheduled = await agent.triggerFiberRecoveryHeldForTest();
     expect(scheduled.scheduledContinueCount).toBe(1);
     expect(scheduled.scheduledRetryCount).toBe(0);
     await agent.runScheduledRecoveryContinueForTest();

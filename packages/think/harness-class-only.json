@@ -1237,15 +1237,6 @@
   },
   {
     "file": "think-session.test.ts",
-    "test": "Think — error handling > bounds a turn that streams a chunk and stalls on every attempt",
-    "reason": "drives the class's recovery schedule round by round (`testRepeatedStallAfterProgressForTest`) and reads its scheduled work (`scheduledAtEnd`, `rounds`)",
-    "successor": {
-      "file": "chat-recovery-public.test.ts",
-      "test": "chat recovery, through public behaviour > the recovery budget > gives a stalled turn up at stall maxAttempts + 1 even when every attempt makes progress"
-    }
-  },
-  {
-    "file": "think-session.test.ts",
     "test": "Think — error handling > keeps an incident given up when the recovered turn that gave up returns",
     "reason": "the same fixture as 'bounds a turn that streams a chunk and stalls on every attempt', reading the class's incident records (`statuses`) and scheduled work (`scheduledAtEnd`)",
     "successor": {
@@ -2079,132 +2070,6 @@
     }
   },
   {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > parks for approval without running the side effect",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > lists an approval-gated call with its descriptor, and runs it once on approve"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > lists the parked action via pendingApprovals with its descriptor",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > lists an approval-gated call with its descriptor, and runs it once on approve"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > runs the action exactly once on approve and clears the pending row",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > lists an approval-gated call with its descriptor, and runs it once on approve"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > rejects without running the action and clears the pending row",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > parks a durable-pause call for approval, and reports a rejection without running it"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > errors on a second approve and never double-executes (claim-by-delete)",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > answers both racing decisions with what the harness applied"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > errors on approve-after-reject",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > answers both racing decisions with what the harness applied"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > picks a single winner under concurrent approves",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > answers both racing decisions with what the harness applied"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > parks when the approval predicate returns true",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > lists an approval-gated call with its descriptor, and runs it once on approve"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > does not double-execute across a duplicate approve when idempotency-keyed",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > answers both racing decisions with what the harness applied"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > keeps a parked approval an earlier version stored approvable",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > carries a released durable-pause forward: listed, and run once on approve"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > keeps a resolved pause an earlier version had not written yet",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > carries a released durable-pause forward: listed, and run once on approve"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "paused-output descriptor derivation > derives a codemode descriptor from pending[0]",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > lists the same descriptor after a restart, from the action and its input"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "paused-output descriptor derivation > lets describePausedExecution override codemode descriptor fields",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > lists the same descriptor after a restart, from the action and its input"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "paused-output descriptor derivation > returns undefined for non-paused output",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > lists the same descriptor after a restart, from the action and its input"
-    }
-  },
-  {
     "file": "hooks.test.ts",
     "test": "Think — actions compile into guarded tools > records and replays settled action ledger rows",
     "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`)",
@@ -2332,5 +2197,410 @@
     "test": "Think — actions compile into guarded tools > sweeps expired action ledger rows without deleting fresh rows",
     "reason": "the ledger sweep's internals, run by hand through the class's private `_compileActionTools` / `_sweepApprovals`: which rows a sweep deletes or keeps; the sweep's row bookkeeping; nothing an app sees beyond replay, which the ledger successors cover (the conductor's decision from the class-only ruling, 29 Nov)",
     "mechanicsOnly": true
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > runs a ledgered action with its caller's connection",
+    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` inside a hand-built `agentContext` (`executeEchoActionOnConnectionForTest`)",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > runs a ledgered action with the connection of the tab whose turn called it"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > coalesces same-isolate duplicate action ledger executions",
+    "reason": "runs the echo action's tool twice at once by hand through the class's private `_compileActionTools` (`executeEchoActionToolParallelForTest`)",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > runs a keyed action once when a turn's step calls it twice"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > recovers the turn of a run that is aborted but that no parent cancelled",
+    "reason": "seeds an aborted run in the class's child-run table and reads the class's recovery incident",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > follows a Think child whose reply stalls and is retried, to its result"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > cancelAgentToolRun aborts an in-flight recovery turn and seals the child aborted (#1630)",
+    "reason": "seeds a row in the class's child-run table and runs the class's recovery by hand",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > cancels the child when the caller stops while the parent re-attaches"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > ends a run whose child reset after its recovered turn ended, before the recovery recorded it",
+    "reason": "arms a reset at the class's recovery outcome by hand (`resetBeforeRecoveryOutcomeForTest`) and reads the class's recovery incidents",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > does not run a finished reply again when its child resets after the run ended"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > reconciles a child evicted after a stream error as error, not completed",
+    "reason": "seeds a running row in the class's child-run table after the class's stream error, then reconciles it by hand",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > reads a run whose reply ended in an error as error after its child resets"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > realigns a cold live counter when re-attaching after the last stored chunk",
+    "reason": "the class's child-run stream store by hand (`_agentToolRuns.store`, `_replyStreams`, `liveSequences`): the in-memory live sequence counter after a restart",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > forwards a child's chunks to its parent once each, in order, across a reset and re-attach"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > keeps stored numbering across a re-attach after a chunk too large to store",
+    "reason": "the class's child-run stream store by hand (`_agentToolRuns.store`, `_replyStreams`): the store's own numbering past a chunk it could not store; what a parent sees across a re-attach is held by 'forwards a child's chunks to its parent once each, in order, across a reset and re-attach'",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > forwards a chunk broadcast while a cold re-attach drains",
+    "reason": "the class's child-run stream store by hand (`_agentToolRuns.store`, `_replyStreams`, `liveSequences`): a broadcast racing the store's cold drain",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > forwards a child's chunks to its parent once each, in order, across a reset and re-attach"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > does not continue the turn of a run cancelled before the isolate died, and says why",
+    "reason": "seeds a cancelled row in the class's child-run table and runs the class's chat recovery by hand (`recoverCancelledAgentToolRunForTest`), reading its incident",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > does not run a cancelled run's turn again when its child resets right after the cancel"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > does not retry the turn of a run cancelled before the isolate died, and says why",
+    "reason": "seeds a cancelled row in the class's child-run table and runs the class's chat recovery by hand (`recoverCancelledAgentToolRunForTest`), reading its incident",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > does not run a cancelled run's turn again when its child resets right after the cancel"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > honors Retry-After '7' on a rate limit (inStream: true)",
+    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`, its `_chatRecovery*` schedule rows) after a model error its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: the second attempt starts no sooner than the provider's Retry-After",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'Retry-After' before it tries a 'rate_limit' error again (inStream: true)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > honors Retry-After '7' on a rate limit (inStream: false)",
+    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`, its `_chatRecovery*` schedule rows) after a model error its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: the second attempt starts no sooner than the provider's Retry-After",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'Retry-After' before it tries a 'rate_limit' error again (inStream: false)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > honors 'retry-after' on an error classified transient (inStream: false)",
+    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`, its `_chatRecovery*` schedule rows) after a model error its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: the second attempt starts no sooner than the provider's retry-after",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'retry-after' before it tries a 'transient' error again (inStream: false)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > honors 'retry-after-ms' on an error classified transient (inStream: false)",
+    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`, its `_chatRecovery*` schedule rows) after a model error its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: the second attempt starts no sooner than the provider's retry-after-ms",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'retry-after-ms' before it tries a 'transient' error again (inStream: false)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > honors 'retry-after' on an error classified transient (inStream: true)",
+    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`, its `_chatRecovery*` schedule rows) after a model error its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: the second attempt starts no sooner than the provider's retry-after",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'retry-after' before it tries a 'transient' error again (inStream: true)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > honors 'retry-after-ms' on an error classified transient (inStream: true)",
+    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`, its `_chatRecovery*` schedule rows) after a model error its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: the second attempt starts no sooner than the provider's retry-after-ms",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'retry-after-ms' before it tries a 'transient' error again (inStream: true)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > does not retry an aborted turn under a transient classifier (inStream: false)",
+    "reason": "counts the class's scheduled recovery rows (`_chatRecoveryContinue`/`_chatRecoveryRetry`) and reads its `_chatRecoveryEngine` after an abort its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: a turn the user stopped right before its model failed is not tried again (one model call)",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > does not try a turn the user stopped again when its model then fails with an error classified transient (inStream: false)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > does not retry an aborted turn under a transient classifier (inStream: true)",
+    "reason": "counts the class's scheduled recovery rows (`_chatRecoveryContinue`/`_chatRecoveryRetry`) and reads its `_chatRecoveryEngine` after an abort its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: a turn the user stopped right before its model failed is not tried again (one model call)",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > does not try a turn the user stopped again when its model then fails with an error classified transient (inStream: true)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > persists the settled partial when the recovery budget is exhausted (#1631)",
+    "reason": "seeds the class's interrupted stream and chat-turn fiber rows (`insertInterruptedStream`, `insertInterruptedFiber`) as a stand-in for a reset and runs its fiber recovery by hand (`triggerFiberRecovery`); the released fiber row itself has its upgrade test. The successor cuts the turn with a real reset and asserts what an app sees: once the budget is spent onExhausted is told the partial and the partial is kept",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > the recovery budget > tells onExhausted the turn's root request, a terminal message and the partial, and keeps the partial"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > ends a stalled turn as its stream error when onChatRecovery declines to continue",
+    "reason": "arms the stall through the class's private `_transformInferenceResult` fixture and reads the class's terminal record (`getPendingChatTerminalForTest`) and its scheduled recovery rows (`_chatRecoveryContinue`/`_chatRecoveryRetry`); the successor asserts what an app sees: the caller gets the stream's error, not a note that recovery was declined, onChatRecovery is asked once and the model is not called again",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > gives up a stalled turn when onChatRecovery declines to continue"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > calls onChatRecovery with the live turn's stash when a stall schedules a continuation (#2042)",
+    "reason": "arms the stall through the class's private `_transformInferenceResult` fixture and counts the class's scheduled continuation rows; the successor asserts what an app sees: onChatRecovery is handed the data the live turn stashed",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > onChatRecovery's context > hands onChatRecovery the data the turn stashed"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > routes a stall through the SAME exhaustion path as deploy recovery once the budget is spent — fires onExhausted + delivers terminalMessage, not the raw stall error (#1626)",
+    "reason": "drives the class's recovery engine by hand (`testStallRouteExhaustion`: `_chatRecoveryEngine`, its incident record and the terminal it broadcasts through an override of `broadcast`); the successor stalls a real turn until chatRecovery's attempts are spent and asserts what an app sees: onExhausted once, with max_attempts_exceeded and a terminal message, after both attempts",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > the recovery budget > gives up through onExhausted with max_attempts_exceeded once the attempts are spent"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — Session integration > does not persist a synthetic compaction overlay echoed back at intake (#1984)",
+    "reason": "hands the overlay to the class's private intake (`persistIncomingMessageForTest` -> `_persistIncomingMessage`); the successor has a tab send the overlay back in a real chat request and asserts what an app sees: it is not stored and the session keeps one overlay",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — Session integration > does not store the compaction overlay a tab echoes back in its request"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — chatRecovery > settles the recovery Task when a continuation override accepts no successor",
+    "reason": "the class's recovery calls the app's continueLastTurn() override and ends the recovering submission with what it returns; the harness-backed Think's recovery is the turn's own next attempt and calls no override",
+    "ruledOut": "recovery does not call an overridden continueLastTurn (lead, 28 Nov 22:30, item 3f: kept, with a once-at-start warning naming onChatRecovery and a changeset line; arch ruling (std theme f, 6238): a recovery is the turn's own next attempt)"
+  },
+  {
+    "file": "periphery-modules.test.ts",
+    "test": "ThinkConfigStore > lifts Think's keys out of assistant_config and drops it",
+    "reason": "Pins ThinkConfigStore's lift of the legacy assistant_config rows through Think's private _cfConfig and _migrateLegacyConfigToThinkTable. What an app sees of the lift, that a released row is read at start, is 'lifts legacy rows at startup, before any config read' (unmarked, both configs); the store's own lift is also run on a minimal Durable Object ('ThinkConfigStore on its own Durable Object').",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "periphery-modules.test.ts",
+    "test": "ThinkConfigStore > keeps a think_config value over the legacy one",
+    "reason": "Pins ThinkConfigStore's lift of the legacy assistant_config rows through Think's private _cfConfig and _migrateLegacyConfigToThinkTable. What an app sees of the lift, that a released row is read at start, is 'lifts legacy rows at startup, before any config read' (unmarked, both configs); the store's own lift is also run on a minimal Durable Object ('ThinkConfigStore on its own Durable Object').",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > continues a partial stream with request context from the recovered snapshot",
+    "reason": "seeds the class's interrupted stream and chat-turn fiber rows (`insertInterruptedStream`, `insertInterruptedFiber` with a request-context snapshot) as a stand-in for a reset and runs its fiber recovery by hand (`triggerFiberRecovery`); the released fiber row itself has its upgrade test. The successor cuts a turn with a real reset and asserts what an app sees: the continuation runs with the request's body and client tools",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > onChatRecovery's context after a reset > continues a reset-cut reply with the request's body and client tools"
+    }
+  },
+  {
+    "file": "execute-hitl.test.ts",
+    "test": "Think HITL — approve/reject paused executions > applies a recorded approval whose outcome is past one row",
+    "reason": "also counts the class's private decision runs and in-memory outcomes (`decisionRunCountForTest`, `_decisionOutputs.size`); the successor asserts what an app sees: the paused call ends completed with the whole outcome",
+    "successor": {
+      "file": "execute-hitl.test.ts",
+      "test": "Think HITL — approve/reject paused executions > applies a recorded outcome larger than one row to the paused call, whole"
+    }
+  },
+  {
+    "file": "execute-hitl.test.ts",
+    "test": "Think HITL — approve/reject paused executions > holds no outcome in memory after a codemode approval",
+    "reason": "asserts only that the class's private `_decisionOutputs` map is empty after an approval (memory the class holds); nothing an app sees, and the approval's result is asserted by the file's public approve tests",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > terminalizes a non-transient (application) throw in a recovery callback instead of letting it be swallowed + silently sealed",
+    "reason": "drives the class's scheduled recovery callback by hand (`testRecoveryCallbackError`: `_chatRecoveryEngine` and a seeded incident) and makes it throw an application error; on the harness-backed Think a recovery is the turn's own next attempt, with no separate callback (arch ruling (std theme f, 6238)). The successor asserts what an app sees: an application error while a turn recovers ends it with an error, and the model is asked nothing more",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > ends a stalled turn with an error when onChatRecovery throws"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > terminalizes an ordinary application SQL error",
+    "reason": "drives the class's scheduled recovery callback by hand (`testRecoveryCallbackError`: `_chatRecoveryEngine` and a seeded incident) and makes it throw an application error; on the harness-backed Think a recovery is the turn's own next attempt, with no separate callback (arch ruling (std theme f, 6238)). The successor asserts what an app sees: an application's own SQL error (the runtime's `SQL query failed:` shape) thrown while a turn recovers ends it with that error, once, and the model is asked nothing more",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > ends a stalled turn with an error when onChatRecovery throws an application SQL error"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > honors Retry-After '0' on a rate limit (inStream: true)",
+    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`) after a rate limit whose Retry-After is 0; the successor asserts what an app sees with that header: the turn is tried again after the first backoff step (at least 500 ms, no longer than the backoff) and answered once",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > tries a rate-limited turn again at once when its Retry-After is 0, and answers it once"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > delivers a terminal error when routing into recovery throws",
+    "reason": "injects a failure into the class's private incident write (`_chatRecoveryEngine().beginIncident`) and counts its scheduled recovery rows; the harness-backed Think has no such write (a recovery is the turn's own next attempt), so nothing an app does reaches this path",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > reconciles a client message older than the window by id, without reading the whole path",
+    "reason": "drives the class's private `_reconcileAndPersistIncoming` by hand",
+    "successor": {
+      "file": "hydration-budget.test.ts",
+      "test": "hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > matches a message older than the window by id"
+    }
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > matches an older reply the client holds under another id, storing it once",
+    "reason": "drives the class's private `_reconcileAndPersistIncoming` by hand",
+    "successor": {
+      "file": "hydration-budget.test.ts",
+      "test": "hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > matches an older reply the tab holds under another id, storing it once"
+    }
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > keeps a compacted reply's tool result when the client resends it stale",
+    "reason": "drives the class's private `_reconcileAndPersistIncoming` by hand",
+    "successor": {
+      "file": "hydration-budget.test.ts",
+      "test": "hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > keeps a compacted reply's tool result when the tab resends it stale"
+    }
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > does not let a stale copy take the id of a reply the client also sent",
+    "reason": "drives the class's private `_reconcileAndPersistIncoming` by hand",
+    "successor": {
+      "file": "hydration-budget.test.ts",
+      "test": "hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > does not let a stale copy take the id of a reply the tab also sent"
+    }
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > pairs the oldest reply the lookback reaches",
+    "reason": "drives the class's private `_reconcileAndPersistIncoming` by hand",
+    "successor": {
+      "file": "hydration-budget.test.ts",
+      "test": "hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > pairs the oldest reply the lookback reaches"
+    }
+  },
+  {
+    "file": "agent-tool-rebind-noop.test.ts",
+    "test": "agent-tool rebind: no-op safety on non-child recovery > is a no-op when the facet never ran as an agent-tool child (no table)",
+    "reason": "drives the class's child-run request-id rebind (`_agentToolRuns.rebind`, `store`) by hand",
+    "ruledOut": "R3-identity (arch ruling, 27 Nov; CLOSEOUT 1b): a child's turn is one run keyed `agent-tool:<runId>` that keeps its id across attempts, so the child-run request-id rebind is deleted; the class's rebind goes with the class at the flip"
+  },
+  {
+    "file": "agent-tool-rebind-noop.test.ts",
+    "test": "agent-tool rebind: no-op safety on non-child recovery > does not rewrite a SETTLED child-run row during an unrelated recovery",
+    "reason": "drives the class's child-run request-id rebind (`_agentToolRuns.rebind`, `store`) by hand",
+    "ruledOut": "R3-identity (arch ruling, 27 Nov; CLOSEOUT 1b): a child's turn is one run keyed `agent-tool:<runId>` that keeps its id across attempts, so the child-run request-id rebind is deleted; the class's rebind goes with the class at the flip"
+  },
+  {
+    "file": "agent-tool-rebind-noop.test.ts",
+    "test": "agent-tool rebind: no-op safety on non-child recovery > rebinds only the run whose row names the recovered turn",
+    "reason": "drives the class's child-run request-id rebind (`_agentToolRuns.rebind`, `store`) by hand",
+    "ruledOut": "R3-identity (arch ruling, 27 Nov; CLOSEOUT 1b): a child's turn is one run keyed `agent-tool:<runId>` that keeps its id across attempts, so the child-run request-id rebind is deleted; the class's rebind goes with the class at the flip"
+  },
+  {
+    "file": "agent-tool-rebind-noop.test.ts",
+    "test": "agent-tool rebind: no-op safety on non-child recovery > drops a terminal-only run from suppression once its recovered turn settles",
+    "reason": "reads the class's in-memory chunk-suppression set for terminal-only runs (`_agentToolRuns`)",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "agent-tool-reattach-recovery.test.ts",
+    "test": "agent-tool child re-attach: request_id rebinding across recovery > re-binds the child-run request_id on a CONTINUE recovery so frames stay attributable",
+    "reason": "drives the class's child-run request-id rebind (`_agentToolRuns.store`) by hand; what a parent sees of the child's frames across a reset is held by agent-tools' 'forwards a child's chunks to its parent once each, in order, across a reset and re-attach'",
+    "ruledOut": "R3-identity (arch ruling, 27 Nov; CLOSEOUT 1b): a child's turn is one run keyed `agent-tool:<runId>` that keeps its id across attempts, so the child-run request-id rebind is deleted; the class's rebind goes with the class at the flip"
+  },
+  {
+    "file": "agent-tool-reattach-recovery.test.ts",
+    "test": "agent-tool child re-attach: request_id rebinding across recovery > re-binds the child-run request_id on a RETRY recovery so frames stay attributable",
+    "reason": "drives the class's child-run request-id rebind (`_agentToolRuns.store`) by hand; what a parent sees of the child's frames across a reset is held by agent-tools' 'forwards a child's chunks to its parent once each, in order, across a reset and re-attach'",
+    "ruledOut": "R3-identity (arch ruling, 27 Nov; CLOSEOUT 1b): a child's turn is one run keyed `agent-tool:<runId>` that keeps its id across attempts, so the child-run request-id rebind is deleted; the class's rebind goes with the class at the flip"
+  },
+  {
+    "file": "agent-tool-rebind-noop.test.ts",
+    "test": "chat-turn recovery evidence > does not treat a settled chat-turn fiber row as recoverable (#2363)",
+    "reason": "asks the class's private `_hasRecoverableChatTurn` about a seeded fiber row",
+    "successor": {
+      "file": "upgrade-chat-turn.test.ts",
+      "test": "Think upgraded over a turn a release had finished but for its response hook, 'at the root' > does not answer it again: the owed hook runs once, marked recovered (kept as a fiber run)"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > still forwards every chunk by default",
+    "reason": "injects progress and milestone frames into the child through the class's hand-built seam (`armProgressInjectionForTest`) and replays through the parent's private `_replayAgentToolRuns`",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > eventDelivery: \"terminal\", through a child that reports progress > forwards every chunk of the reply by default, live and on replay"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > replays the child's persisted milestones to a fresh connection",
+    "reason": "injects progress through the class's hand-built seam and persists a milestone by hand (`persistAgentToolMilestoneForTest`), then replays through the parent's private `_replayAgentToolRuns`",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > eventDelivery: \"terminal\", through a child that reports progress > replays the child's milestone to a tab that connects afterwards, under terminal delivery"
+    }
+  },
+  {
+    "file": "eviction-recovery.test.ts",
+    "test": "Think chat recovery after forced Durable Object eviction > startup schedules and executes one continuation from durable state",
+    "reason": "seeds the interrupted turn by hand into the class's own tables (`insertInterruptedStream` into `cf_agents_streams`, `insertInterruptedFiber` with the class's fiber snapshot) and counts the class's `_chatRecoveryContinue` schedule rows; the successor interrupts a real reply by losing its isolate and asserts what an app sees: one onChatRecovery, one model call, the reply continued from its stored partial in the same message",
+    "successor": {
+      "file": "eviction-recovery.test.ts",
+      "test": "Think chat recovery after forced Durable Object eviction > after the isolate is lost mid-reply, the next start continues the reply once, from what was stored"
+    }
   }
 ]

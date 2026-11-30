@@ -53,6 +53,8 @@ import { settleInterruptedPart } from "./message-builder";
 import { transcriptEndsInAnswer } from "./continuation-turn";
 import { TaskCancellation } from "../tasks/replay";
 import { frameText } from "./chat-frames";
+import { ChatStreamStalledError } from "./stall-watchdog";
+import { chunkCarriesContent } from "./recovery-codec";
 import { sendIfOpen } from "./connection";
 import { CHAT_MESSAGE_TYPES } from "./protocol";
 import { responseSource } from "./reply-source";
@@ -251,6 +253,11 @@ export interface ChatOptions {
    * and the other tabs get the transcript.
    */
   readonly transcriptToOrigin?: boolean;
+  /**
+   * What a turn's end says when it was interrupted and the app declined to
+   * continue it, for a host that released its own words for that end.
+   */
+  readonly notContinuedMessage?: string;
 }
 
 /** Whether any tab is connected to the host. */
@@ -549,6 +556,18 @@ const REPLY_CHECKPOINT = "chat:reply";
 class InBandStreamError extends Error {}
 
 /** A stream that sent nothing for the stall timeout. */
+/**
+ * Whether a failure is a stream that stalled: the definition's own
+ * watchdog, or a host's (its error, or the cause of the error it threw).
+ */
+function isStall(error: unknown): boolean {
+  return (
+    error instanceof StreamStalledError ||
+    error instanceof ChatStreamStalledError ||
+    (error instanceof Error && error.cause instanceof ChatStreamStalledError)
+  );
+}
+
 class StreamStalledError extends Error {
   constructor(readonly ms: number) {
     // The released text, which apps show and match on.
@@ -1409,7 +1428,14 @@ export function chatTurnDefinition(
         (step.checkpoint.get(INCIDENT_CHECKPOINT) !== undefined ||
           step.checkpoint.get(FAILED_CHECKPOINT) !== undefined)
       ) {
-        const ended = { incidentId: requestId, requestId };
+        // What the recovery was of (a reply to continue, a question to
+        // answer again), as the released events said. A turn tried again
+        // after it failed before it streamed has no incident: its question
+        // is answered again.
+        const recoveryKind =
+          step.checkpoint.get<ChatRecoveryIncident>(INCIDENT_CHECKPOINT)
+            ?.recoveryKind ?? "retry";
+        const ended = { incidentId: requestId, requestId, recoveryKind };
         if (result.status === "completed") {
           publish("chat:recovery:completed", ended);
         } else if (result.status === "error") {
@@ -1688,7 +1714,10 @@ export function chatTurnDefinition(
         maxAttempts,
         recoveryKind: "continue"
       });
-      // A provider that says how long to wait is believed, up to the cap.
+      // A stalled stream is tried again at once, as released: the budget
+      // bounds it. A provider's failure backs off, and a provider that
+      // says how long to wait is believed, up to the cap.
+      if (isStall(error)) return TaskSettlement.retry(Date.now());
       return TaskSettlement.retry(
         Date.now() +
           chatRecoveryBackoffSeconds(failures, retryAfterSeconds(error)) * 1000
@@ -1807,6 +1836,15 @@ export function chatTurnDefinition(
       const streamedCount =
         (step.checkpoint.get<number>(DISCARDED_CHECKPOINT) ?? 0) +
         stored.length;
+      // Progress is every chunk stored, once the model has sent some of
+      // the reply: chunks that only frame it (a start, a finish) are none
+      // on their own, so attempts that begin a reply and are cut off
+      // before any of it make no progress.
+      const progressCount =
+        (step.checkpoint.get<number>(DISCARDED_CHECKPOINT) ?? 0) +
+        (stored.some((chunk) => chunkCarriesContent(chunk.type))
+          ? stored.length
+          : 0);
       // What this run streamed, not the reply it extends: a tool's result.
       settledWork = stored.some(
         (chunk) =>
@@ -1949,7 +1987,10 @@ export function chatTurnDefinition(
               // child it waits on streamed, run metadata
               // `chat.progressCredit`).
               currentProgress:
-                streamedCount + progressCreditOf(deps, requestId),
+                progressCount + progressCreditOf(deps, requestId),
+              // Work is every chunk streamed, framing included: what the
+              // reply held when the recovery began is not charged to it.
+              currentWork: streamedCount + progressCreditOf(deps, requestId),
               awaitingClientInteraction: awaitsClient,
               now: Date.now(),
               onShouldKeepRecoveringError: (error) =>
@@ -2107,7 +2148,9 @@ export function chatTurnDefinition(
             // The failure the app chose not to recover from, when there
             // was one.
             error:
-              failed?.text ?? "The turn was interrupted and not continued.",
+              failed?.text ??
+              host.options?.notContinuedMessage ??
+              "The turn was interrupted and not continued.",
             gaveUp: true,
             ...kept
           });
