@@ -4416,11 +4416,14 @@ export class ThinkTestAgent extends Think {
    * {@link recoveryIdsForTest}.
    */
   /**
-   * The model's next call goes silent before its first part, and the stall
-   * watchdog is armed: for a turn a test starts itself, over a socket.
+   * The model's next call goes silent after `afterParts` parts, and the
+   * stall watchdog is armed: for a turn a test starts itself, over a socket.
    */
-  async armStallBeforeFirstPartForTest(timeoutMs: number): Promise<void> {
-    this._modelStallForTest = { afterParts: 0, calls: 1 };
+  async armModelStallForTest(
+    afterParts: number,
+    timeoutMs: number
+  ): Promise<void> {
+    this._modelStallForTest = { afterParts, calls: 1 };
     this.chatStreamStallTimeoutMs = timeoutMs;
     this._recoveryCallsForTest = [];
   }

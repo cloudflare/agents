@@ -192,7 +192,30 @@ describe("chat recovery, through public behaviour", () => {
     expect(textOf(messages[1]).length).toBeGreaterThan(0);
   });
 
-  describe("a reply over a socket that stalls before its first chunk", () => {
+  it("asks the question again when the stalled reply held only the model's internal final-answer call", async () => {
+    const agent = await freshAgent("recover-stall-final-answer-only");
+    const result = await agent.testStallRecoveryForTest({
+      afterChunks: 0,
+      timeoutMs: 50,
+      finalAnswerOnly: true
+    });
+
+    expect(result.first.error).toBeUndefined();
+    // Nothing an app keeps had streamed: the hook is handed no partial.
+    expect(result.recoveryCalls).toMatchObject([
+      { attempt: 1, partialText: "" }
+    ]);
+    // One answer, and the internal call is in no stored message.
+    const messages = (await agent.getMessages()) as Stored[];
+    expect(messages.map((message) => message.role)).toEqual([
+      "user",
+      "assistant"
+    ]);
+    expect(textOf(messages[1]).length).toBeGreaterThan(0);
+    expect(JSON.stringify(messages)).not.toContain("think_final_answer");
+  });
+
+  describe("a reply over a socket that stalls", () => {
     async function tab(room: string) {
       const res = await exports.default.fetch(
         `http://example.com/agents/think-test-agent/${room}`,
@@ -203,7 +226,7 @@ describe("chat recovery, through public behaviour", () => {
       ws.accept();
       /** Send a chat request and wait for the frame that ends it. */
       const ask = (body: Record<string, unknown>) =>
-        new Promise<{ error?: boolean }>((resolve) => {
+        new Promise<{ error?: boolean; body?: string }>((resolve) => {
           const id = crypto.randomUUID();
           const onMessage = (event: MessageEvent) => {
             const frame = JSON.parse(String(event.data)) as {
@@ -211,6 +234,7 @@ describe("chat recovery, through public behaviour", () => {
               id?: string;
               done?: boolean;
               error?: boolean;
+              body?: string;
             };
             if (
               frame.type !== "cf_agent_use_chat_response" ||
@@ -233,10 +257,10 @@ describe("chat recovery, through public behaviour", () => {
         });
       return { ws, ask };
     }
-    it("answers the question (#1941)", async () => {
+    it("answers the question when it stalls before its first chunk (#1941)", async () => {
       const room = `recover-stall-first-chunk-ws-${crypto.randomUUID()}`;
       const agent = await getAgentByName(env.ThinkTestAgent, room);
-      await agent.armStallBeforeFirstPartForTest(50);
+      await agent.armModelStallForTest(0, 50);
       const { ws, ask } = await tab(room);
       try {
         const done = await ask({
@@ -261,7 +285,33 @@ describe("chat recovery, through public behaviour", () => {
       }
     });
 
-    it("answers a regeneration on a new branch and keeps the earlier answer (#2028)", async () => {
+    it("tells the tab the stream's error when onChatRecovery declines to continue a stalled reply", async () => {
+      const room = `recover-stall-decline-ws-${crypto.randomUUID()}`;
+      const agent = await getAgentByName(env.ThinkTestAgent, room);
+      await agent.setRecoveryHookForTest({ continue: false });
+      await agent.armModelStallForTest(2, 50);
+      const { ws, ask } = await tab(room);
+      try {
+        const done = await ask({
+          messages: [
+            {
+              id: crypto.randomUUID(),
+              role: "user",
+              parts: [{ type: "text", text: "hello" }]
+            }
+          ]
+        });
+        // The frame that ends the request carries the error and its text:
+        // the stream's own, not a note that recovery was declined.
+        expect(done.error).toBe(true);
+        expect(done.body).toBeTruthy();
+        expect(done.body).not.toContain("declined");
+      } finally {
+        ws.close();
+      }
+    });
+
+    it("answers a regeneration that stalls before its first chunk on a new branch and keeps the earlier answer (#2028)", async () => {
       const room = `recover-stall-first-chunk-regen-${crypto.randomUUID()}`;
       const agent = await getAgentByName(env.ThinkTestAgent, room);
       const { ws, ask } = await tab(room);
@@ -275,7 +325,7 @@ describe("chat recovery, through public behaviour", () => {
         await ask({ messages: [user] });
 
         await agent.setResponse("Second answer.");
-        await agent.armStallBeforeFirstPartForTest(50);
+        await agent.armModelStallForTest(0, 50);
         const done = await ask({
           messages: [user],
           trigger: "regenerate-message"

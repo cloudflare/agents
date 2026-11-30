@@ -974,7 +974,7 @@
     "reason": "the class's detached retry shape (`scheduledRetries: 1`, `scheduledContinues: 0`), with the scheduled recovery run by hand (`runScheduledRecoveryForTest`).",
     "successor": {
       "file": "chat-recovery-public.test.ts",
-      "test": "chat recovery, through public behaviour > a reply over a socket that stalls before its first chunk > answers the question (#1941)"
+      "test": "chat recovery, through public behaviour > a reply over a socket that stalls > answers the question when it stalls before its first chunk (#1941)"
     }
   },
   {
@@ -983,7 +983,7 @@
     "reason": "the class's detached retry shape (`scheduledRetries: 1`, `scheduledContinues: 0`), with the scheduled recovery run by hand.",
     "successor": {
       "file": "chat-recovery-public.test.ts",
-      "test": "chat recovery, through public behaviour > a reply over a socket that stalls before its first chunk > answers a regeneration on a new branch and keeps the earlier answer (#2028)"
+      "test": "chat recovery, through public behaviour > a reply over a socket that stalls > answers a regeneration that stalls before its first chunk on a new branch and keeps the earlier answer (#2028)"
     }
   },
   {
