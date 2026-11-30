@@ -1120,26 +1120,46 @@ describe("think messengers core", () => {
   });
 
   it("delivers an out-of-turn notice on a cold runtime", async () => {
-    const posted: string[] = [];
+    const calls: string[] = [];
+    const host = fakeHost([]);
+    // Persisting history makes `post()` write through the state adapter,
+    // which throws until the Chat SDK instance has been initialized.
+    host.subAgent = (() =>
+      Promise.resolve({
+        listAppend(key: string) {
+          calls.push(`history:${key}`);
+          return Promise.resolve();
+        }
+      })) as unknown as MessengerThinkHost["subAgent"];
+    const adapter = fakeAdapter({
+      initialize() {
+        calls.push("initialize");
+        return Promise.resolve();
+      },
+      postMessage(threadId, message) {
+        calls.push(`post:${String(message)}`);
+        return Promise.resolve({ id: "posted", raw: {}, threadId });
+      }
+    });
+    Object.assign(adapter, { persistMessageHistory: true });
     const runtime = new ThinkMessengerRuntime(
       {
         fake: chatSdkMessenger({
-          adapter: fakeAdapter({
-            postMessage(threadId, message) {
-              posted.push(String(message));
-              return Promise.resolve({ id: "posted", raw: {}, threadId });
-            }
-          }),
+          adapter,
           provider: "fake",
           userName: "fake_bot",
           verifyWebhook: false
         })
       },
-      fakeHost([])
+      host
     );
     const surface = await runtime.resolveDeliverySurface("fake", "fake:thread");
     await surface!.post("hello");
-    expect(posted).toEqual(["hello"]);
+    expect(calls).toEqual([
+      "initialize",
+      "post:hello",
+      "history:msg-history:fake:thread"
+    ]);
   });
 
   describe("streamed replies on adapters without native streaming", () => {
