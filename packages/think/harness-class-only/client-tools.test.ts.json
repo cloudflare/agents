@@ -337,5 +337,14 @@
       "file": "client-tools.test.ts",
       "test": "Think — auto-continuation > reports stable only after the continuation the batch's last result armed has run"
     }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — regeneration > regeneration prompts the model from the parent user message, not the old response (#2028)",
+    "reason": "also reads the parent recorded on the class's reply-stream rows (`getStreamParentsForTest`); the successor asserts what an app sees: the regeneration's prompt is the first one's, and its reply replaces the old one under the same user message",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — regeneration > regeneration prompts the model from the parent user message, and its reply replaces the old one under that message (#2028)"
+    }
   }
 ]

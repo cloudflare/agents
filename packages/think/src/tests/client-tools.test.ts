@@ -5858,51 +5858,74 @@ describe("Think — the continuation turn", () => {
     expect(await stopParkedContinuation(true)).toBe(1);
   });
 
-  it("names the message a continuation is stored in on its chunk frames", async () => {
-    const room = crypto.randomUUID();
-    const agent = await freshAgent(room);
-    // A second tab that only watches: it gets the continuation as a plain
-    // broadcast and draws it from these frames.
-    const { ws } = await connectWS(room);
-    const { ws: watcher } = await connectWS(room);
-    await collectMessages(ws, 3);
-    await collectMessages(watcher, 3);
-    const toolCallId = "tc-named-message";
-    await agent.persistToolCallMessage([
-      makeUserMessage("first"),
-      makeToolMessage(toolCallId, "client_action", "input-available")
-    ]);
-    const frames: Array<Record<string, unknown>> = [];
-    watcher.addEventListener("message", (event: MessageEvent) => {
-      const frame = JSON.parse(event.data as string) as Record<string, unknown>;
-      if (frame.type === "cf_agent_use_chat_response") frames.push(frame);
-    });
+  // One reply is one assistant message (Matt, 30 Nov): the continuation
+  // goes into the reply that asked. The class Think still splits it in two,
+  // which goes with the class.
+  it.skipIf(classThink)(
+    "names the message a continuation is stored in on its chunk frames",
+    async () => {
+      const room = crypto.randomUUID();
+      const agent = await freshAgent(room);
+      // A second tab that only watches: it gets the continuation as a plain
+      // broadcast and draws it from these frames.
+      const { ws } = await connectWS(room);
+      const { ws: watcher } = await connectWS(room);
+      await collectMessages(ws, 3);
+      await collectMessages(watcher, 3);
+      const toolCallId = "tc-named-message";
+      await agent.persistToolCallMessage([
+        makeUserMessage("first"),
+        makeToolMessage(toolCallId, "client_action", "input-available")
+      ]);
+      const frames: Array<Record<string, unknown>> = [];
+      watcher.addEventListener("message", (event: MessageEvent) => {
+        const frame = JSON.parse(event.data as string) as Record<
+          string,
+          unknown
+        >;
+        if (frame.type === "cf_agent_use_chat_response") frames.push(frame);
+      });
 
-    ws.send(
-      JSON.stringify({
-        type: MSG_TOOL_RESULT,
-        toolCallId,
-        toolName: "client_action",
-        output: "result",
-        autoContinue: true
-      })
-    );
-    await waitUntil(() => frames.some((frame) => frame.done === true));
+      ws.send(
+        JSON.stringify({
+          type: MSG_TOOL_RESULT,
+          toolCallId,
+          toolName: "client_action",
+          output: "result",
+          autoContinue: true
+        })
+      );
+      await waitUntil(() => frames.some((frame) => frame.done === true));
 
-    const stored = (await agent.getMessages()) as UIMessage[];
-    expect(stored).toHaveLength(3);
-    const chunks = frames.filter(
-      (frame) => frame.done !== true && frame.body !== ""
-    );
-    expect(chunks.length).toBeGreaterThan(0);
-    // Think stores the continuation as a message of its own, and says so.
-    for (const chunk of chunks) {
-      expect(chunk.continuation).toBe(true);
-      expect(chunk.messageId).toBe(stored[2].id);
+      const stored = (await agent.getMessages()) as UIMessage[];
+      // The reply that held the tool call holds the continuation too.
+      expect(stored.map((message) => message.role)).toEqual([
+        "user",
+        "assistant"
+      ]);
+      expect(
+        stored[1].parts.some(
+          (part) => (part as { toolCallId?: string }).toolCallId === toolCallId
+        )
+      ).toBe(true);
+      expect(
+        stored[1].parts.some(
+          (part) => part.type === "text" && part.text.length > 0
+        )
+      ).toBe(true);
+      const chunks = frames.filter(
+        (frame) => frame.done !== true && frame.body !== ""
+      );
+      expect(chunks.length).toBeGreaterThan(0);
+      // Every chunk says it continues a reply, and names that message.
+      for (const chunk of chunks) {
+        expect(chunk.continuation).toBe(true);
+        expect(chunk.messageId).toBe(stored[1].id);
+      }
+      await closeWS(ws);
+      await closeWS(watcher);
     }
-    await closeWS(ws);
-    await closeWS(watcher);
-  });
+  );
 
   it("a result for a call the reply already answered past does not continue it", async () => {
     const room = crypto.randomUUID();
@@ -6788,6 +6811,43 @@ describe("Think — regeneration", () => {
     expect(prompts[1][1].text).toBe("explain monads");
     // Recovery after a restart appends the partial under this parent.
     expect(await agent.getStreamParentsForTest()).toEqual([null, userMsg.id]);
+
+    await closeWS(ws);
+  });
+
+  // The test above also reads the class's stream rows; this one is what an
+  // app sees.
+  it("regeneration prompts the model from the parent user message, and its reply replaces the old one under that message (#2028)", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+
+    await agent.setTextOnlyMode(true);
+
+    const userMsg = makeUserMessage("explain monads");
+    let donePromise = waitForDone(ws);
+    sendChatRequest(ws, [userMsg]);
+    await donePromise;
+    await settled(agent);
+    const first = (await agent.getMessages()) as UIMessage[];
+    expect(first.map((m) => m.role)).toEqual(["user", "assistant"]);
+
+    donePromise = waitForDone(ws);
+    sendChatRequest(ws, [userMsg], { trigger: "regenerate-message" });
+    await donePromise;
+    await settled(agent);
+
+    const prompts = await agent.getTextOnlyPromptTextsForTest();
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toEqual(prompts[0]);
+    expect(prompts[1].map((m) => m.role)).toEqual(["system", "user"]);
+    expect(prompts[1][1].text).toBe("explain monads");
+    // The new reply answers the same question, in place of the old one.
+    const second = (await agent.getMessages()) as UIMessage[];
+    expect(second.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(second[0].id).toBe(userMsg.id);
+    expect(second[1].id).not.toBe(first[1].id);
 
     await closeWS(ws);
   });
