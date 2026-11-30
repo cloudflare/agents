@@ -14,31 +14,37 @@ Client tools are tools without an `execute` function on the server — they only
 
 ## Defining Client Tools
 
-On the client, pass `clientTools` to `useAgentChat`:
+On the client, pass the tools to `useAgentChat` as `tools`, and run them in `onToolCall`. The hook sends the schema of each tool that has an `execute` with every request. When the model calls one, `onToolCall` runs it and sends its output back with `addToolOutput`:
 
 ```tsx
 import { useAgent } from "agents/react";
 import { useAgentChat } from "@cloudflare/think/react";
 
+const tools = {
+  getUserTimezone: {
+    description: "Get the user's timezone from their browser",
+    parameters: { type: "object" as const, properties: {} },
+    execute: async () => Intl.DateTimeFormat().resolvedOptions().timeZone
+  },
+  getClipboard: {
+    description: "Read text from the user's clipboard",
+    parameters: { type: "object" as const, properties: {} },
+    execute: async () => navigator.clipboard.readText()
+  }
+};
+
 function Chat() {
   const agent = useAgent({ agent: "MyAgent" });
   const { messages, sendMessage } = useAgentChat({
     agent,
-    clientTools: {
-      getUserTimezone: {
-        description: "Get the user's timezone from their browser",
-        parameters: {},
-        execute: async () => {
-          return Intl.DateTimeFormat().resolvedOptions().timeZone;
-        }
-      },
-      getClipboard: {
-        description: "Read text from the user's clipboard",
-        parameters: {},
-        execute: async () => {
-          return navigator.clipboard.readText();
-        }
-      }
+    tools,
+    onToolCall: async ({ toolCall, addToolOutput }) => {
+      const tool = tools[toolCall.toolName as keyof typeof tools];
+      if (!tool) return;
+      addToolOutput({
+        toolCallId: toolCall.toolCallId,
+        output: await tool.execute()
+      });
     }
   });
 
@@ -46,7 +52,7 @@ function Chat() {
 }
 ```
 
-The `parameters` field is a JSON Schema object describing the tool's input. The `execute` function runs in the browser.
+The `parameters` field is a JSON Schema object describing the tool's input. A tool without an `execute` is not sent, so the model cannot call it. `useAgentChat` does not run `execute` by itself: without an `onToolCall` that answers the call, the turn waits for a result.
 
 ## Client Tools over the Sub-Agent RPC `chat()` Path
 
@@ -125,19 +131,34 @@ When `needsApproval` returns `true`:
 
 ### Handling approvals on the client
 
-`useAgentChat` provides approval helpers:
+A tool call that waits for approval is a tool part in the `approval-requested` state. Render your approval UI from it, and answer with `addToolApprovalResponse`, passing the part's approval id:
 
 ```tsx
-const { messages, sendMessage, addToolResult } = useAgentChat({
-  agent,
-  onToolCall: ({ toolCall }) => {
-    // Auto-approve safe tools
-    if (toolCall.toolName === "read") {
-      return { approve: true };
-    }
-    // Others go through the UI approval flow
-  }
+const { messages, sendMessage, addToolApprovalResponse } = useAgentChat({
+  agent
 });
+
+// In the render of a tool part:
+if (part.state === "approval-requested") {
+  return (
+    <>
+      <button
+        onClick={() =>
+          addToolApprovalResponse({ id: part.approval.id, approved: true })
+        }
+      >
+        Approve
+      </button>
+      <button
+        onClick={() =>
+          addToolApprovalResponse({ id: part.approval.id, approved: false })
+        }
+      >
+        Deny
+      </button>
+    </>
+  );
+}
 ```
 
 See [Client Tools Continuation](https://github.com/cloudflare/agents/blob/main/docs/agents/client-tools-continuation.md) for the full protocol reference.
