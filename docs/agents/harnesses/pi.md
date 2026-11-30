@@ -416,11 +416,11 @@ open: () => ({
 });
 ```
 
-| Value            | What callers see                                                                                                                                            |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Value            | What callers see                                                                                                                                                                   |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `keep` (default) | The inputs stay queued, the conversation is idle, and their `wait()` keeps waiting. The next submission runs them first, in order. So does the next `reset()`, in the new context. |
-| `continue`       | Their `wait()` returns their results as usual. If the cause persists, such as a missing model, each queued input fails in its own run.                      |
-| `withdraw`       | Their `wait()` returns `{ status: "unanswered", reason: "run_failed" }`.                                                                                    |
+| `continue`       | Their `wait()` returns their results as usual. If the cause persists, such as a missing model, each queued input fails in its own run.                                             |
+| `withdraw`       | Their `wait()` returns `{ status: "unanswered", reason: "run_failed" }`.                                                                                                           |
 
 With `keep`, the kept inputs are not work to Pi: its `wake()` counts tasks, not queued inputs. The wake job completes, and the object can hibernate until the next submission or `reset()`. Pass a `Context` with a deadline or abort signal to `wait()` if a caller should not wait that long. To withdraw a kept input, abort that submission, which settles it `unanswered` with reason `aborted`. Aborting the conversation stops it whole, which withdraws every kept input too, apart from those submitted with `onAbort: "keep"`.
 

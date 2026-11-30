@@ -18,11 +18,13 @@ import {
 import { createModels } from "@earendil-works/pi-ai/models";
 import { num, obj } from "@earendil-works/pi-schema";
 import {
+  configure,
   createRegistry,
-  Harness,
   type Extension,
+  type SubmissionId,
   type ToolRegistration
 } from "@earendil-works/pi-durable";
+import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { DurableObject } from "cloudflare:workers";
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
@@ -93,7 +95,7 @@ export class PiProbe extends DurableObject<Env> {
   readonly browser = new Browser({ provider: browserRun(this.env.BROWSER) });
   readonly registry = createRegistry();
   readonly harness = new PiHarness({
-    harness: ({ storage, context, onWake }) => {
+    open: () => {
       this.registry.install(this.#tools());
       this.registry.install({
         name: "browser",
@@ -107,20 +109,20 @@ export class PiProbe extends DurableObject<Env> {
       );
       const models = createModels();
       models.setProvider(this.#real ? this.#ai.provider : this.#faux.provider);
-      return Harness.open(
-        storage,
-        {
-          models,
-          registry: this.registry,
-          onWake,
-          onReport: (report) =>
-            console.warn("pi report", report.kind, String(report.error))
-        },
-        context
-      );
-    },
-    defaults: {
-      model: this.#real ? this.#ai(REAL_MODEL) : this.#faux.getModel()
+      const model = this.#real ? this.#ai(REAL_MODEL) : this.#faux.getModel();
+      return {
+        models,
+        registry: this.registry,
+        // The root conversation starts on the probe's model.
+        conversationCreated: (tx, conversation) =>
+          conversation.owner === undefined && conversation.parent === undefined
+            ? configure(tx, conversation.id, {
+                model: { provider: model.provider, modelId: model.id }
+              })
+            : undefined,
+        onReport: (report) =>
+          console.warn("pi report", report.kind, String(report.error))
+      };
     }
   });
   readonly lifecycle = Lifecycle.install(this)
@@ -198,20 +200,38 @@ export class PiProbe extends DurableObject<Env> {
     };
   }
 
+  /** Submit to the root conversation; the operation id is pi's submission id. */
   async probeSubmit(text: string) {
-    return this.harness.submit(text);
+    const root = await (await this.harness.pi()).root(BG);
+    const submission = await this.harness.admit(() =>
+      root.submit({ type: "input", content: text, whenBusy: "followUp" }, BG)
+    );
+    return { operationId: String(submission.id) };
   }
   async probeWait(operationId: string) {
-    return this.harness.wait(operationId);
+    const pi = await this.harness.pi();
+    const submission = await pi.submission(
+      Number(operationId) as SubmissionId,
+      BG
+    );
+    if (!submission) return { status: "unanswered", reason: "not_found" };
+    const settled = await submission.wait(BG);
+    if (settled.status === "unanswered") {
+      return { status: "unanswered", reason: settled.reason };
+    }
+    if (settled.type === "write") return { status: "done" };
+    const answer = await pi.commit((tx) => tx.entry(settled.answer), BG);
+    return { status: "done", text: textOf(answer?.model?.[0]?.content ?? "") };
   }
   async probeRelease() {
     await this.ctx.storage.put(RELEASE_KEY, true);
   }
   async probeState() {
     return {
-      pending: (await this.harness.pending()).length,
+      pending: (await (await this.harness.pi()).inspect(BG)).submissions.length,
       alarm: await this.ctx.storage.getAlarm(),
-      entries: (await this.harness.messages()).length
+      entries: (await (await (await this.harness.pi()).root(BG)).context(BG))
+        .entries.length
     };
   }
   async probeAlarm() {

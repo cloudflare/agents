@@ -15,6 +15,7 @@
     "@ai-sdk/openai": "^4.0.0",
     "@cloudflare/ai-chat": "*",
     "@cloudflare/think": "*",
+    "@earendil-works/chord": "~1.7.0",
     "@earendil-works/pi-ai": "~1.7.0",
     "@earendil-works/pi-codemode": "~1.7.0",
     "@earendil-works/pi-durable": "~1.7.0",
