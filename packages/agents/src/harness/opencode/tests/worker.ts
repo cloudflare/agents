@@ -292,6 +292,30 @@ export class TablePrefixTestObject extends DurableObject<Cloudflare.Env> {
     return this.ctx.storage.sql.exec(statement).toArray();
   }
 
+  /**
+   * Try to set and then delete the alarm through the prefixed view. Returns
+   * each call's error and the alarm the real storage has afterwards.
+   */
+  async engineAlarm(host: number, engine: number) {
+    await this.ctx.storage.setAlarm(host);
+    const attempt = (call: () => Promise<void>) =>
+      call().then(
+        () => undefined,
+        (error: unknown) =>
+          error instanceof Error ? `${error.name}: ${error.message}` : "?"
+      );
+    const result = {
+      set: await attempt(() => this.#prefixed.setAlarm(engine)),
+      delete: await attempt(() => this.#prefixed.deleteAlarm()),
+      alarm: await this.ctx.storage.getAlarm()
+    };
+    await this.ctx.storage.deleteAlarm();
+    return result;
+  }
+
+  /** `setAlarm` needs a handler; nothing here is scheduled to fire. */
+  async alarm(): Promise<void> {}
+
   /** Every table and index, by its real name. */
   objects(): string[] {
     return this.raw(

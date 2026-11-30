@@ -141,7 +141,17 @@ export function createAI(settings: AISettings): AI {
       const sdk = await ctx.aisdk.hook(
         "sdk",
         (event) => {
-          event.sdk = { provider: CLOUDFLARE_PROVIDER_ID };
+          // OpenCode asks the SDK for a model only when no `language` hook
+          // made one; this plugin's always does or throws, so this is a
+          // defect, named instead of a `languageModel is not a function`.
+          event.sdk = {
+            provider: CLOUDFLARE_PROVIDER_ID,
+            languageModel(id: string): never {
+              throw new Error(
+                `agents/models/opencode: no language model was made for ${JSON.stringify(id)}; the plugin's language hook did not run`
+              );
+            }
+          };
         },
         { providerID }
       );

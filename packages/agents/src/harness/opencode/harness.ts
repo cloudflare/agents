@@ -103,7 +103,8 @@ export type OpenCodeHarnessContext = {
   /**
    * This object's storage, with OpenCode's tables moved under the
    * `opencode_` prefix so they cannot collide with the SDK's or the host's.
-   * Pass it as `OpenCodeWorkerd.create({ storage })`.
+   * Its `setAlarm` and `deleteAlarm` reject: the object's alarm runs the
+   * harness's wake jobs. Pass it as `OpenCodeWorkerd.create({ storage })`.
    */
   readonly storage: DurableObjectStorage;
 };
