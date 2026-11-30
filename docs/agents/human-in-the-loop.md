@@ -168,17 +168,24 @@ const approval = await this.waitForApproval(step, {
 });
 ```
 
-If the timeout expires, the workflow continues without approval data. Handle this case:
+If the timeout expires, `waitForApproval()` throws (the underlying `step.waitForEvent()` raises a timeout error) instead of returning. A successful approval that was sent without metadata resolves to `undefined`, so do not use the return value to detect a timeout. Catch the error to handle it:
 
 ```typescript
-const approval = await this.waitForApproval<{ approvedBy: string }>(step, {
-  timeout: "24 hours"
-});
+import { WorkflowRejectedError } from "agents/workflows";
 
-if (!approval) {
+try {
+  const approval = await this.waitForApproval<{ approvedBy: string }>(step, {
+    timeout: "24 hours"
+  });
+  // Approved. `approval` is undefined if approveWorkflow() had no metadata.
+  console.log(`Approved by: ${approval?.approvedBy ?? "unknown"}`);
+} catch (error) {
+  if (error instanceof WorkflowRejectedError) {
+    throw error; // Explicitly rejected
+  }
   // Timeout expired - escalate or auto-reject
   await step.reportError("Approval timeout - escalating to manager");
-  throw new Error("Approval timeout");
+  throw error;
 }
 ```
 
