@@ -187,5 +187,11 @@
       "file": "hooks.test.ts",
       "test": "Think — actions compile into guarded tools > sweeps expired ledger rows at start: an expired key runs again, a fresh row stays"
     }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > keeps a running action's claim through a sweep, however old",
+    "reason": "Class mechanics: runs the class's sweep by hand (`sweepActionLedgerForTest`, its private `_sweepApprovals`) while running the echo action's tool by hand (`_compileActionTools`). An app cannot reach the case: both hosts sweep the ledger only at start (think.ts onStart, harness/think.ts start), before any action of that isolate can run. The sweep at start has its public test, 'sweeps expired ledger rows at start: an expired key runs again, a fresh row stays'.",
+    "mechanicsOnly": true
   }
 ]
