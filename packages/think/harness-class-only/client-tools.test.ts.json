@@ -250,5 +250,14 @@
       "file": "client-tools.test.ts",
       "test": "Think — client tools via chat() RPC > offers a later turn none of the client tools an RPC chat() brought for its own turn"
     }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — messageConcurrency > stores a request's tools when its turn starts, not while it waits in the queue",
+    "reason": "reads the class's stored client tools (`_turns.lastClientTools`, `getCapturedClientTools`) while a request waits in the queue",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — messageConcurrency > offers a server turn the running request's tools, not those of a request cancelled in the queue"
+    }
   }
 ]

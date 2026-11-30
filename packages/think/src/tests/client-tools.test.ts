@@ -6410,6 +6410,55 @@ describe("Think — messageConcurrency", () => {
     await closeWS(ws);
   });
 
+  it("offers a server turn the running request's tools, not those of a request cancelled in the queue", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+
+    // The first turn's stream is held, so it runs until the test lets it go.
+    await agent.setSlowStreamMode(true, 10, 3);
+    await agent.holdSlowStreamForTest();
+    onTestFinished(() => agent.releaseSlowStreamForTest());
+    const request1 = sendChatRequest(ws, [makeUserMessage("First")], {
+      clientTools: [{ name: "first_tool", description: "From request 1" }]
+    });
+    const done1 = waitForDoneId(ws, request1, 10000);
+    await waitForActiveTurn(agent);
+
+    // A second request with other tools waits in the queue, and is
+    // cancelled there, so it never runs.
+    const request2 = sendChatRequest(ws, [makeUserMessage("Second")], {
+      clientTools: [{ name: "second_tool", description: "From request 2" }]
+    });
+    const done2 = waitForDoneId(ws, request2, 10000);
+    await waitUntil(
+      async () =>
+        (await agent.receivedMessageCountForTest(
+          "cf_agent_use_chat_request"
+        )) >= 2,
+      5000,
+      10
+    );
+    ws.send(
+      JSON.stringify({ type: "cf_agent_chat_request_cancel", id: request2 })
+    );
+    await handled(agent, "cf_agent_chat_request_cancel");
+    await agent.releaseSlowStreamForTest();
+    await done1;
+    expect((await done2).at(-1)?.outcome).toBe("aborted");
+    await settled(agent);
+
+    // A server turn after it is offered the tools of the request that ran.
+    await agent.setSlowStreamMode(false);
+    await agent.setTextOnlyMode(true);
+    await agent.saveMessagesForTest("from the server");
+    const offered = await agent.getLastTurnToolNames();
+    expect(offered).toContain("first_tool");
+    expect(offered).not.toContain("second_tool");
+    await closeWS(ws);
+  });
+
   it("stores a request's tools when its turn starts, not while it waits in the queue", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
