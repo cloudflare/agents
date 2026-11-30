@@ -30,6 +30,10 @@ import {
   isTaskSuspension
 } from "../../tasks/replay";
 import { Tasks } from "../../tasks/tasks";
+// What a request that would end in an assistant message ends in instead
+// (a partial reply being continued is a prefill, which some providers
+// reject or restart from): the chat module's one message, for every host.
+import { CONTINUE_CHECKPOINT_PROMPT } from "../../chat/continue-checkpoint";
 import { MAX_FRAMEWORK_METADATA_BYTES } from "../../tasks/serialization";
 import { hasTable } from "../../lifecycle/schema";
 import type {
@@ -3817,7 +3821,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       config.messages === undefined &&
       messages.at(-1)?.role === "assistant"
     ) {
-      messages.push({ role: "user", content: CONTINUE_PROMPT });
+      messages.push({ role: "user", content: CONTINUE_CHECKPOINT_PROMPT });
     }
     let modelError: unknown;
     const result = streamText({
@@ -5896,16 +5900,8 @@ function withReminder(
       // After a partial reply the reminder rides on the continue prompt.
       parts:
         last?.role === "assistant"
-          ? [{ type: "text" as const, text: CONTINUE_PROMPT }, part]
+          ? [{ type: "text" as const, text: CONTINUE_CHECKPOINT_PROMPT }, part]
           : [part]
     }
   ];
 }
-
-/**
- * What a request that would end in an assistant message ends in instead: a
- * partial reply being continued is a prefill, which some providers reject.
- * It shapes the request only; nothing is stored.
- */
-const CONTINUE_PROMPT =
-  "Continue your previous response from exactly where it left off. Do not repeat any of it.";
