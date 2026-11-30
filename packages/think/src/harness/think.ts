@@ -3180,21 +3180,45 @@ export class Think<
         console.error("[Think] chat callback failed", error);
       });
     };
+    // As for a turn with a new message: the caller hears the reply is
+    // done after its last chunk and before the turn-end hook runs, and its
+    // `onDone` is not waited for there.
+    let doneSent = false;
+    let finished: Promise<void> = Promise.resolve();
     const unsubscribe = session.subscribe((event) => {
       if (event.type === "chunk" && event.operationId === operationId) {
         deliver(() => callbacks.onEvent(JSON.stringify(event.chunk)));
       }
+      if (
+        event.type === "operation" &&
+        event.status.operationId === operationId &&
+        event.status.status === "done" &&
+        !doneSent
+      ) {
+        doneSent = true;
+        deliver(() => {
+          finished = Promise.resolve()
+            .then(() => callbacks.onDone())
+            .catch((error: unknown) => {
+              console.error("[Think] chat callback failed", error);
+            });
+        });
+      }
     });
+    this.harness.trackChatDelivery(session.id, operationId, () => delivered);
     try {
       const receipt = await this.#replyAgain(operationId);
       deliver(() => callbacks.onStart?.({ operationId: receipt.operationId }));
       const result = await session.wait(receipt.operationId);
       unsubscribe();
       await delivered;
-      if (result.status === "done") await callbacks.onDone();
-      else await callbacks.onError(result.reason ?? "unanswered");
+      await finished;
+      if (result.status === "done") {
+        if (!doneSent) await callbacks.onDone();
+      } else await callbacks.onError(result.reason ?? "unanswered");
     } finally {
       unsubscribe();
+      this.harness.trackChatDelivery(session.id, operationId, undefined);
     }
   }
 

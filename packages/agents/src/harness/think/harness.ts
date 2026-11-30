@@ -5644,6 +5644,8 @@ export class ThinkSession implements HarnessSession {
     // The caller hears the reply is done when the operation reports it,
     // after its last chunk and before the host's turn-end hook runs.
     let doneSent = false;
+    /** The caller's `onDone`, once called: settled before `chat` returns. */
+    let finished: Promise<void> = Promise.resolve();
     const unsubscribe = this.subscribe((event) => {
       if (event.type === "chunk" && event.operationId === operationId) {
         deliver(() => callback.onEvent(JSON.stringify(event.chunk)));
@@ -5655,7 +5657,16 @@ export class ThinkSession implements HarnessSession {
         !doneSent
       ) {
         doneSent = true;
-        deliver(() => callback.onDone());
+        // Called after the last chunk was taken, and before the turn-end
+        // hook. What it returns is not waited for there: a caller may wait
+        // for this very operation in it, which ends only after that hook.
+        deliver(() => {
+          finished = Promise.resolve()
+            .then(() => callback.onDone())
+            .catch((error: unknown) => {
+              console.error("ThinkHarness chat callback failed", error);
+            });
+        });
       }
     });
     try {
@@ -5676,6 +5687,7 @@ export class ThinkSession implements HarnessSession {
       const result = await this.wait(receipt.operationId);
       unsubscribe();
       await delivered;
+      await finished;
       if (result.status === "done") {
         if (!doneSent) await callback.onDone();
       } else await callback.onError(result.reason ?? "unanswered");

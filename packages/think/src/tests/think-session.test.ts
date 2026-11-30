@@ -4134,6 +4134,14 @@ describe("Think — chat() over RPC", () => {
     ]);
   });
 
+  it("tells the caller the reply is done before onChatResponse runs when chat() brought only a stored message", async () => {
+    const agent = await getAgentByName(env.ThinkTestAgent, crypto.randomUUID());
+    expect(await agent.rpcDoneOrderForTest(true, true)).toEqual([
+      "onDone",
+      "onChatResponse:completed"
+    ]);
+  });
+
   it("tells the caller the reply is done before onChatResponse runs", async () => {
     const agent = await getAgentByName(env.ThinkTestAgent, crypto.randomUUID());
     expect(await agent.rpcDoneOrderForTest()).toEqual([

@@ -7167,7 +7167,18 @@ export class ThinkTestAgent extends Think {
   }
 
   /** The order a `chat()` caller hears `onDone` and the app `onChatResponse`. */
-  async rpcDoneOrderForTest(slowEvents = false): Promise<string[]> {
+  async rpcDoneOrderForTest(
+    slowEvents = false,
+    storedOnly = false
+  ): Promise<string[]> {
+    // `storedOnly`: the message is in the transcript already, so `chat()`
+    // adds nothing and streams a new reply over the history as it stands.
+    const stored = {
+      id: "u-stored-already",
+      role: "user" as const,
+      parts: [{ type: "text" as const, text: "hi" }]
+    };
+    if (storedOnly) await this.addMessages([stored]);
     const order: string[] = [];
     const self = this as unknown as {
       onChatResponse(result: ChatResponseResult): unknown;
@@ -7177,7 +7188,7 @@ export class ThinkTestAgent extends Think {
       order.push(`onChatResponse:${result.status}`);
     };
     try {
-      await this.chat("hi", {
+      await this.chat(storedOnly ? [stored] : "hi", {
         onStart() {},
         // A caller still taking a chunk when the turn ends: its callback
         // returns a promise that settles many ticks later.

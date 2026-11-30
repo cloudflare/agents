@@ -833,6 +833,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         kv.put(AFTER_KEY, "returned");
       },
       onTurnEnd: ({ status }) => {
+        this.turnEndProbe?.();
         const ended = this.ctx.storage.kv.get<string[]>(ENDED_KEY) ?? [];
         this.ctx.storage.kv.put(ENDED_KEY, [...ended, status]);
       }
@@ -2222,6 +2223,41 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       options
     );
     return { types, end };
+  }
+
+  /** Called when a turn-end hook runs, while a test watches the order. */
+  turnEndProbe: (() => void) | undefined;
+
+  /**
+   * Think's chat() with an `onDone` that waits for the operation it
+   * completes and reads its result: what it read, and the order of the
+   * caller's `onDone` and the host's turn-end hook.
+   */
+  async chatWaitingInDone(
+    text: string
+  ): Promise<{ read: string; order: string[] }> {
+    const order: string[] = [];
+    this.turnEndProbe = () => order.push("turn-end");
+    let operationId = "";
+    let read = "";
+    try {
+      await this.harness.session().chat(text, {
+        onStart: (started) => {
+          operationId = started.operationId;
+        },
+        onEvent: () => {},
+        onDone: async () => {
+          order.push("onDone");
+          read = (await this.harness.session().wait(operationId)).status;
+        },
+        onError: (error) => {
+          read = `error: ${error}`;
+        }
+      });
+    } finally {
+      this.turnEndProbe = undefined;
+    }
+    return { read, order };
   }
 
   /** Every submission status report so far, as `<id>:<status>`. */

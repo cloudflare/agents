@@ -148,6 +148,16 @@ describe("ThinkHarness turns", () => {
     );
   });
 
+  it("lets a chat() caller wait in onDone for the operation it completes", async () => {
+    const stub = fresh();
+    // The callback waits for its own operation, which ends after the
+    // turn-end hook: the hook must not wait for the callback to return.
+    const { read, order } = await stub.chatWaitingInDone("multiply 2");
+    expect(read).toBe("done");
+    // The caller hears it is done before the host's hook runs.
+    expect(order).toEqual(["onDone", "turn-end"]);
+  });
+
   it("streams an answer to a chat() callback", async () => {
     const stub = fresh();
     const { types, end } = await stub.chatCallback("multiply 2");
