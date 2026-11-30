@@ -997,6 +997,18 @@ export type MockModelCallOptions = {
   }>;
 };
 
+/** The tools a model call's prompt names, in its tool-call and tool-result parts. */
+function promptToolNamesForTest(callOptions: MockModelCallOptions): string[] {
+  return (callOptions.prompt ?? []).flatMap((message) =>
+    typeof message.content === "string"
+      ? []
+      : (message.content ?? []).flatMap((part) => {
+          const name = (part as { toolName?: unknown }).toolName;
+          return typeof name === "string" ? [name] : [];
+        })
+  );
+}
+
 /** A model call's prompt as `role: text` lines, for prompt assertions. */
 function promptLinesForTest(callOptions: MockModelCallOptions): string[] {
   return (callOptions.prompt ?? []).map((message) => {
@@ -4012,6 +4024,13 @@ export class ThinkTestAgent extends Think {
   /** Each model call's prompt as `role: text` lines, oldest first. */
   async getModelPromptsForTest(): Promise<string[][]> {
     return this._modelPromptsForTest;
+  }
+
+  private _modelPromptToolNamesForTest: string[][] = [];
+
+  /** The tools each model call's prompt names, oldest call first. */
+  async getModelPromptToolNamesForTest(): Promise<string[][]> {
+    return this._modelPromptToolNamesForTest;
   }
 
   async getBeforeStepLog(): Promise<
@@ -7939,6 +7958,9 @@ export class ThinkTestAgent extends Think {
     return createMockModel(
       (callOptions) => {
         this._modelPromptsForTest.push(promptLinesForTest(callOptions));
+        this._modelPromptToolNamesForTest.push(
+          promptToolNamesForTest(callOptions)
+        );
         return this._response;
       },
       {

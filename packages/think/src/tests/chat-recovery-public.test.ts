@@ -212,9 +212,12 @@ describe("chat recovery, through public behaviour", () => {
     const prompts = await agent.getModelPromptsForTest();
     expect(prompts.length).toBeGreaterThanOrEqual(2);
     const again = prompts.at(-1) ?? [];
-    expect(again.at(-1)).toMatch(/^user: /);
+    // The same question, word for word, as the first request ended in.
+    expect(again.at(-1)).toBe("user: stall recovery");
+    expect(again.at(-1)).toBe(prompts[0].at(-1));
     expect(again.filter((line) => line.startsWith("assistant: "))).toEqual([]);
-    expect(again.join("\n")).not.toContain("think_final_answer");
+    // And no tool call or result: the internal call is not sent back.
+    expect((await agent.getModelPromptToolNamesForTest()).at(-1)).toEqual([]);
     // One answer, and the internal call is in no stored message.
     const messages = (await agent.getMessages()) as Stored[];
     expect(messages.map((message) => message.role)).toEqual([
