@@ -1113,6 +1113,19 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         return this.#slow(12);
       } else if (text === "slow-short") {
         return this.#slow(2);
+      } else if (
+        text === "transient then gate-safe" &&
+        !this.ctx.storage.kv.get<boolean>(TRANSIENT_THROWN_KEY)
+      ) {
+        // A platform blip on the first call (remembered across a reset):
+        // the turn is tried again, and that attempt calls the held tool.
+        this.ctx.storage.kv.put(TRANSIENT_THROWN_KEY, true);
+        parts = [
+          { type: "stream-start", warnings: [] },
+          { type: "error", error: new Error("Network connection lost.") }
+        ];
+      } else if (text === "transient then gate-safe") {
+        parts = callReply([{ name: "gate_safe" }]);
       } else if (text === "transient once" && !this.#transientThrown) {
         // A platform blip on the first call only: the turn is tried again.
         this.#transientThrown = true;
@@ -2921,6 +2934,7 @@ function downgradeToStore(
 }
 /** The table suffix of the instances the harness composes. */
 const ABANDON_KEY = "test:abandon-recovery";
+const TRANSIENT_THROWN_KEY = "test:transient-thrown";
 const ABANDON_AT_KEY = "test:abandon-at";
 const PREPARE_BLIP_KEY = "test:prepare-blip";
 const FATAL_CLASSIFIER_KEY = "test:fatal-classifier";

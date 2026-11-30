@@ -363,6 +363,11 @@ type LiveRun = {
    * recover), which is not the app declining to continue it.
    */
   abandoned?: boolean;
+  /**
+   * The app answered this attempt's recovery with options that say not to
+   * continue: its decline, whatever an earlier attempt failed with.
+   */
+  declined?: boolean;
   readonly operationId: string;
   /** What the turn's stream holds, earlier attempts' chunks included. */
   partial: UIMessageChunk[];
@@ -2772,7 +2777,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // `onRecovery` chose. It stored the partial itself, with its cut-off
     // tool calls repaired: that reply is kept as it is, and only the turn's
     // stream, which nothing will resume, is dropped.
-    if (result.error === TURN_NOT_CONTINUED || chatRecoveryGaveUp(run)) {
+    if (
+      live.declined ||
+      result.error === TURN_NOT_CONTINUED ||
+      chatRecoveryGaveUp(run)
+    ) {
       const streams = this.#streams.__DO_NOT_USE_WILL_BREAK__sync();
       const streamId = chatTurnStreamId(run.id);
       // The stored partial is named by its stream (the loop may never have
@@ -2814,7 +2823,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // A turn the app declined to continue says so; one recovery gave
         // up on, or the host abandoned, was interrupted.
         reason:
-          result.error === TURN_NOT_CONTINUED && !live.abandoned
+          (live.declined || result.error === TURN_NOT_CONTINUED) &&
+          !live.abandoned
             ? TURN_NOT_CONTINUED
             : "interrupted",
         ...(stored && { messageId: stored.id })
@@ -2951,6 +2961,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           if (decision === "abandon") {
             live.abandoned = true;
             return { continue: false };
+          }
+          if (typeof decision === "object" && decision.continue === false) {
+            live.declined = true;
           }
           return typeof decision === "object" ? decision : undefined;
         },
