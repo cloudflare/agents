@@ -526,6 +526,13 @@ export interface TurnConfig {
     typeof streamText
   >[0]["experimental_transform"];
   /**
+   * Called by the AI SDK when this turn's `streamText` hits an error. Set it
+   * to replace the SDK default, which `console.error`s the raw error; for
+   * provider failures that includes the full request body (prompt, messages,
+   * tools). The turn still fails and reaches `onChatError`.
+   */
+  onError?: Parameters<typeof streamText>[0]["onError"];
+  /**
    * Repairs tool calls that the AI SDK cannot parse or validate before tool
    * execution. The returned tool call is parsed and validated again. Configure
    * this function from a Think subclass; sandboxed extensions cannot send

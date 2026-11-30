@@ -390,6 +390,8 @@ export function createInferenceInvocation(
     // can inspect/rewrite the stream (e.g. emit `source` parts derived from
     // tool results) without owning the stream pipeline themselves.
     experimental_transform: config.experimental_transform,
+    // Unset keeps the AI SDK default, which logs the raw error.
+    onError: config.onError,
     // `experimental_repairToolCall` is the common option name across AI SDK
     // v6 and v7. TurnConfig exposes the stable v7 name while this boundary
     // keeps both supported majors working.
