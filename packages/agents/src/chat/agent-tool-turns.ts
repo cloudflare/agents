@@ -217,11 +217,13 @@ export function inspectAgentToolTurn(
     // ended for (a cleared chat). A stop with no reason (a tab's cancel)
     // leaves only the status as its reason, and reports no error, as the
     // release did.
-    // So does a queued run a host stopped with no reason: the host records
-    // that it was withdrawn, which is its own word, not a caller's.
+    // So does a run a host stopped with no reason before it started: the
+    // host records that it was withdrawn, which is its own word, not a
+    // caller's. For a run that had started, the word is a caller's reason.
     const error =
       cancelled ??
-      (record.reason === record.status || record.reason === "withdrawn"
+      (record.reason === record.status ||
+      (record.reason === "withdrawn" && record.attempt === 0)
         ? undefined
         : record.reason);
     return { ...base, status: "aborted", ...(error ? { error } : {}) };

@@ -229,7 +229,7 @@ describe("agent-tool runs as chat turns", () => {
     });
   });
 
-  it("reports no error for a queued run a host stopped with no reason", async () => {
+  it("reports no error for a queued run a host stopped with no reason, and a started run's reason whatever its word", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
       await instance.lifecycle.start();
@@ -260,7 +260,12 @@ describe("agent-tool runs as chat turns", () => {
       const inspected = inspectAgentToolTurn(instance.deps, "run-b", collect);
       expect(inspected).toMatchObject({ status: "aborted" });
       expect(inspected).not.toHaveProperty("error");
-      await cancelAgentToolTurn(instance.deps, "run-a", "done");
+      // For a run that had started, the same word is a reason a caller
+      // gave: it is reported.
+      await instance.tasks.cancel(agentToolTurnId("run-a"), "withdrawn");
+      expect(
+        inspectAgentToolTurn(instance.deps, "run-a", collect)
+      ).toMatchObject({ status: "aborted", error: "withdrawn" });
     });
   });
 
