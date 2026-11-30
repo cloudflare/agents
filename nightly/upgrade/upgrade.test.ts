@@ -1,7 +1,8 @@
 // The upgrade suite: deploy the probe Worker built on the latest release of
 // agents, @cloudflare/ai-chat and @cloudflare/think (installed together, from
 // npm), leave live rows in it (finished chats, pending approvals, a stream
-// mid-reply, queued submissions, a running fiber, a due schedule), deploy
+// mid-reply, requests queued behind a running turn, queued submissions, a
+// running fiber, a due schedule), deploy
 // this repository's build over it mid-turn, and check that nothing was lost
 // and nothing ran twice.
 
@@ -19,6 +20,9 @@ const NAME = workerName("upgrade");
 const KEY = crypto.randomUUID();
 const RELEASE = ["agents", "@cloudflare/ai-chat", "@cloudflare/think"];
 const CHATS: Cls[] = ["chat", "think"];
+// Requests queued behind a running turn, at the root and in a facet.
+const QUEUED: Cls[] = ["chat", "think", "fchat", "fthink"];
+const QUESTIONS = ["alpha", "bravo", "charlie", "delta", "echo"];
 
 type Run = { kind: string; id: string; n: number };
 type Probe = {
@@ -188,6 +192,30 @@ beforeAll(async () => {
     );
     tab.close();
   }
+  // Five requests sent at once: the first runs, four wait in the release's
+  // queue, which it keeps in memory (F33). The release's model holds before
+  // the first reply's first chunk, so the deploy cuts that turn off with
+  // none of its reply stored: the state a turn's recovery answers from the
+  // latest question.
+  for (const cls of QUEUED) {
+    await ctl(cls, "queued", "probePace", {
+      tokens: 20,
+      delayMs: 100,
+      holdOn: "release"
+    });
+    const tab = await open(cls, "queued");
+    for (const q of QUESTIONS) tab.request(rid("req"), [user(q)]);
+    await until(
+      cls,
+      "queued",
+      (p) =>
+        runsOf(p, "call").length === 1 &&
+        p.messages.filter((m) => m.role === "user").length === QUESTIONS.length,
+      "five questions stored and the first turn calling the model",
+      30_000
+    );
+    tab.close();
+  }
   await ctl("think", "submits", "probePace", { tokens: 30, delayMs: 500 });
   for (const n of [1, 2, 3])
     await ctl("think", "submits", "probeSubmit", `submission ${n}`);
@@ -284,6 +312,38 @@ describe("an upgrade from the latest release, mid-turn", () => {
         { kind: "tool", id: call?.toolCallId, n: 1 }
       ]);
       expect(roles(done)).toMatch(/^ua+$/);
+    });
+  }
+
+  for (const cls of QUEUED) {
+    it(`${cls}: requests queued behind the turn the deploy cut off are answered (F33)`, async () => {
+      // Every question is kept, in the order it was sent, and the chat ends
+      // on a reply with no question after it. The release answers the latest
+      // question when it resets in this state, so one reply may answer the
+      // questions the release's in-memory queue held.
+      const answered = (p: Probe) =>
+        p.messages.filter((m) => m.role === "user").length ===
+          QUESTIONS.length &&
+        p.messages.at(-1)?.role === "assistant" &&
+        text(p.messages.at(-1) as UIMessage).includes("w1 ");
+      await until(
+        cls,
+        "queued",
+        answered,
+        "a reply after every question",
+        240_000
+      );
+      const p = await quiet(cls, "queued");
+      expect(
+        p.messages.filter((m) => m.role === "user").map(text),
+        JSON.stringify(summary(p))
+      ).toEqual(QUESTIONS);
+      expect(answered(p), JSON.stringify(summary(p))).toBe(true);
+      // The new build answered: the release's queue did not survive it.
+      expect(
+        runsOf(p, "call").map((r) => r.id),
+        JSON.stringify(summary(p))
+      ).toContain("main");
     });
   }
 
