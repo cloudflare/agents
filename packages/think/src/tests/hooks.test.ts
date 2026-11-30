@@ -2044,6 +2044,20 @@ describe("Think — streaming tool preservation", () => {
     await closeWS(ws);
   });
 
+  it("runs a promised generator's body with the tab's connection in a tab's turn", async () => {
+    const room = `promised-iterable-connection-${crypto.randomUUID()}`;
+    const agent = await freshToolAgent(room);
+    await agent.setEchoExecuteMode("async-iterable");
+    const ws = await connectWS("ThinkToolsTestAgent", room);
+    const done = waitForDone(ws);
+    sendChatRequest(ws, "call echo");
+    await done;
+    const { ran, open } = await agent.echoConnectionForTest();
+    expect(open).toHaveLength(1);
+    expect(ran).toBe(open[0]);
+    await closeWS(ws);
+  });
+
   it("collapses a Promise<AsyncIterable> (non-canonical) execute", async () => {
     // `async () => makeIterator()` returns a Promise<AsyncIterable>, which
     // does not stream even in the raw AI SDK — Think collapses it to the

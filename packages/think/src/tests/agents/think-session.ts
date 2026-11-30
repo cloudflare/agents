@@ -10416,7 +10416,9 @@ export class ThinkToolsTestAgent extends Think {
           inputSchema: z.object({ message: z.string() }),
           execute: async ({ message }: { message: string }) => {
             this._echoExecuteCount++;
+            const self = this;
             async function* gen() {
+              self._echoConnectionId = getCurrentAgent().connection?.id;
               yield `echo-prelim-1: ${message}`;
               yield `echo-prelim-2: ${message}`;
               yield `echo: ${message}`;

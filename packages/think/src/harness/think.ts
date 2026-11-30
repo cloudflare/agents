@@ -2957,10 +2957,14 @@ export class Think<
                 execute(input, options)
               );
               // A generator's body runs as it is read: each step inside
-              // the connection too.
-              return isAsyncIterable(result)
-                ? stepsInside(result, (step) => agentContext.run(store, step))
-                : result;
+              // the connection too, a promised one's included.
+              const inside = (value: unknown) =>
+                isAsyncIterable(value)
+                  ? stepsInside(value, (step) => agentContext.run(store, step))
+                  : value;
+              return result instanceof Promise
+                ? result.then(inside)
+                : inside(result);
             }
           } as ToolSet[string])
         : tool;
