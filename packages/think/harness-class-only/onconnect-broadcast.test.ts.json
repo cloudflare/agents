@@ -61,5 +61,14 @@
       "file": "onconnect-broadcast.test.ts",
       "test": "the terminal a reconnecting tab is told > tells no reconnecting tab of a failed turn once a new question is asked, while its reply has not started"
     }
+  },
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — onConnect broadcast policy > suppresses CHAT_MESSAGES on connect while a resumable stream is active",
+    "reason": "opens a reply stream by hand through the class's resumable-stream store (`testStartResumableStream`) with no turn behind it; the successor holds a real turn's reply mid-stream, connects a second tab, and checks it is offered that turn with no message list before the offer",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "Think — resume offers through real turns > offers a tab that connects while a turn streams that turn, and no message list before it"
+    }
   }
 ]

@@ -31,5 +31,11 @@
       "file": "upgrade-chat-turn.test.ts",
       "test": "Think upgraded over a turn a release had finished but for its response hook, 'at the root' > does not answer it again: the owed hook runs once, marked recovered (kept as a fiber run)"
     }
+  },
+  {
+    "file": "agent-tool-rebind-noop.test.ts",
+    "test": "agent-tool rebind: no-op safety on non-child recovery > migrates a pre-upgrade child-run table before rebinding (fresh isolate)",
+    "reason": "seeds a child-run row in a table an older release wrote (no `event_delivery` column; `seedLegacyAgentToolChildRunForTest`) and runs the class's rebind of a recovered turn's request id by hand (`rebindAgentToolChildRunRequestIdForTest` -> `_agentToolRuns.rebind`), then reads the row's request id. The release's child-run rows themselves are carried at start and tested on both configs by upgrade-agent-tool-runs.test.ts; what this test adds is the rebind",
+    "ruledOut": "R3-identity (arch ruling, 27 Nov; CLOSEOUT 1b): a child's turn is one run keyed `agent-tool:<runId>` that keeps its id across attempts, so the child-run request-id rebind is deleted; the class's rebind goes with the class at the flip"
   }
 ]

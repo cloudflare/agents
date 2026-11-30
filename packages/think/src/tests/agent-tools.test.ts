@@ -1052,6 +1052,92 @@ describe("Think agent tools", () => {
     expect(chunkBodies).toContain(milestoneBody);
   });
 
+  describe("a child's reportProgress reaches the parent's clients live (LC-11)", () => {
+    for (const from of ["execute", "onChunk"] as const) {
+      for (const eventDelivery of ["full", "terminal"] as const) {
+        it(`forwards its progress and milestone once each, reported from ${from === "execute" ? "a tool's execute" : "onChunk"} (eventDelivery: ${eventDelivery})`, async () => {
+          const room = crypto.randomUUID();
+          const parent = await getAgentByName(env.ThinkProgressParent, room);
+          const out = await (
+            parent as unknown as {
+              runChildDeliveringForTest(
+                eventDelivery: "full" | "terminal",
+                from: "execute" | "onChunk"
+              ): Promise<{ status: string; chunkTypes: string[] }>;
+            }
+          ).runChildDeliveringForTest(eventDelivery, from);
+          expect(out.status).toBe("completed");
+          const count = (type: string) =>
+            out.chunkTypes.filter((chunkType) => chunkType === type).length;
+          expect(count("data-agent-progress")).toBe(1);
+          expect(count("data-agent-milestone")).toBe(1);
+          // Under terminal delivery the reply's own chunks stay back.
+          if (eventDelivery === "terminal") {
+            expect(count("text-delta")).toBe(0);
+          } else {
+            expect(count("text-delta")).toBeGreaterThan(0);
+          }
+          // A tab that connects afterwards is replayed the same: under
+          // terminal, no chunk of the reply.
+          const res = await exports.default.fetch(
+            `http://example.com/agents/think-progress-parent/${room}`,
+            { headers: { Upgrade: "websocket" } }
+          );
+          const ws = res.webSocket as WebSocket;
+          const replayed: string[] = [];
+          const kinds: string[] = [];
+          ws.addEventListener("message", (e: MessageEvent) => {
+            try {
+              const frame = JSON.parse(e.data as string) as {
+                type?: string;
+                event?: { kind: string; body?: string };
+              };
+              if (frame.type !== "agent-tool-event") return;
+              if (frame.event?.kind !== "chunk") {
+                if (frame.event?.kind) kinds.push(frame.event.kind);
+                return;
+              }
+              replayed.push(
+                (JSON.parse(frame.event.body ?? "{}") as { type: string }).type
+              );
+            } catch {
+              // Not JSON: not an agent-tool event.
+            }
+          });
+          ws.accept();
+          await socketBarrier(ws);
+          ws.close();
+          // The run is replayed from its start to its end, under either.
+          expect(kinds[0]).toBe("started");
+          expect(kinds.at(-1)).toBe("finished");
+          expect(replayed).toContain("data-agent-milestone");
+          if (eventDelivery === "terminal") {
+            // Only the run's own events: no chunk of the reply at all.
+            expect(
+              replayed.filter(
+                (type) =>
+                  type !== "data-agent-progress" &&
+                  type !== "data-agent-milestone"
+              )
+            ).toEqual([]);
+          } else {
+            // The whole reply: its text, and from execute the tool's
+            // result with the answer after it.
+            expect(replayed).toContain("text-delta");
+            if (from === "execute") {
+              expect(replayed.indexOf("tool-output-available")).toBeGreaterThan(
+                -1
+              );
+              expect(replayed.lastIndexOf("text-delta")).toBeGreaterThan(
+                replayed.indexOf("tool-output-available")
+              );
+            }
+          }
+        });
+      }
+    }
+  });
+
   describe('eventDelivery: "terminal", through a child that reports progress', () => {
     /** Run the child from a parent, then what a tab connecting afterwards is replayed. */
     async function deliver(eventDelivery?: "full" | "terminal") {
