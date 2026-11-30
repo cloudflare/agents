@@ -4945,6 +4945,29 @@ export class ThinkTestAgent extends Think {
     this.ctx.storage.kv.put(TOOL_HANGS_KEY, true);
   }
 
+  /**
+   * As {@link callToolThatHangsForTest}, but `slowTool` returns
+   * `{ done: true }` once {@link releaseSlowToolForTest} is called (in this
+   * isolate). For a tab that closes while the tool runs (LC-2).
+   */
+  async callToolThatWaitsForTest(): Promise<void> {
+    this.ctx.storage.kv.put(TOOL_HANGS_KEY, true);
+    let resolve = () => {};
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    this._slowToolRelease = { promise, resolve };
+  }
+
+  /** Let a waiting `slowTool` return. */
+  async releaseSlowToolForTest(): Promise<void> {
+    this._slowToolRelease?.resolve();
+  }
+
+  private _slowToolRelease:
+    | { promise: Promise<void>; resolve: () => void }
+    | undefined;
+
   /** How many times `slowTool`'s execute has started, across resets. */
   async slowToolRunsForTest(): Promise<number> {
     return this.ctx.storage.kv.get<number>(TOOL_RUNS_KEY) ?? 0;
@@ -4955,14 +4978,17 @@ export class ThinkTestAgent extends Think {
       return {
         ...super.getTools(),
         slowTool: tool({
-          description: "Never returns",
+          description: "Returns when a test lets it, or never",
           inputSchema: z.object({}),
           execute: async () => {
             this.ctx.storage.kv.put(
               TOOL_RUNS_KEY,
               (this.ctx.storage.kv.get<number>(TOOL_RUNS_KEY) ?? 0) + 1
             );
-            await new Promise<never>(() => {});
+            const release = this._slowToolRelease;
+            if (!release) await new Promise<never>(() => {});
+            await release?.promise;
+            return { done: true };
           }
         })
       };
