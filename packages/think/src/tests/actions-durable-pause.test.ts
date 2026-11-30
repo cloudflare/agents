@@ -890,7 +890,10 @@ describe("resolving a durable pause drops pending-state generation (#2054)", () 
     );
     expect(resolved?.id).toBe(parked?.id);
     expect(toolOutput(resolved, "dp1")).toBe("paused-exec: hello");
-    expect(generatedAfter(resolved, "dp1")).toEqual([]);
+    // One reply is one message: a continuation may follow the outcome in
+    // it; the text written while the call waited does not.
+    expect(generatedAfter(resolved, "dp1")).not.toContain(PENDING_REASONING);
+    expect(generatedAfter(resolved, "dp1")).not.toContain(PENDING_TEXT);
 
     const prompt = await continuationPrompt(agent);
     expect(prompt).toContain("paused-exec: hello");
@@ -908,7 +911,10 @@ describe("resolving a durable pause drops pending-state generation (#2054)", () 
       "dp1"
     );
     expect(toolOutput(resolved, "dp1")).toMatchObject({ status: "rejected" });
-    expect(generatedAfter(resolved, "dp1")).toEqual([]);
+    // One reply is one message: a continuation may follow the outcome in
+    // it; the text written while the call waited does not.
+    expect(generatedAfter(resolved, "dp1")).not.toContain(PENDING_REASONING);
+    expect(generatedAfter(resolved, "dp1")).not.toContain(PENDING_TEXT);
 
     const prompt = await continuationPrompt(agent);
     expect(prompt).not.toContain("Once approved");
@@ -1081,7 +1087,10 @@ describe("resolving a durable pause drops pending-state generation (#2054)", () 
       "dp1"
     );
     expect(toolOutput(resolved, "dp1")).toBe("paused-exec: hello");
-    expect(generatedAfter(resolved, "dp1")).toEqual([]);
+    // One reply is one message: a continuation may follow the outcome in
+    // it; the text written while the call waited does not.
+    expect(generatedAfter(resolved, "dp1")).not.toContain(PENDING_REASONING);
+    expect(generatedAfter(resolved, "dp1")).not.toContain(PENDING_TEXT);
   });
 
   async function approvedMidStreamWithoutContinuation(name: string) {
