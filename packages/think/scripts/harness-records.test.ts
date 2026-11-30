@@ -3,11 +3,10 @@
  *
  *   pnpm run test:scripts (part of the package's `test`, so CI runs it)
  */
-import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { readClassOnlyRows, writeClassOnlyRows } from "./harness-records";
 
 const row = (file: string, name: string) => ({
@@ -17,30 +16,37 @@ const row = (file: string, name: string) => ({
   mechanicsOnly: true
 });
 
-test("writes rows one file per test file and reads them back", () => {
+/** A directory for one test, removed when the test ends. */
+function scratch(): string {
   const dir = mkdtempSync(path.join(tmpdir(), "records-"));
-  writeClassOnlyRows(dir, [row("a.test.ts", "x"), row("b.test.ts", "y")]);
-  assert.deepEqual(readClassOnlyRows(dir), {
-    rows: [row("a.test.ts", "x"), row("b.test.ts", "y")],
-    problems: []
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+describe("the class-only records", () => {
+  it("writes rows one file per test file and reads them back", () => {
+    const dir = scratch();
+    writeClassOnlyRows(dir, [row("a.test.ts", "x"), row("b.test.ts", "y")]);
+    expect(readClassOnlyRows(dir)).toEqual({
+      rows: [row("a.test.ts", "x"), row("b.test.ts", "y")],
+      problems: []
+    });
   });
-});
 
-test("refuses to write when a record cannot be read, and leaves it as it was", () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "records-"));
-  writeClassOnlyRows(dir, [row("a.test.ts", "x")]);
-  const broken = path.join(dir, "b.test.ts.json");
-  writeFileSync(broken, "{ not json");
+  it("refuses to write when a record cannot be read, and leaves it as it was", () => {
+    const dir = scratch();
+    writeClassOnlyRows(dir, [row("a.test.ts", "x")]);
+    const broken = path.join(dir, "b.test.ts.json");
+    writeFileSync(broken, "{ not json");
 
-  // The unreadable file's rows are not among those given: writing would
-  // delete it (no rows for b) or replace it.
-  assert.throws(
-    () => writeClassOnlyRows(dir, [row("a.test.ts", "x")]),
-    /cannot be read/
-  );
-  assert.throws(
-    () => writeClassOnlyRows(dir, [row("b.test.ts", "z")]),
-    /cannot be read/
-  );
-  assert.equal(readFileSync(broken, "utf8"), "{ not json");
+    // The unreadable file's rows are not among those given: writing would
+    // delete it (no rows for b) or replace it.
+    expect(() => writeClassOnlyRows(dir, [row("a.test.ts", "x")])).toThrow(
+      /cannot be read/
+    );
+    expect(() => writeClassOnlyRows(dir, [row("b.test.ts", "z")])).toThrow(
+      /cannot be read/
+    );
+    expect(readFileSync(broken, "utf8")).toBe("{ not json");
+  });
 });
