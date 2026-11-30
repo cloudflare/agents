@@ -963,13 +963,9 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 ### Upgrading from 0.24
 
-<!-- HELD (V3): pending Matt's review of 'Visible changes for Think at the flip' (H11-DIFF.md); not for the release notes until then. -->
-
-- **A continuation after a tool answer or an approval extends the same assistant message.** When a client answers a tool call, or a user approves one, the reply that follows is stored in the assistant message that asked, not in a second one. A UI that counts messages, or keys anything on the id of the message after the tool call, sees one assistant message per reply now; read the parts of that message instead.
-
-<!-- HELD (V6): pending Matt's review of 'Visible changes for Think at the flip' (H11-DIFF.md); not for the release notes until then. -->
-
 - **A tool that finishes after its tab closed keeps its result.** When the browser tab that started a turn closes while a server tool is running, the tool runs to its end and its result is stored. Before, the call was stored as interrupted (an error), although the tool had run. Code that treated such an error as "the tool did not run" now sees the tool's output.
+
+- **A recovered turn keeps its request id and ends once.** When Think recovers a turn after a restart, the reply goes on streaming under the request id it started with, and the tab gets one `done` frame for it at the end. Before, the tab saw the request end as aborted and the recovered reply arrive under a new request id. If your app has its own WebSocket client, don't wait for a new request id after a recovery: keep listening on the original one until its `done` frame.
 
 ### Upgrading from 0.17
 
