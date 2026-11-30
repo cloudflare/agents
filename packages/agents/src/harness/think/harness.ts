@@ -5123,6 +5123,36 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
+   * The default Streams tables' synchronous operations, when those tables
+   * exist: an earlier version of the host streamed into them. The instance
+   * is never started here, so it records no schema under the harness's id.
+   */
+  #defaultStreams() {
+    if (!hasTable(this.lifecycle.storage.sql, "cf_agents_streams")) {
+      return undefined;
+    }
+    if (!this.#sharedStreams) {
+      this.#sharedStreams = new Streams({ maxChunkBytes: REPLAY_ITEM_BYTES });
+      bindLifecycleCapability(this.#sharedStreams, this.lifecycle);
+    }
+    return this.#sharedStreams.__DO_NOT_USE_WILL_BREAK__sync();
+  }
+
+  /**
+   * @internal The newest stream tagged `tag` that an earlier version of the
+   * host kept in the default Streams tables (a reply it was streaming,
+   * tagged with its request), moved into the harness's own so the host's
+   * stream code reads it. Nothing when there is none.
+   *
+   * @returns The stream's id.
+   */
+  async adoptStreamTagged(tag: string): Promise<string | undefined> {
+    await this.lifecycle.ready();
+    const [row] = this.#defaultStreams()?.rowsByTag(tag) ?? [];
+    return row && this.#adoptStream(row.stream_id) ? row.stream_id : undefined;
+  }
+
+  /**
    * Move stream `streamId` out of the default Streams tables into the
    * harness's own, in one transaction: its row and its chunks as they are
    * (times included), then deleted there. Through the default instance's
@@ -5132,14 +5162,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * @returns Whether there was such a stream.
    */
   #adoptStream(streamId: string): boolean {
-    if (!hasTable(this.lifecycle.storage.sql, "cf_agents_streams")) {
-      return false;
-    }
-    if (!this.#sharedStreams) {
-      this.#sharedStreams = new Streams({ maxChunkBytes: REPLAY_ITEM_BYTES });
-      bindLifecycleCapability(this.#sharedStreams, this.lifecycle);
-    }
-    const from = this.#sharedStreams.__DO_NOT_USE_WILL_BREAK__sync();
+    const from = this.#defaultStreams();
+    if (!from) return false;
     const row = from.getStream(streamId);
     if (!row) return false;
     const to = this.#streams.__DO_NOT_USE_WILL_BREAK__sync();

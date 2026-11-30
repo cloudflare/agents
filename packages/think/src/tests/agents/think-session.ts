@@ -15783,6 +15783,15 @@ export class ThinkRecoveryTestAgent extends Think {
     );
   }
 
+  /** Run `continueLastTurn` and report each model call's prompt lines. */
+  async runContinueAndReportPromptsForTest(): Promise<{
+    status: string;
+    prompts: string[][];
+  }> {
+    const result = await this.continueLastTurn();
+    return { status: result.status, prompts: this._modelPromptsForTest };
+  }
+
   /** Run `continueLastTurn` against a model that rejects assistant prefill. */
   async runContinueWithPrefillRejectingModelForTest(): Promise<{
     status: string;

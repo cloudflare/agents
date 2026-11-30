@@ -19,6 +19,8 @@ type Upgraded = {
   leaveReleasedFinishedTurnForTest(as: "task" | "fiber"): Promise<void>;
   responsesForTest(): Promise<unknown[]>;
   resetIsolateForTest(): Promise<void>;
+  leaveReleasedStreamingTurnForTest(as: "task" | "fiber"): Promise<void>;
+  repliesForTest(): Promise<{ id: string; text: string }[]>;
 };
 
 /** Whether this run is the class Think (not the harness-backed one). */
@@ -218,6 +220,64 @@ describe("Think upgraded over a chat turn a release left running with questions 
     );
   }, 20_000);
 });
+
+// The harness-backed Think's (the lead's ruling): the class ends the tab's
+// request aborted and continues under a new id.
+describe.skipIf(classThink).each(places)(
+  "Think upgraded over a reply a release was streaming, $where",
+  ({ open }) => {
+    it.each(["task", "fiber"] as const)(
+      "keeps what was streamed and continues it under the same request (kept as a %s run)",
+      async (as) => {
+        const { agent } = await open(`streaming-${crypto.randomUUID()}`);
+        const reach = async () =>
+          (await agent()) as unknown as Upgraded & {
+            leaveReleasedStreamingTurnForTest(
+              as: "task" | "fiber",
+              streamed: string
+            ): Promise<void>;
+            promptsForTest(): Promise<string[][]>;
+          };
+        // Text no second call could produce again: what is kept must be
+        // the release's own.
+        const streamed = `the release said ${crypto.randomUUID()}; `;
+        await (
+          await reach()
+        )
+          .leaveReleasedStreamingTurnForTest(as, streamed)
+          .catch(() => {});
+
+        // One reply, under the id the release streamed it with: what the
+        // tab was shown, then what the model added after the upgrade.
+        await vi.waitFor(
+          async () => {
+            expect(await (await reach()).repliesForTest()).toEqual([
+              { id: "a-partial", text: `${streamed}answered after the upgrade` }
+            ]);
+          },
+          { timeout: 10_000, interval: 100 }
+        );
+        // The app is told what was streamed.
+        expect(await (await reach()).recoveriesForTest()).toEqual([
+          {
+            recoveryData: { note: "stashed before the upgrade" },
+            partialText: streamed
+          }
+        ]);
+        // The model is asked once, with the kept partial and then the
+        // user message asking it to continue.
+        const prompts = await (await reach()).promptsForTest();
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0].slice(-3)).toEqual([
+          "user: asked before the upgrade",
+          `assistant: ${streamed}`,
+          "user: Continue your previous response from exactly where it left off. Do not repeat any of it."
+        ]);
+      },
+      25_000
+    );
+  }
+);
 
 describe("Think upgraded over a chat turn a release left running", () => {
   it("answers the question once, and hands onChatRecovery what the turn stashed", async () => {

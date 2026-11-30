@@ -4990,6 +4990,24 @@ describe("Think — onChatRecovery", () => {
     expect(result.status).toBe("completed");
   });
 
+  it("continues a kept partial in Think's request shape: the partial, then a user message asking to continue", async () => {
+    const agent = await freshRecoveryAgent("continuation-shape");
+    await agent.seedPartialAssistantTurnForTest();
+    const { status, prompts } =
+      await agent.runContinueAndReportPromptsForTest();
+
+    expect(status).toBe("completed");
+    // One model call. It is sent the question, the partial reply as it was
+    // kept, and then a user message asking it to go on without repeating:
+    // a bare partial at the end makes some models start again from the top.
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].slice(-3)).toEqual([
+      "user: Say hello.",
+      "assistant: Sure, here is",
+      "user: Continue your previous response from exactly where it left off. Do not repeat any of it."
+    ]);
+  });
+
   it("replays a terminal error to a reconnecting client (hydration)", async () => {
     const agent = await freshRecoveryAgent("terminal-hydration");
 
