@@ -712,6 +712,45 @@ function recoveryTransportCountsForTest(
   };
 }
 
+/**
+ * Hold the wake of every recovery attempt scheduled from now on a day out,
+ * so only the test runs it: the attempt's job (a scheduler row for its
+ * callback, or the job of the chat turn's run that keeps the attempt, or
+ * of a recovery Task run) is moved out as it is written.
+ */
+function holdRecoveryWakesForTest(agent: Think): void {
+  const later = "(CAST(strftime('%s','now') AS INTEGER) + 86400) * 1000";
+  const held = `((NEW.capability = 'scheduler' AND NEW.fn IN ('_chatRecoveryContinue', '_chatRecoveryRetry'))
+      OR (NEW.id LIKE 'task:%' AND EXISTS (
+        SELECT 1 FROM cf_agents_task_runs
+        WHERE run_id = substr(NEW.id, 6)
+          AND (definition IN ('${Think.CHAT_FIBER_NAME}', '${CHAT_RECOVERY_TASK_NAME}')
+            OR json_extract(metadata, '$.callback') IN ('_chatRecoveryContinue', '_chatRecoveryRetry'))
+      )))`;
+  for (const [name, event] of [
+    ["cf_test_hold_recovery_insert", "INSERT"],
+    ["cf_test_hold_recovery_update", "UPDATE OF time"]
+  ] as const) {
+    (agent as unknown as { ctx: DurableObjectState }).ctx.storage.sql.exec(`
+      CREATE TRIGGER IF NOT EXISTS ${name} AFTER ${event} ON cf_agents_jobs
+      WHEN ${held} AND NEW.time < ${later} - 60000
+      BEGIN
+        UPDATE cf_agents_jobs SET time = ${later} WHERE id = NEW.id;
+      END
+    `);
+  }
+}
+
+/** Drop the hold {@link holdRecoveryWakesForTest} put on. */
+function releaseRecoveryWakeHoldForTest(agent: Think): void {
+  (agent as unknown as { ctx: DurableObjectState }).ctx.storage.sql.exec(
+    "DROP TRIGGER IF EXISTS cf_test_hold_recovery_insert"
+  );
+  (agent as unknown as { ctx: DurableObjectState }).ctx.storage.sql.exec(
+    "DROP TRIGGER IF EXISTS cf_test_hold_recovery_update"
+  );
+}
+
 function recoveryWorkCountForTest(agent: Think, callback: string): number {
   const counts = recoveryTransportCountsForTest(agent, callback);
   return counts.tasks + counts.schedules;
@@ -1941,7 +1980,11 @@ export class ThinkTestAgent extends Think {
   } | null = null;
   private _agentToolOutputForTest = new Map<string, unknown>();
   private _responseLog: ChatResponseResult[] = [];
-  private _recoveryHookForTest: ChatRecoveryOptions | "throw" | null = null;
+  private _recoveryHookForTest:
+    | ChatRecoveryOptions
+    | "throw"
+    | "throw-sql"
+    | null = null;
   private _recoveryCallsForTest: Array<{
     recoveryKind: ChatRecoveryContext["recoveryKind"];
     attempt: number;
@@ -1978,6 +2021,13 @@ export class ThinkTestAgent extends Think {
     });
     if (this._recoveryHookForTest === "throw") {
       throw new Error("recovery hook boom");
+    }
+    if (this._recoveryHookForTest === "throw-sql") {
+      // An application's own SQL error, in the shape the runtime gives it.
+      const message = "constraint failed: application records.slug";
+      throw new Error(`SQL query failed: ${message}`, {
+        cause: new Error(message)
+      });
     }
     // Counted in storage, across resets.
     const calls =
@@ -3963,7 +4013,7 @@ export class ThinkTestAgent extends Think {
     timeoutMs: number;
     /** Arm the watchdog through `beforeTurn` only, the instance's left off. */
     perTurn?: boolean;
-    recovery?: ChatRecoveryOptions | "throw";
+    recovery?: ChatRecoveryOptions | "throw" | "throw-sql";
     chatRecovery?: ChatRecoveryConfig;
     /** Data the turn stashes from `beforeTurn`, for its recovery. */
     stash?: string;
@@ -16673,6 +16723,25 @@ export class ThinkRecoveryTestAgent extends Think {
       ),
       scheduledRetryCount: recoveryWorkCountForTest(this, "_chatRecoveryRetry")
     };
+  }
+
+  /**
+   * {@link triggerFiberRecovery}, with the wake of the attempt the recovery
+   * schedules held a day out until it is counted: that attempt has no
+   * backoff, so the agent's own alarm could otherwise run it at one of the
+   * recovery's awaits, before the count. The test runs it afterwards
+   * (`runScheduledRecoveryContinueForTest` moves the wake back).
+   */
+  async triggerFiberRecoveryHeldForTest(): Promise<{
+    scheduledContinueCount: number;
+    scheduledRetryCount: number;
+  }> {
+    holdRecoveryWakesForTest(this);
+    try {
+      return await this.triggerFiberRecovery();
+    } finally {
+      releaseRecoveryWakeHoldForTest(this);
+    }
   }
 
   async triggerFiberRecoveryWithTransportForTest(

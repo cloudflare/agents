@@ -5971,8 +5971,10 @@ describe("Think — messageConcurrency", () => {
     const request1 = sendChatRequest(ws, [makeUserMessage("First")]);
     const done1 = waitForDoneId(ws, request1, 10000);
     // The second overlaps the first: the agent has it while the first turn
-    // runs.
-    await waitForActiveTurn(agent);
+    // runs. The held stream keeps that turn running, so this wait can't miss
+    // it; its bound covers the turn's start under load (4 s ran out once in
+    // a full run).
+    await waitForActiveTurn(agent, 15_000);
     const request2 = sendChatRequest(ws, [makeUserMessage("Second")]);
     const done2 = waitForDoneId(ws, request2, 10000);
     await waitUntil(

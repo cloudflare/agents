@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import type { TablePrefixTestObject } from "./worker";
 
 function fresh(): DurableObjectStub<TablePrefixTestObject> {
@@ -7,6 +7,14 @@ function fresh(): DurableObjectStub<TablePrefixTestObject> {
 }
 
 describe("prefixTables", () => {
+  // The first call into the worker loads its module, OpenCode's engine
+  // included, which at a high load took the first test past its 30 s
+  // budget. That load happens here, under its own budget, so each test
+  // times only what it asserts.
+  beforeAll(async () => {
+    await fresh().objects();
+  }, 120_000);
+
   it("creates an engine's tables and indexes under the prefix", async () => {
     const stub = fresh();
     await stub.prefixed([

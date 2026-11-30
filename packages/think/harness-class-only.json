@@ -2452,5 +2452,38 @@
     "test": "Think HITL — approve/reject paused executions > holds no outcome in memory after a codemode approval",
     "reason": "asserts only that the class's private `_decisionOutputs` map is empty after an approval (memory the class holds); nothing an app sees, and the approval's result is asserted by the file's public approve tests",
     "mechanicsOnly": true
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > terminalizes a non-transient (application) throw in a recovery callback instead of letting it be swallowed + silently sealed",
+    "reason": "drives the class's scheduled recovery callback by hand (`testRecoveryCallbackError`: `_chatRecoveryEngine` and a seeded incident) and makes it throw an application error; on the harness-backed Think a recovery is the turn's own next attempt, with no separate callback (arch ruling (std theme f, 6238)). The successor asserts what an app sees: an application error while a turn recovers ends it with an error, and the model is asked nothing more",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > ends a stalled turn with an error when onChatRecovery throws"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > terminalizes an ordinary application SQL error",
+    "reason": "drives the class's scheduled recovery callback by hand (`testRecoveryCallbackError`: `_chatRecoveryEngine` and a seeded incident) and makes it throw an application error; on the harness-backed Think a recovery is the turn's own next attempt, with no separate callback (arch ruling (std theme f, 6238)). The successor asserts what an app sees: an application's own SQL error (the runtime's `SQL query failed:` shape) thrown while a turn recovers ends it with that error, once, and the model is asked nothing more",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > ends a stalled turn with an error when onChatRecovery throws an application SQL error"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > honors Retry-After '0' on a rate limit (inStream: true)",
+    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`) after a rate limit whose Retry-After is 0; the successor asserts what an app sees with that header: the turn is tried again without a long wait and answered once",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > tries a rate-limited turn again at once when its Retry-After is 0, and answers it once"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > delivers a terminal error when routing into recovery throws",
+    "reason": "injects a failure into the class's private incident write (`_chatRecoveryEngine().beginIncident`) and counts its scheduled recovery rows; the harness-backed Think has no such write (a recovery is the turn's own next attempt), so nothing an app does reaches this path",
+    "mechanicsOnly": true
   }
 ]

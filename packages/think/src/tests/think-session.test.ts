@@ -5990,7 +5990,7 @@ describe("Think — onChatRecovery", () => {
       }
     );
 
-    const scheduled = await agent.triggerFiberRecovery();
+    const scheduled = await agent.triggerFiberRecoveryHeldForTest();
     expect(scheduled.scheduledContinueCount).toBe(1);
     expect(scheduled.scheduledRetryCount).toBe(0);
     await agent.runScheduledRecoveryContinueForTest();

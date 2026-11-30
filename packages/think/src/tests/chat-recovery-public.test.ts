@@ -355,6 +355,35 @@ describe("chat recovery, through public behaviour", () => {
       }
     );
 
+    it("tries a rate-limited turn again at once when its Retry-After is 0, and answers it once", async () => {
+      const agent = await freshAgent("classified-retry-after-zero");
+      const first = await agent.chatWithClassifiedErrorForTest({
+        classification: "rate_limit",
+        inStream: true,
+        providerError: {
+          statusCode: 503,
+          responseHeaders: { "retry-after": "0" }
+        }
+      });
+
+      expect(first.error).toBeUndefined();
+      await vi.waitFor(
+        async () => {
+          const messages =
+            (await agent.getStoredMessages()) as unknown as Stored;
+          expect(messages.map((message) => message.role)).toEqual([
+            "user",
+            "assistant"
+          ]);
+        },
+        { timeout: 10_000, interval: 50 }
+      );
+      const times = await agent.classifiedErrorModelCallTimesForTest();
+      expect(times).toHaveLength(2);
+      // No wait was asked: the retry keeps to the backoff, under a second.
+      expect(times[1] - times[0]).toBeLessThan(5_000);
+    });
+
     it.each([false, true])(
       "does not try a turn the user stopped again when its model then fails with an error classified transient (inStream: %s)",
       async (inStream) => {
@@ -416,6 +445,23 @@ describe("chat recovery, through public behaviour", () => {
       recovery: "throw"
     });
 
+    expect(result.first.error).toBeTruthy();
+    expect(result.recoveryCalls).toHaveLength(1);
+    expect(result.stable).toBe(true);
+    expect(result.modelCalls).toBe(1);
+  });
+
+  it("ends a stalled turn with an error when onChatRecovery throws an application SQL error", async () => {
+    const agent = await freshAgent("recover-throw-sql");
+    const result = await agent.stallRecoveryForTest({
+      afterParts: 2,
+      stalledCalls: 1,
+      timeoutMs: 50,
+      recovery: "throw-sql"
+    });
+
+    // An application's own SQL error is not a platform reset: the turn
+    // ends with it, once, and nothing is asked of the model again.
     expect(result.first.error).toBeTruthy();
     expect(result.recoveryCalls).toHaveLength(1);
     expect(result.stable).toBe(true);
