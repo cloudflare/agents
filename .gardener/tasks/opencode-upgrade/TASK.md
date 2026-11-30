@@ -84,8 +84,10 @@ runs out of turns or context before it opens anything. So:
 - **Latest:** `npm view <package> dist-tags.latest` for each package. Ignore prereleases and other
   dist-tags unless this run's extra instructions ask for one.
 
-If they match, close what `main` has made obsolete, then call `finish_task`. List open pull
-requests with one GraphQL query,
+If they match, close what `main` has made obsolete, then call `finish_task`. Do this only when the
+checkout is the default branch's current tip (`git rev-parse HEAD` equals the SHA from
+`git ls-remote origin refs/heads/main`): a manual run can check out another branch, whose versions
+aren't `main`'s. List open pull requests with one GraphQL query,
 `repository(owner: "cloudflare", name: "agents") { pullRequests(states: OPEN, first: 100) { nodes { number headRefName } } }`,
 and keep those whose head starts with `gardener/upstream/opencode-`. For each whose version is the
 one `main` resolves or older, and that only `github-actions[bot]` has committed to
@@ -129,9 +131,11 @@ pull request they came from. Reuse a verdict only while it still holds: re-check
 whose upstream files the new releases changed again
 (`git diff --stat v<its version> v<latest> -- <the files it names>`), or whose code on our side the
 new releases make you change, and replace any verdict that no longer holds. "From" in the body's
-table is still the version `main` resolves. If its
-changes don't apply cleanly, discard them (`git checkout -- . && git clean -fd`) and start from
-scratch.
+table is still the version `main` resolves. The core and server checks at the end of step 3 are the
+exception: run them from the version `main` resolves, unless its body records them (a
+`System prompt:` line under Evidence), since pull requests opened before those checks never ran
+them. If its changes don't apply cleanly, discard them (`git checkout -- . && git clean -fd`) and
+start from scratch.
 
 ## 3. Learn what we use
 

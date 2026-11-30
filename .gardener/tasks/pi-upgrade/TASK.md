@@ -81,8 +81,10 @@ runs out of turns or context before it opens anything. So:
 - **Latest:** `npm view <package> dist-tags.latest` for each package. Ignore prereleases and other
   dist-tags unless this run's extra instructions ask for one. All pi packages must share the version; if they don't, use the highest version all of them have.
 
-If they match, close what `main` has made obsolete, then call `finish_task`. List open pull
-requests with one GraphQL query,
+If they match, close what `main` has made obsolete, then call `finish_task`. Do this only when the
+checkout is the default branch's current tip (`git rev-parse HEAD` equals the SHA from
+`git ls-remote origin refs/heads/main`): a manual run can check out another branch, whose versions
+aren't `main`'s. List open pull requests with one GraphQL query,
 `repository(owner: "cloudflare", name: "agents") { pullRequests(states: OPEN, first: 100) { nodes { number headRefName } } }`,
 and keep those whose head starts with `gardener/upstream/pi-`. For each whose version is the one
 `main` resolves or older, and that only `github-actions[bot]` has committed to

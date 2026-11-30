@@ -78,7 +78,10 @@ Take every one, not a sample. For each pull request, read its title and body, an
 (`GET /repos/{owner}/{repo}/pulls/{number}/files?per_page=100`, page by page until a page returns
 fewer than 100; filenames first, patches only when you verify a candidate). To read many at once,
 use one GraphQL query with an alias per pull request, such as
-`p123: pullRequest(number: 123) { title body files(first: 100) { nodes { path } } }`.
+`p123: pullRequest(number: 123) { title body files(first: 100) { nodes { path } } commits(first: 100) { nodes { commit { messageHeadline } } } }`.
+A `(#N)` at the end of one of its commits' subjects is a pull request merged into its branch
+first. When the outer pull request was squashed, that inner one has no commit of its own on the
+default branch, so add it to your list if it isn't there: its title and body hold its references.
 
 **Daily: candidates.** Pair each pull request with the open issues it could have resolved, strongest
 signal first:
