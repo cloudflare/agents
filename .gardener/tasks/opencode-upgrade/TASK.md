@@ -61,8 +61,8 @@ runs out of turns or context before it opens anything. So:
   search many (`git grep -n`), or chain steps with `&&`. Prefer one command that answers a question
   over several that each answer part of it.
 - **Keep output small.** Read only the lines you need (`sed -n '40,120p'`, `git grep -n -C3`). Pipe
-  install, build, typecheck and test output through `tail -n 80` or a `grep -E` for errors and
-  summaries, and rerun narrower if you need more. Commands run with `pipefail`, so a piped check
+  install, build, typecheck and test output through `tail -n 80`, not `grep` (which exits 1 when
+  nothing matches, failing a passing command), and rerun narrower if you need more. Commands run with `pipefail`, so a piped check
   still exits non-zero when it fails: the exit status, not the shortened output, says whether it
   passed. When it failed and the output doesn't show why, rerun it narrower until it does.
 - **Set `timeoutMs`.** A command is killed after 30 seconds unless you pass `timeoutMs`. Give every
