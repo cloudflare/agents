@@ -1221,6 +1221,104 @@ function toolInputHangsModelForTest(
 }
 
 /**
+ * The first call reasons (many deltas, so the stream log has them stored),
+ * then, by `stage`, stops there, opens a text part, or calls the server's
+ * `slowTool`; and waits until it is aborted. `started` runs as it waits.
+ * Later calls answer "Answered again." (or "Continued response." once a
+ * tool result is in the prompt). `asked` is given each call's prompt roles.
+ */
+function reasoningThenHangModelForTest(
+  stage: "reasoning" | "text-open" | "tool",
+  hasStarted: () => boolean,
+  started: () => void,
+  asked: (roles: string[]) => void
+): LanguageModel {
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "mock-reasoning-then-hang",
+    supportedUrls: {},
+    doGenerate() {
+      throw new Error("doGenerate not implemented in mock");
+    },
+    async doStream(options: {
+      abortSignal?: AbortSignal;
+      prompt?: Array<{ role: string }>;
+    }) {
+      const roles = (options.prompt ?? []).map((message) => message.role);
+      asked(roles);
+      const first = !hasStarted();
+      const stream = new ReadableStream({
+        async start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          if (!first) {
+            const text = roles.includes("tool")
+              ? "Continued response."
+              : "Answered again.";
+            controller.enqueue({ type: "text-start", id: "t-again" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "t-again",
+              delta: text
+            });
+            controller.enqueue({ type: "text-end", id: "t-again" });
+            controller.enqueue({
+              type: "finish",
+              finishReason: "stop",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }
+            });
+            controller.close();
+            return;
+          }
+          controller.enqueue({ type: "reasoning-start", id: "r" });
+          for (let i = 0; i < REASONING_DELTAS_FOR_TEST; i++) {
+            controller.enqueue({
+              type: "reasoning-delta",
+              id: "r",
+              delta: "Let me think. "
+            });
+          }
+          if (stage !== "reasoning") {
+            controller.enqueue({ type: "reasoning-end", id: "r" });
+          }
+          if (stage === "text-open") {
+            controller.enqueue({ type: "text-start", id: "t" });
+          }
+          if (stage === "tool") {
+            controller.enqueue({
+              type: "tool-call",
+              toolCallId: "tc-slow-tool",
+              toolName: "slowTool",
+              input: JSON.stringify({})
+            });
+            controller.enqueue({
+              type: "finish",
+              finishReason: "tool-calls",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }
+            });
+            started();
+            controller.close();
+            return;
+          }
+          started();
+          await new Promise<void>((resolve) => {
+            if (options.abortSignal?.aborted) return resolve();
+            options.abortSignal?.addEventListener("abort", () => resolve(), {
+              once: true
+            });
+          });
+          controller.close();
+        }
+      });
+      return { stream };
+    }
+  } as unknown as LanguageModel;
+}
+
+/** How many reasoning deltas that model streams before it stops. */
+export const REASONING_DELTAS_FOR_TEST = 25;
+
+/**
  * Asks the server's `slowTool` until its result (or its interruption) is in
  * the prompt; then answers "Continued response.".
  */
@@ -2145,6 +2243,10 @@ const TOOL_INPUT_HANGS_KEY = "test:tool-input-hangs-model";
 const TOOL_INPUT_STARTED_KEY = "test:tool-input-started";
 const TOOL_HANGS_KEY = "test:server-tool-hangs";
 const TOOL_RUNS_KEY = "test:server-tool-runs";
+/** A model that reasons, then stops, across resets: its stage, whether it has started, and the prompt roles of each call. */
+const REASONING_HANGS_KEY = "test:reasoning-hangs-model";
+const REASONING_STARTED_KEY = "test:reasoning-started";
+const REASONING_ASKED_KEY = "test:reasoning-asked";
 /** Where a test keeps a model that never answers, across resets. */
 const HANG_MODEL_KEY = "test:hang-model";
 /** Where a test keeps a slow model across resets: chunks and delay. */
@@ -4967,6 +5069,23 @@ export class ThinkTestAgent extends Think {
   private _slowToolRelease:
     | { promise: Promise<void>; resolve: () => void }
     | undefined;
+
+  /**
+   * From now on, across resets: the first reply reasons and then, by
+   * `stage`, stops in its reasoning, opens a text part, or calls the
+   * server's `slowTool` (which never returns); later calls answer.
+   */
+  async reasonThenHangForTest(
+    stage: "reasoning" | "text-open" | "tool"
+  ): Promise<void> {
+    this.ctx.storage.kv.put(REASONING_HANGS_KEY, stage);
+    if (stage === "tool") this.ctx.storage.kv.put(TOOL_HANGS_KEY, true);
+  }
+
+  /** The roles of each model call's prompt under that model, across resets. */
+  async reasoningModelAskedForTest(): Promise<string[][]> {
+    return this.ctx.storage.kv.get<string[][]>(REASONING_ASKED_KEY) ?? [];
+  }
 
   /** How many times `slowTool`'s execute has started, across resets. */
   async slowToolRunsForTest(): Promise<number> {
@@ -7857,6 +7976,21 @@ export class ThinkTestAgent extends Think {
     }
     if (this.ctx.storage.kv.get<boolean>(SERVER_TOOL_THEN_SLOW_KEY)) {
       return serverToolThenSlowAnswerModelForTest(150);
+    }
+    const reasoningStage = this.ctx.storage.kv.get<
+      "reasoning" | "text-open" | "tool"
+    >(REASONING_HANGS_KEY);
+    if (reasoningStage) {
+      return reasoningThenHangModelForTest(
+        reasoningStage,
+        () => this.ctx.storage.kv.get<boolean>(REASONING_STARTED_KEY) === true,
+        () => this.ctx.storage.kv.put(REASONING_STARTED_KEY, true),
+        (roles) =>
+          this.ctx.storage.kv.put(REASONING_ASKED_KEY, [
+            ...(this.ctx.storage.kv.get<string[][]>(REASONING_ASKED_KEY) ?? []),
+            roles
+          ])
+      );
     }
     if (this.ctx.storage.kv.get<boolean>(TOOL_HANGS_KEY)) {
       return slowToolThenAnswerModelForTest();
