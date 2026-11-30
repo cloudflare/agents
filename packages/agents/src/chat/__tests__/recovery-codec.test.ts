@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   AISDKRecoveryCodec,
   aiSdkRecoveryCodec,
+  partialHasSettledToolResults,
   shouldCreditStreamProgress
 } from "../recovery-codec";
 import {
@@ -194,5 +195,33 @@ describe("shouldCreditStreamProgress", () => {
     );
     // Once the window elapses, the still-streaming segment credits again.
     expect(credit(t0 + CHAT_STREAM_PROGRESS_CREDIT_THROTTLE_MS)).toBe(true);
+  });
+});
+
+describe("partialHasSettledToolResults", () => {
+  it("counts a tool's result, and not what the tool reported while it ran", () => {
+    const call = { type: "tool-search", toolCallId: "c1", input: {} };
+    // A streaming tool's progress is an output marked preliminary: the tool
+    // had not finished, so `persist: false` may still drop the partial.
+    expect(
+      partialHasSettledToolResults([
+        {
+          ...call,
+          state: "output-available",
+          output: "half way",
+          preliminary: true
+        }
+      ] as never)
+    ).toBe(false);
+    expect(
+      partialHasSettledToolResults([
+        { ...call, state: "output-available", output: "done" }
+      ] as never)
+    ).toBe(true);
+    expect(
+      partialHasSettledToolResults([
+        { ...call, state: "output-error", errorText: "failed" }
+      ] as never)
+    ).toBe(true);
   });
 });

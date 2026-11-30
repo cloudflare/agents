@@ -4518,6 +4518,18 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // What the tools reported so far, before any result that followed.
       for (const chunk of interim.splice(0)) yield chunk;
       for (const { toolCallId, outcome } of finished.splice(0)) {
+        // What this call reported while an earlier chunk was being sent
+        // goes before its result: sent after it, the progress would be
+        // stored over the result.
+        for (let at = 0; at < interim.length;) {
+          const chunk = interim[at];
+          if ("toolCallId" in chunk && chunk.toolCallId === toolCallId) {
+            interim.splice(at, 1);
+            yield chunk;
+          } else {
+            at += 1;
+          }
+        }
         current = withToolPart(current, toolCallId, (part) =>
           withOutcome(part, outcome)
         );

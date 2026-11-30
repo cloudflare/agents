@@ -5145,7 +5145,15 @@ export class Think<
       decision?.persist === false &&
       !partialHasSettledToolResults(carried.parts as never)
     ) {
-      await (await this.#rootHandle()).deleteMessages([carried.id]);
+      const handle = await this.#rootHandle();
+      if (decision.continue === false) {
+        await handle.deleteMessages([carried.id]);
+      } else {
+        // The turn goes on: the reply is left holding nothing, which the
+        // turn definition removes before it answers the question again.
+        // Deleted here, the turn would find no reply to continue and end.
+        await handle.upsertMessage({ ...carried, parts: [] } as never);
+      }
     }
     // The app's answer goes to the turn definition as given: it drops the
     // partial for `persist: false`, as Think's recovery does.

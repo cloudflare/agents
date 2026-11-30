@@ -285,6 +285,43 @@ describe.skipIf(classThink).each(places)(
       25_000
     );
 
+    it("answers the question again, without what was streamed, when onChatRecovery says persist: false", async () => {
+      const { agent } = await open(`streaming-again-${crypto.randomUUID()}`);
+      const reach = async () =>
+        (await agent()) as unknown as Upgraded & {
+          leaveReleasedStreamingTurnForTest(
+            as: "task" | "fiber",
+            streamed: string
+          ): Promise<void>;
+          recoverWithForTest(options: { persist?: boolean }): Promise<void>;
+          promptsForTest(): Promise<string[][]>;
+          askAndWaitForTest(text: string): Promise<string>;
+        };
+      await (await reach()).recoverWithForTest({ persist: false });
+      await (
+        await reach()
+      )
+        .leaveReleasedStreamingTurnForTest("task", "half a reply; ")
+        .catch(() => {});
+
+      // A later question runs after the carried turn: by its end the first
+      // question has its own answer, with nothing of the dropped partial.
+      await (await reach()).askAndWaitForTest("a new question");
+      const replies = (await (await reach()).repliesForTest()) as Array<{
+        text: string;
+      }>;
+      expect(replies.map((reply) => reply.text)).toEqual([
+        "answered after the upgrade",
+        "answered after the upgrade"
+      ]);
+      // The first question was asked again from the start: its request
+      // ends in the user's message, not in a partial to continue.
+      const prompts = await (await reach()).promptsForTest();
+      expect(prompts).toHaveLength(2);
+      expect(prompts[0].at(-1)).toBe("user: asked before the upgrade");
+      expect(prompts.flat().join("\n")).not.toContain("half a reply");
+    }, 25_000);
+
     it("drops what was streamed when onChatRecovery says persist: false and does not continue", async () => {
       const { agent } = await open(`streaming-dropped-${crypto.randomUUID()}`);
       const reach = async () =>
