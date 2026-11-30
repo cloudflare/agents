@@ -79,11 +79,22 @@ export function readClassOnlyRows(dir: string): {
   return { rows, problems };
 }
 
-/** Write class-only rows, one file per test file; a file left empty goes. */
+/**
+ * Write class-only rows, one file per test file; a file left empty goes.
+ *
+ * @throws If a record already in the directory cannot be read: the rows
+ *   given were not read from it, so writing would replace or delete it.
+ */
 export function writeClassOnlyRows(
   dir: string,
   rows: ReadonlyArray<{ file: string }>
 ): void {
+  const { problems } = readClassOnlyRows(dir);
+  if (problems.length > 0) {
+    throw new Error(
+      `not writing ${dir}: a record there cannot be read, fix it first:\n${problems.join("\n")}`
+    );
+  }
   const byFile = new Map<string, Array<{ file: string }>>();
   for (const row of rows) {
     byFile.set(row.file, [...(byFile.get(row.file) ?? []), row]);

@@ -139,7 +139,12 @@ if (mode === "--split") {
   for (const problem of problems) console.error(problem);
   process.exit(problems.length === 0 ? 0 : 1);
 } else if (mode === "--append") {
-  const { rows } = readClassOnlyRows(classOnlyDir);
+  const { rows, problems } = readClassOnlyRows(classOnlyDir);
+  if (problems.length > 0) {
+    // Never write over a record this run could not read.
+    for (const problem of problems) console.error(problem);
+    process.exit(1);
+  }
   const have = new Set(rows.map((row) => JSON.stringify(row)));
   const added = (JSON.parse(readFileSync(args[0], "utf8")) as Row[]).filter(
     (row) => !have.has(JSON.stringify(row))
