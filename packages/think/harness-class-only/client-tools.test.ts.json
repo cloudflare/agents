@@ -346,5 +346,14 @@
       "file": "client-tools.test.ts",
       "test": "Think — regeneration > regeneration prompts the model from the parent user message, and its reply replaces the old one under that message (#2028)"
     }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — messageConcurrency > a saveMessages turn queued behind a request runs with that request's body",
+    "reason": "waits on the count of the class's pending chat task runs (`queuedChatTurnsForTest`, its `CHAT_FIBER_NAME` definition); the successor orders the same steps by what the agent has received and by the order of the calls made to it",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — messageConcurrency > a saveMessages call made after a request that waits its turn runs with that request's body"
+    }
   }
 ]

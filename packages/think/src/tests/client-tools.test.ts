@@ -7318,6 +7318,60 @@ describe("Think — messageConcurrency", () => {
     await closeWS(ws);
   });
 
+  // The test above counts the class's queued task runs. This one orders the
+  // same steps by what the agent has taken in.
+  it("a saveMessages call made after a request that waits its turn runs with that request's body", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+
+    // The first turn's stream is held, so it runs until the test lets it go.
+    await agent.setSlowStreamMode(true, 10, 3);
+    await agent.holdSlowStreamForTest();
+    onTestFinished(() => agent.releaseSlowStreamForTest());
+    const request1 = sendChatRequest(ws, [makeUserMessage("First")], {
+      marker: "first"
+    });
+    const done1 = waitForDoneId(ws, request1, 10000);
+    await waitForActiveTurn(agent);
+
+    // Queued behind the first request. Its body becomes the stored body
+    // when its turn starts.
+    const request2 = sendChatRequest(ws, [makeUserMessage("Second")], {
+      marker: "second"
+    });
+    const done2 = waitForDoneId(ws, request2, 10000);
+    // The agent has the second request: it waits behind the first.
+    await waitUntil(
+      async () =>
+        (await agent.receivedMessageCountForTest(
+          "cf_agent_use_chat_request"
+        )) >= 2,
+      5000,
+      10
+    );
+
+    // Called while the stored body is still the first request's. The turn
+    // runs after the second request and reads the stored body then.
+    // Calls to the agent arrive in the order they are made: the save is
+    // taken in before the release.
+    const saved = agent.saveMessagesForTest("Server follow-up");
+    await agent.releaseSlowStreamForTest();
+    const status = await saved;
+    await done1;
+    await done2;
+
+    expect(status).toBe("completed");
+    expect(await agent.getTurnBodiesForTest()).toEqual([
+      { marker: "first" },
+      { marker: "second" },
+      { marker: "second" }
+    ]);
+
+    await closeWS(ws);
+  });
+
   it("merge: all user messages preserved, single model turn for overlapping", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
