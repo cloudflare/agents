@@ -1,7 +1,7 @@
 /**
  * The records' writer never replaces a record it could not read.
  *
- *   pnpm exec tsx --test scripts/harness-records.test.ts
+ *   pnpm run test:scripts (part of the package's `test`, so CI runs it)
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
