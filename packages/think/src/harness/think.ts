@@ -1853,7 +1853,7 @@ export class Think<
    * key, with the reply's id. Nothing is asked of the model again. The hook
    * runs once, marked recovered, as the release runs it; the key goes.
    */
-  async #settleReleasedTurn(requestId: string): Promise<boolean> {
+  async #settleReleasedTurn(requestId: string): Promise<string | undefined> {
     const key = RELEASED_OWED_RESPONSE_HOOK_PREFIX + requestId;
     const owed = await this.ctx.storage.get<{
       messageId?: string;
@@ -1861,9 +1861,9 @@ export class Think<
       status?: "completed" | "error" | "aborted";
       error?: string;
     }>(key);
-    if (!owed?.messageId) return false;
+    if (!owed?.messageId) return undefined;
     const message = await (await this.#rootHandle()).getMessage(owed.messageId);
-    if (!message) return false;
+    if (!message) return undefined;
     // Deleted first: a hook that fails is not run again on every wake.
     await this.ctx.storage.delete(key);
     try {
@@ -1883,7 +1883,7 @@ export class Think<
         error
       );
     }
-    return true;
+    return owed.messageId;
   }
 
   /** The chat-turn runs a release left open. */
@@ -2020,11 +2020,37 @@ export class Think<
           row.status === "running" &&
           row.request_id !== null &&
           this.#releasedFiberTurnWaits(row.request_id);
-        if (
-          fiber &&
-          row.request_id !== null &&
-          !(await this.#settleReleasedTurn(row.request_id))
-        ) {
+        // Its reply was stored and only its response hook was owed: the
+        // hook runs, marked recovered, and the submission is done with that
+        // reply. Nothing is asked of the model.
+        const replied =
+          (turn || fiber) && row.request_id !== null
+            ? await this.#settleReleasedTurn(row.request_id)
+            : undefined;
+        if (replied !== undefined && row.request_id !== null) {
+          const messages: unknown = JSON.parse(row.messages_json);
+          await this.harness.importSubmission(session, {
+            operationId: row.submission_id,
+            state: "done",
+            messages: Array.isArray(messages) ? (messages as UIMessage[]) : [],
+            ...submission,
+            createdAt: row.created_at,
+            ...(row.started_at !== null && { startedAt: row.started_at }),
+            settledAt: Date.now(),
+            messageId: replied
+          });
+          if (turn) await this.#dropReleasedChatTurn(turn);
+          // Its fiber, taken up after this start, finds it carried.
+          if (fiber) {
+            this.ctx.storage.kv.put(
+              RELEASED_FIBER_SUBMISSION_PREFIX + row.request_id,
+              row.submission_id
+            );
+          }
+          await this.#dropReleasedSubmission(row.submission_id);
+          continue;
+        }
+        if (fiber && row.request_id !== null) {
           // The fiber is named by the turn's request, which the release's
           // own recovery may have renamed since the submission began: it
           // is told, durably, that its turn went on as this submission.

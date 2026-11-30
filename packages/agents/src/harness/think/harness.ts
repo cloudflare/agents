@@ -30,6 +30,7 @@ import {
   isTaskSuspension
 } from "../../tasks/replay";
 import { Tasks } from "../../tasks/tasks";
+import { MAX_FRAMEWORK_METADATA_BYTES } from "../../tasks/serialization";
 import { hasTable } from "../../lifecycle/schema";
 import type {
   TaskJson,
@@ -453,6 +454,13 @@ type OperationRunInput = {
    * its questions, as Think stores them.
    */
   readonly reconciled?: true;
+  /**
+   * For a turn carried from older code behind other work: the transcript's
+   * latest message when it was carried (`""` for none). When the
+   * conversation has moved on by the time the turn runs, the turn is not
+   * run: it would extend a reply that is not its own.
+   */
+  readonly carriedAt?: string;
 };
 
 /**
@@ -515,6 +523,29 @@ type Put = (
   }
 ) => void;
 
+/**
+ * The metadata a submission carried from older storage keeps: all of it,
+ * unless it is over what a run's metadata may hold. Then none of it, with a
+ * warning: the submission is still carried, where a write that cannot fit
+ * would leave it behind at every start.
+ */
+function carriedMetadata(
+  operationId: string,
+  metadata: Record<string, TaskJson> | undefined
+): Record<string, TaskJson> {
+  if (metadata === undefined) return {};
+  if (
+    new TextEncoder().encode(JSON.stringify(metadata)).byteLength <=
+    MAX_FRAMEWORK_METADATA_BYTES
+  ) {
+    return metadata;
+  }
+  console.warn(
+    `Submission ${operationId} was carried forward without its metadata, which is too large to keep.`
+  );
+  return {};
+}
+
 /** An operation's run id: unique per session and operation id. */
 function runIdOf(session: ThinkSessionId, operationId: string): string {
   return JSON.stringify([session, operationId]);
@@ -571,6 +602,7 @@ function operationInputOf(input: unknown): OperationRunInput {
     readonly mode?: string;
     readonly replyId?: string;
     readonly questionId?: string;
+    readonly carriedAt?: unknown;
   };
   const body = chat.body;
   // What the tab asked for, as the harness's own operation kinds: a
@@ -595,6 +627,9 @@ function operationInputOf(input: unknown): OperationRunInput {
     // A turn the host started itself is the server's, as on the harness.
     source: chat.trigger === "server" ? "server" : "client",
     ...(chat.trigger === "tool-answer" && { toolAnswer: true as const }),
+    ...(typeof chat.carriedAt === "string" && {
+      carriedAt: chat.carriedAt
+    }),
     ...(body !== null &&
       typeof body === "object" &&
       !Array.isArray(body) && { body: body as Record<string, unknown> })
@@ -1493,13 +1528,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   ): Promise<boolean> {
     await this.lifecycle.ready();
     await this.#ensureSession(session);
-    const stored: OperationRunInput = {
-      input: { kind: "continue" },
-      source: "server"
-    };
-    const runId = turn.dispatched
-      ? turn.operationId
-      : this.#runIdFor(session, turn.operationId);
+    // Checked before the read below: nothing may run in between.
     const busy =
       this.#tasks.peekList({
         definition: DEFINITIONS,
@@ -1508,6 +1537,18 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         results: false,
         limit: 1
       }).length > 0;
+    // Behind other work, the turn notes where the conversation stood.
+    const carriedAt = busy
+      ? ((await this.#handle(session).getLatestLeaf())?.id ?? "")
+      : undefined;
+    const stored: OperationRunInput = {
+      input: { kind: "continue" },
+      source: "server",
+      ...(carriedAt !== undefined && { carriedAt })
+    };
+    const runId = turn.dispatched
+      ? turn.operationId
+      : this.#runIdFor(session, turn.operationId);
     const imported = await this.#tasks.importRun({
       runId,
       definition: turn.submission
@@ -1517,7 +1558,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         idempotencyKey: keyOf(session, turn.submission.idempotencyKey)
       }),
       ...(turn.submission?.metadata !== undefined && {
-        metadata: turn.submission.metadata
+        metadata: carriedMetadata(turn.operationId, turn.submission.metadata)
       }),
       // Running: Tasks runs it again as an attempt after an interruption.
       // Behind another operation of the session (a turn carried after its
@@ -1529,7 +1570,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // continues, in this session.
       // SAFETY: as for enqueue's input.
       input: (turn.dispatched
-        ? { trigger: "server", session }
+        ? {
+            trigger: "server",
+            session,
+            ...(carriedAt !== undefined && { carriedAt })
+          }
         : stored) as unknown as TaskJson,
       ...(turn.dispatched?.metadata !== undefined && {
         metadata: turn.dispatched.metadata,
@@ -1588,7 +1633,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         ? { status: "done", text: "", ...(messageId && { messageId }) }
         : undefined;
     const metadata: Record<string, TaskJson> = {
-      ...submission.metadata,
+      ...carriedMetadata(submission.operationId, submission.metadata),
       ...(state !== "done" &&
         state !== "queued" &&
         messageId && { [KEPT_REPLY_KEY]: { messageId } })
@@ -3119,6 +3164,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         const latest = await handle.getLatestLeaf();
         if (!latest) {
           unanswered = "not_found";
+          break;
+        }
+        // A turn carried behind other work, whose conversation that work
+        // moved on before it was taken up, is not run: it would extend a
+        // reply that is not its own.
+        if (stored.carriedAt !== undefined && latest.id !== stored.carriedAt) {
+          unanswered = "interrupted";
           break;
         }
         const owner = ownerOf(latest.metadata);
