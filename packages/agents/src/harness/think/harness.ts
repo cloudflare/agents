@@ -2442,6 +2442,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     return watcher;
   }
 
+  /**
+   * @internal Whether the session's running operation has sent anything of
+   * its reply yet: a tab that connects now can be replayed it.
+   */
+  async isStreaming(session: ThinkSessionId): Promise<boolean> {
+    await this.lifecycle.ready();
+    const running = this.#open(session).find((record) => !isQueued(record));
+    if (!running) return false;
+    const live = this.#live.get(session);
+    if (live?.operationId === this.#operationOf(running.runId)[1]) {
+      return live.partial.length > live.discarded;
+    }
+    // Left by an eviction: the turn's stream holds what was durable.
+    return this.#turnChunks(running.runId).length > 0;
+  }
+
   /** @internal The running operation and its model call's chunks so far. */
   async inFlight(session: ThinkSessionId): Promise<ThinkInFlight | undefined> {
     await this.lifecycle.ready();
@@ -4312,7 +4328,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     /** Preliminary outputs the running tools reported, not yet streamed. */
     const interim: UIMessageChunk[] = [];
     // Calls that parked for an approval inside them.
-    const parkedCalls: { toolCallId: string; approvalId: string }[] = [];
+    const parkedCalls: {
+      toolCallId: string;
+      asked: string;
+      approvalId: string;
+    }[] = [];
     let wake = () => {};
     let left = toRun.length;
     const all = Promise.all(
@@ -4503,6 +4523,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           if ("parked" in recorded) {
             parkedCalls.push({
               toolCallId,
+              // The call asked for approval: this one, or one it made.
+              asked: recorded.parked,
               approvalId: recorded.approval ?? `approval:${recorded.parked}`
             });
             return;
@@ -4571,8 +4593,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // A step that ended the attempt (a reset, a suspension) ends it here.
     await all;
     if (signal.aborted) return current;
-    for (const { toolCallId, approvalId } of parkedCalls) {
-      const described = this.#describedApproval(toolCallId);
+    for (const { toolCallId, asked, approvalId } of parkedCalls) {
+      // The host describes the call that asked, which a tool's own call
+      // names by its own id; the reply's part is the outer call's.
+      const described = this.#describedApproval(asked);
       current = withToolPart(
         current,
         toolCallId,

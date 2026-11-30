@@ -211,9 +211,11 @@ export class ThinkChat extends LifecycleCapability {
     // is about to be replayed. It gets the list when the turn ends. A
     // request that waits behind the turn is the exception: the tab is sent
     // the list at once, so it shows the waiting messages as queued.
-    const inFlight = await session.inFlight();
+    // Only a turn that has sent something can be replayed: one that has
+    // started and not yet streamed leaves the tab with the list, as before.
+    const streaming = await this.#harness.isStreaming(this.#session);
     if (
-      !inFlight ||
+      !streaming ||
       this.#harness.chatClientView(this.#session, []).queuedMessageIds
     ) {
       send(connection, {
@@ -226,6 +228,7 @@ export class ThinkChat extends LifecycleCapability {
       });
     }
     if (!this.#turnFrames) return;
+    const inFlight = await session.inFlight();
     if (inFlight) this.#offerResume(connection, inFlight.operationId);
   }
 
