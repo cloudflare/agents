@@ -645,6 +645,25 @@ export async function carryForwardAgentToolRuns(
   sql.exec(`DROP TABLE ${tables.runs}`);
 }
 
+/**
+ * Note that the turn `id`, if it is an agent-tool run's and not yet over,
+ * was stopped for `reason`: the run reports that reason. Marked at once,
+ * before the lane acts on the stop, so a parent reads it first.
+ */
+export function noteAgentToolStop(
+  deps: ChatDeps,
+  id: string,
+  reason: string
+): void {
+  const record = deps.tasks.peek(id);
+  if (
+    record?.metadata?.agentTool !== undefined &&
+    (record.status === "pending" || record.status === "running")
+  ) {
+    deps.tasks.patchMetadata(id, "agentTool", { cancelled: reason });
+  }
+}
+
 /** Cancel run `runId`: it ends `aborted` with `reason`, from any state. */
 export function cancelAgentToolTurn(
   deps: ChatDeps,
@@ -652,11 +671,7 @@ export function cancelAgentToolTurn(
   reason: string
 ): Promise<boolean> {
   const id = agentToolTurnId(runId);
-  const status = deps.tasks.peek(id)?.status;
-  // Marked at once, before the lane acts on the stop.
-  if (status === "pending" || status === "running") {
-    deps.tasks.patchMetadata(id, "agentTool", { cancelled: reason });
-  }
+  noteAgentToolStop(deps, id, reason);
   return cancelTurn(deps, id, reason);
 }
 
