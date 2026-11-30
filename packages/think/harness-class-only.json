@@ -2749,5 +2749,14 @@
     "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > forwards only lifecycle events to the parent's clients, live and on replay",
     "reason": "The lead's ruling on LC-4 (30 Nov): the promise is what the released class does on the public path, where eventDelivery 'terminal' forwards no progress chunk of a child that reports progress through `reportProgress`; this test injects progress frames through the class's hand-built seam (`armProgressInjectionForTest`) and replays through the private `_replayAgentToolRuns`, so it pins class mechanics. The shell's forwarding of progress under terminal is harness's to fix.",
     "mechanicsOnly": true
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > repairs an input-streaming orphan on recovery and regenerates (#1781)",
+    "reason": "seeds a stored assistant message with an `input-streaming` tool part and the interrupted stream and fiber by hand into the class's own tables (`insertInterruptedStream` into `cf_agents_streams`, `insertInterruptedFiber`), drives the class's recovery (`triggerFiberRecovery`, `runScheduledRecoveryContinueForTest`) and reads its incident rows; the successor cuts a real reply mid-way through a tool call's input with a reset and asserts what #1781 promised an app: the turn makes progress after the next start, and no tool call is left open for the next model request (the class drops the cut-off call from the kept partial, the harness keeps it as an error)",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatRecovery > settles a tool call a reset cut off mid-input and answers on (#1781)"
+    }
   }
 ]

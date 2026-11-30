@@ -1138,6 +1138,76 @@ function serverToolThenSlowAnswerModelForTest(delayMs: number): LanguageModel {
   } as unknown as LanguageModel;
 }
 
+/**
+ * The first call writes some text, opens a `calc` call and streams part of
+ * its input, then waits until it is aborted (`started` runs as it waits).
+ * Calls after it answer "Continued response.".
+ */
+function toolInputHangsModelForTest(
+  hasStarted: () => boolean,
+  started: () => void
+): LanguageModel {
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "mock-tool-input-hangs",
+    supportedUrls: {},
+    doGenerate() {
+      throw new Error("doGenerate not implemented in mock");
+    },
+    async doStream(options: { abortSignal?: AbortSignal }) {
+      const first = !hasStarted();
+      const stream = new ReadableStream({
+        async start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          if (!first) {
+            controller.enqueue({ type: "text-start", id: "t-next" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "t-next",
+              delta: "Continued response."
+            });
+            controller.enqueue({ type: "text-end", id: "t-next" });
+            controller.enqueue({
+              type: "finish",
+              finishReason: "stop",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }
+            });
+            controller.close();
+            return;
+          }
+          controller.enqueue({ type: "text-start", id: "t-first" });
+          controller.enqueue({
+            type: "text-delta",
+            id: "t-first",
+            delta: "Let me work that out"
+          });
+          controller.enqueue({ type: "text-end", id: "t-first" });
+          controller.enqueue({
+            type: "tool-input-start",
+            id: "tc-mid",
+            toolName: "calc"
+          });
+          controller.enqueue({
+            type: "tool-input-delta",
+            id: "tc-mid",
+            delta: '{"x":'
+          });
+          started();
+          await new Promise<void>((resolve) => {
+            if (options.abortSignal?.aborted) return resolve();
+            options.abortSignal?.addEventListener("abort", () => resolve(), {
+              once: true
+            });
+          });
+          controller.close();
+        }
+      });
+      return { stream };
+    }
+  } as unknown as LanguageModel;
+}
+
 function clientToolThenSlowAnswerModelForTest(delayMs: number): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -1997,6 +2067,8 @@ const RECOVERY_CONFIG_KEY = "test:recovery-config";
 const CLIENT_TOOL_MODEL_KEY = "test:client-tool-model";
 const SLOW_CONTINUATION_MODEL_KEY = "test:slow-continuation-model";
 const SERVER_TOOL_THEN_SLOW_KEY = "test:server-tool-then-slow-model";
+const TOOL_INPUT_HANGS_KEY = "test:tool-input-hangs-model";
+const TOOL_INPUT_STARTED_KEY = "test:tool-input-started";
 /** Where a test keeps a model that never answers, across resets. */
 const HANG_MODEL_KEY = "test:hang-model";
 /** Where a test keeps a slow model across resets: chunks and delay. */
@@ -4655,8 +4727,24 @@ export class ThinkTestAgent extends Think {
     this.ctx.storage.kv.put(SERVER_TOOL_THEN_SLOW_KEY, true);
   }
 
+  /**
+   * From now on, across resets: the first reply stops mid-way through a
+   * `calc` call's input until it is cut off; later calls answer.
+   */
+  async hangInToolInputForTest(): Promise<void> {
+    this.ctx.storage.kv.put(TOOL_INPUT_HANGS_KEY, true);
+  }
+
+  /** Whether that reply has reached the tool's input. */
+  async inToolInputForTest(): Promise<boolean> {
+    return this.ctx.storage.kv.get<boolean>(TOOL_INPUT_STARTED_KEY) === true;
+  }
+
   override getTools(): ToolSet {
-    if (!this.ctx.storage.kv.get<boolean>(SERVER_TOOL_THEN_SLOW_KEY)) {
+    if (
+      !this.ctx.storage.kv.get<boolean>(SERVER_TOOL_THEN_SLOW_KEY) &&
+      !this.ctx.storage.kv.get<boolean>(TOOL_INPUT_HANGS_KEY)
+    ) {
       return super.getTools();
     }
     return {
@@ -7512,6 +7600,12 @@ export class ThinkTestAgent extends Think {
     }
     if (this.ctx.storage.kv.get<boolean>(SERVER_TOOL_THEN_SLOW_KEY)) {
       return serverToolThenSlowAnswerModelForTest(150);
+    }
+    if (this.ctx.storage.kv.get<boolean>(TOOL_INPUT_HANGS_KEY)) {
+      return toolInputHangsModelForTest(
+        () => this.ctx.storage.kv.get<boolean>(TOOL_INPUT_STARTED_KEY) === true,
+        () => this.ctx.storage.kv.put(TOOL_INPUT_STARTED_KEY, true)
+      );
     }
     if (this.ctx.storage.kv.get<boolean>(CLIENT_TOOL_MODEL_KEY)) {
       return clientToolThenHangModelForTest(() => {

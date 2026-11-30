@@ -6279,6 +6279,64 @@ describe("Think — onChatRecovery", () => {
   // never finalized, tool never dispatched). The "continue" strategy has no
   // resumption point for a non-finalized tool call; recovery must instead repair
   // the dead orphan and regenerate, rather than spinning to a stable-timeout.
+  it("settles a tool call a reset cut off mid-input and answers on (#1781)", async () => {
+    const room = `tool-input-cut-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkTestAgent, room);
+    await (await agent()).hangInToolInputForTest();
+    const ws = await connectThinkTestAgentWS(room);
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: crypto.randomUUID(),
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: crypto.randomUUID(),
+                role: "user",
+                parts: [{ type: "text", text: "work it out" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    await vi.waitFor(
+      async () => expect(await (await agent()).inToolInputForTest()).toBe(true),
+      { timeout: 10_000, interval: 20 }
+    );
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+    ws.close();
+
+    // The next start recovers the turn, and it makes progress.
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).lastAssistantTextForTest()).toContain(
+          "Continued response."
+        ),
+      { timeout: 20_000, interval: 100 }
+    );
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).stableWithinForTest(1_000)).toBe(true),
+      { timeout: 20_000, interval: 100 }
+    );
+    const messages = (await (await agent()).getMessages()) as UIMessage[];
+    // The cut-off call is not left open: the next model request can be sent.
+    const calls = messages
+      .flatMap((message) => message.parts)
+      .filter((part) => part.type === "tool-calc") as Array<{
+      state?: string;
+    }>;
+    // (The class drops the cut-off call from the kept partial; the harness
+    // keeps it settled as an error. Either way none is left open.)
+    for (const call of calls) {
+      expect(call.state).not.toBe("input-streaming");
+      expect(call.state).not.toBe("input-available");
+    }
+  }, 40_000);
+
   it("repairs an input-streaming orphan on recovery and regenerates (#1781)", async () => {
     const agent = await freshRecoveryAgent(
       `mid-tool-input-${crypto.randomUUID()}`
