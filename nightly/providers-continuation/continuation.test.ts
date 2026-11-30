@@ -146,9 +146,12 @@ async function cutAndContinue(cls: Cls, model: string, cut: Cut) {
       state.recoveries.length > 0 &&
       // The continuation's call has ended (it can reason for a while
       // without a text chunk, which this read would not see change).
-      state.calls.some(
-        (c) => c.instance !== state.calls[0]?.instance && c.ended !== null
-      )
+      // Every model call after the reset has ended (finish or error): a
+      // tool cut's turn runs the tool and then the call that answers.
+      state.calls.some((c) => c.instance !== state.calls[0]?.instance) &&
+      state.calls
+        .filter((c) => c.instance !== state.calls[0]?.instance)
+        .every((c) => c.ended !== null)
     ) {
       break;
     }
@@ -160,10 +163,13 @@ async function cutAndContinue(cls: Cls, model: string, cut: Cut) {
     await sleep(2000);
   }
   const partial = state.recoveries[0].partial;
-  // The continuation is the first model call the object made after the reset.
-  const continuation = state.calls.find(
+  // The continuation is the first model call the object made after the reset;
+  // `after` is every call after the reset, the answering call last.
+  const after = state.calls.filter(
     (c) => c.instance !== state.calls[0].instance
-  ) as Call;
+  );
+  const continuation = after[0] as Call;
+  const answer = after.at(-1) as Call;
   const reply = state.messages
     .filter((m) => m.role === "assistant")
     .map(textOf)
@@ -186,8 +192,13 @@ async function cutAndContinue(cls: Cls, model: string, cut: Cut) {
     usage: state.calls.map((c) => c.usage),
     toolRuns: state.toolRuns,
     continuationEnded: continuation.ended,
-    // The continuation's model call ran to its finish: it was accepted.
-    continuationFinished: continuation.ended === "finish"
+    // Every model call after the reset ran to its finish: the continuation
+    // was accepted, and so was each call of the turn after it.
+    continuationFinished: after.every((c) => c.ended === "finish"),
+    // The last call after the reset: for a tool cut, the call that was sent
+    // the tool's result and answers the user.
+    answerSentLast: answer.last_role,
+    answerText: answer.text.length
   };
 }
 
@@ -221,6 +232,13 @@ describe.concurrent("a reply a reset cut off, continued by the model", () => {
           expect(m.restartsFromTop, JSON.stringify(m)).toBe(false);
           // On the seam, read on the joined text: no number twice.
           expect(m.repeatsKept, JSON.stringify(m)).toBe(0);
+        }
+        if (cut.kind === "tool-input" || cut.kind === "tool-result") {
+          // The turn's real end: the tool ran, and the call after its
+          // result answered the user with text.
+          expect(m.toolRuns, JSON.stringify(m)).toBeGreaterThanOrEqual(1);
+          expect(m.answerSentLast, JSON.stringify(m)).toBe("tool");
+          expect(m.answerText, JSON.stringify(m)).toBeGreaterThan(0);
         }
         if (cut.kind === "reasoning") {
           // Nothing but reasoning was kept: the turn is answered again from
