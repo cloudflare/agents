@@ -471,6 +471,11 @@ describe("Think agent tools", () => {
           }
       );
     const lastStart = bodies.map((body) => body.type).lastIndexOf("start");
+    // The attempt the reset cut off reached the parent before it: its start
+    // came first, so the re-attach had something to keep and nothing to lose.
+    expect(bodies.map((body) => body.type).indexOf("start")).toBeLessThan(
+      lastStart
+    );
     const forwarded = bodies
       .slice(lastStart)
       .filter((body) => body.type === "text-delta")
