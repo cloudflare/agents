@@ -206,13 +206,26 @@ export class ThinkChat extends LifecycleCapability {
 
   async #onConnect(connection: Connection): Promise<void> {
     const session = this.#harness.session(this.#session);
-    send(connection, {
-      type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
-      ...this.#harness.chatClientView(this.#session, await session.messages()),
-      connect: true
-    });
-    if (!this.#turnFrames) return;
+    // A tab that connects while a turn streams is offered that turn and is
+    // sent no message list before it: the list would replace what the tab
+    // is about to be replayed. It gets the list when the turn ends. A
+    // request that waits behind the turn is the exception: the tab is sent
+    // the list at once, so it shows the waiting messages as queued.
     const inFlight = await session.inFlight();
+    if (
+      !inFlight ||
+      this.#harness.chatClientView(this.#session, []).queuedMessageIds
+    ) {
+      send(connection, {
+        type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
+        ...this.#harness.chatClientView(
+          this.#session,
+          await session.messages()
+        ),
+        connect: true
+      });
+    }
+    if (!this.#turnFrames) return;
     if (inFlight) this.#offerResume(connection, inFlight.operationId);
   }
 
