@@ -68,6 +68,12 @@ interface ChatRecoveryTestStub {
     clientTools?: Array<{ name: string; description?: string }>
   ): Promise<void>;
   getOnChatMessageBodies(): Promise<Array<Record<string, unknown> | undefined>>;
+  recordModelRequestsForTest(rejectPrefill?: boolean): Promise<void>;
+  callContinueLastTurn(
+    body?: Record<string, unknown>
+  ): Promise<{ requestId: string; status: string }>;
+  getModelRequests(): Promise<string[][]>;
+  getMessageIdsAfterCalls(): Promise<string[][]>;
   getOnChatMessageClientTools(): Promise<
     Array<Array<{ name: string; description?: string }> | undefined>
   >;
@@ -1363,6 +1369,334 @@ describe("onChatRecovery", () => {
     expect(await agentStub.getOnChatMessageClientTools()).toEqual([
       [{ name: "snapshotTool", description: "Snapshot" }]
     ]);
+  });
+
+  it("ends the request that continues a cut-off reply in a user message asking the model to carry on, and stores none of it", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getTestAgent(room);
+    await agentStub.recordModelRequestsForTest();
+
+    await agentStub.persistMessages([
+      {
+        id: "user-shape",
+        role: "user",
+        parts: [{ type: "text", text: "Count to ten" }]
+      }
+    ] as ChatMessage[]);
+    // The reply was cut off in its text.
+    await agentStub.insertInterruptedStream(
+      "stream-shape",
+      "req-shape",
+      makeChunks(["One, two, three"], "assistant-shape")
+    );
+    await agentStub.insertInterruptedFiber(
+      "__cf_internal_chat_turn:req-shape",
+      {
+        __cfAIChatFiberSnapshot: {
+          kind: "ai-chat-turn",
+          version: 1,
+          requestId: "req-shape",
+          continuation: false,
+          latestMessageId: "user-shape",
+          latestMessageRole: "user",
+          latestUserMessageId: "user-shape",
+          startedAt: Date.now()
+        },
+        user: null
+      }
+    );
+    await agentStub.triggerFiberRecovery();
+    await agentStub.waitForIdleForTest();
+
+    // The model is sent the question, the partial reply, then one user
+    // message that asks it to carry on: a request ending in the partial is
+    // answered from the top by some models, and the reply holds it twice.
+    expect(await agentStub.getModelRequests()).toEqual([
+      [
+        "user: Count to ten",
+        "assistant: One, two, three",
+        "user: Continue your previous response from exactly where it left off. Do not repeat any of it."
+      ]
+    ]);
+    // Nothing of that message is stored: one question, one reply, which
+    // holds the partial once and what the model added.
+    const stored = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    expect(stored.map((message) => message.role)).toEqual([
+      "user",
+      "assistant"
+    ]);
+    expect(
+      stored[1].parts
+        .filter((part) => part.type === "text")
+        .map((part) => (part as { text: string }).text)
+        .join("")
+    ).toBe("One, two, three and the rest.");
+    // And the app's `this.messages` is the stored list again once
+    // `onChatMessage` has returned.
+    expect(await agentStub.getMessageIdsAfterCalls()).toEqual([
+      ["user-shape", "assistant-shape"]
+    ]);
+  });
+
+  it("asks the question again, with no continue message, when the reply was cut off in its reasoning", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getTestAgent(room);
+    await agentStub.recordModelRequestsForTest();
+
+    await agentStub.persistMessages([
+      {
+        id: "user-reasoning",
+        role: "user",
+        parts: [{ type: "text", text: "Count to ten" }]
+      }
+    ] as ChatMessage[]);
+    // The model had only begun to reason.
+    await agentStub.insertInterruptedStream(
+      "stream-reasoning",
+      "req-reasoning",
+      [
+        {
+          body: JSON.stringify({
+            type: "start",
+            messageId: "assistant-reasoning"
+          }),
+          index: 0
+        },
+        {
+          body: JSON.stringify({ type: "reasoning-start", id: "r" }),
+          index: 1
+        },
+        {
+          body: JSON.stringify({
+            type: "reasoning-delta",
+            id: "r",
+            delta: "Counting"
+          }),
+          index: 2
+        }
+      ]
+    );
+    await agentStub.insertInterruptedFiber(
+      "__cf_internal_chat_turn:req-reasoning",
+      {
+        __cfAIChatFiberSnapshot: {
+          kind: "ai-chat-turn",
+          version: 1,
+          requestId: "req-reasoning",
+          continuation: false,
+          latestMessageId: "user-reasoning",
+          latestMessageRole: "user",
+          latestUserMessageId: "user-reasoning",
+          startedAt: Date.now()
+        },
+        user: null
+      }
+    );
+    await agentStub.triggerFiberRecovery();
+    await agentStub.waitForIdleForTest();
+
+    // Nothing of the reply is kept to continue: the request ends in the
+    // question, as a first attempt's does.
+    expect(await agentStub.getModelRequests()).toEqual([
+      ["user: Count to ten"]
+    ]);
+    const stored = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    expect(stored.map((message) => message.role)).toEqual([
+      "user",
+      "assistant"
+    ]);
+  });
+
+  it("sends a tool's result last, with no continue message, when the reply ends in it", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getTestAgent(room);
+    await agentStub.recordModelRequestsForTest();
+    await agentStub.persistMessages([
+      {
+        id: "user-tool",
+        role: "user",
+        parts: [{ type: "text", text: "What is the weather?" }]
+      },
+      {
+        id: "assistant-tool",
+        role: "assistant",
+        parts: [
+          { type: "text", text: "Looking it up." },
+          {
+            type: "tool-weather",
+            toolCallId: "call-1",
+            state: "output-available",
+            input: { city: "Lisbon" },
+            output: "sunny"
+          }
+        ]
+      }
+    ] as ChatMessage[]);
+    (await agentStub.callContinueLastTurn()) as unknown;
+    await agentStub.waitForIdleForTest();
+    // The model answers the result: the request ends in it.
+    const [request] = await agentStub.getModelRequests();
+    expect(request.at(-1)).toMatch(/^tool: /);
+    expect(request.join("\n")).not.toContain("Continue your previous response");
+  });
+
+  it("ends an app's own continueLastTurn() over a reply that ends in text in the continue message", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getTestAgent(room);
+    await agentStub.recordModelRequestsForTest();
+    await agentStub.persistMessages([
+      { id: "u-1", role: "user", parts: [{ type: "text", text: "Count" }] },
+      {
+        id: "a-1",
+        role: "assistant",
+        parts: [{ type: "text", text: "One, two" }]
+      }
+    ] as ChatMessage[]);
+    (await agentStub.callContinueLastTurn()) as unknown;
+    await agentStub.waitForIdleForTest();
+    expect((await agentStub.getModelRequests())[0]).toEqual([
+      "user: Count",
+      "assistant: One, two",
+      "user: Continue your previous response from exactly where it left off. Do not repeat any of it."
+    ]);
+    const stored = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    expect(stored.map((message) => message.id)).toEqual(["u-1", "a-1"]);
+  });
+
+  it("continues a reply cut off inside a tool's input from that call's failed result, with no continue message", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getTestAgent(room);
+    await agentStub.recordModelRequestsForTest();
+    await agentStub.persistMessages([
+      {
+        id: "user-input",
+        role: "user",
+        parts: [{ type: "text", text: "What is the weather?" }]
+      }
+    ] as ChatMessage[]);
+    // The model was still writing the tool's input.
+    await agentStub.insertInterruptedStream("stream-input", "req-input", [
+      {
+        body: JSON.stringify({ type: "start", messageId: "assistant-input" }),
+        index: 0
+      },
+      {
+        body: JSON.stringify({
+          type: "tool-input-start",
+          toolCallId: "call-1",
+          toolName: "weather"
+        }),
+        index: 1
+      },
+      {
+        body: JSON.stringify({
+          type: "tool-input-delta",
+          toolCallId: "call-1",
+          inputTextDelta: '{"city":"Lis'
+        }),
+        index: 2
+      }
+    ]);
+    await agentStub.insertInterruptedFiber(
+      "__cf_internal_chat_turn:req-input",
+      {
+        __cfAIChatFiberSnapshot: {
+          kind: "ai-chat-turn",
+          version: 1,
+          requestId: "req-input",
+          continuation: false,
+          latestMessageId: "user-input",
+          latestMessageRole: "user",
+          latestUserMessageId: "user-input",
+          startedAt: Date.now()
+        },
+        user: null
+      }
+    );
+    await agentStub.triggerFiberRecovery();
+    await agentStub.waitForIdleForTest();
+
+    // The cut-off call is failed as interrupted and kept: the model is sent
+    // the call and that result, which it answers. No continue message.
+    expect(await agentStub.getModelRequests()).toEqual([
+      [
+        "user: What is the weather?",
+        "assistant: [tool-call]",
+        "tool: [tool-result]"
+      ]
+    ]);
+    const stored = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    expect(
+      stored.map(
+        (message) =>
+          `${message.role}: ${message.parts.map((part) => `${part.type}${"state" in part ? `/${part.state}` : ""}`).join(",")}`
+      )
+    ).toEqual([
+      "user: text",
+      "assistant: tool-weather/output-error,step-start,text/done"
+    ]);
+  });
+
+  it("continues a cut-off reply on a model that refuses a request ending in an assistant message", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getTestAgent(room);
+    // As Claude 4.6 and later: a 400 for a request that ends in the
+    // assistant's partial reply.
+    await agentStub.recordModelRequestsForTest(true);
+    await agentStub.persistMessages([
+      {
+        id: "user-refuse",
+        role: "user",
+        parts: [{ type: "text", text: "Count to ten" }]
+      }
+    ] as ChatMessage[]);
+    await agentStub.insertInterruptedStream(
+      "stream-refuse",
+      "req-refuse",
+      makeChunks(["One, two, three"], "assistant-refuse")
+    );
+    await agentStub.insertInterruptedFiber(
+      "__cf_internal_chat_turn:req-refuse",
+      {
+        __cfAIChatFiberSnapshot: {
+          kind: "ai-chat-turn",
+          version: 1,
+          requestId: "req-refuse",
+          continuation: false,
+          latestMessageId: "user-refuse",
+          latestMessageRole: "user",
+          latestUserMessageId: "user-refuse",
+          startedAt: Date.now()
+        },
+        user: null
+      }
+    );
+    await agentStub.triggerFiberRecovery();
+    await agentStub.waitForIdleForTest();
+
+    // The model took the request and the reply was finished.
+    const stored = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    expect(
+      stored[1].parts
+        .filter((part) => part.type === "text")
+        .map((part) => (part as { text: string }).text)
+        .join("")
+    ).toBe("One, two, three and the rest.");
+  });
+
+  it("never stores the continue message, also when an app persists the list it was shown", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getTestAgent(room);
+    await agentStub.persistMessages([
+      { id: "u-1", role: "user", parts: [{ type: "text", text: "Hi" }] },
+      {
+        id: "cf_continue_checkpoint",
+        role: "user",
+        parts: [{ type: "text", text: "Continue your previous response" }]
+      }
+    ] as ChatMessage[]);
+    const stored = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    expect(stored.map((message) => message.id)).toEqual(["u-1"]);
   });
 
   it("should not double-recover when fiber recovery runs from both onStart and alarm", async () => {

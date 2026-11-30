@@ -9,6 +9,13 @@ export {
 
 export { sanitizeMessage, byteLength } from "../sessions/sanitize";
 export {
+  CONTINUE_CHECKPOINT_MESSAGE_ID,
+  CONTINUE_CHECKPOINT_PROMPT,
+  ensureValidContinueCheckpoint,
+  withContinueCheckpoint,
+  withoutContinueCheckpoint
+} from "./continue-checkpoint";
+export {
   KV_DELETE_MAX_KEYS,
   MAX_BOUND_PARAMS,
   REPLAY_CHUNK_BYTES,

@@ -10,6 +10,7 @@ Chat recovery.
 - Rate-limit, transient and overflow errors are recognised without `classifyChatError`, and recovery honours `Retry-After` (up to 60 s).
 - An interrupted turn is skipped if the conversation moved on, else answered or continued once, and requests behind it run afterwards in order (#2922).
 - An interrupted turn that left no reply answers the latest question when later questions were stored behind its own, where recovery skipped it and left every one of them unanswered.
+- A reply that `AIChatAgent` continues after it was cut off mid-stream is no longer repeated from the start by OpenAI and Workers AI models, or left unfinished by models that refuse a request ending in an assistant message (Claude 4.6 and later): while `onChatMessage` runs for a continuation whose reply ends in the model's own words, `this.messages` ends in one user message (id `cf_continue_checkpoint`) asking the model to carry on, as Think's request does, and that message is never stored or sent to a tab.
 - Long conversations are no longer sealed with `work_budget_exceeded` (#3055).
 - A stop during recovery always ends the request `aborted`, and the next message no longer waits out its backoff (#3027).
 - A rebuilt reply no longer repeats parts, and a tool that only reported progress before a reset is reported interrupted (#2979).
