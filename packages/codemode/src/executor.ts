@@ -288,6 +288,20 @@ export interface DynamicWorkerExecutorOptions {
    * These are available as `env.KEY` inside the sandbox worker.
    */
   bindings?: Record<string, unknown>;
+  /**
+   * Resource limits for the sandbox Worker, passed to `loader.load()`.
+   * Unlike `timeout`, `cpuMs` also stops code that never yields to the event
+   * loop (e.g. `while (true) {}`). Omitted fields use Cloudflare's defaults.
+   */
+  limits?: DynamicWorkerLimits;
+}
+
+/** Per-Worker resource limits understood by the Worker Loader. */
+export interface DynamicWorkerLimits {
+  /** Maximum CPU time in milliseconds. */
+  cpuMs?: number;
+  /** Maximum number of subrequests. */
+  subRequests?: number;
 }
 
 /**
@@ -314,6 +328,7 @@ export class DynamicWorkerExecutor implements Executor {
   #globalOutbound: Fetcher | null;
   #modules: Record<string, string>;
   #bindings: Record<string, unknown>;
+  #limits: DynamicWorkerLimits | undefined;
 
   constructor(options: DynamicWorkerExecutorOptions) {
     this.#loader = options.loader;
@@ -323,6 +338,7 @@ export class DynamicWorkerExecutor implements Executor {
     const { "executor.js": _, ...safeModules } = options.modules ?? {};
     this.#modules = safeModules;
     this.#bindings = options.bindings ?? {};
+    this.#limits = options.limits;
   }
 
   async execute(
@@ -579,7 +595,8 @@ export class DynamicWorkerExecutor implements Executor {
         "executor.js": executorModule
       },
       globalOutbound: this.#globalOutbound,
-      env: hasEnv ? env : undefined
+      env: hasEnv ? env : undefined,
+      ...(this.#limits ? { limits: this.#limits } : {})
     });
 
     // `worker` (the loaded child Worker) and `entrypoint` (its RPC stub) own
