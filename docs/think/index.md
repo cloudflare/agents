@@ -961,6 +961,10 @@ A block declared without a `provider` is auto-wired to durable per-agent SQLite,
 
 The assembled blocks are available as `this.context` once the Lifecycle has started.
 
+### Upgrading from 0.24
+
+- **A client tool no longer replaces a server tool of the same name.** If a browser registers a client tool under the name of one of your server tools, the server tool now always runs, and Think logs a warning naming the client tool. Rename the client tool. See [Client Tools](./client-tools.md).
+
 ### Upgrading from 0.17
 
 A subclass written against 0.17 keeps compiling and running. `configureSession(session)` still accepts the `withContext()` / `withCachedPrompt()` chain, and `this.session` still carries the context methods (`addContext`, `getContextBlock`, `replaceContextBlock`, `refreshSystemPrompt`, `freezeSystemPrompt`, `tools()`), which now forward to `this.context`. They are deprecated; move blocks into `configureContext()` and read `this.context` at your own pace. Blocks from both hooks are merged, `configureContext()` first.
