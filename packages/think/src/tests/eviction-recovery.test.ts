@@ -6,10 +6,10 @@
  * does not assert natural idle hibernation or hibernation eligibility.
  */
 import type { UIMessage } from "ai";
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { evictDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ThinkRecoveryTestAgent } from "./agents/think-session";
 
 async function recoveryAgent(name: string) {
@@ -109,4 +109,87 @@ describe("Think chat recovery after forced Durable Object eviction", () => {
       "Continued response."
     );
   });
+
+  it("after the isolate is lost mid-reply, the next start continues the reply once, from what was stored", async () => {
+    const room = `evict-public-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkTestAgent, room);
+    await (
+      await agent()
+    ).useSlowModelForTest(
+      ["one ", "two ", "three ", "four ", "five ", "six "],
+      150
+    );
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-test-agent/${room}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket;
+    if (!ws) throw new Error("no socket");
+    ws.accept();
+    let chunks = 0;
+    ws.addEventListener("message", (event) => {
+      const frame = JSON.parse(String(event.data)) as {
+        type?: string;
+        body?: string;
+      };
+      if (
+        frame.type === "cf_agent_use_chat_response" &&
+        frame.body?.includes("text-delta")
+      ) {
+        chunks++;
+      }
+    });
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: crypto.randomUUID(),
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: crypto.randomUUID(),
+                role: "user",
+                parts: [{ type: "text", text: "evict me" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    await vi.waitFor(() => expect(chunks).toBeGreaterThanOrEqual(2), {
+      timeout: 10_000,
+      interval: 10
+    });
+    ws.close();
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+
+    // Nothing but the next start brings it back.
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await (await agent()).recoveryCallsForTest()).length
+        ).toBeGreaterThanOrEqual(1),
+      { timeout: 15_000, interval: 50 }
+    );
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).stableWithinForTest(1_000)).toBe(true),
+      { timeout: 20_000, interval: 100 }
+    );
+    const after = await agent();
+    // One continuation: onChatRecovery asked once, the model asked once.
+    expect(await after.recoveryCallsForTest()).toHaveLength(1);
+    expect(await after.modelCallsForTest()).toBe(1);
+    const messages = (await after.getMessages()) as unknown as UIMessage[];
+    expect(messages.map((message) => message.role)).toEqual([
+      "user",
+      "assistant"
+    ]);
+    // Continued from the stored partial, in the same message, once.
+    const text = messages[1].parts
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("");
+    expect(text).toMatch(/^one (two )*Hello from the assistant!$/);
+  }, 40_000);
 });

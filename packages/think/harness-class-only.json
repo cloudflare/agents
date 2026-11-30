@@ -2593,5 +2593,14 @@
       "file": "agent-tools.test.ts",
       "test": "Think agent tools > eventDelivery: \"terminal\", through a child that reports progress > replays the child's milestone to a tab that connects afterwards, under terminal delivery"
     }
+  },
+  {
+    "file": "eviction-recovery.test.ts",
+    "test": "Think chat recovery after forced Durable Object eviction > startup schedules and executes one continuation from durable state",
+    "reason": "seeds the interrupted turn by hand into the class's own tables (`insertInterruptedStream` into `cf_agents_streams`, `insertInterruptedFiber` with the class's fiber snapshot) and counts the class's `_chatRecoveryContinue` schedule rows; the successor interrupts a real reply by losing its isolate and asserts what an app sees: one onChatRecovery, one model call, the reply continued from its stored partial in the same message",
+    "successor": {
+      "file": "eviction-recovery.test.ts",
+      "test": "Think chat recovery after forced Durable Object eviction > after the isolate is lost mid-reply, the next start continues the reply once, from what was stored"
+    }
   }
 ]
