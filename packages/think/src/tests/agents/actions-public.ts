@@ -93,13 +93,16 @@ function actionModel(): LanguageModel {
             ? "receipt"
             : prompt.includes("maybe")
               ? "maybePauseCharge"
-              : prompt.includes("pause")
-                ? "pauseCharge"
-                : "charge";
+              : prompt.includes("keyed")
+                ? "keyedPauseCharge"
+                : prompt.includes("pause")
+                  ? "pauseCharge"
+                  : "charge";
           // "big" asks for an amount the approval predicate parks.
           controller.enqueue({
             type: "tool-call",
-            toolCallId: "call-1",
+            // One id per user turn: call-1 for the first.
+            toolCallId: `call-${options.prompt.filter((m) => m.role === "user").length}`,
             toolName,
             input: JSON.stringify({ amount: prompt.includes("big") ? 50 : 5 })
           });
@@ -202,6 +205,13 @@ export class ThinkActionsAgent extends Think {
         kind: "durable-pause",
         // Parks only above 10.
         approval: ({ input }) => input.amount > 10,
+        inputSchema: z.object({ amount: z.number() }),
+        execute: run
+      }),
+      keyedPauseCharge: action({
+        description: "Charge the card once per key, after a human approves",
+        kind: "durable-pause",
+        idempotencyKey: ({ input }) => `charge-${input.amount}`,
         inputSchema: z.object({ amount: z.number() }),
         execute: run
       }),

@@ -133,6 +133,27 @@ describe("Think: actions that need a human, through its turns", () => {
     });
   });
 
+  it("runs a keyed durable-pause action once across two approved calls with the same key", async () => {
+    const think = await agent();
+    await think.say("keyed charge 5");
+    const [first] = await think.pendingApprovals();
+    await think.approveExecution(first.executionId);
+    expect(await think.charged()).toBe(1);
+
+    await think.say("keyed charge 5 again");
+    const [second] = await think.pendingApprovals();
+    expect(second.executionId).not.toBe(first.executionId);
+    await think.approveExecution(second.executionId);
+    expect(await think.charged()).toBe(1);
+  });
+
+  it("lists nothing for a call that ran and finished in its turn", async () => {
+    const think = await agent();
+    await think.say("send a receipt");
+    expect(await think.toolStates()).toEqual(["output-available"]);
+    expect(await think.pendingApprovals()).toEqual([]);
+  });
+
   it("gives two racing rejections the reason of the one that was applied", async () => {
     const think = await agent();
     await think.say("pause and charge 5");

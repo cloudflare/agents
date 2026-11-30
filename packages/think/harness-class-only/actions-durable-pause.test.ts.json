@@ -79,5 +79,41 @@
       "file": "actions-public.test.ts",
       "test": "Think: actions that need a human, through its turns > parks a durable-pause call when its approval predicate says yes"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > does not double-execute across a duplicate approve when idempotency-keyed",
+    "reason": "parks the call twice by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) with a test-set key; the successor parks a keyed durable-pause action from two real turns and asserts what an app sees: the second approved call with the same key runs nothing",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > runs a keyed durable-pause action once across two approved calls with the same key"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "paused-output descriptor derivation > derives a codemode descriptor from pending[0]",
+    "reason": "calls the class's private `_descriptorForPausedOutput` (`descriptorForPausedOutputForTest`) with a hand-made paused output; the successor pauses a real execute call in a turn and asserts what an app lists: the descriptor's action and input from the first pending call, kind durable-pause, and the paused part's toolCallId",
+    "successor": {
+      "file": "execute-hitl.test.ts",
+      "test": "Think HITL — approve/reject paused executions > lists a paused execution among the pending approvals, described by describePausedExecution"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "paused-output descriptor derivation > lets describePausedExecution override codemode descriptor fields",
+    "reason": "calls the class's private `_descriptorForPausedOutput` (`descriptorForPausedOutputForTest`) with a hand-made paused output; the successor pauses a real execute call in a turn on an agent that overrides describePausedExecution, and asserts the listed descriptor carries the override's summary and risk with its own toolCallId",
+    "successor": {
+      "file": "execute-hitl.test.ts",
+      "test": "Think HITL — approve/reject paused executions > lists a paused execution among the pending approvals, described by describePausedExecution"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "paused-output descriptor derivation > returns undefined for non-paused output",
+    "reason": "calls the class's private `_descriptorForPausedOutput` (`descriptorForPausedOutputForTest`) with a hand-made paused output; the successor runs a call that finishes in its turn and asserts nothing is listed for approval",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > lists nothing for a call that ran and finished in its turn"
+    }
   }
 ]
