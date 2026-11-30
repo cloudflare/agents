@@ -81,9 +81,7 @@ If you omit `onClientToolCall`, the tools are registered but have no result: the
 - **Serialization:** the value returned from `onClientToolCall` becomes the tool output, so it must be JSON-serializable (it travels back over RPC and into the model context).
 - **No approval gate:** RPC client tools execute immediately through `onClientToolCall`. The WebSocket approval flow (`needsApproval`) does not apply on this path — gate execution inside your executor if you need it.
 
-<!-- HELD (LC-3): pending Matt's answer on which rule Think follows at the flip; not for the release notes until then. -->
-
-- **Name precedence:** a client tool cannot replace a server tool. When a client declares a tool with the name of one from `getTools()` (or a workspace, context or MCP tool), the server tool runs, and Think logs one warning naming the client tool for each list the client declares. Rename the client tool.
+- **Name precedence:** client tools are merged after server tools, so a client tool that shares a name with a server tool (for example a workspace tool) overrides it for that turn — the same as the WebSocket path.
 - **Abort:** aborting the turn via `signal` stops the loop, but an in-flight `onClientToolCall` is not itself cancelled; the turn ends after the current call resolves.
 
 ## Tool Approval
