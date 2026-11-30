@@ -7275,6 +7275,67 @@ describe("Think — messageConcurrency", () => {
     await closeWS(otherTab);
   });
 
+  // The test above reads the class's stored client tools. This one shows
+  // them by what the next turn's model is offered.
+  it("a request cancelled while it waits its turn leaves the client tools of the request before it for the next turn", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    const { ws: otherTab } = await connectWS(room);
+    await collectMessages(ws, 3);
+    const otherTabFrames: Array<Record<string, unknown>> = [];
+    otherTab.addEventListener("message", (event: MessageEvent) => {
+      otherTabFrames.push(JSON.parse(event.data as string));
+    });
+
+    // The first turn's stream is held, so it runs until the test lets it go.
+    await agent.setSlowStreamMode(true, 10, 3);
+    await agent.holdSlowStreamForTest();
+    onTestFinished(() => agent.releaseSlowStreamForTest());
+    const request1 = sendChatRequest(ws, [makeUserMessage("First")], {
+      clientTools: [{ name: "first_tool", description: "From request 1" }]
+    });
+    const done1 = waitForDoneId(ws, request1, 10000);
+    await waitForActiveTurn(agent);
+
+    // The second request waits in the queue with different tools. A
+    // continuation of the running turn must still get the first request's.
+    const request2 = sendChatRequest(ws, [makeUserMessage("Second")], {
+      clientTools: [{ name: "second_tool", description: "From request 2" }]
+    });
+    const done2 = waitForDoneId(ws, request2, 10000);
+    await waitUntil(
+      async () =>
+        (await agent.receivedMessageCountForTest(
+          "cf_agent_use_chat_request"
+        )) >= 2,
+      5000,
+      10
+    );
+    // Cancelled in the queue, it never ran: its tools are never stored, and
+    // only the tab that sent it hears how it ended.
+    ws.send(
+      JSON.stringify({ type: "cf_agent_chat_request_cancel", id: request2 })
+    );
+    await handled(agent, "cf_agent_chat_request_cancel");
+    await agent.releaseSlowStreamForTest();
+    await done1;
+    expect((await done2).at(-1)?.outcome).toBe("aborted");
+    await settled(agent);
+    // A turn that brings no tools of its own is offered the first
+    // request's: the cancelled one's were never the chat's.
+    expect(await agent.saveMessagesForTest("Server follow-up")).toBe(
+      "completed"
+    );
+    const offered = await agent.getLastTurnToolNames();
+    expect(offered).toContain("first_tool");
+    expect(offered).not.toContain("second_tool");
+    expect(otherTabFrames.filter((frame) => frame.id === request2)).toEqual([]);
+
+    await closeWS(ws);
+    await closeWS(otherTab);
+  });
+
   it("a saveMessages turn queued behind a request runs with that request's body", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
