@@ -11297,6 +11297,43 @@ export class ThinkToolsTestAgent extends Think {
   private _midTurnInsideLoop: boolean | null = null;
   private _midTurnPersisted: boolean | null = null;
   private _useEchoAction = false;
+
+  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
+    super(ctx, env);
+    // Before this isolate's start, whose sweep reads the retention.
+    this._applyKeptLedgerAction();
+  }
+
+  /**
+   * Keep the keyed `ledger-key` echo action and `actionLedgerRetention`
+   * across resets, so the next isolate's start sweeps with them.
+   */
+  async keepLedgerActionAcrossResetsForTest(options: {
+    key: string;
+    retention: { settledMs: number; pendingMs: number; maxSweepRows: number };
+  }): Promise<void> {
+    this.ctx.storage.kv.put("test:kept-ledger-action", options);
+    this._applyKeptLedgerAction();
+  }
+
+  private _applyKeptLedgerAction(): void {
+    const kept = this.ctx.storage.kv.get<{
+      key: string;
+      retention: { settledMs: number; pendingMs: number; maxSweepRows: number };
+    }>("test:kept-ledger-action");
+    if (!kept) return;
+    this._useEchoAction = true;
+    this._actionExecuteMode = "ledger-key";
+    this._actionIdempotencyKey = kept.key;
+    this.actionLedgerRetention = {
+      ...this.actionLedgerRetention,
+      ...kept.retention
+    };
+  }
+
+  async resetIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: forced reset");
+  }
   private _actionExecuteMode:
     | "default"
     | "throw"

@@ -2,6 +2,7 @@ import { stableHash } from "../action-ledger";
 import { describe, expect, it, vi } from "vitest";
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
+import { subscribe } from "agents/observability";
 import type { UIMessage } from "ai";
 
 const MSG_CHAT_REQUEST = "cf_agent_use_chat_request";
@@ -1346,6 +1347,60 @@ describe("Think — actions compile into guarded tools", () => {
     expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
       { key: "action:echo:running-sweep", status: "settled" }
     ]);
+  });
+
+  it("sweeps expired ledger rows at start: an expired key runs again, a fresh row stays", async () => {
+    const name = `action-ledger-start-sweep-${crypto.randomUUID()}`;
+    const agent = () => freshToolAgent(name);
+    await (
+      await agent()
+    ).keepLedgerActionAcrossResetsForTest({
+      key: "sweep-key",
+      // Far wider than the test takes, so the fresh row is not old yet.
+      retention: { settledMs: 30_000, pendingMs: 30_000, maxSweepRows: 10 }
+    });
+    const old = Date.now() - 60_000;
+    await (
+      await agent()
+    ).insertActionLedgerRowForTest({
+      key: "action:echo:sweep-key",
+      status: "settled",
+      output: "swept away",
+      updatedAt: old
+    });
+    await (
+      await agent()
+    ).insertActionLedgerRowForTest({
+      key: "action:echo:old-pending",
+      status: "pending",
+      updatedAt: old
+    });
+    await (
+      await agent()
+    ).insertActionLedgerRowForTest({
+      key: "action:echo:fresh-settled",
+      status: "settled",
+      output: "fresh"
+    });
+    const swept: Array<{ settled: number; pending: number }> = [];
+    const unsubscribe = subscribe("message", (event) => {
+      if (event.type === "action:ledger:swept" && event.name === name) {
+        swept.push(event.payload as { settled: number; pending: number });
+      }
+    });
+    try {
+      await (await agent()).resetIsolateForTest().catch(() => undefined);
+      // The next start sweeps the two expired rows, and keeps the fresh one.
+      expect(await (await agent()).listActionLedgerRowsForTest()).toMatchObject(
+        [{ key: "action:echo:fresh-settled", status: "settled" }]
+      );
+      expect(swept).toContainEqual({ settled: 1, pending: 1 });
+      // The swept key's guarantee ended: a turn runs the action again.
+      expect(await ledgerTurn(await agent())).toBe("action echo: hello");
+      expect((await (await agent()).getActionProbe()).count).toBe(1);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("sweeps expired action ledger rows without deleting fresh rows", async () => {

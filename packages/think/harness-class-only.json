@@ -2794,5 +2794,14 @@
       "file": "think-session.test.ts",
       "test": "Think — error handling > calls onChatResponse again after a reset cuts it, with the completed reply"
     }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > sweeps expired action ledger rows without deleting fresh rows",
+    "reason": "runs the class's sweep by hand (`sweepActionLedgerForTest`, its private `_sweepApprovals`); the successor keeps `actionLedgerRetention` across a real reset and lets the next start sweep, then asserts what an app sees: the `action:ledger:swept` counts, the fresh row kept, and the swept key's action run again by a turn",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > sweeps expired ledger rows at start: an expired key runs again, a fresh row stays"
+    }
   }
 ]
