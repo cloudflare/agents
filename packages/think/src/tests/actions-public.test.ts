@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { getAgentByName } from "agents";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PendingApproval } from "../think";
 
 type ActionsStub = {
@@ -32,6 +32,7 @@ type ActionsStub = {
   modelEnteredForTest(): Promise<boolean>;
   releaseModelForTest(): Promise<void>;
   idleForTest(): Promise<boolean>;
+  cancelAllChats(): Promise<void>;
   abortAllRequests(): Promise<void>;
   rejectExecution(
     executionId: string,
@@ -152,6 +153,23 @@ describe("Think: actions that need a human, through its turns", () => {
     await think.say("send a receipt");
     expect(await think.toolStates()).toEqual(["output-available"]);
     expect(await think.pendingApprovals()).toEqual([]);
+  });
+
+  it("continues a parked call approved after every chat was stopped", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    const before = await think.modelCallsForTest();
+
+    await think.cancelAllChats();
+    await think.approveExecution(pending.executionId);
+    await vi.waitFor(
+      async () => expect(await think.modelCallsForTest()).toBe(before + 1),
+      { timeout: 5_000, interval: 20 }
+    );
+    expect(await think.idleForTest()).toBe(true);
+    expect(await think.charged()).toBe(1);
+    expect(await think.lastText()).toContain("got");
   });
 
   it("gives two racing rejections the reason of the one that was applied", async () => {

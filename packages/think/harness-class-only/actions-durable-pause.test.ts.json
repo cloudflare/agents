@@ -115,5 +115,14 @@
       "file": "actions-public.test.ts",
       "test": "Think: actions that need a human, through its turns > lists nothing for a call that ran and finished in its turn"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "a resolved pause continues like any other result > a connection-less continuation queued after a stop of every chat runs",
+    "reason": "queues the continuation by hand through the class's private `_queueConnectionlessContinuation` and runs `_cfRunConnectionlessContinuation`, counting `_turns.runUnscheduledContinuationTurn`; the successor parks a call in a real turn, stops every chat, approves it with no connection, and asserts what an app sees: the model is asked once more, the action runs, the reply answers it",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > continues a parked call approved after every chat was stopped"
+    }
   }
 ]
