@@ -460,9 +460,10 @@ class CompletionAssembler {
       this.output.stopReason = "toolUse";
     }
     if (this.nativeFinishReason !== undefined) {
-      // pi-ai's own check: OpenRouter reports an upstream failure it does not
-      // recognize as "stop", so a stop with no text or tool calls whose native
-      // reason is not a clean stop becomes the retryable empty-response error.
+      // pi-ai's own check: OpenRouter reports Gemini's transient
+      // MALFORMED_RESPONSE as "stop" once reasoning has streamed, so such a
+      // stop with no text or tool calls becomes the retryable empty-response
+      // error. Every other native reason stays a stop, recorded.
       flagOpenRouterEmptyStop(this.output, this.nativeFinishReason);
     }
   }
