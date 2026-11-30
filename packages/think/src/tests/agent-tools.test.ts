@@ -1085,6 +1085,7 @@ describe("Think agent tools", () => {
           );
           const ws = res.webSocket as WebSocket;
           const replayed: string[] = [];
+          const kinds: string[] = [];
           ws.addEventListener("message", (e: MessageEvent) => {
             try {
               const frame = JSON.parse(e.data as string) as {
@@ -1092,7 +1093,10 @@ describe("Think agent tools", () => {
                 event?: { kind: string; body?: string };
               };
               if (frame.type !== "agent-tool-event") return;
-              if (frame.event?.kind !== "chunk") return;
+              if (frame.event?.kind !== "chunk") {
+                if (frame.event?.kind) kinds.push(frame.event.kind);
+                return;
+              }
               replayed.push(
                 (JSON.parse(frame.event.body ?? "{}") as { type: string }).type
               );
@@ -1103,10 +1107,23 @@ describe("Think agent tools", () => {
           ws.accept();
           await socketBarrier(ws);
           ws.close();
+          // The run is replayed from its start to its end, under either.
+          expect(kinds[0]).toBe("started");
+          expect(kinds.at(-1)).toBe("finished");
+          expect(replayed).toContain("data-agent-milestone");
           if (eventDelivery === "terminal") {
-            expect(replayed).not.toContain("text-delta");
+            // Only the run's own events: no chunk of the reply at all.
+            expect(
+              replayed.filter(
+                (type) =>
+                  type !== "data-agent-progress" &&
+                  type !== "data-agent-milestone"
+              )
+            ).toEqual([]);
           } else {
-            expect(replayed).toContain("text-delta");
+            expect(replayed).toContain(
+              from === "onChunk" ? "text-delta" : "tool-output-available"
+            );
           }
         });
       }

@@ -209,12 +209,27 @@ export class ThinkProgressChild extends Think {
     this.reportGate?.resolve();
   }
 
-  /** A parent follows a run: held reports go once its tail is open. */
+  /** Set once the held reports are published. */
+  private reportsPublished: {
+    promise: Promise<void>;
+    resolve: () => void;
+  } | null = null;
+
+  /**
+   * A parent follows a run: held reports go once its tail is open, and are
+   * published before the tail is handed back. The parent then reads the
+   * stored chunks first and these reports after them: they land in the
+   * tail's replay-to-live handoff.
+   */
   override async tailAgentToolRun(
     ...args: Parameters<Think["tailAgentToolRun"]>
   ): ReturnType<Think["tailAgentToolRun"]> {
     const tail = await super.tailAgentToolRun(...args);
-    this.reportGate?.resolve();
+    if (this.reportGate) {
+      this.reportsPublished ??= gate();
+      this.reportGate.resolve();
+      await this.reportsPublished.promise;
+    }
     return tail;
   }
 
@@ -222,6 +237,8 @@ export class ThinkProgressChild extends Think {
     await this.reportGate?.promise;
     await this.reportProgress({ message: "half way", fraction: 0.5 });
     await this.reportProgress({ milestone: "indexed", data: { files: 3 } });
+    this.reportsPublished ??= gate();
+    this.reportsPublished.resolve();
   }
 
   /** Report progress from a tool's `execute` instead of from `onChunk`. */

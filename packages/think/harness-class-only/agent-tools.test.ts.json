@@ -203,7 +203,7 @@
   {
     "file": "agent-tools.test.ts",
     "test": "Think agent tools > forwards non-stored progress + milestone frames through the replay→live handoff",
-    "reason": "injects progress and milestone frames at the class's replay→live handoff of its child stream store (`_progressInjection`); the successor has a real child report through the public `reportProgress` once the parent follows the run, and asserts what the parent's clients get: the progress and the milestone, once each",
+    "reason": "injects progress and milestone frames at the class's replay→live handoff of its child stream store (`_progressInjection`); the successor has a real child publish its reports through the public `reportProgress` after the parent's tail of the run is open and before that tail is handed back (the fixture's `tailAgentToolRun` waits for them), so the parent reads the stored chunks first and the reports in the handoff after them; it asserts what the parent's clients get: the progress and the milestone, once each",
     "successor": {
       "file": "agent-tools.test.ts",
       "test": "Think agent tools > a child's reportProgress reaches the parent's clients live (LC-11) > forwards its progress and milestone once each, reported from a tool's execute (eventDelivery: full)"
