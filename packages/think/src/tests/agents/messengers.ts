@@ -149,7 +149,11 @@ function notifyToolCallStream(): ReadableStream {
  */
 type RecoveryMode = "self" | "thread" | "exhaust" | "twice" | "empty" | "later";
 
+/** The lock TTL of a `slow-` thread (the Chat SDK's is 30s). */
+export const LOCK_TTL_FOR_TEST_MS = 3000;
+
 export class ThinkMessengerDeliveryTestAgent extends Think {
+  private _lockExtensions = 0;
   private _chat: ChatInstance | undefined;
   private _streamCalls = 0;
   override chatRecovery = { maxAttempts: 2 };
@@ -237,6 +241,11 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
   });
 
   /** Let a `slow-…` agent's model calls, held and later, run on. */
+  /** How many times the heartbeat has extended a `slow-` thread's lock. */
+  lockExtensionsForTest(): number {
+    return this._lockExtensions;
+  }
+
   releaseSlowModelForTest(): void {
     this._releaseSlowModel();
   }
@@ -1273,15 +1282,22 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
         this._chat = chat;
         if (this.name.startsWith("slow-")) {
           // Stand-in for the Chat SDK's fixed 30s lock: short enough that a
-          // slow turn outlives it unless the lock is kept alive, long enough
-          // that a loaded runner's stalls do not starve the heartbeat.
+          // slow turn outlives it unless the lock is kept alive. The
+          // heartbeat's extensions are counted, so a test waits on them
+          // (`lockExtensionsForTest`) instead of on the clock.
           const state = chat.getState();
           const acquireLock = state.acquireLock.bind(state);
           const extendLock = state.extendLock.bind(state);
           state.acquireLock = (threadId, ttlMs) =>
-            acquireLock(threadId, Math.min(ttlMs, 1000));
-          state.extendLock = (lock, ttlMs) =>
-            extendLock(lock, Math.min(ttlMs, 1000));
+            acquireLock(threadId, Math.min(ttlMs, LOCK_TTL_FOR_TEST_MS));
+          state.extendLock = async (lock, ttlMs) => {
+            const extended = await extendLock(
+              lock,
+              Math.min(ttlMs, LOCK_TTL_FOR_TEST_MS)
+            );
+            if (extended) this._lockExtensions++;
+            return extended;
+          };
         }
         return Promise.resolve();
       },
