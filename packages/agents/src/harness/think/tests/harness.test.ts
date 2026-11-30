@@ -1225,6 +1225,23 @@ describe("ThinkHarness: a continued turn", () => {
 });
 
 describe("ThinkHarness durability", () => {
+  it("puts the chat's request context back when a turn that brought its own body is reset and then stopped before it runs again", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    expect(await stub.requestContext()).toBeNull();
+    const operationId = await stub.replyWithBody("gate", { model: "fast" });
+    await stub.gateStarted(1);
+    // The turn runs with its own body, stored as the chat's context.
+    expect(await stub.requestContext()).toContain("fast");
+
+    // A reset, then a stop before the turn is tried again: no attempt ends.
+    stub = await crash(name);
+    expect(await stub.abort(operationId)).toBe(true);
+    expect((await stub.wait(operationId)).status).toBe("unanswered");
+    // The next turn that brings no body runs with the chat's own context.
+    expect(await stub.requestContext()).toBeNull();
+  });
+
   it("reports a tool call an eviction cut short, instead of rerunning it", async () => {
     const name = crypto.randomUUID();
     let stub = fresh(name);

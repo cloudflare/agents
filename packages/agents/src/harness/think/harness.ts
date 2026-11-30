@@ -4677,6 +4677,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
       }
     }
+    // A turn that brought a body of its own puts the chat's request context
+    // back when an attempt ends. One that ended with no attempt to do it (a
+    // reset, then a stop before it ran again) has it put back here, from
+    // what the run kept. Only a run that did not end done is read.
+    if (result.status !== "done") {
+      const kept = this.#tasks.checkpointOf<{ context: string | null }>(
+        record.runId,
+        PINNED_CONTEXT_KEY
+      );
+      if (kept) {
+        await this.#handle(session).internal_setConfig(
+          CHAT_REQUEST_CONTEXT_KEY,
+          kept.context
+        );
+      }
+    }
     this.#events.emit(session, {
       type: "operation",
       status:
