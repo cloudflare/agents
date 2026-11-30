@@ -230,20 +230,20 @@ describe("durable-pause actions", () => {
   it("returns a structured error when the action was removed before approve", async () => {
     const agent = await freshPauseAgent(`dp-removed-${crypto.randomUUID()}`);
     await agent.useDurablePauseActionForTest();
-    const parked = (await agent.parkDurablePauseForTest(
-      "gone"
-    )) as PausedOutput;
+    // Parked from a turn, found as an app finds it.
+    expect((await agent.testChat("call pauseAction")).done).toBe(true);
+    const [parked] = await pendingOf(agent);
 
     await agent.removeDurablePauseActionForTest();
     const result = (await agent.approveExecutionForTest(
-      parked.executionId ?? ""
+      parked.execution_id
     )) as PausedOutput;
 
     expect(result.status).toBe("error");
     expect(result.error).toMatch(/no longer registered/);
     expect(await agent.getDurablePauseExecCount()).toBe(0);
     // The approval was consumed (claim-by-delete) even though it couldn't run.
-    expect(await agent.listActionPendingForTest()).toHaveLength(0);
+    expect(await pendingOf(agent)).toHaveLength(0);
   });
 
   it("does not double-execute across a duplicate approve when idempotency-keyed", async () => {
