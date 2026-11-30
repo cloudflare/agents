@@ -53,6 +53,13 @@ export function createTaskStepEngine(deps: TaskStepEngineDeps): TaskStepEngine {
   // The last status message known durable — persisting an identical one
   // again would be a pure row-write duplicate.
   let lastStatusMessage: string | undefined;
+  // The run's step rows, counted once and then kept here: only this
+  // attempt adds any while it holds the fence, and a count per new step
+  // reads every row the run has each time.
+  let stepCount: number | undefined;
+  // When that count found no rows, every step the run has was inserted by
+  // this attempt and is named here: a name not in it has no row to read.
+  let ownSteps: Set<string> | undefined;
   // Every journal write carries the attempt's fence in its own statement
   // (no read of the run row first): a write that lands nothing means a
   // newer attempt owns the run.
@@ -65,6 +72,7 @@ export function createTaskStepEngine(deps: TaskStepEngineDeps): TaskStepEngine {
   };
   return {
     readStep: (name) => {
+      if (ownSteps !== undefined && !ownSteps.has(name)) return undefined;
       const rows = deps.store.sql<TaskStepRow>`
           SELECT * FROM ${t.steps}
           WHERE run_id = ${runId} AND step_name = ${name}
@@ -72,10 +80,14 @@ export function createTaskStepEngine(deps: TaskStepEngineDeps): TaskStepEngine {
       return rows[0];
     },
     countSteps: () => {
-      const rows = deps.store.sql<{ count: number }>`
+      if (stepCount === undefined) {
+        const rows = deps.store.sql<{ count: number }>`
           SELECT COUNT(*) AS count FROM ${t.steps} WHERE run_id = ${runId}
         `;
-      return rows[0]?.count ?? 0;
+        stepCount = rows[0]?.count ?? 0;
+        if (stepCount === 0) ownSteps = new Set();
+      }
+      return stepCount;
     },
     insertStep: (name, kind, wakeAt) => {
       const now = Date.now();
@@ -96,6 +108,8 @@ export function createTaskStepEngine(deps: TaskStepEngineDeps): TaskStepEngine {
           now
         ]
       );
+      if (stepCount !== undefined) stepCount++;
+      ownSteps?.add(name);
     },
     insertCompletedSleep: (name) => {
       const now = Date.now();
@@ -110,6 +124,8 @@ export function createTaskStepEngine(deps: TaskStepEngineDeps): TaskStepEngine {
          SELECT ?, ?, 'sleep', 'completed', 0, NULL, ?, ?, ? WHERE ${OWNS}`,
         [runId, name, now, now, now]
       );
+      if (stepCount !== undefined) stepCount++;
+      ownSteps?.add(name);
     },
     claimStepAttempt: (name) => {
       const now = Date.now();

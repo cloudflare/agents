@@ -93,6 +93,15 @@ export class TaskHarnessObject extends DurableObject<Cloudflare.Env> {
         return keys.map((key) => step.checkpoint.get(key) ?? null);
       },
 
+      /** `count` journaled steps, one after another. */
+      manySteps: async (input: { count: number }, step: TaskStep) => {
+        let total = 0;
+        for (let i = 0; i < input.count; i++) {
+          total += await step.do(`step-${i}`, () => i);
+        }
+        return total;
+      },
+
       /** One journaled step that waits on `stepGate` inside it. */
       gatedStep: async (_input: undefined, step: TaskStep) =>
         step.do("a", async () => {
