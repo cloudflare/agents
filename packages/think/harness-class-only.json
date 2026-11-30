@@ -2830,5 +2830,14 @@
       "file": "agent-tools.test.ts",
       "test": "Think agent tools > ends a run whose child's own recovery retries its turn after a reset: completed when it answers, error when it declines (#1630)"
     }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > a run left open for recovery is settled aborted when its request is stopped (client-cancel)",
+    "reason": "leaves the run open for recovery through the class's turn internals (`stopLeftOpenAgentToolRunForTest`: its live-turn registry, `isLive`) and stops it there; the successor stalls a real run's reply, holds its recovery's onChatRecovery, and has a tab send `cf_agent_chat_request_cancel` for the run's request, then asserts what an app sees: the run ends aborted and the model is asked nothing more",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > ends a stalled run aborted when a tab cancels its request while it recovers, and asks the model nothing more"
+    }
   }
 ]

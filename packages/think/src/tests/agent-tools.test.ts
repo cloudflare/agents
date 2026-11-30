@@ -891,6 +891,36 @@ describe("Think agent tools", () => {
     });
   }
 
+  it("ends a stalled run aborted when a tab cancels its request while it recovers, and asks the model nothing more", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const ws = (
+      await exports.default.fetch(
+        `http://example.com/agents/think-test-agent/${room}`,
+        { headers: { Upgrade: "websocket" } }
+      )
+    ).webSocket as WebSocket;
+    ws.accept();
+    const held = agent as unknown as {
+      holdStalledAgentToolRunRecoveryForTest(): Promise<{ requestId: string }>;
+      finishStalledRunAfterTabCancelForTest(): Promise<{
+        status: string | undefined;
+        error: string | undefined;
+        modelCallsAfterStop: number;
+      }>;
+    };
+    const { requestId } = await held.holdStalledAgentToolRunRecoveryForTest();
+    // The tab stops the request, as useAgentChat's stop does.
+    ws.send(
+      JSON.stringify({ type: "cf_agent_chat_request_cancel", id: requestId })
+    );
+    await socketBarrier(ws);
+    const result = await held.finishStalledRunAfterTabCancelForTest();
+    ws.close();
+    expect(result.status).toBe("aborted");
+    expect(result.modelCallsAfterStop).toBe(0);
+  });
+
   it("the parent's signal cancels a queued run at once, and the run never starts", async () => {
     const agent = await freshAgent();
     const result = await agent.signalCancelsQueuedAgentToolRunForTest();

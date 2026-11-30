@@ -2321,6 +2321,82 @@ export class ThinkTestAgent extends Think {
    * API only: `startAgentToolRun`, `inspectAgentToolRun` for the run's
    * request id, and the stop `how` names.
    */
+  /**
+   * As below, for a tab's cancel: start a run whose reply stalls, and hold
+   * its recovery's onChatRecovery. Returns the run's request id, for the
+   * tab to cancel; then {@link finishStalledRunAfterTabCancelForTest}.
+   */
+  async holdStalledAgentToolRunRecoveryForTest(): Promise<{
+    requestId: string;
+  }> {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const latch = { held: false, released, release };
+    this._recoveryLatchForTest = latch;
+    this._modelStallForTest = { afterParts: 2, calls: 1 };
+    this.chatStreamStallTimeoutMs = 50;
+    const runId = crypto.randomUUID();
+    await this.startAgentToolRun("stall, then get stopped", { runId });
+    const deadline = Date.now() + 10_000;
+    while (!latch.held && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    if (!latch.held) throw new Error("the recovery never asked");
+    const requestId = (await this.inspectAgentToolRun(runId))?.requestId;
+    if (!requestId) throw new Error("the run has no request id");
+    this._heldStalledRun = {
+      runId,
+      latch,
+      callsAtStop: this._modelPromptsForTest.length
+    };
+    return { requestId };
+  }
+
+  private _heldStalledRun:
+    | {
+        runId: string;
+        latch: { release: () => void };
+        callsAtStop: number;
+      }
+    | undefined;
+
+  /** After the tab's cancel: let the held recovery go on, then report. */
+  async finishStalledRunAfterTabCancelForTest(): Promise<{
+    status: string | undefined;
+    error: string | undefined;
+    modelCallsAfterStop: number;
+  }> {
+    const held = this._heldStalledRun;
+    if (!held) throw new Error("no held run");
+    this._heldStalledRun = undefined;
+    try {
+      held.latch.release();
+      const deadline = Date.now() + 10_000;
+      let inspection = await this.inspectAgentToolRun(held.runId);
+      while (
+        inspection?.status !== "completed" &&
+        inspection?.status !== "error" &&
+        inspection?.status !== "aborted" &&
+        Date.now() < deadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inspection = await this.inspectAgentToolRun(held.runId);
+      }
+      await this.waitUntilStable({ timeout: 5000 });
+      return {
+        status: inspection?.status,
+        error: inspection?.error,
+        modelCallsAfterStop: this._modelPromptsForTest.length - held.callsAtStop
+      };
+    } finally {
+      this._recoveryLatchForTest = null;
+      this._modelStallForTest = null;
+      this.chatStreamStallTimeoutMs = 0;
+    }
+  }
+
   async stopStalledAgentToolRunWhileRecoveringForTest(
     how: "cancelChat" | "abortRequest" | "abortAllRequests"
   ): Promise<{
