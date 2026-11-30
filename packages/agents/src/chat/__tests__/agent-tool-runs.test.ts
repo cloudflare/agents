@@ -2436,6 +2436,29 @@ describe("AgentToolRuns, rule by rule", () => {
       expect(tail.bodies).toEqual([progress]);
     });
 
+    it("hands the latest progress to a tail that attaches after it was reported", async () => {
+      const { runs, setActiveRequest } = setup();
+      await runs.start("run-1", START, heldTurn().run);
+      runs.bindTurn("run-1", "req-1");
+      setActiveRequest("req-1");
+      // Reported before any parent follows the run: a progress frame has no
+      // stored position, so the tail's backlog does not hold it.
+      expect(runs.reportProgress({ fraction: 0.5, phase: "reading" })).toBe(
+        "emitted"
+      );
+      const tail = collect(runs.tail("run-1", { afterSequence: -1 }));
+      await tick();
+      expect(
+        tail.bodies.map((body) => {
+          const chunk = JSON.parse(body) as {
+            type: string;
+            data?: { fraction?: number; phase?: string };
+          };
+          return [chunk.type, chunk.data?.fraction, chunk.data?.phase];
+        })
+      ).toEqual([["data-agent-progress", 0.5, "reading"]]);
+    });
+
     it("a tail whose stream no longer takes chunks is dropped, and the broadcast goes on", async () => {
       const { runs } = setup();
       await runs.start("run-1", START, heldTurn().run);
