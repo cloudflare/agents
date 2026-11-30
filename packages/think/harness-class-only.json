@@ -149,7 +149,7 @@
     "reason": "the in-band error is fed through the class's private `_pumpReply` (`runInBandStreamErrorForTest`)",
     "successor": {
       "file": "think-session.test.ts",
-      "test": "Think — error handling > bridges an in-band stream error to chat:request:failed on the RPC path"
+      "test": "Think — error handling > bridges an in-band stream error to chat:request:failed on a WebSocket turn"
     }
   },
   {
@@ -962,20 +962,29 @@
   {
     "file": "think-session.test.ts",
     "test": "Think — error handling > retries the user turn when the stream stalls before its first chunk (#1941)",
-    "reason": "the class's detached retry shape: the consumer told `interrupted` and a retry scheduled (`scheduledRetries: 1`, `scheduledContinues: 0`), read through the class's recovery fixtures. The outcome both configs share (the turn ends answered) is held by chat-recovery-public's stall successors ('continues a stalled turn and calls onChatRecovery with its partial', 'gives up through onExhausted with max_attempts_exceeded once the attempts are spent').",
-    "ruledOut": "a stalled stream is retried inside the run, not handed to a separately scheduled recovery the caller is told about (arch ruling (harness Q7/Q9/Q10/Q11), Q10, 27 Nov; changeset at H11)"
+    "reason": "the class's detached retry shape: the consumer told `interrupted` and a retry scheduled (`scheduledRetries: 1`, `scheduledContinues: 0`), read through the class's recovery fixtures.",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > answers the question when the reply stalls before its first chunk (#1941)"
+    }
   },
   {
     "file": "think-session.test.ts",
     "test": "Think — error handling > retries a WebSocket turn that stalls before its first chunk (#1941)",
-    "reason": "the class's detached retry shape (`scheduledRetries: 1`, `scheduledContinues: 0`), with the scheduled recovery run by hand (`runScheduledRecoveryForTest`). The outcome both configs share (the turn ends answered) is held by chat-recovery-public's stall successors ('continues a stalled turn and calls onChatRecovery with its partial', 'gives up through onExhausted with max_attempts_exceeded once the attempts are spent').",
-    "ruledOut": "a stalled stream is retried inside the run, not handed to a separately scheduled recovery the caller is told about (arch ruling (harness Q7/Q9/Q10/Q11), Q10, 27 Nov; changeset at H11)"
+    "reason": "the class's detached retry shape (`scheduledRetries: 1`, `scheduledContinues: 0`), with the scheduled recovery run by hand (`runScheduledRecoveryForTest`).",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a reply over a socket that stalls before its first chunk > answers the question (#1941)"
+    }
   },
   {
     "file": "think-session.test.ts",
     "test": "Think — error handling > retries a regeneration that stalls before its first chunk as a new branch (#2028)",
-    "reason": "the class's detached retry shape (`scheduledRetries: 1`, `scheduledContinues: 0`), with the scheduled recovery run by hand. The new-branch outcome after a reset is held by chat-recovery-public 'retries a regeneration a reset cut off before its first chunk as a new branch, keeping the earlier answer'.",
-    "ruledOut": "a stalled stream is retried inside the run, not handed to a separately scheduled recovery the caller is told about (arch ruling (harness Q7/Q9/Q10/Q11), Q10, 27 Nov; changeset at H11)"
+    "reason": "the class's detached retry shape (`scheduledRetries: 1`, `scheduledContinues: 0`), with the scheduled recovery run by hand.",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a reply over a socket that stalls before its first chunk > answers a regeneration on a new branch and keeps the earlier answer (#2028)"
+    }
   },
   {
     "file": "think-session.test.ts",

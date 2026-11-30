@@ -143,6 +143,170 @@ describe("chat recovery, through public behaviour", () => {
     expect(result.roles).toEqual(["user", "assistant"]);
   });
 
+  type Stored = { id: string; role: string; parts: Array<{ type: string }> };
+  const textOf = (message: Stored) =>
+    message.parts
+      .map((part) =>
+        part.type === "text" ? (part as { text?: string }).text : ""
+      )
+      .join("");
+  /**
+   * The conversation once the stalled question has its answer. The class
+   * answers from a scheduled retry, after the turn that stalled has ended.
+   */
+  async function answered(agent: {
+    getMessages(): Promise<unknown>;
+  }): Promise<Stored[]> {
+    let messages: Stored[] = [];
+    await vi.waitFor(
+      async () => {
+        messages = (await agent.getMessages()) as Stored[];
+        expect(messages.at(-1)?.role).toBe("assistant");
+        expect(textOf(messages.at(-1) as Stored)).not.toBe("First answer.");
+      },
+      { timeout: 10_000, interval: 20 }
+    );
+    return messages;
+  }
+
+  it("answers the question when the reply stalls before its first chunk (#1941)", async () => {
+    const agent = await freshAgent("recover-stall-first-chunk");
+    const result = await agent.stallRecoveryForTest({
+      afterParts: 0,
+      stalledCalls: 1,
+      timeoutMs: 50
+    });
+
+    expect(result.first.error).toBeUndefined();
+    expect(result.stable).toBe(true);
+    // Nothing had streamed: the question is asked again, not continued.
+    expect(result.recoveryCalls).toMatchObject([
+      { recoveryKind: "retry", attempt: 1, partialText: "" }
+    ]);
+    // The original message is answered, once.
+    const messages = await answered(agent);
+    expect(messages.map((message) => message.role)).toEqual([
+      "user",
+      "assistant"
+    ]);
+    expect(textOf(messages[1]).length).toBeGreaterThan(0);
+  });
+
+  describe("a reply over a socket that stalls before its first chunk", () => {
+    async function tab(room: string) {
+      const res = await exports.default.fetch(
+        `http://example.com/agents/think-test-agent/${room}`,
+        { headers: { Upgrade: "websocket" } }
+      );
+      const ws = res.webSocket;
+      if (!ws) throw new Error("no socket");
+      ws.accept();
+      /** Send a chat request and wait for the frame that ends it. */
+      const ask = (body: Record<string, unknown>) =>
+        new Promise<{ error?: boolean }>((resolve) => {
+          const id = crypto.randomUUID();
+          const onMessage = (event: MessageEvent) => {
+            const frame = JSON.parse(String(event.data)) as {
+              type?: string;
+              id?: string;
+              done?: boolean;
+              error?: boolean;
+            };
+            if (
+              frame.type !== "cf_agent_use_chat_response" ||
+              frame.id !== id ||
+              !frame.done
+            ) {
+              return;
+            }
+            ws.removeEventListener("message", onMessage);
+            resolve(frame);
+          };
+          ws.addEventListener("message", onMessage);
+          ws.send(
+            JSON.stringify({
+              type: "cf_agent_use_chat_request",
+              id,
+              init: { method: "POST", body: JSON.stringify(body) }
+            })
+          );
+        });
+      return { ws, ask };
+    }
+    it("answers the question (#1941)", async () => {
+      const room = `recover-stall-first-chunk-ws-${crypto.randomUUID()}`;
+      const agent = await getAgentByName(env.ThinkTestAgent, room);
+      await agent.armStallBeforeFirstPartForTest(50);
+      const { ws, ask } = await tab(room);
+      try {
+        const done = await ask({
+          messages: [
+            {
+              id: crypto.randomUUID(),
+              role: "user",
+              parts: [{ type: "text", text: "hello" }]
+            }
+          ]
+        });
+        // The tab is not told of an error: the question is answered.
+        expect(done.error).toBeFalsy();
+        const messages = await answered(agent);
+        expect(messages.map((message) => message.role)).toEqual([
+          "user",
+          "assistant"
+        ]);
+        expect(textOf(messages[1]).length).toBeGreaterThan(0);
+      } finally {
+        ws.close();
+      }
+    });
+
+    it("answers a regeneration on a new branch and keeps the earlier answer (#2028)", async () => {
+      const room = `recover-stall-first-chunk-regen-${crypto.randomUUID()}`;
+      const agent = await getAgentByName(env.ThinkTestAgent, room);
+      const { ws, ask } = await tab(room);
+      const user = {
+        id: crypto.randomUUID(),
+        role: "user",
+        parts: [{ type: "text", text: "hello" }]
+      };
+      try {
+        await agent.setResponse("First answer.");
+        await ask({ messages: [user] });
+
+        await agent.setResponse("Second answer.");
+        await agent.armStallBeforeFirstPartForTest(50);
+        const done = await ask({
+          messages: [user],
+          trigger: "regenerate-message"
+        });
+        expect(done.error).toBeFalsy();
+
+        // The conversation reads the new answer; the earlier one is kept
+        // as the question's other branch.
+        expect((await answered(agent)).map(textOf)).toEqual([
+          "hello",
+          "Second answer."
+        ]);
+        const branches = (await agent.getBranchesForTest(user.id)) as Stored[];
+        expect(branches.map(textOf).sort()).toEqual([
+          "First answer.",
+          "Second answer."
+        ]);
+        // The first answer, the stalled attempt and the one that answered
+        // were each asked the user's message alone: the earlier answer is
+        // in no request.
+        const prompts = await agent.getModelPromptsForTest();
+        expect(prompts).toHaveLength(3);
+        for (const prompt of prompts) {
+          expect(prompt.slice(1)).toEqual(["user: hello"]);
+        }
+      } finally {
+        ws.close();
+      }
+    });
+  });
+
   it("gives up a stalled turn when onChatRecovery declines to continue", async () => {
     const agent = await freshAgent("recover-decline");
     const result = await agent.stallRecoveryForTest({
