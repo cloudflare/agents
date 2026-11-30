@@ -296,8 +296,13 @@ export class ThinkProgressParent extends Think {
    * this agent broadcast, and the types of the chunks among them.
    */
   async runChildDeliveringForTest(
-    eventDelivery: "full" | "terminal"
-  ): Promise<{ status: string; kinds: string[]; chunkTypes: string[] }> {
+    eventDelivery?: "full" | "terminal"
+  ): Promise<{
+    status: string;
+    kinds: string[];
+    chunkTypes: string[];
+    text: string;
+  }> {
     this.events = [];
     const runId = crypto.randomUUID();
     const result = await this.runAgentTool(ThinkProgressChild, {
@@ -305,16 +310,21 @@ export class ThinkProgressParent extends Think {
       parentToolCallId: "progress-call",
       input: "do the work",
       inputPreview: "do the work",
-      eventDelivery
+      ...(eventDelivery && { eventDelivery })
     });
+    const chunks = this.events.flatMap((event) =>
+      event.event.kind === "chunk"
+        ? [JSON.parse(event.event.body) as { type: string; delta?: string }]
+        : []
+    );
     return {
       status: result.status,
       kinds: this.events.map((event) => event.event.kind),
-      chunkTypes: this.events.flatMap((event) =>
-        event.event.kind === "chunk"
-          ? [(JSON.parse(event.event.body) as { type: string }).type]
-          : []
-      )
+      chunkTypes: chunks.map((chunk) => chunk.type),
+      text: chunks
+        .filter((chunk) => chunk.type === "text-delta")
+        .map((chunk) => chunk.delta)
+        .join("")
     };
   }
 

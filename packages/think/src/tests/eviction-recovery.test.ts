@@ -190,6 +190,12 @@ describe("Think chat recovery after forced Durable Object eviction", () => {
     const text = messages[1].parts
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("");
-    expect(text).toMatch(/^one (two )*Hello from the assistant!$/);
+    // However much of the stream was stored before the reset, then one
+    // continuation.
+    const continuation = "Hello from the assistant!";
+    expect(text.endsWith(continuation)).toBe(true);
+    const partial = text.slice(0, -continuation.length);
+    expect(partial.length).toBeGreaterThan(0);
+    expect("one two three four five six ".startsWith(partial)).toBe(true);
   }, 40_000);
 });

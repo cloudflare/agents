@@ -943,14 +943,19 @@ describe("Think agent tools", () => {
 
   describe('eventDelivery: "terminal", through a child that reports progress', () => {
     /** Run the child from a parent, then what a tab connecting afterwards is replayed. */
-    async function deliver(eventDelivery: "full" | "terminal") {
+    async function deliver(eventDelivery?: "full" | "terminal") {
       const room = crypto.randomUUID();
       const parent = await getAgentByName(env.ThinkProgressParent, room);
       const live = await (
         parent as unknown as {
           runChildDeliveringForTest(
-            eventDelivery: "full" | "terminal"
-          ): Promise<{ status: string; kinds: string[]; chunkTypes: string[] }>;
+            eventDelivery?: "full" | "terminal"
+          ): Promise<{
+            status: string;
+            kinds: string[];
+            chunkTypes: string[];
+            text: string;
+          }>;
         }
       ).runChildDeliveringForTest(eventDelivery);
       const res = await exports.default.fetch(
@@ -959,8 +964,12 @@ describe("Think agent tools", () => {
       );
       const ws = res.webSocket as WebSocket;
       ws.accept();
-      const replayed: Array<{ kind: string; type?: string; data?: unknown }> =
-        [];
+      const replayed: Array<{
+        kind: string;
+        type?: string;
+        data?: unknown;
+        delta?: string;
+      }> = [];
       ws.addEventListener("message", (e: MessageEvent) => {
         try {
           const frame = JSON.parse(e.data as string) as {
@@ -973,11 +982,12 @@ describe("Think agent tools", () => {
               ? (JSON.parse(frame.event.body ?? "{}") as {
                   type?: string;
                   data?: unknown;
+                  delta?: string;
                 })
               : undefined;
           replayed.push({
             kind: frame.event.kind,
-            ...(body && { type: body.type, data: body.data })
+            ...(body && { type: body.type, data: body.data, delta: body.delta })
           });
         } catch {
           // Not JSON: not an agent-tool event.
@@ -1008,10 +1018,17 @@ describe("Think agent tools", () => {
     });
 
     it("forwards every chunk of the reply by default, live and on replay", async () => {
-      const { live, replayed } = await deliver("full");
+      // No eventDelivery given: the default.
+      const { live, replayed } = await deliver();
       expect(live.status).toBe("completed");
-      expect(live.chunkTypes).toContain("text-delta");
-      expect(replayed.map((event) => event.type)).toContain("text-delta");
+      // Every delta of the child's reply, so its whole text, live and on replay.
+      expect(live.text).toBe("the child's answer");
+      expect(
+        replayed
+          .filter((event) => event.type === "text-delta")
+          .map((event) => event.delta)
+          .join("")
+      ).toBe("the child's answer");
     });
   });
 
