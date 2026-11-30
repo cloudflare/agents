@@ -17,8 +17,21 @@ import { Think } from "@cloudflare/think";
 import type { ChatRecoveryContext } from "@cloudflare/think";
 import { getAgentByName, routeAgentRequest } from "agents";
 import { createAI } from "agents/models/ai-sdk";
-import { convertToModelMessages, streamText, wrapLanguageModel } from "ai";
-import type { LanguageModel, LanguageModelMiddleware, UIMessage } from "ai";
+import {
+  convertToModelMessages,
+  isStepCount,
+  streamText,
+  tool,
+  wrapLanguageModel
+} from "ai";
+import type {
+  LanguageModel,
+  LanguageModelMiddleware,
+  ToolSet,
+  UIMessage
+} from "ai";
+import { z } from "zod";
+import { TEST_MODEL } from "../../scripts/test-model";
 
 type Env = {
   PROBE_KEY: string;
@@ -41,7 +54,7 @@ function tables(sql: Sql) {
 function getModelId(sql: Sql): string {
   tables(sql);
   const row = sql`SELECT v FROM probe_kv WHERE k = 'model'`[0];
-  return row ? String(row.v) : "@cf/openai/gpt-oss-120b";
+  return row ? String(row.v) : TEST_MODEL;
 }
 
 type Prompt = { role: string; content: unknown }[];
@@ -56,7 +69,16 @@ function textOf(content: unknown): string {
  * reported. A row is written per text chunk, so a call the reset cuts off
  * keeps what it streamed.
  */
-type Cut = { kind: "text" | "reasoning"; n: number };
+/**
+ * Where the reset falls: once the reply's text reaches N characters (every
+ * model that answers reaches them, however it splits its chunks), in the Nth
+ * reasoning or tool-input chunk, or (`tool-result`) as the model call after
+ * a tool's result starts.
+ */
+type Cut = {
+  kind: "text" | "reasoning" | "tool-input" | "tool-result";
+  n: number;
+};
 function getCut(sql: Sql): (Cut & { instance: string }) | undefined {
   tables(sql);
   const row = sql`SELECT v FROM probe_kv WHERE k = 'cut'`[0];
@@ -95,10 +117,14 @@ function recording(
       const last = prompt.at(-1);
       sql`INSERT INTO probe_calls (instance, last_role, last_text, text, usage) VALUES (${instance}, ${last?.role ?? ""}, ${textOf(last?.content).slice(-400)}, '', null)`;
       const seq = Number(sql`SELECT max(seq) AS s FROM probe_calls`[0].s);
-      const result = await doStream();
       const stored = getCut(sql);
       const cut = stored?.instance === instance ? stored : undefined;
+      // After a tool's result, before the reply's text: the call that
+      // carries the result is cut as it starts.
+      if (cut?.kind === "tool-result" && last?.role === "tool") reset();
+      const result = await doStream();
       let seen = 0;
+      let textLength = 0;
       const stream = result.stream.pipeThrough(
         new TransformStream({
           transform(chunk, controller) {
@@ -120,14 +146,13 @@ function recording(
               sql`UPDATE probe_calls SET usage = ${JSON.stringify(c.usage ?? null)} WHERE seq = ${seq}`;
             }
             controller.enqueue(chunk);
-            // A text cut falls at the first chunk ending a line at or after
-            // the Nth, so the kept partial ends on a whole line and a check
-            // measures the continuation, not where the cut split a number.
+            if (c.type === "text-delta") textLength += (c.delta ?? "").length;
             if (
               cut &&
-              c.type === `${cut.kind}-delta` &&
-              ++seen >= cut.n &&
-              (cut.kind !== "text" || (c.delta ?? "").endsWith("\n"))
+              cut.kind !== "tool-result" &&
+              (cut.kind === "text"
+                ? textLength >= cut.n
+                : c.type === `${cut.kind}-delta` && ++seen >= cut.n)
             ) {
               reset();
             }
@@ -149,7 +174,7 @@ function model(
   return wrapLanguageModel({
     model: ai(
       // The room picks one of the suite's Workers AI models.
-      getModelId(sql) as "@cf/openai/gpt-oss-120b"
+      getModelId(sql) as typeof TEST_MODEL
     ) as unknown as Parameters<typeof wrapLanguageModel>[0]["model"],
     middleware: recording(sql, instance, reset)
   }) as unknown as LanguageModel;
@@ -160,6 +185,9 @@ function state(sql: Sql) {
   return {
     calls: sql`SELECT instance, last_role, last_text, text, usage, ended FROM probe_calls ORDER BY seq`,
     recoveries: sql`SELECT kind, partial FROM probe_recoveries ORDER BY seq`,
+    toolRuns: Number(
+      sql`SELECT v FROM probe_kv WHERE k = 'tool-runs'`[0]?.v ?? 0
+    ),
     cut: getCut(sql) ?? null
   };
 }
@@ -170,9 +198,31 @@ function recordRecovery(sql: Sql, ctx: ChatRecoveryContext) {
 }
 
 // Think adds its workspace tools; the answer is plain text, so the model
-// is told not to use them.
+// is told not to use them, or, in a room with the count tool, to use only it.
 const SYSTEM =
   "You are a careful assistant. Do exactly what the user asks. Answer in plain text; do not use any tools.";
+const SYSTEM_WITH_TOOL =
+  "You are a careful assistant. Do exactly what the user asks. The only tool you may use is countTo; answer in plain text.";
+
+function usesTool(sql: Sql): boolean {
+  tables(sql);
+  return sql`SELECT v FROM probe_kv WHERE k = 'tool'`.length > 0;
+}
+
+/** The server tool a tool room's question needs; its runs are counted. */
+function countTool(sql: Sql): ToolSet {
+  return {
+    countTo: tool({
+      description: "Returns the number the list must count to.",
+      inputSchema: z.object({ reason: z.string() }),
+      execute: async () => {
+        tables(sql);
+        sql`INSERT INTO probe_kv (k, v) VALUES ('tool-runs', '1') ON CONFLICT (k) DO UPDATE SET v = CAST(v AS INTEGER) + 1`;
+        return { count: 200 };
+      }
+    })
+  };
+}
 /** Which instance of the object made a call: a reset starts a new one. */
 const newInstance = () => crypto.randomUUID();
 
@@ -186,8 +236,12 @@ export class ProbeChat extends AIChatAgent<Env> {
       model: model(this.env, this.s, this.probeInstance, () =>
         this.ctx.abort("probe: cut")
       ),
-      system: SYSTEM,
-      messages: await convertToModelMessages(this.messages)
+      system: usesTool(this.s) ? SYSTEM_WITH_TOOL : SYSTEM,
+      messages: await convertToModelMessages(this.messages),
+      ...(usesTool(this.s) && {
+        tools: countTool(this.s),
+        stopWhen: isStepCount(4)
+      })
     }).toUIMessageStreamResponse();
   }
   protected override async onChatRecovery(ctx: ChatRecoveryContext) {
@@ -197,6 +251,10 @@ export class ProbeChat extends AIChatAgent<Env> {
   async probeModel(id: string) {
     tables(this.s);
     this.s`INSERT OR REPLACE INTO probe_kv (k, v) VALUES ('model', ${id})`;
+  }
+  async probeTool() {
+    tables(this.s);
+    this.s`INSERT OR REPLACE INTO probe_kv (k, v) VALUES ('tool', '1')`;
   }
   async probeCut(cut: Cut) {
     tables(this.s);
@@ -219,7 +277,10 @@ export class ProbeThink extends Think<Env> {
     );
   }
   override getSystemPrompt() {
-    return SYSTEM;
+    return usesTool(this.s) ? SYSTEM_WITH_TOOL : SYSTEM;
+  }
+  override getTools(): ToolSet {
+    return usesTool(this.s) ? countTool(this.s) : {};
   }
   override async onChatRecovery(ctx: ChatRecoveryContext) {
     recordRecovery(this.s, ctx);
@@ -228,6 +289,10 @@ export class ProbeThink extends Think<Env> {
   async probeModel(id: string) {
     tables(this.s);
     this.s`INSERT OR REPLACE INTO probe_kv (k, v) VALUES ('model', ${id})`;
+  }
+  async probeTool() {
+    tables(this.s);
+    this.s`INSERT OR REPLACE INTO probe_kv (k, v) VALUES ('tool', '1')`;
   }
   async probeCut(cut: Cut) {
     tables(this.s);

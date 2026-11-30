@@ -8,20 +8,17 @@
 // seam: does the continuation repeat the partial, start again from the top,
 // or carry on where it stopped?
 //
-// What it asserts is only what verify measured to hold on Workers AI
-// (RUNTIME-FACTS.md, "Do the AI providers continue a cut-off reply from the
-// kept partial?"):
+// The model is the one test model (`scripts/test-model.ts`) on Workers AI.
+// It asserts what verify measured to hold (RUNTIME-FACTS.md, "Do the AI
+// providers continue a cut-off reply from the kept partial?"):
 // - every continuation request is accepted: the continuation's model call
 //   runs to its finish;
 // - Think, which asks the model to continue in a user message after the
-//   partial, gets a continuation and not a restart on gpt-oss-120b, and the
-//   continuation repeats nothing the partial kept (class Think: 15 of 15);
+//   partial, gets a continuation and not a restart, and the continuation
+//   repeats nothing the partial kept;
 // - a cut inside the reasoning, before any text, is answered again from the
-//   question and the reply is clean (AIChatAgent on gpt-oss-120b and
-//   glm-4.7-flash, Think on gpt-oss-120b; re-run 14 of 14).
-// Everything else (AIChatAgent's bare partial, llama, glm's continuations)
-// is printed, not asserted: there the models mostly restart, so the reply
-// holds the content twice, and that is a ruling for the lead, not a test.
+//   question and the reply is clean, on both hosts.
+// Everything else (AIChatAgent's seam, the tool cuts' seams) is printed.
 //
 // Workers AI only (the account's binding). Another provider joins only if
 // Matt adds that provider's secret to CI himself; no gateway token goes in
@@ -29,6 +26,7 @@
 
 import type { UIMessage } from "ai";
 import { describe, expect, inject, it } from "vitest";
+import { TEST_MODEL } from "../../scripts/test-model";
 import { MT, Tab, ctl, rid, sleep, user } from "../shared/probe";
 
 type Cls = "chat" | "think";
@@ -45,20 +43,23 @@ type State = {
   messages: UIMessage[];
   calls: Call[];
   recoveries: { kind: string; partial: string }[];
+  toolRuns: number;
 };
 
-/** The models Think's docs name. */
-const WORKERS_AI = [
-  "@cf/openai/gpt-oss-120b",
-  "@cf/zai-org/glm-4.7-flash",
-  "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
-];
-/** Where the reset falls: at the end of the line the Nth text chunk is in, or after N reasoning chunks with no text yet. */
-type Cut = { kind: "text" | "reasoning"; n: number };
-const TEXT_CUTS: Cut[] = [5, 40, 120].map((n) => ({ kind: "text", n }));
+const MODEL = TEST_MODEL;
+/** Where the reset falls: once the reply's text reaches N characters, after N reasoning chunks with no text yet, or at a tool call. */
+type Cut = {
+  kind: "text" | "reasoning" | "tool-input" | "tool-result";
+  n: number;
+};
+// The list 1..200 is 692 characters: early, in the middle, near the end.
+const TEXT_CUTS: Cut[] = [40, 340, 620].map((n) => ({ kind: "text", n }));
 const REASONING_CUT: Cut = { kind: "reasoning", n: 3 };
-/** The models verify saw reason before they write text. */
-const REASONING = ["@cf/openai/gpt-oss-120b", "@cf/zai-org/glm-4.7-flash"];
+/** Cuts in a room whose question needs the count tool first. */
+const TOOL_CUTS: Cut[] = [
+  { kind: "tool-input", n: 1 },
+  { kind: "tool-result", n: 1 }
+];
 /** Until `pred` holds, checking every half second. */
 async function until(pred: () => boolean, timeoutMs: number, label: string) {
   const start = Date.now();
@@ -68,6 +69,8 @@ async function until(pred: () => boolean, timeoutMs: number, label: string) {
   }
 }
 
+const TOOL_PROMPT =
+  "Call the countTo tool, then list the numbers from 1 to the count it returns, one per line, and nothing else.";
 const PROMPT = "List the numbers 1 to 200, one per line, and nothing else.";
 
 async function probe(cls: Cls, room: string): Promise<State> {
@@ -83,19 +86,25 @@ const textOf = (m: UIMessage) =>
 const numbers = (s: string) =>
   (s.match(/\d+/g) ?? []).map(Number).filter((n) => n >= 1 && n <= 200);
 
-/** How the continuation joins the partial. */
+/**
+ * How the continuation joins the partial, read on the joined text as the
+ * user sees it: a cut can end inside a number ("…12" then "3\n124…" is
+ * 123), so the numbers are taken from `partial + continuation`, not from
+ * each part apart.
+ */
 function seam(partial: string, continuation: string) {
-  const p = numbers(partial);
-  const c = numbers(continuation);
-  const lastKept = p.at(-1) ?? 0;
+  const kept = numbers(partial);
+  const joined = numbers(partial + continuation);
+  const lastKept = kept.at(-1) ?? 0;
   return {
     partialChars: partial.length,
     continuationChars: continuation.length,
     lastNumberKept: lastKept,
-    firstNumberContinued: c[0] ?? null,
-    restartsFromTop: c[0] === 1 && lastKept > 1,
-    repeatsKept: c.filter((n) => n <= lastKept).length,
-    // The whole reply as the user sees it: 1..200, each once, in order?
+    firstNumberContinued: numbers(continuation)[0] ?? null,
+    // The list starts again: a second 1 after the first.
+    restartsFromTop: joined.indexOf(1, joined.indexOf(1) + 1) > 0,
+    // A number the joined text holds twice.
+    repeatsKept: joined.length - new Set(joined).size,
     partialTail: JSON.stringify(partial.slice(-40)),
     continuationHead: JSON.stringify(continuation.slice(0, 40))
   };
@@ -104,10 +113,12 @@ function seam(partial: string, continuation: string) {
 async function cutAndContinue(cls: Cls, model: string, cut: Cut) {
   const room = `pc-${cls}-${model.replace(/\W+/g, "-")}-${cut.kind}${cut.n}-${Date.now()}`;
   await ctl(cls as never, room, "probeModel", model);
+  const withTool = cut.kind === "tool-input" || cut.kind === "tool-result";
+  if (withTool) await ctl(cls as never, room, "probeTool");
   await ctl(cls as never, room, "probeCut", cut);
   const tab = await new Tab(cls as never, room).open();
   await tab.waitFor((f) => f.type === MT.IDENTITY, 30_000, "identity");
-  tab.request(rid("req"), [user(PROMPT)]);
+  tab.request(rid("req"), [user(withTool ? TOOL_PROMPT : PROMPT)]);
   // The object resets itself at the cut; the socket closes with it.
   await until(
     () => tab.closed,
@@ -173,56 +184,50 @@ async function cutAndContinue(cls: Cls, model: string, cut: Cut) {
       duplicates: listed.length - new Set(listed).size
     },
     usage: state.calls.map((c) => c.usage),
+    toolRuns: state.toolRuns,
     continuationEnded: continuation.ended,
     // The continuation's model call ran to its finish: it was accepted.
     continuationFinished: continuation.ended === "finish"
   };
 }
 
-// The cases: AIChatAgent on each model; Think on gpt-oss-120b, the model
-// verify measured it on (Think adds workspace tools, and the other models
-// reached for them instead of answering).
-const CASES: { cls: Cls; model: string }[] = [
-  ...WORKERS_AI.map((model) => ({ cls: "chat" as const, model })),
-  { cls: "think", model: "@cf/openai/gpt-oss-120b" }
-];
+const CLASSES: Cls[] = ["chat", "think"];
 
 describe.concurrent("a reply a reset cut off, continued by the model", () => {
   const setup = () => {
     process.env.PROBE_URL = inject("probeUrl");
     process.env.PROBE_KEY = inject("probeKey");
   };
-  for (const { cls, model } of CASES) {
-    for (const cut of TEXT_CUTS) {
-      it(`${model} via ${cls}, cut after ${cut.n} text chunks`, async () => {
+  const cuts: { cut: Cut; label: string }[] = [
+    ...TEXT_CUTS.map((cut) => ({
+      cut,
+      label: `after ${cut.n} characters of text`
+    })),
+    { cut: REASONING_CUT, label: "inside its reasoning" },
+    { cut: TOOL_CUTS[0], label: "inside the tool's input" },
+    { cut: TOOL_CUTS[1], label: "after the tool's result" }
+  ];
+  for (const cls of CLASSES) {
+    for (const { cut, label } of cuts) {
+      it(`${MODEL} via ${cls}, cut ${label}`, async () => {
         setup();
-        const m = await cutAndContinue(cls, model, cut);
+        const m = await cutAndContinue(cls, MODEL, cut);
         console.log(`providers-continuation ${JSON.stringify(m)}`);
         expect(m.continuationFinished, JSON.stringify(m)).toBe(true);
-        if (cls === "think") {
+        if (cls === "think" && cut.kind === "text") {
           // Think asks the model to continue in a user message after the
-          // partial: gpt-oss-120b continues and repeats nothing.
+          // partial: the model continues and repeats nothing.
           expect(m.continuationSentLast, JSON.stringify(m)).toBe("user");
           expect(m.restartsFromTop, JSON.stringify(m)).toBe(false);
-          // On the seam: the continuation repeats nothing the partial kept.
-          // (The whole reply's duplicate count is printed, not asserted: the
-          // kept partial can end inside a line, "1" then "2\n3…".)
+          // On the seam, read on the joined text: no number twice.
           expect(m.repeatsKept, JSON.stringify(m)).toBe(0);
+        }
+        if (cut.kind === "reasoning") {
+          // Nothing but reasoning was kept: the turn is answered again from
+          // the question, and the reply is clean.
+          expect(m.reply.listsAllInOrder, JSON.stringify(m)).toBe(true);
         }
       });
     }
-  }
-  for (const { cls, model } of CASES.filter((c) =>
-    REASONING.includes(c.model)
-  )) {
-    it(`${model} via ${cls}, cut inside its reasoning`, async () => {
-      setup();
-      const m = await cutAndContinue(cls, model, REASONING_CUT);
-      console.log(`providers-continuation ${JSON.stringify(m)}`);
-      // Nothing but reasoning was kept: the turn is answered again from the
-      // question, and the reply is clean.
-      expect(m.continuationFinished, JSON.stringify(m)).toBe(true);
-      expect(m.reply.listsAllInOrder, JSON.stringify(m)).toBe(true);
-    });
   }
 });
