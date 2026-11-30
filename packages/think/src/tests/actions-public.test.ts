@@ -114,6 +114,25 @@ describe("Think: actions that need a human, through its turns", () => {
     expect(await think.pendingApprovals()).toEqual([]);
   });
 
+  it("runs a durable-pause call at once when its approval predicate says no", async () => {
+    const think = await agent();
+    await think.say("maybe charge 5");
+    expect(await think.charged()).toBe(1);
+    expect(await think.pendingApprovals()).toEqual([]);
+  });
+
+  it("parks a durable-pause call when its approval predicate says yes", async () => {
+    const think = await agent();
+    await think.say("maybe charge big");
+    expect(await think.charged()).toBe(0);
+    const [pending] = await think.pendingApprovals();
+    expect(pending.descriptor).toMatchObject({
+      action: "maybePauseCharge",
+      input: { amount: 50 },
+      kind: "durable-pause"
+    });
+  });
+
   it("gives two racing rejections the reason of the one that was applied", async () => {
     const think = await agent();
     await think.say("pause and charge 5");

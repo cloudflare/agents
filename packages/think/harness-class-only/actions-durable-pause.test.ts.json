@@ -61,5 +61,23 @@
       "file": "actions-public.test.ts",
       "test": "Think: actions that need a human, through its turns > runs a parked durable-pause call once when two approvals race"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > runs inline (no park) when the approval predicate returns false",
+    "reason": "runs the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending rows; the successor calls it from a real turn and asserts what an app sees: the action runs at once and nothing is pending",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > runs a durable-pause call at once when its approval predicate says no"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > parks when the approval predicate returns true",
+    "reason": "runs the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending rows; the successor calls it from a real turn and asserts what an app sees: nothing runs and the call is listed for approval",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > parks a durable-pause call when its approval predicate says yes"
+    }
   }
 ]

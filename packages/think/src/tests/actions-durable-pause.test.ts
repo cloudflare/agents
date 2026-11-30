@@ -834,8 +834,11 @@ describe("resolving a durable pause drops pending-state generation (#2054)", () 
     await agent.useDurablePauseActionForTest();
     const first = await agent.testChat("call pauseAction");
     expect(first.done).toBe(true);
-    const [pending] = await agent.listActionPendingForTest();
-    return { agent, executionId: pending.execution_id };
+    // What an app lists: the parked call and the id it decides it by.
+    const [pending] = (await agent.pendingApprovals()) as Array<{
+      executionId: string;
+    }>;
+    return { agent, executionId: pending.executionId };
   }
 
   async function continuationPrompt(

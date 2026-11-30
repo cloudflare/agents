@@ -91,14 +91,17 @@ function actionModel(): LanguageModel {
           }
           const toolName = prompt.includes("receipt")
             ? "receipt"
-            : prompt.includes("pause")
-              ? "pauseCharge"
-              : "charge";
+            : prompt.includes("maybe")
+              ? "maybePauseCharge"
+              : prompt.includes("pause")
+                ? "pauseCharge"
+                : "charge";
+          // "big" asks for an amount the approval predicate parks.
           controller.enqueue({
             type: "tool-call",
             toolCallId: "call-1",
             toolName,
-            input: JSON.stringify({ amount: 5 })
+            input: JSON.stringify({ amount: prompt.includes("big") ? 50 : 5 })
           });
           finish(controller, "tool-calls");
         }
@@ -193,6 +196,14 @@ export class ThinkActionsAgent extends Think {
           ctx.attachReply("not an attachment");
           return { sent: true };
         }
+      }),
+      maybePauseCharge: action({
+        description: "Charge the card, after a human approves a large amount",
+        kind: "durable-pause",
+        // Parks only above 10.
+        approval: ({ input }) => input.amount > 10,
+        inputSchema: z.object({ amount: z.number() }),
+        execute: run
       }),
       pauseCharge: action({
         description: "Charge the card after a human approves",
