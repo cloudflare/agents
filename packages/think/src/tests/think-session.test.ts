@@ -1979,6 +1979,53 @@ describe("Think — Session integration", () => {
     expect(after.filter((m) => m.id.startsWith("compaction_"))).toHaveLength(1);
   });
 
+  it("does not store the compaction overlay a tab echoes back in its request", async () => {
+    const room = `session-compaction-echo-ws-${crypto.randomUUID()}`;
+    const agent = await freshAgent(room);
+    await agent.enableCompactionForTest();
+    await agent.testChat("Trigger compaction");
+
+    const history = (await agent.getSessionHistoryForTest()) as UIMessage[];
+    const overlay = history.find((m) => m.id.startsWith("compaction_"));
+    expect(overlay).toBeDefined();
+
+    // A tab sends back the transcript it was shown, overlay included, with
+    // a new question.
+    const ws = await connectThinkTestAgentWS(room);
+    try {
+      const done = waitForProtocolMessage(
+        ws,
+        (m) => m.type === "cf_agent_use_chat_response" && m.done === true
+      );
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: crypto.randomUUID(),
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                ...history,
+                {
+                  id: crypto.randomUUID(),
+                  role: "user",
+                  parts: [{ type: "text", text: "and now?" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      await done;
+    } finally {
+      ws.close();
+    }
+
+    expect(await agent.getSessionMessageForTest(overlay!.id)).toBeNull();
+    const after = (await agent.getSessionHistoryForTest()) as UIMessage[];
+    expect(after.filter((m) => m.id.startsWith("compaction_"))).toHaveLength(1);
+  });
+
   it("returns a copy from getMessages", async () => {
     const agent = await freshAgent("session-get-messages-copy");
     await agent.testChat("Hello!");

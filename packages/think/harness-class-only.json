@@ -1237,15 +1237,6 @@
   },
   {
     "file": "think-session.test.ts",
-    "test": "Think — error handling > bounds a turn that streams a chunk and stalls on every attempt",
-    "reason": "drives the class's recovery schedule round by round (`testRepeatedStallAfterProgressForTest`) and reads its scheduled work (`scheduledAtEnd`, `rounds`)",
-    "successor": {
-      "file": "chat-recovery-public.test.ts",
-      "test": "chat recovery, through public behaviour > the recovery budget > gives a stalled turn up at stall maxAttempts + 1 even when every attempt makes progress"
-    }
-  },
-  {
-    "file": "think-session.test.ts",
     "test": "Think — error handling > keeps an incident given up when the recovered turn that gave up returns",
     "reason": "the same fixture as 'bounds a turn that streams a chunk and stalls on every attempt', reading the class's incident records (`statuses`) and scheduled work (`scheduledAtEnd`)",
     "successor": {
@@ -2302,5 +2293,164 @@
       "file": "agent-tools.test.ts",
       "test": "Think agent tools > does not run a cancelled run's turn again when its child resets right after the cancel"
     }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > honors Retry-After '7' on a rate limit (inStream: true)",
+    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`, its `_chatRecovery*` schedule rows) after a model error its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: the second attempt starts no sooner than the provider's Retry-After",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'Retry-After' before it tries a 'rate_limit' error again (inStream: true)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > honors Retry-After '7' on a rate limit (inStream: false)",
+    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`, its `_chatRecovery*` schedule rows) after a model error its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: the second attempt starts no sooner than the provider's Retry-After",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'Retry-After' before it tries a 'rate_limit' error again (inStream: false)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > honors 'retry-after' on an error classified transient (inStream: false)",
+    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`, its `_chatRecovery*` schedule rows) after a model error its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: the second attempt starts no sooner than the provider's retry-after",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'retry-after' before it tries a 'transient' error again (inStream: true)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > honors 'retry-after-ms' on an error classified transient (inStream: false)",
+    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`, its `_chatRecovery*` schedule rows) after a model error its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: the second attempt starts no sooner than the provider's retry-after-ms",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'retry-after-ms' before it tries a 'transient' error again (inStream: false)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > honors 'retry-after' on an error classified transient (inStream: true)",
+    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`, its `_chatRecovery*` schedule rows) after a model error its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: the second attempt starts no sooner than the provider's retry-after",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'retry-after' before it tries a 'transient' error again (inStream: true)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > honors 'retry-after-ms' on an error classified transient (inStream: true)",
+    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`, its `_chatRecovery*` schedule rows) after a model error its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: the second attempt starts no sooner than the provider's retry-after-ms",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'retry-after-ms' before it tries a 'transient' error again (inStream: false)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > does not retry an aborted turn under a transient classifier (inStream: false)",
+    "reason": "counts the class's scheduled recovery rows (`_chatRecoveryContinue`/`_chatRecoveryRetry`) and reads its `_chatRecoveryEngine` after an abort its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: a turn the user stopped right before its model failed is not tried again (one model call)",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > does not try a turn the user stopped again when its model then fails with an error classified transient (inStream: false)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > does not retry an aborted turn under a transient classifier (inStream: true)",
+    "reason": "counts the class's scheduled recovery rows (`_chatRecoveryContinue`/`_chatRecoveryRetry`) and reads its `_chatRecoveryEngine` after an abort its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: a turn the user stopped right before its model failed is not tried again (one model call)",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > does not try a turn the user stopped again when its model then fails with an error classified transient (inStream: true)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > persists the settled partial when the recovery budget is exhausted (#1631)",
+    "reason": "seeds the class's interrupted stream and chat-turn fiber rows (`insertInterruptedStream`, `insertInterruptedFiber`) as a stand-in for a reset and runs its fiber recovery by hand (`triggerFiberRecovery`); the released fiber row itself has its upgrade test. The successor cuts the turn with a real reset and asserts what an app sees: once the budget is spent onExhausted is told the partial and the partial is kept",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > the recovery budget > tells onExhausted the turn's root request, a terminal message and the partial, and keeps the partial"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > ends a stalled turn as its stream error when onChatRecovery declines to continue",
+    "reason": "arms the stall through the class's private `_transformInferenceResult` fixture and reads the class's terminal record (`getPendingChatTerminalForTest`) and its scheduled recovery rows (`_chatRecoveryContinue`/`_chatRecoveryRetry`); the successor asserts what an app sees: the caller gets the stream's error, not a note that recovery was declined, onChatRecovery is asked once and the model is not called again",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > gives up a stalled turn when onChatRecovery declines to continue"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > calls onChatRecovery with the live turn's stash when a stall schedules a continuation (#2042)",
+    "reason": "arms the stall through the class's private `_transformInferenceResult` fixture and counts the class's scheduled continuation rows; the successor asserts what an app sees: onChatRecovery is handed the data the live turn stashed",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > onChatRecovery's context > hands onChatRecovery the data the turn stashed"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > routes a stall through the SAME exhaustion path as deploy recovery once the budget is spent — fires onExhausted + delivers terminalMessage, not the raw stall error (#1626)",
+    "reason": "drives the class's recovery engine by hand (`testStallRouteExhaustion`: `_chatRecoveryEngine`, its incident record and the terminal it broadcasts through an override of `broadcast`); the successor stalls a real turn until chatRecovery's attempts are spent and asserts what an app sees: onExhausted once, with max_attempts_exceeded and a terminal message, after both attempts",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > the recovery budget > gives up through onExhausted with max_attempts_exceeded once the attempts are spent"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — Session integration > does not persist a synthetic compaction overlay echoed back at intake (#1984)",
+    "reason": "hands the overlay to the class's private intake (`persistIncomingMessageForTest` -> `_persistIncomingMessage`); the successor has a tab send the overlay back in a real chat request and asserts what an app sees: it is not stored and the session keeps one overlay",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — Session integration > does not store the compaction overlay a tab echoes back in its request"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — chatRecovery > settles the recovery Task when a continuation override accepts no successor",
+    "reason": "the class's recovery calls the app's continueLastTurn() override and ends the recovering submission with what it returns; the harness-backed Think's recovery is the turn's own next attempt and calls no override",
+    "ruledOut": "recovery does not call an overridden continueLastTurn (lead, 28 Nov 22:30, item 3f: kept, with a once-at-start warning naming onChatRecovery and a changeset line; arch ruling (std theme f, 6238): a recovery is the turn's own next attempt)"
+  },
+  {
+    "file": "periphery-modules.test.ts",
+    "test": "ThinkConfigStore > lifts Think's keys out of assistant_config and drops it",
+    "reason": "Pins ThinkConfigStore's lift of the legacy assistant_config rows through Think's private _cfConfig and _migrateLegacyConfigToThinkTable. What an app sees of the lift, that a released row is read at start, is 'lifts legacy rows at startup, before any config read' (unmarked, both configs); the store's own lift is also run on a minimal Durable Object ('ThinkConfigStore on its own Durable Object').",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "periphery-modules.test.ts",
+    "test": "ThinkConfigStore > keeps a think_config value over the legacy one",
+    "reason": "Pins ThinkConfigStore's lift of the legacy assistant_config rows through Think's private _cfConfig and _migrateLegacyConfigToThinkTable. What an app sees of the lift, that a released row is read at start, is 'lifts legacy rows at startup, before any config read' (unmarked, both configs); the store's own lift is also run on a minimal Durable Object ('ThinkConfigStore on its own Durable Object').",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > continues a partial stream with request context from the recovered snapshot",
+    "reason": "seeds the class's interrupted stream and chat-turn fiber rows (`insertInterruptedStream`, `insertInterruptedFiber` with a request-context snapshot) as a stand-in for a reset and runs its fiber recovery by hand (`triggerFiberRecovery`); the released fiber row itself has its upgrade test. The successor cuts a turn with a real reset and asserts what an app sees: the continuation runs with the request's body and client tools",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > onChatRecovery's context after a reset > continues a reset-cut reply with the request's body and client tools"
+    }
+  },
+  {
+    "file": "execute-hitl.test.ts",
+    "test": "Think HITL — approve/reject paused executions > applies a recorded approval whose outcome is past one row",
+    "reason": "also counts the class's private decision runs and in-memory outcomes (`decisionRunCountForTest`, `_decisionOutputs.size`); the successor asserts what an app sees: the paused call ends completed with the whole outcome",
+    "successor": {
+      "file": "execute-hitl.test.ts",
+      "test": "Think HITL — approve/reject paused executions > applies a recorded outcome larger than one row to the paused call, whole"
+    }
+  },
+  {
+    "file": "execute-hitl.test.ts",
+    "test": "Think HITL — approve/reject paused executions > holds no outcome in memory after a codemode approval",
+    "reason": "asserts only that the class's private `_decisionOutputs` map is empty after an approval (memory the class holds); nothing an app sees, and the approval's result is asserted by the file's public approve tests",
+    "mechanicsOnly": true
   }
 ]

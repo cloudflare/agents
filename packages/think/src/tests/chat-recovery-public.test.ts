@@ -152,7 +152,10 @@ describe("chat recovery, through public behaviour", () => {
       recovery: { continue: false }
     });
 
+    // The caller is handed the stream's own error, not a note that the
+    // recovery was declined.
     expect(result.first.error).toBeTruthy();
+    expect(result.first.error).not.toContain("declined");
     expect(result.recoveryCalls).toHaveLength(1);
     expect(result.stable).toBe(true);
     // Nothing continues it: the model is not called again.
@@ -293,6 +296,79 @@ describe("chat recovery, through public behaviour", () => {
       );
       expect(await agent.classifiedErrorModelCallsForTest()).toBe(2);
     });
+
+    it.each([
+      {
+        name: "Retry-After",
+        classification: "rate_limit" as const,
+        inStream: true,
+        headers: { "retry-after": "2" } as Record<string, string>,
+        waitMs: 2000
+      },
+      {
+        name: "Retry-After",
+        classification: "rate_limit" as const,
+        inStream: false,
+        headers: { "retry-after": "2" } as Record<string, string>,
+        waitMs: 2000
+      },
+      {
+        name: "retry-after",
+        classification: "transient" as const,
+        inStream: true,
+        headers: { "retry-after": "2" } as Record<string, string>,
+        waitMs: 2000
+      },
+      {
+        name: "retry-after-ms",
+        classification: "transient" as const,
+        inStream: false,
+        headers: { "retry-after-ms": "1500" } as Record<string, string>,
+        waitMs: 1500
+      }
+    ])(
+      "waits the provider's $name before it tries a $classification error again (inStream: $inStream)",
+      async ({ classification, inStream, headers, waitMs }) => {
+        const agent = await freshAgent(`classified-wait-${classification}`);
+        const first = await agent.chatWithClassifiedErrorForTest({
+          classification,
+          inStream,
+          providerError: { statusCode: 503, responseHeaders: headers }
+        });
+
+        expect(first.error).toBeUndefined();
+        await vi.waitFor(
+          async () => {
+            const messages =
+              (await agent.getStoredMessages()) as unknown as Stored;
+            expect(messages.map((message) => message.role)).toEqual([
+              "user",
+              "assistant"
+            ]);
+          },
+          { timeout: 10_000, interval: 50 }
+        );
+        const times = await agent.classifiedErrorModelCallTimesForTest();
+        expect(times).toHaveLength(2);
+        // The second attempt starts no sooner than the provider asked.
+        expect(times[1] - times[0]).toBeGreaterThanOrEqual(waitMs);
+      }
+    );
+
+    it.each([false, true])(
+      "does not try a turn the user stopped again when its model then fails with an error classified transient (inStream: %s)",
+      async (inStream) => {
+        const agent = await freshAgent(`classified-stopped-${inStream}`);
+        await agent.chatWithClassifiedErrorForTest({
+          classification: "transient",
+          inStream,
+          stopFirst: true
+        });
+
+        expect(await agent.stableWithinForTest(5_000)).toBe(true);
+        expect(await agent.classifiedErrorModelCallsForTest()).toBe(1);
+      }
+    );
 
     it.each([
       { classification: "fatal" as const, inStream: false },

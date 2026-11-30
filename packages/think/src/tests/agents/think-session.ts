@@ -1107,10 +1107,18 @@ function clientToolThenSlowAnswerModelForTest(delayMs: number): LanguageModel {
  */
 function failingModelForTest(
   model: LanguageModel,
-  options: { inStream: boolean; message: string; error?: () => unknown },
+  options: {
+    inStream: boolean;
+    message: string;
+    error?: () => unknown;
+    beforeFail?: () => void;
+  },
   fails: () => boolean
 ): LanguageModel {
-  const errorOf = () => options.error?.() ?? new Error(options.message);
+  const errorOf = () => {
+    options.beforeFail?.();
+    return options.error?.() ?? new Error(options.message);
+  };
   const inner = model as unknown as {
     doStream(options: unknown): Promise<{
       stream: ReadableStream<{ type: string }>;
@@ -6004,14 +6012,21 @@ export class ThinkTestAgent extends Think {
     classification: ChatErrorClassification | undefined;
     inStream: boolean;
     message?: string;
-    providerError?: { statusCode: number };
+    providerError?: {
+      statusCode: number;
+      responseHeaders?: Record<string, string>;
+    };
     overflowRecovery?: boolean;
+    /** The user stops every request right before the model call fails. */
+    stopFirst?: boolean;
   }): Promise<void> {
     const message = options.message ?? "upstream connection reset";
     const provider = options.providerError;
     this._classifiedErrorForTest = {
       failures: 1,
       calls: 0,
+      times: [],
+      ...(options.stopFirst && { beforeFail: () => this.abortAllRequests() }),
       inStream: options.inStream,
       message,
       ...(provider && {
@@ -6019,7 +6034,10 @@ export class ThinkTestAgent extends Think {
           Object.assign(new Error(message), {
             name: "AI_APICallError",
             statusCode: provider.statusCode,
-            isRetryable: provider.statusCode >= 500
+            isRetryable: provider.statusCode >= 500,
+            ...(provider.responseHeaders && {
+              responseHeaders: provider.responseHeaders
+            })
           })
       })
     };
@@ -6031,6 +6049,11 @@ export class ThinkTestAgent extends Think {
       return options.classification;
     };
     if (options.overflowRecovery) this.contextOverflow = { reactive: true };
+  }
+
+  /** When each model call since {@link armClassifiedErrorForTest} began (ms). */
+  async classifiedErrorModelCallTimesForTest(): Promise<number[]> {
+    return this._classifiedErrorForTest?.times ?? [];
   }
 
   /** Model calls made since {@link armClassifiedErrorForTest}. */
@@ -6048,6 +6071,8 @@ export class ThinkTestAgent extends Think {
   private _classifiedErrorForTest: {
     failures: number;
     calls: number;
+    times?: number[];
+    beforeFail?: () => void;
     inStream: boolean;
     message: string;
     error?: () => unknown;
@@ -7291,6 +7316,7 @@ export class ThinkTestAgent extends Think {
     if (failing && typeof model !== "string") {
       return failingModelForTest(model, failing, () => {
         failing.calls++;
+        failing.times?.push(Date.now());
         if (failing.failures <= 0) return false;
         failing.failures--;
         return true;

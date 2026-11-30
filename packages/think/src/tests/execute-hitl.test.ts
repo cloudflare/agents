@@ -229,6 +229,26 @@ describe("Think HITL — approve/reject paused executions", () => {
     ws.close();
   });
 
+  it("applies a recorded outcome larger than one row to the paused call, whole", async () => {
+    const room = crypto.randomUUID();
+    const { agent, ws, executionId } = await runTurnToPause(room);
+    const result = "x".repeat(1_500_000);
+
+    await agent.recordCodemodeOutcomeForTest(executionId, {
+      status: "completed",
+      executionId,
+      result
+    });
+
+    await waitUntil(async () => {
+      const parts = await agent.executeParts();
+      return (parts[0].output as PausedOutput).status === "completed";
+    });
+    const parts = await agent.executeParts();
+    expect((parts[0].output as { result?: unknown }).result).toBe(result);
+    ws.close();
+  });
+
   it("holds no outcome in memory after a codemode approval", async () => {
     const room = crypto.randomUUID();
     const { agent, ws, executionId } = await runTurnToPause(room);
