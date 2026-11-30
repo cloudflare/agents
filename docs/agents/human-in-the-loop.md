@@ -183,8 +183,9 @@ try {
   if (error instanceof WorkflowRejectedError) {
     throw error; // Explicitly rejected
   }
-  // Timeout expired - escalate or auto-reject
-  await step.reportError("Approval timeout - escalating to manager");
+  // The wait timed out or failed. Add your own fallback here, for example
+  // step.sendEvent() so the Agent can escalate. Rethrowing fails the workflow and
+  // reports the original error to the Agent through onWorkflowError().
   throw error;
 }
 ```
