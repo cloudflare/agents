@@ -301,5 +301,59 @@
       "file": "submissions.test.ts",
       "test": "Think durable submissions > does not take a tab's workflow-shaped request body as a later submission's workflow"
     }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > structured turn interrupted mid-stream (#1727) > retries a turn cut off inside its final answer and completes with the output",
+    "reason": "seeds a running structured submission in the class's submission table (`insertSubmissionForTest`) and an interrupted chat fiber, then runs the class's private recovery schedule by hand (`interruptChatTurnForTest`, `runScheduledRecovery…ForTest`); the successor submits a structured workflow prompt, resets the isolate mid-reply and asserts what an app sees after the restart: the submission completes and its workflow gets one event with the output",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > structured turn interrupted mid-stream (#1727) > completes a structured submission a reset cut off in its final answer, with the output, once"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > structured turn interrupted mid-stream (#1727) > continues a turn cut off after visible content and completes with the output",
+    "reason": "seeds a running structured submission in the class's submission table (`insertSubmissionForTest`) and an interrupted chat fiber, then runs the class's private recovery schedule by hand (`interruptChatTurnForTest`, `runScheduledRecovery…ForTest`); the successor submits a structured workflow prompt, resets the isolate mid-reply and asserts what an app sees after the restart: cut after visible text, the submission completes and its workflow gets one event with the output",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > structured turn interrupted mid-stream (#1727) > completes a structured submission a reset cut off after visible text, with the output, once"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > runs accepted submissions only from the scheduled alarm invocation",
+    "reason": "which invocation calls the class's private `_runSubmission` (`probeSubmissionAlarmOwnershipForTest` wraps it and counts calls before and after `submitMessages` returns): the class's inbox mechanics; an app sees only that a submission is accepted `pending` and later completes, which the other submissions tests assert, and no public signal tells the alarm's invocation from the accepting one without a race",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > delivers queued workflow notifications from the alarm loop",
+    "reason": "writes a notification row by hand into the class's notification table (`insertWorkflowNotificationForTest`) and drains it; the successor submits a real workflow prompt and asserts what the workflow receives: one event with the submission's terminal status, and nothing left queued",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > tells the workflow once when its submission completes"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > retries a failed workflow notification delivery",
+    "reason": "writes a notification row by hand into the class's notification table (`insertWorkflowNotificationForTest`) and drains it; the successor submits a real workflow prompt and asserts what the workflow receives: after the first delivery fails, the workflow still gets the event once and nothing is left queued",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > tells the workflow once when its submission completes, after a failed delivery"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > recovers the exact structured output recorded at stream settlement",
+    "reason": "re-runs the class's private settlement step by hand on a completed submission (`recoverSubmissionSettlementForTest`) and checks it reads back the output snapshot the class wrote at stream settlement: the class's settlement-snapshot mechanics; the output an app sees (completed, one workflow event with it) is asserted by 'delivers a structured output that fits a workflow event…' and the #1727 successors",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > leaves no stream evidence or outcome stamp after a submission settles",
+    "reason": "reads the class's own stream rows and outcome stamp for a settled submission (`inspectSubmissionStreamEvidenceForTest`: streamStatus, resultStatus, active-stream flags) and runs its private recovery twice: the class's cutover and stamp-clearing mechanics in its own tables",
+    "mechanicsOnly": true
   }
 ]

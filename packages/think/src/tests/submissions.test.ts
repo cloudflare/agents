@@ -98,6 +98,7 @@ type ThinkSubmissionTestStub = {
   getRecoveryToolExecutionsForTest(): Promise<number>;
   getMessagesForTest(): Promise<UIMessage[]>;
   setFinalAnswerResponseForTest(args: unknown): Promise<void>;
+  keepFinalAnswerResponseForTest(args: unknown): Promise<void>;
   getFinalAnswerCallsForTest(): Promise<string>;
   giveUpRecoveryForTest(): Promise<void>;
   holdChunksAfterForTest(after: number): Promise<void>;
@@ -110,6 +111,7 @@ type ThinkSubmissionTestStub = {
   setSubmissionRecoveryStaleMsForTest(ms: number): Promise<void>;
   keepSubmissionRecoveryStaleMsForTest(ms: number): Promise<void>;
   setWorkflowEventFailuresForTest(count: number): Promise<void>;
+  workflowEventFailuresLeftForTest(): Promise<number>;
   repeatSubmissionReportForTest(submissionId: string): Promise<void>;
   getErrorsForTest(): Promise<string[]>;
   getWorkflowEventsForTest(): Promise<
@@ -2743,6 +2745,47 @@ describe("Think durable submissions", () => {
     await expect(agent.listWorkflowNotificationsForTest()).resolves.toEqual([]);
   });
 
+  it("tells the workflow once when its submission completes, after a failed delivery", async () => {
+    const agent = await freshAgent();
+    await agent.setWorkflowEventFailuresForTest(1);
+    await agent.testSubmitMessages("draft the report", {
+      submissionId: "sub-workflow-retried",
+      metadata: {
+        [workflowPromptMetadataKey]: {
+          workflow: {
+            name: "TEST_WORKFLOW",
+            id: "workflow-retried",
+            stepName: "draft-report",
+            eventType: "think-prompt-retried"
+          }
+        }
+      }
+    });
+    await expect(
+      agent.waitForSubmissionForTest("sub-workflow-retried", {
+        timeoutMs: 10_000
+      })
+    ).resolves.toMatchObject({ status: "completed" });
+    await agent.drainWorkflowNotificationsForTest();
+
+    await expect(agent.getWorkflowEventsForTest()).resolves.toEqual([
+      {
+        workflowName: "TEST_WORKFLOW",
+        workflowId: "workflow-retried",
+        event: {
+          type: "think-prompt-retried",
+          payload: {
+            submissionId: "sub-workflow-retried",
+            status: "completed"
+          }
+        }
+      }
+    ]);
+    // The first delivery did fail.
+    expect(await agent.workflowEventFailuresLeftForTest()).toBe(0);
+    await expect(agent.listWorkflowNotificationsForTest()).resolves.toEqual([]);
+  });
+
   it("captures workflow structured output in terminal notifications", async () => {
     const agent = await freshAgent();
     // The structured workflow turn now terminates by calling the synthetic
@@ -3290,6 +3333,56 @@ describe("Think durable submissions", () => {
         messageIds: [`u-${id}`]
       });
     }
+
+    it("completes a structured submission a reset cut off in its final answer, with the output, once", async () => {
+      const name = crypto.randomUUID();
+      const agent = await freshAgent(name);
+      const id = "sub-structured-evicted";
+      await agent.keepFinalAnswerResponseForTest(output);
+      await agent.holdChunksAfterForTest(1);
+      await agent.testSubmitMessages("Draft the report", {
+        submissionId: id,
+        metadata: structuredMetadata(id)
+      });
+      await chunkStreamHeld(agent);
+      await agent.resetIsolateForTest().catch(() => {});
+      const restarted = await freshAgent(name);
+
+      await expect(
+        restarted.waitForSubmissionForTest(id, { timeoutMs: 20_000 })
+      ).resolves.toMatchObject({ status: "completed" });
+      await tasksIdle(restarted);
+      const events = await restarted.getWorkflowEventsForTest();
+      expect(events.map((entry) => entry.event.payload)).toEqual([
+        { submissionId: id, status: "completed", output }
+      ]);
+    }, 30_000);
+
+    it("completes a structured submission a reset cut off after visible text, with the output, once", async () => {
+      const name = crypto.randomUUID();
+      const agent = await freshAgent(name);
+      const id = "sub-structured-text-evicted";
+      await agent.setDelayedChunkResponse(["Looking ", "into it. "], 10);
+      await agent.holdChunksAfterForTest(1);
+      await agent.testSubmitMessages("Draft the report", {
+        submissionId: id,
+        metadata: structuredMetadata(id)
+      });
+      await chunkStreamHeld(agent);
+      // The isolates after the reset answer with the final answer.
+      await agent.keepFinalAnswerResponseForTest(output);
+      await agent.resetIsolateForTest().catch(() => {});
+      const restarted = await freshAgent(name);
+
+      await expect(
+        restarted.waitForSubmissionForTest(id, { timeoutMs: 20_000 })
+      ).resolves.toMatchObject({ status: "completed" });
+      await tasksIdle(restarted);
+      const events = await restarted.getWorkflowEventsForTest();
+      expect(events.map((entry) => entry.event.payload)).toEqual([
+        { submissionId: id, status: "completed", output }
+      ]);
+    }, 30_000);
 
     it("retries a turn cut off inside its final answer and completes with the output", async () => {
       const agent = await freshAgent();

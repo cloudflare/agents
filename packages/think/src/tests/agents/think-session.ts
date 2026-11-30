@@ -12888,6 +12888,7 @@ const STALE_WINDOW_KEY = "test:submission-stale-ms";
 /** Where {@link ThinkProgrammaticTestAgent} keeps a hold across a reset. */
 const HOLD_AFTER_RESET_KEY = "test:hold-chunks-after-reset";
 const FAIL_AFTER_RESET_KEY = "test:fail-in-band-after-reset";
+const FINAL_ANSWER_KEY = "test:final-answer";
 
 export class ThinkProgrammaticTestAgent extends Think {
   protected static override submissionRecoveryStaleMs = 15 * 60 * 1000;
@@ -13136,6 +13137,13 @@ export class ThinkProgrammaticTestAgent extends Think {
         [],
         this._chunkHold
       );
+    }
+    // A final answer kept across a reset.
+    const keptAnswer = this.ctx.storage.kv.get<{ args: unknown }>(
+      FINAL_ANSWER_KEY
+    );
+    if (keptAnswer && this._finalAnswerResponse === undefined) {
+      this._finalAnswerResponse = keptAnswer.args;
     }
     if (this._finalAnswerResponse !== undefined) {
       return createFinalAnswerMockModel(
@@ -13941,6 +13949,12 @@ export class ThinkProgrammaticTestAgent extends Think {
     return JSON.stringify(this._finalAnswerCalls);
   }
 
+  /** As {@link setFinalAnswerResponseForTest}, and for the isolates after a reset. */
+  async keepFinalAnswerResponseForTest(args: unknown): Promise<void> {
+    this.ctx.storage.kv.put(FINAL_ANSWER_KEY, { args });
+    this._finalAnswerResponse = args;
+  }
+
   async setFinalAnswerResponseForTest(args: unknown): Promise<void> {
     this._finalAnswerResponse = args;
   }
@@ -13966,6 +13980,11 @@ export class ThinkProgrammaticTestAgent extends Think {
 
   async setWorkflowEventFailuresForTest(count: number): Promise<void> {
     this._workflowEventFailuresRemaining = count;
+  }
+
+  /** How many of the failures set above are still to come. */
+  async workflowEventFailuresLeftForTest(): Promise<number> {
+    return this._workflowEventFailuresRemaining;
   }
 
   private readonly _serverErrorLog: string[] = [];
