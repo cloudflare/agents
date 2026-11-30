@@ -222,6 +222,8 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     tasks: this.tasks,
     system: "You are a test.",
     recovery: this.#recovery,
+    // What this host says of a call asked for approval: its own id.
+    approvalDescriptor: (toolCallId) => ({ asked: toolCallId }),
     truncationStep: () => this.ctx.storage.kv.get<number>(TRUNCATION_STEP_KEY),
     model: new MockLanguageModelV4({
       doStream: async ({ prompt, tools }) => {
@@ -1565,6 +1567,28 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   }
 
   /** The latest message's tool calls, with their approval ids. */
+  /**
+   * For each call of the last reply that asks for approval: the call the
+   * host was asked to describe (this host's descriptor is that call's id).
+   */
+  async approvalDescriptors(): Promise<
+    { toolCallId: string; asked: string | null }[]
+  > {
+    const last = (await this.harness.session().messages()).at(-1);
+    return (last?.parts ?? []).flatMap((part) =>
+      "toolCallId" in part && "approval" in part && part.approval
+        ? [
+            {
+              toolCallId: part.toolCallId,
+              asked:
+                (part.approval as { descriptor?: { asked?: string } })
+                  .descriptor?.asked ?? null
+            }
+          ]
+        : []
+    );
+  }
+
   async lastToolCalls(
     session?: string
   ): Promise<{ toolCallId: string; approvalId: string | undefined }[]> {

@@ -229,6 +229,46 @@ describe("agent-tool runs as chat turns", () => {
     });
   });
 
+  it("reports no error for a queued run a host stopped with no reason, and a started run's reason whatever its word", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const host = instance.host as { respond: ChatHost["respond"] };
+      let started!: () => void;
+      const running = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      host.respond = async (call: ChatModelCall) =>
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "start", messageId: "reply-first" });
+            started();
+            call.signal.addEventListener("abort", () => controller.close());
+          }
+        });
+      await startAgentToolTurn(instance.deps, instance.lane, "run-a", input, {
+        startMessageId: null
+      });
+      await running;
+      // The second run waits behind the first: it has not started.
+      await startAgentToolTurn(instance.deps, instance.lane, "run-b", input, {
+        startMessageId: null
+      });
+      // A host that stops a run nobody gave a reason for says which kind
+      // of stop it was: of a queued run, that it was withdrawn.
+      await instance.tasks.cancel(agentToolTurnId("run-b"), "withdrawn");
+      const inspected = inspectAgentToolTurn(instance.deps, "run-b", collect);
+      expect(inspected).toMatchObject({ status: "aborted" });
+      expect(inspected).not.toHaveProperty("error");
+      // For a run that had started, the same word is a reason a caller
+      // gave: it is reported.
+      await instance.tasks.cancel(agentToolTurnId("run-a"), "withdrawn");
+      expect(
+        inspectAgentToolTurn(instance.deps, "run-a", collect)
+      ).toMatchObject({ status: "aborted", error: "withdrawn" });
+    });
+  });
+
   it("stops the carried turn of a released run it carries as interrupted", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(

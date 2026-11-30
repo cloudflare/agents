@@ -30,6 +30,10 @@ import {
   isTaskSuspension
 } from "../../tasks/replay";
 import { Tasks } from "../../tasks/tasks";
+// What a request that would end in an assistant message ends in instead
+// (a partial reply being continued is a prefill, which some providers
+// reject or restart from): the chat module's one message, for every host.
+import { CONTINUE_CHECKPOINT_PROMPT } from "../../chat/continue-checkpoint";
 import { MAX_FRAMEWORK_METADATA_BYTES } from "../../tasks/serialization";
 import { hasTable } from "../../lifecycle/schema";
 import type {
@@ -1484,6 +1488,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     };
   }
 
+  /**
+   * The host's descriptor of a call asked for approval, as the stored call
+   * and the approval request carry it. Neither field when there is none.
+   */
+  #describedApproval(toolCallId: string): {
+    stored: { descriptor?: unknown };
+    sent: { approvalDescriptor?: unknown };
+  } {
+    const descriptor = this.#options.approvalDescriptor?.(toolCallId);
+    return descriptor === undefined
+      ? { stored: {}, sent: {} }
+      : { stored: { descriptor }, sent: { approvalDescriptor: descriptor } };
+  }
+
   /** @internal The operation an idempotency key started in a session. */
   async keyedOperation(
     session: ThinkSessionId,
@@ -2422,6 +2440,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     watcher = new Watcher(state, unsubscribe);
     for (const events of early) watcher.push(events);
     return watcher;
+  }
+
+  /**
+   * @internal Whether the session's running operation has sent anything of
+   * its reply yet: a tab that connects now can be replayed it.
+   */
+  async isStreaming(session: ThinkSessionId): Promise<boolean> {
+    await this.lifecycle.ready();
+    const running = this.#open(session).find((record) => !isQueued(record));
+    if (!running) return false;
+    const live = this.#live.get(session);
+    if (live?.operationId === this.#operationOf(running.runId)[1]) {
+      return live.partial.length > live.discarded;
+    }
+    // Left by an eviction: the turn's stream holds what was durable.
+    return this.#turnChunks(running.runId).length > 0;
   }
 
   /** @internal The running operation and its model call's chunks so far. */
@@ -3817,7 +3851,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       config.messages === undefined &&
       messages.at(-1)?.role === "assistant"
     ) {
-      messages.push({ role: "user", content: CONTINUE_PROMPT });
+      messages.push({ role: "user", content: CONTINUE_CHECKPOINT_PROMPT });
     }
     let modelError: unknown;
     const result = streamText({
@@ -4253,6 +4287,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           }));
         if (needsApproval) {
           const approvalId = `approval:${part.toolCallId}`;
+          const described = this.#describedApproval(part.toolCallId);
           current = withToolPart(
             current,
             part.toolCallId,
@@ -4262,13 +4297,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               ({
                 ...toolPart,
                 state: "approval-requested",
-                approval: { id: approvalId }
+                approval: { id: approvalId, ...described.stored }
               }) as ToolCallPart
           );
           yield {
             type: "tool-approval-request",
             approvalId,
-            toolCallId: part.toolCallId
+            toolCallId: part.toolCallId,
+            ...described.sent
           } as UIMessageChunk;
           continue;
         }
@@ -4292,7 +4328,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     /** Preliminary outputs the running tools reported, not yet streamed. */
     const interim: UIMessageChunk[] = [];
     // Calls that parked for an approval inside them.
-    const parkedCalls: { toolCallId: string; approvalId: string }[] = [];
+    const parkedCalls: {
+      toolCallId: string;
+      asked: string;
+      approvalId: string;
+    }[] = [];
     let wake = () => {};
     let left = toRun.length;
     const all = Promise.all(
@@ -4483,6 +4523,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           if ("parked" in recorded) {
             parkedCalls.push({
               toolCallId,
+              // The call asked for approval: this one, or one it made.
+              asked: recorded.parked,
               approvalId: recorded.approval ?? `approval:${recorded.parked}`
             });
             return;
@@ -4551,7 +4593,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // A step that ended the attempt (a reset, a suspension) ends it here.
     await all;
     if (signal.aborted) return current;
-    for (const { toolCallId, approvalId } of parkedCalls) {
+    for (const { toolCallId, asked, approvalId } of parkedCalls) {
+      // The host describes the call that asked, which a tool's own call
+      // names by its own id; the reply's part is the outer call's.
+      const described = this.#describedApproval(asked);
       current = withToolPart(
         current,
         toolCallId,
@@ -4560,14 +4605,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           ({
             ...part,
             state: "approval-requested",
-            approval: { id: approvalId }
+            approval: { id: approvalId, ...described.stored }
           }) as ToolCallPart
       );
       turn.live.reply = current;
       yield {
         type: "tool-approval-request",
         approvalId,
-        toolCallId
+        toolCallId,
+        ...described.sent
       } as UIMessageChunk;
     }
     return current;
@@ -5896,16 +5942,8 @@ function withReminder(
       // After a partial reply the reminder rides on the continue prompt.
       parts:
         last?.role === "assistant"
-          ? [{ type: "text" as const, text: CONTINUE_PROMPT }, part]
+          ? [{ type: "text" as const, text: CONTINUE_CHECKPOINT_PROMPT }, part]
           : [part]
     }
   ];
 }
-
-/**
- * What a request that would end in an assistant message ends in instead: a
- * partial reply being continued is a prefill, which some providers reject.
- * It shapes the request only; nothing is stored.
- */
-const CONTINUE_PROMPT =
-  "Continue your previous response from exactly where it left off. Do not repeat any of it.";

@@ -51,6 +51,7 @@ import {
   agentToolTurnChunks,
   agentToolTurnId,
   agentToolTurnOf,
+  noteAgentToolStop,
   carryForwardAgentToolRuns,
   ReplyStreams,
   chatDispatch,
@@ -935,6 +936,8 @@ export class Think<
       providerMessage: toProviderSafeExecutionOutcomeMessage,
       // The replies a tab's request sent, for the reconciling of its list.
       repliesSentWith: (operationId) => this.#repliesSent.get(operationId),
+      approvalDescriptor: (toolCallId) =>
+        this.#actionDescriptors.get(toolCallId),
       // An app's `repairInterruptedToolPart` decides, as in Think; its
       // `super` call answers what the harness would.
       repairInterruptedToolPart: (part, repaired, clientToolNames) => {
@@ -4903,15 +4906,29 @@ export class Think<
   }
 
   /** Stop one turn by its request id; it ends `aborted`. */
-  protected abortRequest(requestId: string, _reason?: unknown): void {
+  protected abortRequest(requestId: string, reason?: unknown): void {
+    this.#noteAgentToolStop(requestId, reason);
     this.#stopForCaller(requestId);
   }
 
   /**
-   * Stop one turn by its request id, as Think does. The reason is taken as
-   * on Think; what an agent-tool run reports for it is H11's open row.
+   * A stop, with a reason, of the turn of an agent-tool run: the run
+   * reports that reason to its parent, as on Think. Marked at once, so the
+   * parent reads it before the stop lands.
    */
-  async cancelChat(requestId: string, _reason?: string): Promise<void> {
+  #noteAgentToolStop(requestId: string, reason: unknown): void {
+    const text = abortText(reason);
+    if (text !== undefined) {
+      noteAgentToolStop(this.#agentToolDeps(), requestId, text);
+    }
+  }
+
+  /**
+   * Stop one turn by its request id, as Think does. An agent-tool run
+   * whose turn it is reports the reason.
+   */
+  async cancelChat(requestId: string, reason?: string): Promise<void> {
+    this.#noteAgentToolStop(requestId, reason);
     await this.#stopForCaller(requestId);
   }
 

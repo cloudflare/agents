@@ -157,6 +157,7 @@ export {
   agentToolTurnId,
   agentToolTurnOf,
   cancelAgentToolTurn,
+  noteAgentToolStop,
   carryForwardAgentToolRuns,
   inspectAgentToolTurn,
   reclaimAgentToolStreams,
