@@ -2318,7 +2318,7 @@
     "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`, its `_chatRecovery*` schedule rows) after a model error its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: the second attempt starts no sooner than the provider's retry-after",
     "successor": {
       "file": "chat-recovery-public.test.ts",
-      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'retry-after' before it tries a 'transient' error again (inStream: true)"
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'retry-after' before it tries a 'transient' error again (inStream: false)"
     }
   },
   {
@@ -2345,7 +2345,7 @@
     "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`, its `_chatRecovery*` schedule rows) after a model error its private `_transformInferenceResult` fixture injects; the successor asserts what an app sees: the second attempt starts no sooner than the provider's retry-after-ms",
     "successor": {
       "file": "chat-recovery-public.test.ts",
-      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'retry-after-ms' before it tries a 'transient' error again (inStream: false)"
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > waits the provider's 'retry-after-ms' before it tries a 'transient' error again (inStream: true)"
     }
   },
   {
@@ -2474,7 +2474,7 @@
   {
     "file": "think-session.test.ts",
     "test": "Think — error handling > honors Retry-After '0' on a rate limit (inStream: true)",
-    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`) after a rate limit whose Retry-After is 0; the successor asserts what an app sees with that header: the turn is tried again without a long wait and answered once",
+    "reason": "reads the delay of the recovery the class's recovery engine scheduled (`latestRecoveryAttemptForTest`) after a rate limit whose Retry-After is 0; the successor asserts what an app sees with that header: the turn is tried again after the first backoff step (at least 500 ms, no longer than the backoff) and answered once",
     "successor": {
       "file": "chat-recovery-public.test.ts",
       "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > tries a rate-limited turn again at once when its Retry-After is 0, and answers it once"

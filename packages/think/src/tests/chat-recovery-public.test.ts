@@ -320,9 +320,23 @@ describe("chat recovery, through public behaviour", () => {
         waitMs: 2000
       },
       {
+        name: "retry-after",
+        classification: "transient" as const,
+        inStream: false,
+        headers: { "retry-after": "2" } as Record<string, string>,
+        waitMs: 2000
+      },
+      {
         name: "retry-after-ms",
         classification: "transient" as const,
         inStream: false,
+        headers: { "retry-after-ms": "1500" } as Record<string, string>,
+        waitMs: 1500
+      },
+      {
+        name: "retry-after-ms",
+        classification: "transient" as const,
+        inStream: true,
         headers: { "retry-after-ms": "1500" } as Record<string, string>,
         waitMs: 1500
       }
@@ -380,7 +394,9 @@ describe("chat recovery, through public behaviour", () => {
       );
       const times = await agent.classifiedErrorModelCallTimesForTest();
       expect(times).toHaveLength(2);
-      // No wait was asked: the retry keeps to the backoff, under a second.
+      // No wait was asked, so the retry keeps to the backoff: it still
+      // waits its first step (at least half a second), and no longer.
+      expect(times[1] - times[0]).toBeGreaterThanOrEqual(500);
       expect(times[1] - times[0]).toBeLessThan(5_000);
     });
 
