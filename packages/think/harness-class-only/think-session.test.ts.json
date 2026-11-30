@@ -1264,5 +1264,23 @@
     "test": "Think — onChatRecovery > defers a give-up whose terminal write hits a platform transient instead of half-sealing, then seals fully on the re-run (#1730)",
     "reason": "makes the class engine's give-up write fail with a platform transient and reads its deferred seal. Its outcome (the give-up banner delivered, at least once) is user-visible, but its fault, a platform transient during the terminal write, has no public form.",
     "ruledOut": "a recovery is the turn's own next attempt, claimed once and counted without progress; the class's recovery engine (its incidents, schedules, debounce and shared budgets) does not exist on the new core (CHAT-MODULE.md, one run per turn across attempts; arch ruling (std theme f, 6238 re-ruled), 27 Nov; the lead's ruling on the recovery-engine group, 30 Nov)"
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > retries the user turn when the stalled partial holds only internal final-answer parts",
+    "reason": "reads the class's scheduled recovery between the stall and its retry (`testStallRecoveryForTest`: `rolesAfterStall`, `scheduledRetries`, `scheduledContinues`); the shell retries inside the run (Q10), so that in-between state does not exist there. The successor (harness's, measured) stalls a real reply that held only the model's internal final-answer call and asserts what an app sees: the question answered again, once, with no internal final-answer part stored",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > asks the question again when the stalled reply held only the model's internal final-answer call"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > sends a WebSocket client the stream error when onChatRecovery declines to continue",
+    "reason": "ends on the class's pending terminal record (`getPendingChatTerminalForTest`, its `cf:chat:last-terminal` key); the successor (harness's) stalls a real reply over a socket with onChatRecovery declining and asserts the tab's error `done` frame carries the stream's error, 'Model stream stalled'",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a reply over a socket that stalls > tells the tab the stream's error when onChatRecovery declines to continue a stalled reply"
+    }
   }
 ]
