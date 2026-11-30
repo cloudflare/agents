@@ -7860,6 +7860,46 @@ export class ThinkAgentToolParent extends Agent {
     return { status: result.status, events: this.events, reply };
   }
 
+  /**
+   * A Think child's run is cancelled mid-reply and its isolate resets right
+   * after the cancel returns, public steps only. Returns how the run reads
+   * and the model calls the isolate after the reset made.
+   */
+  async cancelThinkChildThenResetForTest(): Promise<{
+    result: { status: string; error?: string };
+    child: { status: string; error?: string } | null;
+    modelCallsAfterReset: number;
+  }> {
+    const runId = crypto.randomUUID();
+    const child = await this.subAgent(ThinkTestAgent, runId);
+    await child.useSlowModelForTest(["one ", "two ", "three ", "four "], 100);
+    const running = this.runAgentTool(ThinkTestAgent, {
+      runId,
+      parentToolCallId: "think-tool-call",
+      input: "cancel, then reset",
+      inputPreview: "cancel, then reset"
+    });
+    const streaming = Date.now() + 5000;
+    while (
+      (await child.getAgentToolChunks(runId)).length === 0 &&
+      Date.now() < streaming
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await child.cancelAgentToolRun(runId, "stop");
+    await child.resetIsolateForTest().catch(() => {});
+    const result = await running;
+    const fresh = await this.subAgent(ThinkTestAgent, runId);
+    const inspection = await fresh.inspectAgentToolRun(runId);
+    return {
+      result: { status: result.status, error: result.error },
+      child: inspection
+        ? { status: inspection.status, error: inspection.error }
+        : null,
+      modelCallsAfterReset: (await fresh.getBeforeStepLog()).length
+    };
+  }
+
   /** Set the parent's concurrency cap at runtime (default `Infinity`). */
   async setMaxConcurrentAgentToolsForTest(limit: number): Promise<void> {
     this.maxConcurrentAgentTools = limit;
@@ -8262,22 +8302,12 @@ export class ThinkAgentToolParent extends Agent {
       inputPreview: "finish, then reset"
     });
     await child.resetIsolateForTest().catch(() => {});
-    let inspection: { status: string; error?: string } | null = null;
-    let assistantMessages = 0;
-    let modelCallsAfterReset = 0;
-    for (let tries = 0; tries < 100; tries++) {
-      try {
-        const fresh = await this.subAgent(ThinkTestAgent, runId);
-        inspection = await fresh.inspectAgentToolRun(runId);
-        assistantMessages = (await fresh.getMessages()).filter(
-          (message) => message.role === "assistant"
-        ).length;
-        modelCallsAfterReset = (await fresh.getBeforeStepLog()).length;
-        break;
-      } catch {
-        // The isolate is resetting.
-      }
-    }
+    const fresh = await this.subAgent(ThinkTestAgent, runId);
+    const inspection = await fresh.inspectAgentToolRun(runId);
+    const assistantMessages = (await fresh.getMessages()).filter(
+      (message) => message.role === "assistant"
+    ).length;
+    const modelCallsAfterReset = (await fresh.getBeforeStepLog()).length;
     return {
       result: result.status,
       child: inspection

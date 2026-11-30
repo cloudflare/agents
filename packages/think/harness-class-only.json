@@ -2284,5 +2284,23 @@
       "file": "agent-tools.test.ts",
       "test": "Think agent tools > forwards a child's chunks to its parent once each, in order, across a reset and re-attach"
     }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > does not continue the turn of a run cancelled before the isolate died, and says why",
+    "reason": "seeds a cancelled row in the class's child-run table and runs the class's chat recovery by hand (`recoverCancelledAgentToolRunForTest`), reading its incident",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > does not run a cancelled run's turn again when its child resets right after the cancel"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > does not retry the turn of a run cancelled before the isolate died, and says why",
+    "reason": "seeds a cancelled row in the class's child-run table and runs the class's chat recovery by hand (`recoverCancelledAgentToolRunForTest`), reading its incident",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > does not run a cancelled run's turn again when its child resets right after the cancel"
+    }
   }
 ]

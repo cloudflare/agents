@@ -643,6 +643,26 @@ describe("Think agent tools", () => {
     expect(result.steps).toBe(1);
   });
 
+  it("does not run a cancelled run's turn again when its child resets right after the cancel", async () => {
+    const parent = await getAgentByName(
+      env.ThinkAgentToolParent,
+      crypto.randomUUID()
+    );
+    const outcome = await (
+      parent as unknown as {
+        cancelThinkChildThenResetForTest(): Promise<{
+          result: { status: string; error?: string };
+          child: { status: string; error?: string } | null;
+          modelCallsAfterReset: number;
+        }>;
+      }
+    ).cancelThinkChildThenResetForTest();
+    // It says why: the run's error is the cancel's reason.
+    expect(outcome.child).toEqual({ status: "aborted", error: "stop" });
+    expect(outcome.result.status).toBe("aborted");
+    expect(outcome.modelCallsAfterReset).toBe(0);
+  }, 30_000);
+
   it("a cancel of a run being recovered stops the requests on its row and nothing else", async () => {
     const agent = await freshAgent();
     await expect(agent.cancelRecoveredRunForTest()).resolves.toEqual({
