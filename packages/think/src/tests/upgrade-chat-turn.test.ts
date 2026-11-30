@@ -264,6 +264,14 @@ describe.skipIf(classThink).each(places)(
             partialText: streamed
           }
         ]);
+        // One end, under the request the release's tab asked with: the
+        // response hook is called once, for that request and that reply.
+        expect(await (await reach()).responsesForTest()).toEqual([
+          expect.objectContaining({
+            requestId: "req-open",
+            messageId: "a-partial"
+          })
+        ]);
         // The model is asked once, with the kept partial and then the
         // user message asking it to continue.
         const prompts = await (await reach()).promptsForTest();
@@ -276,6 +284,50 @@ describe.skipIf(classThink).each(places)(
       },
       25_000
     );
+
+    it("drops what was streamed when onChatRecovery says persist: false and does not continue", async () => {
+      const { agent } = await open(`streaming-dropped-${crypto.randomUUID()}`);
+      const reach = async () =>
+        (await agent()) as unknown as Upgraded & {
+          leaveReleasedStreamingTurnForTest(
+            as: "task" | "fiber",
+            streamed: string
+          ): Promise<void>;
+          recoverWithForTest(options: {
+            persist?: boolean;
+            continue?: boolean;
+          }): Promise<void>;
+          promptsForTest(): Promise<string[][]>;
+          askAndWaitForTest(text: string): Promise<string>;
+        };
+      await (
+        await reach()
+      ).recoverWithForTest({
+        persist: false,
+        continue: false
+      });
+      await (
+        await reach()
+      )
+        .leaveReleasedStreamingTurnForTest("task", "half a reply; ")
+        .catch(() => {});
+
+      // A later question is answered after the carried turn has ended:
+      // the app was asked, and what the release streamed is not kept.
+      await (await reach()).askAndWaitForTest("a new question");
+      expect(await (await reach()).recoveriesForTest()).toEqual([
+        expect.objectContaining({ partialText: "half a reply; " })
+      ]);
+      const replies = (await (await reach()).repliesForTest()) as Array<{
+        text: string;
+      }>;
+      expect(replies).toHaveLength(1);
+      expect(replies[0].text).not.toContain("half a reply");
+      // The model was asked the new question only, without the partial.
+      const prompts = await (await reach()).promptsForTest();
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0].join("\n")).not.toContain("half a reply");
+    }, 25_000);
   }
 );
 

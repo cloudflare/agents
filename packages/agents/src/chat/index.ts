@@ -269,7 +269,10 @@ export {
  * the `agents/chat` entry point, never from the `agents` package root. See
  * `design/rfc-chat-recovery-foundation.md`.
  */
-export { aiSdkRecoveryCodec } from "./recovery-codec";
+export {
+  aiSdkRecoveryCodec,
+  partialHasSettledToolResults
+} from "./recovery-codec";
 
 export { ResumeHandshake } from "./resume-handshake";
 

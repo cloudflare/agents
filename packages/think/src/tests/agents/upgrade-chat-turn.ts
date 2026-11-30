@@ -70,7 +70,12 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     const seen = kv.get<unknown[]>(RECOVERIES_KEY) ?? [];
     seen.push({ recoveryData: ctx.recoveryData, partialText: ctx.partialText });
     kv.put(RECOVERIES_KEY, seen);
-    return {};
+    return kv.get<ChatRecoveryOptions>("test:recovery") ?? {};
+  }
+
+  /** What `onChatRecovery` answers from now on. */
+  async recoverWithForTest(options: ChatRecoveryOptions): Promise<void> {
+    this.ctx.storage.kv.put("test:recovery", options);
   }
 
   override async onChatResponse(result: ChatResponseResult): Promise<void> {

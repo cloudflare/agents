@@ -40,6 +40,7 @@ import {
   truncateOlderToolResults,
   truncationKeepRecent
 } from "agents/chat";
+import { partialHasSettledToolResults } from "agents/chat";
 import type {
   ChatResponseResult,
   SaveMessagesOptions,
@@ -1867,15 +1868,15 @@ export class Think<
     // told it. In memory: the recovery runs in this isolate, right after.
     const reply = stored ? await handle.getMessage(stored) : null;
     if (reply) {
-      this.#releasedPartials.set(
-        operationId,
-        (reply as unknown as UIMessage).parts
-      );
+      this.#releasedPartials.set(operationId, reply as unknown as UIMessage);
     }
   }
 
-  /** What each carried turn's release had streamed, until its recovery. */
-  readonly #releasedPartials = new Map<string, UIMessage["parts"]>();
+  /**
+   * The reply each carried turn's release had streamed, as stored, until
+   * its recovery.
+   */
+  readonly #releasedPartials = new Map<string, UIMessage>();
 
   /**
    * A release's turn that had stored its reply and was cut off in its
@@ -5107,10 +5108,9 @@ export class Think<
     // streamed, which was stored before it: that is its partial.
     const carried = this.#releasedPartials.get(context.operationId);
     this.#releasedPartials.delete(context.operationId);
+    const ownPartial = (context.partial?.parts.length ?? 0) > 0;
     const parts = [
-      ...(context.partial?.parts.length
-        ? context.partial.parts
-        : (carried ?? []))
+      ...(ownPartial ? (context.partial?.parts ?? []) : (carried?.parts ?? []))
     ];
     const config = this.chatRecovery;
     const decision = await this.onChatRecovery({
@@ -5136,6 +5136,17 @@ export class Think<
       // queue), so an app can refuse stale work.
       createdAt: await this.#turnStartedAt(context.operationId)
     });
+    // `persist: false` drops what the release had streamed too, unless it
+    // holds a tool's settled result. The turn definition drops only what
+    // its own run streamed, and this reply was stored before the run.
+    if (
+      carried &&
+      !ownPartial &&
+      decision?.persist === false &&
+      !partialHasSettledToolResults(carried.parts as never)
+    ) {
+      await (await this.#rootHandle()).deleteMessages([carried.id]);
+    }
     // The app's answer goes to the turn definition as given: it drops the
     // partial for `persist: false`, as Think's recovery does.
     if (decision?.continue !== false && decision?.persist !== false) {
