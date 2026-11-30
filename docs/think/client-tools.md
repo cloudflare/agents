@@ -52,7 +52,25 @@ function Chat() {
 }
 ```
 
-The `parameters` field is a JSON Schema object describing the tool's input. A tool in `tools` without an `execute` is not sent. A tool the server declares in `getTools()` without an `execute` still reaches the client: its calls come to `onToolCall` the same way. `useAgentChat` does not run `execute` by itself: without an `onToolCall` that answers the call, the turn waits for a result. A tool that reads something private, such as the clipboard, should ask the user in `onToolCall` before it runs, or be an approval tool (see [Tool Approval](#tool-approval)).
+The `parameters` field is a JSON Schema object describing the tool's input. A tool in `tools` without an `execute` is not sent. A tool the server declares in `getTools()` without an `execute` still reaches the client: its calls come to `onToolCall` the same way. `useAgentChat` does not run `execute` by itself: without an `onToolCall` that answers the call, the turn waits for a result. A tool that reads something private, such as the clipboard, should ask the user in `onToolCall` before it runs, and answer with an error when they decline:
+
+```tsx
+onToolCall: async ({ toolCall, addToolOutput }) => {
+  if (toolCall.toolName !== "getClipboard") return;
+  if (!window.confirm("Share your clipboard with the assistant?")) {
+    addToolOutput({
+      toolCallId: toolCall.toolCallId,
+      state: "output-error",
+      errorText: "The user declined to share the clipboard."
+    });
+    return;
+  }
+  addToolOutput({
+    toolCallId: toolCall.toolCallId,
+    output: await navigator.clipboard.readText()
+  });
+};
+```
 
 ## Client Tools over the Sub-Agent RPC `chat()` Path
 
