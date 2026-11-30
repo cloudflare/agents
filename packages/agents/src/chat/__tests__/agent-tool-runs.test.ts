@@ -2459,6 +2459,32 @@ describe("AgentToolRuns, rule by rule", () => {
       ).toEqual([["data-agent-progress", 0.5, "reading"]]);
     });
 
+    it("hands that progress the position the tail is at, not the one it was reported at", async () => {
+      const { runs, setActiveRequest, storeChunks } = setup();
+      await runs.start("run-1", START, heldTurn().run);
+      runs.bindTurn("run-1", "req-1");
+      setActiveRequest("req-1");
+      // Reported before any chunk: position 0.
+      runs.reportProgress({ fraction: 0.5 });
+      // Three chunks stream and are stored; a parent that has them comes
+      // back after the last one.
+      for (const body of ["zero", "one", "two"]) {
+        runs.intercept(frame("req-1", body));
+      }
+      storeChunks("req-1", ["zero", "one", "two"]);
+      const reader = runs.tail("run-1", { afterSequence: 2 }).getReader();
+      const { value } = await reader.read();
+      const first = JSON.parse(decoder.decode(value).split("\n")[0]) as {
+        sequence: number;
+        body: string;
+      };
+      expect(first.body).toContain("data-agent-progress");
+      // A progress frame carries the next position without taking it: a
+      // parent numbers what follows from it.
+      expect(first.sequence).toBe(3);
+      await reader.cancel();
+    });
+
     it("a tail whose stream no longer takes chunks is dropped, and the broadcast goes on", async () => {
       const { runs } = setup();
       await runs.start("run-1", START, heldTurn().run);

@@ -1021,7 +1021,13 @@ export class AgentToolRuns {
           // while the backlog was read (then it is among `pending`).
           const progress = this.#lastProgress.get(runId);
           if (progress && !pending.some((c) => c.body === progress.body)) {
-            emit(progress);
+            // It carries the next position now, as a live progress frame
+            // does, not the one it was reported at: a parent numbers the
+            // chunks that follow from it.
+            emit({
+              ...progress,
+              sequence: this.liveSequences.get(runId) ?? lastEmitted + 1
+            });
           }
 
           // Also closes the tail of a run that ended while the backlog was
