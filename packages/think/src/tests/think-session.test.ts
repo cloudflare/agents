@@ -4037,6 +4037,29 @@ describe("Think — body persistence", () => {
     expect(lastOption.body).toEqual({ model: "fast", temperature: 0.5 });
   });
 
+  it("a body given to continueLastTurn is that turn's only: the next turn does not inherit it", async () => {
+    const agent = await freshProgrammaticAgent("body-continue-once");
+
+    await agent.testChat("Start");
+    await agent.testContinueLastTurnWithBody({ model: "fast" });
+    await agent.testSaveMessages([
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        parts: [{ type: "text", text: "No body" }]
+      }
+    ]);
+
+    const options = (await agent.getCapturedOptions()) as Array<{
+      body?: Record<string, unknown>;
+    }>;
+    expect(options.map((option) => option.body)).toEqual([
+      undefined,
+      { model: "fast" },
+      undefined
+    ]);
+  });
+
   it("should default to undefined when no body set", async () => {
     const agent = await freshProgrammaticAgent("body-default");
 
@@ -4056,6 +4079,14 @@ describe("Think — body persistence", () => {
 });
 
 describe("Think — chat() over RPC", () => {
+  it("tells a caller that is slow to take its chunks the reply is done before onChatResponse runs", async () => {
+    const agent = await getAgentByName(env.ThinkTestAgent, crypto.randomUUID());
+    expect(await agent.rpcDoneOrderForTest(true)).toEqual([
+      "onDone",
+      "onChatResponse:completed"
+    ]);
+  });
+
   it("tells the caller the reply is done before onChatResponse runs", async () => {
     const agent = await getAgentByName(env.ThinkTestAgent, crypto.randomUUID());
     expect(await agent.rpcDoneOrderForTest()).toEqual([

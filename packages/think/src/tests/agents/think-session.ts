@@ -7092,7 +7092,7 @@ export class ThinkTestAgent extends Think {
   }
 
   /** The order a `chat()` caller hears `onDone` and the app `onChatResponse`. */
-  async rpcDoneOrderForTest(): Promise<string[]> {
+  async rpcDoneOrderForTest(slowEvents = false): Promise<string[]> {
     const order: string[] = [];
     const self = this as unknown as {
       onChatResponse(result: ChatResponseResult): unknown;
@@ -7104,7 +7104,12 @@ export class ThinkTestAgent extends Think {
     try {
       await this.chat("hi", {
         onStart() {},
-        onEvent() {},
+        // A caller still taking a chunk when the turn ends: its callback
+        // returns a promise that settles many ticks later.
+        async onEvent() {
+          if (!slowEvents) return;
+          for (let tick = 0; tick < 200; tick++) await Promise.resolve();
+        },
         onDone() {
           order.push("onDone");
         },

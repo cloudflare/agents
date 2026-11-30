@@ -249,6 +249,11 @@ const MAX_OUTPUT_VALUES = 32;
  * read to rebuild what a turn streamed outside its attempt.
  */
 const CHAT_BASE_CHECKPOINT = "chat:base";
+/**
+ * A run's checkpoint for the chat's request context as it stood before a
+ * turn that brought a body of its own ("continue the last turn").
+ */
+const PINNED_CONTEXT_KEY = "think:pinned-context";
 /** The turn definition's count of stream chunks recovery discarded. */
 const CHAT_DISCARDED_CHECKPOINT = "chat:discarded";
 /**
@@ -2101,6 +2106,23 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   readonly #lentTools = new Map<string, ToolSet>();
 
   /**
+   * What each running `chat()` call still has to tell its caller, by
+   * operation: awaited before the operation's turn-end hook. In memory.
+   */
+  readonly #chatDeliveries = new Map<string, () => Promise<void>>();
+
+  /** @internal A `chat()` call's pending callbacks, while it runs. */
+  trackChatDelivery(
+    session: ThinkSessionId,
+    operationId: string,
+    pending: (() => Promise<void>) | undefined
+  ): void {
+    const key = runIdOf(session, operationId);
+    if (pending) this.#chatDeliveries.set(key, pending);
+    else this.#chatDeliveries.delete(key);
+  }
+
+  /**
    * @internal Lend an operation tools for its turn only (a caller's client
    * tools with the function that runs them, as Think's `chat()` takes).
    * Nothing is stored: after a reset the turn recovers without them, and a
@@ -2480,10 +2502,21 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         return placed.ended;
       }
       let built = live.built ?? (await this.#build(session));
-      // Tools a caller lent this turn: offered with the session's, which
-      // win on a name clash.
+      // Tools a caller lent this turn, with the function that runs them:
+      // offered with the session's. A server tool wins on a name clash; a
+      // tool a tab declared (a schema only, which would wait for that tab)
+      // does not: this turn's caller runs its own.
       const lent = this.#lentTools.get(run.id);
-      if (lent) built = { ...built, tools: { ...lent, ...built.tools } };
+      if (lent) {
+        const declared = new Set(built.clientTools.map((tool) => tool.name));
+        const tools: ToolSet = { ...built.tools };
+        for (const [name, tool] of Object.entries(lent)) {
+          if (!Object.hasOwn(tools, name) || declared.has(name)) {
+            tools[name] = tool;
+          }
+        }
+        built = { ...built, tools };
+      }
       live.tools = built.tools;
       live.continues = placed.continues;
       // What earlier attempts streamed, which this one continues.
@@ -2544,7 +2577,37 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // as on Think.
           ...(body && { body })
         };
-        const result = await turn(input, run);
+        // A body given to "continue the last turn" is that turn's only, as
+        // on Think: the chat's request context, which the turn definition
+        // rewrites for a turn placed as a new reply, is put back after it,
+        // so the next turn that brings no body runs with the chat's own.
+        const pinned =
+          stored.input.kind === "reply" && stored.body !== undefined;
+        // Read once per run and kept on it: an attempt after a reset finds
+        // the override already stored, and still puts back the chat's own.
+        let context: string | null | undefined;
+        if (pinned) {
+          const kept = run.checkpoint.get<{ context: string | null }>(
+            PINNED_CONTEXT_KEY
+          );
+          context = kept
+            ? kept.context
+            : await this.#handle(session).internal_config(
+                CHAT_REQUEST_CONTEXT_KEY
+              );
+          if (!kept) run.checkpoint.set(PINNED_CONTEXT_KEY, { context });
+        }
+        let result: Awaited<ReturnType<typeof turn>>;
+        try {
+          result = await turn(input, run);
+        } finally {
+          if (pinned) {
+            await this.#handle(session).internal_setConfig(
+              CHAT_REQUEST_CONTEXT_KEY,
+              context ?? null
+            );
+          }
+        }
         if (result instanceof TaskSettlement) return result;
         return await this.#outcome(run, session, result, live);
       } finally {
@@ -4629,6 +4692,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               ...(result.reason !== undefined && { reason: result.reason })
             }
     });
+    // A `chat()` caller still taking its chunks hears them, and that the
+    // reply is done, before the host's turn-end hook runs, as on Think.
+    // Only a reply that is done: a stop may come from inside one of those
+    // callbacks, which then waits for this run to end.
+    if (result.status === "done") {
+      await this.#chatDeliveries.get(runIdOf(session, operationId))?.();
+    }
     try {
       await this.#extensions.hook("onTurnEnd", {
         ...result,
@@ -5589,7 +5659,18 @@ export class ThinkSession implements HarnessSession {
       }
     });
     try {
+      // Registered before the operation can end: its turn-end hook waits
+      // for what this caller is still being told.
+      this.#harness.trackChatDelivery(this.id, operationId, () => delivered);
       const receipt = await this.submit(input, { ...options, operationId });
+      if (receipt.operationId !== operationId) {
+        this.#harness.trackChatDelivery(this.id, operationId, undefined);
+        this.#harness.trackChatDelivery(
+          this.id,
+          receipt.operationId,
+          () => delivered
+        );
+      }
       operationId = receipt.operationId;
       deliver(() => callback.onStart?.({ operationId: receipt.operationId }));
       const result = await this.wait(receipt.operationId);
@@ -5601,6 +5682,7 @@ export class ThinkSession implements HarnessSession {
       return result;
     } finally {
       unsubscribe();
+      this.#harness.trackChatDelivery(this.id, operationId, undefined);
     }
   }
 
