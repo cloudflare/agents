@@ -458,6 +458,47 @@ describe("Think agent tools", () => {
     expect(outcome.parentRow).toBe("completed");
   }, 30_000);
 
+  it("does not run a finished reply again when its child resets after the run ended", async () => {
+    const parent = await getAgentByName(
+      env.ThinkAgentToolParent,
+      crypto.randomUUID()
+    );
+    const outcome = await (
+      parent as unknown as {
+        runThinkChildThenResetForTest(): Promise<{
+          result: string;
+          child: { status: string; error?: string } | null;
+          assistantMessages: number;
+          modelCallsAfterReset: number;
+        }>;
+      }
+    ).runThinkChildThenResetForTest();
+    expect(outcome.result).toBe("completed");
+    expect(outcome.child).toEqual({ status: "completed", error: undefined });
+    expect(outcome.assistantMessages).toBe(1);
+    expect(outcome.modelCallsAfterReset).toBe(0);
+  }, 30_000);
+
+  it("reads a run whose reply ended in an error as error after its child resets", async () => {
+    const parent = await getAgentByName(
+      env.ThinkAgentToolParent,
+      crypto.randomUUID()
+    );
+    const outcome = await (
+      parent as unknown as {
+        runThinkChildThenResetForTest(errorText: string): Promise<{
+          result: string;
+          child: { status: string; error?: string } | null;
+          assistantMessages: number;
+          modelCallsAfterReset: number;
+        }>;
+      }
+    ).runThinkChildThenResetForTest("model exploded");
+    expect(outcome.result).toBe("error");
+    expect(outcome.child?.status).toBe("error");
+    expect(outcome.modelCallsAfterReset).toBe(0);
+  }, 30_000);
+
   it("ends a run whose child reset after its recovered turn ended, before the recovery recorded it", async () => {
     const parent = await getAgentByName(
       env.ThinkAgentToolParent,

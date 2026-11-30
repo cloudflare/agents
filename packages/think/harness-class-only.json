@@ -2079,132 +2079,6 @@
     }
   },
   {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > parks for approval without running the side effect",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > lists an approval-gated call with its descriptor, and runs it once on approve"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > lists the parked action via pendingApprovals with its descriptor",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > lists an approval-gated call with its descriptor, and runs it once on approve"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > runs the action exactly once on approve and clears the pending row",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > lists an approval-gated call with its descriptor, and runs it once on approve"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > rejects without running the action and clears the pending row",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > parks a durable-pause call for approval, and reports a rejection without running it"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > errors on a second approve and never double-executes (claim-by-delete)",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > answers both racing decisions with what the harness applied"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > errors on approve-after-reject",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > answers both racing decisions with what the harness applied"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > picks a single winner under concurrent approves",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > answers both racing decisions with what the harness applied"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > parks when the approval predicate returns true",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > lists an approval-gated call with its descriptor, and runs it once on approve"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > does not double-execute across a duplicate approve when idempotency-keyed",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > answers both racing decisions with what the harness applied"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > keeps a parked approval an earlier version stored approvable",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > carries a released durable-pause forward: listed, and run once on approve"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "durable-pause actions > keeps a resolved pause an earlier version had not written yet",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > carries a released durable-pause forward: listed, and run once on approve"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "paused-output descriptor derivation > derives a codemode descriptor from pending[0]",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > lists the same descriptor after a restart, from the action and its input"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "paused-output descriptor derivation > lets describePausedExecution override codemode descriptor fields",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > lists the same descriptor after a restart, from the action and its input"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "paused-output descriptor derivation > returns undefined for non-paused output",
-    "reason": "drives the class's durable-pause envelope by hand (`_compileActionTools`, its pending decisions or its paused-output shape)",
-    "successor": {
-      "file": "harness-actions.test.ts",
-      "test": "harness-backed Think: actions that need a human > lists the same descriptor after a restart, from the action and its input"
-    }
-  },
-  {
     "file": "hooks.test.ts",
     "test": "Think — actions compile into guarded tools > records and replays settled action ledger rows",
     "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`)",
@@ -2349,6 +2223,42 @@
     "successor": {
       "file": "hooks.test.ts",
       "test": "Think — actions compile into guarded tools > runs a keyed action once when a turn's step calls it twice"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > recovers the turn of a run that is aborted but that no parent cancelled",
+    "reason": "seeds an aborted run in the class's child-run table and reads the class's recovery incident",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > follows a Think child whose reply stalls and is retried, to its result"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > cancelAgentToolRun aborts an in-flight recovery turn and seals the child aborted (#1630)",
+    "reason": "seeds a row in the class's child-run table and runs the class's recovery by hand",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > cancels the child when the caller stops while the parent re-attaches"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > ends a run whose child reset after its recovered turn ended, before the recovery recorded it",
+    "reason": "arms a reset at the class's recovery outcome by hand (`resetBeforeRecoveryOutcomeForTest`) and reads the class's recovery incidents",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > does not run a finished reply again when its child resets after the run ended"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > reconciles a child evicted after a stream error as error, not completed",
+    "reason": "seeds a running row in the class's child-run table after the class's stream error, then reconciles it by hand",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > reads a run whose reply ended in an error as error after its child resets"
     }
   }
 ]

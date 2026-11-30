@@ -8192,6 +8192,57 @@ export class ThinkAgentToolParent extends Agent {
   }
 
   /**
+   * A Think child's run finishes (with an in-band error when `errorText`
+   * is given), then the child's isolate resets: public steps only. Returns how the run reads after the reset, the replies
+   * stored, and the model calls the isolate after the reset made.
+   */
+  async runThinkChildThenResetForTest(errorText?: string): Promise<{
+    result: string;
+    child: { status: string; error?: string } | null;
+    assistantMessages: number;
+    modelCallsAfterReset: number;
+  }> {
+    const runId = crypto.randomUUID();
+    const child = await this.subAgent(ThinkTestAgent, runId);
+    if (errorText !== undefined) {
+      await child.setInBandErrorResponse(errorText);
+    } else {
+      await child.useSlowModelForTest(["one ", "two "], 10);
+    }
+    const result = await this.runAgentTool(ThinkTestAgent, {
+      runId,
+      parentToolCallId: "think-tool-call",
+      input: "finish, then reset",
+      inputPreview: "finish, then reset"
+    });
+    await child.resetIsolateForTest().catch(() => {});
+    let inspection: { status: string; error?: string } | null = null;
+    let assistantMessages = 0;
+    let modelCallsAfterReset = 0;
+    for (let tries = 0; tries < 100; tries++) {
+      try {
+        const fresh = await this.subAgent(ThinkTestAgent, runId);
+        inspection = await fresh.inspectAgentToolRun(runId);
+        assistantMessages = (await fresh.getMessages()).filter(
+          (message) => message.role === "assistant"
+        ).length;
+        modelCallsAfterReset = (await fresh.getBeforeStepLog()).length;
+        break;
+      } catch {
+        // The isolate is resetting.
+      }
+    }
+    return {
+      result: result.status,
+      child: inspection
+        ? { status: inspection.status, error: inspection.error }
+        : null,
+      assistantMessages,
+      modelCallsAfterReset
+    };
+  }
+
+  /**
    * A Think child's run is cut off by a reset, and a second reset lands
    * after its recovered turn ended, before the recovery recorded that.
    */
