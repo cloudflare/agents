@@ -161,7 +161,7 @@ importers:
         version: link:../packages/think
       '@cloudflare/workspace':
         specifier: https://pkg.pr.new/cloudflare/workspace/@cloudflare/workspace@98b74eb
-        version: https://pkg.pr.new/cloudflare/workspace/@cloudflare/workspace@98b74eb(@platformatic/vfs@0.4.0)(diff@9.0.0)(isomorphic-git@1.38.7)(supports-color@10.2.2)
+        version: https://pkg.pr.new/cloudflare/workspace/@cloudflare/workspace@98b74eb(@platformatic/vfs@0.4.0)(diff@9.0.0)(isomorphic-git@1.38.8)(supports-color@10.2.2)
       '@platformatic/vfs':
         specifier: ^0.4.0
         version: 0.4.0
@@ -175,8 +175,8 @@ importers:
         specifier: ^9.0.0
         version: 9.0.0
       isomorphic-git:
-        specifier: ^1.38.7
-        version: 1.38.7
+        specifier: ^1.38.8
+        version: 1.38.8
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -4708,8 +4708,8 @@ importers:
         specifier: '>=0.5.0'
         version: link:../codemode
       isomorphic-git:
-        specifier: ^1.38.7
-        version: 1.38.7
+        specifier: ^1.38.8
+        version: 1.38.8
     devDependencies:
       '@cloudflare/vitest-plugin':
         specifier: 1.9.1
@@ -11877,8 +11877,8 @@ packages:
     resolution: {integrity: sha512-FFUtZMpoZ8RqHS3XeXEmHWLA4thH+ZxCv2lOiPIn1Xc7CxrqhWzNSDzD+/chS/zbYezmiwWLdQC09JdQKmthOw==}
     engines: {node: '>=20'}
 
-  isomorphic-git@1.38.7:
-    resolution: {integrity: sha512-2J2rCV7gTgcpscEDT7PjU5shbsKKI10E4RqBlPDI3LmMXDjSKsN2w1jTIKiay14v87sPDfXjJkgp/Rrxc0zlSg==}
+  isomorphic-git@1.38.8:
+    resolution: {integrity: sha512-bASJmyYijFVKfR0t25G8kqdP9j19IiGB944E1L1yDDIt16aJBd2UjoyeD1/u3pFvxT8KAekE3pxHbDRekrxK7w==}
     engines: {node: '>=14.17'}
     hasBin: true
 
@@ -16536,14 +16536,14 @@ snapshots:
 
   '@cloudflare/workers-types@5.20261014.1': {}
 
-  '@cloudflare/workspace@https://pkg.pr.new/cloudflare/workspace/@cloudflare/workspace@98b74eb(@platformatic/vfs@0.4.0)(diff@9.0.0)(isomorphic-git@1.38.7)(supports-color@10.2.2)':
+  '@cloudflare/workspace@https://pkg.pr.new/cloudflare/workspace/@cloudflare/workspace@98b74eb(@platformatic/vfs@0.4.0)(diff@9.0.0)(isomorphic-git@1.38.8)(supports-color@10.2.2)':
     dependencies:
       capnweb: 0.8.0
       just-bash: 3.0.2(supports-color@10.2.2)
     optionalDependencies:
       '@platformatic/vfs': 0.4.0
       diff: 9.0.0
-      isomorphic-git: 1.38.7
+      isomorphic-git: 1.38.8
     transitivePeerDependencies:
       - supports-color
 
@@ -23504,7 +23504,7 @@ snapshots:
 
   isexe@4.0.0: {}
 
-  isomorphic-git@1.38.7:
+  isomorphic-git@1.38.8:
     dependencies:
       async-lock: 1.5.0
       clean-git-ref: 2.0.1
