@@ -3767,6 +3767,83 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("a tool answer's continuation is stored in the message its chunks named: what streamed is what is stored", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: []
+      } as never);
+      await session.appendMessage({
+        id: "a1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-locate",
+            toolCallId: "c1",
+            state: "input-available",
+            input: {}
+          }
+        ]
+      } as never);
+      // A tab that only watches is sent the continuation's frames live.
+      const frames: Array<Record<string, unknown>> = [];
+      instance.tabs.push(recordingTab("tab-watch", frames));
+      const done = instance.nextResult();
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        JSON.stringify({
+          type: "cf_agent_tool_result",
+          toolCallId: "c1",
+          toolName: "locate",
+          output: { at: "home" },
+          autoContinue: true
+        })
+      );
+      const result = await done;
+      const chunks = frames.filter(
+        (frame) =>
+          frame.type === "cf_agent_use_chat_response" &&
+          frame.id === result.requestId &&
+          frame.done !== true
+      );
+      expect(chunks.length).toBeGreaterThan(0);
+      // Every chunk names one message: the reply that asked.
+      expect(new Set(chunks.map((chunk) => chunk.messageId))).toEqual(
+        new Set(["a1"])
+      );
+      // And that is where it is stored: one assistant message, holding the
+      // answered call and every text the chunks streamed, in order.
+      const history = await session.getHistory();
+      expect(history.map((m) => [m.role, m.id])).toEqual([
+        ["user", "u1"],
+        ["assistant", "a1"]
+      ]);
+      const streamed = chunks
+        .map(
+          (chunk) =>
+            JSON.parse(chunk.body as string) as { type: string; delta?: string }
+        )
+        .filter((chunk) => chunk.type === "text-delta")
+        .map((chunk) => chunk.delta)
+        .join("");
+      expect(streamed.length).toBeGreaterThan(0);
+      const stored = (
+        history[1].parts as Array<{ type: string; text?: string }>
+      )
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("");
+      expect(stored).toBe(streamed);
+      expect(result.messageId).toBe("a1");
+    });
+  });
+
   it("an answer that lands while its batch's continuation waits on the model gets a continuation of its own", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
