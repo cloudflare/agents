@@ -154,6 +154,10 @@ jobs:
             key: soak
             dir: nightly
             run: pnpm run soak
+          - name: provider continuation on Workers AI
+            key: providers
+            dir: nightly
+            run: pnpm run providers-continuation
           - name: ai-chat recovery after a redeploy
             key: aichat
             dir: packages/ai-chat
