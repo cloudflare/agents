@@ -1437,9 +1437,9 @@ the right turn when a provider reuses a `toolCallId`.
 
 Custom chat hosts that reconcile transcripts can use `reconcileMessages()` from
 `agents/chat`. It matches messages against server rows one-to-one and checks the
-tool name and input as well as the call ID. The older
-`resolveToolMergeId()` helper is deprecated because its conversation-wide
-lookup can match the wrong turn when call IDs repeat.
+tool name and input as well as the call ID. The older `resolveToolMergeId()`
+helper is removed: its conversation-wide lookup could match the wrong turn when
+call IDs repeat.
 
 ### Large messages
 
