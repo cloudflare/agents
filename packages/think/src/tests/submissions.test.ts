@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { evictDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -587,6 +587,44 @@ describe("Think durable submissions", () => {
       await agent.testSubmitMessages(`run ${id}`, { submissionId: id });
       await chunkStreamHeld(agent);
     }
+
+    it("ends a submission whose model stream fails as an error", async () => {
+      const agent = await freshAgent();
+      await agent.setInBandStreamErrorResponse("stream failed", ["partial "]);
+      await agent.testSubmitMessages("fail", {
+        submissionId: "sub-stream-error"
+      });
+
+      await expect(
+        agent.waitForSubmissionForTest("sub-stream-error", {
+          timeoutMs: 10_000
+        })
+      ).resolves.toMatchObject({ status: "error" });
+    });
+
+    it("keeps a submission cancelled while it streams aborted when its stream then fails", async () => {
+      const agent = await freshAgent();
+      await agent.setInBandStreamErrorResponse("abort surfaced", [
+        "partial ",
+        "more "
+      ]);
+      await agent.holdChunksAfterForTest(1);
+      onTestFinished(() => agent.releaseChunksForTest());
+      await agent.testSubmitMessages("cancel me", {
+        submissionId: "sub-cancel-then-error"
+      });
+      await chunkStreamHeld(agent);
+
+      await agent.cancelSubmissionForTest("sub-cancel-then-error", "stop");
+      // The stream goes on to its error after the cancel.
+      await agent.releaseChunksForTest();
+
+      await expect(
+        agent.waitForSubmissionForTest("sub-cancel-then-error", {
+          timeoutMs: 10_000
+        })
+      ).resolves.toMatchObject({ status: "aborted" });
+    });
 
     it("lists it as running, and the one that waits behind it as pending", async () => {
       const agent = await freshAgent();
@@ -1664,6 +1702,86 @@ describe("Think durable submissions", () => {
 
     const accepted = await agent.testSubmitMessages("normal body", {
       submissionId: "sub-client-body-workflow-shape"
+    });
+    const completed = await waitForSubmission(
+      agent,
+      accepted.submissionId,
+      (submission) => terminalStatuses.has(submission.status)
+    );
+
+    expect(completed.status).toBe("completed");
+    await expect(agent.getWorkflowEventsForTest()).resolves.toEqual([]);
+  });
+
+  it("does not take a tab's workflow-shaped request body as a later submission's workflow", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    await agent.setProgrammaticResponseForTest("plain text response");
+
+    // A tab's chat request carries workflow-shaped fields in its body.
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-programmatic-test-agent/${room}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    const done = new Promise<void>((resolve) => {
+      ws.addEventListener("message", (event: MessageEvent) => {
+        const frame = JSON.parse(String(event.data)) as {
+          type?: string;
+          id?: string;
+          done?: boolean;
+        };
+        if (
+          frame.type === "cf_agent_use_chat_response" &&
+          frame.id === "req-body" &&
+          frame.done
+        ) {
+          resolve();
+        }
+      });
+    });
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: "req-body",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "user-body",
+                role: "user",
+                parts: [{ type: "text", text: "hello" }]
+              }
+            ],
+            workflow: {
+              name: "TEST_WORKFLOW",
+              id: "client-controlled",
+              stepName: "not-a-workflow-step",
+              eventType: "think-prompt-client-body"
+            },
+            workflowPrompt: {
+              output: {
+                schema: {
+                  type: "object",
+                  properties: { title: { type: "string" } },
+                  required: ["title"],
+                  additionalProperties: false
+                }
+              },
+              fingerprint: "client-body"
+            }
+          })
+        }
+      })
+    );
+    await done;
+    ws.close();
+
+    // A submission after it runs as a plain prompt: no workflow event.
+    const accepted = await agent.testSubmitMessages("normal body", {
+      submissionId: "sub-tab-body-workflow-shape"
     });
     const completed = await waitForSubmission(
       agent,

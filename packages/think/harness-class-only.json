@@ -1939,15 +1939,6 @@
   },
   {
     "file": "client-tools.test.ts",
-    "test": "Think — auto-continuation > applies a client tool approval delivered before the assistant message is persisted (#1649)",
-    "reason": "sets the class's live reply by hand (`liveReply`) to land an approval before the reply is stored",
-    "successor": {
-      "file": "client-tools.test.ts",
-      "test": "Think — auto-continuation > applies a client tool result that arrives mid-stream over the WebSocket (#1649)"
-    }
-  },
-  {
-    "file": "client-tools.test.ts",
     "test": "Think — auto-continuation > does not pin the isolate when a sibling result never arrives — client disconnect mid-batch (#1650)",
     "reason": "reads the class's continuation barrier and keep-alive state (`continuation`)",
     "successor": {
@@ -1976,10 +1967,10 @@
   {
     "file": "submissions.test.ts",
     "test": "Think durable submissions > does not let stream errors override aborted or skipped submission results",
-    "reason": "calls the class's private final-status rule directly (`_getSubmissionFinalStatus`)",
+    "reason": "calls the class's private final-status rule directly (`_getSubmissionFinalStatus`); the other outcome a public step reaches, a completed turn whose stream fails ending `error`, is \"while a submission runs > ends a submission whose model stream fails as an error\"",
     "successor": {
       "file": "submissions.test.ts",
-      "test": "Think durable submissions > aborts a running submission without letting late completion overwrite it"
+      "test": "Think durable submissions > while a submission runs > keeps a submission cancelled while it streams aborted when its stream then fails"
     }
   },
   {
@@ -1987,15 +1978,6 @@
     "test": "Think durable submissions > ignores stream errors from non-submission callers",
     "reason": "counts the class's own programmatic stream-error bookkeeping (`getProgrammaticStreamErrorCountForTest`): nothing an app sees",
     "mechanicsOnly": true
-  },
-  {
-    "file": "submissions.test.ts",
-    "test": "Think durable submissions > does not count a message id that was already in the conversation",
-    "reason": "seeds a running submission in the class's shape (`insertSubmissionForTest`, `markSubmissionRunningHereForTest`)",
-    "successor": {
-      "file": "submissions.test.ts",
-      "test": "Think durable submissions > while a submission runs > a cancel says its messages were not stored while it starts, and were once its reply streams"
-    }
   },
   {
     "file": "submissions.test.ts",
@@ -2664,6 +2646,105 @@
     "successor": {
       "file": "chat-recovery-public.test.ts",
       "test": "chat recovery, through public behaviour > waits for the client's tool answer after a reset, giving nothing up, then finishes the reply"
+    }
+  },
+  {
+    "file": "durable-admission.test.ts",
+    "test": "a client tool call a reset cut off > continues with the client's answer, without waiting out recovery",
+    "reason": "reads the class's recovery incident record (`getIncidentsForTest`) to see recovery step aside",
+    "successor": {
+      "file": "durable-admission.test.ts",
+      "test": "a client tool call a reset cut off > continues with the client's answer, without waiting out recovery, and recovery adds nothing"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "repairInterruptedToolPart override (#1631) > converts an interrupted ask_user into a text part carrying the prompt",
+    "reason": "runs the class's before-turn repair by hand (`settleBeforeTurn`) and reads the repaired transcript",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "repairInterruptedToolPart override (#1631) > sends an interrupted ask_user to the model as text carrying its prompt"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — tool results with nothing to continue > a recovery waiting on the client does not continue the reply the answer continued",
+    "reason": "starts and finishes the class's detached recovery continuation by hand (`startRecoveryContinueForTest`, `finishRecoveryContinueForTest`)",
+    "successor": {
+      "file": "durable-admission.test.ts",
+      "test": "a client tool call a reset cut off > continues with the client's answer, without waiting out recovery, and recovery adds nothing"
+    }
+  },
+  {
+    "file": "origin-message-ids.test.ts",
+    "test": "Think terminal frames carry originating message ids (#2280) > reports a turn whose final save fails as an error",
+    "reason": "the save failure is injected by replacing the class's private `_persistAssistantMessageWithCutover` (`failNextAssistantPersistForTest`); a big reply saves on both, so no public input reaches it",
+    "successor": {
+      "file": "origin-message-ids.test.ts",
+      "test": "Think terminal frames carry originating message ids (#2280), through real resets > echoes the ids on the error frames, and on the end a tab that comes back is told"
+    }
+  },
+  {
+    "file": "queued-order.test.ts",
+    "test": "a message queued behind a running turn > a request whose admission record cannot be written ends with an error frame",
+    "reason": "the write failure is injected by wrapping the class's chat-lane `tasks.run` for an `admission` input (`failNextAdmissionForTest`); a 2.2 MB request is admitted and answered on both, so no public input reaches it",
+    "successor": {
+      "file": "origin-message-ids.test.ts",
+      "test": "Think terminal frames carry originating message ids (#2280), through real resets > echoes the ids on the error frames, and on the end a tab that comes back is told"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — chained client tools across continuations (#2443) > runs the next continuation when a client tool result lands while a continuation streams",
+    "reason": "holds the class's private coalesce timer (`_turns.armCoalesce`, `holdCoalesceTimerForTest`) and waits on its continuation slots (`getContinuationSlotsForTest`)",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — chained client tools across continuations (#2443) > asks the model a third time when a tab answers the second client tool while the first continuation streams"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — auto-continuation > self-heals when the pending continuation is evicted mid-batch (#1650)",
+    "reason": "drops the class's in-memory continuation state by hand (`evictInMemoryContinuationState`, `resetContinuationBarrier`)",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — auto-continuation > continues once when a reset falls between two sibling client tool results"
+    }
+  },
+  {
+    "file": "durable-admission.test.ts",
+    "test": "durable admission: a request queued behind a turn a reset cuts off > gets its own reply after the recovered one, and its tab its stream",
+    "reason": "reads the class's admission record on the chat lane (`getAdmissionsForTest`) before and after the reset",
+    "successor": {
+      "file": "durable-admission.test.ts",
+      "test": "durable admission: a request queued behind a turn a reset cuts off > gets its own reply after the recovered one, and its tab its stream, by what its tabs and the transcript show"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — client tools via chat() RPC > registers client tools for the turn WITHOUT polluting the persisted registry (recovery safety)",
+    "reason": "reads the class's stored client tools (`getCapturedClientTools`, its private `_turns.lastClientTools`) after an RPC chat() with client tools; the successor asserts what an app sees: a later server turn is not offered the RPC caller's tool",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — client tools via chat() RPC > offers a later turn none of the client tools an RPC chat() brought for its own turn"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — client tools via chat() RPC > does not classify an interrupted RPC client-tool call as a pending human interaction (recovers, not parks)",
+    "reason": "sets the class's client-tool registry by hand (`lastClientTools`) and asks its private pending-interaction classifier (`probeClientToolOrphanPending`)",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — client tools via chat() RPC > offers a later turn none of the client tools an RPC chat() brought for its own turn"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not treat client body workflow-shaped data as workflow configuration",
+    "reason": "sets the class's stored request body by hand (`_turns.lastBody`, `setLastBodyForTest`)",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > does not take a tab's workflow-shaped request body as a later submission's workflow"
     }
   }
 ]
