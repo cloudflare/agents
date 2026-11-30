@@ -4679,10 +4679,20 @@ export class Think<
                 .session()
                 .chat(messages, callbacks, { operationId })
                 .then(() => {});
+      // As on Think, what the caller's `onDone` throws is the caller's to
+      // hear: `chat()` rejects with it once the reply has ended. (The
+      // harness reports a failed callback and goes on.)
+      let doneFailed: { error: unknown } | undefined;
       await chat({
         onStart: () => callback.onStart({ requestId: operationId }),
         onEvent: (json) => callback.onEvent(json),
-        onDone: () => callback.onDone(),
+        onDone: async () => {
+          try {
+            await callback.onDone();
+          } catch (error) {
+            doneFailed = { error };
+          }
+        },
         onError: (error) => {
           // A stopped turn is not an error: as on Think, its caller hears
           // neither `onDone` nor `onError`, and `onChatError` does not run.
@@ -4706,6 +4716,7 @@ export class Think<
       ) {
         await callback.onError(CHAT_CLEARED_ERROR);
       }
+      if (doneFailed) throw doneFailed.error;
     } finally {
       this.#chatClears.delete(operationId);
       this.#overflowed.delete(operationId);

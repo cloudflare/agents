@@ -4142,6 +4142,22 @@ describe("Think — chat() over RPC", () => {
     ]);
   });
 
+  it.each([
+    ["a new message", false],
+    ["only a stored message", true]
+  ] as const)(
+    "gives the caller what its onDone threw when chat() brought %s",
+    async (_what, storedOnly) => {
+      const agent = await getAgentByName(
+        env.ThinkTestAgent,
+        crypto.randomUUID()
+      );
+      expect(await agent.rpcDoneThrowsForTest(storedOnly)).toBe(
+        "the caller's onDone failed"
+      );
+    }
+  );
+
   it("tells the caller the reply is done before onChatResponse runs", async () => {
     const agent = await getAgentByName(env.ThinkTestAgent, crypto.randomUUID());
     expect(await agent.rpcDoneOrderForTest()).toEqual([

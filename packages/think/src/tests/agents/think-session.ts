@@ -7167,6 +7167,32 @@ export class ThinkTestAgent extends Think {
   }
 
   /** The order a `chat()` caller hears `onDone` and the app `onChatResponse`. */
+  /**
+   * `chat()` with a new message, or with only one the transcript already
+   * holds, and an `onDone` that throws: what `chat()` did with it.
+   */
+  async rpcDoneThrowsForTest(storedOnly = true): Promise<string> {
+    const stored = {
+      id: "u-stored-throws",
+      role: "user" as const,
+      parts: [{ type: "text" as const, text: "hi" }]
+    };
+    if (storedOnly) await this.addMessages([stored]);
+    try {
+      await this.chat(storedOnly ? [stored] : "hi", {
+        onStart() {},
+        onEvent() {},
+        onDone() {
+          throw new Error("the caller's onDone failed");
+        },
+        onError() {}
+      });
+      return "resolved";
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
   async rpcDoneOrderForTest(
     slowEvents = false,
     storedOnly = false
