@@ -2767,5 +2767,32 @@
       "file": "think-session.test.ts",
       "test": "Think — onChatRecovery > keeps a record of a server tool call a reset cut off while it ran, and does not run it again"
     }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > reports a chat request whose body cannot be parsed (D140)",
+    "reason": "sends the requests through the class's private chat protocol handler (`sendChatProtocolMessageForTest`, `_chatProtocol`); the successor sends the same three bodies from a tab's own socket and asserts the same: one `chat:request:failed` at stage `parse` for each, three onChatError calls, nothing stored",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — error handling > reports each chat request from a tab whose body cannot be parsed, and runs nothing"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > emits tool:result and message:cancel for protocol messages (D142)",
+    "reason": "sends the messages through the class's private chat protocol handler (`sendChatProtocolMessageForTest`, `_chatProtocol`); the successor sends the same tool result, tool approval and cancel from a tab's own socket and asserts the same `tool:result`, `tool:approval` and `message:cancel` events",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — error handling > reports a tab's tool result, tool approval and cancel, even with nothing to apply them to"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > replays onChatResponse when bookkeeping before it fails",
+    "reason": "makes the class's own bookkeeping before `onChatResponse` fail and reads its replay (`testResponseHookBookkeepingFailureForTest`); the successor, written for it, cuts the hook with a real reset and asserts what an app sees: the next isolate calls onChatResponse once, with the completed reply",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — error handling > calls onChatResponse again after a reset cuts it, with the completed reply"
+    }
   }
 ]
