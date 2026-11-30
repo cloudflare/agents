@@ -919,7 +919,18 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         }
       });
     }
-    const last = prompt.filter((m) => m.role !== "system").at(-1);
+    // A request that continues a partial reply ends in the harness's
+    // continue prompt, not in the reply: the fixture answers the reply.
+    const spoken = prompt.filter((m) => m.role !== "system");
+    const prompted = spoken.at(-1);
+    const last =
+      prompted?.role === "user" &&
+      spoken.at(-2)?.role === "assistant" &&
+      contentText(prompted.content).startsWith(
+        "Continue your previous response"
+      )
+        ? spoken.at(-2)
+        : prompted;
     let parts: StreamPart[];
     const first = prompt.find((m) => m.role === "user");
     if (

@@ -50,6 +50,7 @@ import {
   chatTurnStreamId,
   runningChatTurn,
   CHAT_REQUEST_CONTEXT_KEY,
+  chatClientView,
   messageIdsOf,
   STOPPED_METADATA,
   type ChatHost,
@@ -560,6 +561,7 @@ function operationInputOf(input: unknown): OperationRunInput {
     readonly trigger?: string;
     readonly mode?: string;
     readonly replyId?: string;
+    readonly questionId?: string;
   };
   const body = chat.body;
   // What the tab asked for, as the harness's own operation kinds: a
@@ -567,7 +569,10 @@ function operationInputOf(input: unknown): OperationRunInput {
   // applied, or of a cut-off reply), or new messages.
   const operation: OperationInput =
     chat.trigger === "regenerate-message"
-      ? { kind: "regenerate" }
+      ? {
+          kind: "regenerate",
+          ...(chat.questionId !== undefined && { messageId: chat.questionId })
+        }
       : chat.mode === "continue" ||
           chat.trigger === "tool-answer" ||
           // A tab's list with nothing new is placed as messages: it may
@@ -1123,7 +1128,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               run.id
             );
           }
-          const stored = operationInputOf(input);
+          // A regeneration answers the last question in the tab's list
+          // again. One the transcript does not hold is a new question.
+          const asked = input as {
+            readonly trigger?: unknown;
+            readonly questionId?: unknown;
+          };
+          const stored = operationInputOf(
+            asked.trigger === "regenerate-message" &&
+              typeof asked.questionId === "string" &&
+              !(await this.#handle(session).getMessage(asked.questionId))
+              ? { ...(input as object), trigger: "submit-message" }
+              : input
+          );
           if (stored.input.kind !== "messages") {
             return this.#operate(stored, run);
           }
@@ -1166,13 +1183,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // The dispatch drops from the request what the transcript holds
           // word for word, so a question resent as stored arrives as an
           // empty list: the question the dispatch named says it was there.
-          const asked = (input as { readonly questionId?: unknown }).questionId;
+          const question = asked.questionId;
           const endsInQuestion =
             stored.input.messages.length > 0
               ? stored.input.messages.at(-1)?.role === "user"
-              : typeof asked === "string" &&
+              : typeof question === "string" &&
                 history.some(
-                  (message) => message.id === asked && message.role === "user"
+                  (message) =>
+                    message.id === question && message.role === "user"
                 );
           return this.#operate(
             {
@@ -1372,7 +1390,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const byKey =
       key === undefined ? undefined : this.#tasks.peekByIdempotencyKey(key);
     const operationId = options.operationId ?? crypto.randomUUID();
-    const runId = runIdOf(session, operationId);
+    const runId = this.#runIdFor(session, operationId);
     const byId = this.#tasks.peek(runId);
     if (
       (byKey && byKey.runId !== runId) ||
@@ -1393,7 +1411,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     }
     const stored: OperationRunInput = {
       input,
-      source: options.source ?? "server"
+      source: options.source ?? "server",
+      ...(options.body !== undefined && { body: options.body })
     };
     const receipt = await this.#tasks.run(
       options.submission ? SUBMISSION_DEFINITION : OPERATION_DEFINITION,
@@ -1471,7 +1490,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     };
     const runId = turn.dispatched
       ? turn.operationId
-      : runIdOf(session, turn.operationId);
+      : this.#runIdFor(session, turn.operationId);
     const busy =
       this.#tasks.peekList({
         definition: DEFINITIONS,
@@ -1566,7 +1585,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         messageId && { [KEPT_REPLY_KEY]: { messageId } })
     };
     return this.#tasks.importRun({
-      runId: runIdOf(session, submission.operationId),
+      runId: this.#runIdFor(session, submission.operationId),
       definition: SUBMISSION_DEFINITION,
       status:
         state === "queued"
@@ -1627,7 +1646,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         ...(after && {
           after: {
             createdAt: after.createdAt,
-            runId: runIdOf(session, after.operationId)
+            runId: this.#runIdFor(session, after.operationId)
           }
         }),
         limit: options.limit
@@ -1805,10 +1824,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * its request id, which is the operation's id then.
    */
   #runIdFor(session: ThinkSessionId, operationId: string): string {
-    return (
-      this.#recordFor(session, operationId)?.runId ??
-      runIdOf(session, operationId)
-    );
+    const found = this.#recordFor(session, operationId);
+    if (found) return found.runId;
+    // A new run. With a host on the shared chat dispatch, the dispatch's
+    // session names its runs by the operation id alone, as the dispatch
+    // names a tab's request: a turn's frames name it by its run, and a tab
+    // knows a turn by the request id the host reports.
+    return this.#chatHostDeps !== undefined && session === ROOT_SESSION
+      ? operationId
+      : runIdOf(session, operationId);
   }
 
   /** That run's record, in one read when it is the harness's own. */
@@ -2051,6 +2075,39 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
 
   /** The host the shared chat dispatch runs for, once it has (H2c). */
   #chatHostDeps: ChatHostDeps | undefined;
+
+  /** Tools lent to one operation, by run: in memory, gone with a reset. */
+  readonly #lentTools = new Map<string, ToolSet>();
+
+  /**
+   * @internal Lend an operation tools for its turn only (a caller's client
+   * tools with the function that runs them, as Think's `chat()` takes).
+   * Nothing is stored: after a reset the turn recovers without them, and a
+   * call one of them left open is settled as any interrupted tool's is.
+   * `undefined` takes them back.
+   */
+  lendTools(
+    session: ThinkSessionId,
+    operationId: string,
+    tools: ToolSet | undefined
+  ): void {
+    const runId = this.#runIdFor(session, operationId);
+    if (tools) this.#lentTools.set(runId, tools);
+    else this.#lentTools.delete(runId);
+  }
+
+  /**
+   * @internal The list a session's tabs are sent: `messages` (the stored
+   * transcript), then the messages its waiting requests hold, named in
+   * `queuedMessageIds`, as Think's tabs are sent them. One read of the
+   * waiting runs.
+   */
+  chatClientView<TMessage extends { id: string }>(
+    session: ThinkSessionId,
+    messages: readonly TMessage[]
+  ): { messages: TMessage[]; queuedMessageIds?: string[] } {
+    return chatClientView(this.#tasks, OPERATION_DEFINITION, session, messages);
+  }
 
   /**
    * @internal The shared chat dispatch's lane for a session's operations
@@ -2401,7 +2458,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         this.#endUnrunChatTurn(run.id, placed.ended);
         return placed.ended;
       }
-      const built = live.built ?? (await this.#build(session));
+      let built = live.built ?? (await this.#build(session));
+      // Tools a caller lent this turn: offered with the session's, which
+      // win on a name clash.
+      const lent = this.#lentTools.get(run.id);
+      if (lent) built = { ...built, tools: { ...lent, ...built.tools } };
       live.tools = built.tools;
       live.continues = placed.continues;
       // What earlier attempts streamed, which this one continues.
@@ -2439,7 +2500,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             },
             ...(host?.emit && { emit: host.emit })
           },
-          this.#chatHost(run, session, operationId, built, placed, live)
+          this.#chatHost(run, session, operationId, built, placed, live),
+          // The transcript a turn sends names the waiting requests' messages.
+          { name: OPERATION_DEFINITION }
         );
         const body = stored.body ?? (await this.#requestBody(session, run.id));
         const input: ChatTurnInput = {
@@ -2525,7 +2588,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // The output as its schema produced it, for the caller waiting on
       // it: the most recent few, oldest dropped first.
       if (live.outputValue !== undefined) {
-        const runId = runIdOf(session, live.operationId);
+        const runId = this.#runIdFor(session, live.operationId);
         this.#outputValues.set(runId, live.outputValue);
         if (this.#outputValues.size > MAX_OUTPUT_VALUES) {
           const oldest = this.#outputValues.keys().next().value;
@@ -2738,7 +2801,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                       : INTERRUPTED_TOOL_ERROR
                 } as InterruptedToolPart);
           const own = this.#options.repairInterruptedToolPart;
-          return own ? (own(part, repaired) as InterruptedToolPart) : repaired;
+          return own
+            ? (own(
+                part,
+                repaired,
+                new Set(built.clientTools.map((tool) => tool.name))
+              ) as InterruptedToolPart)
+            : repaired;
         }
       }
     };
@@ -3529,6 +3598,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const keep = await this.#truncation(session, turn, history);
     request = keep.cut(request);
     const body = call.body as Record<string, unknown> | undefined;
+    // The request as the model is sent it.
+    const asSent = this.#options.providerMessage;
+    const convert = async (sent: UIMessage[]): Promise<ModelMessage[]> =>
+      keep.cutResults(
+        await convertToModelMessages(asSent ? sent.map(asSent) : sent, {
+          tools,
+          ignoreIncompleteToolCalls: true
+        }),
+        sent
+      );
+    const shown = request;
     const config =
       (await hooks?.beforeTurn?.({
         session,
@@ -3536,6 +3616,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         step,
         continuation: existing !== undefined,
         messages: request,
+        // The host's own copy: what it does to it changes nothing sent.
+        modelMessages: () => convert(shown),
         system,
         tools: Object.keys(tools),
         // A copy: a hook that edits it does not change what is offered.
@@ -3585,16 +3667,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       });
     }
     // Messages a `beforeTurn` returned are sent as returned.
-    const asSent = this.#options.providerMessage;
     const messages: ModelMessage[] =
-      config.messages ??
-      keep.cutResults(
-        await convertToModelMessages(asSent ? request.map(asSent) : request, {
-          tools,
-          ignoreIncompleteToolCalls: true
-        }),
-        request
-      );
+      config.messages ?? (await convert(request));
+    // A request never ends in an assistant message (a prefill).
+    if (
+      config.messages === undefined &&
+      messages.at(-1)?.role === "assistant"
+    ) {
+      messages.push({ role: "user", content: CONTINUE_PROMPT });
+    }
     let modelError: unknown;
     const result = streamText({
       // First, so none of the harness's own arguments below is overridden.
@@ -4544,7 +4625,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   operationOutput(session: ThinkSessionId, operationId: string): unknown {
     // As in Think, this isolate's caller gets the value the schema
     // produced; across a restart, the JSON the run's result kept.
-    const runId = runIdOf(session, operationId);
+    const runId = this.#runIdFor(session, operationId);
     if (this.#outputValues.has(runId)) {
       const value = this.#outputValues.get(runId);
       this.#outputValues.delete(runId);
@@ -5468,9 +5549,21 @@ export class ThinkSession implements HarnessSession {
         console.error("ThinkHarness chat callback failed", error);
       });
     };
+    // The caller hears the reply is done when the operation reports it,
+    // after its last chunk and before the host's turn-end hook runs.
+    let doneSent = false;
     const unsubscribe = this.subscribe((event) => {
       if (event.type === "chunk" && event.operationId === operationId) {
         deliver(() => callback.onEvent(JSON.stringify(event.chunk)));
+      }
+      if (
+        event.type === "operation" &&
+        event.status.operationId === operationId &&
+        event.status.status === "done" &&
+        !doneSent
+      ) {
+        doneSent = true;
+        deliver(() => callback.onDone());
       }
     });
     try {
@@ -5480,8 +5573,9 @@ export class ThinkSession implements HarnessSession {
       const result = await this.wait(receipt.operationId);
       unsubscribe();
       await delivered;
-      if (result.status === "done") await callback.onDone();
-      else await callback.onError(result.reason ?? "unanswered");
+      if (result.status === "done") {
+        if (!doneSent) await callback.onDone();
+      } else await callback.onError(result.reason ?? "unanswered");
       return result;
     } finally {
       unsubscribe();
@@ -5562,6 +5656,22 @@ function withReminder(
   }
   return [
     ...messages,
-    { id: CONTEXT_REMINDER_MESSAGE_ID, role: "user", parts: [part] }
+    {
+      id: CONTEXT_REMINDER_MESSAGE_ID,
+      role: "user",
+      // After a partial reply the reminder rides on the continue prompt.
+      parts:
+        last?.role === "assistant"
+          ? [{ type: "text" as const, text: CONTINUE_PROMPT }, part]
+          : [part]
+    }
   ];
 }
+
+/**
+ * What a request that would end in an assistant message ends in instead: a
+ * partial reply being continued is a prefill, which some providers reject.
+ * It shapes the request only; nothing is stored.
+ */
+const CONTINUE_PROMPT =
+  "Continue your previous response from exactly where it left off. Do not repeat any of it.";

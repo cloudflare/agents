@@ -208,7 +208,7 @@ export class ThinkChat extends LifecycleCapability {
     const session = this.#harness.session(this.#session);
     send(connection, {
       type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
-      messages: await session.messages(),
+      ...this.#harness.chatClientView(this.#session, await session.messages()),
       connect: true
     });
     if (!this.#turnFrames) return;
@@ -537,11 +537,35 @@ export class ThinkChat extends LifecycleCapability {
     }
   }
 
+  /**
+   * @internal Send every tab the transcript with the messages its waiting
+   * requests hold, when any waits: a request that joined the queue shows
+   * on the other tabs at once, as on Think.
+   */
+  async showWaiting(): Promise<void> {
+    // The transcript is read only when a request waits: with none, which is
+    // nearly every request, this is the one read of the waiting runs.
+    if (!this.#harness.chatClientView(this.#session, []).queuedMessageIds) {
+      return;
+    }
+    const view = this.#harness.chatClientView(
+      this.#session,
+      await this.#harness.session(this.#session).messages()
+    );
+    if (!view.queuedMessageIds) return;
+    for (const connection of this.#webSockets.getConnections()) {
+      send(connection, { type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES, ...view });
+    }
+  }
+
   async #broadcastTranscript(except?: string): Promise<void> {
-    const messages = await this.#harness.session(this.#session).messages();
+    const view = this.#harness.chatClientView(
+      this.#session,
+      await this.#harness.session(this.#session).messages()
+    );
     for (const connection of this.#webSockets.getConnections()) {
       if (connection.id === except) continue;
-      send(connection, { type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES, messages });
+      send(connection, { type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES, ...view });
     }
   }
 
@@ -576,7 +600,10 @@ export class ThinkChat extends LifecycleCapability {
     if (framing?.finish) {
       this.#broadcastChunk(operationId, framing.finish, framing);
     }
-    const messages = await this.#harness.session(this.#session).messages();
+    const view = this.#harness.chatClientView(
+      this.#session,
+      await this.#harness.session(this.#session).messages()
+    );
     const reason = status.status === "unanswered" ? status.reason : undefined;
     const outcome =
       status.status === "done"
@@ -591,7 +618,7 @@ export class ThinkChat extends LifecycleCapability {
             : "error";
     const connections = only ? [only] : this.#webSockets.getConnections();
     for (const connection of connections) {
-      send(connection, { type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES, messages });
+      send(connection, { type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES, ...view });
       send(connection, {
         type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
         id: operationId,

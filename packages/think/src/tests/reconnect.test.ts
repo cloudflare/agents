@@ -37,6 +37,9 @@ type Fixture = {
   releaseChunksForTest(): Promise<void>;
   isTasksIdleForTest(): Promise<boolean>;
   getMessages(): Promise<UIMessage[]>;
+  testSaveMessages(
+    messages: UIMessage[]
+  ): Promise<{ requestId: string; status: string }>;
 };
 
 /** A tab: its socket, and every frame it has received, in order. */
@@ -299,6 +302,30 @@ describe.each(places)("Think — a tab that reconnects, $where", (place) => {
     await tab.close();
   });
 
+  it("sees a turn the agent started itself under the request id its result names", async () => {
+    const { agent, path } = await open();
+    await agent.setDelayedChunkResponse(["from ", "the agent"], 0);
+    const tab = await connect(path);
+    const result = await agent.testSaveMessages([
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        parts: [{ type: "text", text: "a question the agent asks itself" }]
+      }
+    ]);
+    expect(result.status).toBe("completed");
+    await tab.next(ended(result.requestId));
+    // Every frame of the reply names that request, and no other id.
+    expect([
+      ...new Set(
+        tab.frames
+          .filter((frame) => frame.type === CHAT_RESPONSE)
+          .map((frame) => frame.id)
+      )
+    ]).toEqual([result.requestId]);
+    expect(textOf(tab, result.requestId)).toBe("from the agent");
+    await tab.close();
+  });
   it.each([
     ["a stored question", 1],
     ["the whole stored list", 2]

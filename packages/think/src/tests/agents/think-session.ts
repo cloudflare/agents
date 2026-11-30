@@ -241,8 +241,11 @@ async function seedSubmissionForTest(
       submission: true,
       ...(options.metadata !== undefined && { metadata: options.metadata })
     });
+    // Its wake goes, so it stays pending. The run is named by the
+    // operation's id (by the session and id pair before that).
     storage.sql.exec(
-      "DELETE FROM cf_agents_jobs WHERE id = ?",
+      "DELETE FROM cf_agents_jobs WHERE id IN (?, ?)",
+      `task:${options.submissionId}`,
       `task:${JSON.stringify([session.id, options.submissionId])}`
     );
     return;
