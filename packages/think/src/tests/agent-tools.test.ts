@@ -959,7 +959,8 @@ describe("Think agent tools", () => {
       );
       const ws = res.webSocket as WebSocket;
       ws.accept();
-      const replayed: Array<{ kind: string; type?: string }> = [];
+      const replayed: Array<{ kind: string; type?: string; data?: unknown }> =
+        [];
       ws.addEventListener("message", (e: MessageEvent) => {
         try {
           const frame = JSON.parse(e.data as string) as {
@@ -967,12 +968,16 @@ describe("Think agent tools", () => {
             event?: { kind: string; body?: string };
           };
           if (frame.type !== "agent-tool-event" || !frame.event) return;
+          const body =
+            frame.event.kind === "chunk"
+              ? (JSON.parse(frame.event.body ?? "{}") as {
+                  type?: string;
+                  data?: unknown;
+                })
+              : undefined;
           replayed.push({
             kind: frame.event.kind,
-            ...(frame.event.kind === "chunk" && {
-              type: (JSON.parse(frame.event.body ?? "{}") as { type?: string })
-                .type
-            })
+            ...(body && { type: body.type, data: body.data })
           });
         } catch {
           // Not JSON: not an agent-tool event.
@@ -982,6 +987,25 @@ describe("Think agent tools", () => {
       ws.close();
       return { live, replayed };
     }
+
+    it("replays the child's milestone to a tab that connects afterwards, under terminal delivery", async () => {
+      const { live, replayed } = await deliver("terminal");
+      expect(live.status).toBe("completed");
+      expect(replayed[0]?.kind).toBe("started");
+      // The milestone the child reported, as it reported it.
+      expect(
+        replayed
+          .filter((event) => event.type === "data-agent-milestone")
+          .map((event) => event.data)
+      ).toContainEqual(
+        expect.objectContaining({ name: "indexed", data: { files: 3 } })
+      );
+      // Once: the replay does not repeat it.
+      expect(
+        replayed.filter((event) => event.type === "data-agent-milestone")
+      ).toHaveLength(1);
+      expect(replayed.at(-1)?.kind).toBe("finished");
+    });
 
     it("forwards every chunk of the reply by default, live and on replay", async () => {
       const { live, replayed } = await deliver("full");

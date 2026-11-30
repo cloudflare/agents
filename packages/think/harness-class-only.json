@@ -2584,5 +2584,14 @@
       "file": "agent-tools.test.ts",
       "test": "Think agent tools > eventDelivery: \"terminal\", through a child that reports progress > forwards every chunk of the reply by default, live and on replay"
     }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > replays the child's persisted milestones to a fresh connection",
+    "reason": "injects progress through the class's hand-built seam and persists a milestone by hand (`persistAgentToolMilestoneForTest`), then replays through the parent's private `_replayAgentToolRuns`",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > eventDelivery: \"terminal\", through a child that reports progress > replays the child's milestone to a tab that connects afterwards, under terminal delivery"
+    }
   }
 ]
