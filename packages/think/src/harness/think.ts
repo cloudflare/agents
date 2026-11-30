@@ -936,6 +936,8 @@ export class Think<
       providerMessage: toProviderSafeExecutionOutcomeMessage,
       // The replies a tab's request sent, for the reconciling of its list.
       repliesSentWith: (operationId) => this.#repliesSent.get(operationId),
+      approvalDescriptor: (toolCallId) =>
+        this.#actionDescriptors.get(toolCallId),
       // An app's `repairInterruptedToolPart` decides, as in Think; its
       // `super` call answers what the harness would.
       repairInterruptedToolPart: (part, repaired, clientToolNames) => {

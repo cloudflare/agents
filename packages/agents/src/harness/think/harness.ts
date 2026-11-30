@@ -1488,6 +1488,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     };
   }
 
+  /**
+   * The host's descriptor of a call asked for approval, as the stored call
+   * and the approval request carry it. Neither field when there is none.
+   */
+  #describedApproval(toolCallId: string): {
+    stored: { descriptor?: unknown };
+    sent: { approvalDescriptor?: unknown };
+  } {
+    const descriptor = this.#options.approvalDescriptor?.(toolCallId);
+    return descriptor === undefined
+      ? { stored: {}, sent: {} }
+      : { stored: { descriptor }, sent: { approvalDescriptor: descriptor } };
+  }
+
   /** @internal The operation an idempotency key started in a session. */
   async keyedOperation(
     session: ThinkSessionId,
@@ -4257,6 +4271,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           }));
         if (needsApproval) {
           const approvalId = `approval:${part.toolCallId}`;
+          const described = this.#describedApproval(part.toolCallId);
           current = withToolPart(
             current,
             part.toolCallId,
@@ -4266,13 +4281,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               ({
                 ...toolPart,
                 state: "approval-requested",
-                approval: { id: approvalId }
+                approval: { id: approvalId, ...described.stored }
               }) as ToolCallPart
           );
           yield {
             type: "tool-approval-request",
             approvalId,
-            toolCallId: part.toolCallId
+            toolCallId: part.toolCallId,
+            ...described.sent
           } as UIMessageChunk;
           continue;
         }
@@ -4556,6 +4572,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     await all;
     if (signal.aborted) return current;
     for (const { toolCallId, approvalId } of parkedCalls) {
+      const described = this.#describedApproval(toolCallId);
       current = withToolPart(
         current,
         toolCallId,
@@ -4564,14 +4581,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           ({
             ...part,
             state: "approval-requested",
-            approval: { id: approvalId }
+            approval: { id: approvalId, ...described.stored }
           }) as ToolCallPart
       );
       turn.live.reply = current;
       yield {
         type: "tool-approval-request",
         approvalId,
-        toolCallId
+        toolCallId,
+        ...described.sent
       } as UIMessageChunk;
     }
     return current;

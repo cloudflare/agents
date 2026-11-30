@@ -778,6 +778,7 @@ async function messageOf(
 ): Promise<UIMessage | undefined> {
   let last = message;
   let failure: { error: unknown } | undefined;
+  const descriptors = new Map<string, unknown>();
   // A stream error (and an in-band error chunk) ends the read, and is
   // rethrown here: the caller decides whether the turn recovers.
   const stream = chunks.pipeThrough(
@@ -786,10 +787,37 @@ async function messageOf(
         if (chunk.type === "error") {
           failure ??= { error: new InBandStreamError(chunk.errorText) };
         }
+        if (chunk.type === "tool-approval-request") {
+          const descriptor = (chunk as { approvalDescriptor?: unknown })
+            .approvalDescriptor;
+          if (descriptor !== undefined) {
+            descriptors.set(chunk.toolCallId, descriptor);
+          }
+        }
         controller.enqueue(chunk);
       }
     })
   );
+  // The reader keeps an approval request's id only: what the host said of
+  // the call (`approvalDescriptor`) is put on the stored call here.
+  const described = (snapshot: UIMessage): UIMessage => {
+    if (descriptors.size === 0) return snapshot;
+    for (const part of snapshot.parts) {
+      const call = part as {
+        toolCallId?: unknown;
+        approval?: { descriptor?: unknown };
+      };
+      if (
+        typeof call.toolCallId === "string" &&
+        call.approval &&
+        call.approval.descriptor === undefined &&
+        descriptors.has(call.toolCallId)
+      ) {
+        call.approval.descriptor = descriptors.get(call.toolCallId);
+      }
+    }
+    return snapshot;
+  };
   try {
     for await (const snapshot of readUIMessageStream({
       stream,
@@ -799,8 +827,8 @@ async function messageOf(
         failure ??= { error };
       }
     })) {
-      last = snapshot;
-      each?.(snapshot);
+      last = described(snapshot);
+      each?.(last);
     }
   } catch (error) {
     // The reader throws the error chunk's text as its own error: the

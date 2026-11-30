@@ -599,6 +599,12 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
    */
   readonly providerMessage?: (message: UIMessage) => UIMessage;
   /**
+   * @internal What the host says of a tool call that is asked for approval:
+   * kept on the stored call (`approval.descriptor`) and sent with the
+   * approval request (`approvalDescriptor`), for an approval UI to show.
+   */
+  readonly approvalDescriptor?: (toolCallId: string) => unknown;
+  /**
    * The ids of the replies a tab's request sent, when the host still holds
    * them. A reply among them that is stored as sent is the tab's copy of
    * that row, so another reply of the request is not taken for it.
