@@ -1,7 +1,10 @@
 import { env, exports } from "cloudflare:workers";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getAgentByName, getSubAgentByName } from "agents";
-import { ThinkTestAgent } from "./agents/think-session";
+import {
+  ThinkProgrammaticTestAgent,
+  ThinkTestAgent
+} from "./agents/think-session";
 
 // Covers the Think server's `onConnect` broadcast policy. The server must
 // not send `cf_agent_chat_messages` while a resumable stream is in flight,
@@ -621,6 +624,70 @@ describe("the terminal a reconnecting tab is told", () => {
     await closeWS(again);
     expect(await reconnect(room)).toBeNull();
   });
+
+  it("tells no reconnecting tab of a failed turn once the chat is cleared", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    await agent.setInBandErrorResponse("provider exploded");
+    const { ws } = await connectWS(room);
+    expect((await chatTurn(ws, "fail please")).error).toBe(true);
+    ws.send(JSON.stringify({ type: "cf_agent_chat_clear" }));
+    await vi.waitUntil(
+      async () => ((await agent.getMessages()) as unknown[]).length === 0,
+      {
+        timeout: 8000
+      }
+    );
+    await closeWS(ws);
+
+    expect(await reconnect(room)).toBeNull();
+  });
+
+  it("tells no reconnecting tab of a failed turn once a new question is asked, while its reply has not started", async () => {
+    const room = crypto.randomUUID();
+    const agent = (await freshAgent(room)) as unknown as {
+      setInBandErrorResponse(error: string): Promise<void>;
+      clearInBandErrorResponse(): Promise<void>;
+      holdBeforeStepForTest(): Promise<void>;
+      hasEnteredBeforeStepForTest(): Promise<boolean>;
+      releaseBeforeStepForTest(): Promise<void>;
+    };
+    await agent.setInBandErrorResponse("provider exploded");
+    const { ws } = await connectWS(room);
+    expect((await chatTurn(ws, "fail please")).error).toBe(true);
+
+    // The next question's turn waits before its first step: nothing of
+    // its reply has streamed yet.
+    await agent.clearInBandErrorResponse();
+    await agent.holdBeforeStepForTest();
+    onTestFinished(() => agent.releaseBeforeStepForTest());
+    const next = chatTurn(ws, "now work");
+    await vi.waitUntil(() => agent.hasEnteredBeforeStepForTest(), {
+      timeout: 8000
+    });
+
+    // A tab that comes back now is not told the old turn's error.
+    const { ws: back } = await connectWS(room);
+    const heard = await new Promise<Record<string, unknown>>((resolve) => {
+      back.addEventListener("message", (e: MessageEvent) => {
+        const frame = JSON.parse(e.data as string) as Record<string, unknown>;
+        if (
+          frame.type === MSG_STREAM_RESUMING ||
+          frame.type === "cf_agent_stream_resume_none" ||
+          (frame.type === MSG_CHAT_RESPONSE && frame.error === true)
+        ) {
+          resolve(frame);
+        }
+      });
+      back.send(JSON.stringify({ type: "cf_agent_stream_resume_request" }));
+    });
+    expect(heard.error).toBeUndefined();
+    await closeWS(back);
+
+    await agent.releaseBeforeStepForTest();
+    expect((await next).error).toBe(false);
+    await closeWS(ws);
+  });
 });
 
 describe("chat frames with no client (#2724)", () => {
@@ -669,5 +736,291 @@ describe("chat frames with no client (#2724)", () => {
     });
     expect(counts[MSG_CHAT_RESPONSE]).toBeGreaterThan(0);
     ws.close();
+  });
+});
+
+/**
+ * The resume protocol through real turns: a reply held mid-stream by the
+ * test's gate (`holdChunksAfterForTest`), tabs that really connect, at the
+ * root and in a sub-agent. Successors of the tests above that start, feed
+ * and end a resumable stream through the class's stream store.
+ */
+describe("Think — resume offers through real turns", () => {
+  type Frame = Record<string, unknown>;
+  type Fixture = {
+    setDelayedChunkResponse(chunks: string[], delayMs: number): Promise<void>;
+    setInBandStreamErrorResponse(
+      errorText: string,
+      textChunks?: string[]
+    ): Promise<void>;
+    holdChunksAfterForTest(after: number): Promise<void>;
+    isChunkStreamHeldForTest(): Promise<boolean>;
+    releaseChunksForTest(): Promise<void>;
+  };
+  type Tab = {
+    frames: Frame[];
+    send(frame: Frame): void;
+    /** The first frame `match` accepts, received before or after the call. */
+    next(match: (frame: Frame) => boolean): Promise<Frame>;
+    close(): Promise<void>;
+  };
+
+  async function tab(path: string): Promise<Tab> {
+    const res = await exports.default.fetch(`http://example.com${path}`, {
+      headers: { Upgrade: "websocket" }
+    });
+    expect(res.status).toBe(101);
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    const frames: Frame[] = [];
+    const waiters = new Set<() => void>();
+    ws.addEventListener("message", (event: MessageEvent) => {
+      try {
+        frames.push(JSON.parse(event.data as string) as Frame);
+      } catch {
+        return;
+      }
+      for (const wake of waiters) wake();
+    });
+    return {
+      frames,
+      send: (frame) => ws.send(JSON.stringify(frame)),
+      next: (match) =>
+        new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            waiters.delete(check);
+            reject(
+              new Error(
+                `No such frame; received ${JSON.stringify(frames.map((f) => [f.type, f.id, f.done]))}`
+              )
+            );
+          }, 8000);
+          const check = () => {
+            const found = frames.find(match);
+            if (!found) return;
+            clearTimeout(timer);
+            waiters.delete(check);
+            resolve(found);
+          };
+          waiters.add(check);
+          check();
+        }),
+      close: () => closeWS(ws)
+    };
+  }
+
+  function ask(to: Tab, requestId: string, text: string): void {
+    to.send({
+      type: "cf_agent_use_chat_request",
+      id: requestId,
+      init: {
+        method: "POST",
+        body: JSON.stringify({
+          messages: [
+            {
+              id: `user-${requestId}`,
+              role: "user",
+              parts: [{ type: "text", text }]
+            }
+          ]
+        })
+      }
+    });
+  }
+
+  const ended = (requestId: string) => (frame: Frame) =>
+    frame.type === MSG_CHAT_RESPONSE &&
+    frame.id === requestId &&
+    frame.done === true;
+  const offered = (requestId?: string) => (frame: Frame) =>
+    frame.type === MSG_STREAM_RESUMING &&
+    (requestId === undefined || frame.id === requestId);
+  const nothingToResume = (frame: Frame) =>
+    frame.type === "cf_agent_stream_resume_none";
+
+  async function root(): Promise<{ agent: Fixture; path: string }> {
+    const room = crypto.randomUUID();
+    const agent = (await getAgentByName(
+      env.ThinkProgrammaticTestAgent,
+      room
+    )) as unknown as Fixture;
+    return { agent, path: `/agents/think-programmatic-test-agent/${room}` };
+  }
+
+  /** A turn that streams one chunk and then waits on the test's gate. */
+  async function heldTurn(
+    agent: Fixture,
+    path: string,
+    requestId: string
+  ): Promise<Tab> {
+    await agent.setDelayedChunkResponse(["one ", "two"], 0);
+    await agent.holdChunksAfterForTest(1);
+    onTestFinished(() => agent.releaseChunksForTest());
+    const asker = await tab(path);
+    ask(asker, requestId, "hello");
+    await vi.waitUntil(() => agent.isChunkStreamHeldForTest(), {
+      timeout: 8000
+    });
+    return asker;
+  }
+
+  it("offers a tab that connects while a turn streams that turn, and no message list before it", async () => {
+    const { agent, path } = await root();
+    const asker = await heldTurn(agent, path, "req-live");
+
+    const late = await tab(path);
+    late.send({ type: "cf_agent_stream_resume_request" });
+    await late.next(offered("req-live"));
+    expect(
+      late.frames
+        .slice(0, late.frames.findIndex(offered("req-live")))
+        .map((frame) => frame.type)
+    ).not.toContain(MSG_CHAT_MESSAGES);
+
+    await agent.releaseChunksForTest();
+    await asker.next(ended("req-live"));
+    await late.close();
+    await asker.close();
+  });
+
+  it("sends a tab that connects after the turn ended the message list, and offers it nothing", async () => {
+    const { agent, path } = await root();
+    const asker = await heldTurn(agent, path, "req-over");
+    await agent.releaseChunksForTest();
+    await asker.next(ended("req-over"));
+    await asker.close();
+
+    const late = await tab(path);
+    await late.next((frame) => frame.type === MSG_CHAT_MESSAGES);
+    late.send({ type: "cf_agent_stream_resume_request" });
+    await late.next(nothingToResume);
+    expect(late.frames.some(offered())).toBe(false);
+    await late.close();
+  });
+
+  it("gives a tab on a sub-agent's socket none of its parent's turn, whatever it asks", async () => {
+    const parentRoom = crypto.randomUUID();
+    const parent = (await getAgentByName(
+      env.ThinkProgrammaticTestAgent,
+      parentRoom
+    )) as unknown as Fixture;
+    const asker = await heldTurn(
+      parent,
+      `/agents/think-programmatic-test-agent/${parentRoom}`,
+      "req-parent"
+    );
+
+    const child = await tab(
+      `/agents/think-programmatic-test-agent/${parentRoom}/sub/think-programmatic-test-agent/${crypto.randomUUID()}`
+    );
+    await child.next((frame) => frame.type === MSG_CHAT_MESSAGES);
+    child.send({ type: "cf_agent_stream_resume_request" });
+    await child.next(nothingToResume);
+    child.send({ type: MSG_STREAM_RESUME_ACK, id: "req-parent" });
+    await parent.releaseChunksForTest();
+    await asker.next(ended("req-parent"));
+    expect(
+      child.frames.filter(
+        (frame) =>
+          frame.id === "req-parent" &&
+          (frame.type === MSG_STREAM_RESUMING ||
+            frame.type === MSG_CHAT_RESPONSE)
+      )
+    ).toEqual([]);
+    await child.close();
+    await asker.close();
+  });
+
+  it("ends the turn once for a tab that acknowledges its offer only after the turn ended", async () => {
+    const { agent, path } = await root();
+    const asker = await heldTurn(agent, path, "req-race");
+
+    const late = await tab(path);
+    late.send({ type: "cf_agent_stream_resume_request" });
+    await late.next(offered("req-race"));
+    await agent.releaseChunksForTest();
+    await asker.next(ended("req-race"));
+
+    late.send({ type: MSG_STREAM_RESUME_ACK, id: "req-race" });
+    const end = await late.next(ended("req-race"));
+    expect(end.error).toBeUndefined();
+    // Whatever the ack finds, the tab is not told the turn ended twice.
+    late.send({ type: "cf_agent_stream_resume_request" });
+    await late.next(nothingToResume);
+    expect(late.frames.filter(ended("req-race"))).toHaveLength(1);
+    await late.close();
+    await asker.close();
+  });
+
+  it.each(["completes", "fails"] as const)(
+    "sends the done frame, after the offer, to a tab that never acknowledges it, when the turn %s",
+    async (ending) => {
+      const { agent, path } = await root();
+      if (ending === "fails") {
+        await agent.setInBandStreamErrorResponse("provider exploded", ["one "]);
+        await agent.holdChunksAfterForTest(1);
+        onTestFinished(() => agent.releaseChunksForTest());
+      }
+      const asker =
+        ending === "fails"
+          ? await (async () => {
+              const opened = await tab(path);
+              ask(opened, "req-unacked", "hello");
+              await vi.waitUntil(() => agent.isChunkStreamHeldForTest(), {
+                timeout: 8000
+              });
+              return opened;
+            })()
+          : await heldTurn(agent, path, "req-unacked");
+
+      const late = await tab(path);
+      late.send({ type: "cf_agent_stream_resume_request" });
+      await late.next(offered("req-unacked"));
+      await agent.releaseChunksForTest();
+      const end = await late.next(ended("req-unacked"));
+      expect(late.frames.findIndex(offered("req-unacked"))).toBeLessThan(
+        late.frames.indexOf(end)
+      );
+      // A failed turn's tab is told the error, before the end.
+      if (ending === "fails") {
+        const error = late.frames.findIndex(
+          (frame) =>
+            frame.type === MSG_CHAT_RESPONSE &&
+            frame.id === "req-unacked" &&
+            frame.error === true
+        );
+        expect(error).toBeGreaterThan(-1);
+        expect(error).toBeLessThanOrEqual(late.frames.indexOf(end));
+      }
+      await late.close();
+      await asker.close();
+    }
+  );
+
+  it("offers a tab on a sub-agent's socket that sub-agent's own turn, before that turn's end", async () => {
+    const parentRoom = crypto.randomUUID();
+    const childRoom = crypto.randomUUID();
+    const parent = await getAgentByName(
+      env.ThinkProgrammaticTestAgent,
+      parentRoom
+    );
+    const child = (await getSubAgentByName(
+      parent,
+      ThinkProgrammaticTestAgent,
+      childRoom
+    )) as unknown as Fixture;
+    const path = `/agents/think-programmatic-test-agent/${parentRoom}/sub/think-programmatic-test-agent/${childRoom}`;
+    const asker = await heldTurn(child, path, "req-child");
+
+    const late = await tab(path);
+    late.send({ type: "cf_agent_stream_resume_request" });
+    await late.next(offered("req-child"));
+    await child.releaseChunksForTest();
+    const end = await late.next(ended("req-child"));
+    expect(late.frames.findIndex(offered("req-child"))).toBeLessThan(
+      late.frames.indexOf(end)
+    );
+    await late.close();
+    await asker.close();
   });
 });

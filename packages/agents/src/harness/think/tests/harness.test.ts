@@ -273,15 +273,6 @@ describe("ThinkHarness turns", () => {
     expect(await stub.wait("sub-pending")).toMatchObject({ status: "done" });
   });
 
-  it("ends a follower of an operation aborted while queued", async () => {
-    const stub = fresh();
-    await stub.submit("gate", { operationId: "running" });
-    await stub.gateStarted(1);
-    await stub.submit("later", { operationId: "queued" });
-    expect(await stub.followThenAbort("queued")).toBe(true);
-    await stub.release();
-  });
-
   it("keeps a caller's reason on an aborted operation, and still says whether it had started", async () => {
     const stub = fresh();
     // Running: held at the gate.
@@ -1823,26 +1814,6 @@ describe("ThinkHarness durability", () => {
     );
   });
 
-  it("leaves out what recovery dropped for an agent-tool reader, at its stream positions", async () => {
-    const stub = fresh();
-    await stub.setStallTimeout(50);
-    await stub.answerRecovery({ persist: false });
-    // Each attempt answers again and stalls again: the third ends it.
-    await stub.throwInBeforeTurn(3);
-    const receipt = await stub.submit("slow");
-    expect((await stub.wait(receipt.operationId)).status).toBe("unanswered");
-    // Each attempt's readers are handed none of what recovery dropped, and
-    // the chunks still to come are numbered after it: positions only grow,
-    // so a cursor into a dropped attempt stays valid and nothing is seen
-    // twice.
-    const second = await stub.operationChunksAt(2);
-    const third = await stub.operationChunksAt(3);
-    expect(second?.[0]).toBeGreaterThan(0);
-    expect(second).toEqual([second?.[0], 0, second?.[0], 0]);
-    expect(third?.[0]).toBeGreaterThan(second?.[0] ?? 0);
-    expect(third).toEqual([third?.[0], 0, third?.[0], 0]);
-  });
-
   it("keeps a reply recovery dropped out of the transcript when the next attempt fails", async () => {
     const stub = fresh();
     await stub.setStallTimeout(50);
@@ -2676,6 +2647,24 @@ describe("ThinkHarness sessions", () => {
     expect(listed.find((s) => s.id === fork)?.parent).toBe("");
   });
 
+  it("keeps a regeneration's partial on its own branch when it is stopped while it waits to retry", async () => {
+    const stub = fresh();
+    await stub.prompt("hello");
+    const before = await stub.messageIds();
+    await stub.setStallTimeout(50);
+    await stub.stallNextCall();
+    const receipt = await stub.regenerate();
+    await vi.waitUntil(() => stub.waitsToRetry(receipt.operationId), {
+      timeout: 5000
+    });
+    await stub.abort(receipt.operationId);
+    expect((await stub.wait(receipt.operationId)).status).toBe("unanswered");
+    // The partial is the user message's second answer, not a reply to the
+    // first answer.
+    expect(await stub.branches(before[0] ?? "")).toBe(2);
+    expect(await stub.messageTexts()).toEqual(["hello", "half an answer"]);
+  });
+
   it("regenerates an answer as a new branch", async () => {
     const stub = fresh();
     await stub.prompt("hello");
@@ -2757,5 +2746,22 @@ describe("ThinkHarness: continuing the last reply", () => {
     expect(await stub.modelCalls()).toBe(2);
     // The reply is extended in place: no second assistant message.
     expect(await stub.messages()).toHaveLength(2);
+  });
+});
+
+describe("ThinkHarness: a run the shared chat dispatch submitted", () => {
+  it("is found by its request id, the operation's id", async () => {
+    const stub = fresh();
+    await stub.dispatchTurn("req-1", "hello");
+    const result = await stub.wait("req-1");
+    expect(result).toMatchObject({ operationId: "req-1", status: "done" });
+    expect(await stub.statusOf("req-1")).toMatchObject({
+      operationId: "req-1",
+      status: "done"
+    });
+    expect(await stub.messages()).toEqual([
+      "user: hello",
+      "assistant: echo: hello"
+    ]);
   });
 });

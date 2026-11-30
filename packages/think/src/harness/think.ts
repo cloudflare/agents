@@ -11,18 +11,30 @@ import {
   type AgentContext,
   type Connection,
   type ConnectionContext,
+  type FiberRecoveryContext,
+  type SubAgentClass,
   type WSMessage,
   callable,
   isPlatformTransientError
 } from "agents";
 import {
+  CHAT_LAST_TERMINAL_KEY,
+  CHAT_REQUEST_CONTEXT_KEY,
+  recordRecentChatTerminal,
+  type ChatTerminalRecord,
   DEFAULT_CHAT_RECOVERY_MAX_ATTEMPTS,
+  requestContextFromLegacy,
+  storableRequestContext,
+  unwrapChatFiberSnapshot,
+  interruptedToolPartAsError,
+  sweepStaleChatRecoveryIncidents,
   unexecutedToolNames,
   type ChatRecoveryConfig,
   type ChatRecoveryContext,
   type ChatRecoveryExhaustedContext,
   type ChatRecoveryOptions,
   classifyProviderError,
+  runningChatTurn,
   truncateOlderMessages,
   truncateOlderToolResults,
   truncationKeepRecent
@@ -31,6 +43,24 @@ import type {
   ChatResponseResult,
   SaveMessagesOptions,
   SaveMessagesResult
+} from "agents/chat";
+import {
+  AgentToolProgressEmitter,
+  agentToolTurnChunks,
+  agentToolTurnId,
+  agentToolTurnOf,
+  carryForwardAgentToolRuns,
+  chatDispatch,
+  forgetTab,
+  inspectAgentToolTurn,
+  liveTurnsOf,
+  recordAgentToolProgress,
+  releasedAgentToolRunOfRequest,
+  resumeChat,
+  startAgentToolTurn,
+  tailAgentToolTurn,
+  type ChatArrival,
+  type MessageConcurrency
 } from "agents/chat";
 import {
   ThinkChat,
@@ -60,10 +90,14 @@ import {
   type UIMessageChunk
 } from "ai";
 import { ThinkModelResolver } from "../model";
+import type { RecoveredReplyPost } from "../messengers/recovered-reply";
+import { releasedReplies, type ReleasedReplies } from "./released-replies";
 import {
   DEFAULT_MESSENGER_CONCURRENCY,
   type MessengerConcurrency,
   type MessengerContext,
+  type MessengerDeliverySurface,
+  type MessengerThinkTarget,
   type ThinkMessengers
 } from "../messengers";
 import { resolveChannels } from "../channels";
@@ -105,10 +139,28 @@ import {
 } from "../action-tools";
 import {
   createEffectState,
+  decisionIdOf,
+  DECISION_TASK,
+  decisionRunId,
+  isPendingDecision,
+  pendingDecisions,
+  migrateLegacyActionRecords,
+  registerDecisionTask,
   registerEffectTask,
   stableStringify,
-  sweepEffects
+  sweepEffects,
+  type DecisionInput,
+  type DecisionVerdict
 } from "../action-ledger";
+import {
+  dropGenerationAfterToolCall,
+  executionToolCallIn
+} from "../execution-parts";
+import { truncatePausedExecutionOutput } from "../tools/execute";
+import type {
+  CodemodeRuntimeHandle,
+  PendingAction
+} from "@cloudflare/codemode";
 import { runLedgeredAction } from "../action-run";
 import { ReplyAttachments } from "../reply-attachments";
 import { defaultAttachmentText, deliverReplyAttachments } from "../attachments";
@@ -128,7 +180,7 @@ import {
   type ThinkHostApi,
   type ThinkHostOperation
 } from "../extensions/host-api";
-import { coreOf, type ExtensionManager } from "../extensions/manager";
+import type { ExtensionManager } from "../extensions/manager";
 import {
   createThinkExtensionManager,
   loadThinkExtensions,
@@ -146,6 +198,9 @@ import { declaredOverrides } from "../overrides";
 import type { SkillScriptRunner, SkillSource } from "agents/skills";
 import {
   CONTEXT_REMINDER_MESSAGE_ID,
+  FIBER_TASK,
+  legacyFiberOpen,
+  legacyFiberSnapshot,
   mcpConnectionsExtension,
   mcpExtension,
   registerDeliverySink
@@ -169,6 +224,7 @@ import {
   SubmissionStatusQueue,
   TERMINAL_SUBMISSION_STATUSES,
   type DeleteSubmissionsOptions,
+  type LegacySubmissionRow,
   type ListSubmissionsOptions,
   type ThinkSubmissionStatus
 } from "../submissions";
@@ -176,15 +232,17 @@ import type { TaskJson, TaskStatus } from "agents/tasks";
 import type { CreateFetchToolsOptions } from "../tools/fetch";
 import { isLocalWorkspace, type ThinkWorkspace } from "../workspace-files";
 import { ThinkSession } from "../session";
-import { ThinkConfigStore } from "../config-store";
+import { tableExists, ThinkConfigStore } from "../config-store";
 import { DEFAULT_SYSTEM_PROMPT, systemPromptForTurn } from "../system-prompt";
 import { Think as LegacyThink } from "../think";
-import type { AgentToolRunInspection, AgentToolStoredChunk } from "agents";
-import {
-  chunksOfMessage,
-  REPLAY_PAGE_BYTES,
-  utf8Length
-} from "agents/internal";
+import type {
+  AgentToolLifecycleResult,
+  AgentToolMilestone,
+  AgentToolProgress,
+  AgentToolRunInfo,
+  AgentToolRunInspection,
+  AgentToolStoredChunk
+} from "agents";
 import {
   isCompactionMessage,
   type Session,
@@ -195,7 +253,11 @@ import {
   resolveMediaEvictionConfig,
   type MediaEvictionConfig
 } from "../media-eviction";
-import { MODEL_TRUNCATION_STEP } from "../inference/model-messages";
+import {
+  EXECUTION_OUTCOME_MESSAGE_PREFIX,
+  MODEL_TRUNCATION_STEP,
+  toProviderSafeExecutionOutcomeMessage
+} from "../inference/model-messages";
 import { WorkspaceFiles } from "../workspace-files";
 import {
   HYDRATION_MESSAGE_OVERHEAD_BYTES,
@@ -295,6 +357,17 @@ function submissionStatus(
         : "error";
   }
 }
+
+/** The Tasks definition think@0.24.0 ran a chat turn under. */
+const RELEASED_CHAT_TURN_DEFINITION = "__cf_internal_chat_turn";
+/**
+ * TEMPORARY (the import): a release's fiber turn that went on as its
+ * submission's operation at start, by the turn's request id, until the
+ * fiber's recovery has seen it.
+ */
+const RELEASED_FIBER_SUBMISSION_PREFIX = "cf_think_released_fiber_turn:";
+/** Where a release kept a response hook its turn still owed. */
+const RELEASED_OWED_RESPONSE_HOOK_PREFIX = "cf_think_pending_response_hook:";
 
 /** What Think reports for a submission interrupted and not recovered. */
 const SUBMISSION_INTERRUPTED =
@@ -413,6 +486,36 @@ function saveResult(result: ThinkOperationResult): SaveMessagesResult {
   };
 }
 
+/** The request a tab's stop frame names, if `message` is one. */
+function cancelledRequestOf(message: WSMessage): string | undefined {
+  if (typeof message !== "string" || !message.includes("_cancel")) {
+    return undefined;
+  }
+  try {
+    const frame = JSON.parse(message) as { type?: unknown; id?: unknown };
+    return frame.type === "cf_agent_chat_request_cancel" &&
+      typeof frame.id === "string"
+      ? frame.id
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a tab's frame is a chat clear. */
+function isChatClear(message: WSMessage): boolean {
+  if (typeof message !== "string" || !message.includes("chat_clear")) {
+    return false;
+  }
+  try {
+    return (
+      (JSON.parse(message) as { type?: unknown }).type === "cf_agent_chat_clear"
+    );
+  } catch {
+    return false;
+  }
+}
+
 export class Think<
   Env extends Cloudflare.Env = Cloudflare.Env,
   State = unknown,
@@ -449,6 +552,8 @@ export class Think<
   readonly #chat: ThinkChat;
   /** The messengers from `getMessengers()`, as Chat SDK Channels. */
   readonly #messengers: ThinkMessengerChannels | undefined;
+  /** TEMPORARY (the import): the recovered replies think@0.24.0 kept. */
+  readonly #releasedReplies: ReleasedReplies;
   readonly #handlers: WebSocketHandlers[] = [];
 
   /** The conversation, configured by {@link configureSession}. */
@@ -479,7 +584,7 @@ export class Think<
   readonly #extensionHooks = new ThinkExtensionHooks(
     () =>
       this.extensionManager &&
-      coreOf(this.extensionManager, () => this.hookTimeout)
+      this.extensionManager.coreFor(() => this.hookTimeout)
   );
 
   /** Think's opt-in fetch tools, as on Think: off unless set. */
@@ -706,6 +811,11 @@ export class Think<
       )
     );
     registerEffectTask(this.tasks, this.#effects);
+    // Decisions a released Think parked for durable-pause actions
+    // (`actpause_…`) are carried forward: listed, and decided here (H11).
+    registerDecisionTask(this.tasks, (runId) =>
+      this.#onReleasedDecisionSettled(runId)
+    );
     const self = this;
     this.harness = new ThinkHarness({
       // The Agent's own Tasks, which Think's runs already use.
@@ -813,6 +923,21 @@ export class Think<
       tools: () => this.getTools(),
       // The harness cuts older messages as Think does, by its step.
       truncationStep: () => this.truncationStep,
+      // As on Think: an execution-outcome note is stored as a system
+      // message and sent to the model as user context.
+      providerMessage: toProviderSafeExecutionOutcomeMessage,
+      // The replies a tab's request sent, for the reconciling of its list.
+      repliesSentWith: (operationId) => this.#repliesSent.get(operationId),
+      // An app's `repairInterruptedToolPart` decides, as in Think; its
+      // `super` call answers what the harness would.
+      repairInterruptedToolPart: (part, repaired) => {
+        this.#harnessRepair = repaired;
+        try {
+          return this.repairInterruptedToolPart(part);
+        } finally {
+          this.#harnessRepair = undefined;
+        }
+      },
       // A turn's `beforeTurn` may set its own, as in Think.
       get maxSteps() {
         return self.#turnMaxSteps ?? self.maxSteps;
@@ -1039,9 +1164,26 @@ export class Think<
                   end.message?.id ?? end.messageId
                 )
               : undefined);
-          // A turn no `chat()` caller waits on has nobody to tell.
-          if (!this.#chatClears.has(end.operationId)) {
-            this.#overflowed.delete(end.operationId);
+          // A turn no `chat()` caller waits on: an overflow it could not
+          // recover reaches `onChatError` here, classified, as Think reports
+          // it for every turn. A stopped turn did not fail.
+          if (
+            !this.#chatClears.has(end.operationId) &&
+            this.#overflowed.delete(end.operationId) &&
+            end.status === "unanswered" &&
+            end.reason !== "aborted" &&
+            end.reason !== "withdrawn"
+          ) {
+            try {
+              this.onChatError(end.reason ?? "Context window exceeded.", {
+                requestId: end.operationId,
+                stage: "stream",
+                messagesPersisted: true,
+                classification: "context_overflow"
+              });
+            } catch (error) {
+              console.error("[Think] onChatError threw", error);
+            }
           }
           // The extensions' chunk hooks finish inside the turn, as in Think.
           await this.#chunkHooks;
@@ -1164,8 +1306,15 @@ export class Think<
           this.#classify(error, context?.operationId)
       }
     });
+    // Turns frame their replies to the tabs themselves (H2c): the harness
+    // hands them this host from the start, so an RPC turn frames too.
+    this.harness.chatDeps("", this.#chatHostDeps());
     this.#chat = new ThinkChat({
       harness: this.harness,
+      // Turns frame their own replies and the shared dispatch answers
+      // resumes (H2c): ThinkChat keeps the transcript, clear and connect
+      // frames.
+      turnFrames: false,
       webSockets: {
         getConnections: () => this.getConnections(),
         use: (handlers) => {
@@ -1210,6 +1359,7 @@ export class Think<
       ) {
         this.#turns.delete(event.status.operationId);
         this.#webRequests.delete(event.status.operationId);
+        this.#repliesSent.delete(event.status.operationId);
         const grant = this.#grantSignals.get(event.status.operationId);
         if (grant) {
           // As Think's turn signal: it fires on a stop, not on a failure.
@@ -1260,7 +1410,30 @@ export class Think<
       kv: this.ctx.storage.kv,
       storage: this.ctx.storage,
       parent: this,
-      concurrency: () => this.messengerConcurrency
+      concurrency: () => this.messengerConcurrency,
+      // A thread's conversation: a sub-agent of this class unless the
+      // resolver names another, as on Think.
+      subAgent: async (agentClass, name) =>
+        (await this.subAgent(
+          (agentClass ?? this.constructor) as SubAgentClass<Think>,
+          name
+        )) as unknown as Required<MessengerThinkTarget>
+    });
+    // TEMPORARY (the import): the recovered replies think@0.24.0 kept, on
+    // the root and in any sub-agent, as Think carries them. A sub-agent
+    // posts through the agent that owns the messenger, as on Think.
+    this.#releasedReplies = releasedReplies({
+      tasks: this.tasks,
+      storage: this.ctx.storage,
+      post: async () => {
+        const parent = this.parentPath.at(-1);
+        const host = parent
+          ? ((await this.parentAgent({
+              name: parent.className
+            } as unknown as SubAgentClass<Think>)) as unknown as Think)
+          : this;
+        return (input) => host._cf_deliverRecoveredMessengerReply(input);
+      }
     });
     if (this.#messengers) {
       this.lifecycle
@@ -1296,10 +1469,16 @@ export class Think<
       });
       await this.#context.load();
       // As in Think: the channel registry, read at start on the root.
+      // TEMPORARY: remove in the next minor. The recovered replies
+      // think@0.24.0 kept, delivered as deliveries: on the root, and in any
+      // sub-agent, where 0.24 kept them by default.
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => this.#releasedReplies.importAll(),
+        "Messenger replies an earlier version kept were not carried " +
+          "forward on this wake; the next successful wake will carry them."
+      );
       if (this.parentPath.length === 0) {
-        // TEMPORARY: remove in the next minor. The recovered replies
-        // think@0.24.0 kept, delivered as deliveries.
-        await this.#messengers?.importReleasedReplies();
         // Read again at start, once its subclass is set up: the registry
         // is what it answers now.
         const resolved = resolveChannels(
@@ -1439,9 +1618,50 @@ export class Think<
       );
       if (!hydrated) this.#transcript.replace([]);
       this.#installProtocol();
+      // What a release left, carried before the app's onStart (it may read a
+      // submission): the request context; the submissions, a running one
+      // with its own turn's run; the chat turns left; the agent-tool runs,
+      // whose running ones end here (nothing of this version owns them).
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => this.#carryReleasedLastTerminal(),
+        "The end of the last failed turn an earlier version kept was not " +
+          "carried forward on this wake; the next successful wake will carry it."
+      );
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => this.#carryReleasedRequestContext(),
+        "The request context an earlier version stored was not carried " +
+          "forward on this wake; the next successful wake will carry it."
+      );
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => this.#carryReleasedSubmissions(),
+        "Submissions an earlier version stored were not carried forward on " +
+          "this wake; the next successful wake will carry them."
+      );
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => this.#carryReleasedChatTurns(),
+        "Chat turns an earlier version was running were not carried " +
+          "forward on this wake; the next successful wake will carry them."
+      );
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => this.#carryReleasedAgentToolRuns(),
+        "Agent-tool runs an earlier version stored were not carried forward " +
+          "on this wake; the next successful wake will carry them."
+      );
       await onStart(props);
       // Best-effort, as in Think: a getScheduledTasks() that throws must
       // not stop the agent from starting.
+      // As in Think: what a release stored for actions (ledger rows, parked
+      // approvals, resolved pauses) becomes runs, once, before the sweep.
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => migrateLegacyActionRecords(this.ctx.storage, this.tasks),
+        "Action records an earlier version stored were not carried forward."
+      );
       // As in Think: expired action ledger rows are deleted at start.
       try {
         await this.#sweepActionLedger();
@@ -1455,6 +1675,388 @@ export class Think<
           "next successful wake will reconcile them."
       );
     };
+  }
+
+  /**
+   * The chat turns a release was running when the upgrade came: each is a
+   * Tasks run under the release's definition, with what the turn stashed in
+   * storage under its run id. Each becomes this harness's operation, cut
+   * off, so it is recovered as any interrupted turn is: `onChatRecovery` is
+   * asked, with the stash, and the question is answered. The release's run
+   * and stash go.
+   */
+  async #carryReleasedChatTurns(): Promise<void> {
+    for (const run of this.#releasedChatTurns()) {
+      const requestId = this.#releasedRequestOf(run);
+      if (requestId !== undefined) {
+        await this.#importReleasedTurn(requestId, {
+          persisted: await this.ctx.storage.get(
+            `__cf_chat_turn_snapshot:${run.runId}`
+          ),
+          createdAt: run.createdAt,
+          ...(run.startedAt !== undefined && { startedAt: run.startedAt })
+        });
+      }
+      await this.#dropReleasedChatTurn(run);
+    }
+  }
+
+  /**
+   * A chat turn a release ran as a fiber (think@0.24.0 in a sub-agent, and
+   * older releases everywhere), carried forward as a fiber run: recovered
+   * like its Tasks run would be. Every other fiber is the app's.
+   * @internal
+   */
+  protected override async _handleInternalFiberRecovery(
+    ctx: FiberRecoveryContext
+  ): Promise<boolean> {
+    const prefix = `${RELEASED_CHAT_TURN_DEFINITION}:`;
+    if (!ctx.name.startsWith(prefix)) return false;
+    const requestId = ctx.name.slice(prefix.length);
+    // A submission's turn was carried with its submission at start, as
+    // that submission's operation, with what this fiber stashed: the fiber
+    // has nothing more to give.
+    const kv = this.ctx.storage.kv;
+    const carried = RELEASED_FIBER_SUBMISSION_PREFIX + requestId;
+    const submissionId = kv.get<string>(carried);
+    if (submissionId !== undefined) kv.delete(carried);
+    // The note is written before the submission's operation: when that
+    // import failed there is no operation, and the turn is carried here.
+    if (
+      submissionId === undefined ||
+      !(await this.harness.inspection(this.harness.session().id, submissionId))
+    ) {
+      await this.#importReleasedTurn(requestId, {
+        persisted: ctx.snapshot,
+        createdAt: ctx.createdAt
+      });
+    }
+    // An agent-tool run that waited for this turn is the turn's run now:
+    // what its row held goes onto it, and the row goes.
+    await this.#carryReleasedAgentToolRuns();
+    return true;
+  }
+
+  /**
+   * A release's open chat turn becomes this version's, cut off, under the
+   * id its tab knows it by: its frames, and its end, name that request.
+   */
+  async #importReleasedTurn(
+    requestId: string,
+    turn: { persisted: unknown; createdAt: number; startedAt?: number }
+  ): Promise<void> {
+    if (await this.#settleReleasedTurn(requestId)) return;
+    const session = this.harness.session().id;
+    // The turn of an agent-tool run the release left open carries on as
+    // that run's turn, so its parent still gets its result.
+    const toolRun = releasedAgentToolRunOfRequest(
+      this.ctx.storage.sql,
+      RELEASED_THINK_AGENT_TOOL_TABLES.runs,
+      requestId
+    );
+    const { user } = unwrapChatFiberSnapshot(
+      "__cfThinkChatFiberSnapshot",
+      turn.persisted
+    );
+    const operationId = toolRun ? agentToolTurnId(toolRun.runId) : requestId;
+    await this.harness.importInterruptedTurn(session, {
+      operationId,
+      ...(user !== null && { stash: user as TaskJson }),
+      createdAt: turn.createdAt,
+      ...(turn.startedAt !== undefined && { startedAt: turn.startedAt }),
+      dispatched: toolRun
+        ? {
+            metadata: {
+              agentTool: {
+                runId: toolRun.runId,
+                startMessageId: null,
+                ...(toolRun.terminalOnly && { terminalOnly: true })
+              },
+              // Its reply's stream is kept for its parent, as every
+              // agent-tool turn's is.
+              chat: { keepStream: true }
+            }
+          }
+        : {}
+    });
+    if (toolRun) this.#turns.set(operationId, { trigger: "agent-tool" });
+  }
+
+  /**
+   * A release's turn that had stored its reply and was cut off in its
+   * response hook is finished: the release kept the hook it owed under a
+   * key, with the reply's id. Nothing is asked of the model again. The hook
+   * runs once, marked recovered, as the release runs it; the key goes.
+   */
+  async #settleReleasedTurn(requestId: string): Promise<boolean> {
+    const key = RELEASED_OWED_RESPONSE_HOOK_PREFIX + requestId;
+    const owed = await this.ctx.storage.get<{
+      messageId?: string;
+      continuation?: boolean;
+      status?: "completed" | "error" | "aborted";
+      error?: string;
+    }>(key);
+    if (!owed?.messageId) return false;
+    const message = await (await this.#rootHandle()).getMessage(owed.messageId);
+    if (!message) return false;
+    // Deleted first: a hook that fails is not run again on every wake.
+    await this.ctx.storage.delete(key);
+    try {
+      await this.onChatResponse({
+        // After a restart the turn's attachments are gone, as on the release.
+        attachments: [],
+        message: message as UIMessage,
+        requestId,
+        continuation: owed.continuation === true,
+        status: owed.status ?? "completed",
+        ...(owed.error !== undefined && { error: owed.error }),
+        recovered: true
+      });
+    } catch (error) {
+      console.error(
+        "[Think] The response hook a released version left owed failed",
+        error
+      );
+    }
+    return true;
+  }
+
+  /** The chat-turn runs a release left open. */
+  #releasedChatTurns() {
+    return this.tasks.peekList({
+      definition: RELEASED_CHAT_TURN_DEFINITION,
+      status: ["pending", "running"]
+    });
+  }
+
+  /** The request a release's chat-turn run answers. */
+  #releasedRequestOf(run: { readonly runId: string }): string | undefined {
+    const requestId = this.tasks.inputOf<{ requestId?: unknown }>(
+      run.runId
+    )?.requestId;
+    return typeof requestId === "string" ? requestId : undefined;
+  }
+
+  /** What a release's chat turn had stashed, from its snapshot. */
+  async #releasedStashOf(run: {
+    readonly runId: string;
+  }): Promise<{ stash?: TaskJson }> {
+    const { user } = unwrapChatFiberSnapshot(
+      "__cfThinkChatFiberSnapshot",
+      await this.ctx.storage.get(`__cf_chat_turn_snapshot:${run.runId}`)
+    );
+    return user !== null ? { stash: user as TaskJson } : {};
+  }
+
+  /** The operation holds the turn now: the release's run must not run. */
+  async #dropReleasedChatTurn(run: { readonly runId: string }): Promise<void> {
+    await this.tasks.cancel(run.runId, "carried forward");
+    this.tasks.deleteRun(run.runId);
+    await this.ctx.storage.delete(`__cf_chat_turn_snapshot:${run.runId}`);
+  }
+
+  /**
+   * A Think from an earlier release kept the end of its last failed turn
+   * under one key, for a tab that was away. Carried once into the chat's
+   * record of its last requests' ends, which a tab's resume reads.
+   */
+  #carryReleasedLastTerminal(): void {
+    const kv = this.ctx.storage.kv;
+    const last = kv.get<ChatTerminalRecord>(CHAT_LAST_TERMINAL_KEY);
+    if (last === undefined) return;
+    recordRecentChatTerminal(kv, {
+      id: last.requestId,
+      body: last.body,
+      done: true,
+      error: true,
+      ...(last.messageIds && { messageIds: last.messageIds })
+    });
+    kv.delete(CHAT_LAST_TERMINAL_KEY);
+  }
+
+  /**
+   * A Think from an earlier release kept the last request's client tools
+   * and body in `think_config` (`lastClientTools`, `lastBody`): carried
+   * once into the session's request context, which turns read, then
+   * deleted. One over the row budget is not kept; the old keys go either
+   * way, so they cannot come back.
+   */
+  async #carryReleasedRequestContext(): Promise<void> {
+    const lastClientTools = this.#config.get("lastClientTools");
+    const lastBody = this.#config.get("lastBody");
+    if (lastClientTools === undefined && lastBody === undefined) return;
+    try {
+      const handle = await this.#rootHandle();
+      if ((await handle.internal_config(CHAT_REQUEST_CONTEXT_KEY)) === null) {
+        await handle.internal_setConfig(
+          CHAT_REQUEST_CONTEXT_KEY,
+          storableRequestContext(
+            requestContextFromLegacy(lastClientTools, lastBody)
+          )
+        );
+      }
+    } finally {
+      this.#config.delete("lastClientTools");
+      this.#config.delete("lastBody");
+    }
+  }
+
+  /**
+   * Move the submissions a release kept in `cf_think_submissions` into the
+   * harness's runs, once, and drop the table: a pending one runs in its
+   * turn, a settled one keeps its status, key, metadata and times. One the
+   * release left running is recovered with its turn when the turn's run is
+   * there (`#carryReleasedChatTurns`); with none, it is asked again from its
+   * question when its messages were not applied yet, and ends interrupted
+   * when they were, as Think ends a submission whose turn it cannot recover. The item the release queued
+   * to run each one goes with it.
+   */
+  async #carryReleasedSubmissions(): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const rows = this.#releasedSubmissionRows();
+    if (rows === undefined) return;
+    // The running one first: it holds the lane, and the pending ones follow.
+    rows.sort(
+      (a, b) => Number(b.status === "running") - Number(a.status === "running")
+    );
+    const session = this.harness.session().id;
+    // The turn a running submission was in, by its request.
+    const turns = new Map(
+      this.#releasedChatTurns().map((run) => [
+        this.#releasedRequestOf(run),
+        run
+      ])
+    );
+    let failed = 0;
+    for (const row of rows) {
+      try {
+        const turn =
+          row.status === "running" && row.request_id !== null
+            ? turns.get(row.request_id)
+            : undefined;
+        const metadata: unknown = row.metadata_json
+          ? JSON.parse(row.metadata_json)
+          : undefined;
+        const submission = {
+          ...(row.idempotency_key !== null && {
+            idempotencyKey: row.idempotency_key
+          }),
+          ...(metadata !== null &&
+            typeof metadata === "object" &&
+            !Array.isArray(metadata) && {
+              metadata: metadata as Record<string, TaskJson>
+            })
+        };
+        // Its turn is a fiber the release left (a sub-agent's shape), taken
+        // up after this start: the submission carries on as that turn, as
+        // with a Tasks run, and the fiber finds it carried.
+        const fiber =
+          !turn &&
+          row.status === "running" &&
+          row.request_id !== null &&
+          this.#releasedFiberTurnWaits(row.request_id);
+        if (
+          fiber &&
+          row.request_id !== null &&
+          !(await this.#settleReleasedTurn(row.request_id))
+        ) {
+          // The fiber is named by the turn's request, which the release's
+          // own recovery may have renamed since the submission began: it
+          // is told, durably, that its turn went on as this submission.
+          this.ctx.storage.kv.put(
+            RELEASED_FIBER_SUBMISSION_PREFIX + row.request_id,
+            row.submission_id
+          );
+          const { user } = unwrapChatFiberSnapshot(
+            "__cfThinkChatFiberSnapshot",
+            this.#releasedFiberSnapshot(row.request_id)
+          );
+          await this.harness.importInterruptedTurn(session, {
+            operationId: row.submission_id,
+            // What the turn stashed for its recovery, from the fiber.
+            ...(user !== null && { stash: user as TaskJson }),
+            createdAt: row.created_at,
+            ...(row.started_at !== null && { startedAt: row.started_at }),
+            submission
+          });
+          await this.#dropReleasedSubmission(row.submission_id);
+          continue;
+        }
+        if (turn) {
+          // Its turn was running: the submission is recovered with it.
+          await this.harness.importInterruptedTurn(session, {
+            operationId: row.submission_id,
+            ...(await this.#releasedStashOf(turn)),
+            createdAt: row.created_at,
+            ...(row.started_at !== null && { startedAt: row.started_at }),
+            submission
+          });
+          await this.#dropReleasedChatTurn(turn);
+          await this.#dropReleasedSubmission(row.submission_id);
+          continue;
+        }
+        const applied = row.messages_applied_at !== null;
+        const state =
+          row.status === "completed"
+            ? "done"
+            : row.status === "pending" || (row.status === "running" && !applied)
+              ? "queued"
+              : row.status === "error" || row.status === "running"
+                ? "failed"
+                : "aborted";
+        const messages: unknown = JSON.parse(row.messages_json);
+        await this.harness.importSubmission(session, {
+          operationId: row.submission_id,
+          state,
+          messages: Array.isArray(messages) ? (messages as UIMessage[]) : [],
+          ...submission,
+          createdAt: row.created_at,
+          ...(row.started_at !== null && { startedAt: row.started_at }),
+          ...(row.completed_at !== null && { settledAt: row.completed_at }),
+          ...(row.status === "running"
+            ? { reason: SUBMISSION_INTERRUPTED }
+            : row.status === "skipped"
+              ? { reason: SKIPPED_BY_RESET }
+              : row.error_message !== null && { reason: row.error_message }),
+          ...(row.message_id != null && { messageId: row.message_id })
+        });
+      } catch (error) {
+        // Left in the old table for the next start; the rest still move.
+        failed++;
+        console.error(
+          `[Think] Submission ${row.submission_id} was not moved`,
+          error
+        );
+        continue;
+      }
+      await this.#dropReleasedSubmission(row.submission_id);
+    }
+    // Only the root drops the table. A facet that dropped a release's
+    // indexed table reset the storage of its whole tree on a deployment
+    // (as the fiber rows' carry found), so in a sub-agent it stays, empty.
+    if (failed === 0 && this.parentPath.length === 0) {
+      sql.exec("DROP TABLE cf_think_submissions");
+    }
+  }
+
+  /** A carried submission's row goes, with the queue item that ran it. */
+  async #dropReleasedSubmission(submissionId: string): Promise<void> {
+    this.ctx.storage.sql.exec(
+      "DELETE FROM cf_think_submissions WHERE submission_id = ?",
+      submissionId
+    );
+    await this.dequeue(`submission:${submissionId}`);
+  }
+
+  /** The submissions a release kept, oldest first; none when no table. */
+  #releasedSubmissionRows(): LegacySubmissionRow[] | undefined {
+    const sql = this.ctx.storage.sql;
+    if (!tableExists(sql, "cf_think_submissions")) return undefined;
+    return sql
+      .exec(
+        "SELECT * FROM cf_think_submissions ORDER BY created_at ASC, submission_id ASC"
+      )
+      .toArray() as unknown as LegacySubmissionRow[];
   }
 
   #onStartDegradations: OnStartDegradation[] = [];
@@ -1754,6 +2356,19 @@ export class Think<
       compileActionTools(actions, this.#actionToolHost, this.#actionMetadata);
     }
     const out: PendingApproval[] = [];
+    // A released Think's parked durable-pause decisions, with the
+    // descriptor it kept for each.
+    for (const record of pendingDecisions(this.tasks)) {
+      const id = decisionIdOf(record.runId);
+      if (executionId !== undefined && id !== executionId) continue;
+      const descriptor = record.metadata?.descriptor;
+      if (descriptor === undefined) continue;
+      out.push({
+        executionId: id,
+        source: "action",
+        descriptor: descriptor as unknown as PendingApproval["descriptor"]
+      });
+    }
     for (const call of await this.harness.pendingApprovals(
       this.harness.session().id
     )) {
@@ -1801,8 +2416,338 @@ export class Think<
     return out;
   }
 
+  /**
+   * A released decision's verdict arrived: run the approved action (or
+   * build the rejection), write its outcome into the paused tool call the
+   * released reply holds, where the caller reads it.
+   */
+  async #onReleasedDecisionSettled(runId: string): Promise<void> {
+    const input = this.tasks.inputOf<{
+      kind: string;
+      action: string;
+      toolCallId: string;
+      input: unknown;
+    }>(runId);
+    const record = this.tasks.peek(runId);
+    if (!input || !record) return;
+    if (input.kind === "codemode") {
+      // An execution its runtime decided: only the outcome is written.
+      const decided = this.tasks.inputOf<{
+        executionId: string;
+        verdict: DecisionVerdict;
+        output: unknown;
+      }>(runId);
+      if (decided) {
+        await this.#applyExecutionOutcome(
+          decided.executionId,
+          decided.output,
+          decided.verdict
+        );
+      }
+      this.tasks.deleteRun(runId);
+      return;
+    }
+    if (input.kind !== "action") return;
+    const executionId = decisionIdOf(runId);
+    const verdict = (record.result ?? {}) as {
+      approved?: boolean;
+      reason?: string;
+    };
+    let output: unknown;
+    const kept = record.metadata?.outcome as { output?: unknown } | undefined;
+    if (kept !== undefined) {
+      // The action already ran and its outcome was kept: a reset before
+      // the transcript write does not run it again, as on Think.
+      output = kept.output;
+    } else if (verdict.approved) {
+      const tools = compileActionTools(
+        await this.getActions(),
+        this.#actionToolHost,
+        new Map()
+      );
+      const tool = tools[input.action] as
+        | { execute?: (input: unknown, options: unknown) => unknown }
+        | undefined;
+      try {
+        output = tool?.execute
+          ? await tool.execute(input.input, {
+              toolCallId: input.toolCallId,
+              messages: []
+            })
+          : {
+              status: "error",
+              executionId,
+              error: `Action "${input.action}" is no longer available.`
+            };
+      } catch (error) {
+        output = {
+          status: "error",
+          executionId,
+          error: error instanceof Error ? error.message : String(error)
+        };
+      }
+    } else {
+      output = {
+        status: "rejected",
+        executionId,
+        reason: verdict.reason ?? "Rejected by user"
+      };
+    }
+    if (kept === undefined) {
+      // Kept, and synced, before the transcript write. (An action run
+      // through the ledger is also claimed there, so a reset while it ran
+      // replays its record.)
+      this.tasks.updateMetadata(runId, (metadata) => ({
+        ...metadata,
+        outcome: { output: output as TaskJson }
+      }));
+      await this.ctx.storage.sync();
+    }
+    // The paused tool call in the released reply takes the outcome.
+    const handle = await this.#rootHandle();
+    for (const message of await this.harness.session().messages()) {
+      const index = message.parts.findIndex(
+        (part) => "toolCallId" in part && part.toolCallId === input.toolCallId
+      );
+      if (index === -1) continue;
+      const parts = [...message.parts];
+      parts[index] = {
+        ...parts[index],
+        state: "output-available",
+        output
+      } as UIMessage["parts"][number];
+      await handle.updateMessage({ ...message, parts } as never);
+      break;
+    }
+    await this.#sync();
+    this.tasks.deleteRun(runId);
+  }
+
+  /** Decide a released Think's parked durable-pause. */
+  async #decideReleased(
+    executionId: string,
+    approved: boolean,
+    reason?: string
+  ): Promise<unknown> {
+    const runId = decisionRunId(executionId);
+    if (!isPendingDecision(this.tasks.peek(runId))) {
+      return {
+        status: "error",
+        executionId,
+        error: `Execution "${executionId}" is no longer pending — it was approved or rejected elsewhere.`
+      };
+    }
+    const toolCallId = this.tasks.inputOf<{ toolCallId?: string }>(
+      runId
+    )?.toolCallId;
+    await this.tasks.settle(runId, {
+      approved,
+      ...(reason !== undefined && { reason })
+    });
+    // The outcome, read where it was written: the decided tool call.
+    for (const message of await this.harness.session().messages()) {
+      const part = message.parts.find(
+        (candidate) =>
+          "toolCallId" in candidate && candidate.toolCallId === toolCallId
+      ) as { state?: string; output?: unknown } | undefined;
+      if (part)
+        return part.state === "output-available" ? part.output : undefined;
+    }
+    return undefined;
+  }
+
+  /**
+   * Set by `createExecuteTool(this)`: the codemode runtime whose paused
+   * executions `pendingExecutions`, `approveExecution` and `rejectExecution`
+   * reach, as on Think.
+   */
+  codemode?: CodemodeRuntimeHandle;
+
+  /** The codemode runtime, building the tools once to find it. */
+  async #codemodeRuntime(): Promise<CodemodeRuntimeHandle | undefined> {
+    if (!this.codemode) {
+      try {
+        await this.getTools();
+      } catch {
+        // getTools may need a turn's context; without it there is no
+        // runtime to resolve.
+      }
+    }
+    return this.codemode;
+  }
+
+  /**
+   * The actions awaiting approval across the execute tool's paused
+   * executions, with their full args, as on Think.
+   */
+  async pendingExecutions(executionId?: string): Promise<PendingAction[]> {
+    const runtime = await this.#codemodeRuntime();
+    return runtime ? runtime.pending(executionId) : [];
+  }
+
+  /**
+   * Decide a paused execution of the execute tool. Its runtime holds the
+   * pending call and runs the decision itself; the outcome is recorded as a
+   * decision run that completes at once, so the transcript write survives a
+   * reset and the runtime is not asked twice.
+   */
+  async #decideExecution(
+    executionId: string,
+    verdict: DecisionVerdict
+  ): Promise<unknown> {
+    const runtime = await this.#codemodeRuntime();
+    if (!runtime) {
+      return {
+        status: "error",
+        executionId,
+        error: `Execution "${executionId}" is no longer pending — it was approved or rejected elsewhere.`
+      };
+    }
+    const pending = await runtime.pending(executionId);
+    let output: unknown;
+    if (verdict.approved) {
+      output = truncatePausedExecutionOutput(
+        await runtime.approve({ executionId })
+      );
+    } else {
+      if (pending.length === 0) {
+        return {
+          status: "error",
+          executionId,
+          error: `Execution "${executionId}" is no longer pending.`
+        };
+      }
+      // False: the call was resolved between the read above and here.
+      const terminated = await runtime.reject({
+        executionId,
+        seq: pending[0].seq
+      });
+      if (!terminated) {
+        return {
+          status: "error",
+          executionId,
+          error: `Execution "${executionId}" is no longer pending — it was approved or rejected elsewhere.`
+        };
+      }
+      output = {
+        status: "rejected",
+        executionId,
+        reason: verdict.reason ?? "Rejected by user"
+      };
+    }
+    if (pending.length === 0) {
+      // Nothing was pending (expired, settled, unknown): the runtime's
+      // answer still corrects a stale card, and nothing is recorded.
+      await this.#applyExecutionOutcome(executionId, output, verdict);
+      return output;
+    }
+    try {
+      await this.tasks.run(
+        DECISION_TASK,
+        {
+          kind: "codemode",
+          executionId,
+          verdict: verdict as unknown as TaskJson,
+          output: output as TaskJson
+        } satisfies DecisionInput,
+        {
+          runId: decisionRunId(`codemode_${crypto.randomUUID()}`),
+          start: "now"
+        }
+      );
+    } catch (error) {
+      // Too large to record: the runtime has decided, so the outcome is
+      // written now; only its safety across a reset is lost.
+      console.error(
+        `[Think] The outcome of "${executionId}" was not recorded`,
+        error
+      );
+      await this.#applyExecutionOutcome(executionId, output, verdict);
+    }
+    return output;
+  }
+
+  /**
+   * Write a decided execution's outcome over the paused output of its tool
+   * call, drop what the reply said while it waited, and continue the turn
+   * so the model reads the outcome, unless the verdict says not to or the
+   * execution paused again.
+   */
+  async #applyExecutionOutcome(
+    executionId: string,
+    output: unknown,
+    verdict: DecisionVerdict
+  ): Promise<void> {
+    const handle = await this.#rootHandle();
+    const messages = await this.harness.session().messages();
+    let written = false;
+    for (let at = messages.length - 1; at >= 0 && !written; at--) {
+      const message = messages[at];
+      const toolCallId = executionToolCallIn(message, executionId, true);
+      if (toolCallId === null) continue;
+      const repaused =
+        (output as { status?: unknown } | null)?.status === "paused";
+      const withOutcome = message.parts.map((part) =>
+        "toolCallId" in part && part.toolCallId === toolCallId
+          ? ({ ...part, output } as UIMessage["parts"][number])
+          : part
+      );
+      await handle.updateMessage({
+        ...message,
+        // One that paused again still waits, as the text after it says.
+        parts: repaused
+          ? withOutcome
+          : dropGenerationAfterToolCall(withOutcome, toolCallId)
+      } as never);
+      written = true;
+      await this.#sync();
+      if (repaused) return;
+    }
+    // Already resolved in place (from another tab): nothing more to do.
+    if (
+      !written &&
+      messages.some(
+        (message) => executionToolCallIn(message, executionId, false) !== null
+      )
+    ) {
+      return;
+    }
+    if (!written) {
+      // Its tool call is gone (compacted away): the outcome is kept as a
+      // note the model reads, as on Think.
+      let summary: string;
+      try {
+        summary = JSON.stringify(output)?.slice(0, 4_000) ?? String(output);
+      } catch {
+        summary = String(output);
+      }
+      await this.appendMessageToHistory({
+        id: `${EXECUTION_OUTCOME_MESSAGE_PREFIX}${executionId}-${crypto.randomUUID()}`,
+        role: "system",
+        parts: [
+          {
+            type: "text",
+            text:
+              `[execute tool] The paused execution "${executionId}" was ` +
+              `resolved, but its tool call is no longer in the transcript ` +
+              `(it may have been compacted). Outcome: ${summary}`
+          }
+        ]
+      } as UIMessage);
+    }
+    if (verdict.autoContinue !== false) {
+      await this.harness.session().continue();
+    }
+  }
+
   /** Approve a pending action call; the turn continues and runs it. */
   async approveExecution(executionId: string): Promise<unknown> {
+    if (executionId.startsWith("actpause_")) {
+      return this.#decideReleased(executionId, true);
+    }
+    if ((await this.pendingApprovals(executionId)).length === 0) {
+      return this.#decideExecution(executionId, { approved: true });
+    }
     return this.#decide(executionId, true);
   }
 
@@ -1815,6 +2760,18 @@ export class Think<
     reason?: string,
     options?: RejectExecutionOptions
   ): Promise<unknown> {
+    if (executionId.startsWith("actpause_")) {
+      return this.#decideReleased(executionId, false, reason);
+    }
+    if ((await this.pendingApprovals(executionId)).length === 0) {
+      return this.#decideExecution(executionId, {
+        approved: false,
+        ...(reason !== undefined && { reason }),
+        ...(options?.autoContinue !== undefined && {
+          autoContinue: options.autoContinue
+        })
+      });
+    }
     return this.#decide(executionId, false, reason, options?.autoContinue);
   }
 
@@ -1907,6 +2864,23 @@ export class Think<
     return {};
   }
 
+  /** The surface `bindActiveDeliverySurface()` bound, while it is bound. */
+  #boundSurface: MessengerDeliverySurface | undefined;
+
+  /**
+   * Bind a messenger reply's delivery surface, as Think does, so a
+   * `deliverNotice` while it is bound posts there. Returns the restore
+   * function; nested binds restore in order. Called by
+   * `deliverMessengerReply`.
+   */
+  bindActiveDeliverySurface(surface: MessengerDeliverySurface): () => void {
+    const previous = this.#boundSurface;
+    this.#boundSurface = surface;
+    return () => {
+      this.#boundSurface = previous;
+    };
+  }
+
   /**
    * Post a notice outside a turn, as Think does: to the web transcript
    * (`"web"`, the default) as an assistant message that starts no turn, or
@@ -1937,7 +2911,8 @@ export class Think<
       channelId,
       registry: this.#channels,
       surface: async () =>
-        this.#messengers?.noticeSurface(channelId, thread) as never,
+        this.#boundSurface ??
+        (this.#messengers?.noticeSurface(channelId, thread) as never),
       addMessages: (messages) => this.addMessages(messages),
       emit: (event) => {
         const emit = this._emit as unknown as (
@@ -2228,7 +3203,7 @@ export class Think<
   /** The channel of the running turn, if it resolved to one. */
   get activeChannel(): ChannelContext | undefined {
     const turn = this.#turnChannel;
-    return turn && turn.operationId === this.#running?.requestId
+    return turn && turn.operationId === this.activeTurn?.requestId
       ? turn.context
       : undefined;
   }
@@ -2257,6 +3232,13 @@ export class Think<
   #explicitChannels = new Map<string, string>();
   /** Operations a browser's chat request started: they run on `web`. */
   #webRequests = new Set<string>();
+
+  /**
+   * The ids of the replies each open tab request sent with its list, until
+   * the request settles. In memory: after a reset the list is reconciled
+   * without them.
+   */
+  #repliesSent = new Map<string, ReadonlySet<string>>();
   /** The channel registry, read at start (none on a sub-agent). */
   #channels: Map<string, NormalizedChannelDefinition> | undefined;
   /** The running operation's channel, resolved at its first model call. */
@@ -2283,7 +3265,14 @@ export class Think<
   get activeTurn():
     | { requestId: string; trigger: string; continuation: boolean }
     | undefined {
-    return this.#running;
+    // As on Think: work a turn started belongs to that turn (the chat
+    // module's context around its reply), so work it left running doesn't
+    // see a later turn that runs when it does.
+    if (runningChatTurn() === undefined) return this.#running;
+    const own = this.harness.insideOperation(this.harness.session().id);
+    return own !== undefined && own === this.#running?.requestId
+      ? this.#running
+      : undefined;
   }
 
   /** The running operations whose model has streamed; dropped at their end. */
@@ -2322,6 +3311,30 @@ export class Think<
 
   #wakeStableWaiters(): void {
     for (const wake of this.#stableWaiters.splice(0)) wake();
+  }
+
+  /**
+   * Controls how overlapping user submit requests behave while another
+   * chat turn is already active or queued, as on Think.
+   *
+   * @default "queue"
+   */
+  messageConcurrency: MessageConcurrency = "queue";
+
+  /** How a tab's request joins the lane, as `messageConcurrency` says. */
+  #arrival(): ChatArrival {
+    const concurrency = this.messageConcurrency;
+    if (typeof concurrency !== "object") return concurrency;
+    // A missing or invalid window falls back to Think's default.
+    const { debounceMs } = concurrency;
+    return {
+      debounceMs:
+        typeof debounceMs === "number" &&
+        Number.isFinite(debounceMs) &&
+        debounceMs >= 0
+          ? debounceMs
+          : 750
+    };
   }
 
   async getMessages(): Promise<UIMessage[]> {
@@ -2620,6 +3633,22 @@ export class Think<
     return await callThinkHostApi(this.#hostApi, operation, args);
   }
 
+  /** The harness's own repair of the part being repaired now. */
+  #harnessRepair: UIMessage["parts"][number] | undefined;
+
+  /**
+   * Repair a single interrupted tool call: a tool part with no settled
+   * result, left behind when a stream was cut off. Returns the part that
+   * takes its place in the transcript, as on Think. The default is the
+   * harness's repair: a call to a tool safe to run again stays as it was,
+   * any other becomes an errored result.
+   */
+  protected repairInterruptedToolPart(
+    part: UIMessage["parts"][number]
+  ): UIMessage["parts"][number] {
+    return this.#harnessRepair ?? interruptedToolPartAsError(part);
+  }
+
   protected async appendMessageToHistory(
     message: UIMessage,
     parentId?: string | null
@@ -2629,6 +3658,17 @@ export class Think<
     ).appendMessage(message as unknown as SessionMessage, {
       parentId
     });
+    await this.#sync();
+    return message;
+  }
+
+  /** Update a stored message, and the message view with it, as on Think. */
+  protected async updateMessageInHistory(
+    message: UIMessage
+  ): Promise<UIMessage> {
+    await (
+      await this.#rootHandle()
+    ).updateMessage(message as unknown as SessionMessage);
     await this.#sync();
     return message;
   }
@@ -3465,7 +4505,11 @@ export class Think<
     this.#stopForCaller(requestId);
   }
 
-  async cancelChat(requestId: string): Promise<void> {
+  /**
+   * Stop one turn by its request id, as Think does. The reason is taken as
+   * on Think; what an agent-tool run reports for it is H11's open row.
+   */
+  async cancelChat(requestId: string, _reason?: string): Promise<void> {
     await this.#stopForCaller(requestId);
   }
 
@@ -3599,14 +4643,11 @@ export class Think<
     // Think's released config, as it is: the turn definition's recovery
     // budget honours its fields.
     const onExhausted = config === true ? undefined : config.onExhausted;
-    // A give-up is announced, then the app is told, as on Think. The
-    // definition names a turn by its run; an app knows it by its request
-    // (the operation) id.
-    const exhausted = (ctx: ChatRecoveryExhaustedContext) => {
-      const event = withOperationIds(ctx);
-      this._emit("chat:recovery:exhausted", event);
-      return onExhausted?.(event);
-    };
+    // The definition announces a give-up (see the host's `emit`), then
+    // the app is told, as on Think. The definition names a turn by its
+    // run; an app knows it by its request (the operation) id.
+    const exhausted = (ctx: ChatRecoveryExhaustedContext) =>
+      onExhausted?.(withOperationIds(ctx));
     if (config === true) {
       return { stallTimeoutMs, chatRecovery: { onExhausted: exhausted } };
     }
@@ -3633,6 +4674,17 @@ export class Think<
     readonly partial: UIMessage | undefined;
     readonly recoveryData?: unknown;
   }): Promise<"continue" | "abandon" | ChatRecoveryOptions> {
+    // The recovery incidents a release kept: the ones inactive past their
+    // TTL go when a recovery runs, as Think swept them. Nothing writes new
+    // ones here. Best-effort: a failed sweep must not fail the recovery.
+    try {
+      await sweepStaleChatRecoveryIncidents(this.ctx.storage, Date.now());
+    } catch (error) {
+      console.error(
+        "[Think] Released recovery incidents were not swept",
+        error
+      );
+    }
     // As on Think: a submission cut off by a reset whose turn started
     // longer ago than the stale window is not recovered. It ends `error`.
     // An attempt that already asked the model in this isolate is a live
@@ -3704,10 +4756,24 @@ export class Think<
 
   async #releaseHeldReply(data?: { incidentId?: string }): Promise<void> {
     if (typeof data?.incidentId !== "string") return;
-    await this.#messengers?.releaseReleasedReply(
-      data.incidentId,
-      "interrupted"
-    );
+    await this.#releasedReplies.release(data.incidentId, "interrupted");
+  }
+
+  /**
+   * Post a piece of a recovered messenger reply, for a thread's sub-agent,
+   * as Think does: only the agent that owns the messenger posts it.
+   *
+   * @internal
+   */
+  async _cf_deliverRecoveredMessengerReply(
+    input: RecoveredReplyPost
+  ): Promise<{ chunks: number }> {
+    if (!this.#messengers) {
+      throw new Error(
+        `Cannot deliver a recovered reply for messenger "${input.messengerId}": this agent has no messenger runtime`
+      );
+    }
+    return this.#messengers.deliverRecoveredReply(input);
   }
 
   /**
@@ -3716,7 +4782,7 @@ export class Think<
    * @internal
    */
   async _replayMessengerRecoveryDeliveries(): Promise<void> {
-    await this.#messengers?.importReleasedReplies();
+    await this.#releasedReplies.importAll();
   }
 
   /**
@@ -3729,7 +4795,7 @@ export class Think<
     outcome: "completed" | "interrupted",
     text?: string
   ): Promise<void> {
-    await this.#messengers?.releaseReleasedReply(incidentId, outcome, text);
+    await this.#releasedReplies.release(incidentId, outcome, text);
   }
   async _cfRetryMessengerRecoveryDelivery(): Promise<void> {}
 
@@ -3870,6 +4936,8 @@ export class Think<
         return resolveDefault();
       },
       continuation,
+      // The tab's request body, as on Think.
+      ...(turn.body !== undefined && { body: turn.body }),
       requestId: turn.operationId,
       trigger: identity.trigger,
       abortSignal: turn.signal,
@@ -4595,20 +5663,121 @@ export class Think<
     await this.#transcript.sync();
   }
 
+  /** The host side of the shared chat dispatch: storage, sockets, events. */
+  #chatHostDeps() {
+    return {
+      kv: this.ctx.storage.kv,
+      webSockets: {
+        getConnections: () => this.getConnections(),
+        // Frames are made with no tab connected when something else reads
+        // them: a parent waiting for an agent-tool run's first frame, or an
+        // app's own `broadcast`.
+        observed: () =>
+          this.#agentToolTailWaits.size > 0 ||
+          this.broadcast !== Think.prototype.broadcast,
+        // Through `broadcast`, as on Think, so an app's override is handed
+        // every frame a turn sends.
+        broadcast: (text: string, without: string[]) => {
+          if (this.#agentToolFrame(text) === "suppress") return;
+          this.broadcast(text, without);
+        }
+      },
+      emit: (type: string, payload: Record<string, unknown>) => {
+        // A reply that failed as it streamed is reported once, by the
+        // turn's end below (a message error, then the failed request, as
+        // on Think): the definition's own report of it is not repeated.
+        if (type === "chat:request:failed" && payload.stage === "stream") {
+          return;
+        }
+        // A give-up names the turn by its request id, as an app knows it.
+        if (type === "chat:recovery:exhausted") {
+          payload = withOperationIds(
+            payload as unknown as ChatRecoveryExhaustedContext
+          ) as unknown as Record<string, unknown>;
+        }
+        (
+          this._emit as unknown as (
+            type: string,
+            payload: Record<string, unknown>
+          ) => void
+        ).call(this, type, payload);
+      }
+    };
+  }
+
   /** Route this Agent's connections through ThinkChat's handlers. */
   #installProtocol(): void {
     const onConnect = this.onConnect.bind(this);
     this.onConnect = async (connection: Connection, ctx: ConnectionContext) => {
+      // A sub-agent's tab is the sub-agent's to answer, as in Think. Asked
+      // of the request: the connection is not marked as the child's yet.
+      if (this._cf_requestTargetsSubAgent(ctx.request)) {
+        return onConnect(connection, ctx);
+      }
       for (const handlers of this.#handlers) {
         await handlers.onConnect?.(connection, ctx);
+      }
+      // A turn streams or waits to: the tab is offered its stream through
+      // the shared dispatch, the one resume path (H2c), as AIChatAgent's is.
+      const session = this.harness.session().id;
+      if ((await this.harness.session().pending()).length > 0) {
+        await resumeChat(
+          this.harness.chatDeps(session, this.#chatHostDeps()),
+          { ...this.harness.chatLane(session), arrival: this.#arrival() },
+          connection
+        );
       }
       return onConnect(connection, ctx);
     };
     const onMessage = this.onMessage.bind(this);
     this.onMessage = async (connection: Connection, message: WSMessage) => {
+      if (this._cf_connectionTargetsSubAgent(connection)) {
+        return onMessage(connection, message);
+      }
       // As in Think: a browser's chat request runs on the `web` channel.
-      const request = chatRequestId(message);
-      if (request !== undefined) this.#webRequests.add(request);
+      const asked = chatRequestOf(message);
+      const request = asked?.id;
+      if (asked) {
+        this.#webRequests.add(asked.id);
+        if (asked.replies) this.#repliesSent.set(asked.id, asked.replies);
+      }
+      // A tab's chat frames go through the shared chat dispatch (H2c), onto
+      // the harness's root session.
+      const session = this.harness.session().id;
+      // A stop of a turn that has started goes to the harness, the one
+      // keeper of what it streamed (its reply's branch, client tools and
+      // events); a request still waiting keeps its place on the dispatch.
+      const stopped = cancelledRequestOf(message);
+      if (stopped !== undefined) {
+        const status = await this.harness.session().inspect(stopped);
+        if (status?.status === "running") {
+          await this.harness.session().abort(stopped);
+          return;
+        }
+      }
+      if (
+        await chatDispatch(
+          this.harness.chatDeps(session, this.#chatHostDeps()),
+          { ...this.harness.chatLane(session), arrival: this.#arrival() },
+          connection,
+          message
+        )
+      ) {
+        // A clear drops the client tools the tabs declared, with the chat.
+        if (isChatClear(message)) {
+          await this.harness.forgetClientTools(session);
+        }
+        // A request the dispatch ended without a run (dropped, or refused)
+        // is forgotten now; one that runs, when it settles.
+        if (
+          request !== undefined &&
+          !(await this.harness.inspection(session, request))
+        ) {
+          this.#webRequests.delete(request);
+          this.#repliesSent.delete(request);
+        }
+        return;
+      }
       for (const handlers of this.#handlers) {
         if ((await handlers.onMessage?.(connection, message)) === true) {
           // A request that started nothing (refused, or a resend of one
@@ -4618,6 +5787,7 @@ export class Think<
             !(await this.harness.inspection(this.harness.session().id, request))
           ) {
             this.#webRequests.delete(request);
+            this.#repliesSent.delete(request);
           }
           return;
         }
@@ -4626,6 +5796,18 @@ export class Think<
     };
     const onClose = this.onClose.bind(this);
     this.onClose = async (connection, code, reason, wasClean) => {
+      // The chat's in-memory records of the tab go with it: the stream it
+      // was offered, the resume it waited for.
+      if (!this._cf_connectionTargetsSubAgent(connection)) {
+        const session = this.harness.session().id;
+        forgetTab(
+          this.harness.chatDeps(session, this.#chatHostDeps()),
+          connection.id
+        );
+      }
+      if (this._cf_connectionTargetsSubAgent(connection)) {
+        return onClose(connection, code, reason, wasClean);
+      }
       for (const handlers of this.#handlers) {
         await handlers.onClose?.(connection, code, reason, wasClean);
       }
@@ -4639,6 +5821,143 @@ export class Think<
       return handled ?? onRequest(request);
     };
   }
+  // ── Detached agent-tool runs this agent started ──────────────────────
+
+  /**
+   * The message put back into the chat when a `detached: { notify: true }`
+   * run ends, as Think words it. Override it (an empty string sends none).
+   */
+  protected formatDetachedCompletion(
+    run: AgentToolRunInfo,
+    result: AgentToolLifecycleResult
+  ): string {
+    const label = `Background task "${run.agentType}" (run ${run.runId})`;
+    switch (result.status) {
+      case "completed":
+        return result.summary
+          ? `${label} finished:\n\n${result.summary}`
+          : `${label} finished successfully.`;
+      case "error":
+        return `${label} failed${result.error ? `: ${result.error}` : "."}`;
+      case "aborted":
+        return `${label} was cancelled.`;
+      case "interrupted":
+        return result.reason === "budget-exceeded"
+          ? `${label} ran out of time before completing and was stopped.`
+          : `${label} was interrupted before completing${result.error ? `: ${result.error}` : "."}`;
+      default:
+        return `${label} ended (${result.status}).`;
+    }
+  }
+
+  /**
+   * The message put into the chat when a `detached: { onMilestones }`
+   * milestone is reached, as Think words it. Override it (an empty string
+   * sends none).
+   */
+  protected formatDetachedMilestone(
+    run: AgentToolRunInfo,
+    milestone: AgentToolMilestone
+  ): string {
+    const label = `Background task "${run.agentType}" (run ${run.runId})`;
+    const detail =
+      milestone.data !== undefined
+        ? `\n\n${JSON.stringify(milestone.data, null, 2)}`
+        : "";
+    return `${label} reached milestone "${milestone.name}".${detail}`;
+  }
+
+  /**
+   * `detached: { notify: true }`: the run's end becomes a submitted turn,
+   * once per run and status, as on Think.
+   */
+  async _cfDetachedNotifyFinish(
+    run: AgentToolRunInfo,
+    result: AgentToolLifecycleResult
+  ): Promise<void> {
+    const text = this.formatDetachedCompletion(run, result);
+    if (!text) return;
+    await this.submitMessages(
+      [
+        {
+          id: crypto.randomUUID(),
+          role: "user",
+          parts: [{ type: "text", text }]
+        }
+      ],
+      {
+        idempotencyKey: `detached-finish:${run.runId}:${result.status}`,
+        metadata: {
+          source: run.notifySource ?? "detached-agent-tool",
+          runId: run.runId,
+          agentType: run.agentType,
+          status: result.status
+        }
+      }
+    );
+  }
+
+  /**
+   * A milestone of a detached run, as on Think: `"narrate"` adds an
+   * assistant line (no model call, once per run and name); `"react"`
+   * submits a user turn (once per run and name).
+   */
+  protected override async _deliverDetachedMilestone(
+    run: AgentToolRunInfo,
+    milestone: AgentToolMilestone,
+    mode: "react" | "narrate"
+  ): Promise<void> {
+    const text = this.formatDetachedMilestone(run, milestone);
+    if (!text) return;
+    const metadata = {
+      source: run.notifySource ?? "detached-agent-tool",
+      runId: run.runId,
+      agentType: run.agentType,
+      milestone: milestone.name
+    };
+    if (mode === "narrate") {
+      await this.addMessages([
+        {
+          id: `detached-ms:${run.runId}:${milestone.name}`,
+          role: "assistant",
+          parts: [{ type: "text", text }],
+          metadata
+        }
+      ]);
+      return;
+    }
+    await this.submitMessages(
+      [
+        {
+          id: crypto.randomUUID(),
+          role: "user",
+          parts: [{ type: "text", text }]
+        }
+      ],
+      { idempotencyKey: `detached-ms:${run.runId}:${milestone.name}`, metadata }
+    );
+  }
+
+  /**
+   * A detached run's delivery that could land mid-turn (`serialize`) waits
+   * for the turn running now to end, as Think runs it between turns; an
+   * explicit cancel may come from inside a turn, so it runs at once.
+   */
+  protected override async _runDetachedDelivery(
+    invoke: () => Promise<void>,
+    options?: { serialize?: boolean }
+  ): Promise<void> {
+    if (options?.serialize) {
+      const session = this.harness.session();
+      for (const operation of await session.pending()) {
+        if (operation.status === "running") {
+          await session.wait(operation.operationId);
+        }
+      }
+    }
+    await super._runDetachedDelivery(invoke, options);
+  }
+
   // ── As an agent tool ────────────────────────────────────────────────
   // A parent runs this agent as a tool through these methods. The run is
   // one operation of the root session, `agent-tool:<runId>`, so every
@@ -4678,6 +5997,171 @@ export class Think<
   /** The text of a completed agent-tool run's reply, while its result is made. */
   readonly #agentToolReplyText = new Map<string, string>();
 
+  /**
+   * The agent-tool runs a release kept in its own tables
+   * (`cf_agent_tool_child_runs`, with their milestones), onto the runs this
+   * version reads, once: a finished one keeps its result, progress and
+   * milestones; one still running ends as an error, since nothing here owns
+   * its turn. A root drops the tables; a sub-agent empties them.
+   */
+  async #carryReleasedAgentToolRuns(): Promise<void> {
+    await carryForwardAgentToolRuns(
+      this.#agentToolDeps(),
+      this.ctx.storage.sql,
+      RELEASED_THINK_AGENT_TOOL_TABLES,
+      this.harness.chatLane(this.harness.session().id).definition,
+      // A run whose turn the release kept as a fiber waits for that fiber's
+      // recovery, which carries the turn on as the run's and comes here
+      // again.
+      (requestId) => this.#releasedFiberTurnWaits(requestId),
+      () => this.parentPath.length === 0
+    );
+  }
+
+  /** Whether a release's fiber for the turn of `requestId` is still open. */
+  #releasedFiberTurnWaits(requestId: string): boolean {
+    const name = `${RELEASED_CHAT_TURN_DEFINITION}:${requestId}`;
+    // Still in the release's own fiber table: this start's carry of that
+    // table comes after this step.
+    if (legacyFiberOpen(this.ctx.storage, name)) return true;
+    return this.tasks
+      .peekList({ definition: FIBER_TASK, status: ["pending", "running"] })
+      .some(
+        (record) =>
+          this.tasks.inputOf<{ name?: unknown }>(record.runId)?.name === name
+      );
+  }
+
+  /** What a release's fiber turn stashed, before or after its carry. */
+  #releasedFiberSnapshot(requestId: string): unknown {
+    const name = `${RELEASED_CHAT_TURN_DEFINITION}:${requestId}`;
+    const legacy = legacyFiberSnapshot(this.ctx.storage, name);
+    if (legacy !== undefined) return legacy;
+    const run = this.tasks
+      .peekList({ definition: FIBER_TASK, status: ["pending", "running"] })
+      .find(
+        (record) =>
+          this.tasks.inputOf<{ name?: unknown }>(record.runId)?.name === name
+      );
+    return run ? this.tasks.checkpointOf(run.runId, "snapshot") : undefined;
+  }
+
+  /** The chat module's side of this agent, for its agent-tool turns. */
+  #agentToolDeps() {
+    return this.harness.chatDeps(
+      this.harness.session().id,
+      this.#chatHostDeps()
+    );
+  }
+
+  /**
+   * Parents waiting for an agent-tool turn's stream to open, by the turn's
+   * id: its first frame wakes them.
+   */
+  readonly #agentToolTailWaits = new Map<string, Set<() => void>>();
+
+  /**
+   * A frame a turn sends: it wakes the parents waiting on its turn, and a
+   * chunk of a run started with `eventDelivery: "terminal"` is not sent to
+   * this agent's own tabs, as on Think.
+   */
+  #agentToolFrame(text: string): "send" | "suppress" {
+    if (
+      this.#agentToolTailWaits.size === 0 &&
+      !text.includes(AGENT_TOOL_OPERATION_PREFIX)
+    ) {
+      return "send";
+    }
+    let frame: { id?: unknown; done?: unknown };
+    try {
+      frame = JSON.parse(text) as { id?: unknown; done?: unknown };
+    } catch {
+      return "send";
+    }
+    if (typeof frame.id !== "string") return "send";
+    const waiting = this.#agentToolTailWaits.get(frame.id);
+    if (waiting) {
+      this.#agentToolTailWaits.delete(frame.id);
+      for (const wake of waiting) wake();
+    }
+    if (frame.done === true) {
+      this.#agentToolTerminalOnly.delete(frame.id);
+      return "send";
+    }
+    // Fixed when the run starts: read once per turn, not per frame.
+    let terminalOnly = this.#agentToolTerminalOnly.get(frame.id);
+    if (terminalOnly === undefined) {
+      terminalOnly =
+        agentToolTurnOf(this.#agentToolDeps(), frame.id)?.terminalOnly === true;
+      this.#agentToolTerminalOnly.set(frame.id, terminalOnly);
+    }
+    return terminalOnly ? "suppress" : "send";
+  }
+
+  /**
+   * Whether a streaming agent-tool turn sends this agent's tabs only its
+   * end, by the turn's id, until its end frame.
+   */
+  readonly #agentToolTerminalOnly = new Map<string, boolean>();
+
+  /**
+   * `reportProgress`: frames coalesced as on Think, kept on the run's
+   * metadata and put on its live reply, so a parent following it and this
+   * agent's tabs see them as they come.
+   */
+  readonly #agentToolProgress = new AgentToolProgressEmitter({
+    resolveActiveRun: () => {
+      const requestId = runningChatTurn();
+      if (!requestId) return null;
+      const meta = agentToolTurnOf(this.#agentToolDeps(), requestId);
+      return meta ? { runId: meta.runId, requestId } : null;
+    },
+    broadcast: (_requestId, body) => {
+      const deps = this.#agentToolDeps();
+      liveTurnsOf(deps.streams)
+        .get(deps.session ?? "")
+        ?.inject(JSON.parse(body) as UIMessageChunk);
+    },
+    persistSnapshot: (runId, snapshot, at) => {
+      recordAgentToolProgress(this.#agentToolDeps(), agentToolTurnId(runId), {
+        kind: "progress",
+        snapshot: { ...snapshot, at }
+      });
+    },
+    persistMilestone: (runId, name, data, at) => {
+      const id = agentToolTurnId(runId);
+      const fields = (
+        this.tasks.peek(id)?.metadata as
+          | { agentTool?: Record<string, unknown> }
+          | undefined
+      )?.agentTool;
+      const sequence = Object.keys(fields ?? {}).filter((key) =>
+        key.startsWith("milestone:")
+      ).length;
+      recordAgentToolProgress(this.#agentToolDeps(), id, {
+        kind: "milestone",
+        milestone: {
+          name,
+          sequence,
+          at,
+          ...(data !== undefined && { data })
+        } as AgentToolMilestone
+      });
+      return sequence;
+    }
+  });
+
+  override async reportProgress<T = unknown>(
+    progress: AgentToolProgress<T>,
+    options?: { persist?: boolean }
+  ): Promise<void> {
+    if (this.#agentToolProgress.report(progress, options) === "inactive") {
+      console.warn(
+        "[think] reportProgress() was called outside of an active agent-tool run; ignoring. Call it from within a turn that is running as a sub-agent."
+      );
+    }
+  }
+
   async startAgentToolRun(
     input: unknown,
     options: {
@@ -4686,124 +6170,155 @@ export class Think<
       eventDelivery?: "full" | "terminal";
     }
   ): Promise<AgentToolRunInspection> {
-    const session = this.harness.session();
-    const operationId = agentToolOperationId(options.runId);
+    const { runId } = options;
+    const turnId = agentToolTurnId(runId);
+    const deps = this.#agentToolDeps();
     // A start of a run this agent has returns it.
-    if (!(await this.harness.inspection(session.id, operationId))) {
+    if (!deps.tasks.peek(turnId)) {
       // A parent that stopped before the run started starts nothing.
       if (options.signal?.aborted) {
         return {
-          runId: options.runId,
+          runId,
           status: "aborted",
           startedAt: Date.now(),
           error: abortText(options.signal.reason) ?? "cancelled"
         };
       }
       await this.#sync();
-      this.#turns.set(operationId, { trigger: "agent-tool" });
-      await session.submit([this.formatAgentToolInput(input)], {
-        operationId,
-        metadata: {
-          agentTool: {
-            runId: options.runId,
-            startMessageId: this.messages.at(-1)?.id ?? null,
-            ...(options.eventDelivery === "terminal" && {
-              terminalOnly: true
-            })
-          }
+      this.#turns.set(turnId, { trigger: "agent-tool" });
+      // The run is a server turn on the chat's lane under its own id.
+      await startAgentToolTurn(
+        deps,
+        this.harness.chatLane(this.harness.session().id),
+        runId,
+        this.formatAgentToolInput(input),
+        {
+          terminalOnly: options.eventDelivery === "terminal",
+          startMessageId: this.messages.at(-1)?.id ?? null
         }
-      });
+      );
     }
     // A parent that stops while the run waits or runs cancels it.
     options.signal?.addEventListener(
       "abort",
-      () => void this.cancelAgentToolRun(options.runId, options.signal?.reason),
+      () => void this.cancelAgentToolRun(runId, options.signal?.reason),
       { once: true }
     );
-    // SAFETY: submitted above, or there already.
-    return (await this.inspectAgentToolRun(
-      options.runId
-    )) as AgentToolRunInspection;
+    return (
+      (await this.inspectAgentToolRun(runId)) ?? {
+        runId,
+        status: "running",
+        startedAt: Date.now()
+      }
+    );
   }
 
   async cancelAgentToolRun(runId: string, reason?: unknown): Promise<void> {
+    const id = agentToolTurnId(runId);
+    // A stop with no reason is recorded with none, as on Think.
+    const text = abortText(reason) ?? "";
+    const status = this.tasks.peek(id)?.status;
+    // Marked at once, so a parent reads it aborted before the stop lands.
+    if (status === "pending" || status === "running") {
+      this.tasks.patchMetadata(id, "agentTool", { cancelled: text });
+    }
+    // The harness keeps what a started turn streamed, and withdraws one
+    // that waits. The run records the caller's reason, and none when the
+    // caller gave none.
     await this.harness.abort(
       this.harness.session().id,
-      agentToolOperationId(runId),
-      abortText(reason)
+      id,
+      text === "" ? undefined : text
     );
   }
 
   async inspectAgentToolRun(
     runId: string
   ): Promise<AgentToolRunInspection | null> {
-    const session = this.harness.session().id;
-    const operationId = agentToolOperationId(runId);
-    const status = await this.harness.inspection(session, operationId);
-    if (!status) return null;
-    const base = {
+    const inspection = await this.#inspectAgentToolRun(runId);
+    // A stop that gave no reason reports none.
+    if (inspection?.status === "aborted" && inspection.error === "") {
+      const { error: _error, ...rest } = inspection;
+      return rest as AgentToolRunInspection;
+    }
+    return inspection;
+  }
+
+  async #inspectAgentToolRun(
+    runId: string
+  ): Promise<AgentToolRunInspection | null> {
+    const id = agentToolTurnId(runId);
+    // How the operation ended is the harness's to say: its run's result is
+    // the operation's outcome.
+    // A run carried from a release was never the harness's operation: what
+    // the release recorded stands.
+    const meta = agentToolTurnOf(this.#agentToolDeps(), id) as
+      | { result?: unknown; carriedInInput?: unknown }
+      | undefined;
+    const carried =
+      meta?.carriedInInput === true ||
+      (meta?.result !== undefined &&
+        !isOperationOutcome(this.tasks.peek(id)?.result));
+    const ended = carried
+      ? undefined
+      : await this.harness.inspection(this.harness.session().id, id);
+    const unanswered = ended?.status === "unanswered" ? ended : undefined;
+    const inspection = inspectAgentToolTurn(
+      this.#agentToolDeps(),
       runId,
-      requestId: operationId,
-      startedAt: status.startedAt ?? status.createdAt,
-      ...(status.settledAt !== undefined && {
-        completedAt: status.settledAt
-      })
-    };
-    if (status.status === "queued" || status.status === "running") {
-      return { ...base, status: "running" };
-    }
-    if (status.status === "done") {
-      return {
-        ...base,
-        status: "completed",
-        ...this.#agentToolResult(session, operationId, runId, status)
-      };
-    }
+      (messageId) =>
+        unanswered
+          ? { output: undefined, summary: null }
+          : this.#agentToolResult(runId, messageId)
+    );
+    if (!inspection || !unanswered) return inspection;
+    const {
+      output: _output,
+      summary: _summary,
+      ...base
+    } = inspection as {
+      output?: unknown;
+      summary?: string;
+    } & AgentToolRunInspection;
     // A turn reset skips the run, as on Think: an error, not a cancel.
-    if (status.abortReason === SKIPPED_BY_RESET) {
+    if (unanswered.abortReason === SKIPPED_BY_RESET) {
       return {
         ...base,
         status: "error",
         error: "Agent tool run was skipped before the child could finish."
       };
     }
-    const reason = status.status === "unanswered" ? status.reason : undefined;
+    if (inspection.status === "aborted") return inspection;
     if (
-      status.abortReason !== undefined ||
-      reason === "aborted" ||
-      reason === "withdrawn"
+      unanswered.abortReason !== undefined ||
+      unanswered.reason === "aborted" ||
+      unanswered.reason === "withdrawn"
     ) {
       return {
         ...base,
         status: "aborted",
-        ...(status.abortReason !== undefined && { error: status.abortReason })
+        ...(unanswered.abortReason !== undefined && {
+          error: unanswered.abortReason
+        })
       };
     }
     return {
       ...base,
       status: "error",
-      error: reason ?? "Agent tool run failed"
+      error: unanswered.reason ?? "Agent tool run failed"
     };
   }
 
   /**
    * A completed run's output and summary, made once from its reply and
-   * kept on the operation, so a later read returns the same result.
+   * kept on the run, so a later read returns the same result.
    */
   #agentToolResult(
-    session: string,
-    operationId: string,
     runId: string,
-    status: { metadata?: Record<string, unknown>; messageId?: string }
-  ): { output?: unknown; summary: string } {
-    const kept = (
-      status.metadata?.agentTool as
-        | { result?: { output?: unknown; summary: string } }
-        | undefined
-    )?.result;
-    if (kept) return kept;
-    const reply = status.messageId
-      ? this.messages.find((message) => message.id === status.messageId)
+    messageId: string | undefined
+  ): { output: unknown; summary: string | null } {
+    const reply = messageId
+      ? this.messages.find((message) => message.id === messageId)
       : undefined;
     const text = reply?.parts
       .map((part) => (part.type === "text" ? part.text : ""))
@@ -4812,14 +6327,14 @@ export class Think<
     if (text) this.#agentToolReplyText.set(runId, text);
     try {
       const output = this.getAgentToolOutput(runId);
-      const result = {
-        ...(output !== undefined && { output }),
-        summary: this.getAgentToolSummary(runId, output)
-      };
-      this.harness.patchOperationMetadata(session, operationId, "agentTool", {
-        result: result as TaskJson
+      const summary = this.getAgentToolSummary(runId, output);
+      this.tasks.patchMetadata(agentToolTurnId(runId), "agentTool", {
+        result: {
+          ...(output !== undefined && { output }),
+          summary
+        } as TaskJson
       });
-      return result;
+      return { output, summary };
     } finally {
       this.#agentToolReplyText.delete(runId);
     }
@@ -4829,127 +6344,96 @@ export class Think<
     runId: string,
     options?: { afterSequence?: number }
   ): Promise<AgentToolStoredChunk[]> {
-    const all = await this.#agentToolChunks(runId, options?.afterSequence);
-    // One page per call, as the adapter's contract says: at most
-    // REPLAY_PAGE_BYTES of bodies, at least one chunk.
-    const page: AgentToolStoredChunk[] = [];
-    let bytes = 0;
-    for (const chunk of all) {
-      const size = utf8Length(chunk.body);
-      if (page.length > 0 && bytes + size > REPLAY_PAGE_BYTES) break;
-      page.push(chunk);
-      bytes += size;
-    }
-    return page;
-  }
-
-  /** Every chunk of the run after `afterSequence`, numbered from 0. */
-  async #agentToolChunks(
-    runId: string,
-    afterSequence = -1
-  ): Promise<AgentToolStoredChunk[]> {
-    const session = this.harness.session().id;
-    const operationId = agentToolOperationId(runId);
-    const stored = await this.harness.operationChunks(session, operationId);
-    // Numbered by stream position: what recovery discarded is left out, and
-    // the rest keep their places.
-    let first = stored.first;
-    let chunks = stored.chunks;
-    if (chunks.length === 0 && first === 0) {
-      // Settled: the reply is stored and its stream gone. A replay from the
-      // start gets the reply; a reader with a position saw it live.
-      if (afterSequence >= 0) return [];
-      const status = await this.harness.inspection(session, operationId);
-      const messageId =
-        status?.status === "done" ? status.messageId : undefined;
-      const message = messageId
-        ? this.messages.find((candidate) => candidate.id === messageId)
-        : undefined;
-      chunks = message ? chunksOfMessage(message) : [];
-    }
-    return chunks
-      .map((chunk, at) => ({
-        sequence: first + at,
-        body: JSON.stringify(chunk)
-      }))
-      .filter((chunk) => chunk.sequence > afterSequence);
+    return agentToolTurnChunks(this.#agentToolDeps(), runId, options);
   }
 
   /**
    * Follow the run: its chunks after `afterSequence`, then each chunk its
    * reply streams, as newline-delimited JSON, until the run ends or
-   * `signal` aborts. It waits on the harness's events for the operation,
-   * never in a loop. Cancelling the stream only detaches.
+   * `signal` aborts. Cancelling the stream only detaches.
    */
   async tailAgentToolRun(
     runId: string,
     options?: { afterSequence?: number; signal?: AbortSignal }
   ): Promise<ReadableStream<Uint8Array>> {
-    const session = this.harness.session().id;
-    const operationId = agentToolOperationId(runId);
-    const after = options?.afterSequence ?? -1;
-    const encoder = new TextEncoder();
-    const line = (chunk: AgentToolStoredChunk) =>
-      encoder.encode(`${JSON.stringify(chunk)}\n`);
-    const open = (status: { status: string } | undefined) =>
-      status?.status === "queued" || status?.status === "running";
-    const status = await this.harness.inspection(session, operationId);
-    if (!open(status)) {
-      // Settled: what a read returns, then the end.
-      const chunks = await this.#agentToolChunks(runId, after);
-      return new ReadableStream<Uint8Array>({
-        start(controller) {
-          for (const chunk of chunks) controller.enqueue(line(chunk));
-          controller.close();
-        }
-      });
-    }
-    let follow: { stop(): void } | undefined;
-    let ended = false;
-    const signal = options?.signal;
-    let onAbort: (() => void) | undefined;
-    const end = () => {
-      if (ended) return;
-      ended = true;
-      follow?.stop();
-      if (onAbort) signal?.removeEventListener("abort", onAbort);
-    };
+    const tail = await tailAgentToolTurn(this.#agentToolDeps(), runId, options);
+    if (tail) return tail;
+    // Returned at once, so the parent's deadlines apply from here: a turn
+    // that has not opened its stream is waited for in the first read.
+    let inner: ReadableStreamDefaultReader<Uint8Array> | undefined;
     return new ReadableStream<Uint8Array>({
-      start: (controller) => {
-        let next = 0;
-        const close = () => {
-          if (ended) return;
-          end();
-          controller.close();
-        };
-        const emit = (chunk: UIMessageChunk) => {
-          const sequence = next++;
-          if (sequence > after) {
-            controller.enqueue(line({ sequence, body: JSON.stringify(chunk) }));
-          }
-        };
-        const followed = this.harness.followOperation(
-          session,
-          operationId,
-          (event) => {
-            if (ended) return;
-            if (event.type === "chunk") emit(event.chunk);
-            else close();
-          }
-        );
-        follow = followed;
-        // Positions recovery discarded are skipped, not renumbered.
-        next = followed.first;
-        for (const chunk of followed.chunks) emit(chunk);
-        onAbort = close;
-        if (signal?.aborted) return close();
-        signal?.addEventListener("abort", onAbort, { once: true });
-        // It may have ended between the read above and the subscription.
-        void this.harness.inspection(session, operationId).then((now) => {
-          if (!open(now)) close();
-        });
+      pull: async (controller) => {
+        inner ??= (
+          await this.#agentToolTailOnceOpen(runId, options)
+        ).getReader();
+        const next = await inner.read();
+        if (next.done) controller.close();
+        else controller.enqueue(next.value);
       },
-      cancel: () => end()
+      cancel: async (reason) => {
+        await inner?.cancel(reason);
+      }
+    });
+  }
+
+  /**
+   * Run `runId`'s tail once its turn has opened its stream (its first frame
+   * wakes the wait), or the chunks it has when it ended or was stopped.
+   */
+  async #agentToolTailOnceOpen(
+    runId: string,
+    options?: { afterSequence?: number; signal?: AbortSignal }
+  ): Promise<ReadableStream<Uint8Array>> {
+    const id = agentToolTurnId(runId);
+    const open = () => {
+      const status = this.tasks.peek(id)?.status;
+      return status === "pending" || status === "running";
+    };
+    if (open() && !options?.signal?.aborted) {
+      let wake!: () => void;
+      const started = new Promise<void>((resolve) => (wake = resolve));
+      const waits = this.#agentToolTailWaits.get(id) ?? new Set();
+      waits.add(wake);
+      this.#agentToolTailWaits.set(id, waits);
+      // A stop wakes the wait too.
+      options?.signal?.addEventListener("abort", wake, { once: true });
+      try {
+        await Promise.race([started, this.tasks.wait(id).then(() => {})]);
+      } finally {
+        options?.signal?.removeEventListener("abort", wake);
+        waits.delete(wake);
+        if (waits.size === 0 && this.#agentToolTailWaits.get(id) === waits) {
+          this.#agentToolTailWaits.delete(id);
+        }
+      }
+      if (!options?.signal?.aborted) {
+        const tail = await tailAgentToolTurn(
+          this.#agentToolDeps(),
+          runId,
+          options
+        );
+        if (tail) return tail;
+      }
+    }
+    // Not streaming: the chunks there are, page by page, then the end.
+    const encoder = new TextEncoder();
+    let after = options?.afterSequence;
+    return new ReadableStream<Uint8Array>({
+      pull: async (controller) => {
+        const page = await this.getAgentToolChunks(runId, {
+          ...(after !== undefined && { afterSequence: after })
+        });
+        if (page.length === 0) {
+          controller.close();
+          return;
+        }
+        after = page[page.length - 1].sequence;
+        controller.enqueue(
+          encoder.encode(
+            page.map((chunk) => `${JSON.stringify(chunk)}\n`).join("")
+          )
+        );
+      }
     });
   }
 }
@@ -5031,9 +6515,19 @@ function stubUnsupported(target: object, legacy: object): void {
 stubUnsupported(Think.prototype, LegacyThink.prototype);
 
 /** The operation an agent-tool run is. */
-function agentToolOperationId(runId: string): string {
-  return `agent-tool:${runId}`;
+const AGENT_TOOL_OPERATION_PREFIX = "agent-tool:";
+
+/** Whether a run's result is a harness operation's outcome. */
+function isOperationOutcome(result: unknown): boolean {
+  const status = (result as { status?: unknown } | undefined)?.status;
+  return status === "done" || status === "unanswered";
 }
+
+/** The tables think@0.24.0 kept its agent-tool child runs in. */
+const RELEASED_THINK_AGENT_TOOL_TABLES = {
+  runs: "cf_agent_tool_child_runs",
+  milestones: "cf_agent_tool_milestones"
+} as const;
 
 /** A cancel's reason as text, or `undefined` when none was given. */
 function abortText(reason: unknown): string | undefined {
@@ -5242,6 +6736,7 @@ function changesOf(own: TurnConfig, folded: TurnConfig): TurnConfig {
 
 // The approval methods are client-callable, as on Think.
 for (const method of [
+  Think.prototype.pendingExecutions,
   Think.prototype.pendingApprovals,
   Think.prototype.approveExecution,
   Think.prototype.rejectExecution
@@ -5249,15 +6744,43 @@ for (const method of [
   callable()(method, undefined as unknown as ClassMethodDecoratorContext);
 }
 
-/** The id of a browser's chat request, if `message` is one. */
-function chatRequestId(message: WSMessage): string | undefined {
+/**
+ * A browser's chat request, if `message` is one: its id, and the ids of the
+ * assistant messages it sent, if any. The frame is parsed once here. Its
+ * body is parsed only when it names an assistant message, which a tab's
+ * list does once the chat has a reply: one parse of the list per such
+ * request, beside the dispatch's own.
+ */
+function chatRequestOf(
+  message: WSMessage
+): { id: string; replies?: ReadonlySet<string> } | undefined {
   if (typeof message !== "string") return undefined;
   try {
-    const parsed = JSON.parse(message) as { type?: unknown; id?: unknown };
-    return parsed.type === "cf_agent_use_chat_request" &&
-      typeof parsed.id === "string"
-      ? parsed.id
-      : undefined;
+    const frame = JSON.parse(message) as {
+      type?: unknown;
+      id?: unknown;
+      init?: { body?: unknown };
+    };
+    if (
+      frame.type !== "cf_agent_use_chat_request" ||
+      typeof frame.id !== "string"
+    ) {
+      return undefined;
+    }
+    const body = frame.init?.body;
+    if (typeof body !== "string" || !body.includes('"assistant"')) {
+      return { id: frame.id };
+    }
+    const messages = (JSON.parse(body) as { messages?: unknown }).messages;
+    const replies = new Set<string>();
+    if (Array.isArray(messages)) {
+      for (const sent of messages as Array<{ id?: unknown; role?: unknown }>) {
+        if (sent.role === "assistant" && typeof sent.id === "string") {
+          replies.add(sent.id);
+        }
+      }
+    }
+    return { id: frame.id, ...(replies.size > 0 && { replies }) };
   } catch {
     return undefined;
   }

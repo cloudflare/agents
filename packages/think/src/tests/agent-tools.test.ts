@@ -18,6 +18,7 @@ type AgentToolInspection = Awaited<
 >;
 
 type ThinkAgentToolTestStub = {
+  stableWithinForTest(timeout: number): Promise<boolean>;
   agentToolRunWithStallForTest(): Promise<{
     afterCutOff: string | null;
     scheduled: number;
@@ -510,15 +511,12 @@ describe("Think agent tools", () => {
     });
 
     // Let the parked turn resume and run its finish path to the end (the
-    // cleanup maps empty only when it has), then re-assert: the finalizer's
-    // guarded UPDATE must NOT clobber the aborted seal.
+    // agent is stable only once it has), then re-assert: the finish must
+    // NOT clobber the aborted seal.
     await agent.releaseBeforeStepForTest();
     await vi.waitFor(
       async () => {
-        expect(await agent.getAgentToolCleanupMapSizesForTest()).toEqual({
-          lastErrors: 0,
-          preTurnAssistantIds: 0
-        });
+        expect(await agent.stableWithinForTest(1000)).toBe(true);
       },
       { timeout: 8000, interval: 25 }
     );
@@ -677,6 +675,30 @@ describe("Think agent tools", () => {
       if (how === "cancelChat" || how === "abortRequest") {
         expect(result.error).toBe("stopped");
       }
+    });
+  }
+
+  // Successors of the 'left open for recovery' cases above, through the
+  // public API on both configs.
+  for (const how of [
+    "cancelChat",
+    "abortRequest",
+    "abortAllRequests"
+  ] as const) {
+    it(`ends a stalled run aborted when its request is stopped while it recovers (${how}), and asks the model nothing more`, async () => {
+      const agent = await freshAgent();
+      const result = await (
+        agent as unknown as {
+          stopStalledAgentToolRunWhileRecoveringForTest(how: string): Promise<{
+            status: string | undefined;
+            error: string | undefined;
+            modelCallsAfterStop: number;
+          }>;
+        }
+      ).stopStalledAgentToolRunWhileRecoveringForTest(how);
+      expect(result.status).toBe("aborted");
+      expect(result.modelCallsAfterStop).toBe(0);
+      if (how !== "abortAllRequests") expect(result.error).toBe("stopped");
     });
   }
 

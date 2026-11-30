@@ -12,6 +12,8 @@ import type {
 } from "../think";
 
 type ThinkSubmissionTestStub = {
+  failNextModelCallTransientlyForTest(message: string): Promise<void>;
+  transientFailureModelCallsForTest(): Promise<number>;
   holdRecoveryOnceForTest(): Promise<void>;
   releaseRecoveryForTest(): Promise<void>;
   answerRecoveryForTest(answer: {
@@ -792,6 +794,54 @@ describe("Think durable submissions", () => {
       await expect(
         agent.listSubmissionsForTest({ status: "skipped" })
       ).resolves.toEqual([]);
+    });
+
+    it("a turn reset while it starts ends it skipped, with its messages never stored", async () => {
+      const agent = await freshAgent();
+      // Its `running` report waits, before the turn stores its question.
+      await agent.holdSubmissionStatusHookForTest("running");
+      onTestFinished(() => agent.releaseSubmissionStatusHookForTest());
+      await agent.testSubmitMessages("reset before I am stored", {
+        submissionId: "sub-reset-starting"
+      });
+      await statusHookHeld(agent);
+
+      const reset = agent.resetTurnStateForTest();
+      await agent.releaseSubmissionStatusHookForTest();
+      await reset;
+      await expect(
+        agent.waitForSubmissionForTest("sub-reset-starting", {
+          timeoutMs: 10_000
+        })
+      ).resolves.toMatchObject({ status: "skipped" });
+      await tasksIdle(agent);
+      expect(textParts(await agent.getStoredMessages())).not.toContain(
+        "reset before I am stored"
+      );
+    });
+
+    it("stays running while a transient model error is tried again, then completes once", async () => {
+      const agent = await freshAgent();
+      await agent.failNextModelCallTransientlyForTest("upstream reset");
+      await agent.testSubmitMessages("fail once, then answer", {
+        submissionId: "sub-transient"
+      });
+
+      await expect(
+        agent.waitForSubmissionForTest("sub-transient", { timeoutMs: 15_000 })
+      ).resolves.toMatchObject({ status: "completed" });
+      await tasksIdle(agent);
+      // Its status went to `completed` and nowhere else.
+      const reported = (await agent.getSubmissionLog())
+        .filter((entry) => entry.submissionId === "sub-transient")
+        .map((entry) => entry.status);
+      expect(reported).not.toContain("error");
+      expect(reported.at(-1)).toBe("completed");
+      // The question was asked again, and answered once.
+      expect(await agent.transientFailureModelCallsForTest()).toBe(2);
+      expect(
+        (await agent.getStoredMessages()).map((message) => message.role)
+      ).toEqual(["user", "assistant"]);
     });
 
     it("a cancel says its messages were applied", async () => {

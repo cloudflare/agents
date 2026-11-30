@@ -1,0 +1,355 @@
+import {
+  createChatFiberSnapshot,
+  wrapChatFiberSnapshot,
+  type ChatRecoveryContext,
+  type ChatRecoveryOptions
+} from "agents/chat";
+import type { LanguageModel, UIMessage } from "ai";
+import { Think } from "../../think";
+import { createMockModel } from "./think-session";
+
+const user = (id: string, text: string) =>
+  ({ id, role: "user", parts: [{ type: "text", text }] }) as UIMessage;
+
+/**
+ * An agent upgraded over the submissions think@0.24.0 kept in its
+ * `cf_think_submissions` table.
+ */
+export class ThinkUpgradeSubmissionsAgent extends Think {
+  override getModel(): LanguageModel {
+    return createMockModel("upgraded answer");
+  }
+
+  protected override async onChatRecovery(
+    ctx: ChatRecoveryContext
+  ): Promise<ChatRecoveryOptions> {
+    const kv = this.ctx.storage.kv;
+    const seen = kv.get<unknown[]>("test:recoveries") ?? [];
+    seen.push(ctx.recoveryData);
+    kv.put("test:recoveries", seen);
+    return {};
+  }
+
+  /** The fibers still open: the release's own rows, and carried runs. */
+  async openFibersForTest(): Promise<number> {
+    const sql = this.ctx.storage.sql;
+    const legacy =
+      sql
+        .exec(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cf_agents_runs'"
+        )
+        .toArray().length > 0
+        ? sql
+            .exec("SELECT id FROM cf_agents_runs WHERE completed_at IS NULL")
+            .toArray().length
+        : 0;
+    return (
+      legacy +
+      this.tasks.peekList({
+        definition: "__cf_fiber",
+        status: ["pending", "running"]
+      }).length
+    );
+  }
+
+  /** A new submission, run to its end: every turn queued before it ran. */
+  async submitAndWaitForTest(text: string): Promise<string> {
+    const { submissionId } = await this.submitMessages([
+      user(`u-${crypto.randomUUID()}`, text)
+    ]);
+    return (await this.waitForSubmission(submissionId))?.status ?? "none";
+  }
+
+  async recoveriesForTest(): Promise<unknown[]> {
+    return this.ctx.storage.kv.get("test:recoveries") ?? [];
+  }
+
+  /**
+   * Leave the table, its indexes and rows as think@0.24.0 (8d8acd0dd) wrote
+   * them: one completed with a key and metadata, one failed, one cancelled,
+   * one still pending with the queue item the release ran it from, and one
+   * running with its turn's run. Then the isolate ends.
+   */
+  async leaveReleasedSubmissionsForTest(
+    as:
+      | "task"
+      | "legacy-fiber"
+      | "legacy-fiber-retried"
+      | "carried-fiber"
+      | "legacy-fiber-oversized" = "task"
+  ): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_think_submissions (
+        submission_id TEXT PRIMARY KEY,
+        idempotency_key TEXT UNIQUE,
+        request_id TEXT,
+        stream_id TEXT,
+        status TEXT NOT NULL,
+        messages_json TEXT NOT NULL,
+        metadata_json TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        messages_applied_at INTEGER,
+        started_at INTEGER,
+        completed_at INTEGER,
+        result_status TEXT,
+        output_json TEXT,
+        message_id TEXT
+      )`);
+    sql.exec(`
+      CREATE INDEX IF NOT EXISTS cf_think_submissions_status_created_idx
+      ON cf_think_submissions (status, created_at, submission_id)`);
+    const now = Date.now();
+    const insert = (row: {
+      id: string;
+      key: string | null;
+      status: string;
+      text: string;
+      metadata: string | null;
+      error: string | null;
+      ago: number;
+      applied: boolean;
+      settled: boolean;
+      resultStatus: string | null;
+      messageId: string | null;
+    }) =>
+      sql.exec(
+        `INSERT INTO cf_think_submissions (
+           submission_id, idempotency_key, request_id, stream_id, status,
+           messages_json, metadata_json, error_message, created_at,
+           messages_applied_at, started_at, completed_at, result_status,
+           output_json, message_id
+         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+        row.id,
+        row.key,
+        // The release's own recovery renames a running submission's turn.
+        row.id === "s-running" && as === "legacy-fiber-retried"
+          ? "r-retry"
+          : row.id,
+        row.status,
+        JSON.stringify([user(`u-${row.id}`, row.text)]),
+        row.metadata,
+        row.error,
+        now - row.ago,
+        row.applied ? now - row.ago + 10 : null,
+        row.applied ? now - row.ago + 5 : null,
+        row.settled ? now - row.ago + 50 : null,
+        row.resultStatus,
+        row.messageId
+      );
+    // The completed one's question and reply are in the transcript.
+    await this.session.appendMessage(user("u-s-done", "an old question"));
+    await this.session.appendMessage({
+      id: "a-s-done",
+      role: "assistant",
+      parts: [{ type: "text", text: "an old answer" }]
+    } as UIMessage);
+    insert({
+      id: "s-done",
+      key: "order-1",
+      status: "completed",
+      text: "an old question",
+      metadata: JSON.stringify({ kind: "report" }),
+      error: null,
+      ago: 5_000,
+      applied: true,
+      settled: true,
+      resultStatus: "completed",
+      messageId: "a-s-done"
+    });
+    insert({
+      id: "s-error",
+      key: null,
+      status: "error",
+      text: "a failed question",
+      metadata: null,
+      error: "boom",
+      ago: 4_000,
+      applied: true,
+      settled: true,
+      resultStatus: null,
+      messageId: null
+    });
+    insert({
+      id: "s-aborted",
+      key: null,
+      status: "aborted",
+      text: "a cancelled question",
+      metadata: null,
+      error: "user cancelled",
+      ago: 3_000,
+      applied: false,
+      settled: true,
+      resultStatus: null,
+      messageId: null
+    });
+    insert({
+      id: "s-pending",
+      key: "order-2",
+      status: "pending",
+      text: "a queued question",
+      metadata: null,
+      error: null,
+      ago: 1_000,
+      applied: false,
+      settled: false,
+      resultStatus: null,
+      messageId: null
+    });
+    // One whose turn was running: its messages applied, its question in
+    // the transcript, and the turn's run under the release's definition.
+    await this.session.appendMessage(user("u-s-running", "a running question"));
+    insert({
+      id: "s-running",
+      key: "order-3",
+      status: "running",
+      text: "a running question",
+      // Over what a run's metadata may hold: this row cannot be carried.
+      metadata:
+        as === "legacy-fiber-oversized"
+          ? JSON.stringify({ kind: "live", blob: "x".repeat(1_950_000) })
+          : JSON.stringify({ kind: "live" }),
+      error: null,
+      ago: 2_000,
+      applied: true,
+      settled: false,
+      resultStatus: null,
+      messageId: null
+    });
+    // What the turn stashed, in the release's envelope (the plain
+    // `legacy-fiber` seed has none).
+    const turnRequest = as === "legacy-fiber-retried" ? "r-retry" : "s-running";
+    const stash =
+      as === "legacy-fiber" || as === "task"
+        ? null
+        : wrapChatFiberSnapshot(
+            "__cfThinkChatFiberSnapshot",
+            createChatFiberSnapshot({
+              kind: "think-chat-turn",
+              requestId: turnRequest,
+              recoveryRootRequestId: "s-running",
+              continuation: false,
+              messages: []
+            }),
+            { job: "provider-job-1" }
+          );
+    if (as === "carried-fiber") {
+      // The fiber as an earlier start of this version carried it: a fiber
+      // run, its snapshot the run's checkpoint.
+      await this.tasks.importRun({
+        runId: "fiber_running",
+        definition: "__cf_fiber",
+        status: "running",
+        attempt: 1,
+        input: { name: `__cf_internal_chat_turn:${turnRequest}` },
+        retain: false,
+        checkpoint: { snapshot: stash as never },
+        createdAt: now - 1_900,
+        startedAt: now - 1_900
+      });
+    } else if (as !== "task") {
+      // As think@0.24.0 kept a sub-agent's running turn: a row in that
+      // release's fiber table. The host's schema version is put back to
+      // the release's, so this version carries the table at the restart.
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS cf_agents_runs (
+          id TEXT PRIMARY KEY NOT NULL,
+          name TEXT NOT NULL,
+          snapshot TEXT,
+          created_at INTEGER NOT NULL,
+          completed_at INTEGER,
+          outcome TEXT,
+          error_message TEXT
+        )`);
+      sql.exec(
+        `INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
+         VALUES ('fiber-running', ?, ?, ?)`,
+        `__cf_internal_chat_turn:${turnRequest}`,
+        stash === null ? null : JSON.stringify(stash),
+        now - 1_900
+      );
+      const kv = this.ctx.storage.kv;
+      const versions = {
+        ...kv.get<Record<string, number>>("cf_agents:schema_versions")
+      };
+      delete versions[" "];
+      kv.put("cf_agents:schema_versions", versions);
+      kv.put("cf_agents:schema_version", 14);
+    } else {
+      await this.tasks.importRun({
+        runId: "chat_running",
+        definition: "__cf_internal_chat_turn",
+        status: "running",
+        attempt: 1,
+        input: {
+          requestId: "s-running",
+          continuation: false,
+          nonce: "running"
+        },
+        metadata: { requestId: "s-running" },
+        retain: false,
+        createdAt: now - 1_900,
+        startedAt: now - 1_900
+      });
+    }
+    // 0.24 queued each pending submission's run under this id, to a method
+    // of that release. The method stands in for the seed only: the restart
+    // drops it, as the upgrade does.
+    Object.defineProperty(this, "_cfRunSubmission", {
+      value: () => {},
+      configurable: true
+    });
+    await this.queue(
+      "_cfRunSubmission" as keyof this,
+      { submissionId: "s-pending" },
+      { id: "submission:s-pending" }
+    );
+    // The isolate ends here, as the upgrade's deploy ends it: nothing of
+    // the old code runs the turn again first.
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the upgrade");
+  }
+
+  async inspectForTest(id: string) {
+    return this.inspectSubmission(id);
+  }
+
+  async submitAgainForTest(idempotencyKey: string) {
+    const result = await this.submitMessages([user("u-again", "again")], {
+      idempotencyKey
+    });
+    return { accepted: result.accepted, submissionId: result.submissionId };
+  }
+
+  async tableLeftForTest(): Promise<boolean> {
+    return (
+      this.ctx.storage.sql
+        .exec(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cf_think_submissions'"
+        )
+        .toArray().length > 0
+    );
+  }
+
+  /** How many rows the release's table still holds; null with no table. */
+  async rowsLeftForTest(): Promise<number | null> {
+    if (!(await this.tableLeftForTest())) return null;
+    return this.ctx.storage.sql
+      .exec("SELECT submission_id FROM cf_think_submissions")
+      .toArray().length;
+  }
+
+  async queuedItemLeftForTest(): Promise<boolean> {
+    return (await this.getQueue("submission:s-pending")) !== undefined;
+  }
+
+  async transcriptForTest(): Promise<string[]> {
+    return ((await this.session.getHistory()) as UIMessage[]).map(
+      (message) =>
+        `${message.role}: ${message.parts
+          .map((part) => ("text" in part ? part.text : ""))
+          .join("")}`
+    );
+  }
+}

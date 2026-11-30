@@ -47,6 +47,15 @@ export type ThinkChatOptions = {
   readonly webSockets: ThinkChatConnections;
   /** The session the chat serves. Default: the root session. */
   readonly session?: ThinkSessionId;
+  /**
+   * `false`: the host's turns frame their own replies (the shared chat
+   * dispatch: their chunks, their end, the transcript before it, and a
+   * stream offered to a tab that connects). ThinkChat then sends only the
+   * transcript on connect and when it changes outside a turn, and a clear.
+   *
+   * @internal The harness-backed Think.
+   */
+  readonly turnFrames?: false;
 };
 
 /** Per-operation framing state, in memory. */
@@ -69,7 +78,10 @@ function send(
   connection: Connection,
   frame: { readonly type: string; readonly [key: string]: unknown }
 ): void {
-  if (connection.readyState !== OPEN) return;
+  // A sub-agent's connection is bridged through its root and has no state
+  // of its own: it is sent to, and a closed one refuses the send below.
+  const state = (connection as { readyState?: number }).readyState;
+  if (state !== undefined && state !== OPEN) return;
   const text = frameText(frame);
   if (text === undefined) return;
   try {
@@ -138,6 +150,8 @@ function clientToolsOf(
 export class ThinkChat extends LifecycleCapability {
   readonly #harness: ThinkHarness;
   readonly #webSockets: ThinkChatConnections;
+  /** Whether this chat frames the turns' replies itself. */
+  readonly #turnFrames: boolean;
   readonly #session: ThinkSessionId;
   readonly #framing = new Map<string, Framing>();
   /** Connections told of a stream, left out of live frames until they ACK. */
@@ -159,6 +173,7 @@ export class ThinkChat extends LifecycleCapability {
     this.#harness = options.harness;
     this.#webSockets = options.webSockets;
     this.#session = options.session ?? ROOT_SESSION;
+    this.#turnFrames = options.turnFrames !== false;
     this.#webSockets.use({
       onConnect: (connection) => this.#onConnect(connection),
       onMessage: (connection, message) => this.#onMessage(connection, message),
@@ -196,6 +211,7 @@ export class ThinkChat extends LifecycleCapability {
       messages: await session.messages(),
       connect: true
     });
+    if (!this.#turnFrames) return;
     const inFlight = await session.inFlight();
     if (inFlight) this.#offerResume(connection, inFlight.operationId);
   }
@@ -411,6 +427,15 @@ export class ThinkChat extends LifecycleCapability {
   // ── Harness events ───────────────────────────────────────────────────────
 
   #onEvent(event: ThinkSessionEvent): void {
+    // Turns that frame themselves: only the transcript and a clear are sent.
+    if (
+      !this.#turnFrames &&
+      (event.type === "run-start" ||
+        event.type === "chunk" ||
+        event.type === "operation")
+    ) {
+      return;
+    }
     switch (event.type) {
       case "run-start": {
         const requester = this.#requesters.get(event.operationId);

@@ -14,6 +14,7 @@ import { forgetSchemaVersion } from "../../../lifecycle/durable-object-lifecycle
 import { openHarnessStore, type JsonValue } from "../../store/store";
 import type { ClientToolSchema } from "../../../chat/client-tools";
 import { Streams } from "../../../streams/streams";
+import { submitTurn } from "../../../chat/chat-functions";
 import { Tasks } from "../../../tasks/tasks";
 import type { Session } from "../../../sessions/handle";
 import { WebSockets } from "../../../websockets/websockets";
@@ -47,8 +48,6 @@ const RECOVERY_ANSWER_KEY = "test:recovery:answer";
 /** The `beforeTurn` call (1-based) that throws, once a test sets it. */
 const THROW_AT_KEY = "test:before-turn:throw-at";
 const BEFORE_TURN_CALLS_KEY = "test:before-turn:calls";
-/** `operationChunks` and `followOperation` lengths at each `beforeTurn`. */
-const OPERATION_CHUNKS_KEY = "test:before-turn:operation-chunks";
 const SYSTEM_KEY = "test:system";
 const CODE_COUNT_KEY = "test:code-count";
 const SANDBOXED_KEY = "test:sandboxed";
@@ -67,6 +66,7 @@ const DANGEROUS_FLAVOR_KEY = "dangerous-flavor";
 const COMPOSE_ABORTED_KEY = "test:compose-aborted";
 const PROGRESS_DONE_KEY = "test:progress-done";
 const CLASSIFIED_FOR_KEY = "test:classified-for";
+const STALL_NEXT_KEY = "test:stall-next";
 const NOTE_IN_BEFORE_TURN_KEY = "test:note-in-before-turn";
 const ACTIVE_TOOLS_KEY = "test:active-tools";
 const LATE_EXAMPLES_KEY = "test:late-examples";
@@ -753,13 +753,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         this.ctx.storage.kv.put(ABANDON_AT_KEY, left - 1);
         return left <= 1 ? "abandon" : "continue";
       },
-      beforeTurn: async ({
-        toolSet,
-        session,
-        operationId,
-        system: built,
-        signal
-      }) => {
+      beforeTurn: async ({ toolSet, session, system: built, signal }) => {
         // A platform blip while the call is prepared, once.
         if (this.ctx.storage.kv.get<boolean>(PREPARE_BLIP_KEY)) {
           this.ctx.storage.kv.put(PREPARE_BLIP_KEY, false);
@@ -768,21 +762,6 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         const calls =
           (this.ctx.storage.kv.get<number>(BEFORE_TURN_CALLS_KEY) ?? 0) + 1;
         this.ctx.storage.kv.put(BEFORE_TURN_CALLS_KEY, calls);
-        // What an agent-tool reader of this operation is handed as each
-        // call begins: the position of its first chunk, and how many.
-        const stored = await this.harness.operationChunks(session, operationId);
-        const followed = this.harness.followOperation(
-          session,
-          operationId,
-          () => {}
-        );
-        followed.stop();
-        this.ctx.storage.kv.put(`${OPERATION_CHUNKS_KEY}:${calls}`, [
-          stored.first,
-          stored.chunks.length,
-          followed.first,
-          followed.chunks.length
-        ]);
         if (this.ctx.storage.kv.get<number>(THROW_AT_KEY) === calls) {
           throw new Error("beforeTurn failed");
         }
@@ -925,6 +904,21 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   #stalledEmpty = false;
 
   #reply(prompt: PromptMessage[]): ReadableStream<StreamPart> {
+    if (this.ctx.storage.kv.get<boolean>(STALL_NEXT_KEY)) {
+      // The next call streams a little, then stalls: its retry waits.
+      this.ctx.storage.kv.put(STALL_NEXT_KEY, false);
+      return new ReadableStream({
+        start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          controller.enqueue({ type: "text-start", id: "partial" });
+          controller.enqueue({
+            type: "text-delta",
+            id: "partial",
+            delta: "half an answer"
+          });
+        }
+      });
+    }
     const last = prompt.filter((m) => m.role !== "system").at(-1);
     let parts: StreamPart[];
     const first = prompt.find((m) => m.role === "user");
@@ -1518,6 +1512,36 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return this.harness.session(session).wait(operationId);
   }
 
+  /**
+   * Submit a turn as the shared chat dispatch does: a run named by its
+   * request id, on the root session's lane.
+   */
+  async dispatchTurn(requestId: string, text: string): Promise<void> {
+    // Started first: the dispatch reads the harness's capabilities at once.
+    await this.harness.session().messages();
+    await submitTurn(
+      this.harness.chatDeps("", { kv: this.ctx.storage.kv }),
+      this.harness.chatLane(""),
+      {
+        trigger: "submit-message",
+        messages: [
+          {
+            id: `u-${requestId}`,
+            role: "user",
+            parts: [{ type: "text", text }]
+          }
+        ]
+      },
+      // Kept after it settles, as an agent-tool turn's run is.
+      { requestId, retain: true }
+    );
+  }
+
+  /** An operation's status, by its id. */
+  statusOf(operationId: string) {
+    return this.harness.session().inspect(operationId);
+  }
+
   async messages(session?: string): Promise<string[]> {
     return summarize(await this.harness.session(session).messages());
   }
@@ -1567,35 +1591,6 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       operationId
     );
     return JSON.stringify(settled ?? null);
-  }
-
-  /**
-   * Follow an operation, abort it, and say whether the follower got its
-   * end. The operation must be queued or running.
-   */
-  async followThenAbort(operationId: string): Promise<boolean> {
-    let ended!: () => void;
-    const end = new Promise<boolean>((resolve) => {
-      ended = () => resolve(true);
-    });
-    const { stop } = this.harness.followOperation(
-      this.harness.session().id,
-      operationId,
-      (event) => {
-        if (event.type === "end") ended();
-      }
-    );
-    await this.harness.abort(this.harness.session().id, operationId);
-    try {
-      return await Promise.race([
-        end,
-        new Promise<boolean>((resolve) =>
-          setTimeout(() => resolve(false), 2000)
-        )
-      ]);
-    } finally {
-      stop();
-    }
   }
 
   /** Abort with the caller's own reason, through the internal method. */
@@ -1948,19 +1943,34 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     this.ctx.storage.kv.put(RECOVERY_ANSWER_KEY, answer);
   }
 
-  /** What `operationChunks` and `followOperation` held at `beforeTurn` `call`. */
-  operationChunksAt(
-    call: number
-  ): [number, number, number, number] | undefined {
-    return this.ctx.storage.kv.get(`${OPERATION_CHUNKS_KEY}:${call}`);
-  }
-
   /** Make the `call`-th `beforeTurn` throw. */
   throwInBeforeTurn(call: number): void {
     this.ctx.storage.kv.put(THROW_AT_KEY, call);
   }
 
   /** Treat a model stream silent this long as stalled. */
+  /** The next model call streams a little, then stalls. */
+  stallNextCall(): void {
+    this.ctx.storage.kv.put(STALL_NEXT_KEY, true);
+  }
+
+  /** Whether an operation's run waits out a retry's backoff now. */
+  waitsToRetry(operationId: string, session = ""): boolean {
+    return (
+      this.tasks.peek(JSON.stringify([session, operationId]))?.waitReason ===
+      "retry"
+    );
+  }
+
+  /** Each message's text, along the latest path. */
+  async messageTexts(): Promise<string[]> {
+    return (await this.harness.session().messages()).map((message) =>
+      message.parts
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("")
+    );
+  }
+
   setStallTimeout(ms: number): void {
     this.#recovery.stallTimeoutMs = ms;
   }

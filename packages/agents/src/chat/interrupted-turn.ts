@@ -65,8 +65,9 @@ function streamEnded(evidence: InterruptedTurnEvidence): boolean {
 /**
  * The question a turn that left no reply should answer again, or `null`.
  *
- * A new turn (not a continuation) answers its question again when that
- * question is still the latest message: nothing of its reply is stored. A
+ * A new turn (not a continuation) answers again when a question is still
+ * the latest message: nothing of its reply is stored. That is its own
+ * question, or a later one stored behind it that nothing else answers. A
  * regeneration branches beside the reply it replaces, so that reply, not the
  * question, is still the leaf, and the question is the branch's parent.
  *
@@ -92,9 +93,13 @@ export function questionToRetry(
         }
       : null;
   }
-  return leaf.role === "user" && leaf.id === snapshot.latestUserMessageId
-    ? { questionId: snapshot.latestUserMessageId }
-    : null;
+  // The latest message is a question: the turn's own, or one stored after
+  // it that no turn answers. A release stored every queued question when it
+  // was sent and kept its queue in memory, so after an upgrade the cut-off
+  // turn's question is followed by the others; from this version on a
+  // queued question is stored when its own turn starts. Either way the
+  // latest question is the one to answer.
+  return leaf.role === "user" ? { questionId: leaf.id } : null;
 }
 
 /**

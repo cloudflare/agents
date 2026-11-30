@@ -36,10 +36,15 @@ describe("questionToRetry", () => {
     expect(questionToRetry(newTurn, question)).toEqual({ questionId: "u1" });
   });
 
-  it("is nothing for a continuation, a reply leaf, a newer question or no snapshot", () => {
+  it("is the latest question when another was stored behind the turn's own", () => {
+    expect(questionToRetry(newTurn, { id: "u2", role: "user" })).toEqual({
+      questionId: "u2"
+    });
+  });
+
+  it("is nothing for a continuation, a reply leaf or no snapshot", () => {
     expect(questionToRetry(continuation, question)).toBeNull();
     expect(questionToRetry(newTurn, reply)).toBeNull();
-    expect(questionToRetry(newTurn, { id: "u2", role: "user" })).toBeNull();
     expect(questionToRetry(null, question)).toBeNull();
     expect(questionToRetry(newTurn, undefined)).toBeNull();
   });
@@ -118,6 +123,21 @@ describe("planInterruptedTurn", () => {
       action: "continue",
       replyId: "a1"
     });
+  });
+
+  it("answers the latest question when a new turn left no reply and later questions were stored after its own (F33)", () => {
+    // A release stored every queued message at once and kept its queue in
+    // memory: after an upgrade the cut-off turn's question is not the
+    // latest, and nothing else will answer the ones after it.
+    expect(
+      planInterruptedTurn({ snapshot: newTurn }, {}, { id: "u5", role: "user" })
+    ).toEqual({ action: "retry", questionId: "u5" });
+    expect(
+      interruptedTurnKind({ snapshot: newTurn }, false, {
+        id: "u5",
+        role: "user"
+      })
+    ).toBe("retry");
   });
 
   it("skips when a newer question is the latest message", () => {

@@ -1,0 +1,14 @@
+/**
+ * Calls an app makes on the released Think that must compile against the
+ * harness-backed Think too, found by compiling the repo's examples against
+ * it (H11 6.2).
+ *
+ * Checked by the typecheck script, not vitest.
+ */
+
+import { Think } from "../harness/think";
+
+declare const agent: Think<Cloudflare.Env>;
+
+// examples/chat-sdk-messenger: a stop with its reason.
+agent.cancelChat("request-id", "the webhook failed");

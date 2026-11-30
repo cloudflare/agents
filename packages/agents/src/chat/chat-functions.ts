@@ -247,26 +247,30 @@ function originOf(
 }
 
 /**
- * A request that ends without its turn running (stopped, replaced or
- * dropped before it started): its end goes to the tab that sent it (to every
- * tab when no tab sent it), and is kept for a tab that comes back.
+ * @internal A request that ends without its turn running (stopped, replaced
+ * or dropped before it started, or settled by its host outside a turn): its
+ * end goes to the tab that sent it (to every tab when no tab sent it), and
+ * is kept for a tab that comes back.
  */
-function endUnstarted(
+export function endUnstarted(
   deps: ChatDeps,
   requestId: string,
-  outcome: "skipped" | "aborted",
+  outcome: "skipped" | "aborted" | "completed" | "error",
   metadata: Readonly<Record<string, unknown>> | undefined,
   /** A tab that asked for this end (it stopped the request), told too. */
-  asker?: Connection
+  asker?: Connection,
+  /** What an `error` end says. */
+  errorText?: string
 ): void {
   const origin = originOf(metadata);
   const messageIds = messageIdsOf(metadata);
   const frame = {
     type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
     id: requestId,
-    body: "",
+    body: outcome === "error" ? (errorText ?? "") : "",
     done: true,
     outcome,
+    ...(outcome === "error" && { error: true }),
     ...(messageIds && { messageIds })
   };
   recordRecentChatTerminal(deps.kv, frame);

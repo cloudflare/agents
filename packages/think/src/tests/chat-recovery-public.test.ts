@@ -244,6 +244,56 @@ describe("chat recovery, through public behaviour", () => {
       }
     );
 
+    it("asks classifyChatError once for an in-stream error when overflow recovery is on, and answers once", async () => {
+      const agent = await freshAgent("classified-overflow-on");
+      const first = await agent.chatWithClassifiedErrorForTest({
+        classification: "transient",
+        inStream: true,
+        overflowRecovery: true
+      });
+
+      expect(first.error).toBeUndefined();
+      expect(await agent.classifiedErrorNamesForTest()).toHaveLength(1);
+      await vi.waitFor(
+        async () => {
+          const messages =
+            (await agent.getStoredMessages()) as unknown as Stored;
+          expect(messages.map((message) => message.role)).toEqual([
+            "user",
+            "assistant"
+          ]);
+        },
+        { timeout: 10_000, interval: 50 }
+      );
+      expect(await agent.classifiedErrorModelCallsForTest()).toBe(2);
+    });
+
+    it("hands classifyChatError the provider's error object, and tries a 503 it gives no verdict on again", async () => {
+      const agent = await freshAgent("classified-provider-object");
+      const first = await agent.chatWithClassifiedErrorForTest({
+        classification: undefined,
+        inStream: true,
+        providerError: { statusCode: 503 }
+      });
+
+      expect(first.error).toBeUndefined();
+      expect(await agent.classifiedErrorNamesForTest()).toEqual([
+        "AI_APICallError"
+      ]);
+      await vi.waitFor(
+        async () => {
+          const messages =
+            (await agent.getStoredMessages()) as unknown as Stored;
+          expect(messages.map((message) => message.role)).toEqual([
+            "user",
+            "assistant"
+          ]);
+        },
+        { timeout: 10_000, interval: 50 }
+      );
+      expect(await agent.classifiedErrorModelCallsForTest()).toBe(2);
+    });
+
     it.each([
       { classification: "fatal" as const, inStream: false },
       { classification: "unknown" as const, inStream: true },
@@ -564,6 +614,47 @@ describe("chat recovery, through public behaviour", () => {
     expect(text.split("c11 ").length - 1).toBe(1);
     expect(parts.at(-1)?.type).toBe("text");
   }, 60_000);
+
+  it("finishes a reply a reset cut off in that same message, and a runTurn after it adds one question and one answer", async () => {
+    const { agent } = await resetDuringTurn("reset-then-runturn", 2);
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).stableWithinForTest(1_000)).toBe(true),
+      { timeout: 20_000, interval: 100 }
+    );
+    const text = (message: { parts: Array<{ type: string; text?: string }> }) =>
+      message.parts
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("");
+    const recovered = (await (
+      await agent()
+    ).getMessages()) as unknown as Array<{
+      id: string;
+      role: string;
+      parts: Array<{ type: string; text?: string }>;
+    }>;
+    // One reply, continued from what the reset left of it, not a second one.
+    expect(recovered.map((message) => message.role)).toEqual([
+      "user",
+      "assistant"
+    ]);
+    expect(text(recovered[1])).toMatch(/^one /);
+
+    await (await agent()).runChannelTurnForTest({ input: "a follow-up" });
+    const after = (await (await agent()).getMessages()) as unknown as Array<{
+      id: string;
+      role: string;
+      parts: Array<{ type: string; text?: string }>;
+    }>;
+    expect(after.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant"
+    ]);
+    expect(after[1].id).toBe(recovered[1].id);
+  }, 40_000);
 
   it("gives every recovery hook one incident id and stream id", async () => {
     const agent = await freshAgent("recover-one-incident");

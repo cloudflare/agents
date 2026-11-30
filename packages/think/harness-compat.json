@@ -168,9 +168,13 @@
       "total": 11,
       "passed": 4
     },
+    "messenger-typing.test.ts": {
+      "total": 6,
+      "passed": 6
+    },
     "messengers.test.ts": {
-      "total": 129,
-      "passed": 121
+      "total": 123,
+      "passed": 115
     },
     "nested-agent-tools.test.ts": {
       "total": 3,
@@ -801,6 +805,12 @@
     "message-reconciliation.test.ts > Think \u2014 message reconciliation on incoming submits > does not re-repair an already-errored tool call or clobber its errorText",
     "message-reconciliation.test.ts > Think \u2014 message reconciliation on incoming submits > merges server tool outputs into a stale client snapshot when IDs match",
     "message-reconciliation.test.ts > Think \u2014 message reconciliation on incoming submits > preserves a denied tool approval (output-denied) instead of flipping it to errored",
+    "messenger-typing.test.ts > typing indicator (#2324) > never overlaps slow typing requests or lets one land after the first post",
+    "messenger-typing.test.ts > typing indicator (#2324) > refreshes until the first text, then stops",
+    "messenger-typing.test.ts > typing indicator (#2324) > still posts the reply when the first typing request never settles",
+    "messenger-typing.test.ts > typing indicator (#2324) > still posts the reply when the refresh typing request never settles",
+    "messenger-typing.test.ts > typing indicator (#2324) > still runs the turn when the typing indicator fails",
+    "messenger-typing.test.ts > typing indicator (#2324) > stops refreshing when the turn fails",
     "messengers.test.ts > telegram messenger provider > classifies Telegram no-op edit errors",
     "messengers.test.ts > telegram messenger provider > requires explicit webhook verification posture",
     "messengers.test.ts > telegram messenger provider > splits long Telegram follow-up text without dropping content",
@@ -916,12 +926,6 @@
     "messengers.test.ts > think messengers core > streamed replies on adapters without native streaming > recovers a reply through its own adapter after another runtime registered its Chat",
     "messengers.test.ts > think messengers core > streams visible text while retaining overflow",
     "messengers.test.ts > think messengers core > surfaces the interrupted apology, not a truncated final reply, when the model turn is interrupted by recovery (#1644)",
-    "messengers.test.ts > think messengers core > typing indicator (#2324) > never overlaps slow typing requests or lets one land after the first post",
-    "messengers.test.ts > think messengers core > typing indicator (#2324) > refreshes until the first text, then stops",
-    "messengers.test.ts > think messengers core > typing indicator (#2324) > still posts the reply when the first typing request never settles",
-    "messengers.test.ts > think messengers core > typing indicator (#2324) > still posts the reply when the refresh typing request never settles",
-    "messengers.test.ts > think messengers core > typing indicator (#2324) > still runs the turn when the typing indicator fails",
-    "messengers.test.ts > think messengers core > typing indicator (#2324) > stops refreshing when the turn fails",
     "nested-agent-tools.test.ts > nested agent-tools (grandparent \u2192 middle \u2192 grandchild) > does not bridge grandchild observation up to the grandparent",
     "nested-agent-tools.test.ts > nested agent-tools (grandparent \u2192 middle \u2192 grandchild) > enforces each nesting level's own maxConcurrentAgentTools independently",
     "nested-agent-tools.test.ts > nested agent-tools (grandparent \u2192 middle \u2192 grandchild) > runs a 3-level chain to completion at every level",

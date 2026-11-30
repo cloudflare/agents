@@ -1104,9 +1104,10 @@ function clientToolThenSlowAnswerModelForTest(delayMs: number): LanguageModel {
  */
 function failingModelForTest(
   model: LanguageModel,
-  options: { inStream: boolean; message: string },
+  options: { inStream: boolean; message: string; error?: () => unknown },
   fails: () => boolean
 ): LanguageModel {
+  const errorOf = () => options.error?.() ?? new Error(options.message);
   const inner = model as unknown as {
     doStream(options: unknown): Promise<{
       stream: ReadableStream<{ type: string }>;
@@ -1116,7 +1117,7 @@ function failingModelForTest(
     ...(model as object),
     async doStream(callOptions: unknown) {
       const fail = fails();
-      if (fail && !options.inStream) throw new Error(options.message);
+      if (fail && !options.inStream) throw errorOf();
       const result = await inner.doStream(callOptions);
       if (!fail) return result;
       const reader = result.stream.getReader();
@@ -1127,7 +1128,7 @@ function failingModelForTest(
             if (sent >= 2) {
               controller.enqueue({
                 type: "error",
-                error: new Error(options.message)
+                error: errorOf()
               } as { type: string });
               controller.close();
               return;
@@ -1381,7 +1382,9 @@ function createMultiChunkMockModel(chunks: string[]): LanguageModel {
 function createInBandErrorMockModel(
   errorText: string,
   textChunks: string[] = [],
-  afterErrorTextChunks: string[] = []
+  afterErrorTextChunks: string[] = [],
+  /** Held after the text chunks, before the error, until released. */
+  hold?: ChunkHoldForTest | null
 ): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -1395,7 +1398,7 @@ function createInBandErrorMockModel(
       _mockCallCount++;
       const callId = _mockCallCount;
       const stream = new ReadableStream({
-        start(controller) {
+        async start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
           if (textChunks.length > 0) {
             controller.enqueue({ type: "text-start", id: `t-${callId}` });
@@ -1406,6 +1409,10 @@ function createInBandErrorMockModel(
                 delta: chunk
               });
             }
+          }
+          if (hold) {
+            hold.reached = true;
+            await hold.released;
           }
           controller.enqueue({ type: "error", error: new Error(errorText) });
           if (afterErrorTextChunks.length > 0) {
@@ -1965,6 +1972,13 @@ export class ThinkTestAgent extends Think {
     const calls =
       (this.ctx.storage.kv.get<number>(RECOVERY_CALLS_KEY) ?? 0) + 1;
     this.ctx.storage.kv.put(RECOVERY_CALLS_KEY, calls);
+    // A test can hold this hook until it lets it go.
+    const latch = this._recoveryLatchForTest;
+    if (latch) {
+      this._recoveryLatchForTest = null;
+      latch.held = true;
+      await latch.released;
+    }
     // A test can hold this hook once, to cut the recovery attempt there.
     if (this.ctx.storage.kv.get<boolean>(RECOVERY_GATE_KEY)) {
       this.ctx.storage.kv.delete(RECOVERY_GATE_KEY);
@@ -1981,6 +1995,72 @@ export class ThinkTestAgent extends Think {
       this.ctx.storage.kv.get<ChatRecoveryOptions>(RECOVERY_ANSWER_KEY) ??
       {}
     );
+  }
+
+  private _recoveryLatchForTest: {
+    held: boolean;
+    released: Promise<void>;
+    release: () => void;
+  } | null = null;
+
+  /**
+   * An agent-tool run whose model stalls, stopped by its request while its
+   * recovery waits in onChatRecovery; then the recovery is let go. Public
+   * API only: `startAgentToolRun`, `inspectAgentToolRun` for the run's
+   * request id, and the stop `how` names.
+   */
+  async stopStalledAgentToolRunWhileRecoveringForTest(
+    how: "cancelChat" | "abortRequest" | "abortAllRequests"
+  ): Promise<{
+    status: string | undefined;
+    error: string | undefined;
+    modelCallsAfterStop: number;
+  }> {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const latch = { held: false, released, release };
+    this._recoveryLatchForTest = latch;
+    this._modelStallForTest = { afterParts: 2, calls: 1 };
+    this.chatStreamStallTimeoutMs = 50;
+    const runId = crypto.randomUUID();
+    try {
+      await this.startAgentToolRun("stall, then get stopped", { runId });
+      const deadline = Date.now() + 10_000;
+      while (!latch.held && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      if (!latch.held) throw new Error("the recovery never asked");
+      const requestId = (await this.inspectAgentToolRun(runId))?.requestId;
+      if (!requestId) throw new Error("the run has no request id");
+      const callsAtStop = this._modelPromptsForTest.length;
+      if (how === "cancelChat") this.cancelChat(requestId, "stopped");
+      else if (how === "abortRequest") this.abortRequest(requestId, "stopped");
+      else this.abortAllRequests();
+      latch.release();
+      let inspection = await this.inspectAgentToolRun(runId);
+      while (
+        inspection?.status !== "completed" &&
+        inspection?.status !== "error" &&
+        inspection?.status !== "aborted" &&
+        Date.now() < deadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inspection = await this.inspectAgentToolRun(runId);
+      }
+      await this.waitUntilStable({ timeout: 5000 });
+      return {
+        status: inspection?.status,
+        error: inspection?.error,
+        modelCallsAfterStop: this._modelPromptsForTest.length - callsAtStop
+      };
+    } finally {
+      latch.release();
+      this._recoveryLatchForTest = null;
+      this._modelStallForTest = null;
+      this.chatStreamStallTimeoutMs = 0;
+    }
   }
 
   override onChatError(error: unknown): unknown {
@@ -2779,14 +2859,7 @@ export class ThinkTestAgent extends Think {
       await this.startAgentToolRun("answer, then a follow-up follows", {
         runId
       });
-      const runs = this["_agentToolRuns"];
       const deadline = Date.now() + 8000;
-      while (runs.isLive(runId) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      if (recoveryWorkCountForTest(this, "_chatRecoveryContinue") > 0) {
-        await runRecoveryWorkForTest(this, "_chatRecoveryContinue");
-      }
       let inspection = await this.inspectAgentToolRun(runId);
       while (
         (inspection?.status === "running" || !this._followUpSubmissionId) &&
@@ -2800,13 +2873,13 @@ export class ThinkTestAgent extends Think {
             timeoutMs: 5000
           })
         : null;
-      const row = runs.store.read(runId);
+      // The run's request, as its parent reads it.
       return {
         status: inspection?.status,
         followUp: followUp?.status ?? "never ran",
         rowIsFollowUp:
           followUp?.requestId !== undefined &&
-          row?.requestId === followUp.requestId
+          inspection?.requestId === followUp.requestId
       };
     } finally {
       this._stallAfterChunks = null;
@@ -5911,31 +5984,70 @@ export class ThinkTestAgent extends Think {
    * chat() runs. Returns what the caller was told; read the transcript and
    * the model's calls afterwards.
    */
-  async chatWithClassifiedErrorForTest(options: {
+  async chatWithClassifiedErrorForTest(
+    options: Parameters<ThinkTestAgent["armClassifiedErrorForTest"]>[0]
+  ): Promise<TestChatResult> {
+    await this.armClassifiedErrorForTest(options);
+    return this.testChat("trigger a classified error");
+  }
+
+  /**
+   * The next model call fails (before its stream opens, or in it), and
+   * `classifyChatError` gives `classification`, recording the name of each
+   * error it is asked about. A `providerError` fails with the provider's
+   * error object (`AI_APICallError`, that status) instead of a plain error.
+   */
+  async armClassifiedErrorForTest(options: {
     classification: ChatErrorClassification | undefined;
     inStream: boolean;
     message?: string;
-  }): Promise<TestChatResult> {
+    providerError?: { statusCode: number };
+    overflowRecovery?: boolean;
+  }): Promise<void> {
+    const message = options.message ?? "upstream connection reset";
+    const provider = options.providerError;
     this._classifiedErrorForTest = {
       failures: 1,
       calls: 0,
       inStream: options.inStream,
-      message: options.message ?? "upstream connection reset"
+      message,
+      ...(provider && {
+        error: () =>
+          Object.assign(new Error(message), {
+            name: "AI_APICallError",
+            statusCode: provider.statusCode,
+            isRetryable: provider.statusCode >= 500
+          })
+      })
     };
-    this.classifyChatError = () => options.classification;
-    return this.testChat("trigger a classified error");
+    this._classifiedNamesForTest = [];
+    this.classifyChatError = (error: unknown) => {
+      this._classifiedNamesForTest.push(
+        error instanceof Error ? error.name : typeof error
+      );
+      return options.classification;
+    };
+    if (options.overflowRecovery) this.contextOverflow = { reactive: true };
   }
 
-  /** Model calls made since {@link chatWithClassifiedErrorForTest}. */
+  /** Model calls made since {@link armClassifiedErrorForTest}. */
   async classifiedErrorModelCallsForTest(): Promise<number> {
     return this._classifiedErrorForTest?.calls ?? 0;
   }
+
+  /** The names of the errors classifyChatError was asked about. */
+  async classifiedErrorNamesForTest(): Promise<string[]> {
+    return this._classifiedNamesForTest;
+  }
+
+  private _classifiedNamesForTest: string[] = [];
 
   private _classifiedErrorForTest: {
     failures: number;
     calls: number;
     inStream: boolean;
     message: string;
+    error?: () => unknown;
   } | null = null;
 
   async testChatWithTransientErrorForTest(
@@ -11830,7 +11942,44 @@ export class ThinkProgrammaticTestAgent extends Think {
     };
   }
 
+  /** When set, the next model call fails; the app classifies it transient. */
+  private _transientFailureForTest: { left: number; calls: number } | null =
+    null;
+
+  /**
+   * The next model call fails in its stream with `message`, and the app's
+   * `classifyChatError` calls it transient. Read the model's calls with
+   * {@link transientFailureModelCallsForTest}.
+   */
+  async failNextModelCallTransientlyForTest(message: string): Promise<void> {
+    this._transientFailureForTest = { left: 1, calls: 0 };
+    this._transientFailureMessageForTest = message;
+    this.classifyChatError = () => "transient";
+  }
+
+  private _transientFailureMessageForTest = "";
+
+  async transientFailureModelCallsForTest(): Promise<number> {
+    return this._transientFailureForTest?.calls ?? 0;
+  }
+
   override getModel(): LanguageModel {
+    const model = this._programmaticModelForTest();
+    const failing = this._transientFailureForTest;
+    if (!failing) return model;
+    return failingModelForTest(
+      model,
+      { inStream: true, message: this._transientFailureMessageForTest },
+      () => {
+        failing.calls++;
+        if (failing.left <= 0) return false;
+        failing.left--;
+        return true;
+      }
+    );
+  }
+
+  private _programmaticModelForTest(): LanguageModel {
     const toolModel = this._recoveryToolModelForTest();
     if (toolModel) {
       const model = createToolCallingMockModel();
@@ -11872,7 +12021,9 @@ export class ThinkProgrammaticTestAgent extends Think {
     if (this._inBandErrorResponse) {
       return createInBandErrorMockModel(
         this._inBandErrorResponse.errorText,
-        this._inBandErrorResponse.textChunks
+        this._inBandErrorResponse.textChunks,
+        [],
+        this._chunkHold
       );
     }
     if (this._finalAnswerResponse !== undefined) {
@@ -17403,6 +17554,60 @@ export class ThinkOnStartHydrationFailureAgent extends Think {
 // long-lived session.
 
 export class ThinkWindowedHydrationAgent extends Think {
+  /**
+   * The socket successors' seam: when a test has asked for it, the next
+   * reconciliation is handed to the test, which sends `incoming` as a
+   * client's chat request; the fixture goes on once the test says the
+   * request ended. Otherwise the class's own reconciliation runs.
+   */
+  private _deliverOverSocket: {
+    incoming?: UIMessage[];
+    delivered?: () => void;
+  } | null = null;
+
+  private async _reconcileOrDeliverForTest(
+    incoming: UIMessage[],
+    options: {
+      requestId: string;
+      isRegeneration: boolean;
+      isCurrent: () => boolean;
+    }
+  ): Promise<void> {
+    const socket = this._deliverOverSocket;
+    if (socket) {
+      await new Promise<void>((resolve) => {
+        socket.incoming = incoming;
+        socket.delivered = resolve;
+      });
+      this._deliverOverSocket = null;
+      await this.syncMessagesFromStorage();
+      return;
+    }
+    await (
+      this as unknown as {
+        _reconcileAndPersistIncoming(
+          messages: UIMessage[],
+          opts: typeof options
+        ): Promise<unknown>;
+      }
+    )._reconcileAndPersistIncoming(incoming, options);
+  }
+
+  /** Hand the next reconciliation to the test, to send over a socket. */
+  async deliverNextReconcileOverSocketForTest(): Promise<void> {
+    this._deliverOverSocket = {};
+  }
+
+  /** The messages the fixture wants sent, once it has built them. */
+  async incomingToSendForTest(): Promise<UIMessage[] | null> {
+    return this._deliverOverSocket?.incoming ?? null;
+  }
+
+  /** The test sent them, and the request ended. */
+  async incomingSentForTest(): Promise<void> {
+    this._deliverOverSocket?.delivered?.();
+  }
+
   // ~30KB per message, 10 messages ≈ 300KB stored; budget 64KB → only the
   // most recent couple of messages fit the hydration window.
   override hydrationByteBudget = 64 * 1024;
@@ -17553,17 +17758,7 @@ export class ThinkWindowedHydrationAgent extends Think {
       await this.session.updateMessage(reply);
       copies.push({ ...reply, id: `copy-${id}` });
     }
-    const host = this as unknown as {
-      _reconcileAndPersistIncoming(
-        messages: UIMessage[],
-        options: {
-          requestId: string;
-          isRegeneration: boolean;
-          isCurrent: () => boolean;
-        }
-      ): Promise<unknown>;
-    };
-    await host._reconcileAndPersistIncoming(
+    await this._reconcileOrDeliverForTest(
       [
         ...copies,
         ...this.messages,
@@ -17590,17 +17785,7 @@ export class ThinkWindowedHydrationAgent extends Think {
    */
   async reconcileOnLongPathForTest(): Promise<string | null> {
     const oldest = await this.session.getMessage("m1");
-    const host = this as unknown as {
-      _reconcileAndPersistIncoming(
-        messages: UIMessage[],
-        options: {
-          requestId: string;
-          isRegeneration: boolean;
-          isCurrent: () => boolean;
-        }
-      ): Promise<unknown>;
-    };
-    await host._reconcileAndPersistIncoming(
+    await this._reconcileOrDeliverForTest(
       [
         oldest,
         {
@@ -17624,17 +17809,7 @@ export class ThinkWindowedHydrationAgent extends Think {
     older: UIMessage[],
     requestId: string
   ): Promise<void> {
-    const host = this as unknown as {
-      _reconcileAndPersistIncoming(
-        messages: UIMessage[],
-        options: {
-          requestId: string;
-          isRegeneration: boolean;
-          isCurrent: () => boolean;
-        }
-      ): Promise<unknown>;
-    };
-    await host._reconcileAndPersistIncoming(
+    await this._reconcileOrDeliverForTest(
       [
         ...older,
         ...this.messages,
@@ -17746,17 +17921,7 @@ export class ThinkWindowedHydrationAgent extends Think {
         parts: [{ type: "text", text: "next question" }]
       }
     ] as unknown as UIMessage[];
-    const host = this as unknown as {
-      _reconcileAndPersistIncoming(
-        messages: UIMessage[],
-        options: {
-          requestId: string;
-          isRegeneration: boolean;
-          isCurrent: () => boolean;
-        }
-      ): Promise<unknown>;
-    };
-    await host._reconcileAndPersistIncoming(incoming, {
+    await this._reconcileOrDeliverForTest(incoming, {
       requestId: "hidden-tool-result",
       isRegeneration: false,
       isCurrent: () => true
@@ -17785,17 +17950,7 @@ export class ThinkWindowedHydrationAgent extends Think {
         parts: [{ type: "text", text: "next question" }]
       }
     ] as UIMessage[];
-    const host = this as unknown as {
-      _reconcileAndPersistIncoming(
-        messages: UIMessage[],
-        options: {
-          requestId: string;
-          isRegeneration: boolean;
-          isCurrent: () => boolean;
-        }
-      ): Promise<unknown>;
-    };
-    await host._reconcileAndPersistIncoming(incoming, {
+    await this._reconcileOrDeliverForTest(incoming, {
       requestId: "optimistic-copy",
       isRegeneration: false,
       isCurrent: () => true
@@ -17818,17 +17973,7 @@ export class ThinkWindowedHydrationAgent extends Think {
         parts: [{ type: "text", text: "next question" }]
       }
     ] as UIMessage[];
-    const host = this as unknown as {
-      _reconcileAndPersistIncoming(
-        messages: UIMessage[],
-        options: {
-          requestId: string;
-          isRegeneration: boolean;
-          isCurrent: () => boolean;
-        }
-      ): Promise<unknown>;
-    };
-    await host._reconcileAndPersistIncoming(incoming, {
+    await this._reconcileOrDeliverForTest(incoming, {
       requestId: "reconcile-test",
       isRegeneration: false,
       isCurrent: () => true
@@ -18100,6 +18245,68 @@ export class ThinkMediaEvictionAgent extends Think {
         ]
       } as UIMessage);
     }
+  }
+
+  /**
+   * Media an append ages while a pass the agent queued on its own is
+   * running, through public steps only: the pass is held open once it has
+   * read its candidates (the session's stored-path read), the appends land,
+   * then it goes on.
+   * Seeds two aged media rows (their last append queues the pass), then a
+   * third media message and the fillers that age it. Returns the ids every
+   * pass together must evict.
+   */
+  async ageMediaWhileAPassRunsForTest(): Promise<string[]> {
+    this.mediaEviction = { keepRecentMessages: 2, minPartBytes: 10_000 };
+    const session = this.session as unknown as {
+      internal_storedPathRows: (
+        options: Record<string, unknown>
+      ) => Promise<unknown>;
+    };
+    const rows = session.internal_storedPathRows.bind(session);
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered = () => {};
+    const held = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let holding = true;
+    // Held after the pass has read its candidates (its first measured
+    // page), so it cannot see what the appends below add.
+    session.internal_storedPathRows = async (options) => {
+      const page = await rows(options);
+      if (holding && options.measure) {
+        holding = false;
+        entered();
+        await gate;
+      }
+      return page;
+    };
+    await this.seedMediaHistoryForTest("h");
+    await held;
+    await this.appendMessageToHistory({
+      id: "h-late",
+      role: "user",
+      parts: [
+        { type: "text", text: "one more" },
+        {
+          type: "file",
+          mediaType: "image/png",
+          url: `data:image/png;base64,${"C".repeat(BIG_MEDIA_CHARS)}`
+        }
+      ]
+    } as UIMessage);
+    for (let i = 0; i < 4; i++) {
+      await this.appendMessageToHistory({
+        id: `h-late-${i}`,
+        role: i % 2 === 0 ? "assistant" : "user",
+        parts: [{ type: "text", text: `late ${i}` }]
+      } as UIMessage);
+    }
+    release();
+    return ["h0", "h1", "h-late"];
   }
 
   /**

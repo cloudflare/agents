@@ -153,11 +153,7 @@ export function registerMessengerReplies(
   storage: DurableObjectStorage,
   runtime: () => MessengerReplyRuntime | undefined
 ): void {
-  registerDeliverySink(
-    tasks,
-    MESSENGER_REPLY_SINK,
-    messengerReplySink(runtime)
-  );
+  registerMessengerReplySink(tasks, runtime);
 
   // TEMPORARY: remove in the next minor after this ships.
   tasks.register(RELEASED_REPLY_DEFINITION, async (_input, step) => {
@@ -191,6 +187,23 @@ export function registerMessengerReplies(
     }
     await storage.delete(key);
   });
+}
+
+/**
+ * Register the sink each reply runs on (`sendMessengerReply`), without the
+ * runs think@0.24.0 left.
+ *
+ * @internal
+ */
+export function registerMessengerReplySink(
+  tasks: Tasks,
+  runtime: () => MessengerReplyRuntime | undefined
+): void {
+  registerDeliverySink(
+    tasks,
+    MESSENGER_REPLY_SINK,
+    messengerReplySink(runtime)
+  );
 }
 
 /**

@@ -14,3 +14,4 @@ Experimental harnesses and Channels.
 - Channels: a response cut off while a tool's input was still arriving is replaced by its rerun, not posted as cut off.
 - `ThinkHarness` takes shipped extensions through its `extensions` option. The first is Code Mode, `codemode()` from the new experimental entry `agents/harness/think/extensions`: the model writes one script, and the other tools become functions it calls, each a recorded step with the tool hooks and approvals. `CodemodeSandbox` and `sandboxExecutor` run the scripts in their own Durable Object.
 - A `ThinkHarness` tool whose `execute` resolves to an async iterable, rather than returning one, no longer reports progress: its last value is the result, as in the AI SDK.
+- `ThinkChat` sends its frames to a sub-agent's tabs; it dropped them, because a bridged connection has no `readyState`.

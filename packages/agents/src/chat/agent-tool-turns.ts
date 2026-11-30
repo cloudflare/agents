@@ -249,6 +249,22 @@ export function inspectAgentToolTurn(
 }
 
 /**
+ * How many of turn `id`'s first chunks a recovery declined to keep: kept on
+ * the run once it settled, on its checkpoint while it runs.
+ */
+function discardedOf(deps: ChatDeps, id: string): number {
+  return (
+    ((
+      deps.tasks.peek(id)?.metadata?.agentTool as
+        | { discarded?: unknown }
+        | undefined
+    )?.discarded as number | undefined) ??
+    deps.tasks.checkpointOf<number>(id, "chat:discarded") ??
+    0
+  );
+}
+
+/**
  * Run `runId`'s chunks after `afterSequence`. While the run is live they
  * are its stream's, numbered by their place in it. Once it settled the
  * cutover dropped the stream: the stored reply's chunks, numbered from 0.
@@ -266,15 +282,10 @@ export async function agentToolTurnChunks(
   // What this isolate buffered is written first.
   deps.streams.__DO_NOT_USE_WILL_BREAK__sync().flush(streamId);
   // What a recovery declined to keep is not replayed (the positions stay).
-  const discarded =
-    ((
-      deps.tasks.peek(id)?.metadata?.agentTool as
-        | { discarded?: unknown }
-        | undefined
-    )?.discarded as number | undefined) ??
-    deps.tasks.checkpointOf<number>(id, "chat:discarded") ??
-    0;
-  const from = Math.max((options?.afterSequence ?? -1) + 1, discarded);
+  const from = Math.max(
+    (options?.afterSequence ?? -1) + 1,
+    discardedOf(deps, id)
+  );
   const chunks: AgentToolStoredChunk[] = [];
   let bytes = 0;
   const stop = new AbortController();
@@ -329,8 +340,13 @@ export async function tailAgentToolTurn(
   let reader: AsyncGenerator<{ seq: number; chunk: unknown }[]> | undefined;
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
+      // What a recovery declined to keep is left out here too, for a
+      // parent whose place is before it.
       reader ??= deps.streams.readBatches(streamId, {
-        from: (options.afterSequence ?? -1) + 1,
+        from: Math.max(
+          (options.afterSequence ?? -1) + 1,
+          discardedOf(deps, agentToolTurnId(runId))
+        ),
         signal
       }) as AsyncGenerator<{ seq: number; chunk: unknown }[]>;
       try {

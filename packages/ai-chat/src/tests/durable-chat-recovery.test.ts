@@ -16,6 +16,11 @@ function seenFrames(ws: WebSocket): unknown[] {
 }
 
 interface ChatRecoveryTestStub {
+  sealCutOffTurnForTest(requestId: string): Promise<{
+    exhausted: string[];
+    run: string | null;
+    responses: Array<{ requestId: string; status: string; parts: number }>;
+  }>;
   setRecoveryOverride(options: {
     persist?: boolean;
     continue?: boolean;
@@ -1203,6 +1208,45 @@ describe("onChatRecovery", () => {
     expect(await agentStub.openChatTurnRunsForTest()).toBe(0);
   });
 
+  it("answers the latest question when an earlier version stored later questions behind the cut-off turn's own (F33)", async () => {
+    const room = crypto.randomUUID();
+    const agentStub = await getTestAgent(room);
+
+    // An earlier version stored the questions of submits it superseded or
+    // merged before their turn ran (`latest`, `merge`, `debounce`), and
+    // kept its queue in memory: after the upgrade the cut-off turn's
+    // question is followed by them, and nothing else answers them.
+    await agentStub.persistMessages([
+      { id: "u-1", role: "user", parts: [{ type: "text", text: "One" }] },
+      { id: "u-2", role: "user", parts: [{ type: "text", text: "Two" }] },
+      { id: "u-3", role: "user", parts: [{ type: "text", text: "Three" }] }
+    ] as ChatMessage[]);
+    await agentStub.insertInterruptedFiber("__cf_internal_chat_turn:req-f33", {
+      __cfAIChatFiberSnapshot: {
+        kind: "ai-chat-turn",
+        version: 1,
+        requestId: "req-f33",
+        continuation: false,
+        latestMessageId: "u-1",
+        latestMessageRole: "user",
+        latestUserMessageId: "u-1",
+        startedAt: Date.now()
+      }
+    });
+    await agentStub.triggerFiberRecovery();
+    await agentStub.waitForIdleForTest();
+
+    // One reply, after the last question.
+    expect(await agentStub.getOnChatMessageCallCount()).toBe(1);
+    const stored = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    expect(stored.map((message) => message.role)).toEqual([
+      "user",
+      "user",
+      "user",
+      "assistant"
+    ]);
+  });
+
   it("should retry a pre-stream interrupted user turn by default", async () => {
     const room = crypto.randomUUID();
     const agentStub = await getTestAgent(room);
@@ -2151,6 +2195,34 @@ describe("platform-transient reader errors (#1964)", () => {
       unsubscribe();
     }
   }, 15_000);
+
+  it("gives up a turn the memory-limit breaker seals: onExhausted with out_of_memory, the event, one error end", async () => {
+    const room = `sealed-${crypto.randomUUID()}`;
+    const agentStub = await getTestAgent(room);
+    const events: Array<{ type: string; reason?: unknown }> = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.name === room && event.type.startsWith("chat:recovery:")) {
+        events.push({
+          type: event.type,
+          reason: (event.payload as { reason?: unknown }).reason
+        });
+      }
+    });
+    try {
+      const left = await agentStub.sealCutOffTurnForTest("sealed-1");
+      expect(left.exhausted).toEqual(["out_of_memory"]);
+      expect(events).toEqual([
+        { type: "chat:recovery:exhausted", reason: "out_of_memory" }
+      ]);
+      // The app hears of the end once, and Tasks has failed the run.
+      expect(left.responses).toEqual([
+        { requestId: "sealed-1", status: "error", parts: 0 }
+      ]);
+      expect(left.run).toBe("error");
+    } finally {
+      unsubscribe();
+    }
+  });
 
   it("completes after two transient failures in a row, and says the recovery completed", async () => {
     const room = `transient-chain-${crypto.randomUUID()}`;

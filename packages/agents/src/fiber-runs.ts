@@ -806,6 +806,40 @@ async function waitForFiber(
 
 const LEGACY_SCHEMA_KEY = "cf_agents:fibers_schema_version";
 const LEGACY_FACET_INDEX = "cf_agents_facet_runs";
+const LEGACY_RUNS = "cf_agents_runs";
+
+/**
+ * @internal Whether a release from before fibers ran on Tasks still holds
+ * an unsettled fiber named `name` in its own table (this start has not
+ * carried that table forward yet). For a host whose start reads what such
+ * a fiber owns before the carry runs.
+ */
+export function legacyFiberOpen(
+  storage: DurableObjectStorage,
+  name: string
+): boolean {
+  if (!legacyTables(storage).has(LEGACY_RUNS)) return false;
+  return storage.sql
+    .exec(`SELECT * FROM ${LEGACY_RUNS} WHERE name = ? LIMIT 1`, name)
+    .toArray()
+    .some((row) => (row.completed_at ?? null) === null);
+}
+
+/**
+ * @internal What such an unsettled fiber stashed, as its carry would read
+ * it. For a host whose start hands it on before the carry runs.
+ */
+export function legacyFiberSnapshot(
+  storage: DurableObjectStorage,
+  name: string
+): TaskJson | undefined {
+  if (!legacyTables(storage).has(LEGACY_RUNS)) return undefined;
+  const row = storage.sql
+    .exec(`SELECT * FROM ${LEGACY_RUNS} WHERE name = ? LIMIT 1`, name)
+    .toArray()
+    .find((found) => (found.completed_at ?? null) === null);
+  return row ? parseJson((row.snapshot as string | null) ?? null) : undefined;
+}
 
 /** Which of the old fiber tables exist, in one read of the schema. */
 function legacyTables(storage: DurableObjectStorage): Set<string> {
@@ -864,7 +898,7 @@ export async function importLegacyFibers(
     await moveLegacyFacetWakes(storage, lifecycle);
     discard(LEGACY_FACET_INDEX);
   }
-  const hasRuns = tables.has("cf_agents_runs");
+  const hasRuns = tables.has(LEGACY_RUNS);
   const hasLedger = tables.has("cf_agents_fibers");
   if (!hasRuns && !hasLedger) return;
   const runs = hasRuns
@@ -930,7 +964,7 @@ export async function importLegacyFibers(
     });
   }
 
-  if (hasRuns) discard("cf_agents_runs");
+  if (hasRuns) discard(LEGACY_RUNS);
   if (hasLedger) discard("cf_agents_fibers");
   storage.kv.delete(LEGACY_SCHEMA_KEY);
 }

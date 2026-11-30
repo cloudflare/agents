@@ -625,28 +625,11 @@ export class ThinkMessengerRuntime {
     definition: NormalizedMessengerDefinition,
     value: unknown
   ): ChatThread {
-    if (value === undefined) {
-      throw new Error(
-        "Messenger recovery snapshot is missing chat object data"
-      );
-    }
-    const chat = (this.chat ??= this.createChat());
-    const json = JSON.parse(JSON.stringify(value)) as SerializedThread;
-    // Bound explicitly: a lazy thread resolves its adapter from the
-    // module-global Chat singleton on first use, which another runtime in
-    // this isolate can replace while recovery awaits.
-    return new ThreadImpl({
-      adapter: definition.adapter,
-      stateAdapter: chat.getState(),
-      channelId: json.channelId,
-      channelVisibility: json.channelVisibility,
-      currentMessage: json.currentMessage
-        ? Message.fromJSON(json.currentMessage)
-        : undefined,
-      fallbackStreamingPlaceholderText: FALLBACK_STREAMING_PLACEHOLDER_TEXT,
-      id: json.id,
-      isDM: json.isDM
-    });
+    return reviveMessengerThread(
+      (this.chat ??= this.createChat()),
+      definition,
+      value
+    );
   }
 }
 
@@ -897,6 +880,40 @@ export function normalizeMessengers(
   }
 
   return normalized;
+}
+
+/**
+ * `ThreadImpl.fromJSON` (what `chat.reviver()` calls) builds the thread
+ * without the Chat's streaming config, so a recovered reply would fall back to
+ * the `"..."` placeholder, and `chat.thread(id)` has no current message to
+ * stream against. Rebuild a reply's thread from its JSON with that config.
+ *
+ * @internal
+ */
+export function reviveMessengerThread(
+  chat: Chat<Record<string, Adapter>>,
+  definition: NormalizedMessengerDefinition,
+  value: unknown
+): ChatThread {
+  if (value === undefined) {
+    throw new Error("Messenger recovery snapshot is missing chat object data");
+  }
+  const json = JSON.parse(JSON.stringify(value)) as SerializedThread;
+  // Bound explicitly: a lazy thread resolves its adapter from the
+  // module-global Chat singleton on first use, which another runtime in
+  // this isolate can replace while recovery awaits.
+  return new ThreadImpl({
+    adapter: definition.adapter,
+    stateAdapter: chat.getState(),
+    channelId: json.channelId,
+    channelVisibility: json.channelVisibility,
+    currentMessage: json.currentMessage
+      ? Message.fromJSON(json.currentMessage)
+      : undefined,
+    fallbackStreamingPlaceholderText: FALLBACK_STREAMING_PLACEHOLDER_TEXT,
+    id: json.id,
+    isDM: json.isDM
+  });
 }
 
 export function defaultConversationName(event: MessengerEvent): string {

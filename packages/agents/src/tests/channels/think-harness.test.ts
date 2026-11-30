@@ -158,11 +158,13 @@ describe("ThinkHarness served through Channels", () => {
 
   it("queues a message sent while a turn runs", async () => {
     const stub = agent();
-    await stub.setScript([{ text: "first", delayMs: 20 }, { text: "second" }]);
+    // The first turn is held until the second is seen queued behind it.
+    await stub.setScript([{ text: "first", held: true }, { text: "second" }]);
     const alice = await connect(stub);
     alice.send(message("e1", "one"));
     alice.send(message("e2", "two"));
     await alice.until(turnFrame("e2", (turn) => turn.status === "queued"));
+    await stub.release();
     await alice.until(settled("e1"));
     const second = await alice.until(settled("e2"));
     expect(second.turn).toMatchObject({ outcome: "completed" });
