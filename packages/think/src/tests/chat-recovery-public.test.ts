@@ -207,6 +207,14 @@ describe("chat recovery, through public behaviour", () => {
     expect(result.recoveryCalls).toMatchObject([
       { attempt: 1, partialText: "" }
     ]);
+    // Whatever kind the hook was told, the question is asked again: the
+    // model's next request ends in it and holds no reply to continue.
+    const prompts = await agent.getModelPromptsForTest();
+    expect(prompts.length).toBeGreaterThanOrEqual(2);
+    const again = prompts.at(-1) ?? [];
+    expect(again.at(-1)).toMatch(/^user: /);
+    expect(again.filter((line) => line.startsWith("assistant: "))).toEqual([]);
+    expect(again.join("\n")).not.toContain("think_final_answer");
     // One answer, and the internal call is in no stored message.
     const messages = (await agent.getMessages()) as Stored[];
     expect(messages.map((message) => message.role)).toEqual([
