@@ -2754,6 +2754,61 @@ describe("Think — auto-continuation", () => {
     expect(result.stable).toBe(false);
   });
 
+  // #1650 through public steps: a tool answer's continuation is held before
+  // it streams, and the agent is asked whether it is stable.
+  it("is not stable while a tool answer's continuation waits to start, and is once it has run (#1650)", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    await agent.setTextOnlyMode(true);
+    await agent.persistToolCallMessage([
+      makeUserMessage("use a tool"),
+      {
+        id: "assistant-stable-held",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-client_action",
+            toolCallId: "tc-held",
+            toolName: "client_action",
+            state: "input-available",
+            input: { action: "one" }
+          }
+        ]
+      } as unknown as UIMessage
+    ]);
+    await agent.clearResponseLog();
+    await agent.holdContinuationStartForTest();
+
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId: "tc-held",
+        toolName: "client_action",
+        output: "done",
+        autoContinue: true
+      })
+    );
+    await waitUntil(() => agent.isContinuationStartHeldForTest(), 8000);
+
+    // The answer is stored and no decision is pending: only the continuation
+    // that has yet to run keeps the agent from being stable.
+    const messages = (await agent.getMessages()) as UIMessage[];
+    expect(
+      messages[1].parts.every(
+        (part) => "state" in part && part.state === "output-available"
+      )
+    ).toBe(true);
+    expect(await agent.waitUntilStableForTest({ timeout: 250 })).toBe(false);
+
+    await agent.releaseContinuationStartForTest();
+    expect(await agent.waitUntilStableForTest({ timeout: 15_000 })).toBe(true);
+    const log = (await agent.getResponseLog()) as ChatResponseResult[];
+    expect(log.filter((entry) => entry.continuation)).toHaveLength(1);
+    await closeWS(ws);
+  });
+
   it("continues when an errored sibling (autoContinue:false) completes the batch (#1650)", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);

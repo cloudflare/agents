@@ -355,5 +355,14 @@
       "file": "client-tools.test.ts",
       "test": "Think — messageConcurrency > a saveMessages call made after a request that waits its turn runs with that request's body"
     }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — auto-continuation > waitUntilStable does not report stable while an auto-continuation is armed (#1650)",
+    "reason": "seeds the class's private continuation state (`_turns.continuation.pending`, its barrier) through `testWaitUntilStableHoldsForArmedContinuation`; the successor holds a real tool answer's continuation in `beforeTurn` and asks `waitUntilStable` before and after it runs",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — auto-continuation > is not stable while a tool answer's continuation waits to start, and is once it has run (#1650)"
+    }
   }
 ]
