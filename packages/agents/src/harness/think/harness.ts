@@ -1472,6 +1472,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const runId = turn.dispatched
       ? turn.operationId
       : runIdOf(session, turn.operationId);
+    const busy =
+      this.#tasks.peekList({
+        definition: DEFINITIONS,
+        lane: laneOf(session),
+        status: ["pending", "running"],
+        results: false,
+        limit: 1
+      }).length > 0;
     const imported = await this.#tasks.importRun({
       runId,
       definition: turn.submission
@@ -1484,7 +1492,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         metadata: turn.submission.metadata
       }),
       // Running: Tasks runs it again as an attempt after an interruption.
-      status: "running",
+      // Behind another operation of the session (a turn carried after its
+      // host started), it waits its turn as a run waiting to be tried
+      // again: a run written as running there would never be taken up.
+      status: busy ? "pending" : "running",
       attempt: 1,
       // A dispatch run's input is the turn definition's: a server turn that
       // continues, in this session.

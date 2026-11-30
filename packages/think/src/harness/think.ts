@@ -1718,9 +1718,14 @@ export class Think<
     // has nothing more to give.
     const kv = this.ctx.storage.kv;
     const carried = RELEASED_FIBER_SUBMISSION_PREFIX + requestId;
-    if (kv.get(carried) !== undefined) {
-      kv.delete(carried);
-    } else {
+    const submissionId = kv.get<string>(carried);
+    if (submissionId !== undefined) kv.delete(carried);
+    // The note is written before the submission's operation: when that
+    // import failed there is no operation, and the turn is carried here.
+    if (
+      submissionId === undefined ||
+      !(await this.harness.inspection(this.harness.session().id, submissionId))
+    ) {
       await this.#importReleasedTurn(requestId, {
         persisted: ctx.snapshot,
         createdAt: ctx.createdAt

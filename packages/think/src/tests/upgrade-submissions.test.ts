@@ -98,7 +98,9 @@ describe("Think upgraded over the submissions a release kept", () => {
 
   // The harness-backed Think's: the class marks this submission interrupted
   // though its reply recovers, and drops the table in a sub-agent.
-  it.skipIf(classThink).each(["legacy-fiber", "legacy-fiber-retried"] as const)(
+  it
+    .skipIf(classThink)
+    .each(["legacy-fiber", "legacy-fiber-retried", "carried-fiber"] as const)(
     "in a sub-agent, the running one's turn kept as a fiber carries on as that submission, once, with what it stashed, and the table is emptied, not dropped (%s)",
     async (as) => {
       const name = `submissions-${crypto.randomUUID()}`;
@@ -112,7 +114,7 @@ describe("Think upgraded over the submissions a release kept", () => {
           "kid"
         )) as unknown as {
           leaveReleasedSubmissionsForTest(
-            as: "legacy-fiber" | "legacy-fiber-retried"
+            as: "legacy-fiber" | "legacy-fiber-retried" | "carried-fiber"
           ): Promise<void>;
           recoveriesForTest(): Promise<unknown[]>;
           openFibersForTest(): Promise<number>;
@@ -181,10 +183,60 @@ describe("Think upgraded over the submissions a release kept", () => {
       // One recovery, given what the turn stashed. (The fiber the release's
       // own recovery renamed is the one with a stash in this seed.)
       expect(await (await agent()).recoveriesForTest()).toEqual([
-        as === "legacy-fiber-retried" ? { job: "provider-job-1" } : null
+        as === "legacy-fiber" ? null : { job: "provider-job-1" }
       ]);
       // A sub-agent keeps the release's table, with nothing in it.
       expect(await (await agent()).rowsLeftForTest()).toBe(0);
+    },
+    45_000
+  );
+
+  // The harness-backed Think's (the class has no such carry).
+  it.skipIf(classThink)(
+    "in a sub-agent, a running one whose row cannot be carried still has its fiber's turn recovered, with what it stashed",
+    async () => {
+      const name = `submissions-${crypto.randomUUID()}`;
+      const agent = async () =>
+        (await getSubAgentByName(
+          (await getAgentByName(
+            env.ThinkUpgradeSubmissionsAgent,
+            name
+          )) as never,
+          ThinkUpgradeSubmissionsAgent,
+          "kid"
+        )) as unknown as {
+          leaveReleasedSubmissionsForTest(
+            as: "legacy-fiber-oversized"
+          ): Promise<void>;
+          transcriptForTest(): Promise<string[]>;
+          recoveriesForTest(): Promise<unknown[]>;
+          openFibersForTest(): Promise<number>;
+          submitAndWaitForTest(text: string): Promise<string>;
+        };
+      await (
+        await agent()
+      )
+        .leaveReleasedSubmissionsForTest("legacy-fiber-oversized")
+        .catch(() => {});
+
+      // The barrier: the release's fiber has been taken up, and a
+      // submission sent after it has run.
+      await vi.waitFor(
+        async () => {
+          expect(await (await agent()).openFibersForTest()).toBe(0);
+        },
+        { timeout: 10_000, interval: 100 }
+      );
+      expect(await (await agent()).submitAndWaitForTest("and after")).toBe(
+        "completed"
+      );
+      // Its submission's operation could not be written (its metadata is
+      // over what a run holds), so the fiber's turn is carried on its own,
+      // behind what was already waiting: it is recovered once, with the
+      // stash, and the session's turns go on after it.
+      expect(await (await agent()).recoveriesForTest()).toEqual([
+        { job: "provider-job-1" }
+      ]);
     },
     45_000
   );

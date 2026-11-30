@@ -71,7 +71,12 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
    * running with its turn's run. Then the isolate ends.
    */
   async leaveReleasedSubmissionsForTest(
-    as: "task" | "legacy-fiber" | "legacy-fiber-retried" = "task"
+    as:
+      | "task"
+      | "legacy-fiber"
+      | "legacy-fiber-retried"
+      | "carried-fiber"
+      | "legacy-fiber-oversized" = "task"
   ): Promise<void> {
     const sql = this.ctx.storage.sql;
     sql.exec(`
@@ -200,7 +205,11 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       key: "order-3",
       status: "running",
       text: "a running question",
-      metadata: JSON.stringify({ kind: "live" }),
+      // Over what a run's metadata may hold: this row cannot be carried.
+      metadata:
+        as === "legacy-fiber-oversized"
+          ? JSON.stringify({ kind: "live", blob: "x".repeat(1_950_000) })
+          : JSON.stringify({ kind: "live" }),
       error: null,
       ago: 2_000,
       applied: true,
@@ -208,7 +217,38 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       resultStatus: null,
       messageId: null
     });
-    if (as !== "task") {
+    // What the turn stashed, in the release's envelope (the plain
+    // `legacy-fiber` seed has none).
+    const turnRequest = as === "legacy-fiber-retried" ? "r-retry" : "s-running";
+    const stash =
+      as === "legacy-fiber" || as === "task"
+        ? null
+        : wrapChatFiberSnapshot(
+            "__cfThinkChatFiberSnapshot",
+            createChatFiberSnapshot({
+              kind: "think-chat-turn",
+              requestId: turnRequest,
+              recoveryRootRequestId: "s-running",
+              continuation: false,
+              messages: []
+            }),
+            { job: "provider-job-1" }
+          );
+    if (as === "carried-fiber") {
+      // The fiber as an earlier start of this version carried it: a fiber
+      // run, its snapshot the run's checkpoint.
+      await this.tasks.importRun({
+        runId: "fiber_running",
+        definition: "__cf_fiber",
+        status: "running",
+        attempt: 1,
+        input: { name: `__cf_internal_chat_turn:${turnRequest}` },
+        retain: false,
+        checkpoint: { snapshot: stash as never },
+        createdAt: now - 1_900,
+        startedAt: now - 1_900
+      });
+    } else if (as !== "task") {
       // As think@0.24.0 kept a sub-agent's running turn: a row in that
       // release's fiber table. The host's schema version is put back to
       // the release's, so this version carries the table at the restart.
@@ -225,25 +265,8 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       sql.exec(
         `INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
          VALUES ('fiber-running', ?, ?, ?)`,
-        as === "legacy-fiber-retried"
-          ? "__cf_internal_chat_turn:r-retry"
-          : "__cf_internal_chat_turn:s-running",
-        // What the turn stashed, in the release's envelope.
-        as === "legacy-fiber-retried"
-          ? JSON.stringify(
-              wrapChatFiberSnapshot(
-                "__cfThinkChatFiberSnapshot",
-                createChatFiberSnapshot({
-                  kind: "think-chat-turn",
-                  requestId: "r-retry",
-                  recoveryRootRequestId: "s-running",
-                  continuation: false,
-                  messages: []
-                }),
-                { job: "provider-job-1" }
-              )
-            )
-          : null,
+        `__cf_internal_chat_turn:${turnRequest}`,
+        stash === null ? null : JSON.stringify(stash),
         now - 1_900
       );
       const kv = this.ctx.storage.kv;
