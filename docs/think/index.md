@@ -963,6 +963,7 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 ### Upgrading from 0.24
 
+- **A durable pause is an approval request.** While an action waits for approval, its tool call is stored in the `approval-requested` state. It was stored as `output-available` with a placeholder output (`{ status: "paused", executionId, … }`), and the model was asked once more to write a "waiting for approval" text. That extra model call and its text are gone, and after the approval the reply continues in the same assistant message. A UI that showed the pause from the placeholder output or from that text reads it from the tool call's `approval-requested` state, or from `pendingApprovals()`, which lists it as before.
 - **A continuation after a tool answer or an approval extends the same assistant message.** When a client answers a tool call, or a user approves one, the reply that follows is stored in the assistant message that asked, not in a second one. A UI that counts messages, or keys anything on the id of the message after the tool call, sees one assistant message per reply now; read the parts of that message instead.
 - **A tool that finishes after its tab closed keeps its result.** When the browser tab that started a turn closes while a server tool is running, the tool runs to its end and its result is stored. Before, the call was stored as interrupted (an error), although the tool had run. Code that treated such an error as "the tool did not run" now sees the tool's output.
 
