@@ -523,6 +523,43 @@ describe("Think — tool result application", () => {
     await closeWS(ws);
   });
 
+  it("still takes the tab's answer for a call left waiting on it under the name of a server tool", async () => {
+    // A call an earlier version left for the tab (its client tool had the
+    // name of a server tool, which that version let it shadow): it is not
+    // run by the server now, and the tab's answer still settles it.
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    await agent.setServerApprovalToolMode(true);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    await agent.persistToolCallMessage([
+      makeUserMessage("hello"),
+      makeToolMessage("tc-shadowed", "updateTrigger", "input-available")
+    ]);
+    const before = (await agent.getMessages()) as UIMessage[];
+    const waiting = before.find((m) => m.role === "assistant")!
+      .parts[0] as Record<string, unknown>;
+    expect(waiting.state).toBe("input-available");
+
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId: "tc-shadowed",
+        toolName: "updateTrigger",
+        output: "answered by the tab"
+      })
+    );
+    await handled(agent, MSG_TOOL_RESULT);
+    const messages = (await agent.getMessages()) as UIMessage[];
+    const part = messages.find((m) => m.role === "assistant")!
+      .parts[0] as Record<string, unknown>;
+    expect(part).toMatchObject({
+      state: "output-available",
+      output: "answered by the tab"
+    });
+    await closeWS(ws);
+  });
+
   it("applies to tool in approval-requested state", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);

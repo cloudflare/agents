@@ -2147,6 +2147,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   /** The host the shared chat dispatch runs for, once it has (H2c). */
   #chatHostDeps: ChatHostDeps | undefined;
 
+  /**
+   * The client tool list of each session whose name clashes with a server
+   * tool were last warned about. In memory.
+   */
+  readonly #shadowWarned = new Map<ThinkSessionId, string>();
+
   /** Tools lent to one operation, by run: in memory, gone with a reset. */
   readonly #lentTools = new Map<string, ToolSet>();
 
@@ -5119,15 +5125,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // tool: the server's definition, its execute and its approval policy
     // win on a name clash.
     const merged: ToolSet = { ...tools };
+    // Said once for each list a client declares, not at every turn.
+    const warn = this.#shadowWarned.get(session) !== declared;
     for (const [name, tool] of Object.entries(client)) {
       if (Object.hasOwn(tools, name)) {
-        console.warn(
-          `ThinkHarness ignored a client tool named "${name}": a server tool has that name`
-        );
+        if (warn) {
+          console.warn(
+            `A client tool named "${name}" was ignored: a server tool has that name, and the server tool runs. Rename the client tool.`
+          );
+        }
         continue;
       }
       merged[name] = tool;
     }
+    if (warn && declared !== null) this.#shadowWarned.set(session, declared);
     return {
       tools: merged,
       system,

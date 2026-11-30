@@ -158,6 +158,31 @@ describe("ThinkHarness turns", () => {
     expect(order).toEqual(["onDone", "turn-end"]);
   });
 
+  it("runs the server tool when a client declares a tool of its name, and says so once for each list declared", async () => {
+    const stub = fresh();
+    await stub.captureWarnings();
+    const ask = async (id: string, tools: { name: string }[]) => {
+      const receipt = await stub.submitAsClient(
+        [{ id, role: "user", text: "multiply 2" }],
+        tools
+      );
+      return stub.wait(receipt.operationId);
+    };
+    // The client's `multiply` is a schema only; the server's runs.
+    const first = await ask("q1", [{ name: "multiply" }]);
+    expect(first.status).toBe("done");
+    expect(text(first)).toBe("tool said: 6");
+    // The same list again: nothing more is said.
+    expect((await ask("q2", [{ name: "multiply" }])).status).toBe("done");
+    const clash = (line: string) => line.includes('named "multiply"');
+    expect((await stub.warnings()).filter(clash)).toHaveLength(1);
+    // Another list that clashes is another registration.
+    expect(
+      (await ask("q3", [{ name: "multiply" }, { name: "other" }])).status
+    ).toBe("done");
+    expect((await stub.warnings()).filter(clash)).toHaveLength(2);
+  });
+
   it("streams an answer to a chat() callback", async () => {
     const stub = fresh();
     const { types, end } = await stub.chatCallback("multiply 2");

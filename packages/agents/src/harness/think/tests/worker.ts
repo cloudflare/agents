@@ -1629,6 +1629,23 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return receipt.operationId;
   }
 
+  /** Collect what is warned from now on, in this isolate. */
+  captureWarnings(): void {
+    const seen: string[] = [];
+    this.#warnings = seen;
+    const warn = console.warn.bind(console);
+    console.warn = (...args: unknown[]) => {
+      seen.push(args.map(String).join(" "));
+      warn(...args);
+    };
+  }
+
+  #warnings: string[] = [];
+
+  warnings(): string[] {
+    return this.#warnings;
+  }
+
   /** The chat's request context as stored, or null. */
   async requestContext(): Promise<string | null> {
     await this.harness.session().messages();
