@@ -213,7 +213,12 @@ export class ThinkChat extends LifecycleCapability {
     // the list at once, so it shows the waiting messages as queued.
     // Only a turn that has sent something can be replayed: one that has
     // started and not yet streamed leaves the tab with the list, as before.
-    const streaming = await this.#harness.isStreaming(this.#session);
+    // Turns this class frames itself need the running operation for the
+    // resume offer: it is read once, and says whether anything was sent.
+    const inFlight = this.#turnFrames ? await session.inFlight() : undefined;
+    const streaming = this.#turnFrames
+      ? (inFlight?.chunks.length ?? 0) > 0
+      : await this.#harness.isStreaming(this.#session);
     if (
       !streaming ||
       this.#harness.chatClientView(this.#session, []).queuedMessageIds
@@ -227,8 +232,6 @@ export class ThinkChat extends LifecycleCapability {
         connect: true
       });
     }
-    if (!this.#turnFrames) return;
-    const inFlight = await session.inFlight();
     if (inFlight) this.#offerResume(connection, inFlight.operationId);
   }
 
