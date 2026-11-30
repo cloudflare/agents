@@ -251,8 +251,12 @@ const MAX_OUTPUT_VALUES = 32;
 const CHAT_BASE_CHECKPOINT = "chat:base";
 /** The turn definition's count of stream chunks recovery discarded. */
 const CHAT_DISCARDED_CHECKPOINT = "chat:discarded";
-/** The turn definition's error for a turn it did not continue. */
-const TURN_NOT_CONTINUED = "The turn was interrupted and not continued.";
+/**
+ * What a turn's end says when it was interrupted and the app declined to
+ * continue it: Think's released words, given to the turn definition.
+ */
+const TURN_NOT_CONTINUED =
+  "Submission was interrupted and automatic continuation was declined.";
 const DEFAULT_MAX_STEPS = 10;
 const DEFAULT_MAX_ATTEMPTS = 10;
 const DEFAULT_STALL_TIMEOUT_MS = 120_000;
@@ -2717,6 +2721,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // As Think: the tab that asked gets the stored transcript before
         // its turn's end, with the others.
         transcriptToOrigin: true,
+        notContinuedMessage: TURN_NOT_CONTINUED,
         recovery: {
           ...recovery?.chatRecovery,
           // Recoveries without progress, as the turn definition counts

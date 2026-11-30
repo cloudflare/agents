@@ -1413,13 +1413,20 @@ describe("chat recovery, through public behaviour", () => {
         type?: string;
         id?: string;
         done?: boolean;
+        replayComplete?: boolean;
       };
       if (frame.type === "cf_agent_stream_resuming") {
         ws.send(
           JSON.stringify({ type: "cf_agent_stream_resume_ack", id: frame.id })
         );
       }
-      if (frame.type === "cf_agent_use_chat_response" && frame.done) {
+      // The tab has what the cut-off stream held: Think ends that stream
+      // for it (`done`); a turn that keeps its request across the recovery
+      // marks the end of the replay and ends once, later.
+      if (
+        frame.type === "cf_agent_use_chat_response" &&
+        (frame.done || frame.replayComplete)
+      ) {
         resumed = true;
       }
     });
