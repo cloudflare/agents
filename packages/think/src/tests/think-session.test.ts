@@ -7391,6 +7391,81 @@ describe("Think — onChatRecovery", () => {
     }
   });
 
+  it("keeps a server tool's settled result when onChatRecovery says persist: false after a reset (#1631)", async () => {
+    const room = `persist-false-settled-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkTestAgent, room);
+    await (await agent()).runServerToolThenAnswerSlowlyForTest();
+    await (
+      await agent()
+    ).answerRecoveryForTest({
+      persist: false,
+      continue: false
+    });
+    const ws = await connectThinkTestAgentWS(room);
+    let deltas = 0;
+    ws.addEventListener("message", (event) => {
+      const frame = JSON.parse(String(event.data)) as { body?: string };
+      if (frame.body?.includes('"text-delta"')) deltas++;
+    });
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: crypto.randomUUID(),
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: crypto.randomUUID(),
+                role: "user",
+                parts: [{ type: "text", text: "calculate, then explain" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    // The tool ran and its result is in; the answer streams a little; then
+    // the isolate resets.
+    await vi.waitFor(() => expect(deltas).toBeGreaterThanOrEqual(2), {
+      timeout: 10_000,
+      interval: 20
+    });
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+    ws.close();
+
+    await vi.waitFor(
+      async () =>
+        expect((await (await agent()).recoveryCallsForTest()).length).toBe(1),
+      { timeout: 15_000, interval: 50 }
+    );
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).stableWithinForTest(1_000)).toBe(true),
+      { timeout: 20_000, interval: 100 }
+    );
+    const messages = (await (await agent()).getMessages()) as UIMessage[];
+    const parts = messages
+      .filter((message) => message.role === "assistant")
+      .flatMap((message) => message.parts) as Array<{
+      type: string;
+      state?: string;
+      output?: unknown;
+      text?: string;
+    }>;
+    // The tool's call and result stay, once, though the partial is dropped.
+    expect(parts.filter((part) => part.type === "tool-calc")).toEqual([
+      expect.objectContaining({
+        state: "output-available",
+        output: { result: 42 }
+      })
+    ]);
+    // Nothing continued it: continue: false.
+    expect(
+      parts.filter((part) => part.type === "text").map((part) => part.text)
+    ).not.toContainEqual(expect.stringContaining("r11"));
+  }, 40_000);
+
   it("honors { persist: false } for a text-only partial with no settled work (#1631)", async () => {
     const agent = await freshRecoveryAgent("persist-false-text-only");
     await agent.setRecoveryOverride({ persist: false, continue: false });

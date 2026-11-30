@@ -948,6 +948,55 @@ describe("Think — actions compile into guarded tools", () => {
     ]);
   });
 
+  it("answers a key conflict to a turn's second call with another input while the first still runs", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-running-conflict-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-slow");
+    await agent.setActionIdempotencyKey("turn-running-conflict");
+    await agent.setActionDelayForTest(50);
+    await agent.setEchoInputsForTest(["hello", "different"]);
+    await agent.testChat("call echo action");
+    const outputs = (await agent.getAfterToolCallLog()).map((entry) =>
+      JSON.parse(entry.outputJson)
+    );
+    // One step, both calls at once: the first runs, the second is answered
+    // the conflict, not the first one's value.
+    expect(outputs).toContainEqual("action echo: hello");
+    expect(outputs).toContainEqual(
+      expect.objectContaining({
+        error: expect.objectContaining({ name: "ActionKeyConflict" })
+      })
+    );
+    expect(outputs).toHaveLength(2);
+    expect((await agent.getActionProbe()).count).toBe(1);
+  });
+
+  it("runs a stale pending row once when a turn's step reclaims it twice at once", async () => {
+    const agent = await freshToolAgent(
+      `action-ledger-turn-reclaim-twice-${crypto.randomUUID()}`
+    );
+    await agent.useEchoActionForTest("ledger-slow");
+    await agent.setActionIdempotencyKey("turn-reclaim-twice");
+    await agent.setActionDelayForTest(50);
+    await agent.setActionLedgerPendingRetryLeaseForTest(50);
+    await agent.insertActionLedgerRowForTest({
+      key: "action:echo:turn-reclaim-twice",
+      status: "pending",
+      updatedAt: Date.now() - 1_000
+    });
+    await agent.setEchoCallsForTest(2);
+    await agent.testChat("call echo action");
+    const outputs = (await agent.getAfterToolCallLog()).map((entry) =>
+      JSON.parse(entry.outputJson)
+    );
+    expect(outputs).toEqual(["action echo: hello", "action echo: hello"]);
+    expect((await agent.getActionProbe()).count).toBe(1);
+    expect(await agent.listActionLedgerRowsForTest()).toMatchObject([
+      { key: "action:echo:turn-reclaim-twice", status: "settled" }
+    ]);
+  });
+
   it("records and replays settled action ledger rows", async () => {
     const agent = await freshToolAgent(
       `action-ledger-replay-${crypto.randomUUID()}`

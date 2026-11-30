@@ -1523,10 +1523,10 @@
   {
     "file": "assistant-agent-loop.test.ts",
     "test": "Think — agentic loop > mid-turn context-overflow recovery (opt-in) > ends the stream of a retried turn whose overflow cannot be recovered",
-    "reason": "Starts the retry through the class's private `_retryLastUserTurn`, and reads its `broadcast` and terminal-record key.",
+    "reason": "Starts the retry through the class's private `_retryLastUserTurn`, and reads its `broadcast` and terminal-record key. The successor runs a real turn whose overflow persists past the retry and asserts the tab following it is sent the error `done` frame.",
     "successor": {
       "file": "assistant-agent-loop.test.ts",
-      "test": "Think — agentic loop > mid-turn context-overflow recovery (opt-in) > stops after contextOverflow.maxRetries when the overflow persists (no infinite loop)"
+      "test": "Think — agentic loop > mid-turn context-overflow recovery (opt-in) > sends a tab the error frame for a retried turn whose overflow persists"
     }
   },
   {
@@ -2081,10 +2081,10 @@
   {
     "file": "hooks.test.ts",
     "test": "Think — actions compile into guarded tools > answers a conflict, not the running value, for the same key with another input",
-    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`)",
+    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`); the successor makes the same race through a turn: one step calls the keyed action twice at once, with different inputs",
     "successor": {
       "file": "hooks.test.ts",
-      "test": "Think — actions compile into guarded tools > answers a key conflict on a turn whose input differs from the settled row"
+      "test": "Think — actions compile into guarded tools > answers a key conflict to a turn's second call with another input while the first still runs"
     }
   },
   {
@@ -2153,10 +2153,10 @@
   {
     "file": "hooks.test.ts",
     "test": "Think — actions compile into guarded tools > executes once when a stale reclaim races itself in one isolate",
-    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`)",
+    "reason": "runs the echo action's tool twice at once by hand through the class's private `_compileActionTools` (`executeEchoActionToolParallelForTest`); the successor makes the same race through a turn: one step calls the keyed action twice at once over a stale pending row",
     "successor": {
       "file": "hooks.test.ts",
-      "test": "Think — actions compile into guarded tools > reclaims a stale pending row on a turn once its lease has passed, and runs it once"
+      "test": "Think — actions compile into guarded tools > runs a stale pending row once when a turn's step reclaims it twice at once"
     }
   },
   {
@@ -2167,18 +2167,6 @@
       "file": "upgrade-action-ledger.test.ts",
       "test": "action-ledger rows think@0.24.0 left, after the upgrade > replays an effect it ran, without running it again"
     }
-  },
-  {
-    "file": "hooks.test.ts",
-    "test": "Think — actions compile into guarded tools > keeps a running action's claim through a sweep, however old",
-    "reason": "the ledger sweep's internals, run by hand through the class's private `_compileActionTools` / `_sweepApprovals`: which rows a sweep deletes or keeps; the sweep's row bookkeeping; nothing an app sees beyond replay, which the ledger successors cover (the conductor's decision from the class-only ruling, 29 Nov)",
-    "mechanicsOnly": true
-  },
-  {
-    "file": "hooks.test.ts",
-    "test": "Think — actions compile into guarded tools > sweeps expired action ledger rows without deleting fresh rows",
-    "reason": "the ledger sweep's internals, run by hand through the class's private `_compileActionTools` / `_sweepApprovals`: which rows a sweep deletes or keeps; the sweep's row bookkeeping; nothing an app sees beyond replay, which the ledger successors cover (the conductor's decision from the class-only ruling, 29 Nov)",
-    "mechanicsOnly": true
   },
   {
     "file": "hooks.test.ts",
@@ -2746,5 +2734,20 @@
       "file": "submissions.test.ts",
       "test": "Think durable submissions > does not take a tab's workflow-shaped request body as a later submission's workflow"
     }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > never drops settled tool results on { persist: false } — preserves them anyway (#1631)",
+    "reason": "seeds the interrupted turn by hand into the class's own tables (`insertInterruptedStream` into `cf_agents_streams`, `insertInterruptedFiber`) and drives the class's recovery (`triggerFiberRecovery`); the successor cuts a real turn after its server tool settled, with onChatRecovery answering persist: false, continue: false, and asserts what an app sees: the tool's call and result kept once, nothing continued",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatRecovery > keeps a server tool's settled result when onChatRecovery says persist: false after a reset (#1631)"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > forwards only lifecycle events to the parent's clients, live and on replay",
+    "reason": "The lead's ruling on LC-4 (30 Nov): the promise is what the released class does on the public path, where eventDelivery 'terminal' forwards no progress chunk of a child that reports progress through `reportProgress`; this test injects progress frames through the class's hand-built seam (`armProgressInjectionForTest`) and replays through the private `_replayAgentToolRuns`, so it pins class mechanics. The shell's forwarding of progress under terminal is harness's to fix.",
+    "mechanicsOnly": true
   }
 ]

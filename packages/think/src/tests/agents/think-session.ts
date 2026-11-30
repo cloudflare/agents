@@ -1076,6 +1076,68 @@ function clientToolThenHangModelForTest(onCall: () => void): LanguageModel {
  * Asks the client's tool; once the prompt holds its result, answers in
  * twelve chunks `delayMs` apart, so a reset can land mid-continuation.
  */
+/**
+ * Each call first asks the server's `calc` tool; once its result is in the
+ * prompt, the call streams twelve chunks, `delayMs` apart.
+ */
+function serverToolThenSlowAnswerModelForTest(delayMs: number): LanguageModel {
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "mock-server-tool-then-slow-answer",
+    supportedUrls: {},
+    doGenerate() {
+      throw new Error("doGenerate not implemented in mock");
+    },
+    async doStream(options: {
+      abortSignal?: AbortSignal;
+      prompt?: Array<{ role: string }>;
+    }) {
+      const answered = (options.prompt ?? []).some(
+        (message) => message.role === "tool"
+      );
+      const stream = new ReadableStream({
+        async start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          if (!answered) {
+            controller.enqueue({
+              type: "tool-call",
+              toolCallId: "tc-calc",
+              toolName: "calc",
+              input: JSON.stringify({ x: 1 })
+            });
+            controller.enqueue({
+              type: "finish",
+              finishReason: "tool-calls",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }
+            });
+            controller.close();
+            return;
+          }
+          controller.enqueue({ type: "text-start", id: "t-calc" });
+          for (let i = 0; i < 12; i++) {
+            if (options.abortSignal?.aborted) break;
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            controller.enqueue({
+              type: "text-delta",
+              id: "t-calc",
+              delta: `r${i} `
+            });
+          }
+          controller.enqueue({ type: "text-end", id: "t-calc" });
+          controller.enqueue({
+            type: "finish",
+            finishReason: "stop",
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }
+          });
+          controller.close();
+        }
+      });
+      return { stream };
+    }
+  } as unknown as LanguageModel;
+}
+
 function clientToolThenSlowAnswerModelForTest(delayMs: number): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -1934,6 +1996,7 @@ const RECOVERY_CONFIG_KEY = "test:recovery-config";
 /** Where a test keeps a model that asks a client tool and hangs, across resets. */
 const CLIENT_TOOL_MODEL_KEY = "test:client-tool-model";
 const SLOW_CONTINUATION_MODEL_KEY = "test:slow-continuation-model";
+const SERVER_TOOL_THEN_SLOW_KEY = "test:server-tool-then-slow-model";
 /** Where a test keeps a model that never answers, across resets. */
 const HANG_MODEL_KEY = "test:hang-model";
 /** Where a test keeps a slow model across resets: chunks and delay. */
@@ -4582,6 +4645,28 @@ export class ThinkTestAgent extends Think {
   /** From now on, across resets: a client tool, then a slow continuation. */
   async askClientToolThenAnswerSlowlyForTest(): Promise<void> {
     this.ctx.storage.kv.put(SLOW_CONTINUATION_MODEL_KEY, true);
+  }
+
+  /**
+   * From now on, across resets: each turn runs the server's `calc` tool,
+   * then answers slowly.
+   */
+  async runServerToolThenAnswerSlowlyForTest(): Promise<void> {
+    this.ctx.storage.kv.put(SERVER_TOOL_THEN_SLOW_KEY, true);
+  }
+
+  override getTools(): ToolSet {
+    if (!this.ctx.storage.kv.get<boolean>(SERVER_TOOL_THEN_SLOW_KEY)) {
+      return super.getTools();
+    }
+    return {
+      ...super.getTools(),
+      calc: tool({
+        description: "Multiply by 42",
+        inputSchema: z.object({ x: z.number() }),
+        execute: async ({ x }) => ({ result: x * 42 })
+      })
+    };
   }
 
   async askClientToolAcrossResetsForTest(config: {
@@ -7425,6 +7510,9 @@ export class ThinkTestAgent extends Think {
     if (this.ctx.storage.kv.get<boolean>(SLOW_CONTINUATION_MODEL_KEY)) {
       return clientToolThenSlowAnswerModelForTest(150);
     }
+    if (this.ctx.storage.kv.get<boolean>(SERVER_TOOL_THEN_SLOW_KEY)) {
+      return serverToolThenSlowAnswerModelForTest(150);
+    }
     if (this.ctx.storage.kv.get<boolean>(CLIENT_TOOL_MODEL_KEY)) {
       return clientToolThenHangModelForTest(() => {
         this._modelPromptsForTest.push([]);
@@ -10030,7 +10118,9 @@ export class ThinkConfigInSessionAgent extends Think<Cloudflare.Env> {
 export function createToolCallingMockModel(
   toolInput = JSON.stringify({ message: "hello" }),
   onPrompt?: (prompt: string) => void,
-  calls = 1
+  calls = 1,
+  /** Each call's own input, by position; `toolInput` for the rest. */
+  inputs?: string[]
 ): LanguageModel {
   let callCount = 0;
   return {
@@ -10057,6 +10147,7 @@ export function createToolCallingMockModel(
           if (!hasToolResult && callCount === 1) {
             for (let n = 1; n <= calls; n++) {
               const id = `tc${n}`;
+              const input = inputs?.[n - 1] ?? toolInput;
               controller.enqueue({
                 type: "tool-input-start",
                 id,
@@ -10065,7 +10156,7 @@ export function createToolCallingMockModel(
               controller.enqueue({
                 type: "tool-input-delta",
                 id,
-                delta: toolInput
+                delta: input
               });
               controller.enqueue({ type: "tool-input-end", id });
               // v3 spec also requires an explicit `tool-call` chunk so the
@@ -10074,7 +10165,7 @@ export function createToolCallingMockModel(
                 type: "tool-call",
                 toolCallId: id,
                 toolName: "echo",
-                input: toolInput
+                input
               });
             }
             controller.enqueue({
@@ -10650,7 +10741,12 @@ export class ThinkToolsTestAgent extends Think {
         this._toolPrompts.push(prompt)
       );
     }
-    return createToolCallingMockModel(undefined, undefined, this._echoCalls);
+    return createToolCallingMockModel(
+      undefined,
+      undefined,
+      this._echoInputs?.length ?? this._echoCalls,
+      this._echoInputs?.map((message) => JSON.stringify({ message }))
+    );
   }
 
   /** How many `echo` calls the tool model makes in its one tool step. */
@@ -10658,6 +10754,13 @@ export class ThinkToolsTestAgent extends Think {
 
   async setEchoCallsForTest(calls: number): Promise<void> {
     this._echoCalls = calls;
+  }
+
+  /** The tool model's one tool step calls `echo` once with each message. */
+  private _echoInputs: string[] | undefined;
+
+  async setEchoInputsForTest(messages: string[]): Promise<void> {
+    this._echoInputs = messages;
   }
 
   override getTools(): ToolSet {
