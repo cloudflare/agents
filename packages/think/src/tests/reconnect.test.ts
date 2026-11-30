@@ -185,7 +185,11 @@ const places = [
 
 describe.each(places)("Think — a tab that reconnects, $where", (place) => {
   const { open } = place;
-  const midTurn = place.losesLiveChunks ? it.fails : it;
+  // On the class Think in a sub-agent the pool sometimes loses the live
+  // chunks and sometimes doesn't, so neither `it` nor `it.fails` holds
+  // there; a deployment checks that case (verify's O8). It runs on the
+  // harness-backed Think in both places.
+  const midTurn = place.losesLiveChunks ? it.skip : it;
   midTurn(
     "is offered the turn that streams under the id its tab sent, replays what it missed and gets the rest",
     async () => {
