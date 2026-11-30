@@ -668,6 +668,52 @@ describe("Think agent tools", () => {
     expect(outcome.modelCallsAfterReset).toBe(0);
   }, 30_000);
 
+  it("ends a cancelled run aborted when its child cannot be asked right after its reset", async () => {
+    const parent = await getAgentByName(
+      env.ThinkAgentToolParent,
+      crypto.randomUUID()
+    );
+    const outcome = await (
+      parent as unknown as {
+        cancelThinkChildThenResetForTest(options: {
+          inspectionFails: boolean;
+        }): Promise<{
+          result: { status: string; error?: string };
+          child: { status: string; error?: string } | null;
+          modelCallsAfterReset: number;
+        }>;
+      }
+    ).cancelThinkChildThenResetForTest({ inspectionFails: true });
+    // The tail broke under the reset, and the child could not say at once
+    // how its run ended: the parent asks again, and reports the cancel.
+    expect(outcome.child).toEqual({ status: "aborted", error: "stop" });
+    expect(outcome.result).toEqual({ status: "aborted", error: "stop" });
+    expect(outcome.modelCallsAfterReset).toBe(0);
+  }, 30_000);
+
+  it("ends a cancelled run aborted when its child resets as the parent asks how it ended", async () => {
+    const parent = await getAgentByName(
+      env.ThinkAgentToolParent,
+      crypto.randomUUID()
+    );
+    const outcome = await (
+      parent as unknown as {
+        cancelThinkChildThenResetForTest(options: {
+          resetWhenAsked: boolean;
+        }): Promise<{
+          result: { status: string; error?: string };
+          child: { status: string; error?: string } | null;
+          modelCallsAfterReset: number;
+        }>;
+      }
+    ).cancelThinkChildThenResetForTest({ resetWhenAsked: true });
+    // The cancel ended the run and its tail; the child then went away under
+    // the parent's question. The parent asks again, and reports the cancel.
+    expect(outcome.child).toEqual({ status: "aborted", error: "stop" });
+    expect(outcome.result).toEqual({ status: "aborted", error: "stop" });
+    expect(outcome.modelCallsAfterReset).toBe(0);
+  }, 30_000);
+
   it("a cancel of a run being recovered stops the requests on its row and nothing else", async () => {
     const agent = await freshAgent();
     await expect(agent.cancelRecoveredRunForTest()).resolves.toEqual({

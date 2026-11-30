@@ -1940,6 +1940,60 @@ const HANG_MODEL_KEY = "test:hang-model";
 const SLOW_MODEL_KEY = "test:slow-model";
 
 export class ThinkTestAgent extends Think {
+  /**
+   * The next inspection of an agent-tool run throws, once, in this isolate
+   * or the next: the child cannot be asked at that moment (its isolate is
+   * going away).
+   */
+  async failNextAgentToolInspectionForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:inspection-fails", true);
+  }
+
+  /**
+   * This isolate's agent-tool tails pass every chunk but never end, so a
+   * reset breaks them before a parent reads how the run ended.
+   */
+  private tailsHoldTheirEnd = false;
+
+  async holdAgentToolTailEndsForTest(): Promise<void> {
+    this.tailsHoldTheirEnd = true;
+  }
+
+  override async tailAgentToolRun(
+    ...args: Parameters<Think["tailAgentToolRun"]>
+  ): ReturnType<Think["tailAgentToolRun"]> {
+    const stream = await super.tailAgentToolRun(...args);
+    if (!this.tailsHoldTheirEnd) return stream;
+    return stream.pipeThrough(
+      new TransformStream({ flush: () => new Promise<void>(() => {}) })
+    ) as typeof stream;
+  }
+
+  /**
+   * The next inspection of an agent-tool run resets this isolate instead
+   * of answering: the child goes away just as a parent asks it.
+   */
+  async resetWhenNextAskedForTest(): Promise<void> {
+    this.resetsWhenAsked = true;
+  }
+
+  /** In memory: the isolate the reset ends forgets it. */
+  private resetsWhenAsked = false;
+
+  override async inspectAgentToolRun(
+    ...args: Parameters<Think["inspectAgentToolRun"]>
+  ): ReturnType<Think["inspectAgentToolRun"]> {
+    if (this.resetsWhenAsked) {
+      this.resetsWhenAsked = false;
+      this.ctx.abort("test: reset while asked");
+    }
+    if (this.ctx.storage.kv.get("test:inspection-fails")) {
+      this.ctx.storage.kv.delete("test:inspection-fails");
+      throw new Error("test: the child cannot be asked now");
+    }
+    return super.inspectAgentToolRun(...args);
+  }
+
   // A test that resets the isolate can leave its config in storage: the
   // next isolate's recovery, which runs before any call, reads it here.
   override chatRecovery: ChatRecoveryConfig =
@@ -7978,7 +8032,15 @@ export class ThinkAgentToolParent extends Agent {
    * after the cancel returns, public steps only. Returns how the run reads
    * and the model calls the isolate after the reset made.
    */
-  async cancelThinkChildThenResetForTest(): Promise<{
+  async cancelThinkChildThenResetForTest(options?: {
+    /** The child's first inspection after the reset throws. */
+    inspectionFails?: boolean;
+    /**
+     * The tail ends as the cancel ends the run, and the child resets as
+     * the parent next asks it, instead of right after the cancel.
+     */
+    resetWhenAsked?: boolean;
+  }): Promise<{
     result: { status: string; error?: string };
     child: { status: string; error?: string } | null;
     modelCallsAfterReset: number;
@@ -7986,6 +8048,7 @@ export class ThinkAgentToolParent extends Agent {
     const runId = crypto.randomUUID();
     const child = await this.subAgent(ThinkTestAgent, runId);
     await child.useSlowModelForTest(["one ", "two ", "three ", "four "], 100);
+    if (options?.inspectionFails) await child.holdAgentToolTailEndsForTest();
     const running = this.runAgentTool(ThinkTestAgent, {
       runId,
       parentToolCallId: "think-tool-call",
@@ -7999,8 +8062,15 @@ export class ThinkAgentToolParent extends Agent {
     ) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
+    // Set before the cancel, so the parent's next question finds it.
+    if (options?.resetWhenAsked) await child.resetWhenNextAskedForTest();
     await child.cancelAgentToolRun(runId, "stop");
-    await child.resetIsolateForTest().catch(() => {});
+    if (options?.inspectionFails) {
+      await child.failNextAgentToolInspectionForTest();
+    }
+    if (!options?.resetWhenAsked) {
+      await child.resetIsolateForTest().catch(() => {});
+    }
     const result = await running;
     const fresh = await this.subAgent(ThinkTestAgent, runId);
     const inspection = await fresh.inspectAgentToolRun(runId);
