@@ -124,5 +124,14 @@
       "file": "actions-public.test.ts",
       "test": "Think: actions that need a human, through its turns > continues a parked call approved after every chat was stopped"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions in a facet > parks, approves once, replays a keyed effect and finishes a reset-cut decision",
+    "reason": "a parent drives its sub-agent's durable pause through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and decision seams (`decideWithoutReportForTest`, `restartTasksForTest`); the successor parks from real turns in a Think sub-agent and asserts park, approve once (a second approve refused) and a keyed replay. The reset-after-verdict part is held by the root test 'finishes a decision a reset cut off after its verdict, running the action once' (lead, 30 Nov 19:25, LEAD-QUESTIONS.md item (2))",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, in a sub-agent > parks a durable-pause call, runs it once on approve, and replays a keyed one"
+    }
   }
 ]

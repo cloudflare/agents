@@ -1,7 +1,8 @@
 import { env } from "cloudflare:workers";
-import { getAgentByName } from "agents";
+import { getAgentByName, getSubAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
 import type { PendingApproval } from "../think";
+import { ThinkActionsAgent } from "./agents/actions-public";
 
 type ActionsStub = {
   say(text: string): Promise<void>;
@@ -279,5 +280,42 @@ describe("Think: a lost connection to the model, through its turns", () => {
     await stub.say("send a receipt");
     expect((await stub.modelCallsForTest()) - before).toBe(1);
     expect(await stub.toolStates()).toEqual([]);
+  });
+});
+
+describe("Think: actions that need a human, in a sub-agent", () => {
+  /** A Think that runs as a sub-agent of another. */
+  async function facet(): Promise<ActionsStub> {
+    const parent = await getAgentByName(
+      env.ThinkActionsAgent,
+      crypto.randomUUID()
+    );
+    return (await getSubAgentByName(
+      parent,
+      ThinkActionsAgent,
+      crypto.randomUUID()
+    )) as unknown as ActionsStub;
+  }
+
+  it("parks a durable-pause call, runs it once on approve, and replays a keyed one", async () => {
+    const think = await facet();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    await think.approveExecution(pending.executionId);
+    expect(await think.charged()).toBe(1);
+    expect(await think.approveExecution(pending.executionId)).toMatchObject({
+      status: "error"
+    });
+    expect(await think.charged()).toBe(1);
+
+    // Two approved calls with the same key: the second replays the first.
+    await think.say("keyed charge 5");
+    const [first] = await think.pendingApprovals();
+    await think.approveExecution(first.executionId);
+    expect(await think.charged()).toBe(2);
+    await think.say("keyed charge 5 again");
+    const [second] = await think.pendingApprovals();
+    await think.approveExecution(second.executionId);
+    expect(await think.charged()).toBe(2);
   });
 });
