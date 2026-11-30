@@ -207,6 +207,7 @@ import {
   FIBER_TASK,
   legacyFiberOpen,
   SUPERSEDED_BY,
+  TURN_NOT_CONTINUED,
   legacyFiberSnapshot,
   mcpConnectionsExtension,
   mcpExtension,
@@ -1287,6 +1288,14 @@ export class Think<
               messagesPersisted: continued !== undefined,
               error
             });
+          }
+          // As on Think, a turn the app declined to continue
+          // (`onChatRecovery`) gets no response hook: the app ended it.
+          if (
+            end.status === "unanswered" &&
+            end.reason === TURN_NOT_CONTINUED
+          ) {
+            return;
           }
           // As on Think: the turn's reply attachments go with its result,
           // and each one this agent can render is posted to the turn's
