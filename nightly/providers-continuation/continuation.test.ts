@@ -234,9 +234,11 @@ describe.concurrent("a reply a reset cut off, continued by the model", () => {
           expect(m.repeatsKept, JSON.stringify(m)).toBe(0);
         }
         if (cut.kind === "tool-input" || cut.kind === "tool-result") {
-          // The turn's real end: the tool ran, and the call after its
-          // result answered the user with text.
-          expect(m.toolRuns, JSON.stringify(m)).toBeGreaterThanOrEqual(1);
+          // The turn's real end: the tool ran exactly once (a cut inside its
+          // input runs it once after recovery; a cut after its result does
+          // not run it again), and the call after its result answered the
+          // user with text.
+          expect(m.toolRuns, JSON.stringify(m)).toBe(1);
           expect(m.answerSentLast, JSON.stringify(m)).toBe("tool");
           expect(m.answerText, JSON.stringify(m)).toBeGreaterThan(0);
         }
