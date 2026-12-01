@@ -148,7 +148,6 @@ import {
 } from "./messengers/reply-task";
 import { ThinkModelResolver } from "./model";
 import {
-  HYDRATION_MESSAGE_OVERHEAD_BYTES,
   ThinkTranscriptCache,
   cachedMessageBytes,
   type HydrationResult
@@ -1580,11 +1579,9 @@ import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
                 // where an eviction pass becomes worth scheduling; the gate
                 // decides from memory. It also grows the cache past what the
                 // last refresh measured.
-                // A budgeted refresh charges each message 1 KiB on top of
-                // its bytes, so growth is charged the same way.
-                this._cfTranscript.noteGrowth(
-                  cachedMessageBytes(message) + HYDRATION_MESSAGE_OVERHEAD_BYTES
-                );
+                // A budgeted refresh counts each message's stored bytes, so
+                // growth is charged the same way.
+                this._cfTranscript.noteGrowth(cachedMessageBytes(message));
                 this._cfMediaEviction.noteAppend();
               }
             });

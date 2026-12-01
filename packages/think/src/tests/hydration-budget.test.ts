@@ -343,8 +343,23 @@ describe("hydrationByteBudget — windowed hydration (#1710)", () => {
       hydrationsForBatchForTest(count: number): Promise<number>;
     };
     expect((await agent.getHydrationInfoForTest())?.truncated).toBe(true);
-    // 20 short messages are charged 1 KiB each, past an eighth of 64 KiB.
-    expect(await agent.hydrationsForBatchForTest(20)).toBe(1);
+    // 150 short messages are about 12 KiB of stored bytes, past an eighth
+    // of 64 KiB: growth is counted as the budgeted read counts, by stored
+    // bytes.
+    expect(await agent.hydrationsForBatchForTest(150)).toBe(1);
+  });
+
+  it("does not re-window for a few short messages", async () => {
+    const agent = (await getAgentByName(
+      env.ThinkWindowedHydrationAgent,
+      uniqueName("seeded-windowed-few")
+    )) as unknown as WindowedHydrationStub & {
+      hydrationsForBatchForTest(count: number): Promise<number>;
+    };
+    expect((await agent.getHydrationInfoForTest())?.truncated).toBe(true);
+    // 20 short messages are under 2 KiB of stored bytes: no message is
+    // charged more than it stores.
+    expect(await agent.hydrationsForBatchForTest(20)).toBe(0);
   });
 
   it("pairs the oldest reply the lookback reaches", async () => {
