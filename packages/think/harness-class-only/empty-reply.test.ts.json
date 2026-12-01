@@ -61,5 +61,14 @@
     "test": "Think: a reply that holds nothing > a continue attempt whose reply is gone leaves a newer question alone",
     "reason": "the class's continue callback delivered by hand (`runRecoveryContinueForTest`) after a newer user message was persisted by hand behind the turn it continues",
     "ruledOut": "a later request waits behind the recovery on the chat lane, so a recovery never finds a newer user leaf; the state is reachable only by seeding (arch ruling (std theme f), 27 Nov)."
+  },
+  {
+    "file": "empty-reply.test.ts",
+    "test": "Think: a reply that holds nothing > a recovery that would continue it removes it and answers the question again",
+    "reason": "delivers the class's continue callback by hand (`runRecoveryContinueForTest` -> `_chatRecoveryContinueDetached`) over a stored reasoning-only reply; its successor is the public continuation over the same stored reply: the reply is removed and the question answered in one new reply",
+    "successor": {
+      "file": "empty-reply.test.ts",
+      "test": "Think: a reply that holds nothing > continueLastTurn over a stored reply that is only reasoning removes it and answers the question"
+    }
   }
 ]
