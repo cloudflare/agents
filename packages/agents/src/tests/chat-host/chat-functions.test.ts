@@ -2219,8 +2219,12 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
-  async function cutOffIntoBackoff(instance: ChatTurnHostObject) {
+  async function cutOffIntoBackoff(
+    instance: ChatTurnHostObject,
+    before?: () => Promise<void>
+  ) {
     await instance.lifecycle.start();
+    await before?.();
     // The model streams some text, then fails transiently: the turn waits
     // out its retry backoff with its stream open.
     instance.reply = [
@@ -2424,6 +2428,118 @@ describe("chat functions over a minimal host", () => {
       expect(sent[list].messages).toEqual(
         await instance.sessions.session("s1").getHistory()
       );
+
+      // With a request waiting behind the turn, the list is the one every
+      // other list a tab gets is: the waiting request's messages after the
+      // stored ones, named as queued.
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequestWith("r-next", "u-next", "And then?")
+      );
+      const again: Array<Record<string, unknown>> = [];
+      const second = recordingTab("tab-second", again);
+      instance.tabs.push(second);
+      await resumeChat(instance.deps, instance.lane, second, "p2", [requestId]);
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        second,
+        JSON.stringify({ type: "cf_agent_stream_resume_ack", id: requestId })
+      );
+      expect(
+        again.find((frame) => frame.type === "cf_agent_chat_messages")
+      ).toMatchObject({ queuedMessageIds: ["u-next"] });
+      release();
+      await instance.resultFor(requestId);
+      await instance.resultFor("r-next");
+    });
+    await alarm;
+  });
+
+  it("the stored messages a recovery replay sends are the window the turn read, with no read of the whole chat", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    const watched: Array<Record<string, unknown>> = [];
+    const sent: Array<Record<string, unknown>> = [];
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let requestId = "";
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        // A host that reads only the newest messages that fit a budget,
+        // over a chat with an older exchange that does not fit it.
+        (instance.host as { options?: unknown }).options = {
+          hydrationByteBudget: 200
+        };
+        requestId = await cutOffIntoBackoff(instance, async () => {
+          const session = instance.sessions.session("s1");
+          await session.appendMessage({
+            id: "u0",
+            role: "user",
+            parts: [{ type: "text", text: "old ".repeat(200) }]
+          } as never);
+          await session.appendMessage({
+            id: "a0",
+            role: "assistant",
+            parts: [{ type: "text", text: "older ".repeat(200) }]
+          } as never);
+        });
+        instance.tabs.push(recordingTab("tab-watch", watched));
+        instance.host.respond = async () =>
+          new ReadableStream({
+            async start(controller) {
+              controller.enqueue({ type: "text-start", id: "t2" } as never);
+              controller.enqueue({
+                type: "text-delta",
+                id: "t2",
+                delta: " more"
+              } as never);
+              await released;
+              controller.enqueue({ type: "text-end", id: "t2" } as never);
+              controller.close();
+            }
+          });
+        backdateTaskWake(state.storage, requestId);
+        await state.storage.setAlarm(Date.now());
+      }
+    );
+    const alarm = runDurableObjectAlarm(stub);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(() =>
+        expect(
+          watched.some((frame) => String(frame.body).includes('" more"'))
+        ).toBe(true)
+      );
+      const session = instance.sessions.session("s1");
+      let wholeReads = 0;
+      const getHistory = session.getHistory.bind(session);
+      (session as { getHistory: typeof getHistory }).getHistory = (...args) => {
+        wholeReads++;
+        return getHistory(...args);
+      };
+      const back = recordingTab("tab-back", sent);
+      instance.tabs.push(back);
+      await resumeChat(instance.deps, instance.lane, back, "p1", [requestId]);
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        back,
+        JSON.stringify({ type: "cf_agent_stream_resume_ack", id: requestId })
+      );
+      const list = sent.find(
+        (frame) => frame.type === "cf_agent_chat_messages"
+      );
+      // The reply it extends is there; the exchange outside the host's
+      // window is not, and the chat was not read again for it.
+      const ids = ((list?.messages ?? []) as Array<{ id: string }>).map(
+        (message) => message.id
+      );
+      expect(ids).toContain("a1");
+      expect(ids).not.toContain("u0");
+      expect(ids).not.toContain("a0");
+      expect(wholeReads).toBe(0);
       release();
       await instance.resultFor(requestId);
     });
@@ -4344,6 +4460,124 @@ describe("chat functions over a minimal host", () => {
       expect(JSON.stringify(await session.getMessage("a1"))).toContain(
         "approval-requested"
       );
+    });
+  });
+
+  it("a chunk the turn stores while a tab's replay is being read reaches the tab once", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      // The model sends a first part, one more chunk when told, and the
+      // rest when released.
+      let more!: () => void;
+      const moreAsked = new Promise<void>((resolve) => (more = resolve));
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      const seen: string[] = [];
+      instance.host.respond = async () =>
+        new ReadableStream({
+          async start(controller) {
+            for (const chunk of [
+              { type: "start", messageId: "a1" },
+              { type: "text-start", id: "t1" },
+              { type: "text-delta", id: "t1", delta: "one" }
+            ]) {
+              controller.enqueue(chunk as never);
+            }
+            await moreAsked;
+            controller.enqueue({
+              type: "text-delta",
+              id: "t1",
+              delta: " two"
+            } as never);
+            await released;
+            controller.enqueue({ type: "text-end", id: "t1" } as never);
+            controller.close();
+          }
+        });
+      (instance.host.hooks as { transformChunk?: unknown }).transformChunk =
+        (chunk: { type: string; delta?: string }) => {
+          seen.push(chunk.delta ?? chunk.type);
+          return chunk;
+        };
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequest("r1", "Hi")
+      );
+      await vi.waitFor(() => expect(seen).toContain("one"));
+      const sent: Array<Record<string, unknown>> = [];
+      const back = recordingTab("tab-back", sent);
+      instance.tabs.push(back);
+      await resumeChat(instance.deps, instance.lane, back);
+      // The next chunk is stored while the replay's first batch is on its
+      // way to the tab, which is still held back from live frames.
+      const readBatches = instance.streams.readBatches.bind(instance.streams);
+      let first = true;
+      (instance.streams as { readBatches: typeof readBatches }).readBatches =
+        async function* (id, options) {
+          for await (const batch of readBatches(id, options)) {
+            yield batch;
+            if (!first) continue;
+            first = false;
+            more();
+            await vi.waitFor(() => expect(seen).toContain(" two"));
+          }
+        };
+      await replayTurn(instance.deps, back, "r1");
+      release();
+      await instance.resultFor("r1");
+      const bodies = sent
+        .filter((frame) => frame.type === "cf_agent_use_chat_response")
+        .map((frame) => String(frame.body));
+      // Replayed or live, never neither and never both.
+      expect(bodies.filter((body) => body.includes('" two"'))).toHaveLength(1);
+      expect(sent.filter((frame) => frame.done === true)).toHaveLength(1);
+    });
+  });
+
+  it("a turn that ends while a tab's replay is being read ends on that tab: the stored messages, then its end", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" },
+        { type: "text-start", id: "t1" },
+        { type: "text-delta", id: "t1", delta: "one" },
+        { type: "text-end", id: "t1" }
+      ]);
+      const sent: Array<Record<string, unknown>> = [];
+      const back = recordingTab("tab-back", sent);
+      instance.tabs.push(back);
+      await resumeChat(instance.deps, instance.lane, back);
+      // The turn finishes while the replay's first batch is on its way to
+      // the tab, which is still held back from live frames, the end
+      // frame included.
+      const readBatches = instance.streams.readBatches.bind(instance.streams);
+      let first = true;
+      (instance.streams as { readBatches: typeof readBatches }).readBatches =
+        async function* (id, options) {
+          for await (const batch of readBatches(id, options)) {
+            yield batch;
+            if (!first) continue;
+            first = false;
+            release();
+            await instance.resultFor("r1");
+          }
+        };
+      await replayTurn(instance.deps, back, "r1");
+      const ends = sent.filter((frame) => frame.done === true);
+      expect(ends).toHaveLength(1);
+      expect(ends[0]).toMatchObject({ id: "r1", outcome: "completed" });
+      // What it missed is in the stored messages, sent before the end.
+      const list = sent
+        .filter((frame) => frame.type === "cf_agent_chat_messages")
+        .at(-1);
+      expect(JSON.stringify(list?.messages)).toContain(" world");
+      expect(sent.indexOf(list as never)).toBeLessThan(sent.indexOf(ends[0]));
+      // Nothing says the stream is still live.
+      expect(sent.some((frame) => frame.replayComplete === true)).toBe(false);
     });
   });
 

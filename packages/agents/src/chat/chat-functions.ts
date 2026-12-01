@@ -13,6 +13,7 @@ import type { UIMessage } from "ai";
 import type { TaskJson } from "../tasks/types";
 import {
   CONTINUATION_COALESCE_MS,
+  chatClientView,
   chatTurnStreamId,
   continueRequestsOf,
   STOPPED_METADATA,
@@ -944,9 +945,38 @@ function endedFrame(ended: ChatRecentTerminal): string {
 export async function replayTurn(
   deps: ChatDeps,
   connection: Connection,
-  requestId: string
+  requestId: string,
+  /**
+   * The chat's lane: the stored messages are then sent as every list is,
+   * with the waiting requests' messages named as queued.
+   */
+  lane?: ChatLane
 ): Promise<void> {
   const streamId = chatTurnStreamId(requestId);
+  /**
+   * `messages` as the list a tab is sent: with the waiting requests'
+   * messages after them, named as queued, when the lane is known.
+   */
+  const listOf = (messages: readonly UIMessage[]): string | undefined =>
+    frameText({
+      type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
+      ...(lane
+        ? chatClientView(
+            deps.tasks,
+            lane.definition,
+            deps.session ?? "",
+            messages,
+            deps.session ?? ""
+          )
+        : { messages })
+    } as { type: string });
+  /** The stored messages, as the list a tab is sent. */
+  const storedList = async (): Promise<string | undefined> =>
+    listOf(
+      (await deps.sessions
+        .session(deps.session ?? "")
+        .getHistory()) as unknown as UIMessage[]
+    );
   // The stream is replayed to a tab once: a second acknowledgement of it
   // (the tab was offered it twice, or answered twice) replays nothing.
   const replayed = replayedIn(deps.streams);
@@ -965,10 +995,7 @@ export async function replayTurn(
     release();
     const ended = recentChatTerminal(deps.kv, [requestId]);
     if (ended) {
-      const text = frameText({
-        type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
-        messages: await deps.sessions.session(deps.session ?? "").getHistory()
-      } as { type: string });
+      const text = await storedList();
       if (text !== undefined) sendIfOpen(connection, text);
       sendIfOpen(connection, endedFrame(ended));
     }
@@ -978,8 +1005,6 @@ export async function replayTurn(
   // turn) has had every live frame since the offer: a replay would send
   // them again.
   if (offered.get(connection.id) !== requestId) return;
-  // What this isolate buffered is written first.
-  deps.streams.__DO_NOT_USE_WILL_BREAK__sync().flush(streamId);
   const input = deps.tasks.inputOf<ChatTurnInput>(requestId);
   const liveTurn = liveTurnsOf(deps.streams).get(deps.session ?? "");
   // The attempt that streams extends a stored reply (a tool answer's
@@ -1002,50 +1027,91 @@ export async function replayTurn(
   // Chunks of earlier attempts are left out: the tab gets the stored reply
   // they became first, as a tab back after the turn ended does. One that
   // loaded its messages before that reply was stored has nothing to extend.
+  // It is the transcript the attempt itself read: the host's window of the
+  // chat, already in memory, not a read of the whole chat.
   if (extended && extended.from !== 0) {
-    const text = frameText({
-      type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
-      messages: await deps.sessions.session(deps.session ?? "").getHistory()
-    } as { type: string });
+    const text = listOf(extended.transcript);
     if (text !== undefined) sendIfOpen(connection, text);
   }
-  const stop = new AbortController();
+  const sync = deps.streams.__DO_NOT_USE_WILL_BREAK__sync();
+  /** The turn's attempt that streams now, if it still does. */
+  const streaming = () => {
+    const now = liveTurnsOf(deps.streams).get(deps.session ?? "");
+    return now?.requestId === requestId ? now : undefined;
+  };
+  // The first chunk to replay: of a reply the attempt extends, its own
+  // first (none yet: nothing).
+  let from: number | undefined = extended ? extended.from : 0;
   try {
-    for await (const batch of deps.streams.readBatches(streamId, {
-      signal: stop.signal,
-      onUpToDate: () => stop.abort()
-    })) {
-      for (const item of batch) {
-        if (
-          extended &&
-          (extended.from === undefined || item.seq < extended.from)
-        ) {
-          continue;
-        }
-        // As the live frame was: its seq, and a continuation's flag and
-        // message (#1733, D70); a continuation's start names no message
-        // (#1229).
-        const chunk =
-          extended && (item.chunk as { type?: unknown }).type === "start"
-            ? { type: "start" }
-            : item.chunk;
-        const text = frameText({
-          type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
-          id: requestId,
-          body: JSON.stringify(chunk),
-          done: false,
-          replay: true,
-          seq: item.seq,
-          ...continuation
-        } as { type: string });
-        if (text !== undefined) sendIfOpen(connection, text);
+    for (;;) {
+      // What this isolate buffered is written first.
+      try {
+        sync.flush(streamId);
+      } catch {
+        // The stream settled meanwhile: nothing is left to write.
       }
-      if (stop.signal.aborted) break;
+      if (from !== undefined) {
+        const stop = new AbortController();
+        try {
+          for await (const batch of deps.streams.readBatches(streamId, {
+            from,
+            signal: stop.signal,
+            onUpToDate: () => stop.abort()
+          })) {
+            for (const item of batch) {
+              // As the live frame was: its seq, and a continuation's flag
+              // and message (#1733, D70); a continuation's start names no
+              // message (#1229).
+              const chunk =
+                extended && (item.chunk as { type?: unknown }).type === "start"
+                  ? { type: "start" }
+                  : item.chunk;
+              const text = frameText({
+                type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
+                id: requestId,
+                body: JSON.stringify(chunk),
+                done: false,
+                replay: true,
+                seq: item.seq,
+                ...continuation
+              } as { type: string });
+              if (text !== undefined) sendIfOpen(connection, text);
+              from = item.seq + 1;
+            }
+            if (stop.signal.aborted) break;
+          }
+        } catch (error) {
+          if (!stop.signal.aborted) throw error;
+        }
+      }
+      // The tab is held back from live frames until it is released below,
+      // so a chunk the turn stored while that was read is in neither: read
+      // again, until nothing is left, and release with nothing awaited in
+      // between.
+      const live = streaming();
+      if (!live) break;
+      if (from === undefined) {
+        from = live.continues()?.from;
+        if (from === undefined) break;
+        continue;
+      }
+      const last = live.lastSeq();
+      if (last === undefined || last < from) break;
     }
-  } catch (error) {
-    if (!stop.signal.aborted) throw error;
   } finally {
     release();
+  }
+  // The turn ended while its replay was read: the tab was held back from
+  // its end frame too. It gets the recorded end, after the stored messages
+  // (the chunks it missed are gone with the stream).
+  if (!streaming()) {
+    const ended = recentChatTerminal(deps.kv, [requestId]);
+    if (ended && ended.outcome !== "recovering") {
+      const text = await storedList();
+      if (text !== undefined) sendIfOpen(connection, text);
+      sendIfOpen(connection, endedFrame(ended));
+      return;
+    }
   }
   // The stream is still live: the tab draws what it replayed and keeps
   // listening.
@@ -1264,7 +1330,7 @@ export async function chatDispatch(
       await resumeChat(deps, lane, connection, event.probeId, event.requestIds);
       return true;
     case "stream-resume-ack":
-      await replayTurn(deps, connection, event.id);
+      await replayTurn(deps, connection, event.id, lane);
       return true;
     // A tab pushing its whole transcript is the host's to handle (or
     // ignore): the core stores messages only with a turn.

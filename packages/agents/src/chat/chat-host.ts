@@ -411,7 +411,19 @@ export interface LiveTurn {
    * this attempt wrote to the turn's stream (none yet: `undefined`). The
    * chunks before it are earlier attempts', already in the stored reply.
    */
-  continues(): { id: string; from: number | undefined } | undefined;
+  continues():
+    | {
+        id: string;
+        from: number | undefined;
+        /**
+         * The transcript this attempt read (the host's hydration window),
+         * the reply it extends included.
+         */
+        transcript: readonly UIMessage[];
+      }
+    | undefined;
+  /** The seq of the last chunk this attempt stored, once it stored one. */
+  lastSeq(): number | undefined;
   /** The calls the reply holds with no answer yet, in the order asked. */
   waitingCalls(): string[];
   inject(chunk: UIMessageChunk): void;
@@ -2581,6 +2593,8 @@ export function chatTurnDefinition(
       /** Store `chunk`; its seq goes on the frame the tabs get (#1951). */
       /** The seq of the first chunk this attempt stored. */
       let firstSeq: number | undefined;
+      /** The seq of the last chunk this attempt stored. */
+      let lastSeq: number | undefined;
       const record = (chunk: UIMessageChunk): number => {
         const json = JSON.stringify(chunk);
         const bytes = utf8Length(json);
@@ -2594,6 +2608,7 @@ export function chatTurnDefinition(
           flushWhenQuiet();
         }
         firstSeq ??= seq;
+        lastSeq = seq;
         // A tool call's input and its outcome are written at once: a tool
         // runs for as long as it takes, and a reset while it runs must find
         // the call stored (or the tool would run again).
@@ -2681,7 +2696,12 @@ export function chatTurnDefinition(
                 return (start as { messageId?: string } | undefined)?.messageId;
               },
               continues: () =>
-                continuing && { id: continuing.id, from: firstSeq },
+                continuing && {
+                  id: continuing.id,
+                  from: firstSeq,
+                  transcript: turnTranscript ?? []
+                },
+              lastSeq: () => lastSeq,
               waitingCalls,
               snapshot: () =>
                 messageOf(
