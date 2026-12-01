@@ -2003,6 +2003,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     return named.operation;
   }
 
+  /** The runs an attempt of which started in this isolate. In memory. */
+  readonly #attemptedHere = new Set<string>();
+
   /** What each run names, once read (a read of the run's input each). */
   readonly #operations = new Map<string, [ThinkSessionId, string]>();
 
@@ -2871,6 +2874,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const { tools } = built;
     const recovery = this.#options.recovery;
     const hooks = this.#options.hooks;
+    // Whether an earlier attempt of this run ran in this isolate: its
+    // recovery then follows a failure the run saw itself (a stalled call),
+    // not a reset.
+    const liveRetry = this.#attemptedHere.has(run.id);
+    if (this.#attemptedHere.size >= 1024) this.#attemptedHere.clear();
+    this.#attemptedHere.add(run.id);
     return {
       respond: async (call) => {
         // What the definition dropped before asking again (`persist:
@@ -2967,7 +2976,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             live.abandoned = true;
             return { continue: false };
           }
-          if (typeof decision === "object" && decision.continue === false) {
+          // A decline after a reset reads as declined. After a failure
+          // this run saw itself, the operation ends with that failure, as
+          // on Think: the caller is handed the stream's own error.
+          if (
+            typeof decision === "object" &&
+            decision.continue === false &&
+            !liveRetry
+          ) {
             live.declined = true;
           }
           return typeof decision === "object" ? decision : undefined;
