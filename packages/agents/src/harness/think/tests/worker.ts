@@ -1050,8 +1050,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         parts = callReply([{ name: "gate" }]);
       } else if (text === "gate" || text === "gate-safe") {
         parts = callReply([{ name: text === "gate" ? "gate" : "gate_safe" }]);
-      } else if (text === "formatted") {
-        parts = callReply([{ name: "formatted" }]);
+      } else if (text === "formatted" || text === "formatted again") {
+        // The same call id each time, as a provider may reuse one.
+        parts = callReply([{ name: "formatted", id: "formatted-1" }]);
+      } else if (text === "approve reused") {
+        parts = callReply([{ name: "dangerous", id: "formatted-1" }]);
       } else if (text === "approve gate") {
         parts = callReply([{ name: "approve_gate" }]);
       } else if (
@@ -1983,6 +1986,35 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     });
     await session.submit(text, { operationId });
     return operationId;
+  }
+
+  /**
+   * Submit `text` with a tool named `name` lent to the operation with no
+   * executor: its call is the caller's to answer after the turn.
+   */
+  async submitLendingSchemaOnly(text: string, name: string): Promise<string> {
+    const session = this.harness.session();
+    await session.messages();
+    const operationId = crypto.randomUUID();
+    this.harness.lendTools(session.id, operationId, {
+      [name]: tool({
+        description: "The caller's own",
+        inputSchema: z.object({})
+      })
+    });
+    await session.submit(text, { operationId });
+    return operationId;
+  }
+
+  /** Each tool result the last model call was shown, as the model got it. */
+  lastPromptToolResults(): string[] {
+    return (this.prompts.at(-1) ?? []).flatMap((message) =>
+      message.role === "tool" && Array.isArray(message.content)
+        ? message.content.map((part: { output?: unknown }) =>
+            JSON.stringify(part.output)
+          )
+        : []
+    );
   }
 
   /** Runs of a lent tool's executor, once `runs` of them have started. */

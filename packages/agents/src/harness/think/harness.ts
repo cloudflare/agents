@@ -2601,7 +2601,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         for (const name of Object.keys(lent)) {
           if (Object.hasOwn(built.tools, name)) {
             overrides.set(name, {
-              executor: "lent",
+              // A lent tool with no executor is the caller's to answer
+              // after the turn, as any client tool's call is.
+              executor:
+                typeof lent[name]?.execute === "function" ? "lent" : "client",
               // The tool the name had before any override this turn.
               replaced: built.overrides.get(name)?.replaced ?? built.tools[name]
             });
@@ -3093,15 +3096,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         if (answer.type === "tool-result" && source === "client") {
           // A client answers only its own tools. A server tool's result
           // comes from running it, under its approval policy.
-          const call = history
-            .flatMap((message) => message.parts)
-            .find(
-              (part): part is ToolCallPart =>
-                isToolCallPart(part) && part.toolCallId === answer.toolCallId
-            );
-          // Whose the call is was fixed when it was made: a declaration
-          // that comes with the answer does not make a server call the
-          // client's.
+          // The call this answer would settle, as answerToolCall finds it:
+          // a provider may reuse a tool-call id across replies, and an
+          // earlier, settled call of that id says nothing of this one.
+          const call = answeredMessage(
+            history,
+            toolCallAnswer(answer)
+          )?.parts.find(
+            (part): part is ToolCallPart =>
+              isToolCallPart(part) &&
+              part.toolCallId === answer.toolCallId &&
+              (part.state === "input-available" ||
+                part.state === "approval-responded")
+          );
+          // Whose the call is was fixed when it was made and is recorded
+          // with it: a declaration that comes with the answer, or after
+          // the call, does not make a server call the client's.
           if (call && !isClientCall(call, tools, built.overrides)) {
             unanswered = "not_client_tool";
             break;
@@ -5609,17 +5619,36 @@ function toolsForResults(
   overrides: Overrides,
   messages: readonly UIMessage[]
 ): ToolSet {
-  const given = new Set<string>();
+  // A tool-call id is not unique across replies (a provider may reuse
+  // one), so each result is told by its place: a tool's results of an id,
+  // in transcript order, which is the order they are converted in.
+  const given = new Map<string, boolean[]>();
   const names = new Set(overrides.keys());
+  let marked = false;
   for (const message of messages) {
     if (message.role !== "assistant") continue;
     for (const part of message.parts) {
-      if (!isToolCallPart(part) || executorOf(part) === undefined) continue;
-      given.add(part.toolCallId);
-      names.add(toolNameOf(part));
+      if (!isToolCallPart(part) || part.state !== "output-available") continue;
+      const own = executorOf(part) !== undefined;
+      const key = resultKey(toolNameOf(part), part.toolCallId);
+      const results = given.get(key) ?? [];
+      results.push(own);
+      given.set(key, results);
+      if (own) {
+        marked = true;
+        names.add(toolNameOf(part));
+      }
     }
   }
   if (names.size === 0) return tools;
+  const seen = new Map<string, number>();
+  const asGiven = (name: string, toolCallId: string): boolean => {
+    if (!marked) return false;
+    const key = resultKey(name, toolCallId);
+    const at = seen.get(key) ?? 0;
+    seen.set(key, at + 1);
+    return given.get(key)?.[at] === true;
+  };
   const shown: ToolSet = { ...tools };
   for (const name of names) {
     const current = Object.hasOwn(tools, name) ? tools[name] : undefined;
@@ -5633,7 +5662,7 @@ function toolsForResults(
         input: unknown;
         output: unknown;
       }) =>
-        given.has(result.toolCallId) || !format
+        asGiven(name, result.toolCallId) || !format
           ? typeof result.output === "string"
             ? { type: "text", value: result.output }
             : { type: "json", value: asJson(result.output ?? null) }
@@ -5641,6 +5670,10 @@ function toolsForResults(
     } as ToolSet[string];
   }
   return shown;
+}
+
+function resultKey(name: string, toolCallId: string): string {
+  return JSON.stringify([name, toolCallId]);
 }
 
 /** Whether a call is a client's to answer. */
