@@ -144,8 +144,27 @@ export async function submitTurn(
   // Messages the transcript already holds that the tab sent back changed:
   // they are stored again as themselves, never as part of a new question.
   const edited = new Set<(typeof fresh)[number]>();
-  for (const message of input.messages ?? []) {
-    const stored = await session.getMessage(message.id);
+  // A message the tab lists BEFORE one the transcript still holds, and that
+  // the transcript does not hold, was removed (a message limit trims the
+  // oldest after each reply; an app deletes some): a tab that still shows
+  // it sends it back, and it is not stored again. Stored again it would
+  // land after the newer messages, and the next trim would keep it and
+  // drop those.
+  const sent = input.messages ?? [];
+  const held: Array<unknown> = [];
+  let lastHeld = -1;
+  for (let i = 0; i < sent.length; i++) {
+    held[i] = await session.getMessage(sent[i].id);
+    if (held[i]) lastHeld = i;
+  }
+  const removed = new Set<string>();
+  for (let i = 0; i < sent.length; i++) {
+    const message = sent[i];
+    const stored = held[i];
+    if (!stored && i < lastHeld) {
+      removed.add(message.id);
+      continue;
+    }
     if (!stored || JSON.stringify(stored) !== JSON.stringify(message)) {
       fresh.push(message);
       if (stored) edited.add(message);
@@ -165,7 +184,13 @@ export async function submitTurn(
     const merged = mergeUserMessages(fresh.filter(asked));
     fresh.splice(0, fresh.length, ...fresh.filter((m) => !asked(m)), merged);
   }
-  const { messages: _messages, ...rest } = input;
+  const { messages: _messages, questionId: named, ...unanchored } = input;
+  // The question the request names was removed with the rest: the turn
+  // reads the transcript the chat holds, not from a message it does not.
+  const rest: Omit<ChatTurnInput, "messages"> =
+    named !== undefined && removed.has(named)
+      ? unanchored
+      : { ...unanchored, ...(named !== undefined && { questionId: named }) };
   const given: ChatTurnInput = fresh.length
     ? { ...rest, messages: fresh }
     : rest;
