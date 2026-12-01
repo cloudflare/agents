@@ -57,4 +57,75 @@ describe("Think upgraded over a durable pause a release resolved but had not wri
     ]);
     expect(await (await agent()).getDurablePauseExecCount()).toBe(0);
   });
+
+  it("writes it into the paused call it names, not an earlier call that reused its id, and drops the waiting text", async () => {
+    const name = `upgrade-resolved-pause-reused-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkToolsTestAgent, name);
+    await (await agent()).useDurablePauseActionForTest();
+    // An earlier reply's finished call, then the paused one: the provider
+    // reused the tool-call id.
+    await (
+      await agent()
+    ).persistTestMessage({
+      id: "a-earlier",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-pauseAction",
+          toolCallId: "tc-reused",
+          state: "output-available",
+          input: { message: "earlier" },
+          output: "earlier result"
+        } as unknown as UIMessage["parts"][number]
+      ]
+    });
+    await (
+      await agent()
+    ).persistTestMessage({
+      id: "a-paused",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-pauseAction",
+          toolCallId: "tc-reused",
+          state: "output-available",
+          input: { message: "old" },
+          output: {
+            status: "paused",
+            executionId: "actpause_reused",
+            action: "pauseAction"
+          }
+        } as unknown as UIMessage["parts"][number],
+        {
+          type: "text",
+          text: "Once approved, the change will be applied."
+        } as UIMessage["parts"][number]
+      ]
+    });
+    await (
+      await agent()
+    ).insertLegacyDeferredPauseForTest({
+      toolCallId: "tc-reused",
+      executionId: "actpause_reused",
+      output: "paused-exec: old"
+    });
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+
+    await (await agent()).useDurablePauseActionForTest();
+    await (await agent()).testChat("what now?");
+
+    const messages = (await (await agent()).getMessages()) as UIMessage[];
+    const byId = (id: string) => messages.find((message) => message.id === id);
+    expect(byId("a-earlier")?.parts).toEqual([
+      expect.objectContaining({ output: "earlier result" })
+    ]);
+    const paused = byId("a-paused");
+    expect(paused?.parts).toEqual([
+      expect.objectContaining({
+        state: "output-available",
+        output: "paused-exec: old"
+      })
+    ]);
+    expect(await (await agent()).getDurablePauseExecCount()).toBe(0);
+  });
 });

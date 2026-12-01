@@ -183,6 +183,25 @@ describe("durable-pause actions", () => {
     expect(await agent.getDurablePauseExecCount()).toBe(1);
   });
 
+  it("runs an approved action with its whole timeout, however long its approval predicate takes", async () => {
+    const agent = await freshPauseAgent(`dp-slow-pred-${crypto.randomUUID()}`);
+    await agent.useDurablePauseActionForTest({ approval: "slow-predicate" });
+    expect((await agent.testChat("call pauseAction")).done).toBe(true);
+    const [pending] = JSON.parse(
+      await agent.pendingApprovalsForTest()
+    ) as Array<{
+      executionId: string;
+    }>;
+    // The predicate (60 ms) is slower than the action's timeout (20 ms):
+    // it does not use up the action's time.
+    expect(await agent.approveExecutionForTest(pending.executionId)).toBe(
+      "paused-exec: hello"
+    );
+    expect(await agent.getDurablePauseExecCount()).toBe(1);
+    // It ran within its time, not past a deadline already spent.
+    expect(await agent.durablePauseSignalAbortedAtRunForTest()).toBe(false);
+  });
+
   it("runs inline (no park) when the approval predicate returns false", async () => {
     const agent = await freshPauseAgent(`dp-inline-${crypto.randomUUID()}`);
     await agent.useDurablePauseActionForTest({ approval: "predicate-hello" });

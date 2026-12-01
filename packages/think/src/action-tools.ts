@@ -437,11 +437,39 @@ function actionToTool(
         abortSignal?: AbortSignal;
       }
     ): Promise<unknown> => {
+      const requestId = host.requestId();
+      // A durable pause the host approves as a tool approval (ThinkHarness)
+      // runs here once approved. As on Think, a run that waited for its
+      // approval keeps no reply attachment: the turn that asked has ended.
+      // The approval predicate, pure by contract, says whether it waited;
+      // it is asked before the action's timeout starts, as Think runs an
+      // approved action with its whole timeout.
+      let waited: boolean;
+      try {
+        waited =
+          kind === "durable-pause" &&
+          !host.parkDurablePause &&
+          (typeof approval === "function"
+            ? await approval({
+                input,
+                ctx: {
+                  agent: host.agent,
+                  env: host.env(),
+                  requestId,
+                  toolCallId: options.toolCallId ?? "",
+                  messages: options.messages ?? [],
+                  signal: new AbortController().signal,
+                  attachReply: () => {}
+                }
+              })
+            : (approval ?? true));
+      } catch (error) {
+        return actionErrorEnvelope(error);
+      }
       const { signal, cleanup } = createActionAbortSignal(
         options.abortSignal,
         config.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS
       );
-      const requestId = host.requestId();
       const actionContext: ActionContext = {
         agent: host.agent,
         env: host.env(),
@@ -473,21 +501,9 @@ function actionToTool(
           );
         }
         if (signal.aborted) throw abortError();
-        // A durable pause the host approves as a tool approval (ThinkHarness)
-        // runs here once approved. As on Think, a run that waited for its
-        // approval keeps no reply attachment: the turn that asked has ended.
-        // The approval predicate, pure by contract, says whether it waited.
-        const runContext =
-          kind === "durable-pause" &&
-          !host.parkDurablePause &&
-          (typeof approval === "function"
-            ? await approval({
-                input,
-                ctx: actionContextWithoutReply(actionContext)
-              })
-            : (approval ?? true))
-            ? actionContextWithoutReply(actionContext)
-            : actionContext;
+        const runContext = waited
+          ? actionContextWithoutReply(actionContext)
+          : actionContext;
         const abortPromise = new Promise<never>((_, reject) => {
           onAbort = () => reject(abortError());
           signal.addEventListener("abort", onAbort, { once: true });

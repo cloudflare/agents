@@ -2540,7 +2540,21 @@ export class Think<
         continue;
       }
       const metadata = this.#actionMetadata.get(call.toolName);
-      if (!metadata) continue;
+      if (!metadata) {
+        // No action of that name is offered now (it was removed, or a
+        // fresh isolate never compiled it): the stored call still names
+        // its action through the descriptor it was asked with, so it stays
+        // listed and its approval is answered, as on Think.
+        const stored = await this.#storedActionDescriptor(call.toolCallId);
+        if (stored) {
+          out.push({
+            executionId: call.approvalId,
+            source: "action",
+            descriptor: stored
+          });
+        }
+        continue;
+      }
       out.push({
         executionId: call.approvalId,
         source: "action",
@@ -2758,18 +2772,32 @@ export class Think<
         | { toolCallId: string; executionId: string; output: unknown }
         | undefined;
       if (!pause) continue;
-      for (const message of await this.harness.session().messages()) {
-        const index = message.parts.findIndex(
-          (part) => "toolCallId" in part && part.toolCallId === pause.toolCallId
+      // The paused call is the one whose output names this execution (a
+      // provider may reuse a tool-call id across replies), newest first; it
+      // takes the outcome, and the text that described the wait goes, as on
+      // Think.
+      const messages = await this.harness.session().messages();
+      for (let at = messages.length - 1; at >= 0; at--) {
+        const message = messages[at];
+        const toolCallId = executionToolCallIn(
+          message,
+          pause.executionId,
+          true
         );
-        if (index === -1) continue;
-        const parts = [...message.parts];
-        parts[index] = {
-          ...parts[index],
-          state: "output-available",
-          output: pause.output
-        } as UIMessage["parts"][number];
-        await handle.updateMessage({ ...message, parts } as never);
+        if (toolCallId === null) continue;
+        const parts = message.parts.map((part) =>
+          "toolCallId" in part && part.toolCallId === toolCallId
+            ? ({
+                ...part,
+                state: "output-available",
+                output: pause.output
+              } as UIMessage["parts"][number])
+            : part
+        );
+        await handle.updateMessage({
+          ...message,
+          parts: dropGenerationAfterToolCall(parts, toolCallId)
+        } as never);
         break;
       }
       this.tasks.deleteRun(record.runId);
@@ -3002,6 +3030,29 @@ export class Think<
     }
   }
 
+  /** The descriptor a stored action call was asked with, newest first. */
+  async #storedActionDescriptor(
+    toolCallId: string
+  ): Promise<PendingApproval["descriptor"] | undefined> {
+    const messages = await this.harness.session().messages();
+    for (let at = messages.length - 1; at >= 0; at--) {
+      for (const part of messages[at].parts) {
+        const record = part as {
+          toolCallId?: unknown;
+          approval?: { descriptor?: { action?: unknown } };
+        };
+        if (
+          record.toolCallId === toolCallId &&
+          typeof record.approval?.descriptor?.action === "string"
+        ) {
+          return record.approval
+            .descriptor as unknown as PendingApproval["descriptor"];
+        }
+      }
+    }
+    return undefined;
+  }
+
   /** The pending approvals that are action calls (not paused executions). */
   async #pendingActionApprovals(
     executionId: string
@@ -3065,13 +3116,14 @@ export class Think<
     // nothing. The call is refused, so the approval is consumed, and the
     // caller is told why.
     const action = pending.descriptor.action;
-    const registered = new Map<string, CompiledActionMetadata>();
-    compileActionTools(
+    // Every action offered now, gated or not: one whose gate was taken off
+    // but whose name stays is still the app's action.
+    const offered = compileActionTools(
       await this.getActions(),
       this.#actionToolHost,
-      registered
+      new Map()
     );
-    const removed = approved && !registered.has(action);
+    const removed = approved && !Object.hasOwn(offered, action);
     const removedError =
       `Action "${action}" is no longer registered, so the ` +
       `approved call cannot run. The approval was consumed.`;
