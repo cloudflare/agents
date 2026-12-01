@@ -750,6 +750,10 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           ...(this.ctx.storage.kv.get<string[]>(CLASSIFIED_FOR_KEY) ?? []),
           context?.operationId ?? ""
         ]);
+        // An app that calls a failure named like a stop one to try again.
+        if (error instanceof Error && error.message === "aborted") {
+          return "retry";
+        }
         return this.ctx.storage.kv.get<boolean>(FATAL_CLASSIFIER_KEY)
           ? "fail"
           : classifyContextOverflow(error);
@@ -1143,6 +1147,12 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         ];
       } else if (text === "transient then gate-safe") {
         parts = callReply([{ name: "gate_safe" }]);
+      } else if (text === "fails as aborted") {
+        // The model's own failure, whose message is the word a stop uses.
+        parts = [
+          { type: "stream-start", warnings: [] },
+          { type: "error", error: new Error("aborted") }
+        ];
       } else if (text === "transient once" && !this.#transientThrown) {
         // A platform blip on the first call only: the turn is tried again.
         this.#transientThrown = true;

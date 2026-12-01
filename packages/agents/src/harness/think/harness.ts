@@ -2843,7 +2843,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             ? TURN_NOT_CONTINUED
             : live.declinedLive && result.error !== undefined
               ? // The failure the run saw, as the tab's request reports it.
-                result.error
+                failureReason(result.error)
               : "interrupted",
         ...(stored && { messageId: stored.id })
       };
@@ -5800,6 +5800,23 @@ function toolHash(tool: ToolSet[string] | undefined): Promise<string> {
     toolHashes.set(tool, made);
   }
   return made;
+}
+
+/** The reasons the harness itself gives an operation that did not answer. */
+const OWN_REASONS: ReadonlySet<string> = new Set([
+  "aborted",
+  "withdrawn",
+  "interrupted",
+  TURN_NOT_CONTINUED
+]);
+
+/**
+ * A failure's message as an operation's reason. A reason is also how a
+ * stop is told ("aborted", "withdrawn"): a failure whose message is one of
+ * the harness's own reasons says that it is a failure.
+ */
+function failureReason(message: string): string {
+  return OWN_REASONS.has(message) ? `Model call failed: ${message}` : message;
 }
 
 /** The tool, when the model may call it: one it was offered. */

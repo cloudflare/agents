@@ -1984,11 +1984,29 @@ describe("ThinkHarness durability", () => {
     // read as a recovery the app declined. (After a reset it does: the
     // tests of a crash followed by a decline.) Its caller is told what
     // the attempt failed with.
-    expect(result.status).toBe("unanswered");
-    expect(reason(result)).not.toBe("interrupted");
-    expect(reason(result)).not.toMatch(/declined/);
-    expect(reason(result)).toBeTruthy();
+    expect(result).toMatchObject({
+      status: "unanswered",
+      reason: "Network connection lost."
+    });
     expect(await stub.gateRuns()).toBe(0);
+  });
+
+  it("does not report a model failure whose message is 'aborted' as a stop", async () => {
+    const stub = fresh();
+    await stub.answerRecovery({ continue: false });
+    // The model fails with an error that says 'aborted'; the app's
+    // classifier has it tried again, and the app then declines.
+    const receipt = await stub.submit("fails as aborted");
+    const result = await stub.wait(receipt.operationId);
+    // Nobody stopped the turn: its reason is the failure, told apart from
+    // the reason a stop gives.
+    expect(result).toMatchObject({
+      status: "unanswered",
+      reason: "Model call failed: aborted"
+    });
+    expect(await stub.inspect(receipt.operationId)).toMatchObject({
+      status: "unanswered"
+    });
   });
 
   it("finishes a turn whose recovery gave up: its partial reply kept, its stream gone", async () => {
