@@ -3949,7 +3949,7 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
-  it("a recovered reply's stored transcript goes to the tab that asked too, once, before the end frame", async () => {
+  it("a recovered reply's stored transcript goes to the tab that asked too, once, after the end frame", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     const sent: Array<Record<string, unknown>> = [];
     await runInDurableObject(
@@ -3997,14 +3997,20 @@ describe("chat functions over a minimal host", () => {
     await runDurableObjectAlarm(stub);
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
       await vi.waitFor(() =>
-        expect(sent.some((frame) => frame.done === true)).toBe(true)
+        expect(
+          sent.some((frame) => frame.type === "cf_agent_chat_messages")
+        ).toBe(true)
       );
       const end = sent.findIndex((frame) => frame.done === true);
       const lists = sent.filter(
         (frame) => frame.type === "cf_agent_chat_messages"
       );
       expect(lists).toHaveLength(1);
-      expect(sent.indexOf(lists[0])).toBeLessThan(end);
+      // After the end: a tab still reading the reply's stream keeps what
+      // it drew from it over a transcript, so one sent before the end
+      // leaves words on screen that an attempt streamed and the chat did
+      // not keep.
+      expect(sent.indexOf(lists[0])).toBeGreaterThan(end);
       expect(lists[0].messages).toEqual(
         await instance.sessions.session("s1").getHistory()
       );

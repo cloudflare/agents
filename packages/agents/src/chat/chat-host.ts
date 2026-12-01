@@ -1604,15 +1604,20 @@ export function chatTurnDefinition(
       };
       // A recovered reply is sent to the tab that asked too: what the chat
       // stored (repaired parts, sanitised, or not kept) need not be what the
-      // tab put together from the attempts' streams.
+      // tab put together from the attempts' streams. It goes after the end
+      // frame, as a stop's does: a tab still reading the stream keeps what
+      // it drew over a transcript.
       const recovered =
         step.attempt > 1 ||
         step.checkpoint.get(FAILED_CHECKPOINT) !== undefined;
-      if (result.messageId !== undefined && result.status !== "aborted") {
+      const transcriptAfterEnd =
+        result.status === "aborted" ||
+        (recovered && result.messageId !== undefined);
+      if (result.messageId !== undefined && !transcriptAfterEnd) {
         // A continuation's tab gets it too: it answered, it did not send
         // the reply's question.
         await sendTranscript(
-          client && !recovered && host.options?.transcriptToOrigin !== true
+          client && host.options?.transcriptToOrigin !== true
         );
       }
       if (inBand && result.error !== undefined) {
@@ -1657,7 +1662,7 @@ export function chatTurnDefinition(
           ...(messageIds && { messageIds })
         });
       }
-      if (result.status === "aborted") await sendTranscript(false);
+      if (transcriptAfterEnd) await sendTranscript(false);
       await host.hooks?.onResponse?.(result);
       return result;
     };
