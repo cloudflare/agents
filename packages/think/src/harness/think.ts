@@ -474,6 +474,9 @@ const RELEASED_OWED_RESPONSE_HOOK_PREFIX = "cf_think_pending_response_hook:";
 /** What Think reports for a submission interrupted and not recovered. */
 const SUBMISSION_INTERRUPTED =
   "Submission was interrupted after messages were applied.";
+/** The same, when only some of its messages had been stored. */
+const SUBMISSION_PARTLY_APPLIED =
+  "Submission was interrupted after messages were partially applied.";
 
 /**
  * Submissions read per page when deleting in bulk, whatever the limit: a
@@ -2368,15 +2371,6 @@ export class Think<
           await this.#dropReleasedSubmission(row.submission_id);
           continue;
         }
-        const applied = row.messages_applied_at !== null;
-        const state =
-          row.status === "completed"
-            ? "done"
-            : row.status === "pending" || (row.status === "running" && !applied)
-              ? "queued"
-              : row.status === "error" || row.status === "running"
-                ? "failed"
-                : "aborted";
         // Messages that do not parse: a submission still to run fails, as
         // it did on Think when its turn came; a settled one keeps its end.
         let messages: unknown;
@@ -2385,6 +2379,27 @@ export class Think<
         } catch {
           messages = undefined;
         }
+        // A running row the release had not marked applied may still have
+        // stored its messages (it stopped between the two writes). As the
+        // release decided it: with any of them in the conversation the
+        // submission is not run again.
+        let stored = 0;
+        const own = Array.isArray(messages) ? (messages as UIMessage[]) : [];
+        if (row.status === "running" && row.messages_applied_at === null) {
+          const handle = await this.#rootHandle();
+          for (const message of own) {
+            if (await handle.getMessage(message.id)) stored++;
+          }
+        }
+        const applied = row.messages_applied_at !== null || stored > 0;
+        const state =
+          row.status === "completed"
+            ? "done"
+            : row.status === "pending" || (row.status === "running" && !applied)
+              ? "queued"
+              : row.status === "error" || row.status === "running"
+                ? "failed"
+                : "aborted";
         const broken = !Array.isArray(messages) && state === "queued";
         await this.harness.importSubmission(session, {
           operationId: row.submission_id,
@@ -2397,7 +2412,12 @@ export class Think<
           ...(broken
             ? { reason: SUBMISSION_MESSAGES_INVALID }
             : row.status === "running"
-              ? { reason: SUBMISSION_INTERRUPTED }
+              ? {
+                  reason:
+                    stored > 0 && stored < own.length
+                      ? SUBMISSION_PARTLY_APPLIED
+                      : SUBMISSION_INTERRUPTED
+                }
               : row.status === "skipped"
                 ? { reason: SKIPPED_BY_RESET }
                 : row.error_message !== null && { reason: row.error_message }),
