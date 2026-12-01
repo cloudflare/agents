@@ -306,6 +306,13 @@ describe("Think errored stream replay (#1575), through a real turn", () => {
           frame.error === true
       )
     ).toHaveLength(1);
+    // And it is the last the tab hears of that request: nothing of it is
+    // replayed after its end.
+    expect(
+      frames
+        .slice(frames.indexOf(terminal) + 1)
+        .filter((frame) => frame.id === "req-boom")
+    ).toEqual([]);
   });
 
   // The frames it comes in (the lead, 1 Dec 19:25, #1575 = (a)): once the
@@ -329,6 +336,13 @@ describe("Think errored stream replay (#1575), through a real turn", () => {
       ]);
       expect(JSON.stringify(afterOffer[0])).toContain("partial response");
       expect(afterOffer[1]).toBe(terminal);
+      // No chunk of the reply is replayed after its error end either: the
+      // error end is the one response frame the tab gets for the request.
+      expect(
+        frames.filter(
+          (frame) => frame.type === CHAT_RESPONSE && frame.id === "req-boom"
+        )
+      ).toEqual([terminal]);
       expect(terminal).toMatchObject({
         id: "req-boom",
         done: true,
