@@ -134,8 +134,9 @@ new releases make you change, and replace any verdict that no longer holds. "Fro
 table is still the version `main` resolves. The core and server checks at the end of step 3 are the
 exception: run them from the version `main` resolves, unless its body records them (a
 `System prompt:` line under Evidence), since pull requests opened before those checks never ran
-them. If its changes don't apply cleanly, discard them (`git checkout -- . && git clean -fd`) and
-start from scratch.
+them. The system prompt is always measured from `main`'s version, whatever its body records. If
+its changes don't apply cleanly, discard them (`git checkout -- . && git clean -fd`) and start from
+scratch.
 
 ## 3. Learn what we use
 
@@ -180,11 +181,15 @@ a verdict like any other item:
   work inside a Durable Object. A tool whose runner only the Node server starts (for example
   scheduled jobs forked in `packages/server/src/process.ts`) lets the agent promise things that
   never happen: **breaking**, unless we turn it off through config or a plugin.
-- **System prompt size.** Measure the system prompt and tool list the model receives on our
-  version and on the new one: run one harness test on each with the scripted Workers AI binding
+- **System prompt size.** Measure the system prompt and tool list the model receives on the
+  version `main` resolves and on the new one, never on a replaced pull request's version: the
+  growth that matters is what users moving from `main` get, across every unmerged upgrade. Run one
+  harness test on each with the scripted Workers AI binding
   (`packages/agents/src/harness/opencode/tests/scripted-ai.ts`) temporarily logging the length of
-  each request's system message and its tool names, then revert that logging. Record both sizes,
-  and treat a large growth as **medium**: every user pays it on every model call.
+  each request's system message and its tool names, then revert that logging. When you build on an
+  older pull request, take `main`'s measurement first, on the untouched checkout before step 2
+  applies its changes. Record both sizes, and treat a large growth as **medium**: every user pays
+  it on every model call.
 - **Config defaults.** New config options and changed defaults
   (`git diff v<ours> v<latest> -- packages/core/src/config` or wherever config is defined), and
   whether ours should set them.

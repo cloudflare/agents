@@ -82,6 +82,10 @@ use one GraphQL query with an alias per pull request, such as
 A `(#N)` at the end of one of its commits' subjects is a pull request merged into its branch
 first. When the outer pull request was squashed, that inner one has no commit of its own on the
 default branch, so add it to your list if it isn't there: its title and body hold its references.
+Its fix reached the default branch only when the outer one did, so wherever a rule below compares
+dates with when a pull request merged (the daily cutoff, reports after the fix), use the date the
+outer pull request's commit landed on the default branch, not the inner one's `merged_at`. Cite
+the inner pull request for its references, and the outer one for where the change landed.
 
 **Daily: candidates.** Pair each pull request with the open issues it could have resolved, strongest
 signal first:
