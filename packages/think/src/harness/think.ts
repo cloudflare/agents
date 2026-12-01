@@ -227,7 +227,9 @@ import {
 import {
   admittedSubmissionMetadata,
   SKIPPED_BY_RESET,
+  SUBMISSION_MESSAGES_INVALID,
   cancelReason,
+  legacySubmissionAppMetadata,
   isTerminalSubmissionStatus,
   SubmissionStatusQueue,
   TERMINAL_SUBMISSION_STATUSES,
@@ -2059,18 +2061,14 @@ export class Think<
           row.status === "running" && row.request_id !== null
             ? turns.get(row.request_id)
             : undefined;
-        const metadata: unknown = row.metadata_json
-          ? JSON.parse(row.metadata_json)
-          : undefined;
+        // What a run cannot hold of the release's metadata is dropped
+        // field by field, as Think's own move of these rows did.
+        const metadata = legacySubmissionAppMetadata(row);
         const submission = {
           ...(row.idempotency_key !== null && {
             idempotencyKey: row.idempotency_key
           }),
-          ...(metadata !== null &&
-            typeof metadata === "object" &&
-            !Array.isArray(metadata) && {
-              metadata: metadata as Record<string, TaskJson>
-            })
+          ...(Object.keys(metadata).length > 0 && { metadata })
         };
         // Its turn is a fiber the release left (a sub-agent's shape), taken
         // up after this start: the submission carries on as that turn, as
@@ -2167,20 +2165,30 @@ export class Think<
               : row.status === "error" || row.status === "running"
                 ? "failed"
                 : "aborted";
-        const messages: unknown = JSON.parse(row.messages_json);
+        // Messages that do not parse: a submission still to run fails, as
+        // it did on Think when its turn came; a settled one keeps its end.
+        let messages: unknown;
+        try {
+          messages = JSON.parse(row.messages_json);
+        } catch {
+          messages = undefined;
+        }
+        const broken = !Array.isArray(messages) && state === "queued";
         await this.harness.importSubmission(session, {
           operationId: row.submission_id,
-          state,
+          state: broken ? "failed" : state,
           messages: Array.isArray(messages) ? (messages as UIMessage[]) : [],
           ...submission,
           createdAt: row.created_at,
           ...(row.started_at !== null && { startedAt: row.started_at }),
           ...(row.completed_at !== null && { settledAt: row.completed_at }),
-          ...(row.status === "running"
-            ? { reason: SUBMISSION_INTERRUPTED }
-            : row.status === "skipped"
-              ? { reason: SKIPPED_BY_RESET }
-              : row.error_message !== null && { reason: row.error_message }),
+          ...(broken
+            ? { reason: SUBMISSION_MESSAGES_INVALID }
+            : row.status === "running"
+              ? { reason: SUBMISSION_INTERRUPTED }
+              : row.status === "skipped"
+                ? { reason: SKIPPED_BY_RESET }
+                : row.error_message !== null && { reason: row.error_message }),
           ...(row.message_id != null && { messageId: row.message_id })
         });
       } catch (error) {
