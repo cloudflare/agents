@@ -22,6 +22,7 @@ import type {
 const COUNT_KEY = "test:charged";
 const HOLD_ALWAYS_KEY = "test:hold-every-run";
 const LEASE_KEY = "test:retry-lease-ms";
+const HYDRATION_KEY = "test:hydration-budget";
 const GRANT_KEY = "test:grant";
 const REWRITE_KEY = "test:rewrite";
 const SWEEP_KEY = "test:sweep-settled";
@@ -80,6 +81,17 @@ function actionModel(): LanguageModel {
       const stream = new ReadableStream({
         start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
+          // "just talk": a plain answer, no tool.
+          if (
+            last.role === "user" &&
+            JSON.stringify(last).includes("just talk")
+          ) {
+            controller.enqueue({ type: "text-start", id: "t" });
+            controller.enqueue({ type: "text-delta", id: "t", delta: "ok" });
+            controller.enqueue({ type: "text-end", id: "t" });
+            finish(controller, "stop");
+            return;
+          }
           if (last.role === "tool") {
             controller.enqueue({ type: "text-start", id: "t" });
             controller.enqueue({
@@ -450,6 +462,28 @@ export class ThinkActionsAgent extends Think {
         .flatMap((part) => (part.type === "text" ? [part.text] : []));
     }
     return [];
+  }
+
+  // Read when the object is built, before the transcript is hydrated.
+  override hydrationByteBudget: number =
+    this.ctx.storage.kv.get<number>(HYDRATION_KEY) ?? 32 * 1024 * 1024;
+
+  /** `hydrationByteBudget` from the next start. */
+  hydrationBudgetForTest(bytes: number): void {
+    this.ctx.storage.kv.put(HYDRATION_KEY, bytes);
+  }
+
+  /** The output of a call as stored, read from the whole history. */
+  async storedOutputForTest(toolCallId: string): Promise<unknown> {
+    const history = (await this.session.getHistory()) as UIMessage[];
+    for (const message of history) {
+      for (const part of message.parts) {
+        if ("toolCallId" in part && part.toolCallId === toolCallId) {
+          return (part as { output?: unknown }).output;
+        }
+      }
+    }
+    return undefined;
   }
 
   /** The stored transcript, as a tab holds it. */

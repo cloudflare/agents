@@ -154,5 +154,14 @@
       "file": "actions-public.test.ts",
       "test": "Think: what the model wrote while a durable pause waited (#2054) > does not resolve a later paused call that reuses the call id of one already decided (#1992)"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > resolves a paused part outside the hydrated window in place",
+    "reason": "cuts the class's in-memory transcript cache down by hand (`windowCachedMessagesForTest`) with the continuation held; the successor parks a call, pushes it out of the recent window with later turns, restarts with a small `hydrationByteBudget` so the hydrated transcript no longer holds it, approves, and asserts the outcome is written in place in the stored history, the action ran once, nothing is pending",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: what the model wrote while a durable pause waited (#2054) > writes the outcome in place when the paused call is older than the hydrated window"
+    }
   }
 ]

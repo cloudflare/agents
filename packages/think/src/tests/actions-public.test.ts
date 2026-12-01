@@ -19,6 +19,8 @@ type ActionsStub = {
   lastText(): Promise<string>;
   textAfterCallForTest(toolCallId: string): Promise<string[]>;
   messagesForTest(): Promise<UIMessage[]>;
+  hydrationBudgetForTest(bytes: number): Promise<void>;
+  storedOutputForTest(toolCallId: string): Promise<unknown>;
   resetForTest(): Promise<void>;
   grantForTest(permissions: string[] | undefined): Promise<void>;
   toolOutputs(): Promise<unknown[]>;
@@ -491,5 +493,35 @@ describe("Think: what the model wrote while a durable pause waited (#2054)", () 
     expect(outputs[0]).toEqual({ charged: 5 });
     expect(outputs.at(-1)).toMatchObject({ status: "paused" });
     expect(await think.charged()).toBe(1);
+  });
+
+  it("writes the outcome in place when the paused call is older than the hydrated window", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    // Later turns push the paused call out of the recent window, and the
+    // next start hydrates only that window.
+    for (const turn of ["one", "two", "three", "four"]) {
+      await think.say(`just talk, ${turn}`);
+    }
+    await think.hydrationBudgetForTest(1);
+    await think.resetForTest().catch(() => {});
+    const restarted = await agent(name);
+    // The hydrated transcript no longer holds the paused call.
+    expect(
+      JSON.stringify(await restarted.messagesForTest()).includes('"call-1"')
+    ).toBe(false);
+
+    await restarted.approveExecution(pending.executionId);
+    await vi.waitFor(
+      async () =>
+        expect(await restarted.storedOutputForTest("call-1")).toEqual({
+          charged: 5
+        }),
+      { timeout: 5000, interval: 20 }
+    );
+    expect(await restarted.charged()).toBe(1);
+    expect(await restarted.pendingApprovals()).toEqual([]);
   });
 });
