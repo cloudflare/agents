@@ -20,6 +20,7 @@ import type {
 } from "../../think";
 
 const COUNT_KEY = "test:charged";
+const HOLD_ALWAYS_KEY = "test:hold-every-run";
 const GRANT_KEY = "test:grant";
 const REWRITE_KEY = "test:rewrite";
 const SWEEP_KEY = "test:sweep-settled";
@@ -174,8 +175,32 @@ export class ThinkActionsAgent extends Think {
     this.ctx.storage.kv.put(MODEL_FAILS_KEY, true);
   }
 
+  #holdNextRun = false;
+  #runHeld = false;
+
+  /** The next action run in this isolate waits, before its side effect, until a reset. */
+  holdNextRunForTest(): void {
+    this.#holdNextRun = true;
+  }
+
+  /** Every action run waits before its side effect, in every isolate. */
+  holdEveryRunForTest(): void {
+    this.ctx.storage.kv.put(HOLD_ALWAYS_KEY, true);
+  }
+
+  /** Whether an action run is waiting in this isolate. */
+  runHeldForTest(): boolean {
+    return this.#runHeld;
+  }
+
   override getActions(): Record<string, Action> {
     const run = async ({ amount }: { amount: number }) => {
+      // Held before the side effect: once (this isolate), or on every run.
+      if (this.#holdNextRun || this.ctx.storage.kv.get(HOLD_ALWAYS_KEY)) {
+        this.#holdNextRun = false;
+        this.#runHeld = true;
+        await new Promise(() => {});
+      }
       const count = (this.ctx.storage.kv.get<number>(COUNT_KEY) ?? 0) + 1;
       this.ctx.storage.kv.put(COUNT_KEY, count);
       return { charged: amount };

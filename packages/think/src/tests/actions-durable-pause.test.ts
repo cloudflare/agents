@@ -804,6 +804,26 @@ describe("a resolved pause continues like any other result", () => {
   });
 });
 
+/** A Think whose actions run from real turns (agents/actions-public.ts). */
+type ActionsStub = {
+  say(text: string): Promise<void>;
+  pendingApprovals(): Promise<Array<{ executionId: string }>>;
+  approveExecution(executionId: string): Promise<unknown>;
+  holdNextRunForTest(): Promise<void>;
+  holdEveryRunForTest(): Promise<void>;
+  runHeldForTest(): Promise<boolean>;
+  resetForTest(): Promise<void>;
+  charged(): Promise<number>;
+  toolOutputs(): Promise<unknown[]>;
+};
+
+async function actionsAgent(name: string): Promise<ActionsStub> {
+  return (await getAgentByName(
+    env.ThinkActionsAgent,
+    name
+  )) as unknown as ActionsStub;
+}
+
 describe("resolving a durable pause drops pending-state generation (#2054)", () => {
   const PENDING_REASONING = "reasoning:The action is waiting for approval.";
   const PENDING_TEXT = "text:Once approved, the change will be applied.";
@@ -1174,6 +1194,34 @@ describe("resolving a durable pause drops pending-state generation (#2054)", () 
     );
     expect(toolOutput(resolved, "dp1")).toBe("paused-exec: hello");
   });
+
+  it("ends an approved call a reset cut off mid-run in a pending error, and runs it no more", async () => {
+    // A real reset while the approved action runs, before its side effect.
+    const name = crypto.randomUUID();
+    const think = await actionsAgent(name);
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    await think.holdNextRunForTest();
+    void think.approveExecution(pending.executionId).catch(() => {});
+    await vi.waitFor(
+      async () => expect(await think.runHeldForTest()).toBe(true),
+      { timeout: 5000, interval: 20 }
+    );
+    await think.resetForTest().catch(() => {});
+
+    const restarted = await actionsAgent(name);
+    await vi.waitFor(
+      async () =>
+        expect(await restarted.toolOutputs()).toEqual([
+          {
+            error: expect.objectContaining({ name: "ActionPendingError" })
+          }
+        ]),
+      { timeout: 10_000, interval: 50 }
+    );
+    expect(await restarted.charged()).toBe(0);
+    expect(await restarted.pendingApprovals()).toEqual([]);
+  }, 20_000);
 
   it("hands an outcome off again when writing it throws, and the approval still returns it", async () => {
     const { agent, executionId } = await parkInTurn("dp-handoff-throws");
