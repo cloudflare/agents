@@ -497,34 +497,6 @@ function ownsPausedToolCall(message: UIMessage, toolCallId: string): boolean {
   );
 }
 
-/** The tool call id of a part whose output carries `executionId`, if any. */
-function executionToolCallIn(
-  message: UIMessage,
-  executionId: string,
-  pausedOnly: boolean
-): string | null {
-  if (message.role !== "assistant") return null;
-  for (const part of message.parts as unknown as Array<
-    Record<string, unknown>
-  >) {
-    if (part.state !== "output-available") continue;
-    if (typeof part.toolCallId !== "string") continue;
-    const output = part.output as
-      | { status?: unknown; executionId?: unknown }
-      | null
-      | undefined;
-    if (
-      output != null &&
-      typeof output === "object" &&
-      (!pausedOnly || output.status === "paused") &&
-      output.executionId === executionId
-    ) {
-      return part.toolCallId;
-    }
-  }
-  return null;
-}
-
 /**
  * A client that missed a pause's resolution resubmits its part still paused,
  * and reconciliation protects server results only from pre-output client
@@ -625,6 +597,10 @@ import {
 } from "./media-eviction";
 import { createFetchTools } from "./tools/fetch";
 import type { CreateFetchToolsOptions, FetchToolEvent } from "./tools/fetch";
+import {
+  dropGenerationAfterToolCall,
+  executionToolCallIn
+} from "./execution-parts";
 import { truncatePausedExecutionOutput } from "./tools/execute";
 import {
   callThinkHostApi,
@@ -637,7 +613,6 @@ import {
   createThinkExtensionManager,
   loadThinkExtensions
 } from "./extensions/wiring";
-import { coreOf } from "./extensions/manager";
 import { ThinkMessengerRuntime } from "./messengers/chat-sdk";
 import { DEFAULT_MESSENGER_CONCURRENCY } from "./messengers";
 import type {
@@ -1066,37 +1041,6 @@ const CONNECTIONLESS_STOPS_KEY = "connectionlessStops";
 /** The queue item that ran a submission before Tasks did. */
 function submissionRunItemId(submissionId: string): string {
   return `submission:${submissionId}`;
-}
-
-/**
- * `parts` without the text and reasoning that follow the part for
- * `toolCallId`, up to the end of the step that read its output: the rest of
- * the tool call's own step and the next one. Later steps answer other tool
- * results and are kept. Returns `parts` itself when nothing is dropped.
- */
-function dropGenerationAfterToolCall(
-  parts: UIMessage["parts"],
-  toolCallId: string
-): UIMessage["parts"] {
-  const index = parts.findIndex(
-    (part) => "toolCallId" in part && part.toolCallId === toolCallId
-  );
-  if (index === -1) return parts;
-  let end = parts.length;
-  let stepStarts = 0;
-  for (let i = index + 1; i < parts.length; i++) {
-    if (parts[i].type === "step-start" && ++stepStarts === 2) {
-      end = i;
-      break;
-    }
-  }
-  const kept = parts.filter(
-    (part, i) =>
-      i <= index ||
-      i >= end ||
-      (part.type !== "text" && part.type !== "reasoning")
-  );
-  return kept.length === parts.length ? parts : kept;
 }
 
 // Lifecycle / result types are shared with `@cloudflare/ai-chat` via
@@ -4119,7 +4063,7 @@ import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
   readonly #extensionHooks = new ThinkExtensionHooks(
     () =>
       this.extensionManager &&
-      coreOf(this.extensionManager, () => this.hookTimeout)
+      this.extensionManager.coreFor(() => this.hookTimeout)
   );
 
   /**

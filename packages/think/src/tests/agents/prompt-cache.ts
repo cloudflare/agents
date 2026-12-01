@@ -83,6 +83,29 @@ export class ThinkPromptCacheTestAgent extends Think {
   /** Make the next model call fail after its request is captured. */
   protected failNextCall = false;
 
+  /**
+   * When set, the next model call fails in its stream with a provider 503
+   * (a transient error both Thinks try again), and the environment block
+   * changes to this text as it fails.
+   */
+  protected transientFailureThenEnvironment: string | null = null;
+
+  /** Called after each model request is captured. */
+  private _onRequest: (() => void) | undefined;
+
+  /** Resolves once `count` model requests have been captured in all. */
+  protected requestsReach(count: number): Promise<void> {
+    return new Promise((resolve) => {
+      const check = () => {
+        if (this.requestCountForTest() < count) return;
+        this._onRequest = undefined;
+        resolve();
+      };
+      this._onRequest = check;
+      check();
+    });
+  }
+
   override getModel(): LanguageModel {
     const requests = this._requests;
     const useTool = () => this._toolOutputChars > 0;
@@ -91,6 +114,13 @@ export class ThinkPromptCacheTestAgent extends Think {
       this.failNextCall = false;
       return fail;
     };
+    const takeTransient = () => {
+      const changeTo = this.transientFailureThenEnvironment;
+      this.transientFailureThenEnvironment = null;
+      return changeTo;
+    };
+    const setEnvironment = (value: string) => this.setEnvironmentForTest(value);
+    const requested = () => this._onRequest?.();
     return {
       specificationVersion: "v3",
       provider: "test",
@@ -101,8 +131,27 @@ export class ThinkPromptCacheTestAgent extends Think {
       },
       doStream(options: { prompt: unknown[] }) {
         requests.push(options.prompt);
+        requested();
         if (failNext()) {
           return Promise.reject(new Error("model unavailable"));
+        }
+        const changeTo = takeTransient();
+        if (changeTo !== null) {
+          setEnvironment(changeTo);
+          return Promise.resolve({
+            stream: new ReadableStream({
+              start(controller) {
+                controller.enqueue({ type: "stream-start", warnings: [] });
+                controller.error(
+                  Object.assign(new Error("service unavailable"), {
+                    name: "AI_APICallError",
+                    statusCode: 503,
+                    isRetryable: true
+                  })
+                );
+              }
+            })
+          });
         }
         const call = requests.length;
         const last = options.prompt.at(-1) as { role?: string } | undefined;
@@ -447,6 +496,44 @@ export class ThinkUpgradeTestAgent extends ThinkPromptCacheTestAgent {
     const retryIndex = this.requestCountForTest();
     await this._chatRecoveryRetry({ targetUserId: "u1" });
     await this.waitUntilStable();
+    const nextIndex = this.requestCountForTest();
+    await this.saveMessages([
+      { id: "u2", role: "user", parts: [{ type: "text", text: "u2" }] }
+    ]);
+    return {
+      first: sent(firstIndex),
+      retry: sent(retryIndex),
+      next: sent(nextIndex)
+    };
+  }
+
+  /**
+   * A turn whose first model call fails with a transient error, and the
+   * environment changes as it fails: what the first attempt, its retry and
+   * the next new message sent, through public steps only.
+   */
+  async transientRetryAcrossAChangeForTest(): Promise<{
+    first: string[];
+    retry: string[];
+    next: string[];
+  }> {
+    this.setEnvironmentForTest("Today is Monday.");
+    await this.context.load();
+    const sent = (index: number) =>
+      this.requestForTest(index).map((message) => JSON.stringify(message));
+    await this.saveMessages([
+      { id: "u0", role: "user", parts: [{ type: "text", text: "u0" }] }
+    ]);
+    const firstIndex = this.requestCountForTest();
+    this.transientFailureThenEnvironment = "Today is Tuesday.";
+    // Its retry may come after the turn's caller hears back.
+    const retried = this.requestsReach(firstIndex + 2);
+    await this.saveMessages([
+      { id: "u1", role: "user", parts: [{ type: "text", text: "u1" }] }
+    ]);
+    await retried;
+    await this.waitUntilStable();
+    const retryIndex = firstIndex + 1;
     const nextIndex = this.requestCountForTest();
     await this.saveMessages([
       { id: "u2", role: "user", parts: [{ type: "text", text: "u2" }] }

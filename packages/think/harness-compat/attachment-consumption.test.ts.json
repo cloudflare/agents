@@ -1,0 +1,10 @@
+{
+  "total": 5,
+  "passed": 4,
+  "passing": [
+    "attachment-consumption.test.ts > attachment consumption (Phase 5) > delivers a turn's attachments to its channel, skipping the ones it cannot render",
+    "attachment-consumption.test.ts > attachment consumption (Phase 5) > ignores voice_note (handled by the voice transport seam) and unknown types",
+    "attachment-consumption.test.ts > attachment consumption (Phase 5) > renders a card attachment to the channel",
+    "attachment-consumption.test.ts > attachment consumption (Phase 5) > renders an email_draft attachment"
+  ]
+}

@@ -180,6 +180,14 @@
         "name": "ThinkExtensionHookAgent"
       },
       {
+        "class_name": "ThinkExtensionRuntimeAgent",
+        "name": "ThinkExtensionRuntimeAgent"
+      },
+      {
+        "class_name": "ThinkExtensionRuntimeParent",
+        "name": "ThinkExtensionRuntimeParent"
+      },
+      {
         "class_name": "ThinkExtensionNetworkAgent",
         "name": "ThinkExtensionNetworkAgent"
       },
@@ -198,6 +206,10 @@
       {
         "class_name": "ThinkHarnessActionsAgent",
         "name": "ThinkHarnessActionsAgent"
+      },
+      {
+        "class_name": "ThinkActionsAgent",
+        "name": "ThinkActionsAgent"
       },
       {
         "class_name": "ThinkExtensionBeforeTurnModelAgent",
@@ -262,6 +274,22 @@
       {
         "class_name": "ThinkUpgradeResponseHookAgent",
         "name": "ThinkUpgradeResponseHookAgent"
+      },
+      {
+        "class_name": "ThinkProgressChild",
+        "name": "ThinkProgressChild"
+      },
+      {
+        "class_name": "ThinkProgressParent",
+        "name": "ThinkProgressParent"
+      },
+      {
+        "class_name": "ThinkUpgradeChatTurnAgent",
+        "name": "ThinkUpgradeChatTurnAgent"
+      },
+      {
+        "class_name": "ThinkUpgradeSubmissionsAgent",
+        "name": "ThinkUpgradeSubmissionsAgent"
       },
       {
         "class_name": "ThinkUpgradeFrozenPromptAgent",
@@ -350,14 +378,18 @@
         "ThinkNestedMiddleAgent",
         "StuckThinkAgentToolChild",
         "ThinkExtensionHookAgent",
+        "ThinkExtensionRuntimeAgent",
+        "ThinkExtensionRuntimeParent",
         "ThinkExtensionNetworkAgent",
         "ThinkExtensionTurnAgent",
         "ThinkExtensionTurnParent",
         "ThinkPrefixChangedAgent",
         "ThinkHarnessActionsAgent",
+        "ThinkActionsAgent",
         "ThinkExtensionBeforeTurnModelAgent",
         "ThinkMessengerDeliveryTestAgent",
         "ThinkMessengerRouteTestAgent",
+        "ThinkThreadWithoutMessengersTestAgent",
         "ThinkMcpToolMaterializationAgent",
         "ThinkExecuteToolAgent",
         "ThinkExecuteHitlAgent",
@@ -371,6 +403,10 @@
         "ThinkUpgradeTestAgent",
         "ThinkUpgradeCustomStoreTestAgent",
         "ThinkUpgradeResponseHookAgent",
+        "ThinkProgressChild",
+        "ThinkProgressParent",
+        "ThinkUpgradeChatTurnAgent",
+        "ThinkUpgradeSubmissionsAgent",
         "ThinkUpgradeFrozenPromptAgent",
         "ThinkUpgradeRecoveryIncidentAgent",
         "ThinkMediaEvictionAutoAgent",

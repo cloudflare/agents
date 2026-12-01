@@ -356,4 +356,81 @@ describe("messenger rows think@0.24.0 left, after the upgrade", () => {
       INTERRUPTED_MESSENGER_RESPONSE
     ]);
   }, 30_000);
+
+  it("posts a recovered reply a thread's sub-agent kept, once, after the upgrade", async () => {
+    // 0.24's default: each thread answered in a sub-agent, named
+    // `messenger:<messenger>:<thread>`, which kept the recovered reply.
+    const name = `threads-upgrade-${crypto.randomUUID()}`;
+    const child = "messenger:fake:fake:dm-recovered";
+    const parent = () =>
+      getAgentByName(env.ThinkMessengerDeliveryTestAgent, name);
+    await (
+      await parent()
+    ).seedThreadChildForTest(
+      child,
+      `cf_think_messenger_recovery:${crypto.randomUUID()}:user-1`,
+      {
+        messengerId: "fake",
+        threadId: "fake:dm-recovered",
+        partialText: "",
+        outcome: "completed",
+        text: "recovered in the thread",
+        posted: 0
+      }
+    );
+    await (await parent()).resetIsolateForTest().catch(() => undefined);
+    const posted = async () => {
+      const agent = await parent();
+      return [
+        ...(await agent.getAdapterCalls()).map((call) => call.content),
+        ...(await agent.threadPostsForTest(child))
+      ];
+    };
+    let posts: string[] = [];
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      posts = await posted();
+      if (posts.includes("recovered in the thread")) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(posts.filter((post) => post === "recovered in the thread")).toEqual([
+      "recovered in the thread"
+    ]);
+  }, 30_000);
+
+  it("posts a recovered reply a resolver's sub-agent without messengers kept, through its parent", async () => {
+    // An `other-thread-…` agent's resolver answers a thread in a sub-agent
+    // of a class with no messengers, named `other:<thread>`.
+    const name = `other-thread-upgrade-${crypto.randomUUID()}`;
+    const child = "other:fake:dm-recovered";
+    const parent = () =>
+      getAgentByName(env.ThinkMessengerDeliveryTestAgent, name);
+    await (
+      await parent()
+    ).seedOtherThreadChildForTest(
+      child,
+      `cf_think_messenger_recovery:${crypto.randomUUID()}:user-1`,
+      {
+        messengerId: "fake",
+        threadId: "fake:dm-recovered",
+        partialText: "",
+        outcome: "completed",
+        text: "recovered by the other class",
+        posted: 0
+      }
+    );
+    await (await parent()).resetIsolateForTest().catch(() => undefined);
+    let posts: string[] = [];
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      const agent = await parent();
+      await agent.wakeOtherThreadChildForTest(child);
+      posts = (await agent.getAdapterCalls()).map((call) => call.content);
+      if (posts.includes("recovered by the other class")) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(
+      posts.filter((post) => post === "recovered by the other class")
+    ).toEqual(["recovered by the other class"]);
+  }, 30_000);
 });

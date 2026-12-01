@@ -9,18 +9,19 @@
     "harnesses": "vitest run -c harnesses/vitest.config.ts",
     "soak": "vitest run -c soak/vitest.config.ts",
     "perf": "tsx perf/report.ts",
-    "fuzz": "vitest run -c faults/fuzz.config.ts"
+    "fuzz": "vitest run -c faults/fuzz.config.ts",
+    "providers-continuation": "vitest run -c providers-continuation/vitest.config.ts"
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.0",
     "@cloudflare/ai-chat": "*",
     "@cloudflare/think": "*",
-    "@earendil-works/pi-ai": "~1.6.1",
-    "@earendil-works/pi-codemode": "~1.6.1",
-    "@earendil-works/pi-durable": "~1.6.1",
-    "@earendil-works/pi-schema": "~1.6.1",
-    "@opencode/plugin": "2.0.24",
-    "@opencode/sdk": "2.0.24",
+    "@earendil-works/pi-ai": "~1.7.0",
+    "@earendil-works/pi-codemode": "~1.7.0",
+    "@earendil-works/pi-durable": "~1.7.0",
+    "@earendil-works/pi-schema": "~1.7.0",
+    "@opencode/plugin": "2.4.3",
+    "@opencode/sdk": "2.4.3",
     "agents": "*",
     "ai": "^7.0.0",
     "zod": "^4.6.7"

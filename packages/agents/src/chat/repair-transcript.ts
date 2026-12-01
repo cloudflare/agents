@@ -144,7 +144,9 @@ export interface RepairInterruptedToolPartsOptions {
    * expose this as an overridable `repairInterruptedToolPart` hook so a subclass
    * can, e.g., convert an interrupted client-resolved tool into a text part.
    */
-  repairPart: (part: UIMessage["parts"][number]) => UIMessage["parts"][number];
+  repairPart: (
+    part: UIMessage["parts"][number]
+  ) => UIMessage["parts"][number] | null;
   /**
    * Whether a tool part already carries a settled result (defaults to
    * {@link toolPartHasSettledResult}).
@@ -320,12 +322,12 @@ export function repairInterruptedToolParts(
         const normalized = normalizeInput(
           "input" in record ? record.input : undefined
         );
-        parts.push(
-          repairPart({
-            ...part,
-            input: normalized.input
-          } as UIMessage["parts"][number])
-        );
+        // `null` drops the call from the message.
+        const replaced = repairPart({
+          ...part,
+          input: normalized.input
+        } as UIMessage["parts"][number]);
+        if (replaced !== null) parts.push(replaced);
         if (normalized.changed) normalizedInputs++;
         removedToolCalls++;
         messageChanged = true;

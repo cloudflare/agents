@@ -12,3 +12,5 @@ Think.
 - `deliverNotice` before the first webhook no longer throws.
 - Sandboxed extensions work in sub-agents and enforce `permissions.network` when the Worker re-exports `HostBridgeLoopback` (#3173).
 - With `contextOverflow.proactive` on AI SDK 6, the steps after the guard compacted no longer send the whole history again.
+- `@cloudflare/think/extensions` no longer exports `createBridgeProvider`, `ExtensionContextBridge` or `ExtensionWritableBridge`, and `ExtensionManager.getHookSubscribers()` now throws an error telling the caller to delete the call, because Think runs an extension's hooks itself on every turn.
+- A durable-pause action whose async `approval` predicate takes longer than its `timeoutMs` no longer leaves an unhandled promise rejection behind.

@@ -1,0 +1,7 @@
+{
+  "total": 1,
+  "passed": 1,
+  "passing": [
+    "prefix-changed.test.ts > harness-backed Think: chat:prefix:changed > emits once when the tools a turn sends change"
+  ]
+}

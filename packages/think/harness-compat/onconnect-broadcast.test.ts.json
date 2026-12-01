@@ -1,0 +1,17 @@
+{
+  "total": 27,
+  "passed": 11,
+  "passing": [
+    "onconnect-broadcast.test.ts > Think — message lists inside a facet > sends the list on connect and after a turn to a sub-agent's socket",
+    "onconnect-broadcast.test.ts > Think — onConnect broadcast policy > broadcasts CHAT_MESSAGES on connect when no stream is active",
+    "onconnect-broadcast.test.ts > Think — resume offers through real turns > ends the turn once for a tab that acknowledges its offer only after the turn ended",
+    "onconnect-broadcast.test.ts > Think — resume offers through real turns > gives a tab on a sub-agent's socket none of its parent's turn, whatever it asks",
+    "onconnect-broadcast.test.ts > Think — resume offers through real turns > sends a tab that connects after the turn ended the message list, and offers it nothing",
+    "onconnect-broadcast.test.ts > chat frames with no client (#2724) > serializes no chat frame in a sub-agent no client has open",
+    "onconnect-broadcast.test.ts > chat frames with no client (#2724) > serializes no chat frame when no client is connected",
+    "onconnect-broadcast.test.ts > chat frames with no client (#2724) > still sends the frames to a connected client",
+    "onconnect-broadcast.test.ts > the terminal a reconnecting tab is told > tells a tab that reconnects after a turn failed, and stops once a later turn completes",
+    "onconnect-broadcast.test.ts > the terminal a reconnecting tab is told > tells no reconnecting tab of a failed turn once a new question is asked, while its reply has not started",
+    "onconnect-broadcast.test.ts > the terminal a reconnecting tab is told > tells no reconnecting tab of a failed turn once the chat is cleared"
+  ]
+}

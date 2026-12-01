@@ -1,9 +1,10 @@
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { evictDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { UIMessage } from "ai";
 import type { ThinkProgrammaticTestAgent } from "./agents/think-session";
+import { Think } from "../think";
 import type {
   CancelSubmissionResult,
   SubmitMessagesResult,
@@ -12,6 +13,8 @@ import type {
 } from "../think";
 
 type ThinkSubmissionTestStub = {
+  failNextModelCallTransientlyForTest(message: string): Promise<void>;
+  transientFailureModelCallsForTest(): Promise<number>;
   holdRecoveryOnceForTest(): Promise<void>;
   releaseRecoveryForTest(): Promise<void>;
   answerRecoveryForTest(answer: {
@@ -27,6 +30,7 @@ type ThinkSubmissionTestStub = {
   resetIsolateForTest(): Promise<void>;
   setDelayedChunkResponse(chunks: string[], delayMs: number): Promise<void>;
   holdChunksAfterForTest(after: number): Promise<void>;
+  holdFinalAnswerMidInputForTest(): Promise<void>;
   isChunkStreamHeldForTest(): Promise<boolean>;
   setStallTimeoutForTest(timeoutMs: number): Promise<void>;
   failInBandAfterResetForTest(errorText: string): Promise<void>;
@@ -96,6 +100,14 @@ type ThinkSubmissionTestStub = {
   getRecoveryToolExecutionsForTest(): Promise<number>;
   getMessagesForTest(): Promise<UIMessage[]>;
   setFinalAnswerResponseForTest(args: unknown): Promise<void>;
+  keepFinalAnswerResponseForTest(args: unknown): Promise<void>;
+  workflowEventsKeptForTest(): Promise<
+    Array<{
+      workflowName: string;
+      workflowId: string;
+      event: { type: string; payload?: unknown };
+    }>
+  >;
   getFinalAnswerCallsForTest(): Promise<string>;
   giveUpRecoveryForTest(): Promise<void>;
   holdChunksAfterForTest(after: number): Promise<void>;
@@ -108,6 +120,7 @@ type ThinkSubmissionTestStub = {
   setSubmissionRecoveryStaleMsForTest(ms: number): Promise<void>;
   keepSubmissionRecoveryStaleMsForTest(ms: number): Promise<void>;
   setWorkflowEventFailuresForTest(count: number): Promise<void>;
+  workflowEventFailuresLeftForTest(): Promise<number>;
   repeatSubmissionReportForTest(submissionId: string): Promise<void>;
   getErrorsForTest(): Promise<string[]>;
   getWorkflowEventsForTest(): Promise<
@@ -141,6 +154,23 @@ type ThinkSubmissionTestStub = {
     messageTexts?: string[];
     channel?: string;
   }): Promise<{
+    submission: ThinkSubmissionInspection | null;
+    messages: Array<{ id: string; role: string; parts?: unknown[] }>;
+    responses: Array<{ status: string; requestId: string }>;
+    submissionLog: ThinkSubmissionInspection[];
+    workflowEvents: Array<{
+      workflowName: string;
+      workflowId: string;
+      event: { type: string; payload?: unknown };
+    }>;
+  }>;
+  cancelSubmissionWaitingBehindTurnForTest(options?: {
+    submissionId?: string;
+    metadata?: Record<string, unknown>;
+    messageTexts?: string[];
+    channel?: string;
+  }): Promise<{
+    waitingAs: ThinkSubmissionStatus;
     submission: ThinkSubmissionInspection | null;
     messages: Array<{ id: string; role: string; parts?: unknown[] }>;
     responses: Array<{ status: string; requestId: string }>;
@@ -292,6 +322,13 @@ type ThinkSubmissionTestStub = {
     createdAt: number
   ): Promise<void>;
   drainWorkflowNotificationsForTest(): Promise<void>;
+  scheduleReleasedWorkflowRetryForTest(options: {
+    submissionId: string;
+    workflowId: string;
+    eventType: string;
+    attempts: number;
+    firstFailedAt: number;
+  }): Promise<void>;
   insertWorkflowNotificationForTest(options: {
     notificationId: string;
     submissionId: string;
@@ -328,6 +365,11 @@ type ThinkSubmissionTestStub = {
     resumeFrames: Array<{ type: string; reason?: string }>;
   }>;
 };
+
+/** Whether this run is the class Think (not the harness-backed one). */
+const classThink = !String(
+  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
+).includes("not supported by the harness-backed Think");
 
 async function freshAgent(
   name = crypto.randomUUID()
@@ -586,6 +628,44 @@ describe("Think durable submissions", () => {
       await chunkStreamHeld(agent);
     }
 
+    it("ends a submission whose model stream fails as an error", async () => {
+      const agent = await freshAgent();
+      await agent.setInBandStreamErrorResponse("stream failed", ["partial "]);
+      await agent.testSubmitMessages("fail", {
+        submissionId: "sub-stream-error"
+      });
+
+      await expect(
+        agent.waitForSubmissionForTest("sub-stream-error", {
+          timeoutMs: 10_000
+        })
+      ).resolves.toMatchObject({ status: "error" });
+    });
+
+    it("keeps a submission cancelled while it streams aborted when its stream then fails", async () => {
+      const agent = await freshAgent();
+      await agent.setInBandStreamErrorResponse("abort surfaced", [
+        "partial ",
+        "more "
+      ]);
+      await agent.holdChunksAfterForTest(1);
+      onTestFinished(() => agent.releaseChunksForTest());
+      await agent.testSubmitMessages("cancel me", {
+        submissionId: "sub-cancel-then-error"
+      });
+      await chunkStreamHeld(agent);
+
+      await agent.cancelSubmissionForTest("sub-cancel-then-error", "stop");
+      // The stream goes on to its error after the cancel.
+      await agent.releaseChunksForTest();
+
+      await expect(
+        agent.waitForSubmissionForTest("sub-cancel-then-error", {
+          timeoutMs: 10_000
+        })
+      ).resolves.toMatchObject({ status: "aborted" });
+    });
+
     it("lists it as running, and the one that waits behind it as pending", async () => {
       const agent = await freshAgent();
       await running(agent, "sub-really-running");
@@ -699,6 +779,34 @@ describe("Think durable submissions", () => {
       await expect(waiting).resolves.toMatchObject({ status: "completed" });
     }, 30_000);
 
+    it("a wait on a submission deleted after it completed, before its report ran, resolves with its end", async () => {
+      const agent = await freshAgent();
+      // Its `completed` report waits while the wait starts and the
+      // submission is deleted.
+      await agent.holdSubmissionStatusHookForTest("completed");
+      onTestFinished(() => agent.releaseSubmissionStatusHookForTest());
+      await agent.testSubmitMessages("finish, then go", {
+        submissionId: "sub-wait-deleted-live"
+      });
+      const waiting = agent.waitForSubmissionForTest("sub-wait-deleted-live", {
+        timeoutMs: 10_000
+      });
+      let early = false;
+      void waiting.then(() => {
+        early = true;
+      });
+      await statusHookHeld(agent);
+      // The wait is still open while the report is held: the delete comes
+      // before the status the wait would hear.
+      await agent.inspectSubmissionForTest("sub-wait-deleted-live");
+      expect(early).toBe(false);
+      await expect(
+        agent.deleteSubmissionForTest("sub-wait-deleted-live")
+      ).resolves.toBe(true);
+      await agent.releaseSubmissionStatusHookForTest();
+      await expect(waiting).resolves.toMatchObject({ status: "completed" });
+    }, 30_000);
+
     /** A submission that has completed, and when. */
     async function completed(agent: ThinkSubmissionTestStub, id: string) {
       await agent.testSubmitMessages(`finish ${id}`, { submissionId: id });
@@ -794,6 +902,54 @@ describe("Think durable submissions", () => {
       ).resolves.toEqual([]);
     });
 
+    it("a turn reset while it starts ends it skipped, with its messages never stored", async () => {
+      const agent = await freshAgent();
+      // Its `running` report waits, before the turn stores its question.
+      await agent.holdSubmissionStatusHookForTest("running");
+      onTestFinished(() => agent.releaseSubmissionStatusHookForTest());
+      await agent.testSubmitMessages("reset before I am stored", {
+        submissionId: "sub-reset-starting"
+      });
+      await statusHookHeld(agent);
+
+      const reset = agent.resetTurnStateForTest();
+      await agent.releaseSubmissionStatusHookForTest();
+      await reset;
+      await expect(
+        agent.waitForSubmissionForTest("sub-reset-starting", {
+          timeoutMs: 10_000
+        })
+      ).resolves.toMatchObject({ status: "skipped" });
+      await tasksIdle(agent);
+      expect(textParts(await agent.getStoredMessages())).not.toContain(
+        "reset before I am stored"
+      );
+    });
+
+    it("stays running while a transient model error is tried again, then completes once", async () => {
+      const agent = await freshAgent();
+      await agent.failNextModelCallTransientlyForTest("upstream reset");
+      await agent.testSubmitMessages("fail once, then answer", {
+        submissionId: "sub-transient"
+      });
+
+      await expect(
+        agent.waitForSubmissionForTest("sub-transient", { timeoutMs: 15_000 })
+      ).resolves.toMatchObject({ status: "completed" });
+      await tasksIdle(agent);
+      // Its status went to `completed` and nowhere else.
+      const reported = (await agent.getSubmissionLog())
+        .filter((entry) => entry.submissionId === "sub-transient")
+        .map((entry) => entry.status);
+      expect(reported).not.toContain("error");
+      expect(reported.at(-1)).toBe("completed");
+      // The question was asked again, and answered once.
+      expect(await agent.transientFailureModelCallsForTest()).toBe(2);
+      expect(
+        (await agent.getStoredMessages()).map((message) => message.role)
+      ).toEqual(["user", "assistant"]);
+    });
+
     it("a cancel says its messages were applied", async () => {
       const agent = await freshAgent();
       await running(agent, "sub-really-applied");
@@ -822,6 +978,37 @@ describe("Think durable submissions", () => {
       await agent.resetIsolateForTest().catch(() => {});
       return freshAgent(name);
     }
+
+    it("stays aborted when it is cancelled while its recovery waits", async () => {
+      const name = crypto.randomUUID();
+      const agent = await freshAgent(name);
+      await agent.holdRecoveryOnceForTest();
+      await agent.setDelayedChunkResponse(["a ", "b ", "c ", "d "], 50);
+      await agent.holdChunksAfterForTest(1);
+      await agent.testSubmitMessages("cancel my recovery", {
+        submissionId: "sub-cancel-recovering"
+      });
+      await chunkStreamHeld(agent);
+      await agent.resetIsolateForTest().catch(() => {});
+      const recovering = await freshAgent(name);
+      await vi.waitFor(
+        async () => expect(await recovering.recoveryHeldForTest()).toBe(true),
+        { timeout: 10_000, interval: 20 }
+      );
+
+      await recovering.cancelSubmissionForTest(
+        "sub-cancel-recovering",
+        "stop before retry"
+      );
+      await recovering.releaseRecoveryForTest();
+      await tasksIdle(recovering);
+      await expect(
+        recovering.inspectSubmissionForTest("sub-cancel-recovering")
+      ).resolves.toMatchObject({
+        status: "aborted",
+        error: "stop before retry"
+      });
+    }, 30_000);
 
     it("finishes it once: one question, one reply, and the submission completed", async () => {
       const restarted = await evictedMidReply("sub-evicted");
@@ -1625,6 +1812,86 @@ describe("Think durable submissions", () => {
     await expect(agent.getWorkflowEventsForTest()).resolves.toEqual([]);
   });
 
+  it("does not take a tab's workflow-shaped request body as a later submission's workflow", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    await agent.setProgrammaticResponseForTest("plain text response");
+
+    // A tab's chat request carries workflow-shaped fields in its body.
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-programmatic-test-agent/${room}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    const done = new Promise<void>((resolve) => {
+      ws.addEventListener("message", (event: MessageEvent) => {
+        const frame = JSON.parse(String(event.data)) as {
+          type?: string;
+          id?: string;
+          done?: boolean;
+        };
+        if (
+          frame.type === "cf_agent_use_chat_response" &&
+          frame.id === "req-body" &&
+          frame.done
+        ) {
+          resolve();
+        }
+      });
+    });
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: "req-body",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "user-body",
+                role: "user",
+                parts: [{ type: "text", text: "hello" }]
+              }
+            ],
+            workflow: {
+              name: "TEST_WORKFLOW",
+              id: "client-controlled",
+              stepName: "not-a-workflow-step",
+              eventType: "think-prompt-client-body"
+            },
+            workflowPrompt: {
+              output: {
+                schema: {
+                  type: "object",
+                  properties: { title: { type: "string" } },
+                  required: ["title"],
+                  additionalProperties: false
+                }
+              },
+              fingerprint: "client-body"
+            }
+          })
+        }
+      })
+    );
+    await done;
+    ws.close();
+
+    // A submission after it runs as a plain prompt: no workflow event.
+    const accepted = await agent.testSubmitMessages("normal body", {
+      submissionId: "sub-tab-body-workflow-shape"
+    });
+    const completed = await waitForSubmission(
+      agent,
+      accepted.submissionId,
+      (submission) => terminalStatuses.has(submission.status)
+    );
+
+    expect(completed.status).toBe("completed");
+    await expect(agent.getWorkflowEventsForTest()).resolves.toEqual([]);
+  });
+
   it("does not treat public workflow-shaped metadata as workflow configuration", async () => {
     const agent = await freshAgent();
     await agent.setProgrammaticResponseForTest("plain text response");
@@ -1782,6 +2049,142 @@ describe("Think durable submissions", () => {
     await expect(
       agent.inspectSubmissionForTest(accepted.submissionId)
     ).resolves.toMatchObject({ status: "aborted" });
+  });
+
+  // Through public steps, on both Thinks: the submission waits behind a
+  // turn parked in `beforeTurn` and is cancelled there. While it waits it
+  // is `pending`, as docs/think/programmatic-submissions.md documents
+  // ('Accepted and waiting for its turn'). The class reads `running` there,
+  // which contradicts those docs and goes with the flip (H11-DIFF V20,
+  // lead 20:50), so the status itself is checked on the harness-backed
+  // Think only.
+  describe("a submission cancelled while it waits behind a turn", () => {
+    it("is not appended, ends aborted with the reason, and gets no response", async () => {
+      const agent = await freshAgent();
+
+      const result = await agent.cancelSubmissionWaitingBehindTurnForTest({
+        submissionId: "sub-waiting-cancel"
+      });
+
+      expect(result.submission).toMatchObject({
+        status: "aborted",
+        error: "cancelled before queue slot"
+      });
+      expect(textParts(result.messages)).toContain("active turn");
+      expect(textParts(result.messages)).not.toContain("queued then cancelled");
+      expect(
+        result.messages.filter((message) => message.role === "user")
+      ).toHaveLength(1);
+      expect(
+        result.responses.map((response) => response.requestId)
+      ).not.toContain("sub-waiting-cancel");
+    }, 30_000);
+
+    it.skipIf(classThink)(
+      "reads pending while it waits, as documented, and reports pending then aborted",
+      async () => {
+        const agent = await freshAgent();
+
+        const result = await agent.cancelSubmissionWaitingBehindTurnForTest({
+          submissionId: "sub-waiting-documented"
+        });
+
+        expect(result.waitingAs).toBe("pending");
+        expect(
+          result.submissionLog
+            .filter(
+              (submission) =>
+                submission.submissionId === "sub-waiting-documented"
+            )
+            .map((submission) => submission.status)
+        ).toEqual(["pending", "aborted"]);
+      },
+      30_000
+    );
+
+    it("appends none of a multi-message submission", async () => {
+      const agent = await freshAgent();
+
+      const result = await agent.cancelSubmissionWaitingBehindTurnForTest({
+        submissionId: "sub-waiting-multi-cancel",
+        messageTexts: [
+          "queued cancelled first",
+          "queued cancelled second",
+          "queued cancelled third"
+        ]
+      });
+
+      const persistedTexts = textParts(result.messages);
+      expect(result.submission).toMatchObject({
+        status: "aborted",
+        error: "cancelled before queue slot"
+      });
+      expect(persistedTexts).toContain("active turn");
+      expect(persistedTexts).not.toContain("queued cancelled first");
+      expect(persistedTexts).not.toContain("queued cancelled second");
+      expect(persistedTexts).not.toContain("queued cancelled third");
+      expect(
+        result.messages.filter((message) => message.role === "user")
+      ).toHaveLength(1);
+    }, 30_000);
+
+    it("tells its workflow it was aborted, and appends nothing", async () => {
+      const agent = await freshAgent();
+
+      const result = await agent.cancelSubmissionWaitingBehindTurnForTest({
+        submissionId: "sub-waiting-workflow-cancel",
+        metadata: {
+          [workflowPromptMetadataKey]: {
+            workflow: {
+              name: "TEST_WORKFLOW",
+              id: "workflow-waiting-cancel",
+              stepName: "draft-report",
+              eventType: "think-prompt-waiting-cancel"
+            },
+            output: { schema: { type: "object" } },
+            fingerprint: "waiting-cancel"
+          }
+        }
+      });
+
+      expect(result.submission).toMatchObject({
+        status: "aborted",
+        error: "cancelled before queue slot"
+      });
+      expect(textParts(result.messages)).not.toContain("queued then cancelled");
+      expect(
+        result.workflowEvents.filter(
+          (entry) => entry.workflowId === "workflow-waiting-cancel"
+        )
+      ).toEqual([
+        {
+          workflowName: "TEST_WORKFLOW",
+          workflowId: "workflow-waiting-cancel",
+          event: {
+            type: "think-prompt-waiting-cancel",
+            payload: {
+              submissionId: "sub-waiting-workflow-cancel",
+              status: "aborted",
+              error: "cancelled before queue slot"
+            }
+          }
+        }
+      ]);
+    }, 30_000);
+
+    it("does not give a later continuation its channel", async () => {
+      const agent = await freshAgent();
+
+      await agent.cancelSubmissionWaitingBehindTurnForTest({
+        submissionId: "sub-waiting-channel",
+        channel: "voice"
+      });
+      await agent.testRunTurnWait({ continuation: true });
+
+      const captured = await agent.getCapturedOptions();
+      expect(captured.at(-1)).toMatchObject({ continuation: true });
+      expect(captured.at(-1)?.channel).toBeUndefined();
+    }, 30_000);
   });
 
   it("does not append a running submission cancelled before its queued turn slot", async () => {
@@ -2575,6 +2978,83 @@ describe("Think durable submissions", () => {
     await expect(agent.listWorkflowNotificationsForTest()).resolves.toEqual([]);
   });
 
+  it("tells the workflow once when a reset cuts its submission's terminal report", async () => {
+    const name = crypto.randomUUID();
+    const agent = await freshAgent(name);
+    await agent.holdSubmissionStatusHookForTest("completed");
+    await agent.testSubmitMessages("draft the report", {
+      submissionId: "sub-workflow-report-cut",
+      metadata: {
+        [workflowPromptMetadataKey]: {
+          workflow: {
+            name: "TEST_WORKFLOW",
+            id: "workflow-report-cut",
+            stepName: "draft-report",
+            eventType: "think-prompt-report-cut"
+          }
+        }
+      }
+    });
+    await statusHookHeld(agent);
+    await agent.resetIsolateForTest().catch(() => {});
+    const restarted = await freshAgent(name);
+
+    await expect(
+      restarted.waitForSubmissionForTest("sub-workflow-report-cut", {
+        timeoutMs: 20_000
+      })
+    ).resolves.toMatchObject({ status: "completed" });
+    await tasksIdle(restarted);
+    await restarted.drainWorkflowNotificationsForTest();
+    const events = (await restarted.workflowEventsKeptForTest()).filter(
+      (entry) => entry.workflowId === "workflow-report-cut"
+    );
+    expect(events.map((entry) => entry.event.payload)).toEqual([
+      { submissionId: "sub-workflow-report-cut", status: "completed" }
+    ]);
+  }, 30_000);
+
+  it("tells the workflow once when its submission completes, after a failed delivery", async () => {
+    const agent = await freshAgent();
+    await agent.setWorkflowEventFailuresForTest(1);
+    await agent.testSubmitMessages("draft the report", {
+      submissionId: "sub-workflow-retried",
+      metadata: {
+        [workflowPromptMetadataKey]: {
+          workflow: {
+            name: "TEST_WORKFLOW",
+            id: "workflow-retried",
+            stepName: "draft-report",
+            eventType: "think-prompt-retried"
+          }
+        }
+      }
+    });
+    await expect(
+      agent.waitForSubmissionForTest("sub-workflow-retried", {
+        timeoutMs: 10_000
+      })
+    ).resolves.toMatchObject({ status: "completed" });
+    await agent.drainWorkflowNotificationsForTest();
+
+    await expect(agent.getWorkflowEventsForTest()).resolves.toEqual([
+      {
+        workflowName: "TEST_WORKFLOW",
+        workflowId: "workflow-retried",
+        event: {
+          type: "think-prompt-retried",
+          payload: {
+            submissionId: "sub-workflow-retried",
+            status: "completed"
+          }
+        }
+      }
+    ]);
+    // The first delivery did fail.
+    expect(await agent.workflowEventFailuresLeftForTest()).toBe(0);
+    await expect(agent.listWorkflowNotificationsForTest()).resolves.toEqual([]);
+  });
+
   it("captures workflow structured output in terminal notifications", async () => {
     const agent = await freshAgent();
     // The structured workflow turn now terminates by calling the synthetic
@@ -3123,6 +3603,83 @@ describe("Think durable submissions", () => {
       });
     }
 
+    it("completes a structured submission a reset cut off in its final answer, with the output, once", async () => {
+      const name = crypto.randomUUID();
+      const agent = await freshAgent(name);
+      const id = "sub-structured-evicted";
+      await agent.keepFinalAnswerResponseForTest(output);
+      await agent.holdChunksAfterForTest(1);
+      await agent.testSubmitMessages("Draft the report", {
+        submissionId: id,
+        metadata: structuredMetadata(id)
+      });
+      await chunkStreamHeld(agent);
+      await agent.resetIsolateForTest().catch(() => {});
+      const restarted = await freshAgent(name);
+
+      await expect(
+        restarted.waitForSubmissionForTest(id, { timeoutMs: 20_000 })
+      ).resolves.toMatchObject({ status: "completed" });
+      await tasksIdle(restarted);
+      // Every event sent, before and after the reset: one.
+      const events = await restarted.workflowEventsKeptForTest();
+      expect(events.map((entry) => entry.event.payload)).toEqual([
+        { submissionId: id, status: "completed", output }
+      ]);
+    }, 30_000);
+
+    it("completes a structured submission a reset cut off halfway through its final answer's arguments, with the output, once", async () => {
+      const name = crypto.randomUUID();
+      const agent = await freshAgent(name);
+      const id = "sub-structured-mid-input";
+      await agent.keepFinalAnswerResponseForTest(output);
+      // The final answer's call streams half its arguments, then waits.
+      await agent.holdFinalAnswerMidInputForTest();
+      await agent.testSubmitMessages("Draft the report", {
+        submissionId: id,
+        metadata: structuredMetadata(id)
+      });
+      await chunkStreamHeld(agent);
+      await agent.resetIsolateForTest().catch(() => {});
+      const restarted = await freshAgent(name);
+
+      await expect(
+        restarted.waitForSubmissionForTest(id, { timeoutMs: 20_000 })
+      ).resolves.toMatchObject({ status: "completed" });
+      await tasksIdle(restarted);
+      const events = await restarted.workflowEventsKeptForTest();
+      expect(events.map((entry) => entry.event.payload)).toEqual([
+        { submissionId: id, status: "completed", output }
+      ]);
+    }, 30_000);
+
+    it("completes a structured submission a reset cut off after visible text, with the output, once", async () => {
+      const name = crypto.randomUUID();
+      const agent = await freshAgent(name);
+      const id = "sub-structured-text-evicted";
+      await agent.setDelayedChunkResponse(["Looking ", "into it. "], 10);
+      await agent.holdChunksAfterForTest(1);
+      await agent.testSubmitMessages("Draft the report", {
+        submissionId: id,
+        metadata: structuredMetadata(id)
+      });
+      await chunkStreamHeld(agent);
+      // The isolates after the reset answer with the final answer.
+      await agent.keepFinalAnswerResponseForTest(output);
+      await agent.resetIsolateForTest().catch(() => {});
+      const restarted = await freshAgent(name);
+
+      await expect(
+        restarted.waitForSubmissionForTest(id, { timeoutMs: 20_000 })
+      ).resolves.toMatchObject({ status: "completed" });
+      await tasksIdle(restarted);
+      // Every event sent, before and after the reset: one.
+      const events = await restarted.workflowEventsKeptForTest();
+      expect(events.map((entry) => entry.event.payload)).toEqual([
+        { submissionId: id, status: "completed", output }
+      ]);
+    }, 30_000);
+
     it("retries a turn cut off inside its final answer and completes with the output", async () => {
       const agent = await freshAgent();
       const id = "sub-structured-final-answer-cut";
@@ -3295,6 +3852,39 @@ describe("Think durable submissions", () => {
     );
     expect(partTypes).toContain("text");
     expect(partTypes).not.toContain("tool-think_final_answer");
+  });
+
+  it("delivers a workflow notification retry a release left as a schedule", async () => {
+    const agent = await freshAgent();
+    // The released version scheduled a failed delivery's retry under its
+    // own callback's name; the schedule is still there after the upgrade.
+    await agent.scheduleReleasedWorkflowRetryForTest({
+      submissionId: "sub-scheduled",
+      workflowId: "workflow-scheduled",
+      eventType: "think-prompt-scheduled",
+      attempts: 2,
+      firstFailedAt: Date.now() - 60_000
+    });
+
+    const delivered = await waitForWorkflowEvent(
+      agent,
+      (entry) => entry.event.type === "think-prompt-scheduled"
+    );
+    expect(delivered).toMatchObject({
+      workflowName: "TEST_WORKFLOW",
+      workflowId: "workflow-scheduled",
+      event: {
+        type: "think-prompt-scheduled",
+        payload: { submissionId: "sub-scheduled", status: "completed" }
+      }
+    });
+    // Once: the schedule is gone and nothing sends it again.
+    await agent.drainWorkflowNotificationsForTest();
+    expect(
+      (await agent.getWorkflowEventsForTest()).filter(
+        (entry) => entry.event.type === "think-prompt-scheduled"
+      )
+    ).toHaveLength(1);
   });
 
   it("delivers queued workflow notifications from the alarm loop", async () => {
@@ -3891,6 +4481,274 @@ describe("Think durable submissions", () => {
     ).resolves.toMatchObject({ accepted: false, submissionId: "legacy-keyed" });
     const big = await agent.inspectSubmissionForTest("legacy-big-metadata");
     expect(String(big?.metadata?.schema).length).toBe(110_000);
+  });
+
+  // The retired table's rows as a release left them, carried by a real
+  // restart (not the class's start-up step run by hand), so these run on
+  // both Thinks.
+  describe("the retired table's rows, carried by a real restart", () => {
+    type LegacyRows = Parameters<
+      ThinkSubmissionTestStub["seedLegacySubmissionTableForTest"]
+    >[0];
+
+    /** Seed the table, restart the isolate, and wait for the table to go. */
+    async function restartedOver(rows: LegacyRows, name = crypto.randomUUID()) {
+      const agent = await freshAgent(name);
+      await agent.seedLegacySubmissionTableForTest(rows);
+      await evictDurableObject(agent as unknown as DurableObjectStub);
+      const restarted = await freshAgent(name);
+      await vi.waitFor(
+        async () =>
+          expect(await restarted.hasLegacySubmissionTableForTest()).toBe(false),
+        { timeout: 10_000, interval: 20 }
+      );
+      return { restarted, name };
+    }
+
+    async function settled(agent: ThinkSubmissionTestStub, id: string) {
+      return agent.waitForSubmissionForTest(id, { timeoutMs: 10_000 });
+    }
+
+    it("keeps a completed row's metadata past 1 MiB, and its key", async () => {
+      const now = Date.now();
+      const { restarted } = await restartedOver([
+        {
+          submissionId: "legacy-large",
+          status: "completed",
+          idempotencyKey: "legacy-large-key",
+          metadataJson: JSON.stringify({ big: "m".repeat(1_200_000) }),
+          outputJson: JSON.stringify({ answer: 42 }),
+          createdAt: now - 1_000,
+          completedAt: now - 500
+        }
+      ]);
+      const inspected =
+        await restarted.inspectSubmissionForTest("legacy-large");
+      expect(inspected?.status).toBe("completed");
+      expect(String(inspected?.metadata?.big).length).toBe(1_200_000);
+      await expect(
+        restarted.testSubmitMessages("again", {
+          idempotencyKey: "legacy-large-key"
+        })
+      ).resolves.toMatchObject({
+        accepted: false,
+        submissionId: "legacy-large"
+      });
+    }, 30_000);
+
+    it("drops only the metadata field a run cannot hold", async () => {
+      const now = Date.now();
+      const { restarted } = await restartedOver([
+        {
+          submissionId: "legacy-huge-metadata",
+          status: "completed",
+          idempotencyKey: "legacy-huge-key",
+          metadataJson: JSON.stringify({
+            big: "m".repeat(1_950_000),
+            kept: "small"
+          }),
+          createdAt: now - 2_000,
+          completedAt: now - 1_500,
+          messageId: "legacy-huge-assistant"
+        },
+        {
+          submissionId: "legacy-huge-output",
+          status: "completed",
+          outputJson: JSON.stringify({ text: "o".repeat(1_500_000) }),
+          createdAt: now - 1_000,
+          completedAt: now - 500
+        }
+      ]);
+      const metadataDropped = await restarted.inspectSubmissionForTest(
+        "legacy-huge-metadata"
+      );
+      expect(metadataDropped).toMatchObject({
+        status: "completed",
+        idempotencyKey: "legacy-huge-key",
+        messageId: "legacy-huge-assistant"
+      });
+      expect(metadataDropped?.metadata).toEqual({ kept: "small" });
+      await expect(
+        restarted.inspectSubmissionForTest("legacy-huge-output")
+      ).resolves.toMatchObject({
+        status: "completed",
+        metadata: { from: "legacy" }
+      });
+      await expect(
+        restarted.testSubmitMessages("again", {
+          idempotencyKey: "legacy-huge-key"
+        })
+      ).resolves.toMatchObject({
+        accepted: false,
+        submissionId: "legacy-huge-metadata"
+      });
+    }, 30_000);
+
+    it("runs an open row with metadata near the limit", async () => {
+      const fields: Record<string, string> = {};
+      for (let i = 0; i < 19_500; i++) fields[`item_${i}`] = "x".repeat(86);
+      const { restarted } = await restartedOver([
+        {
+          submissionId: "legacy-open-near-limit",
+          status: "pending",
+          text: "still answered",
+          metadataJson: JSON.stringify(fields),
+          createdAt: Date.now() - 1_000
+        }
+      ]);
+      const inspected = await settled(restarted, "legacy-open-near-limit");
+      expect(inspected?.status).toBe("completed");
+      expect(inspected?.messageId).toBeDefined();
+      expect(Object.keys(inspected?.metadata ?? {}).length).toBeGreaterThan(
+        17_000
+      );
+    }, 30_000);
+
+    it("drops metadata under Think's progress key, and keeps a finished row's fields whole", async () => {
+      const now = Date.now();
+      const { restarted } = await restartedOver([
+        {
+          submissionId: "legacy-progress-key",
+          status: "completed",
+          metadataJson: JSON.stringify({
+            __cf_progress: "p".repeat(900_000),
+            a: "a".repeat(600_000),
+            b: "b".repeat(500_000)
+          }),
+          createdAt: now - 2_000,
+          completedAt: now - 1_500
+        },
+        {
+          submissionId: "legacy-aborted-near-limit",
+          status: "aborted",
+          metadataJson: JSON.stringify({ big: "m".repeat(1_850_000) }),
+          createdAt: now - 1_000,
+          completedAt: now - 500
+        }
+      ]);
+      const progressKey = await restarted.inspectSubmissionForTest(
+        "legacy-progress-key"
+      );
+      expect(progressKey?.status).toBe("completed");
+      expect(Object.keys(progressKey?.metadata ?? {})).toEqual(["a", "b"]);
+      const aborted = await restarted.inspectSubmissionForTest(
+        "legacy-aborted-near-limit"
+      );
+      expect(aborted?.status).toBe("aborted");
+      expect(String(aborted?.metadata?.big).length).toBe(1_850_000);
+    }, 30_000);
+
+    it("keeps the settled rows, runs the open ones, fails a broken one, and moves nothing twice", async () => {
+      const now = Date.now();
+      const { restarted, name } = await restartedOver([
+        {
+          submissionId: "legacy-done",
+          status: "completed",
+          idempotencyKey: "legacy-key",
+          createdAt: now - 3_000,
+          startedAt: now - 3_000,
+          completedAt: now - 2_500,
+          messageId: "legacy-assistant"
+        },
+        {
+          submissionId: "legacy-interrupted",
+          status: "running",
+          text: "interrupted before its messages were applied",
+          createdAt: now - 2_000,
+          startedAt: now - 2_000
+        },
+        {
+          submissionId: "legacy-pending",
+          status: "pending",
+          text: "waiting",
+          createdAt: now - 1_000
+        },
+        {
+          submissionId: "legacy-broken",
+          status: "pending",
+          messagesJson: "{",
+          createdAt: now - 500
+        }
+      ]);
+      await expect(
+        restarted.inspectSubmissionForTest("legacy-done")
+      ).resolves.toMatchObject({
+        status: "completed",
+        idempotencyKey: "legacy-key",
+        metadata: { from: "legacy" },
+        createdAt: now - 3_000,
+        completedAt: now - 2_500,
+        messageId: "legacy-assistant"
+      });
+      await expect(
+        restarted.testSubmitMessages("again", { idempotencyKey: "legacy-key" })
+      ).resolves.toMatchObject({
+        accepted: false,
+        submissionId: "legacy-done"
+      });
+      await expect(
+        settled(restarted, "legacy-interrupted")
+      ).resolves.toMatchObject({ status: "completed" });
+      await expect(settled(restarted, "legacy-pending")).resolves.toMatchObject(
+        {
+          status: "completed"
+        }
+      );
+      await expect(settled(restarted, "legacy-broken")).resolves.toMatchObject({
+        status: "error",
+        error: "Stored submission messages are invalid"
+      });
+      const users = (await restarted.getStoredMessages()).filter(
+        (message) => message.role === "user"
+      );
+      expect(users.map((message) => message.id)).toEqual([
+        "legacy-interrupted-message",
+        "legacy-pending-message"
+      ]);
+      // A second start finds nothing to move.
+      await evictDurableObject(restarted as unknown as DurableObjectStub);
+      const again = await freshAgent(name);
+      expect(
+        (await again.listSubmissionsForTest({ limit: 100 })).map(
+          (submission) => submission.submissionId
+        )
+      ).toEqual([
+        "legacy-broken",
+        "legacy-pending",
+        "legacy-interrupted",
+        "legacy-done"
+      ]);
+    }, 30_000);
+
+    it("keeps a row with large metadata whole, and the rows after it", async () => {
+      const now = Date.now();
+      const { restarted } = await restartedOver([
+        {
+          submissionId: "legacy-big-metadata",
+          status: "completed",
+          metadataJson: JSON.stringify({ schema: "x".repeat(110_000) }),
+          createdAt: now - 2_000,
+          completedAt: now - 1_900
+        },
+        {
+          submissionId: "legacy-keyed",
+          status: "completed",
+          idempotencyKey: "order-123",
+          createdAt: now - 1_000,
+          completedAt: now - 900
+        }
+      ]);
+      await expect(
+        restarted.testSubmitMessages("retry", { idempotencyKey: "order-123" })
+      ).resolves.toMatchObject({
+        accepted: false,
+        submissionId: "legacy-keyed"
+      });
+      const big = await restarted.inspectSubmissionForTest(
+        "legacy-big-metadata"
+      );
+      expect(String(big?.metadata?.schema).length).toBe(110_000);
+    }, 30_000);
   });
 
   it("lists nothing for an empty status filter", async () => {

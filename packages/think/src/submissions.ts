@@ -101,6 +101,10 @@ export const SUBMISSION_LANE = "submissions";
 /** The metadata key holding what a submission's turn records about itself. */
 export const SUBMISSION_PROGRESS_KEY = "__cf_progress";
 
+/** How a submission ends when its stored messages cannot be read. */
+export const SUBMISSION_MESSAGES_INVALID =
+  "Stored submission messages are invalid";
+
 /** What a submission's run carries as its input. */
 export type SubmissionPayload = { messages: UIMessage[] };
 
@@ -423,6 +427,66 @@ function parseJsonValue(value: string | null | undefined): unknown {
   }
 }
 
+/**
+ * Drop the largest of `fields` (key and value, as stored) until `bytes`
+ * fits `budget`, keeping every one that still fits. Sizes are measured
+ * once. Mutates `fields`; returns the keys dropped and the bytes left.
+ */
+function dropLargestFields(
+  fields: Record<string, TaskJson>,
+  bytes: number,
+  budget: number
+): { keys: string[]; bytes: number } {
+  const sized = Object.entries(fields)
+    .map(([key, value]) => ({
+      key,
+      size: jsonBytes(key) + jsonBytes(value) + 2
+    }))
+    .sort((a, b) => b.size - a.size);
+  const keys: string[] = [];
+  for (const { key, size } of sized) {
+    if (bytes <= budget) break;
+    delete fields[key];
+    keys.push(key);
+    bytes -= size;
+  }
+  return { keys, bytes };
+}
+
+/**
+ * The app's own metadata of a row of the retired table, as a run can hold
+ * it: without Think's progress key (an app field of that name was never
+ * readable back), and with the largest fields dropped, and logged, when
+ * the whole does not fit.
+ */
+export function legacySubmissionAppMetadata(
+  row: Pick<LegacySubmissionRow, "submission_id" | "metadata_json" | "status">
+): Record<string, TaskJson> {
+  const metadata = parseJsonValue(row.metadata_json);
+  if (
+    metadata === null ||
+    typeof metadata !== "object" ||
+    Array.isArray(metadata)
+  ) {
+    return {};
+  }
+  const fields = { ...(metadata as Record<string, TaskJson>) };
+  delete fields[SUBMISSION_PROGRESS_KEY];
+  // An open submission still records as it runs: leave room. A finished
+  // one never writes again.
+  const open = row.status === "pending" || row.status === "running";
+  const budget =
+    MAX_FRAMEWORK_METADATA_BYTES - (open ? PROGRESS_HEADROOM_BYTES : 0);
+  const bytes = jsonBytes(fields);
+  if (bytes > budget) {
+    const dropped = dropLargestFields(fields, bytes, budget);
+    console.warn(
+      `[Think] Submission "${row.submission_id}": metadata too large to keep; dropped fields ${dropped.keys.join(", ")}`
+    );
+  }
+  return fields;
+}
+
 /** The run of a row of the retired `cf_think_submissions` table. */
 export function legacySubmissionImport(row: LegacySubmissionRow): {
   runId: string;
@@ -476,27 +540,14 @@ export function legacySubmissionImport(row: LegacySubmissionRow): {
     MAX_FRAMEWORK_METADATA_BYTES - (open ? PROGRESS_HEADROOM_BYTES : 0);
   let bytes = jsonBytes({ ...appFields, [SUBMISSION_PROGRESS_KEY]: progress });
   if (bytes > budget) {
-    // Drop the largest fields first (key and value, as stored), keeping
-    // every one that still fits. Sizes are measured once.
-    const sized = Object.entries(appFields)
-      .map(([key, value]) => ({
-        key,
-        size: jsonBytes(key) + jsonBytes(value) + 2
-      }))
-      .sort((a, b) => b.size - a.size);
-    const dropped: string[] = [];
-    for (const { key, size } of sized) {
-      if (bytes <= budget) break;
-      delete appFields[key];
-      dropped.push(key);
-      bytes -= size;
-    }
+    const dropped = dropLargestFields(appFields, bytes, budget);
+    bytes = dropped.bytes;
     if (bytes > budget && progress.output !== undefined) {
       bytes -= jsonBytes(progress.output);
       delete progress.output;
     }
     console.warn(
-      `[Think] Submission "${row.submission_id}": metadata too large to keep; dropped ${dropped.length > 0 ? `fields ${dropped.join(", ")}` : "its recorded output"}`
+      `[Think] Submission "${row.submission_id}": metadata too large to keep; dropped ${dropped.keys.length > 0 ? `fields ${dropped.keys.join(", ")}` : "its recorded output"}`
     );
   }
   let result = completed ? output : undefined;

@@ -1,0 +1,9 @@
+{
+  "total": 3,
+  "passed": 3,
+  "passing": [
+    "channel-policy.test.ts > per-channel policy (Phase 4b) > does not apply channel policy for turns on other channels",
+    "channel-policy.test.ts > per-channel policy (Phase 4b) > narrows the tool set via the channel policy (removes, not just adds)",
+    "channel-policy.test.ts > per-channel policy (Phase 4b) > prepends channel instructions to the system prompt before beforeTurn"
+  ]
+}

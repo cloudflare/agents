@@ -30,7 +30,7 @@ import {
   toolResultUpdate,
   type ToolPartUpdate
 } from "./tool-state";
-import { parseProtocolMessage, type ChatProtocolEvent } from "./parse-protocol";
+import { parseProtocolMessage } from "./parse-protocol";
 import type { ResumeHandshake } from "./resume-handshake";
 
 /**
@@ -59,17 +59,6 @@ export type RejectedChatRequest = {
   /** The parse error, for `invalid-json`. */
   readonly error?: unknown;
 };
-
-/** @internal */
-export type ToolResultEvent = Extract<
-  ChatProtocolEvent,
-  { type: "tool-result" }
->;
-/** @internal */
-export type ToolApprovalEvent = Extract<
-  ChatProtocolEvent,
-  { type: "tool-approval" }
->;
 
 /**
  * How long a resume request waits for a tool result or approval that is

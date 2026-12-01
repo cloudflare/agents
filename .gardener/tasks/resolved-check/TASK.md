@@ -68,12 +68,24 @@ when there is one.
 page by page until a page returns fewer than 100. Drop entries with a `pull_request` key. Keep each
 issue's number, title, labels, author, `created_at` and `updated_at`; don't read bodies yet.
 
-**Daily: merged pull requests.**
-`GET /repos/{owner}/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50`, keeping
-those with a `merged_at` in the last 96 hours whose base is the default branch, at most 25, newest
-first. For each, read its title and body, and its changed files
+**Daily: merged pull requests.** Find them from the default branch's commits, not the pull request
+list: `GET /repos/{owner}/{repo}/commits?sha=<default branch>&since=<96 hours ago>&per_page=100`,
+page by page until a page returns fewer than 100. Each commit is work that reached the default
+branch, including a pull request whose base was another branch when it merged (a stacked pull
+request). Find its pull request with `GET /repos/{owner}/{repo}/commits/{sha}/pulls`, or from the
+`(#N)` at the end of its subject; a commit with no pull request stands for itself, cited by SHA.
+Take every one, not a sample. For each pull request, read its title and body, and its changed files
 (`GET /repos/{owner}/{repo}/pulls/{number}/files?per_page=100`, page by page until a page returns
-fewer than 100; filenames first, patches only when you verify a candidate).
+fewer than 100; filenames first, patches only when you verify a candidate). To read many at once,
+use one GraphQL query with an alias per pull request, such as
+`p123: pullRequest(number: 123) { title body files(first: 100) { nodes { path } } commits(first: 100) { nodes { commit { messageHeadline } } } }`.
+A `(#N)` at the end of one of its commits' subjects is a pull request merged into its branch
+first. When the outer pull request was squashed, that inner one has no commit of its own on the
+default branch, so add it to your list if it isn't there: its title and body hold its references.
+Its fix reached the default branch only when the outer one did, so wherever a rule below compares
+dates with when a pull request merged (the daily cutoff, reports after the fix), use the date the
+outer pull request's commit landed on the default branch, not the inner one's `merged_at`. Cite
+the inner pull request for its references, and the outer one for where the change landed.
 
 **Daily: candidates.** Pair each pull request with the open issues it could have resolved, strongest
 signal first:
@@ -101,8 +113,9 @@ Skip an issue, without reading further, when any of these holds:
   rather than one problem or request;
 - any comment by `github-actions[bot]` contains `<!-- gardener-resolved:`. This task already
   closed it once and someone reopened it, or its comment is pending. Never act on it again;
-- an open pull request references it (a `cross-referenced` timeline event whose source is an open
-  pull request): someone is still working on it.
+- an open pull request **in this repository** references it (a `cross-referenced` timeline event
+  whose source is an open pull request whose `repository.full_name` is `{owner}/{repo}`): someone is
+  still working on it. Pull requests in forks or other repositories don't count.
 
 ## 3. Read the issue and its comments
 

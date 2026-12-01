@@ -1,0 +1,9 @@
+{
+  "total": 3,
+  "passed": 3,
+  "passing": [
+    "think-eviction.test.ts > Think recovery after forced Durable Object eviction > keeps a declared task's pending occurrence and runs it after eviction",
+    "think-eviction.test.ts > Think recovery after forced Durable Object eviction > re-runs degraded startup and remains usable on the fresh instance",
+    "think-eviction.test.ts > Think recovery after forced Durable Object eviction > rebuilds the in-memory transcript cache without running a turn"
+  ]
+}

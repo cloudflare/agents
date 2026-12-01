@@ -1,0 +1,11 @@
+[
+  {
+    "file": "terminal-frame-order.test.ts",
+    "test": "Think — terminal frame ordering (#2119) > broadcasts the persisted partial before the error frame when chat() fails mid-stream",
+    "reason": "fails the stream through the class's `_transformInferenceResult` (`testChatWithError`)",
+    "successor": {
+      "file": "terminal-frame-order.test.ts",
+      "test": "Think — terminal frame ordering (#2119) > broadcasts the persisted partial before the error frame when chat()'s model fails mid-stream"
+    }
+  }
+]

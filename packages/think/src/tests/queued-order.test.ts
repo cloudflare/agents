@@ -244,13 +244,18 @@ describe("a message queued behind a running turn", () => {
         (ok) => ok
       );
       send(tabA, "r2", [user("u1", "one"), user("u2", "two")], QUICK);
-      // r2 waits in the queue: its admission record exists.
-      const admitted = await waitFor(
-        async () => (await agent(binding, room)).getAdmissionsForTest(),
-        (records) => records.some((r) => r.requestId === "r2"),
+      // r2 waits in the queue: the tabs are shown its message as queued.
+      const queued = await waitFor(
+        async () =>
+          seenB.some(
+            (f) =>
+              Array.isArray(f.queuedMessageIds) &&
+              (f.queuedMessageIds as string[]).includes("u2")
+          ),
+        (ok) => ok,
         5000
       );
-      expect(admitted.some((r) => r.requestId === "r2")).toBe(true);
+      expect(queued).toBe(true);
       if (end === "stopped") {
         tabA.send(JSON.stringify({ type: MSG_CHAT_CANCEL, id: "r2" }));
       } else {

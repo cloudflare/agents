@@ -1979,6 +1979,53 @@ describe("Think — Session integration", () => {
     expect(after.filter((m) => m.id.startsWith("compaction_"))).toHaveLength(1);
   });
 
+  it("does not store the compaction overlay a tab echoes back in its request", async () => {
+    const room = `session-compaction-echo-ws-${crypto.randomUUID()}`;
+    const agent = await freshAgent(room);
+    await agent.enableCompactionForTest();
+    await agent.testChat("Trigger compaction");
+
+    const history = (await agent.getSessionHistoryForTest()) as UIMessage[];
+    const overlay = history.find((m) => m.id.startsWith("compaction_"));
+    expect(overlay).toBeDefined();
+
+    // A tab sends back the transcript it was shown, overlay included, with
+    // a new question.
+    const ws = await connectThinkTestAgentWS(room);
+    try {
+      const done = waitForProtocolMessage(
+        ws,
+        (m) => m.type === "cf_agent_use_chat_response" && m.done === true
+      );
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: crypto.randomUUID(),
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                ...history,
+                {
+                  id: crypto.randomUUID(),
+                  role: "user",
+                  parts: [{ type: "text", text: "and now?" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      await done;
+    } finally {
+      ws.close();
+    }
+
+    expect(await agent.getSessionMessageForTest(overlay!.id)).toBeNull();
+    const after = (await agent.getSessionHistoryForTest()) as UIMessage[];
+    expect(after.filter((m) => m.id.startsWith("compaction_"))).toHaveLength(1);
+  });
+
   it("returns a copy from getMessages", async () => {
     const agent = await freshAgent("session-get-messages-copy");
     await agent.testChat("Hello!");
@@ -4037,6 +4084,29 @@ describe("Think — body persistence", () => {
     expect(lastOption.body).toEqual({ model: "fast", temperature: 0.5 });
   });
 
+  it("a body given to continueLastTurn is that turn's only: the next turn does not inherit it", async () => {
+    const agent = await freshProgrammaticAgent("body-continue-once");
+
+    await agent.testChat("Start");
+    await agent.testContinueLastTurnWithBody({ model: "fast" });
+    await agent.testSaveMessages([
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        parts: [{ type: "text", text: "No body" }]
+      }
+    ]);
+
+    const options = (await agent.getCapturedOptions()) as Array<{
+      body?: Record<string, unknown>;
+    }>;
+    expect(options.map((option) => option.body)).toEqual([
+      undefined,
+      { model: "fast" },
+      undefined
+    ]);
+  });
+
   it("should default to undefined when no body set", async () => {
     const agent = await freshProgrammaticAgent("body-default");
 
@@ -4056,6 +4126,38 @@ describe("Think — body persistence", () => {
 });
 
 describe("Think — chat() over RPC", () => {
+  it("tells a caller that is slow to take its chunks the reply is done before onChatResponse runs", async () => {
+    const agent = await getAgentByName(env.ThinkTestAgent, crypto.randomUUID());
+    expect(await agent.rpcDoneOrderForTest(true)).toEqual([
+      "onDone",
+      "onChatResponse:completed"
+    ]);
+  });
+
+  it("tells the caller the reply is done before onChatResponse runs when chat() brought only a stored message", async () => {
+    const agent = await getAgentByName(env.ThinkTestAgent, crypto.randomUUID());
+    expect(await agent.rpcDoneOrderForTest(true, true)).toEqual([
+      "onDone",
+      "onChatResponse:completed"
+    ]);
+  });
+
+  it.each([
+    ["a new message", false],
+    ["only a stored message", true]
+  ] as const)(
+    "gives the caller what its onDone threw when chat() brought %s",
+    async (_what, storedOnly) => {
+      const agent = await getAgentByName(
+        env.ThinkTestAgent,
+        crypto.randomUUID()
+      );
+      expect(await agent.rpcDoneThrowsForTest(storedOnly)).toBe(
+        "the caller's onDone failed"
+      );
+    }
+  );
+
   it("tells the caller the reply is done before onChatResponse runs", async () => {
     const agent = await getAgentByName(env.ThinkTestAgent, crypto.randomUUID());
     expect(await agent.rpcDoneOrderForTest()).toEqual([
@@ -4802,6 +4904,82 @@ describe("Think — onChatRecovery", () => {
     expect(await agent.getRecoveryContexts()).toHaveLength(4);
   });
 
+  it("gives up a recovery whose attempts each die before starting a turn (#2613)", async () => {
+    const room = `pre-turn-deaths-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkTestAgent, room);
+    const exhausted: Array<{ reason?: string }> = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.type === "chat:recovery:exhausted" && event.name === room) {
+        exhausted.push(event.payload as { reason?: string });
+      }
+    });
+    try {
+      await (
+        await agent()
+      ).keepAcrossResetsForTest({
+        chunks: ["one ", "two ", "three ", "four ", "five ", "six "],
+        delayMs: 150,
+        config: { maxInterruptedAttempts: 2 }
+      });
+      const ws = await connectThinkTestAgentWS(room);
+      let deltas = 0;
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as { body?: string };
+        if (frame.body?.includes('"text-delta"')) deltas++;
+      });
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: crypto.randomUUID(),
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: crypto.randomUUID(),
+                  role: "user",
+                  parts: [{ type: "text", text: "cut me" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      await vi.waitFor(() => expect(deltas).toBeGreaterThanOrEqual(2), {
+        timeout: 10_000,
+        interval: 20
+      });
+      // From here every recovery attempt is cut while onChatRecovery runs,
+      // before it can start a turn.
+      await (await agent()).holdEveryRecoveryForTest();
+      await (await agent()).resetIsolateForTest().catch(() => undefined);
+      ws.close();
+      let calls = 0;
+      for (let cut = 0; cut < 6 && exhausted.length === 0; cut++) {
+        await vi.waitFor(
+          async () =>
+            expect(
+              exhausted.length > 0 ||
+                (await (await agent()).recoveryHoldForTest()).calls > calls
+            ).toBe(true),
+          { timeout: 15_000, interval: 50 }
+        );
+        if (exhausted.length > 0) break;
+        calls = (await (await agent()).recoveryHoldForTest()).calls;
+        await (await agent()).resetIsolateForTest().catch(() => undefined);
+      }
+      await vi.waitFor(() => expect(exhausted).toHaveLength(1), {
+        timeout: 15_000,
+        interval: 50
+      });
+      expect(exhausted[0].reason).toBe("interrupted_attempts_exceeded");
+      // No attempt started a turn: the model was asked nothing after the cut.
+      expect(await (await agent()).modelCallsForTest()).toBe(0);
+    } finally {
+      unsubscribe();
+    }
+  }, 90_000);
+
   it("seals a recovery callback whose attempts die before starting a turn (#2613)", async () => {
     const agent = await freshRecoveryAgent("recovery-pre-turn-deaths");
     await agent.enableExhaustedCaptureForTest(100);
@@ -4888,6 +5066,24 @@ describe("Think — onChatRecovery", () => {
     expect(result.status).toBe("completed");
   });
 
+  it("continues a kept partial in Think's request shape: the partial, then a user message asking to continue", async () => {
+    const agent = await freshRecoveryAgent("continuation-shape");
+    await agent.seedPartialAssistantTurnForTest();
+    const { status, prompts } =
+      await agent.runContinueAndReportPromptsForTest();
+
+    expect(status).toBe("completed");
+    // One model call. It is sent the question, the partial reply as it was
+    // kept, and then a user message asking it to go on without repeating:
+    // a bare partial at the end makes some models start again from the top.
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].slice(-3)).toEqual([
+      "user: Say hello.",
+      "assistant: Sure, here is",
+      "user: Continue your previous response from exactly where it left off. Do not repeat any of it."
+    ]);
+  });
+
   it("replays a terminal error to a reconnecting client (hydration)", async () => {
     const agent = await freshRecoveryAgent("terminal-hydration");
 
@@ -4965,6 +5161,68 @@ describe("Think — onChatRecovery", () => {
     // that would otherwise lose the result and re-run the (non-idempotent) tool.
     expect(afterToolOutputCount).toBeGreaterThan(bufferedTextCount);
   });
+
+  it("keeps a record of a server tool call a reset cut off while it ran, and does not run it again", async () => {
+    const room = `tool-run-cut-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkTestAgent, room);
+    await (await agent()).callToolThatHangsForTest();
+    const ws = await connectThinkTestAgentWS(room);
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: crypto.randomUUID(),
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: crypto.randomUUID(),
+                role: "user",
+                parts: [{ type: "text", text: "run the slow tool" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    // The tool is running, and nothing more is streamed while it runs.
+    await vi.waitFor(
+      async () => expect(await (await agent()).slowToolRunsForTest()).toBe(1),
+      { timeout: 10_000, interval: 20 }
+    );
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+    ws.close();
+
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).lastAssistantTextForTest()).toContain(
+          "Continued response."
+        ),
+      { timeout: 20_000, interval: 100 }
+    );
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).stableWithinForTest(1_000)).toBe(true),
+      { timeout: 20_000, interval: 100 }
+    );
+    const messages = (await (await agent()).getMessages()) as UIMessage[];
+    // The call was stored before the tool ran, so the reset left a record
+    // of it: settled as interrupted, once.
+    const calls = messages
+      .flatMap((message) => message.parts)
+      .filter((part) => part.type === "tool-slowTool") as Array<{
+      toolCallId?: string;
+      state?: string;
+    }>;
+    expect(calls).toEqual([
+      expect.objectContaining({
+        toolCallId: "tc-slow-tool",
+        state: "output-error"
+      })
+    ]);
+    // Not run again by the recovery.
+    expect(await (await agent()).slowToolRunsForTest()).toBe(1);
+  }, 40_000);
 
   it("stores a tool call before the tool runs, so a reset mid-run leaves a record of it", async () => {
     const agent = await freshRecoveryAgent("tool-call-durability");
@@ -5912,7 +6170,7 @@ describe("Think — onChatRecovery", () => {
       }
     );
 
-    const scheduled = await agent.triggerFiberRecovery();
+    const scheduled = await agent.triggerFiberRecoveryHeldForTest();
     expect(scheduled.scheduledContinueCount).toBe(1);
     expect(scheduled.scheduledRetryCount).toBe(0);
     await agent.runScheduledRecoveryContinueForTest();
@@ -6159,6 +6417,64 @@ describe("Think — onChatRecovery", () => {
   // never finalized, tool never dispatched). The "continue" strategy has no
   // resumption point for a non-finalized tool call; recovery must instead repair
   // the dead orphan and regenerate, rather than spinning to a stable-timeout.
+  it("settles a tool call a reset cut off mid-input and answers on (#1781)", async () => {
+    const room = `tool-input-cut-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkTestAgent, room);
+    await (await agent()).hangInToolInputForTest();
+    const ws = await connectThinkTestAgentWS(room);
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: crypto.randomUUID(),
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: crypto.randomUUID(),
+                role: "user",
+                parts: [{ type: "text", text: "work it out" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    await vi.waitFor(
+      async () => expect(await (await agent()).inToolInputForTest()).toBe(true),
+      { timeout: 10_000, interval: 20 }
+    );
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+    ws.close();
+
+    // The next start recovers the turn, and it makes progress.
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).lastAssistantTextForTest()).toContain(
+          "Continued response."
+        ),
+      { timeout: 20_000, interval: 100 }
+    );
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).stableWithinForTest(1_000)).toBe(true),
+      { timeout: 20_000, interval: 100 }
+    );
+    const messages = (await (await agent()).getMessages()) as UIMessage[];
+    // The cut-off call is not left open: the next model request can be sent.
+    const calls = messages
+      .flatMap((message) => message.parts)
+      .filter((part) => part.type === "tool-calc") as Array<{
+      state?: string;
+    }>;
+    // (The class drops the cut-off call from the kept partial; the harness
+    // keeps it settled as an error. Either way none is left open.)
+    for (const call of calls) {
+      expect(call.state).not.toBe("input-streaming");
+      expect(call.state).not.toBe("input-available");
+    }
+  }, 40_000);
+
   it("repairs an input-streaming orphan on recovery and regenerates (#1781)", async () => {
     const agent = await freshRecoveryAgent(
       `mid-tool-input-${crypto.randomUUID()}`
@@ -7270,6 +7586,81 @@ describe("Think — onChatRecovery", () => {
       warnSpy.mockRestore();
     }
   });
+
+  it("keeps a server tool's settled result when onChatRecovery says persist: false after a reset (#1631)", async () => {
+    const room = `persist-false-settled-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkTestAgent, room);
+    await (await agent()).runServerToolThenAnswerSlowlyForTest();
+    await (
+      await agent()
+    ).answerRecoveryForTest({
+      persist: false,
+      continue: false
+    });
+    const ws = await connectThinkTestAgentWS(room);
+    let deltas = 0;
+    ws.addEventListener("message", (event) => {
+      const frame = JSON.parse(String(event.data)) as { body?: string };
+      if (frame.body?.includes('"text-delta"')) deltas++;
+    });
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: crypto.randomUUID(),
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: crypto.randomUUID(),
+                role: "user",
+                parts: [{ type: "text", text: "calculate, then explain" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    // The tool ran and its result is in; the answer streams a little; then
+    // the isolate resets.
+    await vi.waitFor(() => expect(deltas).toBeGreaterThanOrEqual(2), {
+      timeout: 10_000,
+      interval: 20
+    });
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+    ws.close();
+
+    await vi.waitFor(
+      async () =>
+        expect((await (await agent()).recoveryCallsForTest()).length).toBe(1),
+      { timeout: 15_000, interval: 50 }
+    );
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).stableWithinForTest(1_000)).toBe(true),
+      { timeout: 20_000, interval: 100 }
+    );
+    const messages = (await (await agent()).getMessages()) as UIMessage[];
+    const parts = messages
+      .filter((message) => message.role === "assistant")
+      .flatMap((message) => message.parts) as Array<{
+      type: string;
+      state?: string;
+      output?: unknown;
+      text?: string;
+    }>;
+    // The tool's call and result stay, once, though the partial is dropped.
+    expect(parts.filter((part) => part.type === "tool-calc")).toEqual([
+      expect.objectContaining({
+        state: "output-available",
+        output: { result: 42 }
+      })
+    ]);
+    // Nothing continued it: continue: false.
+    expect(
+      parts.filter((part) => part.type === "text").map((part) => part.text)
+    ).not.toContainEqual(expect.stringContaining("r11"));
+  }, 40_000);
 
   it("honors { persist: false } for a text-only partial with no settled work (#1631)", async () => {
     const agent = await freshRecoveryAgent("persist-false-text-only");

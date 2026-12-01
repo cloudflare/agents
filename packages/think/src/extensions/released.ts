@@ -1,13 +1,15 @@
 /**
- * Serializable snapshots for passing context to sandboxed extension
- * Workers during hook dispatch.
+ * Think's released extension format, on the one extension core
+ * (`agents/internal`): the `{ tools, hooks }` source an extension is
+ * written in, as an extension function the core's runtime runs; the
+ * released hooks (`beforeTurn`, `beforeToolCall`, `afterToolCall`,
+ * `onStepFinish`, `onChunk`) and how they combine; and the JSON snapshot
+ * each one sends, which an extension's hook code reads.
  *
- * Extension Workers can't receive AI SDK or Think objects directly (they
- * contain functions, AbortSignals, class instances, etc.). These snapshots
- * are plain JSON-safe data objects that survive Workers RPC serialization.
+ * @internal
  */
-
-import type { ThinkModel, TurnContext } from "../turn-types";
+import type { HookHandler, HookRules } from "agents/internal";
+import type { ThinkModel, TurnConfig, TurnContext } from "../turn-types";
 
 /**
  * Best-effort JSON-safe normalization. Strips functions, AbortSignals,
@@ -255,4 +257,206 @@ export function createChunkSnapshot(event: {
   if (typeof c.toolName === "string") snapshot.toolName = c.toolName;
   if (typeof c.toolCallId === "string") snapshot.toolCallId = c.toolCallId;
   return snapshot;
+}
+
+/**
+ * Sanitize a name for use as a tool name prefix.
+ * Replaces any non-alphanumeric characters with underscores and
+ * collapses consecutive underscores.
+ */
+export function sanitizeName(name: string): string {
+  if (!name || name.trim().length === 0) {
+    throw new Error("Extension name must not be empty");
+  }
+  return name
+    .replace(/[^a-zA-Z0-9]/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "");
+}
+
+type TurnSnapshot = ReturnType<typeof createTurnContextSnapshot>;
+
+/**
+ * The released hooks, with the snapshot each extension is sent. Only the
+ * snapshot crosses to the extension; `beforeTurn`'s `config` is the fold's
+ * starting point and stays here.
+ *
+ * @internal
+ */
+export type ReleasedHooks = {
+  beforeTurn: [{ snapshot: TurnSnapshot; config: TurnConfig }, TurnConfig];
+  beforeToolCall: [unknown, void];
+  afterToolCall: [unknown, void];
+  onStepFinish: [unknown, void];
+  onChunk: [unknown, void];
+};
+
+/** @internal */
+export type ReleasedHookName = keyof ReleasedHooks;
+
+/**
+ * `TurnConfig` fields an extension's `beforeTurn` may set, last write wins.
+ * `model` and `tools` are not among them: a sandboxed extension cannot send a
+ * `LanguageModel` or an AI SDK tool over RPC. It uses `activeTools` instead.
+ */
+const EXTENSION_SCALAR_CONFIG_KEYS = [
+  "system",
+  "messages",
+  "activeTools",
+  "toolChoice",
+  "maxSteps",
+  "sendReasoning",
+  "maxOutputTokens",
+  "temperature",
+  "topP",
+  "topK",
+  "presencePenalty",
+  "frequencyPenalty",
+  "stopSequences",
+  "seed",
+  "maxRetries",
+  "timeout"
+] as const satisfies ReadonlyArray<keyof TurnConfig>;
+
+async function guarded<C, R>(
+  hook: ReleasedHookName,
+  handler: HookHandler<C, R>,
+  context: C,
+  timeoutMs: number
+): Promise<R | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      handler(context),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`Hook timeout: ${handler.extension}`)),
+          timeoutMs
+        );
+      })
+    ]);
+  } catch (error) {
+    console.warn(
+      `[Think] Extension "${handler.extension}" ${hook} failed:`,
+      error instanceof Error ? error.message : error
+    );
+    return undefined;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/**
+ * How the released hooks combine, with `timeoutMs` per call.
+ *
+ * @internal
+ */
+export function releasedHookRules(
+  timeoutMs: () => number
+): HookRules<ReleasedHooks> {
+  const observeEach =
+    (hook: ReleasedHookName) =>
+    async (
+      context: unknown,
+      handlers: readonly HookHandler<unknown, void>[]
+    ): Promise<void> => {
+      for (const handler of handlers) {
+        await guarded(hook, handler, context, timeoutMs());
+      }
+    };
+  return {
+    async beforeTurn({ snapshot: first, config }, handlers) {
+      if (handlers.length === 0) return config;
+      let snapshot = first;
+      const accumulated: TurnConfig = { ...config };
+      for (const handler of handlers) {
+        const changes = await guarded(
+          "beforeTurn",
+          handler,
+          { snapshot, config: accumulated },
+          timeoutMs()
+        );
+        if (!changes) continue;
+        const writable = accumulated as Record<string, unknown>;
+        for (const key of EXTENSION_SCALAR_CONFIG_KEYS) {
+          const value = changes[key];
+          if (value !== undefined) writable[key] = value;
+        }
+        if (changes.headers !== undefined) {
+          accumulated.headers = {
+            ...(accumulated.headers ?? {}),
+            ...changes.headers
+          };
+        }
+        if (changes.providerOptions !== undefined) {
+          accumulated.providerOptions = {
+            ...(accumulated.providerOptions ?? {}),
+            ...changes.providerOptions
+          };
+        }
+        // The next extension sees this one's changes.
+        if (accumulated.system !== undefined) {
+          snapshot = { ...snapshot, system: accumulated.system };
+        }
+        if (accumulated.activeTools !== undefined) {
+          snapshot = { ...snapshot, toolNames: accumulated.activeTools };
+        }
+      }
+      return accumulated;
+    },
+    beforeToolCall: observeEach("beforeToolCall"),
+    afterToolCall: observeEach("afterToolCall"),
+    onStepFinish: observeEach("onStepFinish"),
+    onChunk: observeEach("onChunk")
+  };
+}
+
+/**
+ * Wrap a released extension source (`({ tools: {...}, hooks: {...} })`,
+ * both optional) as the extension function the runtime runs: each tool
+ * set as `<prefix>_<name>` with its JSON Schema, each hook subscribed.
+ * A tool's `execute` and a hook get `(input, host)`, `host` being
+ * `env.host` or null.
+ */
+export function wrapExtensionSource(source: string, name: string): string {
+  const prefix = JSON.stringify(sanitizeName(name));
+  return `import { env } from "cloudflare:workers";
+
+const __ext = (${source});
+if (__ext && typeof __ext === "object" && !("tools" in __ext) && !("hooks" in __ext)) {
+  throw new Error(
+    "Invalid extension source format. Expected { tools: {...}, hooks: {...} } " +
+    "but got a flat object. Wrap your tools in a 'tools' key."
+  );
+}
+const __tools = __ext.tools || {};
+const __hooks = __ext.hooks || {};
+const __name = ${JSON.stringify(name)};
+const __host = () => env.host ?? null;
+
+export default (ctx) => {
+  ctx.tools.transform((tools) => {
+    for (const [tool, def] of Object.entries(__tools)) {
+      tools.set(${prefix} + "_" + tool, {
+        description: "[" + __name + "] " + (def.description || tool),
+        inputSchema: {
+          type: "object",
+          properties: def.parameters || {},
+          required: def.required || []
+        },
+        execute: async (args) => {
+          if (!def.execute) throw new Error("Unknown tool: " + tool);
+          return def.execute(args, __host());
+        }
+      });
+    }
+  });
+  for (const [hook, fn] of Object.entries(__hooks)) {
+    ctx.on(hook, async (snapshot) => {
+      const result = await fn(snapshot, __host());
+      return hook === "beforeTurn" ? (result ?? {}) : undefined;
+    });
+  }
+};
+`;
 }

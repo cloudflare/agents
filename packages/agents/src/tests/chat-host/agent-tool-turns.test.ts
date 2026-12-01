@@ -16,7 +16,8 @@ import {
   inspectAgentToolTurn,
   recordAgentToolProgress,
   releasedAgentToolRunOfRequest,
-  startAgentToolTurn
+  startAgentToolTurn,
+  tailAgentToolTurn
 } from "../../chat/agent-tool-turns";
 
 const input = {
@@ -225,6 +226,46 @@ describe("agent-tool runs as chat turns", () => {
       expect(
         inspectAgentToolTurn(instance.deps, "run-3", collect)
       ).toMatchObject({ status: "aborted", error: "the parent stopped" });
+    });
+  });
+
+  it("reports no error for a queued run a host stopped with no reason, and a started run's reason whatever its word", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const host = instance.host as { respond: ChatHost["respond"] };
+      let started!: () => void;
+      const running = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      host.respond = async (call: ChatModelCall) =>
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "start", messageId: "reply-first" });
+            started();
+            call.signal.addEventListener("abort", () => controller.close());
+          }
+        });
+      await startAgentToolTurn(instance.deps, instance.lane, "run-a", input, {
+        startMessageId: null
+      });
+      await running;
+      // The second run waits behind the first: it has not started.
+      await startAgentToolTurn(instance.deps, instance.lane, "run-b", input, {
+        startMessageId: null
+      });
+      // A host that stops a run nobody gave a reason for says which kind
+      // of stop it was: of a queued run, that it was withdrawn.
+      await instance.tasks.cancel(agentToolTurnId("run-b"), "withdrawn");
+      const inspected = inspectAgentToolTurn(instance.deps, "run-b", collect);
+      expect(inspected).toMatchObject({ status: "aborted" });
+      expect(inspected).not.toHaveProperty("error");
+      // For a run that had started, the same word is a reason a caller
+      // gave: it is reported.
+      await instance.tasks.cancel(agentToolTurnId("run-a"), "withdrawn");
+      expect(
+        inspectAgentToolTurn(instance.deps, "run-a", collect)
+      ).toMatchObject({ status: "aborted", error: "withdrawn" });
     });
   });
 
@@ -448,6 +489,50 @@ describe("agent-tool runs as chat turns", () => {
       const kept = await agentToolTurnChunks(instance.deps, "run-d");
       expect(kept.map((chunk) => chunk.sequence)).toEqual(
         all.slice(2).map((chunk) => chunk.sequence)
+      );
+    });
+  });
+
+  it("a live tail leaves out what a recovery declined to keep, as the paged read does", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const id = agentToolTurnId("run-t");
+      // A recovering child: its turn's run is open, its stream holds two
+      // chunks of an attempt the app chose not to keep and two it kept.
+      await instance.tasks.importRun({
+        runId: id,
+        definition: "__cf_chat_turn",
+        status: "running",
+        attempt: 2,
+        retain: true,
+        metadata: {
+          agentTool: { runId: "run-t", startMessageId: null, discarded: 2 }
+        },
+        createdAt: Date.now()
+      });
+      const out = await instance.streams.open(chatTurnStreamId(id), {
+        tag: id
+      });
+      for (const delta of ["dropped ", "dropped ", "kept ", "kept "]) {
+        out.append({ type: "text-delta", id: "t1", delta } as never);
+      }
+      const tail = await tailAgentToolTurn(instance.deps, "run-t");
+      const first = await tail!.getReader().read();
+      const lines = new TextDecoder()
+        .decode(first.value)
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { sequence: number; body: string });
+      expect(lines.map((line) => JSON.parse(line.body).delta)).toEqual([
+        "kept ",
+        "kept "
+      ]);
+      // The positions are the stream's, as the paged read gives them.
+      expect(lines.map((line) => line.sequence)).toEqual(
+        (await agentToolTurnChunks(instance.deps, "run-t")).map(
+          (chunk) => chunk.sequence
+        )
       );
     });
   });

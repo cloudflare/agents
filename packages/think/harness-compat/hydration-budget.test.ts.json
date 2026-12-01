@@ -1,0 +1,19 @@
+{
+  "total": 28,
+  "passed": 13,
+  "passing": [
+    "hydration-budget.test.ts > hydrationByteBudget — windowed hydration (#1710) > a small transcript hydrates fully (not truncated)",
+    "hydration-budget.test.ts > hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > does not let a stale copy take the id of a reply the tab also sent",
+    "hydration-budget.test.ts > hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > keeps a compacted reply's tool result when the tab resends it stale",
+    "hydration-budget.test.ts > hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > matches a message older than the window by id",
+    "hydration-budget.test.ts > hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > matches an older reply the tab holds under another id, storing it once",
+    "hydration-budget.test.ts > hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > pairs the oldest reply the lookback reaches",
+    "hydration-budget.test.ts > hydrationByteBudget — windowed hydration (#1710) > boots an oversized transcript as a bounded recent window",
+    "hydration-budget.test.ts > hydrationByteBudget — windowed hydration (#1710) > charges a message the payloads it points at, not just its row",
+    "hydration-budget.test.ts > hydrationByteBudget — windowed hydration (#1710) > chat works on a windowed-boot agent and persists past the window",
+    "hydration-budget.test.ts > hydrationByteBudget — windowed hydration (#1710) > defaults the budget to 32 MiB",
+    "hydration-budget.test.ts > hydrationByteBudget — windowed hydration (#1710) > emits chat:hydration:windowed on change, not on every sync",
+    "hydration-budget.test.ts > hydrationByteBudget — windowed hydration (#1710) > exposes degraded onStart steps via the public accessor",
+    "hydration-budget.test.ts > hydrationByteBudget — windowed hydration (#1710) > stores a client's tool result for a call older than the hydration window"
+  ]
+}

@@ -49,6 +49,11 @@ export interface ActionToolHost {
     attachment: unknown,
     actionName: string
   ): void;
+  /**
+   * Whether this call runs because a human approved it, after the turn that
+   * asked ended (a host without `parkDurablePause`).
+   */
+  ranAfterApproval?(toolCallId: string): Promise<boolean>;
   /** Run the action through the action ledger (claim, run once, record). */
   runLedgered(args: {
     toolName: string;
@@ -70,6 +75,11 @@ export interface ActionToolHost {
     permissions: string[];
     risk?: "low" | "medium" | "high";
   }): Promise<unknown>;
+  /**
+   * Run an action's `execute` in the context its turn's caller gives it
+   * (the tab's connection). Without it, the action runs in the caller's.
+   */
+  insideTurn?<T>(run: () => Promise<T>): Promise<T>;
 }
 
 /** @internal */
@@ -432,11 +442,19 @@ function actionToTool(
         abortSignal?: AbortSignal;
       }
     ): Promise<unknown> => {
+      const requestId = host.requestId();
+      // A call the host ran only once a human approved it (ThinkHarness's
+      // durable pause): as on Think, it keeps no reply attachment, since the
+      // turn that asked has ended. The host says so from the call itself,
+      // whatever the action's configuration is now.
+      const waited =
+        !host.parkDurablePause && options.toolCallId !== undefined
+          ? ((await host.ranAfterApproval?.(options.toolCallId)) ?? false)
+          : false;
       const { signal, cleanup } = createActionAbortSignal(
         options.abortSignal,
         config.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS
       );
-      const requestId = host.requestId();
       const actionContext: ActionContext = {
         agent: host.agent,
         env: host.env(),
@@ -468,13 +486,21 @@ function actionToTool(
           );
         }
         if (signal.aborted) throw abortError();
+        const runContext = waited
+          ? actionContextWithoutReply(actionContext)
+          : actionContext;
         const abortPromise = new Promise<never>((_, reject) => {
           onAbort = () => reject(abortError());
           signal.addEventListener("abort", onAbort, { once: true });
         });
+        // Raced only when the action runs: a call that parks, or fails its
+        // approval predicate, past its timeout leaves the rejection unread.
+        abortPromise.catch(() => {});
         const runAction = async () => {
           const output = await Promise.race([
-            Promise.resolve(executeAction(input, actionContext)),
+            host.insideTurn
+              ? host.insideTurn(async () => executeAction(input, runContext))
+              : Promise.resolve(executeAction(input, runContext)),
             abortPromise
           ]);
           return prepareActionOutputForModel(output);

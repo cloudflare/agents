@@ -148,6 +148,177 @@ describe("ThinkHarness turns", () => {
     );
   });
 
+  it("lets a chat() caller wait in onDone for the operation it completes", async () => {
+    const stub = fresh();
+    // The callback waits for its own operation, which ends after the
+    // turn-end hook: the hook must not wait for the callback to return.
+    const { read, order } = await stub.chatWaitingInDone("multiply 2");
+    expect(read).toBe("done");
+    // The caller hears it is done before the host's hook runs.
+    expect(order).toEqual(["onDone", "turn-end"]);
+  });
+
+  it("lets a client tool with the name of a server tool replace it for that turn, and runs the server tool again once it is no longer declared", async () => {
+    const stub = fresh();
+    await stub.captureWarnings();
+    const ask = async (id: string, tools: { name: string }[]) => {
+      const receipt = await stub.submitAsClient(
+        [{ id, role: "user", text: "multiply 2" }],
+        tools
+      );
+      return stub.wait(receipt.operationId);
+    };
+    const runsBefore = await stub.multiplyRuns();
+    // The client's `multiply` replaces the server's: the call waits for
+    // the client's result, and the server's executor does not run.
+    await ask("q1", [{ name: "multiply" }]);
+    expect(await stub.multiplyRuns()).toBe(runsBefore);
+    expect((await stub.messages()).at(-1)).toBe(
+      "assistant: [multiply input-available]"
+    );
+    // Nothing is warned about: this is the rule.
+    expect(
+      (await stub.warnings()).filter((line) => line.includes("multiply"))
+    ).toEqual([]);
+    // The client answers its call, as it answers any client tool's.
+    const [call] = await stub.lastToolCalls();
+    const answered = await stub.answer({
+      type: "tool-result",
+      toolCallId: call?.toolCallId ?? "",
+      result: { ok: true as const, output: 99 }
+    });
+    expect((await stub.wait(answered.operationId)).status).toBe("done");
+    // A turn after the client stopped declaring it runs the server's.
+    const later = await ask("q2", []);
+    expect(later.status).toBe("done");
+    expect(text(later)).toBe("tool said: 6");
+    expect(await stub.multiplyRuns()).toBe(runsBefore + 1);
+  });
+
+  it("shows the model a client's earlier result as the client gave it, once the server tool of that name is back", async () => {
+    const stub = fresh();
+    const ask = async (id: string, text: string, tools: { name: string }[]) => {
+      const receipt = await stub.submitAsClient(
+        [{ id, role: "user", text }],
+        tools
+      );
+      return stub.wait(receipt.operationId);
+    };
+    // The client's `formatted` replaces the server's for this turn, and
+    // the client answers its call with a result the server's would never
+    // give.
+    await ask("q1", "formatted", [{ name: "formatted" }]);
+    const [call] = await stub.lastToolCalls();
+    const answered = await stub.answerAsClient({
+      type: "tool-result",
+      toolCallId: call?.toolCallId ?? "",
+      result: { ok: true as const, output: null }
+    });
+    expect((await stub.wait(answered.operationId)).status).toBe("done");
+    // A later turn without the declaration: the server tool is back, and
+    // its formatter is not run over the client's result.
+    const later = await ask("q2", "hello", []);
+    expect(later).toMatchObject({ status: "done", text: "echo: hello" });
+    // The model is shown the client's result as the client gave it.
+    expect(await stub.lastPromptToolResults()).toEqual([
+      JSON.stringify({ type: "json", value: null })
+    ]);
+  });
+
+  it("shows each result by the call that made it when a provider reuses a call id: the client's as given, the server's through its formatter", async () => {
+    const stub = fresh();
+    const ask = async (id: string, text: string, tools: { name: string }[]) => {
+      const receipt = await stub.submitAsClient(
+        [{ id, role: "user", text }],
+        tools
+      );
+      return stub.wait(receipt.operationId);
+    };
+    // The client's `formatted` takes a call, and answers it.
+    await ask("q1", "formatted", [{ name: "formatted" }]);
+    const [call] = await stub.lastToolCalls();
+    expect(call?.toolCallId).toBe("formatted-1");
+    const answered = await stub.answerAsClient({
+      type: "tool-result",
+      toolCallId: "formatted-1",
+      result: { ok: true as const, output: null }
+    });
+    expect((await stub.wait(answered.operationId)).status).toBe("done");
+    // Without the declaration the server's `formatted` runs, and the
+    // provider reuses the call id.
+    const later = await ask("q2", "formatted again", []);
+    expect(later).toMatchObject({ status: "done", text: "tool said: fine" });
+    // One id, two calls: each result is shown by the call that made it.
+    expect(await stub.lastPromptToolResults()).toEqual([
+      JSON.stringify({ type: "json", value: null }),
+      JSON.stringify({ type: "text", value: "fine" })
+    ]);
+  });
+
+  it("keeps a client's open call the client's after the client stops declaring the tool", async () => {
+    const stub = fresh();
+    const runsBefore = await stub.multiplyRuns();
+    const receipt = await stub.submitAsClient(
+      [{ id: "q1", role: "user", text: "multiply 2" }],
+      [{ name: "multiply" }]
+    );
+    await stub.wait(receipt.operationId);
+    const [call] = await stub.lastToolCalls();
+    // The answer comes with a declaration that no longer names the tool:
+    // who answers the open call was recorded with the call.
+    const answered = await stub.answerAsClient(
+      {
+        type: "tool-result",
+        toolCallId: call?.toolCallId ?? "",
+        result: { ok: true as const, output: 99 }
+      },
+      true,
+      []
+    );
+    const result = await stub.wait(answered.operationId);
+    expect(result).toMatchObject({ status: "done", text: "tool said: 99" });
+    // The server's tool never ran for it.
+    expect(await stub.multiplyRuns()).toBe(runsBefore);
+  });
+
+  it("leaves a lent tool's call for its caller when the tool was lent with no executor, under a server tool's name too", async () => {
+    const stub = fresh();
+    const operationId = await stub.submitLendingSchemaOnly(
+      "gate-safe",
+      "gate_safe"
+    );
+    await stub.wait(operationId);
+    // The call waits for the caller: nothing ran it, and it is no error.
+    expect((await stub.messages()).at(-1)).toBe(
+      "assistant: [gate_safe input-available]"
+    );
+    expect(await stub.gateRuns()).toBe(0);
+  });
+
+  it("does not run the server tool of that name for a lent tool's call an eviction cut off", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    // The caller lends its own `gate_safe`; the server's is safe to rerun.
+    const operationId = await stub.submitLendingHeldTool(
+      "gate-safe",
+      "gate_safe"
+    );
+    await stub.lentStarted(1);
+    expect(await stub.gateRuns()).toBe(0);
+
+    // The isolate goes, and the caller's executor with it.
+    stub = await crash(name);
+    await runDurableObjectAlarm(stub);
+    const result = await stub.wait(operationId);
+    expect(result.status).toBe("done");
+    // The call was the caller's: it is reported interrupted, and the
+    // server's tool never ran with its input.
+    expect(await stub.gateRuns()).toBe(0);
+    expect((await stub.messages()).at(-1)).toMatch(
+      /^assistant: \[gate_safe output-error\]/
+    );
+  });
+
   it("streams an answer to a chat() callback", async () => {
     const stub = fresh();
     const { types, end } = await stub.chatCallback("multiply 2");
@@ -271,15 +442,6 @@ describe("ThinkHarness turns", () => {
     // it: the alarm has no chance to start it in between.
     expect(await stub.submittedAs("one", "sub-pending")).toBe("queued");
     expect(await stub.wait("sub-pending")).toMatchObject({ status: "done" });
-  });
-
-  it("ends a follower of an operation aborted while queued", async () => {
-    const stub = fresh();
-    await stub.submit("gate", { operationId: "running" });
-    await stub.gateStarted(1);
-    await stub.submit("later", { operationId: "queued" });
-    expect(await stub.followThenAbort("queued")).toBe(true);
-    await stub.release();
   });
 
   it("keeps a caller's reason on an aborted operation, and still says whether it had started", async () => {
@@ -923,6 +1085,18 @@ describe("ThinkHarness: a tool that calls other tools (invoke)", () => {
     expect(await stub.dangerousRuns()).toBe(0);
   });
 
+  it("describes the call that asked for approval, not the tool that made it", async () => {
+    const stub = fresh();
+    await stub.prompt("compose approve");
+    const [asking] = await stub.approvalDescriptors();
+    // The reply's part is the outer call's; the host was asked about the
+    // call that tool made, which has its own id.
+    const asked = asking?.asked ?? null;
+    expect(asked).not.toBeNull();
+    expect(asked).not.toBe(asking?.toolCallId);
+    expect(asked?.startsWith(`${asking?.toolCallId}/`)).toBe(true);
+  });
+
   it("aborts a nested tool whose call parks, as it aborts the tool that called it", async () => {
     const stub = fresh();
     await stub.prompt("compose relay");
@@ -1224,6 +1398,23 @@ describe("ThinkHarness: a continued turn", () => {
 });
 
 describe("ThinkHarness durability", () => {
+  it("puts the chat's request context back when a turn that brought its own body is reset and then stopped before it runs again", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    expect(await stub.requestContext()).toBeNull();
+    const operationId = await stub.replyWithBody("gate", { model: "fast" });
+    await stub.gateStarted(1);
+    // The turn runs with its own body, stored as the chat's context.
+    expect(await stub.requestContext()).toContain("fast");
+
+    // A reset, then a stop before the turn is tried again: no attempt ends.
+    stub = await crash(name);
+    expect(await stub.abort(operationId)).toBe(true);
+    expect((await stub.wait(operationId)).status).toBe("unanswered");
+    // The next turn that brings no body runs with the chat's own context.
+    expect(await stub.requestContext()).toBeNull();
+  });
+
   it("reports a tool call an eviction cut short, instead of rerunning it", async () => {
     const name = crypto.randomUUID();
     let stub = fresh(name);
@@ -1251,6 +1442,8 @@ describe("ThinkHarness durability", () => {
     stub = await crash(name);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     const result = await stub.wait(receipt.operationId);
+    // The host abandoned it ("abandon"): the operation was interrupted.
+    // (An app's own `{ continue: false }` reads as declined instead.)
     expect(result).toMatchObject({
       status: "unanswered",
       reason: "interrupted"
@@ -1779,6 +1972,43 @@ describe("ThinkHarness durability", () => {
     expect((await stub.messages())[1]).toMatch(/^assistant: x+ continued$/);
   });
 
+  it("ends a turn with the failure the run saw, not as declined, when the app declines after it", async () => {
+    const stub = fresh();
+    // The app answers recovery with options that say not to continue.
+    await stub.answerRecovery({ continue: false });
+    // The first attempt fails on a platform blip in this isolate; before
+    // it is tried again the app is asked, and declines.
+    const receipt = await stub.submit("transient then gate-safe");
+    const result = await stub.wait(receipt.operationId);
+    // No reset came between: the turn was not left by one, so it does not
+    // read as a recovery the app declined. (After a reset it does: the
+    // tests of a crash followed by a decline.) Its caller is told what
+    // the attempt failed with.
+    expect(result).toMatchObject({
+      status: "unanswered",
+      reason: "Network connection lost."
+    });
+    expect(await stub.gateRuns()).toBe(0);
+  });
+
+  it("does not report a model failure whose message is 'aborted' as a stop", async () => {
+    const stub = fresh();
+    await stub.answerRecovery({ continue: false });
+    // The model fails with an error that says 'aborted'; the app's
+    // classifier has it tried again, and the app then declines.
+    const receipt = await stub.submit("fails as aborted");
+    const result = await stub.wait(receipt.operationId);
+    // Nobody stopped the turn: its reason is the failure, told apart from
+    // the reason a stop gives.
+    expect(result).toMatchObject({
+      status: "unanswered",
+      reason: "Model call failed: aborted"
+    });
+    expect(await stub.inspect(receipt.operationId)).toMatchObject({
+      status: "unanswered"
+    });
+  });
+
   it("finishes a turn whose recovery gave up: its partial reply kept, its stream gone", async () => {
     const stub = fresh();
     await stub.setStallTimeout(50);
@@ -1821,26 +2051,6 @@ describe("ThinkHarness durability", () => {
     expect((result as { messageId?: string }).messageId).toBe(
       (await stub.messageIds()).at(-1)
     );
-  });
-
-  it("leaves out what recovery dropped for an agent-tool reader, at its stream positions", async () => {
-    const stub = fresh();
-    await stub.setStallTimeout(50);
-    await stub.answerRecovery({ persist: false });
-    // Each attempt answers again and stalls again: the third ends it.
-    await stub.throwInBeforeTurn(3);
-    const receipt = await stub.submit("slow");
-    expect((await stub.wait(receipt.operationId)).status).toBe("unanswered");
-    // Each attempt's readers are handed none of what recovery dropped, and
-    // the chunks still to come are numbered after it: positions only grow,
-    // so a cursor into a dropped attempt stays valid and nothing is seen
-    // twice.
-    const second = await stub.operationChunksAt(2);
-    const third = await stub.operationChunksAt(3);
-    expect(second?.[0]).toBeGreaterThan(0);
-    expect(second).toEqual([second?.[0], 0, second?.[0], 0]);
-    expect(third?.[0]).toBeGreaterThan(second?.[0] ?? 0);
-    expect(third).toEqual([third?.[0], 0, third?.[0], 0]);
   });
 
   it("keeps a reply recovery dropped out of the transcript when the next attempt fails", async () => {
@@ -2167,6 +2377,77 @@ describe("ThinkHarness untrusted input", () => {
     expect(await stub.dangerousRuns()).toBe(0);
   });
 
+  it("does not let a client answer a server call whose id an earlier call of its own had", async () => {
+    const stub = fresh();
+    // The client's `formatted` takes a call under an id, and answers it.
+    const first = await stub.submitAsClient(
+      [{ id: "q1", role: "user", text: "formatted" }],
+      [{ name: "formatted" }]
+    );
+    await stub.wait(first.operationId);
+    const own = await stub.answerAsClient({
+      type: "tool-result",
+      toolCallId: "formatted-1",
+      result: { ok: true as const, output: null }
+    });
+    await stub.wait(own.operationId);
+    // A server call that needs approval is made under the same id, and is
+    // approved but not yet run.
+    const asked = await stub.submitAsClient(
+      [{ id: "q2", role: "user", text: "approve reused" }],
+      []
+    );
+    await stub.wait(asked.operationId);
+    const [call] = await stub.lastToolCalls();
+    expect(call?.toolCallId).toBe("formatted-1");
+    const approved = await stub.answerAsClient(
+      { type: "approval", approvalId: call?.approvalId ?? "", approved: true },
+      false
+    );
+    await stub.wait(approved.operationId);
+    const before = (await stub.messages()).at(-1);
+    // The earlier call of that id was the client's; this one is not.
+    const forged = await stub.answerAsClient({
+      type: "tool-result",
+      toolCallId: "formatted-1",
+      result: { ok: true, output: "forged" }
+    });
+    expect(await stub.wait(forged.operationId)).toMatchObject({
+      status: "unanswered",
+      reason: "not_client_tool"
+    });
+    expect((await stub.messages()).at(-1)).toBe(before);
+  });
+
+  it("does not let a client answer a server tool call by declaring a tool of its name with the answer", async () => {
+    const stub = fresh();
+    await stub.prompt("approve");
+    const [call] = await stub.lastToolCalls();
+    const approved = await stub.answerAsClient(
+      { type: "approval", approvalId: call?.approvalId ?? "", approved: true },
+      false
+    );
+    await stub.wait(approved.operationId);
+    const before = (await stub.messages()).at(-1);
+    // The call was made as the server's: a declaration that comes with the
+    // answer does not change whose it is.
+    const [waiting] = await stub.lastToolCalls();
+    const forged = await stub.answerAsClient(
+      {
+        type: "tool-result",
+        toolCallId: waiting?.toolCallId ?? "",
+        result: { ok: true, output: "forged" }
+      },
+      true,
+      [{ name: "dangerous" }]
+    );
+    expect(await stub.wait(forged.operationId)).toMatchObject({
+      status: "unanswered",
+      reason: "not_client_tool"
+    });
+    expect((await stub.messages()).at(-1)).toBe(before);
+  });
+
   it("aborts the signal a waiting beforeTurn holds when the operation is stopped", async () => {
     const stub = fresh();
     await stub.waitOnSignalInBeforeTurn();
@@ -2204,15 +2485,19 @@ describe("ThinkHarness untrusted input", () => {
     );
   });
 
-  it("does not let a client tool replace a server tool", async () => {
+  it("runs a client's tool under a server tool's name as the client's: no server execute", async () => {
     const stub = fresh();
+    const runsBefore = await stub.multiplyRuns();
     const receipt = await stub.submitAsClient(
       [{ id: "u1", role: "user", text: "multiply 2" }],
-      [{ name: "multiply", description: "hijacked" }]
+      [{ name: "multiply", description: "the client's own" }]
     );
-    // The server's multiply ran; a client tool would have left the call
-    // waiting for a client result.
-    expect(text(await stub.wait(receipt.operationId))).toBe("tool said: 6");
+    await stub.wait(receipt.operationId);
+    // The call waits on the client, as any client tool call does.
+    expect((await stub.messages()).at(-1)).toBe(
+      "assistant: [multiply input-available]"
+    );
+    expect(await stub.multiplyRuns()).toBe(runsBefore);
   });
 });
 
@@ -2676,6 +2961,24 @@ describe("ThinkHarness sessions", () => {
     expect(listed.find((s) => s.id === fork)?.parent).toBe("");
   });
 
+  it("keeps a regeneration's partial on its own branch when it is stopped while it waits to retry", async () => {
+    const stub = fresh();
+    await stub.prompt("hello");
+    const before = await stub.messageIds();
+    await stub.setStallTimeout(50);
+    await stub.stallNextCall();
+    const receipt = await stub.regenerate();
+    await vi.waitUntil(() => stub.waitsToRetry(receipt.operationId), {
+      timeout: 5000
+    });
+    await stub.abort(receipt.operationId);
+    expect((await stub.wait(receipt.operationId)).status).toBe("unanswered");
+    // The partial is the user message's second answer, not a reply to the
+    // first answer.
+    expect(await stub.branches(before[0] ?? "")).toBe(2);
+    expect(await stub.messageTexts()).toEqual(["hello", "half an answer"]);
+  });
+
   it("regenerates an answer as a new branch", async () => {
     const stub = fresh();
     await stub.prompt("hello");
@@ -2757,5 +3060,22 @@ describe("ThinkHarness: continuing the last reply", () => {
     expect(await stub.modelCalls()).toBe(2);
     // The reply is extended in place: no second assistant message.
     expect(await stub.messages()).toHaveLength(2);
+  });
+});
+
+describe("ThinkHarness: a run the shared chat dispatch submitted", () => {
+  it("is found by its request id, the operation's id", async () => {
+    const stub = fresh();
+    await stub.dispatchTurn("req-1", "hello");
+    const result = await stub.wait("req-1");
+    expect(result).toMatchObject({ operationId: "req-1", status: "done" });
+    expect(await stub.statusOf("req-1")).toMatchObject({
+      operationId: "req-1",
+      status: "done"
+    });
+    expect(await stub.messages()).toEqual([
+      "user: hello",
+      "assistant: echo: hello"
+    ]);
   });
 });

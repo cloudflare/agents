@@ -296,7 +296,7 @@ export function withX402(
         // Decode the payment payload (base64-encoded JSON)
         let paymentPayload: PaymentPayload;
         try {
-          paymentPayload = JSON.parse(atob(token));
+          paymentPayload = JSON.parse(decodePaymentToken(token));
         } catch {
           return paymentRequired("INVALID_PAYMENT");
         }
@@ -435,6 +435,19 @@ export type X402ClientConfig = {
   confirmationCallback?: (payment: PaymentRequirements[]) => Promise<boolean>;
 };
 
+// Tokens are base64 of UTF-8 JSON. Clients before UTF-8 encoding sent base64
+// of Latin-1 JSON, which is not valid UTF-8 when it has non-ASCII characters.
+function decodePaymentToken(token: string): string {
+  const binary = atob(token);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(
+      Uint8Array.from(binary, (c) => c.charCodeAt(0))
+    );
+  } catch {
+    return binary;
+  }
+}
+
 class PaymentCapError extends Error {}
 // Thrown when the selected requirement cannot be cap-checked; the caller
 // returns the server's original 402 result, as before the hook existed.
@@ -452,6 +465,18 @@ export function withX402Client<T extends CompatibleMcpClient>(
   // Create v2 x402 payment client with EVM scheme support
   const paymentClient = new x402Client();
   registerClientEvmScheme(paymentClient, { signer: account });
+  // @x402/core 2.23+ applies default spend controls (a $1 per-payment cap and
+  // a default-asset allowlist) before selection. This client enforces
+  // `maxPaymentValue` itself, so drop only the USD cap and keep the asset
+  // allowlist: the cap compares atomic units, which mean different values in
+  // different tokens. Older versions lack the method.
+  // Upgrade core and evm together: newer core needs the EVM scheme's
+  // default-asset lookup. Mixed versions are unsupported and fail closed.
+  (
+    paymentClient as {
+      setSpendControls?: (controls: { maxAmountPerPayment: false }) => unknown;
+    }
+  ).setSpendControls?.({ maxAmountPerPayment: false });
 
   // Payment requests whose selection reached the hook below. x402 selects a
   // requirement before it runs any hook, so a request that failed without
@@ -490,6 +515,16 @@ export function withX402Client<T extends CompatibleMcpClient>(
       return matching.length > 0 ? matching : reqs;
     });
   }
+
+  // Prefer offers within the cap, so an expensive first offer does not hide an
+  // affordable one. With none, keep them all and let the hook above reject.
+  paymentClient.registerPolicy((_version, reqs) => {
+    const affordable = reqs.filter((r) => {
+      if (r.scheme !== "exact" || !/^\d+$/.test(r.amount)) return false;
+      return BigInt(r.amount) <= maxPaymentValue;
+    });
+    return affordable.length > 0 ? affordable : reqs;
+  });
 
   const listTools = async (
     params?: Parameters<MCPClient["listTools"]>[0],
@@ -605,7 +640,15 @@ export function withX402Client<T extends CompatibleMcpClient>(
       }
 
       // Encode the payment payload as a base64 JSON token for MCP transport
-      const token = btoa(JSON.stringify(paymentPayload));
+      // UTF-8 first: btoa alone throws on characters outside Latin-1, and the
+      // payload carries the resource description.
+      let binary = "";
+      for (const byte of new TextEncoder().encode(
+        JSON.stringify(paymentPayload)
+      )) {
+        binary += String.fromCharCode(byte);
+      }
+      const token = btoa(binary);
 
       // Retry the tool call with the payment token
       return invoke({

@@ -29,7 +29,9 @@ import {
   type ChatTurnInput,
   type ChatTurnResult,
   type ClientToolSchema,
-  type SaveMessagesResult
+  type SaveMessagesResult,
+  withContinueCheckpoint,
+  withoutContinueCheckpoint
 } from "agents/chat";
 import { nanoid } from "nanoid";
 
@@ -104,6 +106,12 @@ export class TurnHost {
 
   /** Turns whose `onChatMessage` answered with a reply, until they end. */
   readonly #answered = new Set<string>();
+
+  /**
+   * Calls of `onChatMessage` running now whose `messages` end in the
+   * continue prompt: only then does a read of the stored list look for it.
+   */
+  continuePromptShown = 0;
 
   /** Requests that waited behind another, so every tab was shown them queued. */
   readonly shownQueued = new Set<string>();
@@ -274,6 +282,19 @@ export class TurnHost {
               }),
             continuation: call.mode === "continue"
           });
+        // A continuation's request must not end in the assistant's partial
+        // reply (a model may start it again from the top): for the length
+        // of the call the app's messages end in the chat module's continue
+        // prompt. It is never stored and never sent to a tab.
+        const transcript = this.agent.messages;
+        const asked =
+          call.mode === "continue"
+            ? withContinueCheckpoint(transcript)
+            : transcript;
+        if (asked !== transcript) {
+          this.agent.messages = [...asked];
+          this.continuePromptShown++;
+        }
         let response: Awaited<ReturnType<typeof ask>>;
         try {
           response = await agentContext.run(
@@ -298,6 +319,13 @@ export class TurnHost {
             }
           }
           throw error;
+        } finally {
+          if (asked !== transcript) {
+            this.continuePromptShown--;
+            this.agent.messages = withoutContinueCheckpoint(
+              this.agent.messages
+            );
+          }
         }
         // It answered with a reply: however that reply ends, the hook
         // hears of it.
@@ -396,13 +424,17 @@ export class TurnHost {
             : "terminal"
       },
       options: {
-        hydrationByteBudget: this.agent.hydrationByteBudget,
-        ...(this.agent.maxPersistedMessages !== undefined && {
-          maxPersistedMessages: this.agent.maxPersistedMessages
-        }),
+        // Each is read when a turn runs, so a value an app sets after the
+        // base class was built (a class field, its constructor) holds: this
+        // host is made while the base class is.
+        get hydrationByteBudget() {
+          return agent.hydrationByteBudget;
+        },
+        get maxPersistedMessages() {
+          return agent.maxPersistedMessages;
+        },
         // The app's whole budget: the turn definition applies it. A stream
         // that sends nothing for the app's stall timeout is interrupted.
-        // Read when a turn runs, so a value set after construction holds.
         get recovery() {
           const recovery = agent.chatRecovery;
           return {

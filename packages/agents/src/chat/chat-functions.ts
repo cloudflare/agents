@@ -13,12 +13,14 @@ import type { UIMessage } from "ai";
 import type { TaskJson } from "../tasks/types";
 import {
   CONTINUATION_COALESCE_MS,
+  chatClientView,
   chatTurnStreamId,
   continueRequestsOf,
   STOPPED_METADATA,
   liveTurnsOf,
   offeredIn,
   parkedIn,
+  replayedIn,
   releaseParked,
   retryingTurn,
   type ChatDeps,
@@ -56,6 +58,13 @@ export interface ChatLane {
   readonly lane: string;
   /** How a new message that arrives while turns wait or run joins them. */
   readonly arrival?: ChatArrival;
+  /**
+   * What `"merge"` stores for the questions one turn answers together:
+   * `"one"` (the default) joins them into one user message, which keeps the
+   * newest one's id; `"each"` keeps every question as a message of its own.
+   * Each host passes the shape its docs state.
+   */
+  readonly merged?: "one" | "each";
 }
 
 /**
@@ -132,26 +141,29 @@ export async function submitTurn(
       }
     }
   }
+  // Messages the transcript already holds that the tab sent back changed:
+  // they are stored again as themselves, never as part of a new question.
+  const edited = new Set<(typeof fresh)[number]>();
   for (const message of input.messages ?? []) {
     const stored = await session.getMessage(message.id);
     if (!stored || JSON.stringify(stored) !== JSON.stringify(message)) {
       fresh.push(message);
+      if (stored) edited.add(message);
     }
   }
   // `merge` joins the queued questions into one message, which keeps the
-  // newest one's id (as the hosts' merge does).
+  // newest one's id (as the hosts' merge does). Only questions the
+  // transcript does not hold yet are joined: one it holds was asked, and
+  // perhaps answered, before.
+  const asked = (m: (typeof fresh)[number]) =>
+    m.role === "user" && !edited.has(m);
   if (
     arrival === "merge" &&
-    fresh.filter((m) => m.role === "user").length > 1
+    lane.merged !== "each" &&
+    fresh.filter(asked).length > 1
   ) {
-    const users = fresh.filter((m) => m.role === "user");
-    const merged = mergeUserMessages(users);
-    fresh.splice(
-      0,
-      fresh.length,
-      ...fresh.filter((m) => m.role !== "user"),
-      merged
-    );
+    const merged = mergeUserMessages(fresh.filter(asked));
+    fresh.splice(0, fresh.length, ...fresh.filter((m) => !asked(m)), merged);
   }
   const { messages: _messages, ...rest } = input;
   const given: ChatTurnInput = fresh.length
@@ -247,26 +259,30 @@ function originOf(
 }
 
 /**
- * A request that ends without its turn running (stopped, replaced or
- * dropped before it started): its end goes to the tab that sent it (to every
- * tab when no tab sent it), and is kept for a tab that comes back.
+ * @internal A request that ends without its turn running (stopped, replaced
+ * or dropped before it started, or settled by its host outside a turn): its
+ * end goes to the tab that sent it (to every tab when no tab sent it), and
+ * is kept for a tab that comes back.
  */
-function endUnstarted(
+export function endUnstarted(
   deps: ChatDeps,
   requestId: string,
-  outcome: "skipped" | "aborted",
+  outcome: "skipped" | "aborted" | "completed" | "error",
   metadata: Readonly<Record<string, unknown>> | undefined,
   /** A tab that asked for this end (it stopped the request), told too. */
-  asker?: Connection
+  asker?: Connection,
+  /** What an `error` end says. */
+  errorText?: string
 ): void {
   const origin = originOf(metadata);
   const messageIds = messageIdsOf(metadata);
   const frame = {
     type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
     id: requestId,
-    body: "",
+    body: outcome === "error" ? (errorText ?? "") : "",
     done: true,
     outcome,
+    ...(outcome === "error" && { error: true }),
     ...(messageIds && { messageIds })
   };
   recordRecentChatTerminal(deps.kv, frame);
@@ -392,6 +408,7 @@ export async function stopAllTurns(
 export function forgetTab(deps: ChatDeps, connectionId: string): void {
   parkedIn(deps.streams, deps.session ?? "").delete(connectionId);
   offeredIn(deps.streams).delete(connectionId);
+  replayedIn(deps.streams).delete(connectionId);
 }
 
 /** Clear the chat: no waiting or running turn goes on, and the transcript is emptied. */
@@ -786,7 +803,21 @@ export async function resumeChat(
   };
   if (requestId) {
     endOthers();
-    offeredIn(deps.streams).set(connection.id, requestId);
+    // The tab waits for this stream to start no longer.
+    parkedIn(deps.streams, deps.session ?? "").delete(connection.id);
+    // One offer of a stream to a tab: a tab that has the offer, or has
+    // had the replay, is not sent another (it would acknowledge that one
+    // too, and get the turn's chunks and its end twice). A probe is a new
+    // reader on the same socket (a chat that mounted again): it is
+    // offered the stream and gets a replay of its own.
+    const offered = offeredIn(deps.streams);
+    const replayed = replayedIn(deps.streams);
+    const has =
+      offered.get(connection.id) === requestId ||
+      replayed.get(connection.id) === requestId;
+    if (has && !probeId) return;
+    if (probeId) replayed.delete(connection.id);
+    offered.set(connection.id, requestId);
     sendIfOpen(
       connection,
       JSON.stringify({
@@ -861,6 +892,15 @@ export async function resumeChat(
       : lastChatTerminalError(deps.kv);
   if (ended && ended.outcome !== "recovering") {
     endOthers(ended.requestId);
+    // A probe is a new reader on the same socket (a chat that mounted
+    // again): its acknowledgement gets the end replayed, though the socket
+    // had it before. Without a probe the tab asked again itself, and one
+    // that already had the end is not offered it a second time.
+    const replayed = replayedIn(deps.streams);
+    if (replayed.get(connection.id) === ended.requestId) {
+      if (!probeId) return;
+      replayed.delete(connection.id);
+    }
     sendIfOpen(
       connection,
       JSON.stringify({
@@ -905,9 +945,43 @@ function endedFrame(ended: ChatRecentTerminal): string {
 export async function replayTurn(
   deps: ChatDeps,
   connection: Connection,
-  requestId: string
+  requestId: string,
+  /**
+   * The chat's lane: the stored messages are then sent as every list is,
+   * with the waiting requests' messages named as queued.
+   */
+  lane?: ChatLane
 ): Promise<void> {
   const streamId = chatTurnStreamId(requestId);
+  /**
+   * `messages` as the list a tab is sent: with the waiting requests'
+   * messages after them, named as queued, when the lane is known.
+   */
+  const listOf = (messages: readonly UIMessage[]): string | undefined =>
+    frameText({
+      type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
+      ...(lane
+        ? chatClientView(
+            deps.tasks,
+            lane.definition,
+            deps.session ?? "",
+            messages,
+            deps.session ?? ""
+          )
+        : { messages })
+    } as { type: string });
+  /** The stored messages, as the list a tab is sent. */
+  const storedList = async (): Promise<string | undefined> =>
+    listOf(
+      (await deps.sessions
+        .session(deps.session ?? "")
+        .getHistory()) as unknown as UIMessage[]
+    );
+  // The stream is replayed to a tab once: a second acknowledgement of it
+  // (the tab was offered it twice, or answered twice) replays nothing.
+  const replayed = replayedIn(deps.streams);
+  if (replayed.get(connection.id) === requestId) return;
+  replayed.set(connection.id, requestId);
   const offered = offeredIn(deps.streams);
   // Its live frames reach the tab again from here (or, if it acked another
   // stream, it waits on nothing).
@@ -921,10 +995,7 @@ export async function replayTurn(
     release();
     const ended = recentChatTerminal(deps.kv, [requestId]);
     if (ended) {
-      const text = frameText({
-        type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
-        messages: await deps.sessions.session(deps.session ?? "").getHistory()
-      } as { type: string });
+      const text = await storedList();
       if (text !== undefined) sendIfOpen(connection, text);
       sendIfOpen(connection, endedFrame(ended));
     }
@@ -934,45 +1005,122 @@ export async function replayTurn(
   // turn) has had every live frame since the offer: a replay would send
   // them again.
   if (offered.get(connection.id) !== requestId) return;
-  // What this isolate buffered is written first.
-  deps.streams.__DO_NOT_USE_WILL_BREAK__sync().flush(streamId);
   const input = deps.tasks.inputOf<ChatTurnInput>(requestId);
-  const replyId =
-    input?.trigger === "tool-answer" || input?.mode === "continue"
-      ? (liveTurnsOf(deps.streams)
-          .get(deps.session ?? "")
-          ?.replyId() ?? input.replyId)
+  const liveTurn = liveTurnsOf(deps.streams).get(deps.session ?? "");
+  // The attempt that streams extends a stored reply (a tool answer's
+  // continuation, or what an earlier attempt of this turn streamed before
+  // it was cut off): the tab has that reply in its messages, so it is
+  // replayed this attempt's chunks only, marked as the live frames are.
+  // Without the mark a tab rebuilds the reply from its first chunk, and
+  // this attempt's `start` drops everything before it.
+  const extended =
+    liveTurn?.requestId === requestId ? liveTurn.continues() : undefined;
+  const replyId = extended
+    ? extended.id
+    : input?.trigger === "tool-answer" || input?.mode === "continue"
+      ? (liveTurn?.replyId() ?? input.replyId)
       : undefined;
   const continuation: { continuation?: true; messageId?: string } =
-    input?.trigger === "tool-answer" || input?.mode === "continue"
+    extended || input?.trigger === "tool-answer" || input?.mode === "continue"
       ? { continuation: true, ...(replyId && { messageId: replyId }) }
       : {};
-  const stop = new AbortController();
+  // Chunks of earlier attempts are left out: the tab gets the stored reply
+  // they became first, as a tab back after the turn ended does. One that
+  // loaded its messages before that reply was stored has nothing to extend.
+  // It is the transcript the attempt itself read: the host's window of the
+  // chat, already in memory, not a read of the whole chat.
+  if (extended && extended.from !== 0) {
+    const text = listOf(extended.transcript);
+    if (text !== undefined) sendIfOpen(connection, text);
+  }
+  const sync = deps.streams.__DO_NOT_USE_WILL_BREAK__sync();
+  /** The turn's attempt that streams now, if it still does. */
+  const streaming = () => {
+    const now = liveTurnsOf(deps.streams).get(deps.session ?? "");
+    return now?.requestId === requestId ? now : undefined;
+  };
+  // The first chunk to replay: of a reply the attempt extends, its own
+  // first (none yet: nothing).
+  let from: number | undefined = extended ? extended.from : 0;
   try {
-    for await (const batch of deps.streams.readBatches(streamId, {
-      signal: stop.signal,
-      onUpToDate: () => stop.abort()
-    })) {
-      for (const item of batch) {
-        // As the live frame was: its seq, and a continuation's flag and
-        // message (#1733, D70).
-        const text = frameText({
-          type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
-          id: requestId,
-          body: JSON.stringify(item.chunk),
-          done: false,
-          replay: true,
-          seq: item.seq,
-          ...continuation
-        } as { type: string });
-        if (text !== undefined) sendIfOpen(connection, text);
+    for (;;) {
+      // What this isolate buffered is written first. A write that fails
+      // while the attempt still streams drops what was buffered: the
+      // replay stops there and says so (the tab is released below, to the
+      // live frames and the turn's own end), not read again for chunks
+      // that will not come.
+      try {
+        sync.flush(streamId);
+      } catch (error) {
+        if (streaming()) throw error;
+        // The stream settled meanwhile: nothing is left to write.
       }
-      if (stop.signal.aborted) break;
+      const before = from;
+      if (from !== undefined) {
+        const stop = new AbortController();
+        try {
+          for await (const batch of deps.streams.readBatches(streamId, {
+            from,
+            signal: stop.signal,
+            onUpToDate: () => stop.abort()
+          })) {
+            for (const item of batch) {
+              // As the live frame was: its seq, and a continuation's flag
+              // and message (#1733, D70); a continuation's start names no
+              // message (#1229).
+              const chunk =
+                extended && (item.chunk as { type?: unknown }).type === "start"
+                  ? { type: "start" }
+                  : item.chunk;
+              const text = frameText({
+                type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
+                id: requestId,
+                body: JSON.stringify(chunk),
+                done: false,
+                replay: true,
+                seq: item.seq,
+                ...continuation
+              } as { type: string });
+              if (text !== undefined) sendIfOpen(connection, text);
+              from = item.seq + 1;
+            }
+            if (stop.signal.aborted) break;
+          }
+        } catch (error) {
+          if (!stop.signal.aborted) throw error;
+        }
+      }
+      // The tab is held back from live frames until it is released below,
+      // so a chunk the turn stored while that was read is in neither: read
+      // again, until nothing is left, and release with nothing awaited in
+      // between.
+      const live = streaming();
+      if (!live) break;
+      if (from === undefined) {
+        from = live.continues()?.from;
+        if (from === undefined) break;
+        continue;
+      }
+      const last = live.lastSeq();
+      if (last === undefined || last < from) break;
+      // A pass that read nothing new will not on the next either (what
+      // the attempt stored is not in the stream): it does not go round.
+      if (from === before) break;
     }
-  } catch (error) {
-    if (!stop.signal.aborted) throw error;
   } finally {
     release();
+  }
+  // The turn ended while its replay was read: the tab was held back from
+  // its end frame too. It gets the recorded end, after the stored messages
+  // (the chunks it missed are gone with the stream).
+  if (!streaming()) {
+    const ended = recentChatTerminal(deps.kv, [requestId]);
+    if (ended && ended.outcome !== "recovering") {
+      const text = await storedList();
+      if (text !== undefined) sendIfOpen(connection, text);
+      sendIfOpen(connection, endedFrame(ended));
+      return;
+    }
   }
   // The stream is still live: the tab draws what it replayed and keeps
   // listening.
@@ -1191,7 +1339,7 @@ export async function chatDispatch(
       await resumeChat(deps, lane, connection, event.probeId, event.requestIds);
       return true;
     case "stream-resume-ack":
-      await replayTurn(deps, connection, event.id);
+      await replayTurn(deps, connection, event.id, lane);
       return true;
     // A tab pushing its whole transcript is the host's to handle (or
     // ignore): the core stores messages only with a turn.

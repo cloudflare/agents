@@ -20,6 +20,11 @@
  * names are rewritten, so common table expressions, aliases, and table-valued
  * functions pass through.
  *
+ * The view also keeps the object's alarm for the host. A Durable Object has
+ * one alarm, and Lifecycle schedules its wake jobs on it, so an engine that
+ * set or deleted it would silently cancel them: the view's `setAlarm` and
+ * `deleteAlarm` reject with {@link EngineAlarmError} instead.
+ *
  * It is a stopgap for engines that have no table prefix option of their own,
  * and it relies on the engine's SQL being ordinary SQLite. Nothing in it is
  * specific to one engine.
@@ -29,15 +34,31 @@
 export type TablePrefix = string;
 
 /**
+ * What the view from {@link prefixTables} rejects `setAlarm` and
+ * `deleteAlarm` with: the object's one alarm belongs to the host.
+ */
+export class EngineAlarmError extends Error {
+  override readonly name = "EngineAlarmError";
+
+  constructor(method: "setAlarm" | "deleteAlarm") {
+    super(
+      `${method} is not available to an embedded engine: the Durable Object's alarm belongs to the host's Lifecycle`
+    );
+  }
+}
+
+/**
  * A view of `storage` whose SQL is rewritten into `prefix`'s namespace.
- * Everything other than `sql.exec` is the original storage, so transactions
- * and the rest of the API behave as before.
+ * Everything other than `sql.exec`, `setAlarm` and `deleteAlarm` is the
+ * original storage, so transactions and the rest of the API behave as
+ * before.
  *
  * @param storage - The Durable Object's storage.
  * @param prefix - The namespace, such as `opencode_`. Letters, digits and
  *   underscores, starting with a letter; never `_cf_`, which Durable Objects
  *   reserve.
- * @returns The same storage, with `sql.exec` rewritten.
+ * @returns The same storage, with `sql.exec` rewritten, and `setAlarm` and
+ *   `deleteAlarm` rejecting with {@link EngineAlarmError}.
  * @throws When `prefix` is not a valid prefix: a defect in the caller.
  */
 export function prefixTables<S extends { readonly sql: SqlStorage }>(
@@ -55,6 +76,9 @@ export function prefixTables<S extends { readonly sql: SqlStorage }>(
   return new Proxy(storage, {
     get(target, property) {
       if (property === "sql") return sql;
+      if (property === "setAlarm" || property === "deleteAlarm") {
+        return () => Promise.reject(new EngineAlarmError(property));
+      }
       const value: unknown = Reflect.get(target, property, target);
       return typeof value === "function" ? value.bind(target) : value;
     }

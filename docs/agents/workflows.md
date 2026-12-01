@@ -204,11 +204,11 @@ Base class for Workflows that integrate with Agents.
 
 **Methods on `this` (non-durable, may repeat on retry):**
 
-| Method                         | Description                                   |
-| ------------------------------ | --------------------------------------------- |
-| `reportProgress(progress)`     | Report typed progress object to the Agent     |
-| `broadcastToClients(message)`  | Broadcast message to all WebSocket clients    |
-| `waitForApproval(step, opts?)` | Wait for approval event (throws on rejection) |
+| Method                         | Description                                              |
+| ------------------------------ | -------------------------------------------------------- |
+| `reportProgress(progress)`     | Report typed progress object to the Agent                |
+| `broadcastToClients(message)`  | Broadcast message to all WebSocket clients               |
+| `waitForApproval(step, opts?)` | Wait for approval event (throws on rejection or timeout) |
 
 **Methods on `step` (durable, idempotent, won't repeat on retry):**
 

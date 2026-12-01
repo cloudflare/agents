@@ -1,0 +1,8 @@
+{
+  "total": 2,
+  "passed": 2,
+  "passing": [
+    "skills-tools.test.ts > Think skills > sends a changed catalog once, as a reminder, without rewriting the system prompt",
+    "skills-tools.test.ts > Think skills > sends the workspace and skill tools as they are given directly, in that order, byte for byte"
+  ]
+}

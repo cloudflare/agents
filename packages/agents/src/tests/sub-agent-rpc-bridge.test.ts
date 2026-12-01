@@ -574,7 +574,13 @@ describe("facet connection operations after frame completion (issue #2055)", () 
     try {
       const broadcast = `live-broadcast-${crypto.randomUUID()}`;
       const direct = `live-direct-${crypto.randomUUID()}`;
-      const delivered = waitForTextMessages(ws, new Set([broadcast, direct]));
+      // The frames go out during the RPC below; the window covers that call
+      // under load (the default 1 s timed out once at load 15).
+      const delivered = waitForTextMessages(
+        ws,
+        new Set([broadcast, direct]),
+        5000
+      );
 
       const response = await callRPC(ws, "broadcastThenSendNow", [
         broadcast,
@@ -595,7 +601,8 @@ describe("facet connection operations after frame completion (issue #2055)", () 
       const direct = `queued-direct-${crypto.randomUUID()}`;
       const delivered = waitForTextMessages(
         ws,
-        new Set([first, broadcast, direct])
+        new Set([first, broadcast, direct]),
+        5000
       );
 
       const response = await callRPC(ws, "sendBroadcastSendNow", [
@@ -616,7 +623,7 @@ describe("facet connection operations after frame completion (issue #2055)", () 
       const ids = ["first", "second", "broadcast", "direct"].map(
         (name) => `batched-${name}-${crypto.randomUUID()}`
       );
-      const delivered = waitForTextMessages(ws, new Set(ids));
+      const delivered = waitForTextMessages(ws, new Set(ids), 5000);
 
       const response = await callRPC(ws, "sendTwiceBroadcastSendNow", ids);
       expectSuccessfulResult(response, "sent");

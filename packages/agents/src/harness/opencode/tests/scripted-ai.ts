@@ -7,6 +7,8 @@
  * - `hold` calls the `hold` hook first, which a test uses to gate the run.
  * - `tool` calls the `shout` tool with `{ text: "hi" }`, then answers
  *   `tool said: <its output>`.
+ * - `namespaces` answers `namespaces: <names>`, the Code Mode namespaces
+ *   the request offers the model, in the order OpenCode lists them.
  * - anything else is echoed back as `echo: <prompt>`.
  *
  * OpenCode's restart notice is not a prompt: the script answers the user
@@ -127,6 +129,17 @@ function lastUserText(input: Record<string, unknown>): string {
   return "";
 }
 
+/**
+ * The Code Mode namespaces a request offers, from OpenCode's catalog lines:
+ * `- automation (5 tools, 2 shown) // …`.
+ */
+function namespaces(input: Record<string, unknown>): string[] {
+  const matches = JSON.stringify(input).matchAll(
+    /(?:^|\\n)- ([A-Za-z_][\w-]*) \(\d+ tools?\b/g
+  );
+  return [...new Set([...matches].map((match) => match[1]))];
+}
+
 export function scriptedAI(
   hold: (signal: AbortSignal | undefined) => Promise<void> = async () => {}
 ): ScriptedAI {
@@ -159,6 +172,9 @@ export function scriptedAI(
           { errors: [{ message: "scripted failure" }] },
           { status: 400 }
         );
+      }
+      if (prompt === "namespaces") {
+        return sse(`namespaces: ${namespaces(input).join(", ")}`);
       }
       if (prompt === "hold") await hold(options?.signal);
       if (prompt === "tool") {

@@ -14,3 +14,5 @@ Agent tools and sub-agents.
 - Many sub-agents started at once no longer stall, and their work resumes when the root restarts (#3077, #3014, #3086).
 - Sub-agents work under a jurisdiction, keep socket frames in order, and no longer reset their tree's storage when upgrading old chat tables (#3085, #3181, #3215, #3192).
 - An `AIChatAgent` agent-tool run is its chat turn: one durable run, so a reset of the child resumes it and a cancel ends it at once, and runs a released version kept, or that were in flight across the upgrade, carry on.
+- A run whose child resets right after it ends no longer reports `error` when the child cannot answer at once: the parent asks it again, within the re-attach budgets.
+- Progress and milestone frames from a sub-agent's `reportProgress` now reach the parent's clients live, with the default delivery and with `eventDelivery: "terminal"`, as [Report progress and milestones](https://developers.cloudflare.com/agents/api-reference/agent-tools/#report-progress-and-milestones) describes.

@@ -8,7 +8,9 @@
 import type { ModelMessage, ToolSet, UIMessage } from "ai";
 import { convertToModelMessages } from "ai";
 import {
+  CONTINUE_CHECKPOINT_PROMPT,
   MODEL_RECENT_WINDOW,
+  ensureValidContinueCheckpoint,
   truncateOlderMessages,
   truncateOlderToolResults,
   truncationKeepRecent,
@@ -85,32 +87,9 @@ export function toProviderSafeExecutionOutcomeMessage(
     : message;
 }
 
-// Ephemeral user message appended when a model request would otherwise end in
-// an assistant message (see `ensureValidContinueCheckpoint`).
-/** @internal */
-const CONTINUE_CHECKPOINT_PROMPT =
-  "Continue your previous response from exactly where it left off. Do not repeat any of it.";
-
-/**
- * Ensure a model request does not end in an assistant message.
- *
- * Continuing a partial assistant turn (e.g. after a deploy interrupts a stream)
- * replays a transcript whose final message is that partial assistant message —
- * an "assistant prefill". Modern chat models reject this: Anthropic Claude 4.6+
- * returns a 400 ("This model does not support assistant message prefill. The
- * conversation must end with a user message."). To reach a valid continue
- * checkpoint across providers we append an ephemeral user message. This shapes
- * only the model request; it is never persisted to the transcript.
- *
- * @internal
- */
-export function ensureValidContinueCheckpoint(
-  messages: ModelMessage[]
-): ModelMessage[] {
-  if (messages.length === 0) return messages;
-  if (messages[messages.length - 1]?.role !== "assistant") return messages;
-  return [...messages, { role: "user", content: CONTINUE_CHECKPOINT_PROMPT }];
-}
+// The continue prompt and the rule that ends a request in it are the chat
+// module's, shared with `AIChatAgent`.
+export { ensureValidContinueCheckpoint };
 
 /**
  * Carry a context reminder (`Context.prepare()`) after the cached

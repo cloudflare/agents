@@ -1,0 +1,30 @@
+{
+  "total": 24,
+  "passed": 24,
+  "passing": [
+    "harness-actions.test.ts > harness-backed Think: a lost connection to the model > ends the turn when classifyChatError says fatal",
+    "harness-actions.test.ts > harness-backed Think: a lost connection to the model > tries the turn again after the provider's 503 when classifyChatError says nothing",
+    "harness-actions.test.ts > harness-backed Think: a lost connection to the model > tries the turn again when classifyChatError says nothing",
+    "harness-actions.test.ts > harness-backed Think: a lost connection to the model > tries the turn again when classifyChatError says rate_limit",
+    "harness-actions.test.ts > harness-backed Think: a lost connection to the model > tries the turn again when classifyChatError says transient",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > answers an approved action's output even when the reply after it fails",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > answers both racing decisions with what the harness applied",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > answers the approval methods over a tab's RPC",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > asks the turn's grant again for a call approved after a restart",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > carries a released durable-pause forward: a rejection runs nothing",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > carries a released durable-pause forward: listed, and run once on approve",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > deletes settled ledger rows past their retention at start",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > does not run an approved action whose input beforeToolCall changed",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > gives a grant an aborted signal when its operation was stopped while getModel() ran",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > gives two racing rejections the reason of the one that was applied",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > keeps the reply attachments an action recorded in its turn",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > lists an approval-gated call with its descriptor, and runs it once on approve",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > lists permissions computed from the input, also after a restart",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > lists the same descriptor after a restart, from the action and its input",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > parks a durable-pause call for approval, and reports a rejection without running it",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > refuses an action whose permission the turn was not granted, without asking",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > reports the reason of the rejection that was applied",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > runs a call approved after a restart when getModel() fails and the grant does not read the model",
+    "harness-actions.test.ts > harness-backed Think: actions that need a human > tells authorizeTurn what started the turn, and gives it the turn's signal"
+  ]
+}

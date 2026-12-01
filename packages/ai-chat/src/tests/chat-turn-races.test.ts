@@ -652,6 +652,85 @@ describe("chat turn races", () => {
     ws.close(1000);
   });
 
+  it("a tab that never acknowledges the offer of a stream is told its end once, as it ends", async () => {
+    const room = crypto.randomUUID();
+    const asker = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+    const asked = record(asker.ws);
+    sendChatRequest(asker.ws, "req-unacked", [user1], {
+      format: "plaintext",
+      chunkCount: 50,
+      chunkDelayMs: 30
+    });
+    await waitUntil(() => responses(asked, "req-unacked").some((m) => m.body));
+
+    const late = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+    const seen = record(late.ws);
+    const of = (type: MessageType) => seen.filter((m) => m.type === type);
+    send(late.ws, { type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST });
+    await waitUntil(() => of(MessageType.CF_AGENT_STREAM_RESUMING).length > 0);
+    // No acknowledgement: the tab waits on the turn, and is told its end.
+    await waitUntil(() => responses(seen, "req-unacked").some((m) => m.done));
+    // It was sent none of the chunks: a tab shows them only from a replay.
+    expect(responses(seen, "req-unacked").filter((m) => m.body)).toEqual([]);
+
+    // An acknowledgement that arrives after the end brings no second end.
+    send(late.ws, {
+      type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
+      id: "req-unacked"
+    });
+    send(late.ws, { type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST });
+    await waitUntil(
+      () => of(MessageType.CF_AGENT_STREAM_RESUME_NONE).length > 0
+    );
+    expect(responses(seen, "req-unacked").filter((m) => m.done)).toHaveLength(
+      1
+    );
+    asker.ws.close(1000);
+    late.ws.close(1000);
+  });
+
+  it.each(["root", "sub-agent"] as const)(
+    "a tab that comes back after a reset and never acknowledges the offer is told the recovered turn's end (%s)",
+    async (where) => {
+      const parent = crypto.randomUUID();
+      const room =
+        where === "root"
+          ? parent
+          : `${parent}/sub/slow-stream-agent/${crypto.randomUUID()}`;
+      const asker = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+      const asked = record(asker.ws);
+      sendChatRequest(asker.ws, "req-reset", [user1], {
+        format: "plaintext",
+        chunkCount: 50,
+        chunkDelayMs: 30
+      });
+      await waitUntil(() => responses(asked, "req-reset").some((m) => m.body));
+      const root = await getAgentByName(env.SlowStreamAgent, parent);
+      await root.resetIsolateForTest().catch(() => {});
+
+      const back = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+      const seen = record(back.ws);
+      send(back.ws, {
+        type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST,
+        requestIds: ["req-reset"]
+      });
+      // No acknowledgement, whatever it is offered.
+      await waitUntil(
+        () => responses(seen, "req-reset").some((m) => m.done),
+        15_000
+      );
+      // It was offered the stream, and told its end once.
+      expect(
+        seen.some((m) => m.type === MessageType.CF_AGENT_STREAM_RESUMING)
+      ).toBe(true);
+      expect(responses(seen, "req-reset").filter((m) => m.done)).toHaveLength(
+        1
+      );
+      back.ws.close(1000);
+    },
+    30_000
+  );
+
   it("a request from a tab a chunk behind does not shorten the stored reply", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);

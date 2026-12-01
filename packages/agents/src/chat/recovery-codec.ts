@@ -37,12 +37,13 @@ export function partialHasSettledToolResults(parts: MessagePart[]): boolean {
     const record = part as Record<string, unknown>;
     const type = typeof record.type === "string" ? record.type : "";
     if (!(type.startsWith("tool-") || type === "dynamic-tool")) return false;
-    if ("output" in record || "result" in record) return true;
     const state = typeof record.state === "string" ? record.state : "";
+    // A failure or a denial is the call's final word, whatever came before.
+    if (state === "output-error" || state === "output-denied") return true;
+    // What a streaming tool reported while it ran is not its result.
+    if (record.preliminary === true) return false;
     return (
-      state === "output-available" ||
-      state === "output-error" ||
-      state === "output-denied"
+      "output" in record || "result" in record || state === "output-available"
     );
   });
 }

@@ -1,0 +1,15 @@
+{
+  "total": 9,
+  "passed": 9,
+  "passing": [
+    "periphery-action-tools.test.ts > action context bindings > reads the agent's env when the action runs, not when it compiles",
+    "periphery-action-tools.test.ts > action helpers > aborts on timeout",
+    "periphery-action-tools.test.ts > action helpers > normalizes authorization decisions",
+    "periphery-action-tools.test.ts > action helpers > reads approved inputs from the transcript",
+    "periphery-action-tools.test.ts > action helpers > truncates large outputs for the model",
+    "periphery-action-tools.test.ts > compileActionTools > records metadata for gated actions and parks durable pauses",
+    "periphery-action-tools.test.ts > compileActionTools > rejects an entry not made with action()",
+    "periphery-action-tools.test.ts > compileActionTools > returns the authorization envelope when denied",
+    "periphery-action-tools.test.ts > compileActionTools > runs a server action through the ledger"
+  ]
+}

@@ -110,6 +110,12 @@ export type ThinkSubmitOptions = {
    */
   readonly clientTools?: readonly ClientToolSchema[];
   /**
+   * @internal The request body this operation's turn runs with, for a host
+   * that hands it to its own `beforeTurn` (the harness-backed Think's
+   * `continueLastTurn(body)`). Kept on the operation.
+   */
+  readonly body?: Record<string, unknown>;
+  /**
    * For a tool result or an approval: whether to continue the turn once
    * nothing else is awaited. Default `true`. With `false` the answer is
    * recorded and the turn waits for `session.continue()`.
@@ -300,6 +306,17 @@ export type ThinkTurnContext = ThinkHookContext & {
    * passes it on as `abortSignal`).
    */
   readonly signal: AbortSignal;
+  /**
+   * @internal The request body the turn was asked with (a tab's, past its
+   * messages), for a host that hands it to its own `beforeTurn`.
+   */
+  readonly body?: Record<string, unknown>;
+  /**
+   * @internal `messages` as the model request would carry them: converted,
+   * with older tool results cut as the harness cuts them. For a host whose
+   * own `beforeTurn` takes model messages.
+   */
+  readonly modelMessages: () => Promise<ModelMessage[]>;
 };
 
 /**
@@ -573,6 +590,45 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
    * @internal The harness-backed Think passes its `truncationStep`.
    */
   readonly truncationStep?: PerSession<number | undefined>;
+  /**
+   * A stored message as the model is sent it, when that differs from how it
+   * is stored. The transcript is not changed.
+   *
+   * @internal The harness-backed Think sends its execution-outcome notes,
+   * stored as system messages, as user context.
+   */
+  readonly providerMessage?: (message: UIMessage) => UIMessage;
+  /**
+   * @internal What the host says of a tool call that is asked for approval:
+   * kept on the stored call (`approval.descriptor`) and sent with the
+   * approval request (`approvalDescriptor`), for an approval UI to show.
+   */
+  readonly approvalDescriptor?: (toolCallId: string) => unknown;
+  /**
+   * The ids of the replies a tab's request sent, when the host still holds
+   * them. A reply among them that is stored as sent is the tab's copy of
+   * that row, so another reply of the request is not taken for it.
+   *
+   * @internal The harness-backed Think reads them from the tab's frame.
+   */
+  readonly repliesSentWith?: (
+    operationId: string
+  ) => ReadonlySet<string> | undefined;
+  /**
+   * Settle a tool call an interruption left without a result, before the
+   * next model call. `repaired` is the harness's own answer: the call as it
+   * was for a tool safe to run again, an errored result otherwise. What is
+   * returned takes the call's place. Unset, the harness's answer stands.
+   *
+   * @internal The harness-backed Think passes its protected
+   * `repairInterruptedToolPart`.
+   */
+  readonly repairInterruptedToolPart?: (
+    part: UIMessage["parts"][number],
+    repaired: UIMessage["parts"][number],
+    /** The names of the tools the session's client runs. */
+    clientToolNames: ReadonlySet<string>
+  ) => UIMessage["parts"][number];
   /**
    * Server tools, which the harness runs itself, one durable call at a
    * time, and tools without `execute`, which a client runs. A server tool

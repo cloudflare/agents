@@ -330,6 +330,27 @@ describe("mediaEviction — aged media leaves the conversation (#1710)", () => {
     );
   });
 
+  it("evicts media an append ages while a pass it queued is running", async () => {
+    const agent = (await getAgentByName(
+      env.ThinkMediaEvictionAgent,
+      uniqueName("evict-while-running")
+    )) as unknown as MediaEvictionStub & {
+      ageMediaWhileAPassRunsForTest(): Promise<string[]>;
+    };
+    // The running pass read its candidates before the late append, so a
+    // request that append left must run once the pass ends.
+    const ids = await agent.ageMediaWhileAPassRunsForTest();
+    await vi.waitFor(
+      async () => {
+        for (const id of ids) {
+          const message = await agent.getStoredMessageForTest(id);
+          expect(JSON.stringify(message)).toContain("[evicted image/png,");
+        }
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+  });
+
   it("evicts aged media on a sub-agent facet", async () => {
     const parent = (await getAgentByName(
       env.ThinkMediaEvictionAgent,
