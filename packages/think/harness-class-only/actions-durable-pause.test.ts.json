@@ -190,5 +190,14 @@
       "file": "execute-describe.test.ts",
       "test": "Think: what an approval card shows for a paused execute call > shows the permissions the agent's describePausedExecution sets"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > keeps a resolved pause an earlier version had not written yet",
+    "reason": "inserts an earlier version's resolved-but-unwritten pause by hand and reads the class's private record of deferred resolved pauses after its migration (`insertLegacyDeferredPauseForTest`, `listDeferredResolvedPausesForTest`); the released row stays carried by land's upgrade test, which seeds the release's row and asserts what an app sees after the upgrade: the decided outcome recorded once at the next interaction, the action not run again",
+    "successor": {
+      "file": "upgrade-resolved-pause.test.ts",
+      "test": "Think upgraded over a durable pause a release resolved but had not written > records the decided outcome once at the next interaction, without running the action again"
+    }
   }
 ]
