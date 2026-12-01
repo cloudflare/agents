@@ -6714,6 +6714,14 @@ export class ThinkTestAgent extends Think {
   }
 
   /** Stall the next inference after `afterChunks` chunks (one attempt only). */
+  /** Every model call from now on streams two chunks, then fails. */
+  async failEveryModelCallForTest(message = "the provider is down") {
+    this._turnConfigOverride = {
+      model: createMidStreamErrorMockModel("partial answer", message)
+    };
+    this.classifyChatError = () => undefined;
+  }
+
   /**
    * #2085: the first inference fails after `afterChunks` chunks (thrown, or as
    * an in-stream error chunk), and `classifyChatError` returns

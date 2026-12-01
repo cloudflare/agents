@@ -5,22 +5,17 @@
  * for good.
  */
 import { env, exports } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { getAgentByName } from "agents";
-import { Think } from "../think";
-
-/** The armed error ends the turn on the class; the shell retries it. */
-const classThink = !String(
-  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
 
 type Frame = Record<string, unknown>;
 
 const RESPONSE = "cf_agent_use_chat_response";
 
-async function tab(room: string) {
+async function tab(room: string, agent = "think-test-agent") {
   const res = await exports.default.fetch(
-    `http://example.com/agents/think-test-agent/${room}`,
+    `http://example.com/agents/${agent}/${room}`,
     { headers: { Upgrade: "websocket" } }
   );
   const ws = res.webSocket;
@@ -88,7 +83,7 @@ describe("a second reader on the same socket", () => {
       const room = crypto.randomUUID();
       if (ending === "an error end") {
         const agent = await getAgentByName(env.ThinkTestAgent, room);
-        await agent.armTransientErrorForTest({ classification: undefined });
+        await agent.failEveryModelCallForTest();
       }
       const first = await tab(room);
       const id = crypto.randomUUID();
@@ -112,9 +107,8 @@ describe("a second reader on the same socket", () => {
         (frame) =>
           frame.type === RESPONSE && frame.id === id && frame.done === true
       );
-      if (ending === "an error end" && classThink) {
-        expect(live.error).toBe(true);
-      }
+      // The turn really ended the way the case says, on either host.
+      expect(Boolean(live.error)).toBe(ending === "an error end");
       first.ws.close();
 
       const back = await tab(room);
@@ -125,6 +119,41 @@ describe("a second reader on the same socket", () => {
       back.ws.close();
     }, 20_000);
   }
+
+  it("is sent the end of a failed turn a release kept, after an upgrade", async () => {
+    const room = `second-reader-upgrade-${crypto.randomUUID()}`;
+    const stub = () =>
+      env.ThinkProgrammaticTestAgent.get(
+        env.ThinkProgrammaticTestAgent.idFromName(room)
+      );
+    // think@0.24.0 kept the last failed turn's end under this key.
+    await (
+      await getAgentByName(env.ThinkProgrammaticTestAgent, room)
+    ).isTasksIdleForTest();
+    await runInDurableObject(stub(), async (_instance, state) => {
+      await state.storage.put("cf:chat:last-terminal", {
+        requestId: "req-before-upgrade",
+        body: "it failed before the upgrade"
+      });
+    });
+    await runInDurableObject(stub(), (_instance, state) => {
+      try {
+        state.abort("upgrade");
+      } catch {
+        // The abort ends this isolate; the next request starts a new one.
+      }
+    }).catch(() => undefined);
+
+    const back = await tab(room, "think-programmatic-test-agent");
+    const kept = {
+      id: "req-before-upgrade",
+      body: "it failed before the upgrade",
+      error: true
+    };
+    expect(await read(back, "req-before-upgrade", "p1")).toMatchObject(kept);
+    expect(await read(back, "req-before-upgrade", "p2")).toMatchObject(kept);
+    back.ws.close();
+  }, 20_000);
 
   it("a tab told a recovered reply's end, that asks for it again without a new reader, is not sent it twice", async () => {
     const room = crypto.randomUUID();
@@ -176,19 +205,19 @@ describe("a second reader on the same socket", () => {
     expect(await (await agent()).stableWithinForTest(8_000)).toBe(true);
 
     // It asks for the request again, as the same reader (no new probe).
+    // Whatever it is offered it acknowledges (the listener above).
     back.send({ type: "cf_agent_stream_resume_request", requestIds: [id] });
-    // A later request it can only be told nothing about: answered after
-    // the server has handled everything sent before it.
-    back.send({
-      type: "cf_agent_stream_resume_request",
-      requestIds: [],
-      probeId: "after"
-    });
-    await back.next(
-      (frame) =>
-        frame.type === "cf_agent_stream_resume_none" &&
-        frame.probeId === "after"
-    );
+    // Two later probes, each answered once the server has handled all the
+    // tab sent before it: the first's answer comes after any offer to the
+    // repeated request, so the ACK is out; the second's after that ACK.
+    for (const probeId of ["after-the-offer", "after-the-ack"]) {
+      back.send({
+        type: "cf_agent_stream_resume_request",
+        requestIds: [],
+        probeId
+      });
+      await back.next((frame) => frame.probeId === probeId);
+    }
     expect(back.ends(id)).toBe(1);
     back.ws.close();
   }, 30_000);

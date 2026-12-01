@@ -431,7 +431,11 @@ export class ResumeHandshake {
       )
     ) {
       if (this.#reoffered.get(socket)?.delete(requestId)) {
-        const frame = this.endedFrame(requestId);
+        // Its recorded end, or the failed turn's end kept for a tab that
+        // was away (which a release may have left, with no record).
+        const frame =
+          this.endedFrame(requestId) ??
+          (await this.#pendingEndFrame(requestId));
         if (frame !== null) sendIfOpen(socket, frame);
       }
       return;
@@ -613,7 +617,7 @@ export class ResumeHandshake {
     connection: Connection,
     requestId: string
   ): Promise<boolean> {
-    const { resumableStream, responseMessageType } = this.host;
+    const { resumableStream } = this.host;
     const pending = await this.host.pendingChatTerminal();
     if (!pending || pending.requestId !== requestId) return false;
     // Replay any partial content the errored stream produced before the error,
@@ -630,20 +634,28 @@ export class ResumeHandshake {
     ) {
       return true;
     }
+    sendIfOpen(connection, this.#pendingEnd(pending));
+    return true;
+  }
+
+  /** The terminal error frame of a pending terminal. */
+  #pendingEnd(pending: PendingChatTerminal): string {
     const messageIds =
       pending.messageIds ??
-      resumableStream.getOriginMessageIds(pending.requestId);
-    sendIfOpen(
-      connection,
-      JSON.stringify({
-        body: pending.body,
-        done: true,
-        error: true,
-        id: pending.requestId,
-        type: responseMessageType,
-        ...(messageIds && { messageIds })
-      })
-    );
-    return true;
+      this.host.resumableStream.getOriginMessageIds(pending.requestId);
+    return JSON.stringify({
+      body: pending.body,
+      done: true,
+      error: true,
+      id: pending.requestId,
+      type: this.host.responseMessageType,
+      ...(messageIds && { messageIds })
+    });
+  }
+
+  /** {@link #pendingEnd} of the pending terminal, when it is `requestId`'s. */
+  async #pendingEndFrame(requestId: string): Promise<string | null> {
+    const pending = await this.host.pendingChatTerminal();
+    return pending?.requestId === requestId ? this.#pendingEnd(pending) : null;
   }
 }
