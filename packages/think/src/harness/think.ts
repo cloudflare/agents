@@ -890,9 +890,7 @@ export class Think<
     registerEffectTask(this.tasks, this.#effects);
     // Decisions a released Think parked for durable-pause actions
     // (`actpause_…`) are carried forward: listed, and decided here (H11).
-    registerDecisionTask(this.tasks, (runId) =>
-      this.#onReleasedDecisionSettled(runId)
-    );
+    registerDecisionTask(this.tasks, (runId) => this.#decisionReport(runId));
     const self = this;
     this.harness = new ThinkHarness({
       // The Agent's own Tasks, which Think's runs already use.
@@ -1231,19 +1229,9 @@ export class Think<
           this.#dispatchChunk(part);
         },
         onTurnEnd: async (end) => {
-          // The decisions that waited for this turn's reply to be stored.
-          const waiting = this.#afterParking.get(end.operationId);
-          if (waiting) {
-            this.#afterParking.delete(end.operationId);
-            for (const runId of waiting) {
-              void this.#onReleasedDecisionSettled(runId).catch((error) =>
-                console.error(
-                  `[Think] Decision "${runId}" was not written`,
-                  error
-                )
-              );
-            }
-          }
+          // The decisions that waited for this turn's reply to be stored,
+          // as their runs record it (durable): written one after another.
+          this.#reportAwaitingDecisions(end.operationId);
           // Its messenger context, for its response hook, taken first so it
           // is forgotten whichever way the hook ends. A turn that did not
           // run here (a terminal report replayed after a reset) reads it
@@ -1793,6 +1781,9 @@ export class Think<
         () => this.#writeReleasedResolvedPauses(),
         "Resolved durable pauses an earlier version kept were not written."
       );
+      // Decisions a reset left waiting for their parking reply: that turn
+      // is recovered or gone now, so each is reported again.
+      this.#reportAwaitingDecisions();
       // As in Think: expired action ledger rows are deleted at start.
       try {
         await this.#sweepActionLedger();
@@ -2956,7 +2947,9 @@ export class Think<
     // For the `approveExecution` / `rejectExecution` call that settled the
     // decision in this isolate: it returns the outcome, as Think does, also
     // when the released reply holds no paused part to write it to.
-    this.#releasedOutcomes.set(runId, output);
+    if (record.metadata?.awaitingParking === undefined) {
+      this.#releasedOutcomes.set(runId, output);
+    }
     if (kept === undefined) {
       // Kept, and synced, before the transcript write. (An action run
       // through the ledger is also claimed there, so a reset while it ran
@@ -2987,7 +2980,8 @@ export class Think<
     // driving it, and that turn's own wake must not wait behind it). The
     // parking turn's end reports it again; a reset replays it on start.
     const parking = (input as { requestId?: string | null }).requestId;
-    if (parking) {
+    // Once: a report that already waited for the parking turn writes now.
+    if (parking && record.metadata?.awaitingParking !== parking) {
       const stored = await this.harness.session().messages();
       if (
         !stored.some(
@@ -2997,12 +2991,14 @@ export class Think<
         ) &&
         (await this.harness.session().inFlight())?.operationId === parking
       ) {
+        // Recorded on the run, synced: the parking turn's end, or the next
+        // start after a reset, reports it again.
         this.tasks.updateMetadata(runId, (metadata) => ({
           ...metadata,
-          tries: tries - 1
+          tries: tries - 1,
+          awaitingParking: parking
         }));
-        const waiting = this.#afterParking.get(parking) ?? [];
-        this.#afterParking.set(parking, [...waiting, runId]);
+        await this.ctx.storage.sync();
         return;
       }
     }
@@ -3108,8 +3104,42 @@ export class Think<
     return changed ? { ...message, parts } : message;
   }
 
-  /** Decisions waiting for the turn that parked them to be stored. */
-  readonly #afterParking = new Map<string, string[]>();
+  /**
+   * Decision reports, one after another: each reads the transcript and
+   * writes its call, so two for one reply never write from stale copies.
+   */
+  #decisions: Promise<void> = Promise.resolve();
+
+  #decisionReport(runId: string): Promise<void> {
+    const next = this.#decisions.then(() =>
+      this.#onReleasedDecisionSettled(runId)
+    );
+    this.#decisions = next.catch(() => {});
+    return next;
+  }
+
+  /**
+   * Report again the decisions that waited for a turn's reply to be stored
+   * (`operationId`), or, with none, those whose parking turn is no longer
+   * in flight (at start, after a reset).
+   */
+  #reportAwaitingDecisions(operationId?: string): void {
+    for (const record of this.tasks.peekList({
+      definition: DECISION_TASK,
+      status: ["completed"],
+      order: "oldest"
+    })) {
+      const awaiting = record.metadata?.awaitingParking;
+      if (typeof awaiting !== "string") continue;
+      if (operationId !== undefined && awaiting !== operationId) continue;
+      void this.#decisionReport(record.runId).catch((error) =>
+        console.error(
+          `[Think] Decision "${record.runId}" was not written`,
+          error
+        )
+      );
+    }
+  }
 
   /** A released decision's outcome, until its decide call reads it. */
   readonly #releasedOutcomes = new Map<string, unknown>();

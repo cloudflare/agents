@@ -139,4 +139,37 @@ describe("a durable pause the conversation moved past", () => {
     );
     expect(await agent.getDurablePauseExecCount()).toBe(1);
   }, 20_000);
+
+  it("writes both outcomes of two pauses in one reply approved while it streams", async () => {
+    const agent = await getAgentByName(
+      env.ThinkToolsTestAgent,
+      `dp-two-mid-reply-${crypto.randomUUID()}`
+    );
+    await agent.useDurablePauseActionForTest();
+    await agent.twoPausesApprovedMidReplyForTest();
+    expect((await agent.testChat("call pauseAction")).done).toBe(true);
+    await vi.waitFor(
+      async () => {
+        const outputs = Object.fromEntries(
+          ((await agent.getMessages()) as UIMessage[])
+            .flatMap((message) => message.parts)
+            .filter(
+              (part) =>
+                "toolCallId" in part &&
+                (part.toolCallId === "dp1" || part.toolCallId === "dp2")
+            )
+            .map((part) => [
+              (part as { toolCallId: string }).toolCallId,
+              (part as { output?: unknown }).output
+            ])
+        );
+        expect(outputs).toEqual({
+          dp1: "paused-exec: hello",
+          dp2: "paused-exec: again"
+        });
+      },
+      { timeout: 5_000, interval: 50 }
+    );
+    expect(await agent.getDurablePauseExecCount()).toBe(2);
+  }, 20_000);
 });

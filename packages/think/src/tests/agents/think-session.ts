@@ -10942,7 +10942,9 @@ function hangingCallModelForTest(
 }
 
 function createDurablePauseMockModel(
-  onPrompt?: (prompt: string) => void
+  onPrompt?: (prompt: string) => void,
+  /** Call the action twice in the parking step (`dp1`, `dp2`). */
+  twoCalls = false
 ): LanguageModel {
   let callCount = 0;
   return {
@@ -11011,6 +11013,14 @@ function createDurablePauseMockModel(
               toolName: "pauseAction",
               input: JSON.stringify({ message: "hello" })
             });
+            if (twoCalls) {
+              controller.enqueue({
+                type: "tool-call",
+                toolCallId: "dp2",
+                toolName: "pauseAction",
+                input: JSON.stringify({ message: "again" })
+              });
+            }
             controller.enqueue({
               type: "finish",
               finishReason: v3FinishReason("tool-calls"),
@@ -11197,8 +11207,12 @@ export class ThinkToolsTestAgent extends Think {
     });
     if (this._approveParkedInNextStepForTest && ctx.stepNumber > 0) {
       this._approveParkedInNextStepForTest = false;
-      const [pending] = this._listActionPendingRowsForTest();
-      if (pending) void this.approveExecution(pending.execution_id);
+      const rows = this._listActionPendingRowsForTest();
+      for (const pending of this._approveAllParkedForTest
+        ? rows
+        : rows.slice(0, 1)) {
+        void this.approveExecution(pending.execution_id);
+      }
     }
     if (this._rejectParkedInNextStepForTest && ctx.stepNumber > 0) {
       const options = this._rejectParkedInNextStepForTest;
@@ -11427,8 +11441,9 @@ export class ThinkToolsTestAgent extends Think {
       });
     }
     if (this._useDurablePauseAction) {
-      return createDurablePauseMockModel((prompt) =>
-        this._durablePausePrompts.push(prompt)
+      return createDurablePauseMockModel(
+        (prompt) => this._durablePausePrompts.push(prompt),
+        this._durablePauseTwoCalls
       );
     }
     if (this._repairToolCalls) {
@@ -12265,6 +12280,16 @@ export class ThinkToolsTestAgent extends Think {
   }
 
   // ── Durable-pause action test helpers ───────────────────────────
+
+  private _durablePauseTwoCalls = false;
+  private _approveAllParkedForTest = false;
+
+  /** The parking step calls the action twice; both are approved mid-reply. */
+  async twoPausesApprovedMidReplyForTest(): Promise<void> {
+    this._durablePauseTwoCalls = true;
+    this._approveAllParkedForTest = true;
+    this._approveParkedInNextStepForTest = true;
+  }
 
   async useDurablePauseActionForTest(options?: {
     approval?: boolean | "predicate-hello" | "slow-predicate";
