@@ -794,11 +794,32 @@ async function runQueuedRecoveryTaskForTest(
   return true;
 }
 
+/**
+ * Resolve once no turn runs or waits. Think has a turn queue to ask. The
+ * harness-backed Think (`pnpm test:harness`) has none: there a turn is an
+ * operation of its session, so this waits until the session has none open.
+ *
+ * @throws If a turn is still open after ten seconds.
+ */
 async function waitForThinkIdleForTest(agent: Think): Promise<void> {
-  // The harness-backed Think (`pnpm test:harness`) has no turn queue.
-  await (
-    agent as unknown as { _turnQueue?: { waitForIdle(): Promise<void> } }
-  )._turnQueue?.waitForIdle();
+  const think = agent as unknown as {
+    _turnQueue?: { waitForIdle(): Promise<void> };
+    harness?: { session(): { pending(): Promise<unknown[]> } };
+  };
+  if (think._turnQueue) return think._turnQueue.waitForIdle();
+  if (!think.harness) {
+    // Neither a turn queue nor a harness to ask: say so, not "idle".
+    throw new Error(
+      "waitForThinkIdleForTest: this agent has no turn queue and no harness to ask whether a turn is open"
+    );
+  }
+  const deadline = Date.now() + 10_000;
+  while ((await think.harness.session().pending()).length > 0) {
+    if (Date.now() > deadline) {
+      throw new Error("a turn is still open on the harness-backed Think");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 /**
@@ -4978,11 +4999,7 @@ export class ThinkTestAgent extends Think {
   }
 
   private async _waitForTurnQueueIdleForTest(): Promise<void> {
-    // The harness-backed Think (`pnpm test:harness`) has no turn queue: its
-    // programmatic turns have ended when their calls return.
-    await (
-      this as unknown as { _turnQueue?: { waitForIdle(): Promise<void> } }
-    )._turnQueue?.waitForIdle();
+    await waitForThinkIdleForTest(this);
   }
 
   /** Start an RPC turn and park it inside `beforeStep`. */
