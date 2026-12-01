@@ -524,4 +524,71 @@ describe("Think: what the model wrote while a durable pause waited (#2054)", () 
     expect(await restarted.charged()).toBe(1);
     expect(await restarted.pendingApprovals()).toEqual([]);
   });
+
+  it("keeps a parked call parked when another turn settled a call under the same id and a tab resends a transcript without it (#1992)", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.say("pause and charge 5");
+    const stale = await think.messagesForTest();
+    const [pending] = await think.pendingApprovals();
+    // Another turn's call, under the same id, runs and settles.
+    await think.say("send a held-free receipt, reuse ids");
+
+    // A tab that never saw that turn sends its next question.
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-actions-agent/${name}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    let done = false;
+    ws.addEventListener("message", (event: MessageEvent) => {
+      const frame = JSON.parse(String(event.data)) as {
+        type?: string;
+        id?: string;
+        done?: boolean;
+      };
+      if (
+        frame.type === "cf_agent_use_chat_response" &&
+        frame.id === "req-own-row" &&
+        frame.done
+      ) {
+        done = true;
+      }
+    });
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: "req-own-row",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              ...stale,
+              {
+                id: "u-own-row",
+                role: "user",
+                parts: [{ type: "text", text: "just talk: still waiting?" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    await vi.waitFor(() => expect(done).toBe(true), {
+      timeout: 5000,
+      interval: 20
+    });
+    ws.close();
+
+    // The parked call is still parked (listed, its stored output paused):
+    // the other turn's settled row did not settle it.
+    expect(
+      (await think.pendingApprovals()).map((entry) => entry.executionId)
+    ).toEqual([pending.executionId]);
+    expect(await think.storedOutputForTest("call-1")).toMatchObject({
+      status: "paused"
+    });
+    expect(await think.charged()).toBe(0);
+  });
 });

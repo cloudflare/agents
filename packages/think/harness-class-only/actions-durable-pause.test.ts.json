@@ -163,5 +163,14 @@
       "file": "actions-public.test.ts",
       "test": "Think: what the model wrote while a durable pause waited (#2054) > writes the outcome in place when the paused call is older than the hydrated window"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > keeps a stored paused call paused when an unsubmitted row settled the same call (#1992)",
+    "reason": "seeds the other turn's settled row by hand (`appendMessagesForTest`) and hands the client transcript to the class's private reconcile (`persistClientMessagesForTest`); the successor has another real turn settle a call under the same id (the mock provider reusing ids), then a tab that never saw that turn sends its next question over a WebSocket, and asserts the parked call is still listed and its stored output still paused",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: what the model wrote while a durable pause waited (#2054) > keeps a parked call parked when another turn settled a call under the same id and a tab resends a transcript without it (#1992)"
+    }
   }
 ]
