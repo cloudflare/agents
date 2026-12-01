@@ -26,6 +26,7 @@ import {
   type ChatHooks,
   chatTurnDefinition,
   chatTurnStreamId,
+  continueRequestsOf,
   offeredIn,
   parkedIn
 } from "../../chat/chat-host";
@@ -1493,6 +1494,7 @@ describe("chat functions over a minimal host", () => {
       release();
       await instance.nextResult();
       expect(instance.deps.kv.get("cf:chat:continue-requests")).toEqual(["a1"]);
+      continueRequestsOf(instance.deps).add("reply-of-another-session");
       // The user asks something else: the turn settles the open call.
       const done = instance.nextResult();
       await chatDispatch(
@@ -1502,8 +1504,12 @@ describe("chat functions over a minimal host", () => {
         chatRequest("r2", "Never mind")
       );
       expect(await done).toMatchObject({ requestId: "r2" });
-      // Nothing is left to continue, in memory or in storage.
-      expect(instance.deps.kv.get("cf:chat:continue-requests")).toEqual([]);
+      // Nothing of this chat is left to continue, in memory or in
+      // storage. A request for a reply of another session of the host
+      // (this transcript does not hold it) is not this turn's to drop.
+      expect(instance.deps.kv.get("cf:chat:continue-requests")).toEqual([
+        "reply-of-another-session"
+      ]);
     });
   });
 

@@ -458,8 +458,8 @@ export interface ContinueRequests {
   add(replyId: string): void;
   /** @returns whether it was there. */
   delete(replyId: string): boolean;
-  /** Drop every request but the one for `replyId`. */
-  only(replyId: string | undefined): void;
+  /** The replies asked to continue. */
+  list(): string[];
   clear(): void;
 }
 
@@ -495,13 +495,7 @@ export function continueRequestsOf(deps: {
       ids.clear();
       write();
     },
-    only: (replyId) => {
-      const kept = replyId !== undefined && ids.has(replyId);
-      if (ids.size === (kept ? 1 : 0)) return;
-      ids.clear();
-      if (kept) ids.add(replyId);
-      write();
-    }
+    list: () => [...ids]
   };
   continueRequests.set(deps.streams, wanted);
   return wanted;
@@ -2535,12 +2529,18 @@ export function chatTurnDefinition(
       ...repaired.messages.filter((message) => !emptied.has(message.id))
     );
     // A request to continue is for the reply the transcript ends on. One
-    // for an earlier reply is for a batch the chat moved past (a new
-    // question overtook it): it is dropped, so it is not kept for good.
-    const last = messages.at(-1);
-    continueRequestsOf(deps).only(
-      last?.role === "assistant" ? last.id : undefined
-    );
+    // for an earlier reply of this transcript is for a batch the chat moved
+    // past (a new question overtook it): it is dropped, so it is not kept
+    // for good. One for a reply this transcript does not hold is another
+    // session's, and stays.
+    const wanted = continueRequestsOf(deps);
+    if (wanted.size > 0) {
+      const last = messages.at(-1);
+      for (const replyId of wanted.list()) {
+        if (last?.role === "assistant" && last.id === replyId) continue;
+        if (await session.getMessage(replyId)) wanted.delete(replyId);
+      }
+    }
     // The reply a continuation extends, as the repair left it (only when
     // the repair changed it).
     if (partial !== undefined) {
