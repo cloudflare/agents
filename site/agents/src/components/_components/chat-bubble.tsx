@@ -38,13 +38,13 @@ export function ChatArrow({
     >
       <path
         d="M0 32 H32 V0 Z"
-        fill="white"
+        className="fill-white"
         stroke="currentColor"
         vectorEffect="non-scaling-stroke"
       />
       <path
         d="M 32 -0.5 V 32.5"
-        stroke="white"
+        className="stroke-white"
         vectorEffect="non-scaling-stroke"
       />
     </svg>
