@@ -3739,8 +3739,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // What the failed call streamed is part of the reply kept.
             const streamed = await continued(reply, chunks);
             if (streamed) live.reply = settledPartial(streamed);
-            // A stall is an interruption: the next attempt continues.
-            if (stalled) throw new ModelCallError("retry", failure);
+            // A stall is an interruption: the next attempt continues. The
+            // app hears of it first, as Think publishes it, so a stop it
+            // answers with is the turn's end.
+            if (stalled) {
+              this.#chatHostDeps?.emit?.("chat:stream:stalled", {
+                requestId: turn.operationId,
+                timeoutMs: stallTimeoutMs
+              });
+              throw new ModelCallError("retry", failure);
+            }
             try {
               await this.#extensions.hook("onError", {
                 error: failure,

@@ -188,3 +188,37 @@ describe("a stop right after a stall", () => {
     expect(submitted.activeStream).toBe(false);
   });
 });
+
+describe("a stop right after a stall, as an app sees it", () => {
+  it.each(["chat", "save"] as const)(
+    "is a stop: the stalled reply is not recovered (%s)",
+    async (via) => {
+      const room = crypto.randomUUID();
+      const agent = (await getAgentByName(
+        env.ThinkTestAgent as unknown as DurableObjectNamespace<ThinkTestAgent>,
+        room
+      )) as unknown as {
+        stopRightAfterStallSeenForTest(via: "chat" | "save"): Promise<{
+          stepsAfterStop: number;
+          done: boolean;
+          error: string | null;
+          responses: string[];
+          stable: boolean;
+          stops: number;
+          saved?: string;
+        }>;
+      };
+      const result = await agent.stopRightAfterStallSeenForTest(via);
+      expect(result.stops).toBe(1);
+      // The watchdog had already aborted the turn for the stall; the stop
+      // that followed wins: no further model step, and the chat settles.
+      expect(result.stepsAfterStop).toBe(0);
+      expect(result.stable).toBe(true);
+      expect(result).toMatchObject({ done: false, error: null });
+      expect(result.responses.filter((status) => status === "error")).toEqual(
+        []
+      );
+      if (via === "save") expect(result.saved).toBe("aborted");
+    }
+  );
+});
