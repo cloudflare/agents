@@ -117,7 +117,8 @@ export class ResumeHandshake {
    * `connection`, sending each request's end at most once to it: an end it
    * was sent already (live, by a replay, or by a stop) is dropped.
    */
-  readonly #wrapped = new WeakSet<Connection>();
+  /** Each wrapped socket, to the socket it wraps. */
+  readonly #wrapped = new WeakMap<Connection, Connection>();
 
   #once(connection: Connection): Connection {
     const ended = this.host.ended;
@@ -142,7 +143,7 @@ export class ResumeHandshake {
         };
       }
     });
-    this.#wrapped.add(once);
+    this.#wrapped.set(once, connection);
     return once;
   }
 
@@ -154,6 +155,28 @@ export class ResumeHandshake {
    * when another request streams, so it holds at most one stream's tabs.
    */
   #acked: { requestId: string; ids: Set<string> } | null = null;
+
+  /**
+   * Per socket, by request: the reader (probe id) each offer of an ended
+   * request answered, and the requests a NEW reader was offered after the
+   * socket was told they ended: that reader's ACK is sent the end again.
+   */
+  readonly #offeredTo = new WeakMap<object, Map<string, string | undefined>>();
+  readonly #reoffered = new WeakMap<object, Set<string>>();
+
+  #offer(connection: Connection, requestId: string, probeId?: string): void {
+    const socket = this.#wrapped.get(connection) ?? connection;
+    const offered = this.#offeredTo.get(socket) ?? new Map();
+    this.#offeredTo.set(socket, offered);
+    const before = offered.get(requestId);
+    offered.set(requestId, probeId);
+    // The same reader asking again, or one with no probe id, was told.
+    if (probeId === undefined || probeId === before) return;
+    if (!this.host.ended?.has(socket, requestId)) return;
+    const ids = this.#reoffered.get(socket) ?? new Set<string>();
+    ids.add(requestId);
+    this.#reoffered.set(socket, ids);
+  }
 
   /**
    * Forget a closed connection: its resume offer and its ACK. A client
@@ -382,6 +405,7 @@ export class ResumeHandshake {
     requestId: string
   ): Promise<void> {
     const toldEnd = this.host.ended?.has(connection, requestId) ?? false;
+    const socket = connection;
     connection = this.#once(connection);
     const { resumableStream, pendingResumeConnections, responseMessageType } =
       this.host;
@@ -396,7 +420,9 @@ export class ResumeHandshake {
       pendingResumeConnections.delete(connection.id);
     }
     // The tab was told this request ended (live, or by a stop): its replay
-    // would only repeat what the transcript holds, and its end again.
+    // would only repeat what the transcript holds. A new reader on it (a
+    // new probe id) offered the ended request again is sent the end again,
+    // or it would wait for good.
     if (
       toldEnd &&
       !(
@@ -404,6 +430,14 @@ export class ResumeHandshake {
         resumableStream.activeRequestId === requestId
       )
     ) {
+      if (this.#reoffered.get(socket)?.delete(requestId)) {
+        // Its recorded end, or the failed turn's end kept for a tab that
+        // was away (which a release may have left, with no record).
+        const frame =
+          this.endedFrame(requestId) ??
+          (await this.#pendingEndFrame(requestId));
+        if (frame !== null) sendIfOpen(socket, frame);
+      }
       return;
     }
     if (
@@ -507,6 +541,7 @@ export class ResumeHandshake {
     for (const requestId of requestIds) {
       if (requestId !== ended.requestId) this.sendEnded(connection, requestId);
     }
+    this.#offer(connection, ended.requestId, probeId);
     sendIfOpen(
       connection,
       JSON.stringify({
@@ -560,6 +595,7 @@ export class ResumeHandshake {
   ): Promise<string | null> {
     const pending = await this.host.pendingChatTerminal();
     if (!pending) return null;
+    this.#offer(connection, pending.requestId, probeId);
     sendIfOpen(
       connection,
       JSON.stringify({
@@ -581,7 +617,7 @@ export class ResumeHandshake {
     connection: Connection,
     requestId: string
   ): Promise<boolean> {
-    const { resumableStream, responseMessageType } = this.host;
+    const { resumableStream } = this.host;
     const pending = await this.host.pendingChatTerminal();
     if (!pending || pending.requestId !== requestId) return false;
     // Replay any partial content the errored stream produced before the error,
@@ -598,20 +634,37 @@ export class ResumeHandshake {
     ) {
       return true;
     }
+    sendIfOpen(connection, this.#pendingEnd(pending));
+    return true;
+  }
+
+  /**
+   * The terminal error frame of a pending terminal; marked `replay` when it
+   * repeats an end the tab was sent before.
+   */
+  #pendingEnd(pending: PendingChatTerminal, replay = false): string {
     const messageIds =
       pending.messageIds ??
-      resumableStream.getOriginMessageIds(pending.requestId);
-    sendIfOpen(
-      connection,
-      JSON.stringify({
-        body: pending.body,
-        done: true,
-        error: true,
-        id: pending.requestId,
-        type: responseMessageType,
-        ...(messageIds && { messageIds })
-      })
-    );
-    return true;
+      this.host.resumableStream.getOriginMessageIds(pending.requestId);
+    return JSON.stringify({
+      body: pending.body,
+      done: true,
+      error: true,
+      id: pending.requestId,
+      type: this.host.responseMessageType,
+      ...(replay && { replay: true }),
+      ...(messageIds && { messageIds })
+    });
+  }
+
+  /**
+   * {@link #pendingEnd} of the pending terminal, when it is `requestId`'s,
+   * for a reader that is sent it again.
+   */
+  async #pendingEndFrame(requestId: string): Promise<string | null> {
+    const pending = await this.host.pendingChatTerminal();
+    return pending?.requestId === requestId
+      ? this.#pendingEnd(pending, true)
+      : null;
   }
 }

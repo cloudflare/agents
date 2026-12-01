@@ -26,6 +26,7 @@ import {
   type ChatHooks,
   chatTurnDefinition,
   chatTurnStreamId,
+  continueRequestsOf,
   offeredIn,
   parkedIn
 } from "../../chat/chat-host";
@@ -393,6 +394,69 @@ describe("chat functions over a minimal host", () => {
       instance.host.respond = respond;
     });
   });
+
+  it.each([
+    ["starts", "cf_agent_stream_resuming"],
+    ["fails before it starts", "cf_agent_stream_resume_none"]
+  ] as const)(
+    "a resume while the host's reply stream is open and has sent nothing keeps the tab waiting until the reply %s",
+    async (how, then) => {
+      const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+      await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => (release = resolve));
+        let pulled!: () => void;
+        const reading = new Promise<void>((resolve) => (pulled = resolve));
+        // The turn's stream is open before the reply begins and holds
+        // nothing, as the harness-backed Think's is while its
+        // `beforeTurn` runs.
+        instance.host.respond = async (call) => {
+          await instance.streams.open(chatTurnStreamId(call.requestId), {
+            tag: call.requestId
+          });
+          return new ReadableStream({
+            async pull(controller) {
+              pulled();
+              await released;
+              if (how === "starts") {
+                controller.enqueue({ type: "text-start", id: "t1" } as never);
+                controller.enqueue({
+                  type: "text-delta",
+                  id: "t1",
+                  delta: "Hello"
+                } as never);
+                controller.enqueue({ type: "text-end", id: "t1" } as never);
+                controller.close();
+              } else {
+                controller.error(new Error("before the first chunk"));
+              }
+            }
+          });
+        };
+        const sent: Array<Record<string, unknown>> = [];
+        const waiting = recordingTab("tab-w", sent);
+        const done = instance.nextResult();
+        await chatDispatch(
+          instance.deps,
+          instance.lane,
+          tab,
+          chatRequest("r1", "Hi")
+        );
+        await reading;
+        await chatDispatch(
+          instance.deps,
+          instance.lane,
+          waiting,
+          JSON.stringify({ type: "cf_agent_stream_resume_request" })
+        );
+        expect(sent).toEqual([{ type: "cf_agent_stream_pending", id: "r1" }]);
+        release();
+        await done;
+        expect(sent[1]).toMatchObject({ type: then });
+      });
+    }
+  );
 
   it("a chat request without messages ends at once with the reason", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
@@ -938,6 +1002,70 @@ describe("chat functions over a minimal host", () => {
     });
   }
 
+  it("a request whose last question the chat removed runs from the transcript it holds, not from that question", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      // The chat holds only the reply: its question was removed (a message
+      // limit). The reply's client tool call has its answer.
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "a1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-locate",
+            toolCallId: "c1",
+            state: "output-available",
+            input: {},
+            output: { city: "Lisbon" }
+          }
+        ]
+      } as never);
+      // The tab still shows the question and sends its list to continue.
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: "r1",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "u1",
+                  role: "user",
+                  parts: [{ type: "text", text: "Where?" }]
+                },
+                await session.getMessage("a1")
+              ]
+            })
+          }
+        })
+      );
+      // The turn completed: it did not fail on a transcript it could not
+      // read.
+      expect(await instance.resultFor("r1")).toMatchObject({
+        status: "completed"
+      });
+      // The removed question is not back, and the model was given the
+      // reply with the tool's result in it.
+      expect(await session.getMessage("u1")).toBeNull();
+      const call = instance.calls.at(-1);
+      expect(
+        call?.transcript.find((message) => message.id === "a1")?.parts
+      ).toEqual([
+        expect.objectContaining({
+          toolCallId: "c1",
+          state: "output-available",
+          output: { city: "Lisbon" }
+        })
+      ]);
+    });
+  });
+
   it("a reply a queued request sends back does not overwrite the finished one", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
@@ -1334,6 +1462,54 @@ describe("chat functions over a minimal host", () => {
       expect(
         instance.calls.filter((c) => c.trigger === "tool-answer")
       ).toHaveLength(1);
+    });
+  });
+
+  it("a new question that overtakes a tool batch drops the batch's stored request to continue", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" },
+        {
+          type: "tool-input-available",
+          toolCallId: "c1",
+          toolName: "ask",
+          input: {}
+        },
+        {
+          type: "tool-input-available",
+          toolCallId: "c2",
+          toolName: "ask",
+          input: {}
+        }
+      ]);
+      // One answer asks to continue; its sibling is never answered.
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        toolResult("c1", true)
+      );
+      release();
+      await instance.nextResult();
+      expect(instance.deps.kv.get("cf:chat:continue-requests")).toEqual(["a1"]);
+      continueRequestsOf(instance.deps).add("reply-of-another-session");
+      // The user asks something else: the turn settles the open call.
+      const done = instance.nextResult();
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequest("r2", "Never mind")
+      );
+      expect(await done).toMatchObject({ requestId: "r2" });
+      // Nothing of this chat is left to continue, in memory or in
+      // storage. A request for a reply of another session of the host
+      // (this transcript does not hold it) is not this turn's to drop.
+      expect(instance.deps.kv.get("cf:chat:continue-requests")).toEqual([
+        "reply-of-another-session"
+      ]);
     });
   });
 
@@ -3822,7 +3998,7 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
-  it("a recovered reply's stored transcript goes to the tab that asked too, once, before the end frame", async () => {
+  it("a recovered reply's stored transcript goes to the tab that asked too, once, after the end frame", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     const sent: Array<Record<string, unknown>> = [];
     await runInDurableObject(
@@ -3870,14 +4046,20 @@ describe("chat functions over a minimal host", () => {
     await runDurableObjectAlarm(stub);
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
       await vi.waitFor(() =>
-        expect(sent.some((frame) => frame.done === true)).toBe(true)
+        expect(
+          sent.some((frame) => frame.type === "cf_agent_chat_messages")
+        ).toBe(true)
       );
       const end = sent.findIndex((frame) => frame.done === true);
       const lists = sent.filter(
         (frame) => frame.type === "cf_agent_chat_messages"
       );
       expect(lists).toHaveLength(1);
-      expect(sent.indexOf(lists[0])).toBeLessThan(end);
+      // After the end: a tab still reading the reply's stream keeps what
+      // it drew from it over a transcript, so one sent before the end
+      // leaves words on screen that an attempt streamed and the chat did
+      // not keep.
+      expect(sent.indexOf(lists[0])).toBeGreaterThan(end);
       expect(lists[0].messages).toEqual(
         await instance.sessions.session("s1").getHistory()
       );

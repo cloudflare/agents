@@ -16,6 +16,7 @@ import {
   chatClientView,
   chatTurnStreamId,
   continueRequestsOf,
+  type ContinueRequests,
   STOPPED_METADATA,
   liveTurnsOf,
   offeredIn,
@@ -144,8 +145,27 @@ export async function submitTurn(
   // Messages the transcript already holds that the tab sent back changed:
   // they are stored again as themselves, never as part of a new question.
   const edited = new Set<(typeof fresh)[number]>();
-  for (const message of input.messages ?? []) {
-    const stored = await session.getMessage(message.id);
+  // A message the tab lists BEFORE one the transcript still holds, and that
+  // the transcript does not hold, was removed (a message limit trims the
+  // oldest after each reply; an app deletes some): a tab that still shows
+  // it sends it back, and it is not stored again. Stored again it would
+  // land after the newer messages, and the next trim would keep it and
+  // drop those.
+  const sent = input.messages ?? [];
+  const held: Array<unknown> = [];
+  let lastHeld = -1;
+  for (let i = 0; i < sent.length; i++) {
+    held[i] = await session.getMessage(sent[i].id);
+    if (held[i]) lastHeld = i;
+  }
+  const removed = new Set<string>();
+  for (let i = 0; i < sent.length; i++) {
+    const message = sent[i];
+    const stored = held[i];
+    if (!stored && i < lastHeld) {
+      removed.add(message.id);
+      continue;
+    }
     if (!stored || JSON.stringify(stored) !== JSON.stringify(message)) {
       fresh.push(message);
       if (stored) edited.add(message);
@@ -165,7 +185,13 @@ export async function submitTurn(
     const merged = mergeUserMessages(fresh.filter(asked));
     fresh.splice(0, fresh.length, ...fresh.filter((m) => !asked(m)), merged);
   }
-  const { messages: _messages, ...rest } = input;
+  const { messages: _messages, questionId: named, ...unanchored } = input;
+  // The question the request names was removed with the rest: the turn
+  // reads the transcript the chat holds, not from a message it does not.
+  const rest: Omit<ChatTurnInput, "messages"> =
+    named !== undefined && removed.has(named)
+      ? unanchored
+      : { ...unanchored, ...(named !== undefined && { questionId: named }) };
   const given: ChatTurnInput = fresh.length
     ? { ...rest, messages: fresh }
     : rest;
@@ -373,7 +399,7 @@ export async function stopAllTurns(
   lane: ChatLane,
   reason?: string
 ): Promise<void> {
-  const wanted = continueRequestsOf(deps.streams);
+  const wanted = continueRequestsOf(deps);
   if (wanted.size > 0) {
     wanted.clear();
     deps.emit?.("chat:continuation:dropped", {
@@ -451,7 +477,7 @@ export async function clearChat(deps: ChatDeps, lane: ChatLane): Promise<void> {
     });
   }
   await deps.sessions.session(deps.session ?? "").clearMessages();
-  continueRequestsOf(deps.streams).clear();
+  continueRequestsOf(deps).clear();
   clearRecentChatTerminals(deps.kv);
 }
 
@@ -471,8 +497,8 @@ export type ToolAnswer =
       approvalId?: string;
     };
 
-function continueWanted(deps: ChatDeps): Set<string> {
-  return continueRequestsOf(deps.streams);
+function continueWanted(deps: ChatDeps): ContinueRequests {
+  return continueRequestsOf(deps);
 }
 
 /** Tool answers being applied now, by chat, in this isolate. */
@@ -761,7 +787,7 @@ function waitsOnAnswer(message: UIMessage): boolean {
   });
 }
 
-/** The turn of `lane` that is running now, and whose stream is open, if any. */
+/** The turn of `lane` that is running now and has begun its reply, if any. */
 async function streamingTurn(
   deps: ChatDeps,
   lane: ChatLane
@@ -774,7 +800,15 @@ async function streamingTurn(
   });
   if (!running) return null;
   const status = await deps.streams.status(chatTurnStreamId(running.runId));
-  return status?.state === "streaming" ? running.runId : null;
+  if (status?.state !== "streaming") return null;
+  // Its stream is open from before the host is asked for the reply. Until
+  // the reply starts there is nothing to offer: the tab waits, and is
+  // offered the stream at its first chunk or told there is none (#1784).
+  const live = liveTurnsOf(deps.streams).get(deps.session ?? "");
+  return status.cursor > 0 ||
+    (live?.requestId === running.runId && live.replyId() !== undefined)
+    ? running.runId
+    : null;
 }
 
 /**
@@ -1227,10 +1261,7 @@ export async function chatDispatch(
       const replyId =
         (live?.requestId === event.id ? live.replyId() : undefined) ??
         deps.tasks.inputOf<ChatTurnInput>(event.id)?.replyId;
-      if (
-        replyId !== undefined &&
-        continueRequestsOf(deps.streams).delete(replyId)
-      ) {
+      if (replyId !== undefined && continueRequestsOf(deps).delete(replyId)) {
         deps.emit?.("chat:continuation:dropped", {
           requestId: null,
           reason: "stopped",
@@ -1263,7 +1294,7 @@ export async function chatDispatch(
       return true;
     }
     case "cancel-continuation": {
-      const wanted = continueRequestsOf(deps.streams);
+      const wanted = continueRequestsOf(deps);
       if (wanted.size > 0) {
         wanted.clear();
         deps.emit?.("chat:continuation:dropped", {

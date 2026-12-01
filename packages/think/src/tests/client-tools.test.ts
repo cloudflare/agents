@@ -2878,6 +2878,77 @@ describe("Think — auto-continuation", () => {
     await closeWS(back);
   });
 
+  it("continues once when a reset falls between a sibling that asked to continue and an errored one that did not", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+
+    await agent.persistToolCallMessage([
+      makeUserMessage("use two tools"),
+      {
+        id: "assistant-reset-mixed",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-client_action",
+            toolCallId: "tc-fast",
+            toolName: "client_action",
+            state: "input-available",
+            input: { action: "fast" }
+          },
+          {
+            type: "tool-client_action",
+            toolCallId: "tc-slow",
+            toolName: "client_action",
+            state: "input-available",
+            input: { action: "slow" }
+          }
+        ]
+      } as unknown as UIMessage
+    ]);
+    await agent.clearResponseLog();
+
+    // The fast sibling's answer asks to continue; the slow one still waits.
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId: "tc-fast",
+        toolName: "client_action",
+        output: "fast output",
+        autoContinue: true
+      })
+    );
+    await handled(agent, MSG_TOOL_RESULT);
+    await closeWS(ws);
+
+    // The object resets before the slow sibling's answer arrives.
+    await agent.resetIsolateForTest().catch(() => {});
+    const after = await freshAgent(room);
+    const { ws: back } = await connectWS(room);
+    await collectMessages(back, 3);
+
+    // It fails, and does not ask to continue itself: the batch was asked
+    // to continue before the reset, and still is.
+    const continuationDone = waitForDone(back, 15000);
+    back.send(
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId: "tc-slow",
+        toolName: "client_action",
+        state: "output-error",
+        errorText: "tool failed",
+        autoContinue: false
+      })
+    );
+    await continuationDone;
+    await settled(after);
+
+    const log = (await after.getResponseLog()) as ChatResponseResult[];
+    expect(log.filter((entry) => entry.continuation).length).toBe(1);
+    await closeWS(back);
+  });
+
   it("documents the known gap: eviction + an errored autoContinue:false completing result drops the held continuation (#1650)", async () => {
     // Non-evicted, this combination DOES continue once: the errored
     // (autoContinue:false) result re-arms the EXISTING pending the fast sibling
