@@ -172,5 +172,23 @@
       "file": "actions-public.test.ts",
       "test": "Think: what the model wrote while a durable pause waited (#2054) > keeps a parked call parked when another turn settled a call under the same id and a tab resends a transcript without it (#1992)"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "paused-output descriptor derivation > derives a codemode descriptor from pending[0]",
+    "reason": "calls the class's private `_descriptorForPausedOutput` (`descriptorForPausedOutputForTest`) with a hand-made paused output; the successor pauses a real execute call in a turn on an agent that describes nothing and asserts what an app lists: the action and summary named after the first pending call, its input, kind durable-pause, the call's own toolCallId",
+    "successor": {
+      "file": "execute-describe.test.ts",
+      "test": "Think: what an approval card shows for a paused execute call > names it after the first pending call when the agent describes nothing"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "paused-output descriptor derivation > lets describePausedExecution override codemode descriptor fields",
+    "reason": "calls the class's private `_descriptorForPausedOutput` with a hand-made paused output and an override; the successor pauses a real execute call on an agent whose describePausedExecution sets summary, risk and permissions, and asserts the listed descriptor carries all three with the call's own toolCallId",
+    "successor": {
+      "file": "execute-describe.test.ts",
+      "test": "Think: what an approval card shows for a paused execute call > shows the permissions the agent's describePausedExecution sets"
+    }
   }
 ]
