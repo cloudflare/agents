@@ -1259,6 +1259,22 @@ describe("Think agent tools", () => {
       expect(replayed.at(-1)?.kind).toBe("finished");
     });
 
+    it.each(["terminal", "full"] as const)(
+      "does not replay the child's transient progress to a tab that connects afterwards (%s delivery)",
+      async (eventDelivery) => {
+        const { live, replayed } = await deliver(eventDelivery);
+        expect(live.status).toBe("completed");
+        // Progress is transient: it reached the tabs that were there, and
+        // only the milestone is kept for one that comes later.
+        expect(
+          replayed.filter((event) => event.type === "data-agent-progress")
+        ).toEqual([]);
+        expect(
+          replayed.filter((event) => event.type === "data-agent-milestone")
+        ).toHaveLength(1);
+      }
+    );
+
     it("forwards every chunk of the reply by default, live and on replay", async () => {
       // No eventDelivery given: the default.
       const { live, replayed } = await deliver();

@@ -58,6 +58,7 @@ type ParentStub = DurableObjectStub & {
     runId?: string
   ): Promise<RunAgentToolResult>;
   getEventsForTest(): Promise<AgentToolEventMessage[]>;
+  childStoredChunkTypesForTest(runId: string): Promise<string[]>;
   reconcileCompletedChildForTest(
     input: {
       prompt: string;
@@ -872,6 +873,39 @@ describe("AIChatAgent as an agent-tool child", () => {
       .filter((event) => event.event.kind === "chunk")
       .map((event) => (event.event as { kind: "chunk"; body: string }).body);
     expect(chunkBodies).toContain(raceBody);
+  });
+
+  it("hands a later reader a finished run's milestone, not its transient progress", async () => {
+    const parent = await getParent();
+    const runId = crypto.randomUUID();
+    const result = await parent.runChild(
+      {
+        prompt: "look it up",
+        chunkDelayMs: 30,
+        toolThenText: true,
+        milestoneAfterMs: 50
+      },
+      runId
+    );
+    expect(result.status).toBe("completed");
+    // While the run ran, its parent was sent both.
+    const live = (await parent.getEventsForTest())
+      .filter((event) => event.event.kind === "chunk")
+      .map(
+        (event) =>
+          (
+            JSON.parse(
+              (event.event as { kind: "chunk"; body: string }).body
+            ) as { type: string }
+          ).type
+      );
+    expect(live).toContain("data-agent-progress");
+    expect(live).toContain("data-agent-milestone");
+    // What is read of the run afterwards (a tab that connects later is
+    // replayed these) holds the milestone and no progress.
+    const stored = await parent.childStoredChunkTypesForTest(runId);
+    expect(stored).toContain("data-agent-milestone");
+    expect(stored).not.toContain("data-agent-progress");
   });
 
   it("forwards non-stored progress + milestone frames through the replay→live handoff", async () => {

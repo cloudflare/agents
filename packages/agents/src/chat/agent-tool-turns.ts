@@ -16,6 +16,7 @@ import type {
   AgentToolRunInspection,
   AgentToolStoredChunk
 } from "../agent-tool-types";
+import { AGENT_TOOL_PROGRESS_PART } from "../agent-tool-types";
 import { StreamNotFoundError } from "../streams/errors";
 import { REPLAY_PAGE_BYTES, utf8Length } from "../internal/platform-limits";
 import type { TaskJson } from "../tasks/types";
@@ -308,6 +309,14 @@ export async function agentToolTurnChunks(
       onUpToDate: () => stop.abort()
     })) {
       for (const item of batch) {
+        // Progress is transient: it reached whoever followed the run while
+        // it ran (the run's stream holds it, so a parent's tail sees it),
+        // and it is not part of what a later reader is replayed.
+        if (
+          (item.chunk as { type?: unknown }).type === AGENT_TOOL_PROGRESS_PART
+        ) {
+          continue;
+        }
         const body = JSON.stringify(item.chunk);
         // One reply holds at most REPLAY_PAGE_BYTES of bodies (at least one
         // chunk): the reader asks again after the last it got.
