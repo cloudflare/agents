@@ -16,6 +16,7 @@ type ActionsStub = {
   charged(): Promise<number>;
   toolStates(): Promise<string[]>;
   lastText(): Promise<string>;
+  textAfterCallForTest(toolCallId: string): Promise<string[]>;
   resetForTest(): Promise<void>;
   grantForTest(permissions: string[] | undefined): Promise<void>;
   toolOutputs(): Promise<unknown[]>;
@@ -186,6 +187,18 @@ describe("Think: actions that need a human, through its turns", () => {
     expect(await think.lastText()).toContain('{"charged":5}');
   });
 
+  it("lists every call parked across turns past the first hundred, and finds one by its id", async () => {
+    const think = await agent();
+    for (let i = 0; i < 101; i++) {
+      await think.say(`pause and charge 5, turn ${i}`);
+    }
+    const all = await think.pendingApprovals();
+    expect(all).toHaveLength(101);
+    const newest = all.at(-1)?.executionId ?? "";
+    const one = await think.pendingApprovals(newest);
+    expect(one.map((approval) => approval.executionId)).toEqual([newest]);
+  }, 60_000);
+
   it("gives two racing rejections the reason of the one that was applied", async () => {
     const think = await agent();
     await think.say("pause and charge 5");
@@ -332,5 +345,58 @@ describe("Think: actions that need a human, in a sub-agent", () => {
       charged: 5
     });
     expect(await think.charged()).toBe(2);
+  });
+});
+
+describe("Think: what the model wrote while a durable pause waited (#2054)", () => {
+  // One reply is one assistant message: the continuation after the outcome
+  // is appended to the same message, so these look for the waiting text
+  // itself, not for an empty tail.
+  it("keeps it while the call waits, and drops it once the call is approved", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const waiting = await think.textAfterCallForTest("call-1");
+    expect(waiting).not.toEqual([]);
+    const [pending] = await think.pendingApprovals();
+    await think.approveExecution(pending.executionId);
+    await vi.waitFor(
+      async () => {
+        const after = await think.textAfterCallForTest("call-1");
+        for (const text of waiting) expect(after).not.toContain(text);
+      },
+      { timeout: 5000, interval: 20 }
+    );
+    expect(await think.toolOutputs()).toContainEqual({ charged: 5 });
+  });
+
+  it("drops it once the call is rejected", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const waiting = await think.textAfterCallForTest("call-1");
+    const [pending] = await think.pendingApprovals();
+    await think.rejectExecution(pending.executionId, "no");
+    await vi.waitFor(
+      async () => {
+        const after = await think.textAfterCallForTest("call-1");
+        for (const text of waiting) expect(after).not.toContain(text);
+      },
+      { timeout: 5000, interval: 20 }
+    );
+    expect(await think.charged()).toBe(0);
+  });
+
+  it("drops it after a reset that came between the approval and the next turn", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.say("pause and charge 5");
+    const waiting = await think.textAfterCallForTest("call-1");
+    const [pending] = await think.pendingApprovals();
+    await think.approveExecution(pending.executionId);
+    await think.resetForTest().catch(() => {});
+    const restarted = await agent(name);
+    await restarted.say("what is the status?");
+    const after = await restarted.textAfterCallForTest("call-1");
+    for (const text of waiting) expect(after).not.toContain(text);
+    expect(await restarted.toolOutputs()).toContainEqual({ charged: 5 });
   });
 });
