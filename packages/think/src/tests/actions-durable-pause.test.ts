@@ -809,9 +809,10 @@ type ActionsStub = {
   say(text: string): Promise<void>;
   pendingApprovals(): Promise<Array<{ executionId: string }>>;
   approveExecution(executionId: string): Promise<unknown>;
-  holdNextRunForTest(): Promise<void>;
+  holdNextRunForTest(at: "before" | "after"): Promise<void>;
   holdEveryRunForTest(): Promise<void>;
   runHeldForTest(): Promise<boolean>;
+  retryLeaseForTest(ms: number): Promise<void>;
   resetForTest(): Promise<void>;
   charged(): Promise<number>;
   toolOutputs(): Promise<unknown[]>;
@@ -823,6 +824,104 @@ async function actionsAgent(name: string): Promise<ActionsStub> {
     name
   )) as unknown as ActionsStub;
 }
+
+/**
+ * The outcome of an approved durable pause when a real reset cuts its
+ * action off, as docs/think/actions.md ("Pending rows and the retry lease")
+ * states it. A reset from outside can land only while the action runs.
+ */
+describe("an approved durable pause whose action a reset cuts off", () => {
+  /** Park a call from a turn, approve it, and reset while its action waits. */
+  async function cutOff(
+    prompt: string,
+    at: "before" | "after",
+    setUp?: (think: ActionsStub) => Promise<void>
+  ): Promise<ActionsStub> {
+    const name = crypto.randomUUID();
+    const think = await actionsAgent(name);
+    await setUp?.(think);
+    await think.say(prompt);
+    const [pending] = await think.pendingApprovals();
+    await think.holdNextRunForTest(at);
+    void think.approveExecution(pending.executionId).catch(() => {});
+    await vi.waitFor(
+      async () => expect(await think.runHeldForTest()).toBe(true),
+      { timeout: 5000, interval: 20 }
+    );
+    await think.resetForTest().catch(() => {});
+    return actionsAgent(name);
+  }
+
+  const pendingError = [
+    { error: expect.objectContaining({ name: "ActionPendingError" }) }
+  ];
+
+  it("ends the call in a pending error, and does not run it again, when the reset came before the side effect", async () => {
+    const restarted = await cutOff("pause and charge 5", "before");
+    await vi.waitFor(
+      async () => expect(await restarted.toolOutputs()).toEqual(pendingError),
+      { timeout: 10_000, interval: 50 }
+    );
+    expect(await restarted.charged()).toBe(0);
+    expect(await restarted.pendingApprovals()).toEqual([]);
+  }, 20_000);
+
+  it("ends the call in a pending error, and does not run it again, when the reset came after the side effect", async () => {
+    const restarted = await cutOff("pause and charge 5", "after");
+    await vi.waitFor(
+      async () => expect(await restarted.toolOutputs()).toEqual(pendingError),
+      { timeout: 10_000, interval: 50 }
+    );
+    expect(await restarted.charged()).toBe(1);
+    expect(await restarted.pendingApprovals()).toEqual([]);
+  }, 20_000);
+
+  it("gives up on a keyed action whose every run a reset cuts off, after three tries", async () => {
+    const name = crypto.randomUUID();
+    let think = await actionsAgent(name);
+    await think.retryLeaseForTest(0);
+    await think.say("keyed charge 5");
+    const [pending] = await think.pendingApprovals();
+    await think.holdEveryRunForTest();
+    void think.approveExecution(pending.executionId).catch(() => {});
+    // Each try is cut off while it runs.
+    for (let tries = 0; tries < 3; tries++) {
+      const held = think;
+      await vi.waitFor(
+        async () => expect(await held.runHeldForTest()).toBe(true),
+        { timeout: 5000, interval: 20 }
+      );
+      await held.resetForTest().catch(() => {});
+      think = await actionsAgent(name);
+    }
+    const restarted = think;
+    await vi.waitFor(
+      async () =>
+        expect(await restarted.toolOutputs()).toEqual([
+          expect.objectContaining({
+            status: "error",
+            error: expect.stringContaining("3 tries")
+          })
+        ]),
+      { timeout: 10_000, interval: 50 }
+    );
+    expect(await restarted.charged()).toBe(0);
+    expect(await restarted.pendingApprovals()).toEqual([]);
+  }, 60_000);
+
+  it("runs a keyed action again once its retry lease lets it, and records its outcome", async () => {
+    const restarted = await cutOff("keyed charge 5", "before", (think) =>
+      think.retryLeaseForTest(0)
+    );
+    await vi.waitFor(
+      async () =>
+        expect(await restarted.toolOutputs()).toEqual([{ charged: 5 }]),
+      { timeout: 10_000, interval: 50 }
+    );
+    expect(await restarted.charged()).toBe(1);
+    expect(await restarted.pendingApprovals()).toEqual([]);
+  }, 20_000);
+});
 
 describe("resolving a durable pause drops pending-state generation (#2054)", () => {
   const PENDING_REASONING = "reasoning:The action is waiting for approval.";
@@ -1194,34 +1293,6 @@ describe("resolving a durable pause drops pending-state generation (#2054)", () 
     );
     expect(toolOutput(resolved, "dp1")).toBe("paused-exec: hello");
   });
-
-  it("ends an approved call a reset cut off mid-run in a pending error, and runs it no more", async () => {
-    // A real reset while the approved action runs, before its side effect.
-    const name = crypto.randomUUID();
-    const think = await actionsAgent(name);
-    await think.say("pause and charge 5");
-    const [pending] = await think.pendingApprovals();
-    await think.holdNextRunForTest();
-    void think.approveExecution(pending.executionId).catch(() => {});
-    await vi.waitFor(
-      async () => expect(await think.runHeldForTest()).toBe(true),
-      { timeout: 5000, interval: 20 }
-    );
-    await think.resetForTest().catch(() => {});
-
-    const restarted = await actionsAgent(name);
-    await vi.waitFor(
-      async () =>
-        expect(await restarted.toolOutputs()).toEqual([
-          {
-            error: expect.objectContaining({ name: "ActionPendingError" })
-          }
-        ]),
-      { timeout: 10_000, interval: 50 }
-    );
-    expect(await restarted.charged()).toBe(0);
-    expect(await restarted.pendingApprovals()).toEqual([]);
-  }, 20_000);
 
   it("hands an outcome off again when writing it throws, and the approval still returns it", async () => {
     const { agent, executionId } = await parkInTurn("dp-handoff-throws");

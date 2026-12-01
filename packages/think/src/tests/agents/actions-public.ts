@@ -21,6 +21,7 @@ import type {
 
 const COUNT_KEY = "test:charged";
 const HOLD_ALWAYS_KEY = "test:hold-every-run";
+const LEASE_KEY = "test:retry-lease-ms";
 const GRANT_KEY = "test:grant";
 const REWRITE_KEY = "test:rewrite";
 const SWEEP_KEY = "test:sweep-settled";
@@ -175,12 +176,15 @@ export class ThinkActionsAgent extends Think {
     this.ctx.storage.kv.put(MODEL_FAILS_KEY, true);
   }
 
-  #holdNextRun = false;
+  #hold: "before" | "after" | undefined;
   #runHeld = false;
 
-  /** The next action run in this isolate waits, before its side effect, until a reset. */
-  holdNextRunForTest(): void {
-    this.#holdNextRun = true;
+  /**
+   * The next action run in this isolate waits until a reset: before its
+   * side effect, or after it and before the action returns.
+   */
+  holdNextRunForTest(at: "before" | "after"): void {
+    this.#hold = at;
   }
 
   /** Every action run waits before its side effect, in every isolate. */
@@ -188,21 +192,32 @@ export class ThinkActionsAgent extends Think {
     this.ctx.storage.kv.put(HOLD_ALWAYS_KEY, true);
   }
 
-  /** Whether an action run is waiting in this isolate. */
+  /** Whether an action run waits in this isolate. */
   runHeldForTest(): boolean {
     return this.#runHeld;
+  }
+
+  /** `actionLedgerPendingRetryLeaseMs` from the next start. */
+  retryLeaseForTest(ms: number): void {
+    this.ctx.storage.kv.put(LEASE_KEY, ms);
   }
 
   override getActions(): Record<string, Action> {
     const run = async ({ amount }: { amount: number }) => {
       // Held before the side effect: once (this isolate), or on every run.
-      if (this.#holdNextRun || this.ctx.storage.kv.get(HOLD_ALWAYS_KEY)) {
-        this.#holdNextRun = false;
+      if (this.#hold === "before" || this.ctx.storage.kv.get(HOLD_ALWAYS_KEY)) {
+        this.#hold = undefined;
         this.#runHeld = true;
         await new Promise(() => {});
       }
       const count = (this.ctx.storage.kv.get<number>(COUNT_KEY) ?? 0) + 1;
       this.ctx.storage.kv.put(COUNT_KEY, count);
+      // Held after the side effect, before the action returns.
+      if (this.#hold === "after") {
+        this.#hold = undefined;
+        this.#runHeld = true;
+        await new Promise(() => {});
+      }
       return { charged: amount };
     };
     return {
@@ -264,6 +279,8 @@ export class ThinkActionsAgent extends Think {
   }
 
   override async onStart(): Promise<void> {
+    const lease = this.ctx.storage.kv.get<number>(LEASE_KEY);
+    if (lease !== undefined) this.actionLedgerPendingRetryLeaseMs = lease;
     if (this.ctx.storage.kv.get<boolean>(SWEEP_KEY)) {
       this.actionLedgerRetention = {
         ...this.actionLedgerRetention,
@@ -412,6 +429,23 @@ export class ThinkActionsAgent extends Think {
         "toolCallId" in part ? [String(part.state)] : []
       )
     );
+  }
+
+  /**
+   * The text written after the call's part in the message that holds it:
+   * what the model said while the call waited.
+   */
+  textAfterCallForTest(toolCallId: string): string[] {
+    for (const message of this.messages) {
+      const index = message.parts.findIndex(
+        (part) => "toolCallId" in part && part.toolCallId === toolCallId
+      );
+      if (index === -1) continue;
+      return message.parts
+        .slice(index + 1)
+        .flatMap((part) => (part.type === "text" ? [part.text] : []));
+    }
+    return [];
   }
 
   async lastText(): Promise<string> {
