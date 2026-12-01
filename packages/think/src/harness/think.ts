@@ -215,10 +215,12 @@ import {
   legacyFiberSnapshot,
   mcpConnectionsExtension,
   mcpExtension,
-  registerDeliverySink
+  registerDeliverySink,
+  sendDelivery
 } from "agents/internal";
 import {
   WORKFLOW_NOTIFICATION_SINK,
+  legacyWorkflowNotification,
   sendWorkflowNotification,
   workflowNotificationSink,
   workflowPromptContext
@@ -2280,6 +2282,25 @@ export class Think<
     if (failed === 0 && this.parentPath.length === 0) {
       sql.exec("DROP TABLE cf_think_submissions");
     }
+  }
+
+  /**
+   * A queue item or scheduled retry of a workflow notification from the
+   * released version, which names this method: sent as a delivery, which
+   * retries on its own.
+   * @internal Queue and schedule callback.
+   */
+  async _cfDeliverWorkflowNotification(
+    payload: Parameters<typeof legacyWorkflowNotification>[0]
+  ): Promise<void> {
+    const { id, notification, resume } = legacyWorkflowNotification(payload);
+    await sendDelivery(
+      this.tasks,
+      WORKFLOW_NOTIFICATION_SINK,
+      id,
+      notification,
+      resume
+    );
   }
 
   /** A carried submission's row goes, with the queue item that ran it. */
