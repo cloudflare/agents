@@ -122,16 +122,32 @@ describe("x402 selected-payment cap", () => {
     const proto = x402Client.prototype as unknown as {
       setSpendControls?: (controls: unknown) => unknown;
     };
+    const original = Object.getOwnPropertyDescriptor(proto, "setSpendControls");
     const setSpendControls = vi.fn();
     proto.setSpendControls = setSpendControls;
     try {
       setup([requirement]);
     } finally {
-      delete proto.setSpendControls;
+      if (original) Object.defineProperty(proto, "setSpendControls", original);
+      else delete proto.setSpendControls;
     }
-    expect(setSpendControls).toHaveBeenCalledWith({
-      maxAmountPerPayment: false
+    expect(setSpendControls).toHaveBeenCalledOnce();
+    const controls = setSpendControls.mock.calls[0][0] as {
+      maxAmountPerPayment: unknown;
+      allowedAssets: { network: string; asset: string }[];
+    };
+    expect(controls.maxAmountPerPayment).toBe(false);
+    // @x402/evm before 2.23 cannot look up default assets, so the allowlist
+    // lists its default stablecoins, and nothing else, explicitly.
+    expect(controls.allowedAssets).toContainEqual({
+      network: requirement.network,
+      asset: requirement.asset
     });
+    expect(controls.allowedAssets).not.toContainEqual(
+      expect.objectContaining({
+        asset: "0x3333333333333333333333333333333333333333"
+      })
+    );
   });
 
   it("ignores requirement mutations made through the confirmation callback", async () => {

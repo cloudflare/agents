@@ -48,6 +48,7 @@ import type {
 import { registerExactEvmScheme as registerServerEvmScheme } from "@x402/evm/exact/server";
 import { registerExactEvmScheme as registerClientEvmScheme } from "@x402/evm/exact/client";
 import type { ClientEvmSigner } from "@x402/evm";
+import * as x402Evm from "@x402/evm";
 
 // Re-export commonly used types for consumer convenience
 export type {
@@ -470,11 +471,29 @@ export function withX402Client<T extends CompatibleMcpClient>(
   // `maxPaymentValue` itself, so drop only the USD cap and keep the asset
   // allowlist: the cap compares atomic units, which mean different values in
   // different tokens. Older versions lack the method.
+  // The allowlist asks the EVM scheme for its default assets, which
+  // @x402/evm before 2.23 cannot answer, so it would reject every offer.
+  // List those versions' default stablecoins explicitly; newer versions no
+  // longer export the table and answer the lookup themselves.
+  const legacyDefaults =
+    (
+      x402Evm as {
+        DEFAULT_STABLECOINS?: Record<string, { address: string }>;
+      }
+    ).DEFAULT_STABLECOINS ?? {};
   (
     paymentClient as {
-      setSpendControls?: (controls: { maxAmountPerPayment: false }) => unknown;
+      setSpendControls?: (controls: {
+        maxAmountPerPayment: false;
+        allowedAssets?: { network: string; asset: string }[];
+      }) => unknown;
     }
-  ).setSpendControls?.({ maxAmountPerPayment: false });
+  ).setSpendControls?.({
+    maxAmountPerPayment: false,
+    allowedAssets: Object.entries(legacyDefaults).map(
+      ([network, { address }]) => ({ network, asset: address })
+    )
+  });
 
   // Payment requests whose selection reached the hook below. x402 selects a
   // requirement before it runs any hook, so a request that failed without
