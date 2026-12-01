@@ -171,7 +171,7 @@ const approval = await this.waitForApproval(step, {
 
 If the timeout expires, `waitForApproval()` throws (the underlying `step.waitForEvent()` raises a timeout error) instead of returning. A successful approval that was sent without metadata resolves to `undefined`, so do not use the return value to detect a timeout. If you do not catch the error, the workflow fails and the error message is reported to the Agent through `onWorkflowError()` on a best-effort basis: if that notification fails, the workflow still fails but the Agent is not told.
 
-To continue without approval instead, catch the error around the `waitForApproval()` call only:
+To continue without approval instead, catch the error around the `waitForApproval()` call only, and report the result with `step.reportComplete()`. Returning from `run()` does not notify the Agent, so without it `onWorkflowComplete()` never fires and the Agent's tracked status stays `running` until it is refreshed with `getWorkflowStatus()`:
 
 ```typescript
 import { WorkflowRejectedError } from "agents/workflows";
@@ -188,8 +188,9 @@ try {
   // The wait timed out. This branch also catches wait failures that are not
   // timeouts: the platform does not document a timeout error class, so the two
   // cannot be told apart reliably.
-  await step.sendEvent({ type: "approval-expired" }); // Lets the Agent escalate
-  return { status: "expired" };
+  const expired = { status: "expired" };
+  await step.reportComplete(expired); // onWorkflowComplete() can escalate
+  return expired;
 }
 
 // Approved. `approval` is undefined if approveWorkflow() had no metadata.
