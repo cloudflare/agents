@@ -116,4 +116,27 @@ describe("a durable pause the conversation moved past", () => {
       ).toBe(false);
     }
   }, 40_000);
+
+  it("writes an approval that comes while the parking reply streams as soon as that reply is stored", async () => {
+    const agent = await getAgentByName(
+      env.ThinkToolsTestAgent,
+      `dp-approve-mid-reply-${crypto.randomUUID()}`
+    );
+    await agent.useDurablePauseActionForTest();
+    await agent.approveParkedInNextStepForTest();
+    expect((await agent.testChat("call pauseAction")).done).toBe(true);
+    // Within moments of the reply's end, as on Think: not after a retry.
+    await vi.waitFor(
+      async () => {
+        const call = ((await agent.getMessages()) as UIMessage[])
+          .flatMap((message) => message.parts)
+          .find((part) => "toolCallId" in part && part.toolCallId === "dp1") as
+          | { output?: unknown }
+          | undefined;
+        expect(call?.output).toBe("paused-exec: hello");
+      },
+      { timeout: 3_000, interval: 50 }
+    );
+    expect(await agent.getDurablePauseExecCount()).toBe(1);
+  }, 20_000);
 });

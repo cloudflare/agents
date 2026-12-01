@@ -343,7 +343,27 @@ function withoutTrailingStepStart(
 ): UIMessage["parts"] {
   let end = parts.length;
   while (end > 0 && parts[end - 1]?.type === "step-start") end--;
-  return end === parts.length ? parts : parts.slice(0, end);
+  // An attempt a reset cut off can leave a step that opened nothing, too:
+  // one `step-start` stands for a run of them.
+  const kept = parts
+    .slice(0, end)
+    .filter(
+      (part, at, all) =>
+        part.type !== "step-start" || all[at + 1]?.type !== "step-start"
+    );
+  return kept.length === parts.length ? parts : kept;
+}
+
+/** The field a written outcome's call keeps: the execution it resolves. */
+const RESOLVED_EXECUTION_FIELD = "resolvedExecutionId";
+
+/** Whether `message` holds the call an execution's outcome was written to. */
+function resolvesExecution(message: UIMessage, executionId: string): boolean {
+  return message.parts.some(
+    (part) =>
+      (part as Record<string, unknown>)[RESOLVED_EXECUTION_FIELD] ===
+      executionId
+  );
 }
 
 /** An approved action whose claim a reset left behind waits for it. */
@@ -1211,6 +1231,19 @@ export class Think<
           this.#dispatchChunk(part);
         },
         onTurnEnd: async (end) => {
+          // The decisions that waited for this turn's reply to be stored.
+          const waiting = this.#afterParking.get(end.operationId);
+          if (waiting) {
+            this.#afterParking.delete(end.operationId);
+            for (const runId of waiting) {
+              void this.#onReleasedDecisionSettled(runId).catch((error) =>
+                console.error(
+                  `[Think] Decision "${runId}" was not written`,
+                  error
+                )
+              );
+            }
+          }
           // Its messenger context, for its response hook, taken first so it
           // is forgotten whichever way the hook ends. A turn that did not
           // run here (a terminal report replayed after a reset) reads it
@@ -2950,17 +2983,27 @@ export class Think<
       }
     };
     // The reply that parked it may still be being written (approved during
-    // its turn): wait for that turn, not any other, then write.
+    // its turn): the report ends here without blocking (an alarm may be
+    // driving it, and that turn's own wake must not wait behind it). The
+    // parking turn's end reports it again; a reset replays it on start.
     const parking = (input as { requestId?: string | null }).requestId;
-    if (!receipt.written && parking) {
+    if (parking) {
       const stored = await this.harness.session().messages();
       if (
         !stored.some(
-          (message) => executionToolCallIn(message, executionId, true) !== null
+          (message) =>
+            executionToolCallIn(message, executionId, true) !== null ||
+            resolvesExecution(message, executionId)
         ) &&
         (await this.harness.session().inFlight())?.operationId === parking
       ) {
-        await this.harness.session().wait(parking);
+        this.tasks.updateMetadata(runId, (metadata) => ({
+          ...metadata,
+          tries: tries - 1
+        }));
+        const waiting = this.#afterParking.get(parking) ?? [];
+        this.#afterParking.set(parking, [...waiting, runId]);
+        return;
       }
     }
     this.#pausedDescriptors.delete(executionId);
@@ -3064,6 +3107,9 @@ export class Think<
     });
     return changed ? { ...message, parts } : message;
   }
+
+  /** Decisions waiting for the turn that parked them to be stored. */
+  readonly #afterParking = new Map<string, string[]>();
 
   /** A released decision's outcome, until its decide call reads it. */
   readonly #releasedOutcomes = new Map<string, unknown>();
@@ -3277,9 +3323,15 @@ export class Think<
         messageId: message.id,
         continues: !repaused && verdict.autoContinue !== false && !movedOn
       });
+      // The call names the execution it resolves: written in the same
+      // update as the outcome, so a replayed report knows it was written.
       const withOutcome = message.parts.map((part) =>
         "toolCallId" in part && part.toolCallId === toolCallId
-          ? ({ ...part, output } as UIMessage["parts"][number])
+          ? ({
+              ...part,
+              output,
+              [RESOLVED_EXECUTION_FIELD]: executionId
+            } as unknown as UIMessage["parts"][number])
           : part
       );
       await handle.updateMessage({
@@ -3295,9 +3347,14 @@ export class Think<
       await this.#sync();
       if (repaused) return;
     }
-    // A replay after the write: the record says what was owed.
-    if (!written && receipt?.written) {
-      if (receipt.written.continues) await continueOnce();
+    // A replay after the write: the call names this execution, and the
+    // receipt says whether a continuation was owed. A receipt alone is no
+    // proof: the write may not have happened.
+    if (
+      !written &&
+      messages.some((message) => resolvesExecution(message, executionId))
+    ) {
+      if (receipt?.written?.continues) await continueOnce();
       return;
     }
     // Already resolved in place (from another tab): nothing more to do.
