@@ -2830,7 +2830,11 @@ export class Think<
    * build the rejection), write its outcome into the paused tool call the
    * released reply holds, where the caller reads it.
    */
-  async #onReleasedDecisionSettled(runId: string): Promise<void> {
+  async #onReleasedDecisionSettled(
+    runId: string,
+    /** The turn that just ended and so no longer writes its reply. */
+    ended?: string
+  ): Promise<void> {
     const input = this.tasks.inputOf<{
       kind: string;
       action: string;
@@ -2979,24 +2983,28 @@ export class Think<
     // its turn): the report ends here without blocking (an alarm may be
     // driving it, and that turn's own wake must not wait behind it). The
     // parking turn's end reports it again; a reset replays it on start.
-    const parking = (input as { requestId?: string | null }).requestId;
-    // Once: a report that already waited for the parking turn writes now.
-    if (parking && record.metadata?.awaitingParking !== parking) {
+    // A turn still writing the reply that holds (or will hold) the call
+    // would store its own copy of that reply over the outcome: the parking
+    // turn mid-stream, or the turn a reset left recovering it. The report
+    // waits for that turn's end (recorded on the run, synced), unless it is
+    // the turn that just ended.
+    const inFlight = await this.harness.session().inFlight();
+    if (inFlight && inFlight.operationId !== ended) {
       const stored = await this.harness.session().messages();
-      if (
-        !stored.some(
-          (message) =>
-            executionToolCallIn(message, executionId, true) !== null ||
-            resolvesExecution(message, executionId)
-        ) &&
-        (await this.harness.session().inFlight())?.operationId === parking
-      ) {
-        // Recorded on the run, synced: the parking turn's end, or the next
-        // start after a reset, reports it again.
+      const latest = stored.at(-1);
+      const pausedThere =
+        latest !== undefined &&
+        executionToolCallIn(latest, executionId, true) !== null;
+      const pausedAnywhere = stored.some(
+        (message) =>
+          executionToolCallIn(message, executionId, true) !== null ||
+          resolvesExecution(message, executionId)
+      );
+      if (pausedThere || !pausedAnywhere) {
         this.tasks.updateMetadata(runId, (metadata) => ({
           ...metadata,
           tries: tries - 1,
-          awaitingParking: parking
+          awaitingParking: inFlight.operationId
         }));
         await this.ctx.storage.sync();
         return;
@@ -3124,22 +3132,45 @@ export class Think<
    * in flight (at start, after a reset).
    */
   #reportAwaitingDecisions(operationId?: string): void {
-    for (const record of this.tasks.peekList({
-      definition: DECISION_TASK,
-      status: ["completed"],
-      order: "oldest"
-    })) {
-      const awaiting = record.metadata?.awaitingParking;
-      if (typeof awaiting !== "string") continue;
-      if (operationId !== undefined && awaiting !== operationId) continue;
-      void this.#decisionReport(record.runId).catch((error) =>
-        console.error(
-          `[Think] Decision "${record.runId}" was not written`,
-          error
-        )
-      );
-    }
+    const runIds = this.tasks
+      .peekList({
+        definition: DECISION_TASK,
+        status: ["completed"],
+        order: "oldest"
+      })
+      .filter((record) => {
+        const awaiting = record.metadata?.awaitingParking;
+        return (
+          typeof awaiting === "string" &&
+          (operationId === undefined || awaiting === operationId)
+        );
+      })
+      .map((record) => record.runId);
+    if (runIds.length === 0) return;
+    // All of them are written before any continues the reply: a
+    // continuation stores its own copy of the reply it extends.
+    const batch = this.#decisions.then(async () => {
+      this.#heldContinuations = [];
+      try {
+        for (const runId of runIds) {
+          try {
+            await this.#onReleasedDecisionSettled(runId, operationId);
+          } catch (error) {
+            console.error(`[Think] Decision "${runId}" was not written`, error);
+          }
+        }
+      } finally {
+        const held = this.#heldContinuations;
+        this.#heldContinuations = undefined;
+        // One continuation: the last decision's, by its stable id.
+        await held.at(-1)?.();
+      }
+    });
+    this.#decisions = batch.catch(() => {});
   }
+
+  /** While a batch is written, the continuations it owes, in order. */
+  #heldContinuations: Array<() => Promise<unknown>> | undefined;
 
   /** A released decision's outcome, until its decide call reads it. */
   readonly #releasedOutcomes = new Map<string, unknown>();
@@ -3333,10 +3364,14 @@ export class Think<
     const messages = await this.harness.session().messages();
     // A continuation has a stable id per execution, so a replayed report
     // never starts a second one.
-    const continueOnce = () =>
-      this.harness
-        .session()
-        .continue({ operationId: `decision-continue:${executionId}` });
+    const continueOnce = async () => {
+      const go = () =>
+        this.harness
+          .session()
+          .continue({ operationId: `decision-continue:${executionId}` });
+      if (this.#heldContinuations) this.#heldContinuations.push(go);
+      else await go();
+    };
     let written = false;
     // Whether the conversation moved on past the reply that paused: its
     // outcome is then recorded in place and nothing is continued, as on
