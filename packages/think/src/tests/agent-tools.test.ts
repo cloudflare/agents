@@ -838,6 +838,42 @@ describe("Think agent tools", () => {
     if (!classThink) expect(ended?.status).toBe("completed");
   }, 20_000);
 
+  it("closes a parent's tail of a run a release left running with no turn to carry on, and the run ends in an error", async () => {
+    const name = `agent-tool-orphan-tail-${crypto.randomUUID()}`;
+    type Child = {
+      leaveReleasedOpenRunForTest(runId: string, as: "orphan"): Promise<void>;
+      tailAgentToolRun(
+        runId: string,
+        options?: { afterSequence?: number }
+      ): Promise<ReadableStream<Uint8Array>>;
+      inspectAgentToolRun(
+        runId: string
+      ): Promise<{ status?: string; error?: string } | null>;
+    };
+    // A reset stub stays broken: each call takes a new one.
+    const child = async () =>
+      (await getAgentByName(env.ThinkProgressChild, name)) as unknown as Child;
+    await (
+      await child()
+    )
+      .leaveReleasedOpenRunForTest("run-orphan", "orphan")
+      .catch(() => {});
+
+    // The parent's tail is not left open: it ends.
+    const reader = (
+      await (
+        await child()
+      ).tailAgentToolRun("run-orphan", { afterSequence: -1 })
+    ).getReader();
+    for (;;) {
+      const { done } = await reader.read();
+      if (done) break;
+    }
+    // Nothing recovers the run, so it is not left running, nor called done.
+    const ended = await (await child()).inspectAgentToolRun("run-orphan");
+    expect(ended?.status).toBe("error");
+  }, 20_000);
+
   it("settles and closes the tail of a stale run nothing is recovering", async () => {
     const agent = await freshAgent();
     await expect(agent.staleRunForTest("tail")).resolves.toEqual({

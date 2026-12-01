@@ -8742,9 +8742,14 @@ describe("Think — onChatRecovery", () => {
     try {
       const ws = await connectThinkTestAgentWS(room);
       let deltas = 0;
+      let streamed = "";
       ws.addEventListener("message", (event) => {
         const frame = JSON.parse(String(event.data)) as { body?: string };
-        if (frame.body?.includes('"text-delta"')) deltas++;
+        if (!frame.body?.includes('"text-delta"')) return;
+        const chunk = JSON.parse(frame.body) as { delta?: string };
+        // The text the tab is sent, up to the reset.
+        streamed += chunk.delta ?? "";
+        deltas++;
       });
       ws.send(
         JSON.stringify({
@@ -8812,12 +8817,15 @@ describe("Think — onChatRecovery", () => {
           output: { result: 42 }
         })
       ]);
-      expect(
-        parts
-          .filter((part) => part.type === "text")
-          .map((part) => part.text ?? "")
-          .join("").length
-      ).toBeGreaterThan(0);
+      // The stored text is the start of what the tab was sent, unchanged
+      // and once. Its last chunk may be missing: chunks are stored in
+      // batches, so one the reset caught unstored is not kept.
+      const kept = parts
+        .filter((part) => part.type === "text")
+        .map((part) => part.text ?? "")
+        .join("");
+      expect(kept.length).toBeGreaterThan(0);
+      expect(streamed.startsWith(kept)).toBe(true);
     } finally {
       unsubscribe();
     }

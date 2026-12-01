@@ -266,10 +266,10 @@
   {
     "file": "agent-tools.test.ts",
     "test": "Think agent tools > settles and closes the tail of a stale run nothing is recovering",
-    "reason": "inserts a `running` row into the class's `cf_agent_tool_child_runs` after the agent started (no release leaves a row that way) and tails it; the successor is the real form of a stale run, a row think@0.24.0 left `running`, met after a restart: a parent's tail of it ends, and the run has ended (completed when its turn is carried on, an error when nothing can)",
+    "reason": "inserts a `running` row into the class's `cf_agent_tool_child_runs` after the agent started and tails it. The successor leaves the same state as a release would, a row think@0.24.0 left `running` whose turn's run is gone, then a restart: a parent's tail of it ends, and the run reads `error`, on both Thinks. 'closes a parent's tail of a run a release left running, and the run has ended' covers the run whose turn can be carried on",
     "successor": {
       "file": "agent-tools.test.ts",
-      "test": "Think agent tools > closes a parent's tail of a run a release left running, and the run has ended"
+      "test": "Think agent tools > closes a parent's tail of a run a release left running with no turn to carry on, and the run ends in an error"
     }
   },
   {
