@@ -2932,10 +2932,23 @@ export function chatTurnDefinition(
       }
     }
 
-    const storedId =
-      reply && reply.parts.length > 0
-        ? await storeReply(writer as StreamWriter, reply)
-        : (writer?.close({ discard: true }), undefined);
+    let storedId: string | undefined;
+    try {
+      storedId =
+        reply && reply.parts.length > 0
+          ? await storeReply(writer as StreamWriter, reply)
+          : (writer?.close({ discard: true }), undefined);
+    } catch (error) {
+      // The finished reply could not be stored: the request ends as an
+      // error, which its tab and the host are told like any failed reply.
+      const text = error instanceof Error ? error.message : String(error);
+      try {
+        writer?.error(text);
+      } catch {
+        // The stream was settled before the store failed.
+      }
+      return report({ requestId, status: "error", error: text });
+    }
     // A turn that was recovered on the way says so, as it always has.
     const recovered =
       step.checkpoint.get<ChatRecoveryIncident>(INCIDENT_CHECKPOINT);

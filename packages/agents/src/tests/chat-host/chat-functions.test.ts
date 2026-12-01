@@ -90,6 +90,41 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("a reply whose final save fails ends its request as an error, and the tab is told", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const sent: Array<Record<string, unknown>> = [];
+      instance.tabs.push(recordingTab("tab-save", sent));
+      // The store of the finished reply fails.
+      const hooks = instance.host.hooks as {
+        sanitizeForPersistence?: (message: unknown) => never;
+      };
+      hooks.sanitizeForPersistence = () => {
+        throw new Error("disk full");
+      };
+      const done = instance.nextResult();
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequest("r1", "Hi")
+      );
+      expect(await done).toMatchObject({
+        requestId: "r1",
+        status: "error",
+        error: "disk full"
+      });
+      delete hooks.sanitizeForPersistence;
+      expect(sent.filter((frame) => frame.done === true)).toMatchObject([
+        { id: "r1", error: true, outcome: "error", body: "disk full" }
+      ]);
+      // The question stays; no reply was stored.
+      const history = await instance.sessions.session("s1").getHistory();
+      expect(history.map((m) => m.role)).toEqual(["user"]);
+    });
+  });
+
   it("a clear frame empties the transcript", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
