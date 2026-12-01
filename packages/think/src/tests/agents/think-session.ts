@@ -3545,8 +3545,17 @@ export class ThinkTestAgent extends Think {
       }
       return;
     }
+    // A test can keep the recovery's turn from starting until it lets go;
+    // a recovery that arrived (from its schedule) while held is counted.
+    if (this._recoveryTurnGateForTest) {
+      this._recoveryContinuesHeldForTest += 1;
+      await this._recoveryTurnGateForTest;
+    }
     return super._chatRecoveryContinue(data);
   }
+
+  private _recoveryTurnGateForTest: Promise<void> | null = null;
+  private _recoveryContinuesHeldForTest = 0;
 
   override beforeTurn(
     ctx: TurnContext
@@ -5931,6 +5940,13 @@ export class ThinkTestAgent extends Think {
     this._stallAfterChunks = 2;
     this._stallAttemptsRemaining = 1;
     this.chatStreamStallTimeoutMs = 50;
+    // The recovery's turn waits until the run's state after the cut-off has
+    // been read: it may otherwise run, from its own alarm, before the read.
+    let openRecoveryTurn = () => {};
+    this._recoveryContinuesHeldForTest = 0;
+    this._recoveryTurnGateForTest = new Promise<void>((resolve) => {
+      openRecoveryTurn = resolve;
+    });
     try {
       await this.startAgentToolRun("stall then recover", { runId });
       const runs = this["_agentToolRuns"];
@@ -5940,8 +5956,13 @@ export class ThinkTestAgent extends Think {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       const afterCutOff = this._readChildRunStatusForTest(runId);
-      const scheduled = recoveryWorkCountForTest(this, "_chatRecoveryContinue");
-      if (scheduled > 0) {
+      // Still waiting on its schedule, or already taken from it by its own
+      // alarm and held at the gate: either way it was scheduled.
+      const pending = recoveryWorkCountForTest(this, "_chatRecoveryContinue");
+      const scheduled = pending + this._recoveryContinuesHeldForTest;
+      this._recoveryTurnGateForTest = null;
+      openRecoveryTurn();
+      if (pending > 0) {
         await runRecoveryWorkForTest(this, "_chatRecoveryContinue");
       }
       // The recovery attempt settles the run after its turn leaves the queue.
@@ -5957,6 +5978,8 @@ export class ThinkTestAgent extends Think {
         summary: inspection?.summary
       };
     } finally {
+      this._recoveryTurnGateForTest = null;
+      openRecoveryTurn();
       this._stallAfterChunks = null;
       this._stallAttemptsRemaining = null;
       this.chatStreamStallTimeoutMs = 0;
