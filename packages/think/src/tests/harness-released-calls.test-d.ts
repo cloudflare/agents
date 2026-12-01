@@ -12,3 +12,7 @@ declare const agent: Think<Cloudflare.Env>;
 
 // examples/chat-sdk-messenger: a stop with its reason.
 agent.cancelChat("request-id", "the webhook failed");
+
+// The released `inspectAgentToolRun` takes `{ reconcile: false }`: a parent
+// that only wants the stored state asks for it this way.
+void agent.inspectAgentToolRun("run-id", { reconcile: false });

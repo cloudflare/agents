@@ -6882,7 +6882,11 @@ export class Think<
   }
 
   async inspectAgentToolRun(
-    runId: string
+    runId: string,
+    // `reconcile: false` asks for the stored state without sealing a stale
+    // run first. This inspection never seals one (Tasks recovers a run
+    // itself), so both read the same.
+    _options?: { reconcile?: boolean }
   ): Promise<AgentToolRunInspection | null> {
     const inspection = await this.#inspectAgentToolRun(runId);
     // A stop that gave no reason reports none.
