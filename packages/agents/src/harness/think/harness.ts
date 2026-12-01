@@ -3662,7 +3662,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           { streamId: undefined, pendingModel, steps },
           reply,
           (name, part) => answersHere(tools, name, part, built.overrides),
-          maxSteps
+          maxSteps,
+          // A turn that runs is not held by an approved call nobody here
+          // runs (a sibling of the call whose answer continued the reply),
+          // as on Think: the model is called, and the call stays as it is.
+          false
         );
         if (action._tag === "call-model") {
           const chunks: UIMessageChunk[] = [];

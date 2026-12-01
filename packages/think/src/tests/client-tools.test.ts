@@ -5855,6 +5855,107 @@ describe("Think — stop means stop for continuations", () => {
     await closeWS(ws);
   }, 25000);
 
+  /**
+   * A reply with two calls a tab answers, and a continuation whose model
+   * waits before its first chunk: the first answer's continuation is
+   * running, and the tab has its request id from its first frame.
+   */
+  async function runningContinuation() {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    const reply: UIMessage = {
+      id: crypto.randomUUID(),
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-client_action",
+          toolCallId: "tc-first",
+          state: "input-available",
+          input: { action: "test" }
+        },
+        {
+          type: "tool-other_action",
+          toolCallId: "tc-second",
+          state: "approval-responded",
+          input: { action: "test" },
+          approval: { id: "approval-second", approved: true }
+        }
+      ] as UIMessage["parts"]
+    };
+    await agent.persistToolCallMessage([makeUserMessage("first"), reply]);
+    await agent.setSlowStreamMode(true, 10, 2);
+    await agent.holdSlowStreamForTest();
+    const started = new Promise<string>((resolve) => {
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(event.data as string) as {
+          type?: string;
+          id?: string;
+        };
+        // Its first frame to the tab that answered: the offer to follow it
+        // (or, on a host that streams to that tab at once, a chunk).
+        if (
+          (frame.type === MSG_STREAM_RESUMING ||
+            frame.type === MSG_CHAT_RESPONSE) &&
+          typeof frame.id === "string"
+        ) {
+          resolve(frame.id);
+        }
+      });
+    });
+    const sendResult = (toolCallId: string) =>
+      ws.send(
+        JSON.stringify({
+          type: MSG_TOOL_RESULT,
+          toolCallId,
+          toolName: "client_action",
+          output: "result",
+          autoContinue: true
+        })
+      );
+    const bothAnswered = () =>
+      waitUntil(async () => {
+        const messages = (await agent.getMessages()) as UIMessage[];
+        return messages[1].parts.every(
+          (part) => "state" in part && part.state === "output-available"
+        );
+      }, 8000);
+    sendResult("tc-first");
+    const continuationId = await started;
+    // The continuation's turn has begun, and its model waits.
+    await waitUntil(
+      async () => (await agent.continuationTurnCountForTest()) === 1,
+      8000
+    );
+    const stop = async () => {
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_chat_request_cancel",
+          id: continuationId
+        })
+      );
+      await handled(agent, "cf_agent_chat_request_cancel");
+    };
+    return { agent, ws, sendResult, bothAnswered, stop };
+  }
+
+  it("a tab's stop of a running continuation drops the answer that arrived while it ran", async () => {
+    const { agent, ws, sendResult, bothAnswered, stop } =
+      await runningContinuation();
+    // A second answer lands while the continuation runs; then the tab
+    // stops the continuation.
+    sendResult("tc-second");
+    await bothAnswered();
+    await stop();
+    await agent.releaseSlowStreamForTest();
+    await settled(agent);
+
+    // Stop means stop: the second answer does not start a continuation.
+    expect(await agent.continuationTurnCountForTest()).toBe(1);
+    await closeWS(ws);
+  }, 25000);
+
   it("a stopped continuation does not run the result that arrived while it ran", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
