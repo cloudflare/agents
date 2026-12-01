@@ -5653,7 +5653,7 @@ describe("Think — onChatRecovery", () => {
     const agent = async () =>
       (await getAgentByName(env.ThinkTestAgent, room)) as unknown as Agent;
     // After the restart every model call streams slowly; before it, the
-    // first call is rate limited and asked to wait 2 s.
+    // first call is rate limited and asked to wait 4 s.
     await (
       await agent()
     ).keepAcrossResetsForTest({
@@ -5668,7 +5668,7 @@ describe("Think — onChatRecovery", () => {
       inStream: false,
       providerError: {
         statusCode: 429,
-        responseHeaders: { "retry-after": "2" }
+        responseHeaders: { "retry-after": "4" }
       }
     });
     const scheduled: string[] = [];
@@ -5722,17 +5722,40 @@ describe("Think — onChatRecovery", () => {
           }
         })
       );
-      // The retry waits: the status is stored. The isolate restarts.
+      // The retry waits, and the open tab is told so: the status is
+      // stored before it is sent. Then the isolate restarts.
       await vi.waitFor(() => expect(scheduled).toHaveLength(1), {
         timeout: 10_000,
         interval: 10
       });
+      await vi.waitFor(
+        () =>
+          expect(first.frames).toContainEqual(
+            expect.objectContaining({
+              type: "cf_agent_chat_recovering",
+              recovering: true
+            })
+          ),
+        { timeout: 10_000, interval: 10 }
+      );
       await (await agent()).resetIsolateForTest().catch(() => undefined);
       first.ws.close();
 
-      // A returning tab follows the retry once it streams, live.
+      // A returning tab, while the retry still waits, is told it is
+      // recovering: the status survived the restart. It then follows the
+      // retry once it streams, live.
       const back = await openTab();
       back.ws.send(JSON.stringify({ type: "cf_agent_stream_resume_request" }));
+      await vi.waitFor(
+        () =>
+          expect(back.frames).toContainEqual(
+            expect.objectContaining({
+              type: "cf_agent_chat_recovering",
+              recovering: true
+            })
+          ),
+        { timeout: 10_000, interval: 10 }
+      );
       await vi.waitFor(() => expect(back.live).toBeGreaterThanOrEqual(1), {
         timeout: 30_000,
         interval: 20

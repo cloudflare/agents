@@ -7,7 +7,7 @@
  * the tool result it got.
  */
 import type { LanguageModel, UIMessage } from "ai";
-import { parkDecision } from "../../action-ledger";
+import { DECISION_TASK, parkDecision } from "../../action-ledger";
 import { z } from "zod";
 import { action, type Action } from "../../actions";
 import { Think } from "../../think";
@@ -486,6 +486,15 @@ export class ThinkActionsAgent extends Think {
       throw new Error("test: the report was cut off after the write");
     }
     return super._emit(...args);
+  }
+
+  /**
+   * The decision runs still kept. The harness-backed Think keeps a
+   * decision's run until its report has run to the end; Think keeps none
+   * past the approval.
+   */
+  decisionRunsKeptForTest(): number {
+    return this.tasks.peekList({ definition: DECISION_TASK }).length;
   }
 
   /** Ends this object once its writes are stored. */

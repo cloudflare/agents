@@ -1,6 +1,12 @@
 import { env } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
+import { Think } from "../think";
+
+/** The released Think class is the one under test (not the harness-backed). */
+const classThink = !String(
+  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
+).includes("not supported by the harness-backed Think");
 
 /**
  * A durable pause approved after its reply went on to answer: the outcome
@@ -14,6 +20,7 @@ type Actions = {
   approveExecution(executionId: string): Promise<unknown>;
   failReportAsAnsweredOutcomeIsWrittenForTest(): Promise<void>;
   resetStoredForTest(): Promise<void>;
+  decisionRunsKeptForTest(): Promise<number>;
   modelCallsForTest(): Promise<number>;
   storedOutputForTest(toolCallId: string): Promise<unknown>;
   textAfterCallForTest(toolCallId: string): Promise<string[]>;
@@ -41,9 +48,20 @@ describe("a durable pause approved after its reply answered, then a reset", () =
         }),
       { timeout: 10_000, interval: 50 }
     );
+    // On the harness-backed Think the cut-off report is still owed: the
+    // decision's run is kept until its report has run to the end.
+    if (!classThink) {
+      expect(await (await think()).decisionRunsKeptForTest()).toBe(1);
+    }
     await (await think()).resetStoredForTest().catch(() => {});
 
-    // The next isolate replays the report.
+    // The next isolate replays the report, to its end: no run is kept.
+    // Only then is "the model was not asked again" a finding.
+    await vi.waitFor(
+      async () =>
+        expect(await (await think()).decisionRunsKeptForTest()).toBe(0),
+      { timeout: 10_000, interval: 50 }
+    );
     await vi.waitFor(
       async () => expect(await (await think()).idleForTest()).toBe(true),
       { timeout: 10_000, interval: 50 }
