@@ -93,12 +93,21 @@ describe("a durable pause approved while its parking reply is not stored yet", (
         expect(await (await agent()).waitUntilStableForTest()).toBe(true),
       { timeout: 20_000, interval: 100 }
     );
-    await (await agent()).testChat("what now?");
+    // The outcome is in the paused call before the next question...
     await vi.waitFor(
       async () =>
         expect((await outputs(await agent())).dp1).toBe("paused-exec: hello"),
       { timeout: 10_000, interval: 100 }
     );
+    // ...and the model answering that question reads it, not the wait.
+    expect((await (await agent()).testChat("what now?")).done).toBe(true);
+    const prompt = String(
+      ((await (await agent()).getDurablePausePromptsForTest()) as string[]).at(
+        -1
+      )
+    );
+    expect(prompt).toContain("paused-exec: hello");
+    expect(prompt).not.toContain("Once approved");
     expect(await (await agent()).durablePauseRunsKeptForTest()).toBe(1);
   }, 40_000);
 });
