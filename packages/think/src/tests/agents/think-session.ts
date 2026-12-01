@@ -14582,14 +14582,27 @@ export class ThinkProgrammaticTestAgent extends Think {
 
   /** Emulate a reset that cut a submission's terminal report short. */
   async repeatSubmissionReportForTest(submissionId: string): Promise<void> {
-    // The run of a submission on the harness-backed Think is named by its
-    // session too.
+    // Both Thinks run a submission on the agent's Tasks. Its run is named
+    // by the submission id; a harness session that is not on the shared
+    // chat dispatch names it by its session too. Whichever row exists.
     const shell = this as unknown as {
       harness?: { session(): { id: string } };
     };
-    const runId = shell.harness
-      ? JSON.stringify([shell.harness.session().id, submissionId])
-      : submissionId;
+    const candidates = [
+      submissionId,
+      ...(shell.harness
+        ? [JSON.stringify([shell.harness.session().id, submissionId])]
+        : [])
+    ];
+    const runId = candidates.find(
+      (id) =>
+        this.ctx.storage.sql
+          .exec("SELECT 1 FROM cf_agents_task_runs WHERE run_id = ?", id)
+          .toArray().length > 0
+    );
+    if (!runId) {
+      throw new Error(`no run for submission ${submissionId}`);
+    }
     this.ctx.storage.sql.exec(
       "UPDATE cf_agents_task_runs SET notified = NULL WHERE run_id = ?",
       runId
