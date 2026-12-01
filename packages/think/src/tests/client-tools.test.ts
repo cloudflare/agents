@@ -4657,6 +4657,110 @@ describe("resume coordination during pending continuation", () => {
     await closeWS(ws);
   });
 
+  // The test above holds the answer's apply with a latch on the class's
+  // apply queue. This one is the same moment as a tab meets it: the answer
+  // and the resume request sent one after the other.
+  it("tells a tab that answers a tool call and asks to resume in the same breath to wait for the continuation, never that nothing streams", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+
+    const userMsg: UIMessage = {
+      id: "msg-resume-during-apply-user",
+      role: "user",
+      parts: [{ type: "text", text: "hi" }]
+    } as UIMessage;
+    const initialDone = waitForDone(ws, 10000);
+    ws.send(
+      JSON.stringify({
+        type: MSG_CHAT_REQUEST,
+        id: "req-resume-during-apply",
+        init: {
+          method: "POST",
+          body: JSON.stringify({ messages: [userMsg] })
+        }
+      })
+    );
+    await initialDone;
+    await agent.persistToolCallMessage([
+      userMsg,
+      {
+        id: "assistant-resume-during-apply",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-client_action",
+            toolCallId: "tc-resume-during-apply",
+            state: "input-available",
+            input: { action: "test" }
+          }
+        ]
+      } as unknown as UIMessage
+    ]);
+
+    // Every frame the tab gets from here on, in order.
+    const frames: Array<{ type?: string; probeId?: string; id?: string }> = [];
+    ws.addEventListener("message", (event: MessageEvent) => {
+      try {
+        frames.push(JSON.parse(event.data as string));
+      } catch {
+        // Not a protocol frame.
+      }
+    });
+    const answersToProbe = () =>
+      frames.filter((frame) => frame.probeId === "p-apply");
+
+    // The continuation's model is held before its first chunk, so nothing
+    // streams yet when the tab's resume request is handled: it follows the
+    // answer on the same socket, with nothing in between.
+    await agent.setSlowStreamMode(true, 10, 3);
+    await agent.holdSlowStreamForTest();
+    onTestFinished(() => agent.releaseSlowStreamForTest());
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId: "tc-resume-during-apply",
+        toolName: "client_action",
+        output: "done",
+        autoContinue: true
+      })
+    );
+    ws.send(
+      JSON.stringify({ type: MSG_STREAM_RESUME_REQUEST, probeId: "p-apply" })
+    );
+
+    // The probe is told to keep waiting, not that there is nothing to
+    // resume.
+    await vi.waitFor(() => {
+      expect(answersToProbe().map((frame) => frame.type)).toContain(
+        MSG_STREAM_PENDING
+      );
+    });
+    const done = waitForDone(ws, 10000);
+    await agent.releaseSlowStreamForTest();
+    await done;
+    // Then it is offered the continuation's stream: the one it was told to
+    // wait for, when it was told which.
+    const resumeFrames = frames.filter(
+      (frame) =>
+        frame.type === MSG_STREAM_PENDING ||
+        frame.type === MSG_STREAM_RESUMING ||
+        frame.type === MSG_STREAM_RESUME_NONE
+    );
+    expect(resumeFrames.map((frame) => frame.type)).not.toContain(
+      MSG_STREAM_RESUME_NONE
+    );
+    expect(resumeFrames[0]?.type).toBe(MSG_STREAM_PENDING);
+    const offered = resumeFrames.at(-1);
+    expect(offered?.type).toBe(MSG_STREAM_RESUMING);
+    expect(offered?.id).toEqual(expect.any(String));
+    for (const frame of resumeFrames) {
+      if (frame.id !== undefined) expect(frame.id).toBe(offered?.id);
+    }
+    await closeWS(ws);
+  });
+
   it("continues when the initiating connection closes before coalescing finishes", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);

@@ -391,5 +391,14 @@
       "file": "client-tools.test.ts",
       "test": "Think — stop means stop for continuations > a continuation held before its reply starts: a tab that stops it"
     }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "resume coordination during pending continuation > tells a tab that asks to resume while a tool result is still being applied to wait for its continuation",
+    "reason": "holds the answer's apply with a latch on the class's apply queue (`holdNextInteractionApplyForTest`, an override of its protected `_enqueueInteractionApply`) and asserts the exact frames of that window; the successor sends the answer and the resume request back to back and asserts what the tab is told: to wait, never that nothing streams, then the continuation's offer",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "resume coordination during pending continuation > tells a tab that answers a tool call and asks to resume in the same breath to wait for the continuation, never that nothing streams"
+    }
   }
 ]
