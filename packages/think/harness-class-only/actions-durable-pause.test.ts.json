@@ -226,5 +226,14 @@
       "file": "actions-public.test.ts",
       "test": "Think: actions that need a human, through its turns > continues once for a tab's tool result that asks to, beside a rejection that did not"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "a resolved pause continues like any other result > a queued connection-less continuation does not run once every chat was stopped",
+    "reason": "drives the class's connection-less continuation queue by hand (`runConnectionlessAfterStopForTest`); the successor, on harness's public gate (the lead, 01 Dec 12:50 (b)), approves a parked call, holds the continuation the approval starts before its model call, stops every chat, releases it, and asserts the approval still returns its outcome, the action ran once, the call holds its output, and the continuation wrote no answer to that outcome",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > writes nothing from an approval's continuation once every chat was stopped"
+    }
   }
 ]

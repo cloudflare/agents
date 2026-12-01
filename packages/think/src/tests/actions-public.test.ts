@@ -393,6 +393,34 @@ describe("Think: actions that need a human, through its turns", () => {
       ws.close();
     }
   });
+
+  it("writes nothing from an approval's continuation once every chat was stopped", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    // The continuation the approval starts waits before its model call.
+    await think.holdModelForTest();
+    const approved = think.approveExecution(pending.executionId);
+    await vi.waitFor(
+      async () => expect(await think.modelEnteredForTest()).toBe(true),
+      { timeout: 5000, interval: 20 }
+    );
+    await think.abortAllRequests();
+    // The held call does not hear the stop: let it go, then settle.
+    await think.releaseModelForTest();
+    expect(await approved).toEqual({ charged: 5 });
+    await vi.waitFor(async () => expect(await think.idleForTest()).toBe(true), {
+      timeout: 5000,
+      interval: 20
+    });
+    expect(await think.toolStates()).toEqual(["output-available"]);
+    expect(await think.charged()).toBe(1);
+    // The stopped continuation wrote no answer to the outcome, in any message.
+    const texts = (await think.messagesForTest()).flatMap((message) =>
+      message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
+    );
+    for (const text of texts) expect(text).not.toContain('"charged":5');
+  });
 });
 
 describe("Think: a lost connection to the model, through its turns", () => {
