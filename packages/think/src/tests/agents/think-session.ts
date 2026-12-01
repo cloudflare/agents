@@ -2315,10 +2315,28 @@ export class ThinkTestAgent extends Think {
     this.tailsHoldTheirEnd = true;
   }
 
+  /** Resolves once a parent has opened a tail in this isolate. */
+  private tailOpened = false;
+  private onTailOpened: (() => void) | undefined;
+
+  /**
+   * After the next reset, the turn that runs waits before its first model
+   * step until a parent has opened a tail of its run: a test that follows
+   * a child through a reset is attached again before the recovered reply
+   * streams, however slow the parent is.
+   */
+  async waitForTailAfterResetForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:wait-for-tail", true);
+    // Not this isolate's turn: the one after the reset.
+    this.tailOpened = true;
+  }
+
   override async tailAgentToolRun(
     ...args: Parameters<Think["tailAgentToolRun"]>
   ): ReturnType<Think["tailAgentToolRun"]> {
     const stream = await super.tailAgentToolRun(...args);
+    this.tailOpened = true;
+    this.onTailOpened?.();
     if (!this.tailsHoldTheirEnd) return stream;
     return stream.pipeThrough(
       new TransformStream({ flush: () => new Promise<void>(() => {}) })
@@ -2348,6 +2366,38 @@ export class ThinkTestAgent extends Think {
       throw new Error("test: the child cannot be asked now");
     }
     return super.inspectAgentToolRun(...args);
+  }
+
+  // Compaction a test keeps across resets: every turn's history collapses
+  // to one summary once it holds two messages. Counted in storage.
+  override configureSession(session: ThinkSession): ThinkSession {
+    if (this.ctx.storage.kv.get<boolean>("test:compaction") !== true) {
+      return session;
+    }
+    session
+      .onCompaction(async (messages) => {
+        if (messages.length < 2) return null;
+        this.ctx.storage.kv.put(
+          "test:compactions",
+          (this.ctx.storage.kv.get<number>("test:compactions") ?? 0) + 1
+        );
+        return {
+          summary: "compacted-summary",
+          fromMessageId: messages[0].id,
+          toMessageId: messages[messages.length - 1].id
+        };
+      })
+      .compactAfter(1);
+    return session;
+  }
+
+  /** From now on, across resets: compaction as `configureSession` sets it. */
+  async compactAcrossResetsForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:compaction", true);
+  }
+
+  async compactionsForTest(): Promise<number> {
+    return this.ctx.storage.kv.get<number>("test:compactions") ?? 0;
   }
 
   // A test that resets the isolate can leave its config in storage: the
@@ -2435,7 +2485,10 @@ export class ThinkTestAgent extends Think {
       streamId: ctx.streamId,
       calledAt: Date.now()
     });
-    if (this._recoveryHookForTest === "throw") {
+    if (
+      this._recoveryHookForTest === "throw" ||
+      this.ctx.storage.kv.get<boolean>("test:recovery-throws") === true
+    ) {
       throw new Error("recovery hook boom");
     }
     if (this._recoveryHookForTest === "throw-sql") {
@@ -3425,6 +3478,8 @@ export class ThinkTestAgent extends Think {
   private _stepConfigOverride: StepConfig | null = null;
   private _beforeStepAsyncDelayMs = 0;
   private _beforeStepGate: Promise<void> | null = null;
+  /** Called when a turn parks in the armed `beforeStep` gate. */
+  private _onBeforeStepEntered: (() => void) | undefined;
   private _releaseBeforeStepGate: (() => void) | null = null;
   private _beforeStepGateEntered = false;
   private _lastModelCallSettings: CapturedModelCallSettings | null = null;
@@ -4179,7 +4234,16 @@ export class ThinkTestAgent extends Think {
     }
     if (this._beforeStepGate) {
       this._beforeStepGateEntered = true;
+      this._onBeforeStepEntered?.();
       await this._beforeStepGate;
+    }
+    if (this.ctx.storage.kv.get<boolean>("test:wait-for-tail") === true) {
+      if (!this.tailOpened) {
+        await new Promise<void>((resolve) => {
+          this.onTailOpened = resolve;
+        });
+      }
+      this.ctx.storage.kv.delete("test:wait-for-tail");
     }
     if (this._stepConfigOverride) return this._stepConfigOverride;
   }
@@ -4211,6 +4275,44 @@ export class ThinkTestAgent extends Think {
   /** Whether a turn is currently parked inside the armed `beforeStep` gate. */
   async hasEnteredBeforeStepForTest(): Promise<boolean> {
     return this._beforeStepGateEntered;
+  }
+
+  /**
+   * One `saveMessages` turn stopped through its public `signal`: before it
+   * starts, or once its message is stored (parked before its model step).
+   * Its status, and how many messages the chat holds after it.
+   */
+  async saveMessagesStoppedForTest(
+    when: "before" | "after-store"
+  ): Promise<{ status: string; stored: number }> {
+    const controller = new AbortController();
+    if (when === "before") controller.abort(new Error("stopped before"));
+    else await this.holdBeforeStepForTest();
+    const turn = this.saveMessages(
+      [
+        {
+          id: crypto.randomUUID(),
+          role: "user",
+          parts: [{ type: "text", text: "Stop me" }]
+        }
+      ],
+      { signal: controller.signal }
+    );
+    if (when === "after-store") {
+      if (!this._beforeStepGateEntered) {
+        await new Promise<void>((resolve) => {
+          this._onBeforeStepEntered = resolve;
+        });
+      }
+      this._onBeforeStepEntered = undefined;
+      controller.abort(new Error("stopped after the message was stored"));
+      await this.releaseBeforeStepForTest();
+    }
+    const result = await turn;
+    return {
+      status: result.status,
+      stored: (await this.getMessages()).length
+    };
   }
 
   /** Release the parked turn (and disarm the gate for later steps). */
@@ -5350,6 +5452,11 @@ export class ThinkTestAgent extends Think {
   /** What onChatRecovery answers from now on, across resets. */
   async answerRecoveryForTest(answer: ChatRecoveryOptions): Promise<void> {
     this.ctx.storage.kv.put(RECOVERY_ANSWER_KEY, answer);
+  }
+
+  /** From now on, across resets: onChatRecovery throws an app error. */
+  async throwInRecoveryAcrossResetsForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:recovery-throws", true);
   }
 
   /** The next turn stashes `data` in its beforeTurn. */
@@ -8836,6 +8943,9 @@ export class ThinkAgentToolParent extends Agent {
     ) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
+    // The recovered reply waits until this parent has attached again, so
+    // none of it is stored before the tail that forwards it is open.
+    await child.waitForTailAfterResetForTest();
     await child.resetIsolateForTest().catch(() => {});
     const result = await running;
     const fresh = await this.subAgent(ThinkTestAgent, runId);
@@ -16727,6 +16837,13 @@ export class ThinkRecoveryTestAgent extends Think {
    * The next write of an assistant message to the transcript fails, once:
    * the storage refuses it, as a full or failing disk does.
    */
+  /** `classifyChatError` gives every error `classification`. */
+  async classifyEveryErrorAsForTest(
+    classification: "transient" | "fatal"
+  ): Promise<void> {
+    this.classifyChatError = () => classification;
+  }
+
   async failNextAssistantPersistForTest(): Promise<void> {
     const sql = this.ctx.storage.sql;
     const exec = sql.exec.bind(sql);

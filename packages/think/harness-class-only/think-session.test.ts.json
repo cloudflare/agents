@@ -1282,5 +1282,224 @@
       "file": "think-session.test.ts",
       "test": "Think — onChatRecovery > tells a tab that connects while a retry waits that the turn is recovering, and a later tab nothing once it ended (#1620)"
     }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > seals an incident after the no-progress window even below the attempt cap (#1637)",
+    "reason": "drives the class's recovery engine by hand (`_chatRecoveryEngine` and its incident record); the successor resets a real turn that makes no progress, with `maxAttempts: 50` and `noProgressTimeoutMs: 300`, and asserts the turn is sealed once the window passes, below the cap",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > seals a turn whose resets bring no progress once the no-progress window passes"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > honors a custom noProgressTimeoutMs override",
+    "reason": "reads the class's recovery engine's window (`_chatRecoveryEngine`); the successor sets `noProgressTimeoutMs: 300` on a real turn and asserts it is sealed once that window passes",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > seals a turn whose resets bring no progress once the no-progress window passes"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > honors Retry-After '600' on a rate limit (inStream: true)",
+    "reason": "reads the delay the class's recovery engine scheduled (`_chatRecoveryEngine`, `latestRecoveryAttemptForTest`) to check that a Retry-After of 600 s is capped at 60 s. No public event or API carries the delay: `chat:recovery:scheduled` is `{ incidentId, requestId, attempt, maxAttempts, recoveryKind }` (docs/agents/observability.md:166), and the docs say nothing on the cap (`git grep -i retry-after docs/think docs/agents` finds only models-pi-ai.md:334). An app could see the cap only by waiting 60 s. Both hosts take the delay from the shared `chatRecoveryBackoffSeconds` (the class through recovery-route.ts:359, the harness-backed Think through chat-host.ts:1808), whose cap of 60 s is held by its unit test (agents' recovery-engine.test.ts:2380, `chatRecoveryBackoffSeconds(1, 600)` is 60). That the provider's wait is honoured is held by chat-recovery-public 'waits the provider's Retry-After before it tries a rate_limit error again (inStream: true)'.",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > credits forwarding a sub-agent's stream as parent forward progress (N9)",
+    "reason": "drives the class's recovery engine by hand (`_chatRecoveryEngine` and its progress marker) to check whether a parent awaiting a sub-agent is credited with the sub-agent's forwarded stream. On Think that state cannot arise through a public path: a parent reset reports the agent-tool call interrupted and the turn answers (measured: `tool-echo` output-error, then the answer; think@0.24.0 has no tool `recovery` option); the harness-backed Think's form (a tool with `recovery: \"rerun\"`, Think's at the flip) is pinned by agent-tools 'is not given up while the child streams: its forwarded chunks are progress', skipped on the class",
+    "ruledOut": "V1 (Matt): a tool cut off by a reset is reported interrupted unless it is marked safe to repeat (H11-DIFF §3); rv-2's ruling, 1 Dec"
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > does NOT credit a silent/hung sub-agent, so the parent still exhausts (N9)",
+    "reason": "drives the class's recovery engine by hand (`_chatRecoveryEngine` and its progress marker) to check whether a parent awaiting a sub-agent is credited with the sub-agent's forwarded stream. On Think that state cannot arise through a public path: a parent reset reports the agent-tool call interrupted and the turn answers (measured: `tool-echo` output-error, then the answer; think@0.24.0 has no tool `recovery` option); the harness-backed Think's form (a tool with `recovery: \"rerun\"`, Think's at the flip) is pinned by agent-tools 'is given up within its budget when the child is silent', skipped on the class",
+    "ruledOut": "V1 (Matt): a tool cut off by a reset is reported interrupted unless it is marked safe to repeat (H11-DIFF §3); rv-2's ruling, 1 Dec"
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > backs off and stops retrying a transient error that fails fast",
+    "reason": "reads the delays the class's recovery engine scheduled (`collectTransientBackoffForTest`: its scheduled recovery work and `cf:chat-recovery:incident:` keys) over 10 retries. Both hosts take each delay from the shared `chatRecoveryBackoffSeconds` (the class through recovery-route.ts:359, the harness-backed Think through chat-host.ts:1808), whose doubling, 30 s cap and upper-half jitter are held by its unit test (agents' recovery-engine.test.ts:2366, 'transient recovery backoff > doubles per retry, capped at 30s, jittered within the upper half'). No public event or API carries the delay: `chat:recovery:scheduled` is `{ incidentId, requestId, attempt, maxAttempts, recoveryKind }` (docs/agents/observability.md:166), and an app could see the later steps only by waiting minutes. That a transient error is tried again after the backoff's first step is held by chat-recovery-public 'tries a tab's turn again after a transient error, once, after the backoff's first step'.",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > leaves the incident to the attempt a failed recovery schedules",
+    "reason": "reads the class's recovery engine's own records (`collectTransientBackoffForTest`: the delays, whether each attempt joined the incident's key, and the incident's statuses). Which attempt holds the incident is the class's bookkeeping, with no public form; on the harness-backed Think the retries live on the turn's run. Both hosts take each delay from the shared `chatRecoveryBackoffSeconds` (the class through recovery-route.ts:359, the harness-backed Think through chat-host.ts:1808), whose doubling, 30 s cap and upper-half jitter are held by its unit test (agents' recovery-engine.test.ts:2366, 'transient recovery backoff > doubles per retry, capped at 30s, jittered within the upper half'). No public event or API carries the delay: `chat:recovery:scheduled` is `{ incidentId, requestId, attempt, maxAttempts, recoveryKind }` (docs/agents/observability.md:166), and an app could see the later steps only by waiting minutes. That a transient error is tried again after the backoff's first step is held by chat-recovery-public 'tries a tab's turn again after a transient error, once, after the backoff's first step'.",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > does not run a backed-off recovery the user cancelled",
+    "reason": "drives the class's recovery engine by hand (`testCancelDuringBackoffForTest`: it cancels through the class's own incident record and reads it back from the `cf:chat-recovery:incident:` keys); the successor stops a real turn over a tab's cancel frame while its retry waits out a provider's Retry-After, and asserts no retry runs, the reply keeps what streamed. The documented `chat:recovery:skipped` with reason `user_cancelled` is its own test beside it, which fails on the harness-backed Think until G18-1 (harness's)",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — error handling > runs no retry a tab stopped while it waited, and keeps what streamed"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > recovers an interrupted recovery continuation into the message it continues, however often (#2780)",
+    "reason": "drives the class's stream recovery by hand (`testRecoverContinuationStreamForTest`: the class's resumable stream table and its continuation record, `basePartCount`); the successor cuts a real reply with a reset, lets the recovery's continuation stream, cuts that with a second reset, and asserts one assistant message holding the reply from its first piece to its last",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — error handling > keeps a reply whose recovery continuation a second reset cut off as one message (#2780)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > replays a terminal error to a reconnecting client (hydration)",
+    "reason": "calls the class's response hook by hand (`fireResponseHookForTest`: `_fireResponseHook`) and reads its terminal record (`getPendingChatTerminalForTest`); the successor runs a real turn that fails, then a tab that reconnects and resumes as useChat does is told the error, and no tab is told it again once a later turn completes",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "the terminal a reconnecting tab is told > tells a tab that reconnects after a turn failed, and stops once a later turn completes"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > replays a pre-stream error to a reconnecting client (hydration)",
+    "reason": "simulates a pre-stream failure inside the class's chat protocol (`simulatePreStreamChatFailureForTest`: `_chatProtocol`) and reads its terminal record; the successor's model call fails before its stream opens in a real turn, and a tab that reconnects and resumes is told the error",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatRecovery > tells a tab that reconnects after a turn failed before it streamed"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > STILL seals a dead SERVER-tool orphan on no-progress (the pending-interaction exemption is client-only)",
+    "reason": "sets the class's request context by hand (`setRequestContextForTest`: `lastBody`, `lastClientTools`) and drives its recovery engine (`beginIncidentForTest`) across a controlled clock. The rule it checks, that a server tool's unanswered call is not an interaction anyone waits on, is held by the successor on both hosts; the no-progress seal itself by chat-recovery-public 'seals a turn whose resets bring no progress once the no-progress window passes'",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — waitUntilStable > does not wait on a stored unanswered call to a server tool: nothing will answer it"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — waitUntilStable > does NOT report pending for a dead SERVER-tool input-available in the accumulator",
+    "reason": "writes the class's in-memory streaming message by hand (`setStreamingAssistantForTest`) after setting its request context (`lastBody`); the harness-backed Think has no such accumulator (a running reply's parts are its run's). The successor holds the same rule for a stored call: a server tool's unanswered call is not waited on",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — waitUntilStable > does not wait on a stored unanswered call to a server tool: nothing will answer it"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — waitUntilStable > stops reporting pending once the accumulator's client-tool part resolves",
+    "reason": "writes the class's in-memory streaming message by hand (`setStreamingAssistantForTest`) after setting its request context (`lastBody`); the successor answers a real client tool's call while its reply still streams, and the answer is applied and the reply continued, so nothing is left waiting on it",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — auto-continuation > applies a client tool result that arrives mid-stream over the WebSocket (#1649)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > recovers a chat turn's fiber row an older version left",
+    "reason": "writes the class's stream table and an older version's fiber row by hand (`insertInterruptedStream`, `insertLegacyChatFiberForTest`) and runs the class's fiber recovery (`triggerFiberRecovery`). think@0.24.0 still reads those rows (`_hasRecoverableChatTurn` on `cf_agents_runs`); the successor leaves a chat turn as the release left it, kept as a fiber run, ends the isolate, and asserts the question is answered once, onChatRecovery is handed the stash, and the request its tab names ends",
+    "successor": {
+      "file": "upgrade-chat-turn.test.ts",
+      "test": "Think upgraded over a chat turn a release left running, at the root > answers the question once, hands onChatRecovery the stash, and ends the request its tab names (kept as a fiber run)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > stops a recovery the user cancels while its continuation streams",
+    "reason": "cancels through the class's recovery engine by hand (`testCancelDuringRunningRecoveryForTest`) and reads its incident record (`cf:chat-recovery:incident:` keys); the successor cuts a real reply with a reset, lets the recovery's continuation stream to a tab that comes back, has that tab cancel the request, and asserts nothing runs any more and the reply never reaches its end. The incident's `skipped`/`user_cancelled` is the documented event's, held for a stop in the backoff by 'reports a retry a tab stopped while it waited as skipped by the user, not given up' (G18-1 on the harness)",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — error handling > stops a recovery's continuation a tab cancels as it streams, and runs nothing more"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > frees the lane at once for a stop that lands before the cut-off turn's run starts its backoff",
+    "reason": "stops through the class's own hook at the moment its run starts the backoff (`testStopAsBackoffStartsForTest`) and reads the class's run rows and incident record (`openChatTurnRunsForTest`, `recoveryOutcomesForTest`); the successor stops a real turn over a tab's cancel while its retry waits out a 60 s Retry-After, and asserts the next question is answered at once, not after the wait",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — error handling > answers the next question at once after a tab stopped a retry waiting 60 s"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > schedules chained continuations with stable submission identity root-1",
+    "reason": "seeds a running submission, an interrupted stream and a continuation fiber in the class's shape (`seedRunningSubmissionForTest`, `insertInterruptedStream`, `insertInterruptedFiber`) and reads the class's scheduled recovery payload; the successor submits real messages, cuts the reply with a reset and the recovery's continuation with a second one, and asserts the submission completes under its own id with one assistant message holding the whole reply",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatRecovery > completes a submission whose reply and then its recovery's continuation resets cut off, as that submission"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > schedules chained continuations with stable submission identity stable-submission",
+    "reason": "seeds a running submission, an interrupted stream and a continuation fiber in the class's shape (`seedRunningSubmissionForTest`, `insertInterruptedStream`, `insertInterruptedFiber`) and reads the class's scheduled recovery payload; the successor submits real messages, cuts the reply with a reset and the recovery's continuation with a second one, and asserts the submission completes under its own id with one assistant message holding the whole reply",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatRecovery > completes a submission whose reply and then its recovery's continuation resets cut off, as that submission"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — saveMessages with external AbortSignal > a turn stopped after its messages are stored clears the terminal record of an earlier failure (#1645)",
+    "reason": "writes the class's terminal record by hand (`cf:chat:last-terminal`) and runs the class's private programmatic turn (`_runProgrammaticMessagesTurn` with `onMessagesApplied`); the successor fails a real turn, stops a `saveMessages` turn through its public `signal` after its message is stored, and asserts what a tab that reconnects and resumes is told",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — saveMessages with external AbortSignal > tells a reconnecting tab nothing of an earlier failure once a stopped turn stored its message (#1645)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — saveMessages with external AbortSignal > a turn stopped before it starts leaves the terminal record of an earlier failure",
+    "reason": "writes the class's terminal record by hand (`cf:chat:last-terminal`) and runs the class's private programmatic turn (`_runProgrammaticMessagesTurn` with `onMessagesApplied`); the successor fails a real turn, stops a `saveMessages` turn through its public `signal` before it starts, and asserts what a tab that reconnects and resumes is told",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — saveMessages with external AbortSignal > still tells a reconnecting tab of an earlier failure after a turn stopped before it started"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think request context from an earlier release > is read on a cold start, carried into the session value once, and the old keys deleted",
+    "reason": "seeds the release's keys through the class's own config table helper (`seedLegacyRequestContextForTest`) and reads the class's session value (`requestContextStateForTest`); the successor writes think@0.24.0's `lastClientTools` and `lastBody` into `think_config`, restarts the isolate, and asserts a turn the server starts runs with that body and those client tools, and the old keys are gone",
+    "successor": {
+      "file": "upgrade-request-context.test.ts",
+      "test": "Think upgraded over the request context a release kept > runs a server turn with the tab's client tools and body, and deletes the old keys"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > keeps a post-stream persist failure terminal under a transient classifier",
+    "reason": "drives a post-stream persist failure through the class's stream table and reads its stream states (`testPostStreamPersistFailureForTest`: `cf_agents_streams`); the successor runs a real turn over a tab whose final save the storage refuses, with classifyChatError calling every error transient, and asserts the tab's done frame is an error, nothing runs any more, and no recovery is scheduled",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — error handling > ends a turn whose final save fails in an error, and tries nothing again, though every error is classified transient"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > keeps a recovered partial with no recorded parent on the latest leaf",
+    "reason": "writes the class's stream table and a fiber snapshot with no parent message (`insertInterruptedStream`, `insertInterruptedFiber`) and runs the class's scheduled continuation by hand; 'no recorded parent' is a field of the class's stream rows, which the harness-backed Think does not have. What a user sees, the reply a reset cut off kept right after its question and continued there as one message, is held by the successor through a real reset on both configs",
+    "successor": {
+      "file": "one-reply.test.ts",
+      "test": "one reply is one assistant message, streamed as it is stored > a reply a reset cut off is continued in the message the tab was first told, and a returning tab is replayed that message"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > detects forward progress even after compaction collapses the transcript (#1628)",
+    "reason": "drives the class's recovery engine by hand (`beginIncidentForTest`, `bumpRecoveryProgressForTest`, `dropAssistantMessagesForTest`) on a controlled clock; the successor keeps compaction on across resets (every turn's history collapses to one summary), resets a real reply four times past `maxAttempts: 2`, each once it has streamed more, and asserts the recovery completes and is never given up, and that compaction ran",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatRecovery > keeps recovering a reply whose resets each bring progress while compaction collapses the transcript (#1628)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > still marks the recovered submission terminal when an application error terminalizes the turn",
+    "reason": "drives the class's recovery callback by hand (`testRecoveryCallbackError`: `_chatRecoveryEngine` with a seeded running submission). Its public form is the successor: a real submission, a real reset mid-reply, and an onChatRecovery that throws an application error; the submission ends `error`. The successor runs on the harness-backed Think only (`it.skipIf(classThink)`): through that public path the Think class and think@0.24.0 leave the submission `running` for good (verify, deployed, RUNTIME-FACTS.md), a Think bug by its docs (programmatic-submissions.md:184-186). The lead's ruling, 1 Dec: exception (i), the harness-backed Think keeps `error`",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatRecovery > ends a submission in an error when onChatRecovery throws an application error after a reset"
+    }
   }
 ]

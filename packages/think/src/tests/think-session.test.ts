@@ -1,8 +1,10 @@
 import { env, exports } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
 import type { UIMessage } from "ai";
 import { subscribe } from "agents/observability";
+import { Think } from "../think";
 import type {
   ThinkTestAgent,
   ThinkPropsTestAgent,
@@ -32,6 +34,21 @@ import type { ChatResponseResult, SaveMessagesResult } from "../think";
 const MSG_CHAT_MESSAGES = "cf_agent_chat_messages";
 const MSG_CHAT_CLEAR = "cf_agent_chat_clear";
 const MSG_CHAT_RESPONSE = "cf_agent_use_chat_response";
+
+/** The released Think class is the one under test (not the harness-backed). */
+const classThink = !String(
+  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
+).includes("not supported by the harness-backed Think");
+
+/** The text of the last assistant message. */
+function assistantText(messages: UIMessage[]): string {
+  const last = messages
+    .filter((message) => message.role === "assistant")
+    .at(-1);
+  return (last?.parts ?? [])
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("");
+}
 
 async function freshAgent(name: string) {
   return getAgentByName(
@@ -848,6 +865,132 @@ describe("Think — error handling", () => {
     });
   });
 
+  // Public successor of #2780: the recovery's continuation is itself cut
+  // off by a reset, and recovered again.
+  it("keeps a reply whose recovery continuation a second reset cut off as one message (#2780)", async () => {
+    const room = `continuation-twice-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkTestAgent, room);
+    // A slow model, kept across resets: each call streams the six pieces.
+    await (
+      (await agent()) as unknown as {
+        keepAcrossResetsForTest(options: {
+          chunks: string[];
+          delayMs: number;
+          config: { maxAttempts?: number };
+        }): Promise<void>;
+      }
+    ).keepAcrossResetsForTest({
+      chunks: ["one ", "two ", "three ", "four ", "five ", "six "],
+      delayMs: 150,
+      config: { maxAttempts: 5 }
+    });
+    type Frame = { type?: string; body?: string; done?: boolean; id?: string };
+    /** A tab: its frames, and a wait for the next one that matches. */
+    async function openTab() {
+      const ws = await connectThinkTestAgentWS(room);
+      const frames: Frame[] = [];
+      let wake: (() => void) | undefined;
+      ws.addEventListener("message", (event) => {
+        frames.push(JSON.parse(String(event.data)) as Frame);
+        wake?.();
+      });
+      let read = 0;
+      return {
+        ws,
+        frames,
+        async next(match: (frame: Frame) => boolean): Promise<Frame> {
+          for (;;) {
+            while (read < frames.length) {
+              const frame = frames[read++];
+              if (frame && match(frame)) return frame;
+            }
+            await new Promise<void>((resolve) => {
+              wake = resolve;
+            });
+          }
+        }
+      };
+    }
+    const delta = (frame: Frame) =>
+      frame.type === "cf_agent_use_chat_response" &&
+      typeof frame.body === "string" &&
+      frame.body.includes('"text-delta"');
+    const reset = async () =>
+      (await agent()).resetIsolateForTest().catch(() => undefined);
+    /** A tab that comes back, takes the offered stream, and reads 2 pieces. */
+    async function comeBack(): Promise<Awaited<ReturnType<typeof openTab>>> {
+      const back = await openTab();
+      back.ws.send(JSON.stringify({ type: "cf_agent_stream_resume_request" }));
+      const offer = await back.next(
+        (frame) => frame.type === "cf_agent_stream_resuming"
+      );
+      back.ws.send(
+        JSON.stringify({ type: "cf_agent_stream_resume_ack", id: offer.id })
+      );
+      return back;
+    }
+
+    const first = await openTab();
+    first.ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: "req-twice",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "u-twice",
+                role: "user",
+                parts: [{ type: "text", text: "count" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    await first.next(delta);
+    await first.next(delta);
+    await reset();
+    first.ws.close();
+
+    // The recovery's continuation streams; a second reset cuts it off.
+    const second = await comeBack();
+    const replayed = second.frames.length;
+    await second.next(
+      (frame) => delta(frame) && second.frames.indexOf(frame) >= replayed
+    );
+    await reset();
+    second.ws.close();
+
+    // Recovered again, the reply ends.
+    await vi.waitFor(
+      async () =>
+        expect(
+          assistantText((await (await agent()).getMessages()) as UIMessage[])
+        ).toMatch(/six $/),
+      { timeout: 30_000, interval: 100 }
+    );
+    expect(
+      await (
+        (await agent()) as unknown as {
+          stableWithinForTest(timeout: number): Promise<boolean>;
+        }
+      ).stableWithinForTest(10_000)
+    ).toBe(true);
+
+    const messages = (await (await agent()).getMessages()) as UIMessage[];
+    // One user message and ONE assistant message: the continuations were
+    // written into the reply they continue.
+    expect(messages.map((message) => message.role)).toEqual([
+      "user",
+      "assistant"
+    ]);
+    const text = assistantText(messages);
+    expect(text.startsWith("one ")).toBe(true);
+    expect(text.endsWith("six ")).toBe(true);
+  }, 60_000);
+
   it("recovers an interrupted recovery continuation into the message it continues, however often (#2780)", async () => {
     const agent = await freshAgent(
       `continuation-orphan-${crypto.randomUUID()}`
@@ -1139,6 +1282,74 @@ describe("Think — error handling", () => {
     expect(result.incidentStatuses).not.toContain("failed");
   });
 
+  // Public successor of the test below: a real turn whose final save fails
+  // while classifyChatError calls every error transient.
+  it("ends a turn whose final save fails in an error, and tries nothing again, though every error is classified transient", async () => {
+    const room = `final-save-transient-${crypto.randomUUID()}`;
+    type Agent = {
+      classifyEveryErrorAsForTest(classification: "transient"): Promise<void>;
+      failNextAssistantPersistForTest(): Promise<void>;
+      waitUntilStableForTest(timeout?: number): Promise<boolean>;
+    };
+    const agent = (await getAgentByName(
+      env.ThinkRecoveryTestAgent,
+      room
+    )) as unknown as Agent;
+    await agent.classifyEveryErrorAsForTest("transient");
+    await agent.failNextAssistantPersistForTest();
+    const types: string[] = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.name === room && event.type.startsWith("chat:recovery:")) {
+        types.push(event.type);
+      }
+    });
+    try {
+      const res = await exports.default.fetch(
+        `http://example.com/agents/think-recovery-test-agent/${room}`,
+        { headers: { Upgrade: "websocket" } }
+      );
+      const ws = res.webSocket as WebSocket;
+      ws.accept();
+      const done = new Promise<{ error?: boolean }>((resolve) => {
+        ws.addEventListener("message", (event) => {
+          const frame = JSON.parse(String(event.data)) as {
+            type?: string;
+            done?: boolean;
+            error?: boolean;
+          };
+          if (frame.type === "cf_agent_use_chat_response" && frame.done) {
+            resolve(frame);
+          }
+        });
+      });
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: "req-final-save",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "u-final-save",
+                  role: "user",
+                  parts: [{ type: "text", text: "hello" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      expect((await done).error).toBe(true);
+      ws.close();
+      expect(await agent.waitUntilStableForTest(5_000)).toBe(true);
+      // The failure is the storage's, not the model's: nothing recovers it.
+      expect(types).not.toContain("chat:recovery:scheduled");
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("keeps a post-stream persist failure terminal under a transient classifier", async () => {
     const agent = await freshAgent(`transient-persist-${crypto.randomUUID()}`);
     const result = await agent.testPostStreamPersistFailureForTest();
@@ -1383,6 +1594,134 @@ describe("Think — error handling", () => {
     expect(result.finalText).toBe(result.textBeforeCancel);
   });
 
+  /**
+   * A real turn whose model streams, then fails with a rate limit that asks
+   * for 2 s; a tab stops it while the retry waits. The `chat:recovery:*`
+   * events seen, the text before the stop and after, and the model's calls.
+   */
+  async function stopWhileRetryWaits(room: string, retryAfter = "2") {
+    const agent = await freshAgent(room);
+    const events: Array<{ type: string; reason?: unknown }> = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.name !== room || !event.type.startsWith("chat:recovery:")) {
+        return;
+      }
+      events.push({
+        type: event.type,
+        reason: (event.payload as { reason?: unknown }).reason
+      });
+    });
+    const ws = await connectThinkTestAgentWS(room);
+    try {
+      await (
+        agent as unknown as {
+          armClassifiedErrorForTest(options: {
+            classification: "rate_limit";
+            inStream: boolean;
+            providerError: {
+              statusCode: number;
+              responseHeaders: Record<string, string>;
+            };
+          }): Promise<void>;
+        }
+      ).armClassifiedErrorForTest({
+        classification: "rate_limit",
+        inStream: true,
+        providerError: {
+          statusCode: 429,
+          responseHeaders: { "retry-after": retryAfter }
+        }
+      });
+      const requestId = crypto.randomUUID();
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: requestId,
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: crypto.randomUUID(),
+                  role: "user",
+                  parts: [{ type: "text", text: "hello" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      await vi.waitFor(
+        () =>
+          expect(events.map((event) => event.type)).toContain(
+            "chat:recovery:scheduled"
+          ),
+        { timeout: 5_000, interval: 10 }
+      );
+      const before = assistantText((await agent.getMessages()) as UIMessage[]);
+      ws.send(
+        JSON.stringify({ type: "cf_agent_chat_request_cancel", id: requestId })
+      );
+      // Nothing runs any more (past the 2 s a short retry would wait).
+      expect(await agent.stableWithinForTest(5_000)).toBe(true);
+      return {
+        agent,
+        events,
+        before,
+        after: assistantText((await agent.getMessages()) as UIMessage[]),
+        calls: await agent.classifiedErrorModelCallsForTest()
+      };
+    } finally {
+      ws.close();
+      unsubscribe();
+    }
+  }
+
+  // Public successor of "does not run a backed-off recovery the user
+  // cancelled": a tab stops the turn while its retry waits.
+  it("runs no retry a tab stopped while it waited, and keeps what streamed", async () => {
+    const { before, after, calls } = await stopWhileRetryWaits(
+      `stop-in-backoff-${crypto.randomUUID()}`
+    );
+    expect(calls).toBe(1);
+    expect(after).toBe(before);
+  }, 30_000);
+
+  // Public successor of "frees the lane at once for a stop that lands
+  // before the cut-off turn's run starts its backoff": the provider asks
+  // for 60 s, and the stop frees the chat for the next question at once.
+  it("answers the next question at once after a tab stopped a retry waiting 60 s", async () => {
+    const room = `stop-frees-lane-${crypto.randomUUID()}`;
+    const { agent, calls } = await stopWhileRetryWaits(room, "60");
+    expect(calls).toBe(1);
+    // Well inside the 60 s the retry would have held the chat.
+    const started = Date.now();
+    const next = await agent.testChat("and now?");
+    expect(next.error).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(await agent.classifiedErrorModelCallsForTest()).toBe(2);
+  }, 30_000);
+
+  // Of "records the stop, not a give-up, ...": the documented event for a
+  // recovery the user stopped. Fails on the harness-backed Think until
+  // harness's fix (G18-1): it reports no recovery outcome for this stop.
+  it("reports a retry a tab stopped while it waited as skipped by the user, not given up", async () => {
+    const { events } = await stopWhileRetryWaits(
+      `stop-in-backoff-event-${crypto.randomUUID()}`
+    );
+    await vi.waitFor(
+      () =>
+        expect(events).toContainEqual({
+          type: "chat:recovery:skipped",
+          reason: "user_cancelled"
+        }),
+      { timeout: 5_000, interval: 10 }
+    );
+    expect(events.map((event) => event.type)).not.toContain(
+      "chat:recovery:exhausted"
+    );
+  }, 30_000);
+
   it("frees the lane at once for a stop that lands before the cut-off turn's run starts its backoff", async () => {
     const agent = await freshAgent(
       `transient-cancel-window-${crypto.randomUUID()}`
@@ -1404,6 +1743,110 @@ describe("Think — error handling", () => {
       { status: "skipped", reason: "user_cancelled" }
     ]);
   }, 30_000);
+
+  // Public successor of "stops a recovery the user cancels while its
+  // continuation streams": a reset cuts a reply, and a tab stops the
+  // recovery's continuation as it streams.
+  it("stops a recovery's continuation a tab cancels as it streams, and runs nothing more", async () => {
+    const room = `stop-continuation-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkTestAgent, room);
+    await (
+      (await agent()) as unknown as {
+        keepAcrossResetsForTest(options: {
+          chunks: string[];
+          delayMs: number;
+          config: { maxAttempts?: number };
+        }): Promise<void>;
+      }
+    ).keepAcrossResetsForTest({
+      chunks: Array.from({ length: 20 }, (_, k) => `w${k} `),
+      delayMs: 150,
+      config: { maxAttempts: 5 }
+    });
+    /** A tab, counting the text pieces it is streamed. */
+    async function openTab() {
+      const ws = await connectThinkTestAgentWS(room);
+      const tab = { ws, deltas: 0, offered: false };
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as {
+          type?: string;
+          id?: string;
+          body?: string;
+        };
+        if (frame.type === "cf_agent_stream_resuming") {
+          tab.offered = true;
+          ws.send(
+            JSON.stringify({ type: "cf_agent_stream_resume_ack", id: frame.id })
+          );
+        }
+        if (frame.body?.includes('"text-delta"')) tab.deltas++;
+      });
+      return tab;
+    }
+    const first = await openTab();
+    first.ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: "req-stop-continuation",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "u-stop-continuation",
+                role: "user",
+                parts: [{ type: "text", text: "count" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    await vi.waitFor(() => expect(first.deltas).toBeGreaterThanOrEqual(2), {
+      timeout: 10_000,
+      interval: 20
+    });
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+    first.ws.close();
+
+    // The recovery's continuation streams to a tab that comes back.
+    const back = await openTab();
+    back.ws.send(JSON.stringify({ type: "cf_agent_stream_resume_request" }));
+    await vi.waitFor(() => expect(back.offered).toBe(true), {
+      timeout: 15_000,
+      interval: 20
+    });
+    const replayed = back.deltas;
+    await vi.waitFor(
+      () => expect(back.deltas).toBeGreaterThanOrEqual(replayed + 2),
+      { timeout: 15_000, interval: 20 }
+    );
+    back.ws.send(
+      JSON.stringify({
+        type: "cf_agent_chat_request_cancel",
+        id: "req-stop-continuation"
+      })
+    );
+
+    // It stops: nothing runs any more, and the reply never reaches its end.
+    await vi.waitFor(
+      async () =>
+        expect(
+          await (
+            (await agent()) as unknown as {
+              stableWithinForTest(timeout: number): Promise<boolean>;
+            }
+          ).stableWithinForTest(1_000)
+        ).toBe(true),
+      { timeout: 15_000, interval: 100 }
+    );
+    back.ws.close();
+    const text = assistantText(
+      (await (await agent()).getMessages()) as UIMessage[]
+    );
+    expect(text.length).toBeGreaterThan(0);
+    expect(text).not.toContain("w19");
+  }, 60_000);
 
   it("stops a recovery the user cancels while its continuation streams", async () => {
     const agent = await freshAgent(
@@ -3831,6 +4274,79 @@ describe("Think — saveMessages with external AbortSignal", () => {
     expect(await agent.getAbortControllerCount()).toBe(0);
   });
 
+  // Public successors of the two tests below: a real failed turn, then a
+  // turn stopped through saveMessages' signal; what a tab that reconnects
+  // is told.
+  async function failThenStop(when: "before" | "after-store") {
+    const room = `stop-after-failure-${when}-${crypto.randomUUID()}`;
+    type Agent = {
+      setInBandErrorResponse(errorText: string): Promise<void>;
+      clearInBandErrorResponse(): Promise<void>;
+      testChat(text: string): Promise<{ error?: unknown }>;
+      saveMessagesStoppedForTest(
+        when: "before" | "after-store"
+      ): Promise<{ status: string; stored: number }>;
+    };
+    const agent = (await getAgentByName(
+      env.ThinkTestAgent,
+      room
+    )) as unknown as Agent;
+    await agent.setInBandErrorResponse("provider exploded");
+    await agent.testChat("fail please");
+    await agent.clearInBandErrorResponse();
+    const stopped = await agent.saveMessagesStoppedForTest(when);
+
+    // A tab connects and resumes as useChat does: the error it hears.
+    const ws = await connectThinkTestAgentWS(room);
+    const heard = await new Promise<string | null>((resolve) => {
+      let acked = false;
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as {
+          type?: string;
+          id?: string;
+          done?: boolean;
+          error?: boolean;
+          body?: string;
+        };
+        if (frame.type === "cf_agent_stream_resuming") {
+          acked = true;
+          ws.send(
+            JSON.stringify({ type: "cf_agent_stream_resume_ack", id: frame.id })
+          );
+        }
+        if (frame.type === "cf_agent_stream_resume_none") resolve(null);
+        if (
+          acked &&
+          frame.type === "cf_agent_use_chat_response" &&
+          frame.done &&
+          frame.error
+        ) {
+          resolve(String(frame.body ?? ""));
+        }
+      });
+      ws.send(JSON.stringify({ type: "cf_agent_stream_resume_request" }));
+    });
+    ws.close();
+    return { ...stopped, heard };
+  }
+
+  it("tells a reconnecting tab nothing of an earlier failure once a stopped turn stored its message (#1645)", async () => {
+    const { status, stored, heard } = await failThenStop("after-store");
+    expect(status).toBe("aborted");
+    // The failed turn's question (its reply was not kept), and the stopped
+    // turn's.
+    expect(stored).toBe(2);
+    expect(heard).toBeNull();
+  }, 30_000);
+
+  it("still tells a reconnecting tab of an earlier failure after a turn stopped before it started", async () => {
+    const { status, stored, heard } = await failThenStop("before");
+    expect(status).toBe("aborted");
+    // Only the failed turn's question: the stopped turn stored nothing.
+    expect(stored).toBe(1);
+    expect(heard).toContain("provider exploded");
+  }, 30_000);
+
   it("a turn stopped after its messages are stored clears the terminal record of an earlier failure (#1645)", async () => {
     const agent = await freshProgrammaticAgent("ext-abort-stored-terminal");
 
@@ -5374,6 +5890,92 @@ describe("Think — onChatRecovery", () => {
     expect(afterCall).toBeGreaterThan(beforeCall);
   });
 
+  // Public successor of "replays a pre-stream error to a reconnecting
+  // client (hydration)": the model's call fails before its stream opens.
+  it("tells a tab that reconnects after a turn failed before it streamed", async () => {
+    const room = `pre-stream-error-${crypto.randomUUID()}`;
+    const agent = await freshAgent(room);
+    await (
+      agent as unknown as {
+        armClassifiedErrorForTest(options: {
+          classification: "fatal";
+          inStream: boolean;
+          message: string;
+        }): Promise<void>;
+      }
+    ).armClassifiedErrorForTest({
+      classification: "fatal",
+      inStream: false,
+      message: "pre-stream boom"
+    });
+    const ws = await connectThinkTestAgentWS(room);
+    const ended = new Promise<boolean>((resolve) => {
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as {
+          type?: string;
+          done?: boolean;
+          error?: boolean;
+        };
+        if (frame.type === "cf_agent_use_chat_response" && frame.done) {
+          resolve(frame.error === true);
+        }
+      });
+    });
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: crypto.randomUUID(),
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: crypto.randomUUID(),
+                role: "user",
+                parts: [{ type: "text", text: "hello" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    await ended;
+    ws.close();
+
+    // A tab that missed the live error learns it as it resumes.
+    const back = await connectThinkTestAgentWS(room);
+    const heard = await new Promise<string | null>((resolve) => {
+      let acked = false;
+      back.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as {
+          type?: string;
+          id?: string;
+          done?: boolean;
+          error?: boolean;
+          body?: string;
+        };
+        if (frame.type === "cf_agent_stream_resuming") {
+          acked = true;
+          back.send(
+            JSON.stringify({ type: "cf_agent_stream_resume_ack", id: frame.id })
+          );
+        }
+        if (frame.type === "cf_agent_stream_resume_none") resolve(null);
+        if (
+          acked &&
+          frame.type === "cf_agent_use_chat_response" &&
+          frame.done &&
+          frame.error
+        ) {
+          resolve(String(frame.body ?? ""));
+        }
+      });
+      back.send(JSON.stringify({ type: "cf_agent_stream_resume_request" }));
+    });
+    back.close();
+    expect(heard).toContain("pre-stream boom");
+  });
+
   it("replays a pre-stream error to a reconnecting client (hydration)", async () => {
     const agent = await freshRecoveryAgent("pre-stream-hydration");
 
@@ -5491,6 +6093,109 @@ describe("Think — onChatRecovery", () => {
     expect(exhausted.attempt).toBe(3);
     expect(exhausted.exhausted).toBe(true);
   });
+
+  // Public successor of the test below: resets that each bring progress,
+  // with compaction collapsing the transcript, past chatRecovery's attempts.
+  it("keeps recovering a reply whose resets each bring progress while compaction collapses the transcript (#1628)", async () => {
+    const room = `compaction-resets-${crypto.randomUUID()}`;
+    type Agent = {
+      keepAcrossResetsForTest(options: {
+        chunks: string[];
+        delayMs: number;
+        config: { maxAttempts?: number };
+      }): Promise<void>;
+      compactAcrossResetsForTest(): Promise<void>;
+      compactionsForTest(): Promise<number>;
+      resetIsolateForTest(): Promise<void>;
+      getMessages(): Promise<UIMessage[]>;
+      stableWithinForTest(timeout: number): Promise<boolean>;
+    };
+    const agent = async () =>
+      (await getAgentByName(env.ThinkTestAgent, room)) as unknown as Agent;
+    await (await agent()).compactAcrossResetsForTest();
+    // Two attempts allowed; four resets: only progress keeps it going.
+    await (
+      await agent()
+    ).keepAcrossResetsForTest({
+      chunks: Array.from({ length: 20 }, (_, k) => `c${k} `),
+      delayMs: 150,
+      config: { maxAttempts: 2 }
+    });
+    const outcomes: string[] = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (
+        event.name === room &&
+        (event.type === "chat:recovery:exhausted" ||
+          event.type === "chat:recovery:completed")
+      ) {
+        outcomes.push(event.type);
+      }
+    });
+    try {
+      for (let cut = 0; cut < 4; cut++) {
+        const ws = await connectThinkTestAgentWS(room);
+        let deltas = 0;
+        ws.addEventListener("message", (event) => {
+          const frame = JSON.parse(String(event.data)) as {
+            type?: string;
+            id?: string;
+            body?: string;
+          };
+          if (frame.type === "cf_agent_stream_resuming") {
+            ws.send(
+              JSON.stringify({
+                type: "cf_agent_stream_resume_ack",
+                id: frame.id
+              })
+            );
+          }
+          if (frame.body?.includes('"text-delta"')) deltas++;
+        });
+        if (cut === 0) {
+          ws.send(
+            JSON.stringify({
+              type: "cf_agent_use_chat_request",
+              id: crypto.randomUUID(),
+              init: {
+                method: "POST",
+                body: JSON.stringify({
+                  messages: [
+                    {
+                      id: crypto.randomUUID(),
+                      role: "user",
+                      parts: [{ type: "text", text: "count" }]
+                    }
+                  ]
+                })
+              }
+            })
+          );
+        } else {
+          ws.send(JSON.stringify({ type: "cf_agent_stream_resume_request" }));
+        }
+        // The reply (or the recovery's continuation) streams more; a reset.
+        await vi.waitFor(() => expect(deltas).toBeGreaterThanOrEqual(2), {
+          timeout: 20_000,
+          interval: 20
+        });
+        await (await agent()).resetIsolateForTest().catch(() => undefined);
+        ws.close();
+      }
+
+      // Each reset brought progress: the recovery completes, and is never
+      // given up.
+      await vi.waitFor(
+        () => expect(outcomes).toContain("chat:recovery:completed"),
+        { timeout: 30_000, interval: 100 }
+      );
+      expect(await (await agent()).stableWithinForTest(5_000)).toBe(true);
+      expect(outcomes).not.toContain("chat:recovery:exhausted");
+      // Compaction ran while it recovered.
+      expect(await (await agent()).compactionsForTest()).toBeGreaterThan(0);
+    } finally {
+      unsubscribe();
+    }
+  }, 90_000);
 
   it("detects forward progress even after compaction collapses the transcript (#1628)", async () => {
     const agent = await freshRecoveryAgent("recovery-progress-compaction");
@@ -6780,6 +7485,91 @@ describe("Think — onChatRecovery", () => {
   });
 
   // ── Recovery under multi-deploy churn (chained continuations) ──────────────
+
+  // Public successor of "schedules chained continuations with stable
+  // submission identity": a submission's reply is cut by a reset, and the
+  // recovery's continuation by a second one.
+  it("completes a submission whose reply and then its recovery's continuation resets cut off, as that submission", async () => {
+    const room = `submission-chain-${crypto.randomUUID()}`;
+    type Submitting = {
+      keepAcrossResetsForTest(options: {
+        chunks: string[];
+        delayMs: number;
+        config: { maxAttempts?: number };
+      }): Promise<void>;
+      submitMessages(
+        messages: UIMessage[],
+        options?: { submissionId?: string }
+      ): Promise<{ submissionId: string }>;
+      inspectSubmission(
+        submissionId: string
+      ): Promise<{ status: string } | null>;
+      resetIsolateForTest(): Promise<void>;
+      getMessages(): Promise<UIMessage[]>;
+    };
+    const agent = async () =>
+      (await getAgentByName(env.ThinkTestAgent, room)) as unknown as Submitting;
+    await (
+      await agent()
+    ).keepAcrossResetsForTest({
+      chunks: Array.from({ length: 12 }, (_, k) => `s${k} `),
+      delayMs: 150,
+      config: { maxAttempts: 5 }
+    });
+    const { submissionId } = await (
+      await agent()
+    ).submitMessages(
+      [
+        {
+          id: "u-submission-chain",
+          role: "user",
+          parts: [{ type: "text", text: "count" }]
+        }
+      ],
+      { submissionId: "sub-chain" }
+    );
+    expect(submissionId).toBe("sub-chain");
+    // Two cuts, each while a tab is streamed the reply (then the
+    // recovery's continuation) and has read two more pieces of it.
+    for (let cut = 0; cut < 2; cut++) {
+      const ws = await connectThinkTestAgentWS(room);
+      let deltas = 0;
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as {
+          type?: string;
+          id?: string;
+          body?: string;
+        };
+        if (frame.type === "cf_agent_stream_resuming") {
+          ws.send(
+            JSON.stringify({ type: "cf_agent_stream_resume_ack", id: frame.id })
+          );
+        }
+        if (frame.body?.includes('"text-delta"')) deltas++;
+      });
+      ws.send(JSON.stringify({ type: "cf_agent_stream_resume_request" }));
+      await vi.waitFor(() => expect(deltas).toBeGreaterThanOrEqual(2), {
+        timeout: 20_000,
+        interval: 20
+      });
+      await (await agent()).resetIsolateForTest().catch(() => undefined);
+      ws.close();
+    }
+
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await (await agent()).inspectSubmission("sub-chain"))?.status
+        ).toBe("completed"),
+      { timeout: 30_000, interval: 100 }
+    );
+    const messages = await (await agent()).getMessages();
+    expect(messages.map((message) => message.role)).toEqual([
+      "user",
+      "assistant"
+    ]);
+    expect(assistantText(messages)).toMatch(/s11 $/);
+  }, 60_000);
 
   it.each(["root-1", "stable-submission"])(
     "schedules chained continuations with stable submission identity %s",
@@ -8164,6 +8954,81 @@ describe("Think — onChatRecovery", () => {
     expect(result.submissionStatus).toBe("running");
   });
 
+  // Public successor of the test below: a submission's reply a reset cut
+  // off, whose onChatRecovery throws an application error. Run on the
+  // harness-backed Think only: the Think class, and think@0.24.0, leave
+  // the submission `running` for good here (the lead's ruling, 1 Dec: a
+  // Think bug by its docs, which promise an interrupted submission an end).
+  it.skipIf(classThink)(
+    "ends a submission in an error when onChatRecovery throws an application error after a reset",
+    async () => {
+      const room = `submission-recovery-throws-${crypto.randomUUID()}`;
+      type Agent = {
+        keepAcrossResetsForTest(options: {
+          chunks: string[];
+          delayMs: number;
+          config: { maxAttempts?: number };
+        }): Promise<void>;
+        throwInRecoveryAcrossResetsForTest(): Promise<void>;
+        submitMessages(
+          messages: UIMessage[],
+          options?: { submissionId?: string }
+        ): Promise<{ submissionId: string }>;
+        inspectSubmission(
+          submissionId: string
+        ): Promise<{ status: string } | null>;
+        resetIsolateForTest(): Promise<void>;
+        stableWithinForTest(timeout: number): Promise<boolean>;
+      };
+      const agent = async () =>
+        (await getAgentByName(env.ThinkTestAgent, room)) as unknown as Agent;
+      await (
+        await agent()
+      ).keepAcrossResetsForTest({
+        chunks: Array.from({ length: 12 }, (_, k) => `s${k} `),
+        delayMs: 150,
+        config: { maxAttempts: 5 }
+      });
+      await (await agent()).throwInRecoveryAcrossResetsForTest();
+      const ws = await connectThinkTestAgentWS(room);
+      let deltas = 0;
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as { body?: string };
+        if (frame.body?.includes('"text-delta"')) deltas++;
+      });
+      await (
+        await agent()
+      ).submitMessages(
+        [
+          {
+            id: "u-recovery-throws",
+            role: "user",
+            parts: [{ type: "text", text: "count" }]
+          }
+        ],
+        { submissionId: "sub-recovery-throws" }
+      );
+      await vi.waitFor(() => expect(deltas).toBeGreaterThanOrEqual(2), {
+        timeout: 10_000,
+        interval: 20
+      });
+      await (await agent()).resetIsolateForTest().catch(() => undefined);
+      ws.close();
+
+      // The recovery ends with the app's error: so does the submission.
+      await vi.waitFor(
+        async () =>
+          expect(
+            (await (await agent()).inspectSubmission("sub-recovery-throws"))
+              ?.status
+          ).toBe("error"),
+        { timeout: 20_000, interval: 100 }
+      );
+      expect(await (await agent()).stableWithinForTest(5_000)).toBe(true);
+    },
+    40_000
+  );
+
   it("still marks the recovered submission terminal when an application error terminalizes the turn", async () => {
     const agent = await freshRecoveryAgent("recovery-app-error-submission");
 
@@ -8560,6 +9425,70 @@ describe("Think request context from an earlier release", () => {
     });
     expect(state.legacyLeft).toBe(false);
   });
+
+  // Public successor of the test below: the release's keys, over the row
+  // budget together, through real restarts.
+  it("runs a server turn with the release's client tools though its body is over the row budget, and the old keys never come back", async () => {
+    const name = `request-context-big-${crypto.randomUUID()}`;
+    const stub = () =>
+      env.ThinkClientToolsAgent.get(env.ThinkClientToolsAgent.idFromName(name));
+    type Agent = {
+      setTextOnlyMode(on: boolean): Promise<void>;
+      saveMessagesForTest(text: string): Promise<unknown>;
+      getLastTurnToolNames(): Promise<string[]>;
+    };
+    // A reset stub stays broken: each call takes a new one.
+    const agent = async () =>
+      (await getAgentByName(
+        env.ThinkClientToolsAgent,
+        name
+      )) as unknown as Agent;
+    const restart = () =>
+      runInDurableObject(stub(), (_instance, state) => {
+        try {
+          state.abort("upgrade");
+        } catch {
+          // The abort ends this isolate; the next request starts a new one.
+        }
+      }).catch(() => undefined);
+    const oldKeys = () =>
+      runInDurableObject(stub(), (_instance, state) =>
+        state.storage.sql
+          .exec(
+            "SELECT key FROM think_config WHERE key IN ('lastClientTools', 'lastBody')"
+          )
+          .toArray()
+      );
+    // Start it once, so the release's table is there to write into.
+    await (await agent()).setTextOnlyMode(true);
+    await runInDurableObject(stub(), (_instance, state) => {
+      const put = (key: string, value: string) =>
+        state.storage.sql.exec(
+          "INSERT OR REPLACE INTO think_config (key, value) VALUES (?, ?)",
+          key,
+          value
+        );
+      put(
+        "lastClientTools",
+        JSON.stringify([{ name: "pick", description: "Pick one" }])
+      );
+      put("lastBody", JSON.stringify({ big: "x".repeat(8_000_000) }));
+    });
+    await restart();
+
+    // Carried for this isolate's turns, and the old keys deleted.
+    await (await agent()).setTextOnlyMode(true);
+    await (await agent()).saveMessagesForTest("a turn the server starts");
+    expect(await (await agent()).getLastTurnToolNames()).toContain("pick");
+    expect(await oldKeys()).toEqual([]);
+
+    // Too big to keep, so after the next restart nothing brings them back.
+    await restart();
+    await (await agent()).setTextOnlyMode(true);
+    await (await agent()).saveMessagesForTest("another turn the server starts");
+    expect(await (await agent()).getLastTurnToolNames()).not.toContain("pick");
+    expect(await oldKeys()).toEqual([]);
+  }, 60_000);
 
   it("deletes the old keys even when they are over the row budget together, so they cannot come back", async () => {
     const agent = await legacyAgent(
