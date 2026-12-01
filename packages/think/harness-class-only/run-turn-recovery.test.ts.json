@@ -16,5 +16,56 @@
       "file": "chat-recovery-public.test.ts",
       "test": "chat recovery, through public behaviour > finishes a reply a reset cut off in that same message, and a runTurn after it adds one question and one answer"
     }
+  },
+  {
+    "file": "run-turn-recovery.test.ts",
+    "test": "recovery × onChatResponse after a reset (#2266) > fires the response hook once for a turn persisted before the reset",
+    "reason": "the class's private hook (`_fireResponseHook`) skipped, and its chat fiber re-created by hand (`restoreFiberFromResetForTest`)",
+    "successor": {
+      "file": "run-turn-recovery.test.ts",
+      "test": "recovery × onChatResponse after a reset (#2266) > runs the response hook again after a reset cuts it off, without running the turn again"
+    }
+  },
+  {
+    "file": "run-turn-recovery.test.ts",
+    "test": "recovery × onChatResponse after a reset (#2266) > settles an RPC turn persisted before the reset without re-running it",
+    "reason": "the class's private hook (`_fireResponseHook`) skipped, and its chat fiber re-created by hand (`restoreFiberFromResetForTest`)",
+    "successor": {
+      "file": "run-turn-recovery.test.ts",
+      "test": "recovery × onChatResponse after a reset (#2266) > runs an RPC chat's response hook again after a reset cuts it off, without running the turn again"
+    }
+  },
+  {
+    "file": "run-turn-recovery.test.ts",
+    "test": "recovery × onChatResponse after a reset (#2266) > leaves an owed hook to chat recovery when startup runs first",
+    "reason": "the order of the class's private startup replay (`_replayPendingResponseHooks`) and its fiber recovery, run by hand",
+    "successor": {
+      "file": "run-turn-recovery.test.ts",
+      "test": "recovery × onChatResponse after a reset (#2266) > runs the response hook again after a reset cuts it off, without running the turn again"
+    }
+  },
+  {
+    "file": "run-turn-recovery.test.ts",
+    "test": "recovery × onChatResponse after a reset (#2266) > does not replay the hook of a turn that completed normally",
+    "reason": "the class's private startup replay (`_replayPendingResponseHooks`) called by hand",
+    "successor": {
+      "file": "run-turn-recovery.test.ts",
+      "test": "recovery × onChatResponse after a reset (#2266) > does not run the response hook again after a reset that follows a completed turn"
+    }
+  },
+  {
+    "file": "run-turn-recovery.test.ts",
+    "test": "recovery × onChatResponse after a reset (#2266) > keeps the hook a turn owes on the turn's run, not in KV",
+    "reason": "where the class keeps an owed hook (its turn run's checkpoint, not a KV key): nothing an app sees",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "run-turn-recovery.test.ts",
+    "test": "recovery × onChatResponse after a reset (#2266) > replays on startup an owed response hook a released version kept, without a chat fiber",
+    "reason": "the owed hook captured through the class's private hook (`_fireResponseHook`, `leaveOwedHookAsReleasedForTest`) and its private startup replay (`_replayPendingResponseHooks`) called by hand",
+    "successor": {
+      "file": "run-turn-recovery.test.ts",
+      "test": "recovery × onChatResponse after a reset (#2266) > runs once, as recovered, the response hook think@0.24.0 left owed"
+    }
   }
 ]

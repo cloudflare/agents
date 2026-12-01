@@ -408,6 +408,17 @@ function capErrorEnvelope(output: unknown): unknown {
 /** The wire type of the recovering status frame (#1620). */
 const CHAT_RECOVERING_FRAME = CHAT_MESSAGE_TYPES.CHAT_RECOVERING;
 
+/** Where think@0.24.0 kept a response hook a reset left owed. */
+const RELEASED_RESPONSE_HOOK_PREFIX = "cf_think_pending_response_hook:";
+
+type ReleasedResponseHook = {
+  requestId: string;
+  messageId: string;
+  continuation?: boolean;
+  status: "completed" | "error" | "aborted";
+  error?: string;
+};
+
 /** Marks an operation that answers the history with a new reply. */
 const NEW_REPLY_KEY = "cf_think_new_reply";
 
@@ -1426,7 +1437,11 @@ export class Think<
                     ? "aborted"
                     : "error",
               ...(end.status === "unanswered" &&
-                end.reason !== undefined && { error: end.reason })
+                end.reason !== undefined && { error: end.reason }),
+              // As on Think: a hook delivered after a restart for a turn
+              // whose reply was stored before it (no model call here).
+              ...(continued === undefined &&
+                end.message !== undefined && { recovered: true })
             });
           } finally {
             this.#respondingContext = undefined;
@@ -1826,6 +1841,16 @@ export class Think<
         "Declared scheduled tasks were not reconciled on this wake; the " +
           "next successful wake will reconcile them."
       );
+      // Best-effort: a hook that throws must not stop the agent starting;
+      // the next row waits for the next wake.
+      try {
+        await this.#replayReleasedResponseHooks();
+      } catch (error) {
+        console.error(
+          "[Think] A response hook a released version left owed failed",
+          error
+        );
+      }
     };
   }
 
@@ -2349,6 +2374,52 @@ export class Think<
         "SELECT * FROM cf_think_submissions ORDER BY created_at ASC, submission_id ASC"
       )
       .toArray() as unknown as LegacySubmissionRow[];
+  }
+
+  /**
+   * TEMPORARY: remove in the next minor. The response hooks a reset left
+   * owed in think@0.24.0, kept in KV: each runs once, marked recovered, for
+   * a reply that was stored, and goes.
+   */
+  async #replayReleasedResponseHooks(): Promise<void> {
+    const owed = await this.ctx.storage.list<ReleasedResponseHook>({
+      prefix: RELEASED_RESPONSE_HOOK_PREFIX
+    });
+    if (owed.size === 0) return;
+    const handle = await this.#rootHandle();
+    const session = this.harness.session().id;
+    for (const [key, hook] of owed) {
+      // As the release skips a hook whose turn is still recoverable: a turn
+      // still open under that request ends on its own, and its end fires
+      // the hook. Firing here too would answer the request twice.
+      const open = hook?.requestId
+        ? await this.harness.inspection(session, hook.requestId)
+        : undefined;
+      if (open?.status === "queued" || open?.status === "running") {
+        await this.ctx.storage.delete(key);
+        continue;
+      }
+      const message = hook?.messageId
+        ? await handle.getMessage(hook.messageId)
+        : null;
+      if (message && hook) {
+        // Deleted first: a hook that fails is not run again on every wake.
+        await this.ctx.storage.delete(key);
+        await this.onChatResponse({
+          // After a restart a released turn's attachments are gone, as on
+          // think@0.24.0.
+          attachments: [],
+          message: message as UIMessage,
+          requestId: hook.requestId,
+          continuation: hook.continuation === true,
+          status: hook.status,
+          ...(hook.error !== undefined && { error: hook.error }),
+          recovered: true
+        });
+      } else {
+        await this.ctx.storage.delete(key);
+      }
+    }
   }
 
   #onStartDegradations: OnStartDegradation[] = [];
