@@ -138,7 +138,9 @@ import { sandboxedExtensions } from "./extensions/sandboxed";
 import { actionsExtension } from "./extensions/actions";
 import {
   actionApprovalInputErrorEnvelope,
+  actionErrorEnvelope,
   compileActionTools,
+  prepareActionOutputForModel,
   normalizeActionAuthorization,
   resolveActionPermissions,
   type ActionToolHost
@@ -149,11 +151,13 @@ import {
   DECISION_TASK,
   decisionRunId,
   isPendingDecision,
+  parkDecision,
   pendingDecisions,
   migrateLegacyActionRecords,
   registerDecisionTask,
   registerEffectTask,
   stableStringify,
+  sweepDecisions,
   sweepEffects,
   type DecisionInput,
   type DecisionVerdict
@@ -327,6 +331,49 @@ function toInput(
     ];
   }
   return Array.isArray(input) ? input : [input];
+}
+
+/**
+ * Parts without the `step-start` the dropped waiting text leaves at their
+ * end: the continuation opens its own step in the same message, so the
+ * leftover would be an empty step before it.
+ */
+function withoutTrailingStepStart(
+  parts: UIMessage["parts"]
+): UIMessage["parts"] {
+  let end = parts.length;
+  while (end > 0 && parts[end - 1]?.type === "step-start") end--;
+  return end === parts.length ? parts : parts.slice(0, end);
+}
+
+/** An approved action whose claim a reset left behind waits for it. */
+const DEFER_DECISION = Symbol("think.deferDecision");
+
+/** As on Think: what approving a call whose action was removed answers. */
+function removedActionError(action: string): string {
+  return (
+    `Action "${action}" is no longer registered, so the ` +
+    `approved call cannot run. The approval was consumed.`
+  );
+}
+
+/** As on Think: tries of an approved durable pause before it gives up. */
+const MAX_DECISION_TRIES = 3;
+
+/**
+ * An action's error envelope, capped as an action output is (an output
+ * already was): the outcome is kept on its decision until written.
+ */
+function capErrorEnvelope(output: unknown): unknown {
+  const error =
+    output !== null && typeof output === "object"
+      ? (output as { error?: unknown }).error
+      : undefined;
+  return error !== null &&
+    typeof error === "object" &&
+    typeof (error as { message?: unknown }).message === "string"
+    ? prepareActionOutputForModel(output)
+    : output;
 }
 
 /** Marks an operation that answers the history with a new reply. */
@@ -2450,7 +2497,24 @@ export class Think<
         payload: Record<string, unknown>
       ) => void
     ).call(this, "action:ledger:swept", { ...swept });
+    const ttl = this.actionPendingApprovalTtlMs;
+    const decisions =
+      ttl === false ? 0 : await sweepDecisions(this.tasks, now - ttl, 500);
+    if (decisions > 0) {
+      (
+        this._emit as unknown as (
+          type: string,
+          payload: Record<string, unknown>
+        ) => void
+      ).call(this, "action:pause:swept", { swept: decisions });
+    }
   }
+
+  /**
+   * As on Think: how long a parked durable pause waits for its decision.
+   * Older ones are dropped at start; `false` keeps them.
+   */
+  actionPendingApprovalTtlMs: number | false = 30 * 24 * 60 * 60 * 1000;
 
   /** As on Think: how long a stale claim of a keyed action is held. */
   actionLedgerPendingRetryLeaseMs: number | false = 5 * 60 * 1000;
@@ -2517,6 +2581,57 @@ export class Think<
         action: actionName,
         attachmentType
       });
+    },
+    // As on Think: a durable-pause action parks into a decision run and the
+    // turn goes on with the paused placeholder; approve or reject it later.
+    parkDurablePause: async ({
+      toolName,
+      input,
+      ctx,
+      summary,
+      permissions,
+      risk
+    }) => {
+      const executionId = `actpause_${crypto.randomUUID()}`;
+      const descriptor: ActionApprovalDescriptor = {
+        requestId: ctx.requestId,
+        toolCallId: ctx.toolCallId,
+        action: toolName,
+        summary,
+        input,
+        permissions,
+        ...(risk !== undefined && { risk }),
+        kind: "durable-pause"
+      };
+      await parkDecision(this.tasks, {
+        id: executionId,
+        input: {
+          kind: "action",
+          action: toolName,
+          toolCallId: ctx.toolCallId,
+          requestId: ctx.requestId || null,
+          input: input as TaskJson
+        },
+        descriptor: descriptor as unknown as TaskJson
+      });
+      (
+        this._emit as unknown as (
+          type: string,
+          payload: Record<string, unknown>
+        ) => void
+      ).call(this, "action:pause:created", {
+        action: toolName,
+        executionId,
+        toolCallId: ctx.toolCallId
+      });
+      return {
+        status: "paused",
+        executionId,
+        action: toolName,
+        message:
+          "This action is awaiting human approval. Stop and wait for the " +
+          "approval result before proceeding."
+      };
     },
     runLedgered: (args) =>
       runLedgeredAction(
@@ -2717,20 +2832,45 @@ export class Think<
     }
     if (input.kind !== "action") return;
     const executionId = decisionIdOf(runId);
-    const verdict = (record.result ?? {}) as {
-      approved?: boolean;
-      reason?: string;
-    };
+    const verdict = (record.result ?? {}) as DecisionVerdict;
+    // Counted, and synced, before anything runs, as on Think: a try that
+    // ends the isolate still counts, and the third gives up.
+    const tries = Number(record.metadata?.tries ?? 0) + 1;
+    this.tasks.updateMetadata(runId, (metadata) => ({ ...metadata, tries }));
+    await this.ctx.storage.sync();
+    if (tries > MAX_DECISION_TRIES + 1) {
+      console.error(`[Think] Decision "${runId}" was given up on`);
+      this.tasks.deleteRun(runId);
+      return;
+    }
     let output: unknown;
     const kept = record.metadata?.outcome as { output?: unknown } | undefined;
     if (kept !== undefined) {
       // The action already ran and its outcome was kept: a reset before
       // the transcript write does not run it again, as on Think.
       output = kept.output;
+    } else if (tries > MAX_DECISION_TRIES) {
+      output = {
+        status: "error",
+        executionId,
+        action: input.action,
+        error: `The approved action did not finish in ${MAX_DECISION_TRIES} tries.`
+      };
     } else if (verdict.approved) {
+      // The approved call runs; it does not park again. A claim a reset
+      // left behind defers the decision until the lease lets it run.
+      const host = this.#actionToolHost;
       const tools = compileActionTools(
         await this.getActions(),
-        this.#actionToolHost,
+        {
+          ...host,
+          parkDurablePause: undefined,
+          runLedgered: (args) =>
+            host.runLedgered({
+              ...args,
+              onReclaimableInDoubt: () => DEFER_DECISION
+            } as typeof args)
+        },
         new Map()
       );
       const tool = tools[input.action] as
@@ -2745,19 +2885,27 @@ export class Think<
           : {
               status: "error",
               executionId,
-              error: `Action "${input.action}" is no longer available.`
+              action: input.action,
+              error: removedActionError(input.action)
             };
       } catch (error) {
-        output = {
-          status: "error",
-          executionId,
-          error: error instanceof Error ? error.message : String(error)
-        };
+        output = prepareActionOutputForModel(actionErrorEnvelope(error));
       }
+      if (output === DEFER_DECISION) {
+        // Its claim is still held by an attempt a reset cut off: give the
+        // try back and report again later, as on Think.
+        this.tasks.updateMetadata(runId, (metadata) => ({
+          ...metadata,
+          tries: tries - 1
+        }));
+        throw new Error(`Decision "${runId}" waits for its action's claim`);
+      }
+      output = capErrorEnvelope(output);
     } else {
       output = {
         status: "rejected",
         executionId,
+        action: input.action,
         reason: verdict.reason ?? "Rejected by user"
       };
     }
@@ -2775,23 +2923,9 @@ export class Think<
       }));
       await this.ctx.storage.sync();
     }
-    // The paused tool call in the released reply takes the outcome.
-    const handle = await this.#rootHandle();
-    for (const message of await this.harness.session().messages()) {
-      const index = message.parts.findIndex(
-        (part) => "toolCallId" in part && part.toolCallId === input.toolCallId
-      );
-      if (index === -1) continue;
-      const parts = [...message.parts];
-      parts[index] = {
-        ...parts[index],
-        state: "output-available",
-        output
-      } as UIMessage["parts"][number];
-      await handle.updateMessage({ ...message, parts } as never);
-      break;
-    }
-    await this.#sync();
+    // Written over the paused output, the reply's waiting text dropped, and
+    // the turn continued unless the verdict or a later message says not to.
+    await this.#applyExecutionOutcome(executionId, output, verdict);
     this.tasks.deleteRun(runId);
   }
 
@@ -2853,7 +2987,8 @@ export class Think<
   async #decideReleased(
     executionId: string,
     approved: boolean,
-    reason?: string
+    reason?: string,
+    autoContinue?: boolean
   ): Promise<unknown> {
     const runId = decisionRunId(executionId);
     if (!isPendingDecision(this.tasks.peek(runId))) {
@@ -2868,7 +3003,8 @@ export class Think<
     )?.toolCallId;
     await this.tasks.settle(runId, {
       approved,
-      ...(reason !== undefined && { reason })
+      ...(reason !== undefined && { reason }),
+      ...(autoContinue !== undefined && { autoContinue })
     });
     if (this.#releasedOutcomes.has(runId)) {
       const output = this.#releasedOutcomes.get(runId);
@@ -2881,8 +3017,20 @@ export class Think<
         (candidate) =>
           "toolCallId" in candidate && candidate.toolCallId === toolCallId
       ) as { state?: string; output?: unknown } | undefined;
-      if (part)
-        return part.state === "output-available" ? part.output : undefined;
+      if (!part) continue;
+      if (
+        (part.output as { status?: unknown } | undefined)?.status === "paused"
+      ) {
+        // Recorded, and run once the action can (as on Think).
+        return {
+          status: "error",
+          executionId,
+          error:
+            "The decision was recorded; its outcome is written when the " +
+            "action can run."
+        };
+      }
+      return part.state === "output-available" ? part.output : undefined;
     }
     return undefined;
   }
@@ -3034,7 +3182,9 @@ export class Think<
         // One that paused again still waits, as the text after it says.
         parts: repaused
           ? withOutcome
-          : dropGenerationAfterToolCall(withOutcome, toolCallId)
+          : withoutTrailingStepStart(
+              dropGenerationAfterToolCall(withOutcome, toolCallId)
+            )
       } as never);
       written = true;
       await this.#sync();
@@ -3072,9 +3222,21 @@ export class Think<
         ]
       } as UIMessage);
     }
-    if (verdict.autoContinue !== false && !movedOn) {
-      await this.harness.session().continue();
+    if (verdict.autoContinue === false) return;
+    if (movedOn) {
+      // As on Think: the continuation the decision would start is dropped.
+      (
+        this._emit as unknown as (
+          type: string,
+          payload: Record<string, unknown>
+        ) => void
+      ).call(this, "chat:continuation:dropped", {
+        requestId: null,
+        reason: "moved_on"
+      });
+      return;
     }
+    await this.harness.session().continue();
   }
 
   /**
@@ -3135,7 +3297,12 @@ export class Think<
     options?: RejectExecutionOptions
   ): Promise<unknown> {
     if (executionId.startsWith("actpause_")) {
-      return this.#decideReleased(executionId, false, reason);
+      return this.#decideReleased(
+        executionId,
+        false,
+        reason,
+        options?.autoContinue
+      );
     }
     if ((await this.#pendingActionApprovals(executionId)).length === 0) {
       return this.#decideExecution(executionId, {
@@ -3176,9 +3343,7 @@ export class Think<
       new Map()
     );
     const removed = approved && !Object.hasOwn(offered, action);
-    const removedError =
-      `Action "${action}" is no longer registered, so the ` +
-      `approved call cannot run. The approval was consumed.`;
+    const removedError = removedActionError(action);
     const receipt = await session.submit(
       removed
         ? {

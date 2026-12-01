@@ -11138,6 +11138,7 @@ function createFinalAnswerMockModel(
 }
 
 const KEPT_DURABLE_PAUSE_KEY = "test:kept-durable-pause";
+const KEPT_PENDING_APPROVAL_TTL_KEY = "test:kept-pending-approval-ttl";
 const PAUSE_NEXT_CALL_HANGS_KEY = "test:next-call-hangs";
 const DURABLE_PAUSE_RUNS_KEY = "test:durable-pause-runs";
 
@@ -11842,6 +11843,14 @@ export class ThinkToolsTestAgent extends Think {
     if (this.ctx.storage.kv.get<boolean>(KEPT_DURABLE_PAUSE_KEY)) {
       this._useDurablePauseAction = true;
     }
+    const ttl = this.ctx.storage.kv.get<number>(KEPT_PENDING_APPROVAL_TTL_KEY);
+    if (ttl !== undefined) this.actionPendingApprovalTtlMs = ttl;
+  }
+
+  /** `actionPendingApprovalTtlMs`, kept across resets (read before start). */
+  async keepActionPendingApprovalTtlForTest(ms: number): Promise<void> {
+    this.ctx.storage.kv.put(KEPT_PENDING_APPROVAL_TTL_KEY, ms);
+    this.actionPendingApprovalTtlMs = ms;
   }
 
   /** The durable-pause action, kept across resets. */
