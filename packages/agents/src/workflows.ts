@@ -570,12 +570,14 @@ export class AgentWorkflow<
    *
    * @param step - AgentWorkflowStep object
    * @param options - Wait options (timeout, eventType, stepName)
-   * @returns Approval payload (throws WorkflowRejectedError if rejected)
+   * @returns The approval metadata from approveWorkflow(), or `undefined` when
+   * none was sent. Throws WorkflowRejectedError if rejected. If the wait times
+   * out, the error thrown by `step.waitForEvent()` propagates unchanged.
    *
    * @example
    * ```typescript
    * const approval = await this.waitForApproval(step, { timeout: '7 days' });
-   * // approval contains the payload from approveWorkflow()
+   * // approval is the metadata passed to approveWorkflow(), or undefined
    * ```
    */
   protected async waitForApproval<T = unknown>(

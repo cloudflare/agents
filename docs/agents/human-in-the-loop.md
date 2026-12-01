@@ -54,8 +54,9 @@ For durable, multi-step processes, use Cloudflare Workflows with the `waitForApp
 ### Basic Pattern
 
 ```typescript
-import { Agent, AgentWorkflow, callable } from "agents";
-import type { AgentWorkflowEvent, AgentWorkflowStep } from "agents";
+import { Agent, callable } from "agents";
+import { AgentWorkflow } from "agents/workflows";
+import type { AgentWorkflowEvent, AgentWorkflowStep } from "agents/workflows";
 
 // Workflow that pauses for approval
 export class ExpenseWorkflow extends AgentWorkflow<
@@ -160,34 +161,39 @@ export class ExpenseAgent extends Agent<Env, ExpenseState> {
 
 ### Timeout Handling
 
-Set timeouts to prevent workflows from waiting indefinitely:
+Every approval wait has a timeout. `waitForApproval()` passes `timeout` to `step.waitForEvent()`, which defaults to 24 hours when you omit it and accepts up to 365 days:
 
 ```typescript
 const approval = await this.waitForApproval(step, {
-  timeout: "7 days" // or "1 hour", "30 minutes", etc.
+  timeout: "7 days" // or "1 hour", "30 minutes", etc. Defaults to 24 hours.
 });
 ```
 
-If the timeout expires, `waitForApproval()` throws (the underlying `step.waitForEvent()` raises a timeout error) instead of returning. A successful approval that was sent without metadata resolves to `undefined`, so do not use the return value to detect a timeout. Catch the error to handle it:
+If the timeout expires, `waitForApproval()` throws (the underlying `step.waitForEvent()` raises a timeout error) instead of returning. A successful approval that was sent without metadata resolves to `undefined`, so do not use the return value to detect a timeout. If you do not catch the error, the workflow fails and the error message is reported to the Agent through `onWorkflowError()` on a best-effort basis: if that notification fails, the workflow still fails but the Agent is not told.
+
+To continue without approval instead, catch the error around the `waitForApproval()` call only:
 
 ```typescript
 import { WorkflowRejectedError } from "agents/workflows";
 
+let approval: { approvedBy: string } | undefined;
 try {
-  const approval = await this.waitForApproval<{ approvedBy: string }>(step, {
+  approval = await this.waitForApproval<{ approvedBy: string }>(step, {
     timeout: "24 hours"
   });
-  // Approved. `approval` is undefined if approveWorkflow() had no metadata.
-  console.log(`Approved by: ${approval?.approvedBy ?? "unknown"}`);
 } catch (error) {
   if (error instanceof WorkflowRejectedError) {
-    throw error; // Explicitly rejected
+    throw error; // Explicitly rejected. waitForApproval() already reported it.
   }
-  // The wait timed out or failed. Add your own fallback here, for example
-  // step.sendEvent() so the Agent can escalate. Rethrowing fails the workflow and
-  // reports the original error to the Agent through onWorkflowError().
-  throw error;
+  // The wait timed out. This branch also catches wait failures that are not
+  // timeouts: the platform does not document a timeout error class, so the two
+  // cannot be told apart reliably.
+  await step.sendEvent({ type: "approval-expired" }); // Lets the Agent escalate
+  return { status: "expired" };
 }
+
+// Approved. `approval` is undefined if approveWorkflow() had no metadata.
+console.log(`Approved by: ${approval?.approvedBy ?? "unknown"}`);
 ```
 
 For more details, see [Workflows Integration](./workflows.md).
