@@ -3001,8 +3001,9 @@ export class Think<
   /**
    * Write a decided execution's outcome over the paused output of its tool
    * call, drop what the reply said while it waited, and continue the turn
-   * so the model reads the outcome, unless the verdict says not to or the
-   * execution paused again.
+   * so the model reads the outcome, unless the verdict says not to, the
+   * execution paused again, or the conversation has moved on past the
+   * reply that paused.
    */
   async #applyExecutionOutcome(
     executionId: string,
@@ -3012,10 +3013,15 @@ export class Think<
     const handle = await this.#rootHandle();
     const messages = await this.harness.session().messages();
     let written = false;
+    // Whether the conversation moved on past the reply that paused: its
+    // outcome is then recorded in place and nothing is continued, as on
+    // Think (the model reads it with the transcript at its next turn).
+    let movedOn = false;
     for (let at = messages.length - 1; at >= 0 && !written; at--) {
       const message = messages[at];
       const toolCallId = executionToolCallIn(message, executionId, true);
       if (toolCallId === null) continue;
+      movedOn = at !== messages.length - 1;
       const repaused =
         (output as { status?: unknown } | null)?.status === "paused";
       const withOutcome = message.parts.map((part) =>
@@ -3066,7 +3072,7 @@ export class Think<
         ]
       } as UIMessage);
     }
-    if (verdict.autoContinue !== false) {
+    if (verdict.autoContinue !== false && !movedOn) {
       await this.harness.session().continue();
     }
   }
