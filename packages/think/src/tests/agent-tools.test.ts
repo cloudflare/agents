@@ -911,6 +911,31 @@ describe("Think agent tools", () => {
     });
   }
 
+  it("cancelAgentToolRun returns at once while the run's recovery waits in onChatRecovery, and the run reads aborted", async () => {
+    const agent = await freshAgent();
+    const held = agent as unknown as {
+      holdStalledAgentToolRunRecoveryForTest(): Promise<{ requestId: string }>;
+      cancelHeldStalledRunForTest(): Promise<{
+        status: string | undefined;
+        error: string | undefined;
+      }>;
+      finishStalledRunAfterTabCancelForTest(): Promise<{
+        status: string | undefined;
+        modelCallsAfterStop: number;
+      }>;
+    };
+    await held.holdStalledAgentToolRunRecoveryForTest();
+    // The recovery hook is still held: the cancel does not wait for it.
+    expect(await held.cancelHeldStalledRunForTest()).toEqual({
+      status: "aborted",
+      error: "stop"
+    });
+    // Let go, the recovery ends the turn without asking the model again.
+    const result = await held.finishStalledRunAfterTabCancelForTest();
+    expect(result.status).toBe("aborted");
+    expect(result.modelCallsAfterStop).toBe(0);
+  }, 15_000);
+
   it("ends a stalled run aborted when a tab cancels its request while it recovers, and asks the model nothing more", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);

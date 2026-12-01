@@ -7297,12 +7297,15 @@ export class Think<
     }
     // The harness keeps what a started turn streamed, and withdraws one
     // that waits. The run records the caller's reason, and none when the
-    // caller gave none.
-    await this.harness.abort(
-      this.harness.session().id,
-      id,
-      text === "" ? undefined : text
-    );
+    // caller gave none. The cancel returns once it is asked, as on Think:
+    // the run already reads aborted, and a turn held in a hook that does
+    // not watch its signal (an app's `onChatRecovery`) ends when it returns.
+    const stopping = this.harness
+      .abort(this.harness.session().id, id, text === "" ? undefined : text)
+      .catch((error: unknown) => {
+        console.error("[Think] An agent-tool run's stop failed", error);
+      });
+    this.ctx.waitUntil(stopping);
   }
 
   async inspectAgentToolRun(

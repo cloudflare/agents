@@ -2492,6 +2492,21 @@ export class ThinkTestAgent extends Think {
       }
     | undefined;
 
+  /**
+   * `cancelAgentToolRun` on the held run, awaited while its recovery still
+   * waits in `onChatRecovery`: what the run reads once the cancel returned.
+   */
+  async cancelHeldStalledRunForTest(): Promise<{
+    status: string | undefined;
+    error: string | undefined;
+  }> {
+    const held = this._heldStalledRun;
+    if (!held) throw new Error("no held run");
+    await this.cancelAgentToolRun(held.runId, "stop");
+    const inspection = await this.inspectAgentToolRun(held.runId);
+    return { status: inspection?.status, error: inspection?.error };
+  }
+
   /** After the tab's cancel: let the held recovery go on, then report. */
   async finishStalledRunAfterTabCancelForTest(): Promise<{
     status: string | undefined;
