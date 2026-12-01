@@ -2,7 +2,7 @@
 #
 # Source: .gardener/tasks/pr-review-fix/TASK.md
 # Task: pr-review-fix
-# Bundle: sha256:84dcec5bb815cfa0e283bbf67f364d67b7011b54f6f077b7cdc1812ae1c05b4f
+# Bundle: sha256:bfd6dfb60d1e2552032fef1abd3e3f0125d339dec57fae1ff16049a9e670ee06
 # Regenerate: gardener generate
 # Do not edit this workflow directly.
 name: "Gardener · Pull request review fix"
@@ -47,6 +47,6 @@ jobs:
       task-id: "pr-review-fix"
       task-name: "Pull request review fix"
       task-source: ".gardener/tasks/pr-review-fix/TASK.md"
-      task-bundle-hash: 84dcec5bb815cfa0e283bbf67f364d67b7011b54f6f077b7cdc1812ae1c05b4f
+      task-bundle-hash: bfd6dfb60d1e2552032fef1abd3e3f0125d339dec57fae1ff16049a9e670ee06
       plan-timeout-minutes: 40
       pull-request-head: ${{ github.event.pull_request.number || (github.event.issue.pull_request && github.event.issue.number) || github.event.inputs.pull_request || '' }}

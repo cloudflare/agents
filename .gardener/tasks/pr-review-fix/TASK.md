@@ -69,6 +69,10 @@ Your checkout is the pull request's head commit.
    A finding is real only if you can show it. Decline the rest, with a reason. A reviewer's
    suggested fix is one option, not the plan: find the cause, choose the simplest fix that removes
    it, and prefer one that adds no new public API.
+   Decline a finding about a case that already fails the same way on the default branch: it isn't
+   something this pull request broke, and widening the fix to cover it is a maintainer's call. Say
+   so in the reply. Never copy data out of a dependency (address tables, defaults, constants) into
+   this repository to work around one of its versions.
 5. **Fix the real ones** in the checkout using `repository.exec`. Keep changes minimal and focused
    on the findings. Add or update tests for each fix. Follow `AGENTS.md` and the nested
    `AGENTS.md` for the area you change. Then check the result the way CI does:
