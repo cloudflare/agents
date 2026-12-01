@@ -4529,7 +4529,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               // Removed since the model was offered it, or never offered.
               if (!tool) {
                 return {
-                  input: asJson(input),
+                  ...keptInput(input, part.input),
                   attempt,
                   outcome: {
                     ok: false,
@@ -4547,7 +4547,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 (toolRecovery(tool) === "report" || attempt - 1 >= maxAttempts)
               ) {
                 return {
-                  input: asJson(input),
+                  ...keptInput(input, part.input),
                   attempt,
                   outcome: { ok: false, errorText: INTERRUPTED_TOOL_ERROR }
                 } as TaskJson;
@@ -4562,14 +4562,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               });
               if (decision?.action === "block") {
                 return {
-                  input: asJson(input),
+                  ...keptInput(input, part.input),
                   attempt,
                   outcome: { ok: false, errorText: decision.reason }
                 } as TaskJson;
               }
               if (decision?.action === "substitute") {
                 return {
-                  input: asJson(input),
+                  ...keptInput(input, part.input),
                   attempt,
                   outcome: { ok: true, output: asJson(decision.output) }
                 } as TaskJson;
@@ -4683,7 +4683,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               if (kept) await this.#unpark(session, current.id, toolCallId);
               // Journaled as JSON: an output's own `toJSON` decides its form.
               return {
-                input: asJson(input),
+                ...keptInput(input, part.input),
                 attempt,
                 outcome: outcome.ok
                   ? { ok: true, output: asJson(outcome.output) }
@@ -4691,7 +4691,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               } as TaskJson;
             }
           )) as unknown as
-            | { outcome: ToolOutcome; input: unknown; attempt?: number }
+            | { outcome: ToolOutcome; input?: unknown; attempt?: number }
             | { parked: string; approval?: string };
           if (signal.aborted) return;
           if ("parked" in recorded) {
@@ -4708,7 +4708,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             operationId,
             toolCallId,
             toolName,
-            input: recorded.input,
+            // The step kept the input only when a hook changed it.
+            input: "input" in recorded ? recorded.input : part.input,
             attempt: recorded.attempt ?? 1,
             ...recorded.outcome
           });
@@ -5909,6 +5910,15 @@ const OWN_REASONS: ReadonlySet<string> = new Set([
  */
 function failureReason(message: string): string {
   return OWN_REASONS.has(message) ? `Model call failed: ${message}` : message;
+}
+
+/**
+ * What a tool call's step keeps of its input: nothing when it ran with the
+ * input its part holds (the reply has it), and the input itself when a
+ * `beforeToolCall` hook changed it.
+ */
+function keptInput(input: unknown, called: unknown): { input?: TaskJson } {
+  return input === called ? {} : { input: asJson(input) as TaskJson };
 }
 
 /** The tool, when the model may call it: one it was offered. */

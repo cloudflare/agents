@@ -240,6 +240,8 @@ import {
   admittedSubmissionMetadata,
   SKIPPED_BY_RESET,
   SUBMISSION_MESSAGES_INVALID,
+  submissionOutputFits,
+  submissionOutputTooLarge,
   SUBMISSION_PROGRESS_KEY,
   cancelReason,
   legacySubmissionAppMetadata,
@@ -1074,6 +1076,15 @@ export class Think<
             throw new Error(
               `Model ended the turn without calling the ${final.name} tool`
             );
+          }
+          // As in Think: an answer too large for the workflow's event
+          // fails the submission, with the reason.
+          if (
+            final?.operationId === operationId &&
+            final.output &&
+            !submissionOutputFits(final.output.value)
+          ) {
+            throw new Error(submissionOutputTooLarge(final.output.value).error);
           }
         },
         storedReply: (stored) => {
