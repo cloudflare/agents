@@ -16,6 +16,7 @@ import {
   chatClientView,
   chatTurnStreamId,
   continueRequestsOf,
+  type ContinueRequests,
   STOPPED_METADATA,
   liveTurnsOf,
   offeredIn,
@@ -398,7 +399,7 @@ export async function stopAllTurns(
   lane: ChatLane,
   reason?: string
 ): Promise<void> {
-  const wanted = continueRequestsOf(deps.streams);
+  const wanted = continueRequestsOf(deps);
   if (wanted.size > 0) {
     wanted.clear();
     deps.emit?.("chat:continuation:dropped", {
@@ -476,7 +477,7 @@ export async function clearChat(deps: ChatDeps, lane: ChatLane): Promise<void> {
     });
   }
   await deps.sessions.session(deps.session ?? "").clearMessages();
-  continueRequestsOf(deps.streams).clear();
+  continueRequestsOf(deps).clear();
   clearRecentChatTerminals(deps.kv);
 }
 
@@ -496,8 +497,8 @@ export type ToolAnswer =
       approvalId?: string;
     };
 
-function continueWanted(deps: ChatDeps): Set<string> {
-  return continueRequestsOf(deps.streams);
+function continueWanted(deps: ChatDeps): ContinueRequests {
+  return continueRequestsOf(deps);
 }
 
 /** Tool answers being applied now, by chat, in this isolate. */
@@ -1260,10 +1261,7 @@ export async function chatDispatch(
       const replyId =
         (live?.requestId === event.id ? live.replyId() : undefined) ??
         deps.tasks.inputOf<ChatTurnInput>(event.id)?.replyId;
-      if (
-        replyId !== undefined &&
-        continueRequestsOf(deps.streams).delete(replyId)
-      ) {
+      if (replyId !== undefined && continueRequestsOf(deps).delete(replyId)) {
         deps.emit?.("chat:continuation:dropped", {
           requestId: null,
           reason: "stopped",
@@ -1296,7 +1294,7 @@ export async function chatDispatch(
       return true;
     }
     case "cancel-continuation": {
-      const wanted = continueRequestsOf(deps.streams);
+      const wanted = continueRequestsOf(deps);
       if (wanted.size > 0) {
         wanted.clear();
         deps.emit?.("chat:continuation:dropped", {

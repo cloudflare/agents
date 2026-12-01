@@ -443,13 +443,58 @@ export interface LiveTurn {
  */
 export const STOPPED_METADATA = { key: "chat", field: "stopped" } as const;
 
-/** Replies whose batch an answer asked to continue, once it is answered. */
-const continueRequests = new WeakMap<Streams, Set<string>>();
+/** The storage key of the replies an answer asked to continue. */
+const CONTINUE_REQUESTS_KEY = "cf:chat:continue-requests";
+
+/**
+ * Replies whose batch an answer asked to continue, once it is answered.
+ * Stored, so that the last answer of a batch still continues it when the
+ * object was reset since an earlier one asked; read once per isolate and
+ * written only when it changes.
+ */
+export interface ContinueRequests {
+  readonly size: number;
+  has(replyId: string): boolean;
+  add(replyId: string): void;
+  /** @returns whether it was there. */
+  delete(replyId: string): boolean;
+  clear(): void;
+}
+
+const continueRequests = new WeakMap<Streams, ContinueRequests>();
 
 /** @internal The replies of this chat host an answer asked to continue. */
-export function continueRequestsOf(streams: Streams): Set<string> {
-  let wanted = continueRequests.get(streams);
-  if (!wanted) continueRequests.set(streams, (wanted = new Set()));
+export function continueRequestsOf(deps: {
+  streams: Streams;
+  kv: ChatDeps["kv"];
+}): ContinueRequests {
+  const existing = continueRequests.get(deps.streams);
+  if (existing) return existing;
+  const stored = deps.kv.get<string[]>(CONTINUE_REQUESTS_KEY);
+  const ids = new Set<string>(Array.isArray(stored) ? stored : []);
+  const write = () => deps.kv.put(CONTINUE_REQUESTS_KEY, [...ids]);
+  const wanted: ContinueRequests = {
+    get size() {
+      return ids.size;
+    },
+    has: (replyId) => ids.has(replyId),
+    add: (replyId) => {
+      if (ids.has(replyId)) return;
+      ids.add(replyId);
+      write();
+    },
+    delete: (replyId) => {
+      if (!ids.delete(replyId)) return false;
+      write();
+      return true;
+    },
+    clear: () => {
+      if (ids.size === 0) return;
+      ids.clear();
+      write();
+    }
+  };
+  continueRequests.set(deps.streams, wanted);
   return wanted;
 }
 
@@ -1549,7 +1594,7 @@ export function chatTurnDefinition(
           return state === "input-available" || state === "approval-requested";
         })
       ) {
-        continueRequestsOf(deps.streams).delete(result.messageId);
+        continueRequestsOf(deps).delete(result.messageId);
       }
       // A tab still waiting learns there is no stream to resume.
       if (parked.size > 0) {
