@@ -4537,6 +4537,63 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("a replay whose write of the buffered chunks fails stops and says so: it does not read again for chunks that were dropped", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      // The second delta of the part waits in the write buffer; the model
+      // is paused after it.
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" },
+        { type: "text-start", id: "t1" },
+        { type: "text-delta", id: "t1", delta: "one" },
+        { type: "text-delta", id: "t1", delta: " two" }
+      ]);
+      const sent: Array<Record<string, unknown>> = [];
+      const back = recordingTab("tab-back", sent);
+      instance.tabs.push(back);
+      await resumeChat(instance.deps, instance.lane, back);
+      // The replay's write of that buffer fails.
+      const streams = instance.streams as unknown as {
+        __DO_NOT_USE_WILL_BREAK__sync(): { flush(id: string): void };
+      };
+      const sync = streams.__DO_NOT_USE_WILL_BREAK__sync.bind(streams);
+      let reads = 0;
+      streams.__DO_NOT_USE_WILL_BREAK__sync = () => {
+        const real = sync();
+        return new Proxy(real, {
+          get(target, key) {
+            if (key !== "flush") {
+              const value = Reflect.get(target, key, target);
+              return typeof value === "function" ? value.bind(target) : value;
+            }
+            return () => {
+              throw new Error("storage write failed");
+            };
+          }
+        });
+      };
+      const readBatches = instance.streams.readBatches.bind(instance.streams);
+      (instance.streams as { readBatches: typeof readBatches }).readBatches =
+        function (id, options) {
+          reads++;
+          return readBatches(id, options);
+        };
+      await expect(replayTurn(instance.deps, back, "r1")).rejects.toThrow(
+        "storage write failed"
+      );
+      // It did not read at all past the failed write, let alone again and
+      // again; the tab is not told the replay is complete, and it is back
+      // on the live frames.
+      expect(reads).toBe(0);
+      expect(sent.some((frame) => frame.replayComplete === true)).toBe(false);
+      streams.__DO_NOT_USE_WILL_BREAK__sync = sync;
+      release();
+      await instance.resultFor("r1");
+      expect(sent.some((frame) => frame.done === true)).toBe(true);
+    });
+  });
+
   it("a turn that ends while a tab's replay is being read ends on that tab: the stored messages, then its end", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

@@ -1044,12 +1044,18 @@ export async function replayTurn(
   let from: number | undefined = extended ? extended.from : 0;
   try {
     for (;;) {
-      // What this isolate buffered is written first.
+      // What this isolate buffered is written first. A write that fails
+      // while the attempt still streams drops what was buffered: the
+      // replay stops there and says so (the tab is released below, to the
+      // live frames and the turn's own end), not read again for chunks
+      // that will not come.
       try {
         sync.flush(streamId);
-      } catch {
+      } catch (error) {
+        if (streaming()) throw error;
         // The stream settled meanwhile: nothing is left to write.
       }
+      const before = from;
       if (from !== undefined) {
         const stop = new AbortController();
         try {
@@ -1097,6 +1103,9 @@ export async function replayTurn(
       }
       const last = live.lastSeq();
       if (last === undefined || last < from) break;
+      // A pass that read nothing new will not on the next either (what
+      // the attempt stored is not in the stream): it does not go round.
+      if (from === before) break;
     }
   } finally {
     release();
