@@ -4657,6 +4657,19 @@ export class ThinkTestAgent extends Think {
     this._recoveryCallsForTest = [];
   }
 
+  /**
+   * Every model call from now on stalls after two parts, and recovery
+   * gives up after `maxAttempts` with `terminalMessage`.
+   */
+  async armStallUntilGivenUpForTest(
+    maxAttempts: number,
+    terminalMessage: string
+  ): Promise<void> {
+    this._modelStallForTest = { afterParts: 2, calls: 1000 };
+    this.chatStreamStallTimeoutMs = 50;
+    this.chatRecovery = { maxAttempts, terminalMessage };
+  }
+
   /** How many armed stalls the model has not gone through yet. */
   async modelStallsLeftForTest(): Promise<number> {
     return this._modelStallForTest?.calls ?? 0;
