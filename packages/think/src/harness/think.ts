@@ -1819,6 +1819,12 @@ export class Think<
       );
       await this.#bestEffortStartStep(
         "durable-work-recovery",
+        () => this.#fireReleasedOwedHooks(),
+        "Response hooks an earlier version left owed were not fired on " +
+          "this wake; the next successful wake will fire them."
+      );
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
         () => this.#carryReleasedAgentToolRuns(),
         "Agent-tool runs an earlier version stored were not carried forward " +
           "on this wake; the next successful wake will carry them."
@@ -2087,6 +2093,31 @@ export class Think<
     // on every wake.
     await this.ctx.storage.delete(key);
     return owed.messageId;
+  }
+
+  /**
+   * The response hooks a release left owed for turns that have no run
+   * left (the reply was stored and the isolate went before the hook
+   * returned): each is fired once, and its key dropped. A turn that still
+   * has a run or a fiber to recover is settled by that recovery, which
+   * reads the key itself. One prefix read per start, as on Think.
+   */
+  async #fireReleasedOwedHooks(): Promise<void> {
+    const owed = await this.ctx.storage.list({
+      prefix: RELEASED_OWED_RESPONSE_HOOK_PREFIX
+    });
+    if (owed.size === 0) return;
+    for (const key of owed.keys()) {
+      const requestId = key.slice(RELEASED_OWED_RESPONSE_HOOK_PREFIX.length);
+      const recovering = this.tasks.peekList({
+        definition: FIBER_TASK,
+        status: ["pending", "running"],
+        input: { name: `${RELEASED_CHAT_TURN_DEFINITION}:${requestId}` },
+        limit: 1
+      });
+      if (recovering.length > 0) continue;
+      await this.#settleReleasedTurn(requestId);
+    }
   }
 
   /** The chat-turn runs a release left open. */
