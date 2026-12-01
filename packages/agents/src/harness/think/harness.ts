@@ -354,6 +354,11 @@ type SessionBuild = {
   readonly allSections: string | undefined;
   /** The client tools the session's client declared, as it declared them. */
   readonly clientTools: readonly ClientToolSchema[];
+  /**
+   * The names another tool had before a client's tool, or a lent one, took
+   * them for this turn, with who runs a call made under each now.
+   */
+  readonly overrides: Overrides;
 };
 
 /** The operation a session is running in this isolate. */
@@ -2591,7 +2596,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // server tool, or of a tool a tab declared, is the tool for this
       // turn, and this turn's caller runs it.
       const lent = this.#lentTools.get(run.id);
-      if (lent) built = { ...built, tools: { ...built.tools, ...lent } };
+      if (lent) {
+        const overrides = new Map(built.overrides);
+        for (const name of Object.keys(lent)) {
+          if (Object.hasOwn(built.tools, name)) {
+            overrides.set(name, {
+              executor: "lent",
+              // The tool the name had before any override this turn.
+              replaced: built.overrides.get(name)?.replaced ?? built.tools[name]
+            });
+          }
+        }
+        built = { ...built, tools: { ...built.tools, ...lent }, overrides };
+      }
       live.tools = built.tools;
       live.continues = placed.continues;
       // What earlier attempts streamed, which this one continues.
@@ -2956,7 +2973,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // model as interrupted, unless its tool is safe to run again.
         repairInterruptedToolPart: (part) => {
           const name = toolNameOf(part as ToolCallPart);
-          const tool = Object.hasOwn(tools, name) ? tools[name] : undefined;
+          const tool = toolOf(tools, built.overrides, part as ToolCallPart);
           // A call whose input was still streaming was never made: the
           // model is told so, whatever the tool's recovery.
           const streaming =
@@ -2968,7 +2985,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   ...part,
                   state: "output-error",
                   errorText: !tool
-                    ? `Tool "${name}" is no longer available.`
+                    ? executorOf(part as ToolCallPart) === "lent"
+                      ? INTERRUPTED_TOOL_ERROR
+                      : `Tool "${name}" is no longer available.`
                     : streaming
                       ? INPUT_CUT_OFF_ERROR
                       : INTERRUPTED_TOOL_ERROR
@@ -3080,7 +3099,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               (part): part is ToolCallPart =>
                 isToolCallPart(part) && part.toolCallId === answer.toolCallId
             );
-          if (call && isServerTool(tools, toolNameOf(call))) {
+          // Whose the call is was fixed when it was made: a declaration
+          // that comes with the answer does not make a server call the
+          // client's.
+          if (call && !isClientCall(call, tools, built.overrides)) {
             unanswered = "not_client_tool";
             break;
           }
@@ -3125,7 +3147,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           nextAction(
             { streamId: undefined, pendingModel: true, steps: 0 },
             answered,
-            (name, part) => answersHere(tools, name, part),
+            (name, part) => answersHere(tools, name, part, built.overrides),
             Number.POSITIVE_INFINITY
           )._tag !== "await-input";
         const owner = ownerOf(answered.metadata);
@@ -3311,10 +3333,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     if (reply) {
       for (const toolCallId of state.started ?? []) {
         reply = withToolPart(reply, toolCallId, (part) => {
-          const name = toolNameOf(part);
-          const tool = Object.hasOwn(built.tools, name)
-            ? built.tools[name]
-            : undefined;
+          const tool = toolOf(built.tools, built.overrides, part);
           return part.state === "input-available" &&
             !(tool && toolRecovery(tool) === "rerun")
             ? withOutcome(part, {
@@ -3392,7 +3411,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         const action = nextAction(
           { streamId: undefined, pendingModel, steps },
           reply,
-          (name, part) => answersHere(tools, name, part),
+          (name, part) => answersHere(tools, name, part, built.overrides),
           maxSteps
         );
         if (action._tag === "call-model") {
@@ -3429,12 +3448,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           const stallTimeoutMs =
             this.#options.recovery?.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
           try {
-            for await (const chunk of untilAborted(
+            for await (const made of untilAborted(
               iterateWithStallWatchdog(model.stream, stallTimeoutMs, () =>
                 stall.abort(new ChatStreamStalledError("Model stream stalled"))
               ),
               signal
             )) {
+              // A call made under a name this turn overrides records who
+              // runs it: that is fixed now, whatever a later turn's tools
+              // are. It is in the turn's stream and in the stored reply.
+              const chunk = withExecutor(made, built.overrides);
               if (chunk.type === "start") {
                 if (started) continue;
                 started = true;
@@ -3783,7 +3806,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const convert = async (sent: UIMessage[]): Promise<ModelMessage[]> =>
       keep.cutResults(
         await convertToModelMessages(asSent ? sent.map(asSent) : sent, {
-          tools,
+          tools: toolsForResults(tools, built.overrides, sent),
           ignoreIncompleteToolCalls: true
         }),
         sent
@@ -4262,7 +4285,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const history = [...call.messages];
     if (history.at(-1)?.id === message.id) history.pop();
     const modelMessages = await convertToModelMessages(history, {
-      tools,
+      tools: toolsForResults(tools, built.overrides, history),
       ignoreIncompleteToolCalls: true
     });
     // Named by the reply's model step, which every attempt rebuilds the
@@ -4275,7 +4298,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const toRun: ToolCallPart[] = [];
     for (const part of calls) {
       const toolName = toolNameOf(part);
-      const tool = offeredTool(tools, toolName);
+      const tool = offeredTo(toolOf(tools, built.overrides, part));
       if (tool && part.state === "input-available") {
         const needsApproval =
           (await this.#options.toolApproval?.({
@@ -4341,7 +4364,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const all = Promise.all(
       toRun.map(async (part) => {
         const toolName = toolNameOf(part);
-        const tool = offeredTool(tools, toolName);
+        const tool = offeredTo(toolOf(tools, built.overrides, part));
         const { toolCallId } = part;
         // Parked for an approval inside it: what it called before is
         // answered from what it kept, and the approved call runs.
@@ -4366,7 +4389,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   attempt,
                   outcome: {
                     ok: false,
-                    errorText: `Tool "${toolName}" is no longer available.`
+                    // A lent tool's executor went with its caller's turn.
+                    errorText:
+                      executorOf(part) === "lent"
+                        ? INTERRUPTED_TOOL_ERROR
+                        : `Tool "${toolName}" is no longer available.`
                   }
                 } as TaskJson;
               }
@@ -5186,12 +5213,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // server tool replaces it for this turn. Its call is the client's to
     // run, so the server's execute and approval policy do not apply to it.
     const merged: ToolSet = { ...tools, ...client };
+    const overrides = new Map<string, Override>();
+    for (const name of Object.keys(client)) {
+      if (Object.hasOwn(tools, name)) {
+        overrides.set(name, { executor: "client", replaced: tools[name] });
+      }
+    }
     return {
       tools: merged,
       system,
       remind,
       allSections,
-      clientTools
+      clientTools,
+      overrides
     };
   }
 
@@ -5478,12 +5512,149 @@ const CONTEXT_OVERFLOW_PATTERN =
 function answersHere(
   tools: ToolSet,
   name: string,
-  part: ToolCallPart
+  part: ToolCallPart,
+  overrides: Overrides
 ): boolean {
+  const executor = executorOf(part);
+  // A client's call waits for the client, whatever the name is now.
+  if (executor === "client") return false;
+  // A lent tool's call is answered here: by its executor while the turn
+  // that lent it runs, and as interrupted once that is gone.
+  if (executor === "lent") return true;
+  // A call made before the name was overridden is the replaced tool's.
+  const replaced = overrides.get(name)?.replaced;
+  const own = replaced ? { [name]: replaced } : tools;
   return (
-    isServerTool(tools, name) ||
-    (!Object.hasOwn(tools, name) && part.state === "input-available")
+    isServerTool(own, name) ||
+    (!Object.hasOwn(own, name) && part.state === "input-available")
   );
+}
+
+/** Who runs a call made under a name another tool also has. */
+type CallExecutor = "client" | "lent";
+
+/** A name's override for a turn: who runs its calls, and the tool it had. */
+type Override = {
+  readonly executor: CallExecutor;
+  readonly replaced: ToolSet[string];
+};
+
+type Overrides = ReadonlyMap<string, Override>;
+
+/** Where a call's chunk, and so its stored part, records its executor. */
+const EXECUTOR_METADATA = "cloudflareAgents";
+
+/** A tool call's chunk, marked with who runs it when its name is overridden. */
+function withExecutor(
+  chunk: UIMessageChunk,
+  overrides: Overrides
+): UIMessageChunk {
+  if (
+    overrides.size === 0 ||
+    (chunk.type !== "tool-input-start" && chunk.type !== "tool-input-available")
+  ) {
+    return chunk;
+  }
+  const executor = overrides.get(chunk.toolName)?.executor;
+  if (executor === undefined) return chunk;
+  return {
+    ...chunk,
+    providerMetadata: {
+      ...chunk.providerMetadata,
+      [EXECUTOR_METADATA]: { executor }
+    }
+  };
+}
+
+/** Who a call was made for, when its name was overridden then. */
+function executorOf(part: ToolCallPart): CallExecutor | undefined {
+  const metadata = (part as { callProviderMetadata?: Record<string, unknown> })
+    .callProviderMetadata?.[EXECUTOR_METADATA];
+  const executor = isRecord(metadata) ? metadata.executor : undefined;
+  return executor === "client" || executor === "lent" ? executor : undefined;
+}
+
+/**
+ * The tool that runs this call here, or none: a client's call has none
+ * (the client runs it), a lent tool's call has the lent tool while the
+ * turn that lent it runs, and any other call the tool of its name.
+ */
+function toolOf(
+  tools: ToolSet,
+  overrides: Overrides,
+  part: ToolCallPart
+): ToolSet[string] | undefined {
+  const name = toolNameOf(part);
+  const executor = executorOf(part);
+  const override = overrides.get(name);
+  if (executor === "client") return undefined;
+  if (executor === "lent") {
+    return override?.executor === "lent" ? tools[name] : undefined;
+  }
+  // Made before the name was overridden: the replaced tool's call.
+  if (override) return override.replaced;
+  return Object.hasOwn(tools, name) ? tools[name] : undefined;
+}
+
+/**
+ * The tools a transcript's results are shown to the model with. A tool's
+ * own formatter reads what its executor returned, so a result is shown by
+ * the tool that made it: a client's or a lent tool's result as it was
+ * given, and a result made before the name was overridden by the replaced
+ * tool's formatter. With no override now and no such call in `messages`
+ * these are `tools` themselves.
+ */
+function toolsForResults(
+  tools: ToolSet,
+  overrides: Overrides,
+  messages: readonly UIMessage[]
+): ToolSet {
+  const given = new Set<string>();
+  const names = new Set(overrides.keys());
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    for (const part of message.parts) {
+      if (!isToolCallPart(part) || executorOf(part) === undefined) continue;
+      given.add(part.toolCallId);
+      names.add(toolNameOf(part));
+    }
+  }
+  if (names.size === 0) return tools;
+  const shown: ToolSet = { ...tools };
+  for (const name of names) {
+    const current = Object.hasOwn(tools, name) ? tools[name] : undefined;
+    if (!current) continue;
+    const own = overrides.get(name)?.replaced ?? current;
+    const format = own.toModelOutput?.bind(own);
+    shown[name] = {
+      ...current,
+      toModelOutput: (result: {
+        toolCallId: string;
+        input: unknown;
+        output: unknown;
+      }) =>
+        given.has(result.toolCallId) || !format
+          ? typeof result.output === "string"
+            ? { type: "text", value: result.output }
+            : { type: "json", value: asJson(result.output ?? null) }
+          : format(result)
+    } as ToolSet[string];
+  }
+  return shown;
+}
+
+/** Whether a call is a client's to answer. */
+function isClientCall(
+  part: ToolCallPart,
+  tools: ToolSet,
+  overrides: Overrides
+): boolean {
+  const executor = executorOf(part);
+  if (executor !== undefined) return executor === "client";
+  const name = toolNameOf(part);
+  // Made before the name was overridden: the replaced tool's call.
+  const replaced = overrides.get(name)?.replaced;
+  return !isServerTool(replaced ? { [name]: replaced } : tools, name);
 }
 
 /** Each tool's hash, made once per tool object. */
@@ -5537,12 +5708,10 @@ function toolHash(tool: ToolSet[string] | undefined): Promise<string> {
   return made;
 }
 
-/** The tool the model may call by this name: one it was offered. */
-function offeredTool(
-  tools: ToolSet,
-  name: string
+/** The tool, when the model may call it: one it was offered. */
+function offeredTo(
+  tool: ToolSet[string] | undefined
 ): ToolSet[string] | undefined {
-  const tool = Object.hasOwn(tools, name) ? tools[name] : undefined;
   return tool && callableBy(tool, "model") ? tool : undefined;
 }
 

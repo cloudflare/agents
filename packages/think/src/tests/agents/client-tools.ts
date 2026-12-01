@@ -1337,7 +1337,12 @@ export class ThinkClientToolsAgent extends Think {
             throw new Error("Trigger update failed");
           }
           return { enabled };
-        }
+        },
+        // Shows the model what its own executor returned.
+        toModelOutput: ({ output }) => ({
+          type: "text",
+          value: (output as { enabled: boolean }).enabled ? "on" : "off"
+        })
       })
     };
   }

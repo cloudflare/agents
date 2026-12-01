@@ -3,7 +3,12 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getAgentByName } from "agents";
 import { subscribe } from "agents/observability";
 import type { UIMessage } from "ai";
-import type { ChatResponseResult } from "../think";
+import { Think, type ChatResponseResult } from "../think";
+
+/** Whether this run is the class Think (not the harness-backed one). */
+const classThink = !String(
+  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
+).includes("not supported by the harness-backed Think");
 
 const MSG_CHAT_REQUEST = "cf_agent_use_chat_request";
 const MSG_CHAT_RESPONSE = "cf_agent_use_chat_response";
@@ -578,6 +583,56 @@ describe("Think — tool result application", () => {
 
     await closeWS(ws);
   });
+
+  // The class Think shows the earlier result through the server tool's
+  // formatter, which throws on it, and every later turn fails: fixed for
+  // the harness-backed Think, which the class becomes.
+  it.skipIf(classThink)(
+    "answers a later turn after the tab stops declaring a tool it had under a server tool's name: its earlier result is shown as it gave it",
+    async () => {
+      const room = crypto.randomUUID();
+      const agent = await freshAgent(room);
+      await agent.setServerApprovalToolMode(true);
+      const { ws } = await connectWS(room);
+      await collectMessages(ws, 3);
+
+      // The tab's `updateTrigger` takes the call, and answers it with a
+      // result the server tool's own formatter cannot read.
+      const asked = waitForDone(ws, 15000);
+      sendChatRequest(ws, [makeUserMessage("update my trigger")], {
+        clientTools: [{ name: "updateTrigger", description: "The tab's own" }]
+      });
+      await asked;
+      const call = ((await agent.getMessages()) as UIMessage[])
+        .flatMap((message) => message.parts)
+        .find(
+          (part) => (part as { type?: string }).type === "tool-updateTrigger"
+        ) as { toolCallId: string } | undefined;
+      const continued = waitForDone(ws, 15000);
+      ws.send(
+        JSON.stringify({
+          type: MSG_TOOL_RESULT,
+          toolCallId: call?.toolCallId,
+          toolName: "updateTrigger",
+          output: null,
+          autoContinue: true
+        })
+      );
+      await continued;
+
+      // A later request without the declaration: the server tool is back.
+      const later = waitForDone(ws, 15000);
+      sendChatRequest(ws, [makeUserMessage("and again")], { clientTools: [] });
+      const frames = await later;
+      expect(frames.filter((frame) => frame.error === true)).toEqual([]);
+      const roles = ((await agent.getMessages()) as UIMessage[]).map(
+        (message) => message.role
+      );
+      expect(roles.at(-1)).toBe("assistant");
+      expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+      await closeWS(ws);
+    }
+  );
 
   it("still takes the tab's answer for a call left waiting on it under the name of a server tool", async () => {
     // A call an earlier version left for the tab (its client tool had the
