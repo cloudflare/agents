@@ -5629,7 +5629,15 @@ function toolsForResults(
   for (const message of messages) {
     if (message.role !== "assistant") continue;
     for (const part of message.parts) {
-      if (!isToolCallPart(part) || executorOf(part) === undefined) continue;
+      // Only a result is shown through a formatter: a call made under an
+      // override that failed, or still waits, needs nothing.
+      if (
+        !isToolCallPart(part) ||
+        part.state !== "output-available" ||
+        executorOf(part) === undefined
+      ) {
+        continue;
+      }
       marked = true;
       names.add(toolNameOf(part));
     }
