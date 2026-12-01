@@ -136,14 +136,5 @@
       "file": "actions-public.test.ts",
       "test": "Think: actions that need a human, through its turns > lists every call parked across turns past the first hundred, and finds one by its id"
     }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "resolving a durable pause drops pending-state generation (#2054) > drops the generation after an eviction between the pause resolving and the next turn",
-    "reason": "stands in for the eviction by clearing the class's in-memory record of resolved pauses (`forgetDeferredResolvedPausesForTest`); the successor resets the isolate for real between the approval and the next turn and asserts what an app sees: the text written while the call waited is gone and the outcome is there",
-    "successor": {
-      "file": "actions-public.test.ts",
-      "test": "Think: what the model wrote while a durable pause waited (#2054) > drops it after a reset that came between the approval and the next turn"
-    }
   }
 ]
