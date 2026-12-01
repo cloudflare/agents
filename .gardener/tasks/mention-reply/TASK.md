@@ -18,7 +18,6 @@ tools:
   - repository.merge_base
 effects:
   - issue.comment.create
-  - issue.comment.update
   - issue.label.add
   - issue.label.remove
   - issue.close
@@ -52,6 +51,7 @@ limits:
   max-tool-calls: 200
   input-tokens: 400000
   output-tokens: 200000
+  max-effect-operations: 25
 ---
 A maintainer mentioned you in a comment. Do what they ask, using only the effects this task
 declares, then reply once on the same thread: `issue.comment.create` for an issue,
@@ -87,8 +87,12 @@ Your reply:
 3. Check your change before committing it, the way CI does:
    - This runner ships Node 22 without pnpm, and CI uses Node 24. Each command runs in a fresh
      shell, so run every Node command through
-     `npx -y -p node@24 -p pnpm@11.19.0 -- <command>`, for example
-     `npx -y -p node@24 -p pnpm@11.19.0 -- pnpm install --frozen-lockfile`.
+     `npx -y -p node@24 -p pnpm@<version> -- <command>`, where `<version>` is the pnpm version in
+     the root `package.json` `packageManager` field, for example
+     `npx -y -p node@24 -p pnpm@<version> -- pnpm install --frozen-lockfile`.
+   - A command is killed after 30 seconds unless you pass `timeoutMs`. Give every install, build,
+     check and test command `timeoutMs: 600000` (the maximum), and pipe its output through
+     `tail -n 80`; the exit status, not the shortened output, says whether it passed.
    - Install once, then format what you touched with `pnpm exec oxfmt <files>`.
    - Run `pnpm run build`, then `pnpm run check`, from the repository root. `AGENTS.md`
      requires `check` before any change is done. Both must pass.
