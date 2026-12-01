@@ -1956,14 +1956,25 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     session: ThinkSessionId,
     operationId: string
   ): TaskRecord | undefined {
+    const dispatched = (): TaskRecord | undefined => {
+      const record = this.#tasks.peek(operationId);
+      return record &&
+        (DEFINITIONS as readonly string[]).includes(record.definition) &&
+        this.#operationOf(operationId)[0] === session
+        ? record
+        : undefined;
+    };
+    // The name its session's runs take is tried first: one read for the
+    // run that is there, which is nearly every lookup.
+    const byRequest =
+      this.#chatHostDeps !== undefined && session === ROOT_SESSION;
+    if (byRequest) {
+      const found = dispatched();
+      if (found) return found;
+    }
     const own = this.#tasks.peek(runIdOf(session, operationId));
-    if (own) return own;
-    const dispatched = this.#tasks.peek(operationId);
-    return dispatched &&
-      (DEFINITIONS as readonly string[]).includes(dispatched.definition) &&
-      this.#operationOf(operationId)[0] === session
-      ? dispatched
-      : undefined;
+    if (own || byRequest) return own;
+    return dispatched();
   }
 
   /**
