@@ -10944,7 +10944,9 @@ function hangingCallModelForTest(
 function createDurablePauseMockModel(
   onPrompt?: (prompt: string) => void,
   /** Call the action twice in the parking step (`dp1`, `dp2`). */
-  twoCalls = false
+  twoCalls = false,
+  /** Awaited before the text written while the call waits is streamed. */
+  beforePendingText?: () => Promise<void>
 ): LanguageModel {
   let callCount = 0;
   return {
@@ -11028,6 +11030,25 @@ function createDurablePauseMockModel(
             });
           } else {
             const id = `dp-text-${callCount}`;
+            if (pausePending && beforePendingText) {
+              // The reply is held mid-stream: nothing of it is stored yet.
+              void beforePendingText().then(() => {
+                controller.enqueue({ type: "text-start", id });
+                controller.enqueue({
+                  type: "text-delta",
+                  id,
+                  delta: "Once approved, the change will be applied."
+                });
+                controller.enqueue({ type: "text-end", id });
+                controller.enqueue({
+                  type: "finish",
+                  finishReason: v3FinishReason("stop"),
+                  usage: v3Usage(20, 10)
+                });
+                controller.close();
+              });
+              return;
+            }
             if (pausePending) {
               const reasoningId = `dp-reasoning-${callCount}`;
               controller.enqueue({ type: "reasoning-start", id: reasoningId });
@@ -11443,7 +11464,13 @@ export class ThinkToolsTestAgent extends Think {
     if (this._useDurablePauseAction) {
       return createDurablePauseMockModel(
         (prompt) => this._durablePausePrompts.push(prompt),
-        this._durablePauseTwoCalls
+        this._durablePauseTwoCalls,
+        this._pendingReplyHold
+          ? async () => {
+              this._pendingReplyHeld = true;
+              await this._pendingReplyHold?.promise;
+            }
+          : undefined
       );
     }
     if (this._repairToolCalls) {
@@ -12283,6 +12310,43 @@ export class ThinkToolsTestAgent extends Think {
 
   private _durablePauseTwoCalls = false;
   private _approveAllParkedForTest = false;
+
+  private _pendingReplyHold: {
+    promise: Promise<void>;
+    resolve: () => void;
+  } | null = null;
+  private _pendingReplyHeld = false;
+
+  /**
+   * The parking reply is held after its paused calls, before the text the
+   * model writes while they wait: nothing of the reply is stored until
+   * released. With `twoCalls`, the parking step calls the action twice.
+   */
+  async holdParkingReplyForTest(options?: {
+    twoCalls?: boolean;
+  }): Promise<void> {
+    let resolve = () => {};
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    this._pendingReplyHold = { promise, resolve };
+    this._pendingReplyHeld = false;
+    this._durablePauseTwoCalls = options?.twoCalls ?? false;
+  }
+
+  /** Whether this is the harness-backed Think. */
+  async harnessBackedForTest(): Promise<boolean> {
+    return isHarnessBackedForTest(this);
+  }
+
+  async parkingReplyHeldForTest(): Promise<boolean> {
+    return this._pendingReplyHeld;
+  }
+
+  async releaseParkingReplyForTest(): Promise<void> {
+    this._pendingReplyHold?.resolve();
+    this._pendingReplyHold = null;
+  }
 
   /** The parking step calls the action twice; both are approved mid-reply. */
   async twoPausesApprovedMidReplyForTest(): Promise<void> {
