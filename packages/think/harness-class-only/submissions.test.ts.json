@@ -328,24 +328,6 @@
   },
   {
     "file": "submissions.test.ts",
-    "test": "Think durable submissions > delivers queued workflow notifications from the alarm loop",
-    "reason": "writes a notification row by hand into the class's notification table (`insertWorkflowNotificationForTest`) and drains it; the successor submits a real workflow prompt and asserts what the workflow receives: one event with the submission's terminal status, and nothing left queued",
-    "successor": {
-      "file": "submissions.test.ts",
-      "test": "Think durable submissions > tells the workflow once when its submission completes"
-    }
-  },
-  {
-    "file": "submissions.test.ts",
-    "test": "Think durable submissions > retries a failed workflow notification delivery",
-    "reason": "writes a notification row by hand into the class's notification table (`insertWorkflowNotificationForTest`) and drains it; the successor submits a real workflow prompt and asserts what the workflow receives: after the first delivery fails, the workflow still gets the event once and nothing is left queued",
-    "successor": {
-      "file": "submissions.test.ts",
-      "test": "Think durable submissions > tells the workflow once when its submission completes, after a failed delivery"
-    }
-  },
-  {
-    "file": "submissions.test.ts",
     "test": "Think durable submissions > recovers the exact structured output recorded at stream settlement",
     "reason": "re-runs the class's private settlement step by hand on a completed submission (`recoverSubmissionSettlementForTest`) and checks it reads back the output snapshot the class wrote at stream settlement: the class's settlement-snapshot mechanics; the output an app sees (completed, one workflow event with it) is asserted by 'delivers a structured output that fits a workflow event…' and the #1727 successors",
     "mechanicsOnly": true

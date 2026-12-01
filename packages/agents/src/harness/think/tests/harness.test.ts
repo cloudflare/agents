@@ -1972,21 +1972,41 @@ describe("ThinkHarness durability", () => {
     expect((await stub.messages())[1]).toMatch(/^assistant: x+ continued$/);
   });
 
-  it("says the app declined a turn whose attempt had failed, not what the attempt failed with", async () => {
+  it("ends a turn with the failure the run saw, not as declined, when the app declines after it", async () => {
     const stub = fresh();
     // The app answers recovery with options that say not to continue.
     await stub.answerRecovery({ continue: false });
-    // The first attempt fails on a platform blip; before it is tried
-    // again the app is asked, and declines.
+    // The first attempt fails on a platform blip in this isolate; before
+    // it is tried again the app is asked, and declines.
     const receipt = await stub.submit("transient then gate-safe");
     const result = await stub.wait(receipt.operationId);
-    // The decline is the operation's reason, not the attempt's failure.
+    // No reset came between: the turn was not left by one, so it does not
+    // read as a recovery the app declined. (After a reset it does: the
+    // tests of a crash followed by a decline.) Its caller is told what
+    // the attempt failed with.
     expect(result).toMatchObject({
       status: "unanswered",
-      reason:
-        "Submission was interrupted and automatic continuation was declined."
+      reason: "Network connection lost."
     });
     expect(await stub.gateRuns()).toBe(0);
+  });
+
+  it("does not report a model failure whose message is 'aborted' as a stop", async () => {
+    const stub = fresh();
+    await stub.answerRecovery({ continue: false });
+    // The model fails with an error that says 'aborted'; the app's
+    // classifier has it tried again, and the app then declines.
+    const receipt = await stub.submit("fails as aborted");
+    const result = await stub.wait(receipt.operationId);
+    // Nobody stopped the turn: its reason is the failure, told apart from
+    // the reason a stop gives.
+    expect(result).toMatchObject({
+      status: "unanswered",
+      reason: "Model call failed: aborted"
+    });
+    expect(await stub.inspect(receipt.operationId)).toMatchObject({
+      status: "unanswered"
+    });
   });
 
   it("finishes a turn whose recovery gave up: its partial reply kept, its stream gone", async () => {

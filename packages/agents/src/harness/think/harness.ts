@@ -76,6 +76,7 @@ import { recordRecentChatTerminal } from "../../chat/recent-terminals";
 import { TaskSettlement } from "../../tasks/settlement";
 import {
   ChatStreamStalledError,
+  chatStreamStalledMessage,
   iterateWithStallWatchdog
 } from "../../chat/stall-watchdog";
 import { continuationWaitsOnClient } from "../../chat/before-turn";
@@ -373,6 +374,12 @@ type LiveRun = {
    * continue: its decline, whatever an earlier attempt failed with.
    */
   declined?: boolean;
+  /**
+   * The app declined to continue after a failure this run saw itself (a
+   * stalled call): the operation ends with that failure, as the tab's
+   * request does.
+   */
+  declinedLive?: boolean;
   readonly operationId: string;
   /** What the turn's stream holds, earlier attempts' chunks included. */
   partial: UIMessageChunk[];
@@ -2003,6 +2010,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     return named.operation;
   }
 
+  /** The runs an attempt of which started in this isolate. In memory. */
+  readonly #attemptedHere = new Set<string>();
+
   /** What each run names, once read (a read of the run's input each). */
   readonly #operations = new Map<string, [ThinkSessionId, string]>();
 
@@ -2831,7 +2841,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           (live.declined || result.error === TURN_NOT_CONTINUED) &&
           !live.abandoned
             ? TURN_NOT_CONTINUED
-            : "interrupted",
+            : live.declinedLive && result.error !== undefined
+              ? // The failure the run saw, as the tab's request reports it.
+                failureReason(result.error)
+              : "interrupted",
         ...(stored && { messageId: stored.id })
       };
     }
@@ -2871,6 +2884,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const { tools } = built;
     const recovery = this.#options.recovery;
     const hooks = this.#options.hooks;
+    // Whether an earlier attempt of this run ran in this isolate: its
+    // recovery then follows a failure the run saw itself (a stalled call),
+    // not a reset.
+    const liveRetry = this.#attemptedHere.has(run.id);
+    // The oldest goes, one at a time: a turn that waits to be tried again
+    // is among the newest, and is not forgotten for another session's run.
+    if (!liveRetry && this.#attemptedHere.size >= 1024) {
+      const oldest = this.#attemptedHere.values().next().value;
+      if (oldest !== undefined) this.#attemptedHere.delete(oldest);
+    }
+    this.#attemptedHere.add(run.id);
     return {
       respond: async (call) => {
         // What the definition dropped before asking again (`persist:
@@ -2967,8 +2991,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             live.abandoned = true;
             return { continue: false };
           }
-          if (typeof decision === "object" && decision.continue === false) {
+          // A decline after a reset reads as declined. After a failure
+          // this run saw itself, the operation ends with that failure, as
+          // on Think: the caller is handed the stream's own error.
+          if (
+            typeof decision === "object" &&
+            decision.continue === false &&
+            !liveRetry
+          ) {
             live.declined = true;
+          }
+          if (
+            typeof decision === "object" &&
+            decision.continue === false &&
+            liveRetry
+          ) {
+            live.declinedLive = true;
           }
           return typeof decision === "object" ? decision : undefined;
         },
@@ -3460,7 +3498,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           try {
             for await (const made of untilAborted(
               iterateWithStallWatchdog(model.stream, stallTimeoutMs, () =>
-                stall.abort(new ChatStreamStalledError("Model stream stalled"))
+                stall.abort(
+                  new ChatStreamStalledError(
+                    chatStreamStalledMessage(stallTimeoutMs)
+                  )
+                )
               ),
               signal
             )) {
@@ -5758,6 +5800,23 @@ function toolHash(tool: ToolSet[string] | undefined): Promise<string> {
     toolHashes.set(tool, made);
   }
   return made;
+}
+
+/** The reasons the harness itself gives an operation that did not answer. */
+const OWN_REASONS: ReadonlySet<string> = new Set([
+  "aborted",
+  "withdrawn",
+  "interrupted",
+  TURN_NOT_CONTINUED
+]);
+
+/**
+ * A failure's message as an operation's reason. A reason is also how a
+ * stop is told ("aborted", "withdrawn"): a failure whose message is one of
+ * the harness's own reasons says that it is a failure.
+ */
+function failureReason(message: string): string {
+  return OWN_REASONS.has(message) ? `Model call failed: ${message}` : message;
 }
 
 /** The tool, when the model may call it: one it was offered. */

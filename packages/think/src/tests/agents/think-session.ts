@@ -2492,6 +2492,21 @@ export class ThinkTestAgent extends Think {
       }
     | undefined;
 
+  /**
+   * `cancelAgentToolRun` on the held run, awaited while its recovery still
+   * waits in `onChatRecovery`: what the run reads once the cancel returned.
+   */
+  async cancelHeldStalledRunForTest(): Promise<{
+    status: string | undefined;
+    error: string | undefined;
+  }> {
+    const held = this._heldStalledRun;
+    if (!held) throw new Error("no held run");
+    await this.cancelAgentToolRun(held.runId, "stop");
+    const inspection = await this.inspectAgentToolRun(held.runId);
+    return { status: inspection?.status, error: inspection?.error };
+  }
+
   /** After the tab's cancel: let the held recovery go on, then report. */
   async finishStalledRunAfterTabCancelForTest(): Promise<{
     status: string | undefined;
@@ -4655,6 +4670,19 @@ export class ThinkTestAgent extends Think {
     this._modelStallForTest = { afterParts, calls: 1 };
     this.chatStreamStallTimeoutMs = timeoutMs;
     this._recoveryCallsForTest = [];
+  }
+
+  /**
+   * Every model call from now on stalls after two parts, and recovery
+   * gives up after `maxAttempts` with `terminalMessage`.
+   */
+  async armStallUntilGivenUpForTest(
+    maxAttempts: number,
+    terminalMessage: string
+  ): Promise<void> {
+    this._modelStallForTest = { afterParts: 2, calls: 1000 };
+    this.chatStreamStallTimeoutMs = 50;
+    this.chatRecovery = { maxAttempts, terminalMessage };
   }
 
   /** How many armed stalls the model has not gone through yet. */
@@ -15494,6 +15522,34 @@ export class ThinkProgrammaticTestAgent extends Think {
     );
   }
 
+  /**
+   * A retry of a workflow notification as the released version scheduled
+   * it: a persisted schedule that names `_cfDeliverWorkflowNotification`,
+   * with the retry's count and the time of its first failure.
+   */
+  async scheduleReleasedWorkflowRetryForTest(options: {
+    submissionId: string;
+    workflowId: string;
+    eventType: string;
+    attempts: number;
+    firstFailedAt: number;
+  }): Promise<void> {
+    await this.schedule(
+      new Date(Date.now() + 50),
+      "_cfDeliverWorkflowNotification" as keyof this,
+      {
+        workflowName: "TEST_WORKFLOW",
+        workflowId: options.workflowId,
+        event: {
+          type: options.eventType,
+          payload: { submissionId: options.submissionId, status: "completed" }
+        },
+        attempts: options.attempts,
+        firstFailedAt: options.firstFailedAt
+      }
+    );
+  }
+
   async listWorkflowNotificationsForTest(): Promise<
     Array<{
       notificationId: string;
@@ -18029,8 +18085,16 @@ export class ThinkRecoveryTestAgent extends Think {
   async triggerFiberRecoveryWithTransportForTest(
     callback: string
   ): Promise<{ tasks: number; schedules: number }> {
-    await recoverInterruptedTurnsForTest(this);
-    return recoveryTransportCountsForTest(this, callback);
+    // The attempt the recovery schedules has no backoff: its wake is held
+    // until it is counted, so the agent's own alarm does not run it first
+    // (as in `triggerFiberRecoveryHeldForTest`). The test runs it after.
+    holdRecoveryWakesForTest(this);
+    try {
+      await recoverInterruptedTurnsForTest(this);
+      return recoveryTransportCountsForTest(this, callback);
+    } finally {
+      releaseRecoveryWakeHoldForTest(this);
+    }
   }
 
   /** Leave a chat turn's fiber row, as a version before Tasks did. */
