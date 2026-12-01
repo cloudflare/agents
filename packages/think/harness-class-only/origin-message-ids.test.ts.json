@@ -1,0 +1,56 @@
+[
+  {
+    "file": "origin-message-ids.test.ts",
+    "test": "Think terminal frames carry originating message ids (#2280) > carries the ids onto a recovered turn's successor request",
+    "reason": "stalls the class's reply by hand (`armStallOnceForTest`, `runStallContinuationForTest`) and reads its stream store (`getStreamOutcomeForTest`)",
+    "successor": {
+      "file": "origin-message-ids.test.ts",
+      "test": "Think terminal frames carry originating message ids (#2280), through real resets > carries the ids onto the end of a turn a reset cut off mid-reply, for a tab that comes back"
+    }
+  },
+  {
+    "file": "origin-message-ids.test.ts",
+    "test": "Think terminal frames carry originating message ids (#2280) > keeps a recovery's ids off requests running outside its scope",
+    "reason": "probes the class's recovery-origin scope directly (`probeRecoveryOriginScopeForTest`)",
+    "successor": {
+      "file": "origin-message-ids.test.ts",
+      "test": "Think terminal frames carry originating message ids (#2280), through real resets > carries the ids onto the end of a turn a reset cut off mid-reply, for a tab that comes back"
+    }
+  },
+  {
+    "file": "origin-message-ids.test.ts",
+    "test": "Think terminal frames carry originating message ids (#2280) > echoes the ids on the error terminal and in the durable terminal record",
+    "reason": "reads the class's terminal record (`getPendingChatTerminalForTest`)",
+    "successor": {
+      "file": "origin-message-ids.test.ts",
+      "test": "Think terminal frames carry originating message ids (#2280), through real resets > echoes the ids on the error frames, and on the end a tab that comes back is told"
+    }
+  },
+  {
+    "file": "origin-message-ids.test.ts",
+    "test": "Think terminal frames carry originating message ids (#2280) > reports a turn whose final save fails as an error",
+    "reason": "the save failure is injected by replacing the class's private `_persistAssistantMessageWithCutover` (`failNextAssistantPersistForTest`); a big reply saves on both, so no public input reaches it",
+    "successor": {
+      "file": "origin-message-ids.test.ts",
+      "test": "Think terminal frames carry originating message ids (#2280), through real resets > echoes the ids on the error frames, and on the end a tab that comes back is told"
+    }
+  },
+  {
+    "file": "origin-message-ids.test.ts",
+    "test": "Think terminal frames carry originating message ids (#2280) > carries the ids onto a turn recovered before its stream started",
+    "reason": "an interrupted turn seeded in the class's shape (`insertInterruptedFiber` with the class's chat-turn snapshot), and the class's recovery scan and scheduled retry run by hand (`triggerFiberRecovery`, `runScheduledRecoveryRetryForTest`); the successor resets a real turn while its model call waits on the provider, and a tab that comes back is told its end",
+    "successor": {
+      "file": "origin-message-ids.test.ts",
+      "test": "Think terminal frames carry originating message ids (#2280), through real resets > carries the ids onto the end of a turn a reset cut off before its stream started, for a tab that comes back"
+    }
+  },
+  {
+    "file": "origin-message-ids.test.ts",
+    "test": "Think terminal frames carry originating message ids (#2280) > carries the ids onto a pre-stream turn that exhausts on wake",
+    "reason": "an interrupted turn and a spent recovery incident seeded in the class's shape (`insertInterruptedFiber`, `seedIncidentForTest` with the class's progress marker), the class's recovery scan run by hand, and the class's terminal record read (`getPendingChatTerminalForTest`); the successor resets a real turn before its stream starts until `maxInterruptedAttempts` is spent, and a tab that comes back is told the error end",
+    "successor": {
+      "file": "origin-message-ids.test.ts",
+      "test": "Think terminal frames carry originating message ids (#2280), through real resets > carries the ids onto the error end of a turn the resets cut off before its stream started until recovery gives up"
+    }
+  }
+]

@@ -1,9 +1,13 @@
 import type { AgentToolEventMessage, AgentToolRunInspection } from "agents";
-import type { LanguageModel, ToolSet } from "ai";
+import type { LanguageModel, ToolSet, UIMessage } from "ai";
 import { tool } from "ai";
 import { z } from "zod";
 import { Think } from "../../think";
-import { createMockModel, createToolCallingMockModel } from "./think-session";
+import {
+  createDelayedMultiChunkMockModel,
+  createMockModel,
+  createToolCallingMockModel
+} from "./think-session";
 
 /** A promise a test waits on, and the call that opens it. */
 function gate(): { promise: Promise<void>; resolve: () => void } {
@@ -48,6 +52,14 @@ function modelThatWaitsForItsStop(onStart: () => void): LanguageModel {
  */
 export class ThinkProgressChild extends Think {
   override getModel(): LanguageModel {
+    // Reporting from a tool: the model calls `echo`, then answers.
+    if (this.ctx.storage.kv.get("test:progress-from") === "execute") {
+      return createToolCallingMockModel();
+    }
+    // A reply long enough to still be streaming when a held report is let go.
+    if (this.ctx.storage.kv.get("test:slow-reply")) {
+      return createDelayedMultiChunkMockModel(["one ", "two ", "three "], 50);
+    }
     return this.ctx.storage.kv.get("test:waits")
       ? modelThatWaitsForItsStop(() => this.replyStarted.resolve())
       : createMockModel("the child's answer");
@@ -183,11 +195,76 @@ export class ThinkProgressChild extends Think {
   }
 
   /** Once its reply has started streaming, so a parent is following it. */
-  override async onChunk(): Promise<void> {
-    if (this.reported) return;
-    this.reported = true;
+  /** Released by the parent once its tail of this run is attached. */
+  private reportGate: { promise: Promise<void>; resolve: () => void } | null =
+    null;
+
+  /** Its next reports wait until {@link releaseReportsForTest}. */
+  async holdReportsForTest(): Promise<void> {
+    this.reportGate = gate();
+    this.ctx.storage.kv.put("test:slow-reply", true);
+  }
+
+  async releaseReportsForTest(): Promise<void> {
+    this.reportGate?.resolve();
+  }
+
+  /** Set once the held reports are published. */
+  private reportsPublished: {
+    promise: Promise<void>;
+    resolve: () => void;
+  } | null = null;
+
+  /**
+   * A parent follows a run: held reports go once its tail is open, and are
+   * published before the tail is handed back. The parent then reads the
+   * stored chunks first and these reports after them: they land in the
+   * tail's replay-to-live handoff.
+   */
+  override async tailAgentToolRun(
+    ...args: Parameters<Think["tailAgentToolRun"]>
+  ): ReturnType<Think["tailAgentToolRun"]> {
+    const tail = await super.tailAgentToolRun(...args);
+    if (this.reportGate) {
+      this.reportsPublished ??= gate();
+      this.reportGate.resolve();
+      await this.reportsPublished.promise;
+    }
+    return tail;
+  }
+
+  private async report(): Promise<void> {
+    await this.reportGate?.promise;
     await this.reportProgress({ message: "half way", fraction: 0.5 });
     await this.reportProgress({ milestone: "indexed", data: { files: 3 } });
+    this.reportsPublished ??= gate();
+    this.reportsPublished.resolve();
+  }
+
+  /** Report progress from a tool's `execute` instead of from `onChunk`. */
+  async reportFromExecuteForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:progress-from", "execute");
+  }
+
+  override getTools(): ToolSet {
+    if (this.ctx.storage.kv.get("test:progress-from") !== "execute") return {};
+    return {
+      echo: tool({
+        description: "Do the work, reporting as it goes",
+        inputSchema: z.object({ message: z.string() }),
+        execute: async ({ message }) => {
+          await this.report();
+          return message;
+        }
+      })
+    };
+  }
+
+  override async onChunk(): Promise<void> {
+    if (this.ctx.storage.kv.get("test:progress-from") === "execute") return;
+    if (this.reported) return;
+    this.reported = true;
+    await this.report();
   }
 }
 
@@ -215,7 +292,7 @@ export class ThinkProgressParent extends Think {
         execute: async (_input, { abortSignal }) => {
           const runId = this.childRun ?? crypto.randomUUID();
           const child = await this.subAgent(ThinkProgressChild, runId);
-          await child.waitForStopForTest();
+          if (!this.childFinishes) await child.waitForStopForTest();
           const result = await this.runAgentTool(ThinkProgressChild, {
             runId,
             parentToolCallId: "echo-call",
@@ -228,6 +305,39 @@ export class ThinkProgressParent extends Think {
       })
     };
   }
+
+  /** Its `echo` tool runs the child to the end of its reply. */
+  private childFinishes = false;
+
+  /**
+   * One turn whose tool runs the child to its end, then the model answers:
+   * the stored messages, and the parts of the reply this agent broadcast.
+   */
+  async runChildToItsEndForTest(): Promise<{
+    stored: UIMessage[];
+    streamedTypes: string[];
+  }> {
+    this.childRun = crypto.randomUUID();
+    this.childFinishes = true;
+    this.streamedTypes = [];
+    try {
+      await this.saveMessages([
+        {
+          id: crypto.randomUUID(),
+          role: "user",
+          parts: [{ type: "text", text: "run the child" }]
+        }
+      ]);
+      return { stored: this.messages, streamedTypes: this.streamedTypes };
+    } finally {
+      this.childRun = undefined;
+      this.childFinishes = false;
+      this.streamedTypes = undefined;
+    }
+  }
+
+  /** The chunk types of this agent's own reply frames, while a test reads them. */
+  private streamedTypes: string[] | undefined;
 
   /**
    * Stop this agent's turn while a child it runs as a tool is mid-reply:
@@ -267,6 +377,16 @@ export class ThinkProgressParent extends Think {
         if (parsed.type === "agent-tool-event") this.events.push(parsed);
         if ((parsed.type as string) === "cf_agent_use_chat_response") {
           this.chatFrames++;
+          const body = (parsed as unknown as { body?: string }).body;
+          if (this.streamedTypes && body) {
+            try {
+              this.streamedTypes.push(
+                (JSON.parse(body) as { type: string }).type
+              );
+            } catch {
+              // An empty body ends the reply.
+            }
+          }
         }
       } catch {
         // Not an agent-tool frame.
@@ -296,7 +416,9 @@ export class ThinkProgressParent extends Think {
    * this agent broadcast, and the types of the chunks among them.
    */
   async runChildDeliveringForTest(
-    eventDelivery?: "full" | "terminal"
+    eventDelivery?: "full" | "terminal",
+    /** Where the child reports from; given, its reports wait until this agent follows the run. */
+    from?: "onChunk" | "execute"
   ): Promise<{
     status: string;
     kinds: string[];
@@ -305,6 +427,11 @@ export class ThinkProgressParent extends Think {
   }> {
     this.events = [];
     const runId = crypto.randomUUID();
+    const child = await this.subAgent(ThinkProgressChild, runId);
+    if (from === "execute") await child.reportFromExecuteForTest();
+    // The child reports only once this agent's tail of the run is open.
+    if (from) await child.holdReportsForTest();
+
     const result = await this.runAgentTool(ThinkProgressChild, {
       runId,
       parentToolCallId: "progress-call",

@@ -876,6 +876,11 @@ describe("Think — resume offers through real turns", () => {
         .slice(0, late.frames.findIndex(offered("req-live")))
         .map((frame) => frame.type)
     ).not.toContain(MSG_CHAT_MESSAGES);
+    // Nor at any point while the turn still streams: up to its release.
+    expect(await agent.isChunkStreamHeldForTest()).toBe(true);
+    expect(late.frames.map((frame) => frame.type)).not.toContain(
+      MSG_CHAT_MESSAGES
+    );
 
     await agent.releaseChunksForTest();
     await asker.next(ended("req-live"));

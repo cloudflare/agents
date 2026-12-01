@@ -30,6 +30,10 @@ import {
   isTaskSuspension
 } from "../../tasks/replay";
 import { Tasks } from "../../tasks/tasks";
+// What a request that would end in an assistant message ends in instead
+// (a partial reply being continued is a prefill, which some providers
+// reject or restart from): the chat module's one message, for every host.
+import { CONTINUE_CHECKPOINT_PROMPT } from "../../chat/continue-checkpoint";
 import { MAX_FRAMEWORK_METADATA_BYTES } from "../../tasks/serialization";
 import { hasTable } from "../../lifecycle/schema";
 import type {
@@ -64,6 +68,7 @@ import {
 import type { ChatLane } from "../../chat/chat-functions";
 import { frameText } from "../../chat/chat-frames";
 import { reconcileMessages } from "../../chat/message-reconciler";
+import { TURN_NOT_CONTINUED } from "./not-continued";
 import { keepStoredReplies } from "../../chat/stored-replies";
 import { sendIfOpen } from "../../chat/connection";
 import { CHAT_MESSAGE_TYPES } from "../../chat/protocol";
@@ -257,12 +262,6 @@ const CHAT_BASE_CHECKPOINT = "chat:base";
 const PINNED_CONTEXT_KEY = "think:pinned-context";
 /** The turn definition's count of stream chunks recovery discarded. */
 const CHAT_DISCARDED_CHECKPOINT = "chat:discarded";
-/**
- * What a turn's end says when it was interrupted and the app declined to
- * continue it: Think's released words, given to the turn definition.
- */
-const TURN_NOT_CONTINUED =
-  "Submission was interrupted and automatic continuation was declined.";
 const DEFAULT_MAX_STEPS = 10;
 const DEFAULT_MAX_ATTEMPTS = 10;
 const DEFAULT_STALL_TIMEOUT_MS = 120_000;
@@ -359,6 +358,16 @@ type SessionBuild = {
 
 /** The operation a session is running in this isolate. */
 type LiveRun = {
+  /**
+   * The host abandoned this attempt's recovery itself (a turn too stale to
+   * recover), which is not the app declining to continue it.
+   */
+  abandoned?: boolean;
+  /**
+   * The app answered this attempt's recovery with options that say not to
+   * continue: its decline, whatever an earlier attempt failed with.
+   */
+  declined?: boolean;
   readonly operationId: string;
   /** What the turn's stream holds, earlier attempts' chunks included. */
   partial: UIMessageChunk[];
@@ -1484,6 +1493,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     };
   }
 
+  /**
+   * The host's descriptor of a call asked for approval, as the stored call
+   * and the approval request carry it. Neither field when there is none.
+   */
+  #describedApproval(toolCallId: string): {
+    stored: { descriptor?: unknown };
+    sent: { approvalDescriptor?: unknown };
+  } {
+    const descriptor = this.#options.approvalDescriptor?.(toolCallId);
+    return descriptor === undefined
+      ? { stored: {}, sent: {} }
+      : { stored: { descriptor }, sent: { approvalDescriptor: descriptor } };
+  }
+
   /** @internal The operation an idempotency key started in a session. */
   async keyedOperation(
     session: ThinkSessionId,
@@ -2424,6 +2447,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     return watcher;
   }
 
+  /**
+   * @internal Whether the session's running operation has sent anything of
+   * its reply yet: a tab that connects now can be replayed it.
+   */
+  async isStreaming(session: ThinkSessionId): Promise<boolean> {
+    await this.lifecycle.ready();
+    const running = this.#open(session).find((record) => !isQueued(record));
+    if (!running) return false;
+    const live = this.#live.get(session);
+    if (live?.operationId === this.#operationOf(running.runId)[1]) {
+      return live.partial.length > live.discarded;
+    }
+    // Left by an eviction: the turn's stream holds what was durable.
+    return this.#turnChunks(running.runId).length > 0;
+  }
+
   /** @internal The running operation and its model call's chunks so far. */
   async inFlight(session: ThinkSessionId): Promise<ThinkInFlight | undefined> {
     await this.lifecycle.ready();
@@ -2738,7 +2777,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // `onRecovery` chose. It stored the partial itself, with its cut-off
     // tool calls repaired: that reply is kept as it is, and only the turn's
     // stream, which nothing will resume, is dropped.
-    if (result.error === TURN_NOT_CONTINUED || chatRecoveryGaveUp(run)) {
+    if (
+      live.declined ||
+      result.error === TURN_NOT_CONTINUED ||
+      chatRecoveryGaveUp(run)
+    ) {
       const streams = this.#streams.__DO_NOT_USE_WILL_BREAK__sync();
       const streamId = chatTurnStreamId(run.id);
       // The stored partial is named by its stream (the loop may never have
@@ -2777,7 +2820,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       if (streams.getStream(streamId)) streams.deleteUnchecked(streamId);
       return {
         status: "unanswered",
-        reason: "interrupted",
+        // A turn the app declined to continue says so; one recovery gave
+        // up on, or the host abandoned, was interrupted.
+        reason:
+          (live.declined || result.error === TURN_NOT_CONTINUED) &&
+          !live.abandoned
+            ? TURN_NOT_CONTINUED
+            : "interrupted",
         ...(stored && { messageId: stored.id })
       };
     }
@@ -2909,11 +2958,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           });
           // What was streamed is dropped: the reply is not rebuilt from it.
           // An options object is the definition's own answer, as given.
-          return decision === "abandon"
-            ? { continue: false }
-            : typeof decision === "object"
-              ? decision
-              : undefined;
+          if (decision === "abandon") {
+            live.abandoned = true;
+            return { continue: false };
+          }
+          if (typeof decision === "object" && decision.continue === false) {
+            live.declined = true;
+          }
+          return typeof decision === "object" ? decision : undefined;
         },
         // A server tool call an interruption cut off is reported to the
         // model as interrupted, unless its tool is safe to run again.
@@ -3817,7 +3869,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       config.messages === undefined &&
       messages.at(-1)?.role === "assistant"
     ) {
-      messages.push({ role: "user", content: CONTINUE_PROMPT });
+      messages.push({ role: "user", content: CONTINUE_CHECKPOINT_PROMPT });
     }
     let modelError: unknown;
     const result = streamText({
@@ -4253,6 +4305,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           }));
         if (needsApproval) {
           const approvalId = `approval:${part.toolCallId}`;
+          const described = this.#describedApproval(part.toolCallId);
           current = withToolPart(
             current,
             part.toolCallId,
@@ -4262,13 +4315,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               ({
                 ...toolPart,
                 state: "approval-requested",
-                approval: { id: approvalId }
+                approval: { id: approvalId, ...described.stored }
               }) as ToolCallPart
           );
           yield {
             type: "tool-approval-request",
             approvalId,
-            toolCallId: part.toolCallId
+            toolCallId: part.toolCallId,
+            ...described.sent
           } as UIMessageChunk;
           continue;
         }
@@ -4292,7 +4346,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     /** Preliminary outputs the running tools reported, not yet streamed. */
     const interim: UIMessageChunk[] = [];
     // Calls that parked for an approval inside them.
-    const parkedCalls: { toolCallId: string; approvalId: string }[] = [];
+    const parkedCalls: {
+      toolCallId: string;
+      asked: string;
+      approvalId: string;
+    }[] = [];
     let wake = () => {};
     let left = toRun.length;
     const all = Promise.all(
@@ -4483,6 +4541,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           if ("parked" in recorded) {
             parkedCalls.push({
               toolCallId,
+              // The call asked for approval: this one, or one it made.
+              asked: recorded.parked,
               approvalId: recorded.approval ?? `approval:${recorded.parked}`
             });
             return;
@@ -4551,7 +4611,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // A step that ended the attempt (a reset, a suspension) ends it here.
     await all;
     if (signal.aborted) return current;
-    for (const { toolCallId, approvalId } of parkedCalls) {
+    for (const { toolCallId, asked, approvalId } of parkedCalls) {
+      // The host describes the call that asked, which a tool's own call
+      // names by its own id; the reply's part is the outer call's.
+      const described = this.#describedApproval(asked);
       current = withToolPart(
         current,
         toolCallId,
@@ -4560,14 +4623,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           ({
             ...part,
             state: "approval-requested",
-            approval: { id: approvalId }
+            approval: { id: approvalId, ...described.stored }
           }) as ToolCallPart
       );
       turn.live.reply = current;
       yield {
         type: "tool-approval-request",
         approvalId,
-        toolCallId
+        toolCallId,
+        ...described.sent
       } as UIMessageChunk;
     }
     return current;
@@ -5896,16 +5960,8 @@ function withReminder(
       // After a partial reply the reminder rides on the continue prompt.
       parts:
         last?.role === "assistant"
-          ? [{ type: "text" as const, text: CONTINUE_PROMPT }, part]
+          ? [{ type: "text" as const, text: CONTINUE_CHECKPOINT_PROMPT }, part]
           : [part]
     }
   ];
 }
-
-/**
- * What a request that would end in an assistant message ends in instead: a
- * partial reply being continued is a prefill, which some providers reject.
- * It shapes the request only; nothing is stored.
- */
-const CONTINUE_PROMPT =
-  "Continue your previous response from exactly where it left off. Do not repeat any of it.";

@@ -758,6 +758,26 @@ describe("Think agent tools", () => {
     });
   });
 
+  it("cancels a run while its recovery waits, and answers the message sent behind it", async () => {
+    const agent = await freshAgent();
+    const result = await (
+      agent as unknown as {
+        cancelRecoveringRunBesideAnotherForTest(): Promise<{
+          status: string | undefined;
+          error: string | undefined;
+          otherAnswered: boolean;
+          runModelCallsAfterCancel: number;
+        }>;
+      }
+    ).cancelRecoveringRunBesideAnotherForTest();
+    expect(result).toEqual({
+      status: "aborted",
+      error: "cancelled",
+      otherAnswered: true,
+      runModelCallsAfterCancel: 0
+    });
+  });
+
   for (const path of ["continue", "retry"] as const) {
     it(`does not ${path} the turn of a run cancelled before the isolate died, and says why`, async () => {
       const agent = await freshAgent();
@@ -918,6 +938,8 @@ describe("Think agent tools", () => {
     const result = await held.finishStalledRunAfterTabCancelForTest();
     ws.close();
     expect(result.status).toBe("aborted");
+    // A tab's cancel carries no reason, so the run reports no error.
+    expect(result.error).toBeUndefined();
     expect(result.modelCallsAfterStop).toBe(0);
   });
 
@@ -1048,6 +1070,92 @@ describe("Think agent tools", () => {
       .map((event) => (event.event as { kind: "chunk"; body: string }).body);
     expect(chunkBodies).toContain(progressBody);
     expect(chunkBodies).toContain(milestoneBody);
+  });
+
+  describe("a child's reportProgress reaches the parent's clients live (LC-11)", () => {
+    for (const from of ["execute", "onChunk"] as const) {
+      for (const eventDelivery of ["full", "terminal"] as const) {
+        it(`forwards its progress and milestone once each, reported from ${from === "execute" ? "a tool's execute" : "onChunk"} (eventDelivery: ${eventDelivery})`, async () => {
+          const room = crypto.randomUUID();
+          const parent = await getAgentByName(env.ThinkProgressParent, room);
+          const out = await (
+            parent as unknown as {
+              runChildDeliveringForTest(
+                eventDelivery: "full" | "terminal",
+                from: "execute" | "onChunk"
+              ): Promise<{ status: string; chunkTypes: string[] }>;
+            }
+          ).runChildDeliveringForTest(eventDelivery, from);
+          expect(out.status).toBe("completed");
+          const count = (type: string) =>
+            out.chunkTypes.filter((chunkType) => chunkType === type).length;
+          expect(count("data-agent-progress")).toBe(1);
+          expect(count("data-agent-milestone")).toBe(1);
+          // Under terminal delivery the reply's own chunks stay back.
+          if (eventDelivery === "terminal") {
+            expect(count("text-delta")).toBe(0);
+          } else {
+            expect(count("text-delta")).toBeGreaterThan(0);
+          }
+          // A tab that connects afterwards is replayed the same: under
+          // terminal, no chunk of the reply.
+          const res = await exports.default.fetch(
+            `http://example.com/agents/think-progress-parent/${room}`,
+            { headers: { Upgrade: "websocket" } }
+          );
+          const ws = res.webSocket as WebSocket;
+          const replayed: string[] = [];
+          const kinds: string[] = [];
+          ws.addEventListener("message", (e: MessageEvent) => {
+            try {
+              const frame = JSON.parse(e.data as string) as {
+                type?: string;
+                event?: { kind: string; body?: string };
+              };
+              if (frame.type !== "agent-tool-event") return;
+              if (frame.event?.kind !== "chunk") {
+                if (frame.event?.kind) kinds.push(frame.event.kind);
+                return;
+              }
+              replayed.push(
+                (JSON.parse(frame.event.body ?? "{}") as { type: string }).type
+              );
+            } catch {
+              // Not JSON: not an agent-tool event.
+            }
+          });
+          ws.accept();
+          await socketBarrier(ws);
+          ws.close();
+          // The run is replayed from its start to its end, under either.
+          expect(kinds[0]).toBe("started");
+          expect(kinds.at(-1)).toBe("finished");
+          expect(replayed).toContain("data-agent-milestone");
+          if (eventDelivery === "terminal") {
+            // Only the run's own events: no chunk of the reply at all.
+            expect(
+              replayed.filter(
+                (type) =>
+                  type !== "data-agent-progress" &&
+                  type !== "data-agent-milestone"
+              )
+            ).toEqual([]);
+          } else {
+            // The whole reply: its text, and from execute the tool's
+            // result with the answer after it.
+            expect(replayed).toContain("text-delta");
+            if (from === "execute") {
+              expect(replayed.indexOf("tool-output-available")).toBeGreaterThan(
+                -1
+              );
+              expect(replayed.lastIndexOf("text-delta")).toBeGreaterThan(
+                replayed.indexOf("tool-output-available")
+              );
+            }
+          }
+        });
+      }
+    }
   });
 
   describe('eventDelivery: "terminal", through a child that reports progress', () => {
@@ -1348,6 +1456,58 @@ describe("Think agent tools", () => {
       expect(await chatChunksBroadcast("full")).toBeGreaterThan(0);
       expect(await chatChunksBroadcast("terminal")).toBe(0);
     });
+
+    it("forwards none of a child's reply under terminal delivery across its reset and recovery, and all of it under full", async () => {
+      const follow = async (eventDelivery: "full" | "terminal") => {
+        const parent = await getAgentByName(
+          env.ThinkAgentToolParent,
+          crypto.randomUUID()
+        );
+        return (
+          parent as unknown as {
+            followThinkChildThroughResetForTest(
+              eventDelivery: "full" | "terminal"
+            ): Promise<{
+              status: string;
+              events: Array<{ event: { kind: string; body?: string } }>;
+              reply: string;
+            }>;
+          }
+        ).followThinkChildThroughResetForTest(eventDelivery);
+      };
+      const replyChunks = (
+        events: Array<{ event: { kind: string; body?: string } }>
+      ) =>
+        events.filter(
+          ({ event }) =>
+            event.kind === "chunk" &&
+            (JSON.parse(event.body ?? "{}") as { type?: string }).type ===
+              "text-delta"
+        ).length;
+
+      const terminal = await follow("terminal");
+      expect(terminal.status).toBe("completed");
+      // The child recovered its reply after the reset, and none of it
+      // reached the parent.
+      expect(terminal.reply.length).toBeGreaterThan(0);
+      expect(replyChunks(terminal.events)).toBe(0);
+      expect(terminal.events.map(({ event }) => event.kind)).toContain(
+        "finished"
+      );
+
+      const full = await follow("full");
+      expect(full.status).toBe("completed");
+      // Under full, the recovered reply itself reaches the parent: so the
+      // recovery did stream chunks that terminal delivery held back.
+      const forwarded = full.events
+        .filter(({ event }) => event.kind === "chunk")
+        .map(
+          ({ event }) =>
+            (JSON.parse(event.body ?? "{}") as { delta?: string }).delta ?? ""
+        )
+        .join("");
+      expect(forwarded).toContain(full.reply.slice(-8));
+    }, 30_000);
 
     it("keeps suppressing a recovered child's chunks after a restart", async () => {
       async function recoveredChunksBroadcast(

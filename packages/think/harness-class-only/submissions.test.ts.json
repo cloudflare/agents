@@ -1,0 +1,467 @@
+[
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > aborts an active recovered continuation without a late overwrite",
+    "reason": "a `running` submission run imported in the class's shape (`insertSubmissionForTest`) and the class's recovery callback run by hand (`cancelDuringRecoveredContinuationForTest`)",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > stays aborted when it is cancelled while its reply is being recovered"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > lists the running submission when newer ones wait behind it",
+    "reason": "a submission run imported as `running` in the class's shape (`insertSubmissionForTest`); nothing runs it",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > while a submission runs > lists it as running, and the one that waits behind it as pending"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > bulk delete skips active submissions even when explicitly requested",
+    "reason": "a submission run imported as `running` in the class's shape (`insertSubmissionForTest`); nothing runs it, beside a seeded `completed` one",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > while a submission runs > a bulk delete that asks for every status deletes only the finished one"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > marks stale running submissions with applied messages as error without replaying",
+    "reason": "a submission run imported as `running` in the class's shape with an old start time (`insertSubmissionForTest`); the class's start-up reconciliation judges it",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > ends in error, without asking the model again, when its turn started longer ago than the stale window"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not let recovered continuation overwrite a cancelled submission",
+    "reason": "a seeded `running` row and the class's recovery continue callback called directly (`continueRecoveredChatForTest`)",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > stays aborted when it is cancelled while its reply is being recovered"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > preserves a successful tool result across an exact storage reset and never re-executes the tool",
+    "reason": "a seeded `running` row over a transcript with a finished tool call, recovered by the class's start-up reconciliation",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > keeps a tool's result and does not run the tool again"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > completes recovered chat fiber submissions through scheduled continuation",
+    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded row and the class's fiber-recovery callback (`recoverChatFiberForTest`), which schedules a continuation. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; the successor asserts the status an app sees: `running` while the reply is recovered, never `error`, then `completed`",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > is never reported as failed while its reply is being recovered"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not error running submissions while recovered continuation is scheduled",
+    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded schedule row for the continuation (`scheduleRecoveredContinuationForTest`). On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; the successor asserts the status an app sees: `running` while the reply is recovered, never `error`, then `completed`",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > is never reported as failed while its reply is being recovered"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not error running submissions while a recovered retry is pending on tasks with the original request identity",
+    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded recovery Task run under the original request id. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; the successor asserts the status an app sees: `running` while its recovery is pending, never `error`, then `completed`",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > stays running when a reset also cuts its recovery, then completes once"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not error running submissions while a recovered retry is pending on legacy-schedule with the original request identity",
+    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded legacy schedule row under the original request id. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; the successor asserts the status an app sees: `running` while its recovery is pending, never `error`, then `completed`",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > stays running when a reset also cuts its recovery, then completes once"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not error running submissions while a recovered retry is pending on tasks with the successor request identity",
+    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded recovery Task run under a successor request id. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; the successor asserts the status an app sees: `running` while its recovery is pending, never `error`, then `completed`",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > is never reported as failed while a reply a reset cut off before any text is recovered"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not error running submissions while a recovered retry is pending on legacy-schedule with the successor request identity",
+    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded legacy schedule row under a successor request id. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; the successor asserts the status an app sees: `running` while its recovery is pending, never `error`, then `completed`",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > stays running when a reset also cuts its recovery, then completes once"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not let an unrelated recovered retry protect a running submission",
+    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded recovery retry for another request. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; it asserts the class's ownership decision for a second record, which the harness has no counterpart for",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not let a terminal recovery Task protect a running submission",
+    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: a seeded recovery Task run that already ended. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; it asserts the class's ownership decision for a second record, which the harness has no counterpart for",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > leaves a retry stamp recoverable while a durable retry owns the submission",
+    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: the class's retry stamp on the submission row. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; nothing an app sees is asserted beyond the stamp's effect on that decision",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > settles on start a parked submission whose recovered turn already stamped its outcome",
+    "reason": "how the class's start-up reconciliation decides a `running` submission is still owned by a recovery: the class's outcome stamp on a parked row. On the harness a recovery is another attempt of the submission's own run, so there is no second record to read; nothing an app sees is asserted beyond the stamp's effect on that decision",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > filters list and bulk delete before applying limits and cutoffs",
+    "reason": "pending and completed rows seeded with chosen creation and completion times (`insertSubmissionForTest`)",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > while a submission runs > a status filter applies before the limit and the cutoff, to list and to delete"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > applies list limits across multiple statuses after sorting",
+    "reason": "pending and completed rows seeded with chosen creation times (`insertSubmissionForTest`)",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > while a submission runs > a limit over several statuses takes the newest of them all"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > preserves stream error text from recovered continuations",
+    "reason": "a seeded `running` row and the class's recovery continue callback called directly (`continueRecoveredChatForTest`) with a model that fails in-band",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > ends in error with the model's own error text when its recovered reply fails"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not duplicate a tool call the continued message already held when the continuation replays it (#1404)",
+    "reason": "a continuation stream seeded in the class's shape and replayed by the class's private orphan persistence (`persistContinuationOrphanForTest` → `_persistOrphanedStream`)",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > recovers a continuation a reset cut off after a tool answer: the tool's result once, then the text to its end"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > recovers a continuation's result for a tool call the continued message already held",
+    "reason": "a continuation stream seeded in the class's shape and replayed by the class's private orphan persistence (`persistContinuationOrphanForTest` → `_persistOrphanedStream`)",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > recovers a continuation a reset cut off after a tool answer: the tool's result once, then the text to its end"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > runs an interrupted submission again when its messages were not applied",
+    "reason": "a `running` row seeded with no `messagesAppliedAt` (`insertSubmissionForTest`) and the class's recovery and drain called directly",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > runs it again, its question stored once, when the reset comes before its messages are stored"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > checks stored messages for a submission claimed before a restart",
+    "reason": "a `running` row seeded with message ids and one message written beside it (`insertSubmissionForTest`, `persistAssistantMessageForTest`): the class's own evidence for whether messages were applied",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > while a submission runs > a cancel says its messages were not stored while it starts, and were once its reply streams"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > reports whether a cancelled submission's messages were applied",
+    "reason": "two `running` rows seeded with and without `messagesAppliedAt` (`insertSubmissionForTest`)",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > while a submission runs > a cancel says its messages were not stored while it starts, and were once its reply streams"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > records the message id of an assistant persisted from orphaned chunks",
+    "reason": "a seeded `running` row and chunks persisted by the class's private orphan persistence (`_persistOrphanedStream`)",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > finishes it once: one question, one reply, and the submission completed"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not settle a reused submission id with the deleted submission's result",
+    "reason": "pending rows seeded under one id (`insertSubmissionForTest`) and cancelled without a turn",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > while a submission runs > a reused id is not settled with the result of the submission deleted before it"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not complete an overflow segment when its retry crashes pre-stream (successor accepted: false)",
+    "reason": "the class's stream-segment stamps for an overflow retry and its successor request (`seedSubmissionStreamForTest`, `moveSubmissionRequestForTest`), read by its start-up reconciliation to decide whether a segment completed the submission. On the harness an overflow retry is a step of the submission's own run, and the submission ends with that run's status, so no segment can be taken for its completion",
+    "ruledOut": "a submission's end is its run's status, not stream evidence (THINK-HARNESS.md: operations on Tasks; arch ruling (std theme f, follow-up), 27 Nov)"
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not complete an overflow segment when its retry crashes pre-stream (successor accepted: true)",
+    "reason": "the class's stream-segment stamps for an overflow retry and its successor request (`seedSubmissionStreamForTest`, `moveSubmissionRequestForTest`), read by its start-up reconciliation to decide whether a segment completed the submission. On the harness an overflow retry is a step of the submission's own run, and the submission ends with that run's status, so no segment can be taken for its completion",
+    "ruledOut": "a submission's end is its run's status, not stream evidence (THINK-HARNESS.md: operations on Tasks; arch ruling (std theme f, follow-up), 27 Nov)"
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > serializes a fast-path/backbone detached delivery behind an active turn",
+    "reason": "the class's turn queue (`_turnQueue.enqueue`) held by hand, and its protected `_runDetachedDelivery` called directly; the successor holds a real chat turn and asserts a detached delivery waits for the busy chat lane without holding the alarm",
+    "successor": {
+      "file": "detached-reconcile-lane.test.ts",
+      "test": "Think detached delivery and the chat lane > does not hold the alarm on a detached delivery that waits for a busy chat lane"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not let stream errors override aborted or skipped submission results",
+    "reason": "calls the class's private final-status rule directly (`_getSubmissionFinalStatus`); the other outcome a public step reaches, a completed turn whose stream fails ending `error`, is \"while a submission runs > ends a submission whose model stream fails as an error\"",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > while a submission runs > keeps a submission cancelled while it streams aborted when its stream then fails"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > ignores stream errors from non-submission callers",
+    "reason": "counts the class's own programmatic stream-error bookkeeping (`getProgrammaticStreamErrorCountForTest`): nothing an app sees",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > recovers a request-aborted submission as aborted, not completed",
+    "reason": "runs the class's settlement recovery by hand (`recoverSubmissionSettlementForTest`)",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > stays aborted when it is cancelled while its reply is being recovered"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > strips the internal final-answer tool from a recovered assistant message",
+    "reason": "writes a recovered message through the class's re-persist path by hand (`persistAssistantMessageForTest`)",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > does not persist the internal final-answer tool into the conversation"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > recovers an interrupted continuation into one assistant message, however often it is persisted",
+    "reason": "writes an interrupted continuation's orphan rows in the class's shape (`persistContinuationOrphanForTest`)",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > recovers a continuation a reset cut off after a tool answer: the tool's result once, then the text to its end"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > recovers an interrupted continuation into the leaf when its start chunk carries a provider id",
+    "reason": "writes an interrupted continuation's orphan rows in the class's shape (`persistContinuationOrphanForTest`)",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > finishes a reply a reset cut off in that same message, and a runTurn after it adds one question and one answer"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not treat client body workflow-shaped data as workflow configuration",
+    "reason": "sets the class's stored request body by hand (`_turns.lastBody`, `setLastBodyForTest`)",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > does not take a tab's workflow-shaped request body as a later submission's workflow"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > structured turn interrupted mid-stream (#1727) > retries a turn cut off inside its final answer and completes with the output",
+    "reason": "seeds a running structured submission in the class's submission table (`insertSubmissionForTest`) and an interrupted chat fiber, then runs the class's private recovery schedule by hand (`interruptChatTurnForTest`, `runScheduledRecovery…ForTest`); the successor submits a structured workflow prompt whose final-answer call is cut off by a real reset halfway through its arguments, and checks the submission completes with the output and its workflow is told once across the reset",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > structured turn interrupted mid-stream (#1727) > completes a structured submission a reset cut off halfway through its final answer's arguments, with the output, once"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > structured turn interrupted mid-stream (#1727) > continues a turn cut off after visible content and completes with the output",
+    "reason": "seeds a running structured submission in the class's submission table (`insertSubmissionForTest`) and an interrupted chat fiber, then runs the class's private recovery schedule by hand (`interruptChatTurnForTest`, `runScheduledRecovery…ForTest`); the successor submits a structured workflow prompt, resets the isolate mid-reply and asserts what an app sees after the restart: cut after visible text, the submission completes and its workflow gets one event with the output",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > structured turn interrupted mid-stream (#1727) > completes a structured submission a reset cut off after visible text, with the output, once"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > runs accepted submissions only from the scheduled alarm invocation",
+    "reason": "which invocation calls the class's private `_runSubmission` (`probeSubmissionAlarmOwnershipForTest` wraps it and counts calls before and after `submitMessages` returns): the class's inbox mechanics; an app sees only that a submission is accepted `pending` and later completes, which the other submissions tests assert, and no public signal tells the alarm's invocation from the accepting one without a race",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > delivers queued workflow notifications from the alarm loop",
+    "reason": "writes a notification row by hand into the class's notification table (`insertWorkflowNotificationForTest`) and drains it; the successor submits a real workflow prompt and asserts what the workflow receives: one event with the submission's terminal status, and nothing left queued",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > tells the workflow once when its submission completes"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > retries a failed workflow notification delivery",
+    "reason": "writes a notification row by hand into the class's notification table (`insertWorkflowNotificationForTest`) and drains it; the successor submits a real workflow prompt and asserts what the workflow receives: after the first delivery fails, the workflow still gets the event once and nothing is left queued",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > tells the workflow once when its submission completes, after a failed delivery"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > recovers the exact structured output recorded at stream settlement",
+    "reason": "re-runs the class's private settlement step by hand on a completed submission (`recoverSubmissionSettlementForTest`) and checks it reads back the output snapshot the class wrote at stream settlement: the class's settlement-snapshot mechanics; the output an app sees (completed, one workflow event with it) is asserted by 'delivers a structured output that fits a workflow event…' and the #1727 successors",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > leaves no stream evidence or outcome stamp after a submission settles",
+    "reason": "reads the class's own stream rows and outcome stamp for a settled submission (`inspectSubmissionStreamEvidenceForTest`: streamStatus, resultStatus, active-stream flags) and runs its private recovery twice: the class's cutover and stamp-clearing mechanics in its own tables",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > waitForSubmission resolves when a terminal submission is deleted before its status is emitted",
+    "reason": "a submission row written in the class's shape (`insertSubmissionForTest`) and its status rewritten by hand (`setSubmissionRowStatusForTest`) so it is terminal with no report run; the successor completes a real submission, holds its `completed` report while the wait is open, deletes it, and the wait resolves with its end",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > while a submission runs > a wait on a submission deleted after it completed, before its report ran, resolves with its end"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not append a running submission cancelled before its queued turn slot",
+    "reason": "waits for the submission to read `running` before its turn slot (`cancelQueuedRunningSubmissionBeforeSlotForTest`) and on the class's private `_turnQueue`. That `running` is the release's and contradicts docs/think/programmatic-submissions.md:61-62 ('`pending` | Accepted and waiting for its turn'); fixed by the flip (H11-DIFF V20, exception (i), lead 20:50). The successor parks a real turn in `beforeTurn`, cancels the submission while it waits, and waits for no open run; the documented `pending` is asserted on the harness-backed Think by 'reads pending while it waits, as documented, and reports pending then aborted'",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission cancelled while it waits behind a turn > is not appended, ends aborted with the reason, and gets no response"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not partially append multi-message submissions cancelled before their queued turn slot",
+    "reason": "waits for the submission to read `running` before its turn slot (`cancelQueuedRunningSubmissionBeforeSlotForTest`) and on the class's private `_turnQueue`. That `running` is the release's and contradicts docs/think/programmatic-submissions.md:61-62 ('`pending` | Accepted and waiting for its turn'); fixed by the flip (H11-DIFF V20, exception (i), lead 20:50). The successor parks a real turn in `beforeTurn`, cancels the submission while it waits, and waits for no open run; the documented `pending` is asserted on the harness-backed Think by 'reads pending while it waits, as documented, and reports pending then aborted'",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission cancelled while it waits behind a turn > appends none of a multi-message submission"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > emits an aborted workflow notification without appending a queued cancelled prompt",
+    "reason": "waits for the submission to read `running` before its turn slot (`cancelQueuedRunningSubmissionBeforeSlotForTest`) and on the class's private `_turnQueue`. That `running` is the release's and contradicts docs/think/programmatic-submissions.md:61-62 ('`pending` | Accepted and waiting for its turn'); fixed by the flip (H11-DIFF V20, exception (i), lead 20:50). The successor parks a real turn in `beforeTurn`, cancels the submission while it waits, and waits for no open run; the documented `pending` is asserted on the harness-backed Think by 'reads pending while it waits, as documented, and reports pending then aborted'",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission cancelled while it waits behind a turn > tells its workflow it was aborted, and appends nothing"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not let a cancelled submission's skipped turn pick a continuation's channel",
+    "reason": "waits for the submission to read `running` before its turn slot (`cancelQueuedRunningSubmissionBeforeSlotForTest`) and on the class's private `_turnQueue`. That `running` is the release's and contradicts docs/think/programmatic-submissions.md:61-62 ('`pending` | Accepted and waiting for its turn'); fixed by the flip (H11-DIFF V20, exception (i), lead 20:50). The successor parks a real turn in `beforeTurn`, cancels the submission while it waits, and waits for no open run; the documented `pending` is asserted on the harness-backed Think by 'reads pending while it waits, as documented, and reports pending then aborted'",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission cancelled while it waits behind a turn > does not give a later continuation its channel"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > keeps the continued message's metadata when recovering an interrupted continuation",
+    "reason": "writes an interrupted continuation's orphan rows in the class's shape and replays them through the class's private orphan persistence (`persistContinuationOrphanForTest` -> `_replyStreams`, `_persistOrphanedStream`); the successor stalls a real reply, its recovery continuation extends that message, and the app's `messageMetadata` writer stamps both attempts: the stored message keeps the first attempt's metadata with the continuation's new key beside it",
+    "successor": {
+      "file": "assistant-message-metadata.test.ts",
+      "test": "Think — server-authored assistant-message metadata > keeps the original createdAt when a recovery continuation extends the message (#2321)"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > uses the subclass submission recovery stale window",
+    "reason": "a `running` submission and its recoverable fiber seeded in the class's shape with a start 30 minutes back (`insertSubmissionForTest`, `insertRecoverableFiberForTest`), and the class's start-up reconciliation run by hand (`recoverSubmissionsForTest`), to show a subclass window longer than the default keeps it recoverable. The successor shows the same promise from the other side through a real reset: a subclass window (20 ms, kept across the reset) shorter than the default 15 minutes is the one judged, so the submission ends `error` where the default would recover it; a real start 30 minutes back cannot be reached without a seed",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > ends in error, without asking the model again, when its turn started longer ago than the stale window"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > defers a recovered continuation on a platform transient and completes it on the re-run (#1730)",
+    "reason": "a `running` submission seeded in the class's shape (`insertSubmissionForTest`) and the class's recovered-continuation callback run by hand twice with a platform storage error ('Network connection lost.') thrown in the first (`failNextRecoveredContinueForTest`, `continueRecoveredChatCatchingForTest`): an error the runtime throws, which a Workers test cannot raise",
+    "probeCovered": {
+      "scenario": "vTransientPlain / vTransientSqlWrapped / vTransientRetryableFlag (htfaults.mjs, the shell, every scenario a submission: the recovered continuation throws once and the re-run completes, 3/3 root and sub-agent) / subtransient.mjs (the class, a submission: running then completed across the throw, one user and one assistant message, the transient thrown once, 3/3 root and sub-agent, plain and sql-wrapped)",
+      "verified": "#3513@53959f573"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > moves a legacy completed submission's output into its result, with metadata past 1 MiB",
+    "reason": "seeds the retired table (think@0.24.0's `cf_think_submissions`) and runs the class's start-up step by hand (`recoverSubmissionsForTest` -> `_recoverSubmissionsOnStart`), and reads the output from the class's Tasks record (`submissionResultForTest` -> `tasks.peek`), which no public API reads; the successor seeds the same row and carries it by a real restart, and checks what an app reads: completed, the metadata past 1 MiB whole, its key still naming it",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > the retired table's rows, carried by a real restart > keeps a completed row's metadata past 1 MiB, and its key"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > moves a retired-table row with oversized metadata, and the rows after it",
+    "reason": "seeds the retired table (think@0.24.0's `cf_think_submissions`) and runs the class's start-up step by hand (`recoverSubmissionsForTest` -> `_recoverSubmissionsOnStart`); the successor seeds the same rows and carries them by a real restart",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > the retired table's rows, carried by a real restart > keeps a row with large metadata whole, and the rows after it"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > migrates legacy submission rows and preserves completed stream fallback",
+    "reason": "a `running` submission seeded in the class's Tasks record shape with its cutover facts removed (`insertSubmissionForTest`, `useLegacySubmissionSchemaForTest`), a reply stream seeded in the class's stream store (`seedSubmissionStreamForTest`), and the class's start-up step run by hand twice: the submission's end is read from that stream",
+    "ruledOut": "a submission's end is its run's status, not stream evidence (THINK-HARNESS.md: operations on Tasks; arch ruling (std theme f, follow-up), 27 Nov)"
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > migrates legacy submission rows and preserves error stream fallback",
+    "reason": "a `running` submission seeded in the class's Tasks record shape with its cutover facts removed (`insertSubmissionForTest`, `useLegacySubmissionSchemaForTest`), a reply stream seeded in the class's stream store (`seedSubmissionStreamForTest`), and the class's start-up step run by hand twice: the submission's end is read from that stream",
+    "ruledOut": "a submission's end is its run's status, not stream evidence (THINK-HARNESS.md: operations on Tasks; arch ruling (std theme f, follow-up), 27 Nov)"
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > records a turn's result without an output its metadata has no room for",
+    "reason": "calls the class's private `_recordSubmissionTurnResult` on a seeded `running` row (`recordLargeTurnOutputForTest`) and reads back the progress record it keeps in its Tasks metadata (`tasks.peek(...).metadata[PROGRESS_KEY]`): how the class keeps room for its own progress bookkeeping, which no app reads",
+    "mechanicsOnly": true
+  }
+]

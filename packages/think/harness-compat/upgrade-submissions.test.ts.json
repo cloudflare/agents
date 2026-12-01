@@ -1,0 +1,8 @@
+{
+  "total": 2,
+  "passed": 2,
+  "passing": [
+    "upgrade-submissions.test.ts > Think upgraded over the submissions a release kept > keeps the settled ones as they ended, recovers the running one, runs the pending one, and drops the table (the running one's turn kept as a legacy-fiber run)",
+    "upgrade-submissions.test.ts > Think upgraded over the submissions a release kept > keeps the settled ones as they ended, recovers the running one, runs the pending one, and drops the table (the running one's turn kept as a task run)"
+  ]
+}

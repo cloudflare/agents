@@ -1423,9 +1423,12 @@ the right turn when a provider reuses a `toolCallId`.
 
 Custom chat hosts that reconcile transcripts can use `reconcileMessages()` from
 `agents/chat`. It matches messages against server rows one-to-one and checks the
-tool name and input as well as the call ID. The older
-`resolveToolMergeId()` helper is deprecated because its conversation-wide
-lookup can match the wrong turn when call IDs repeat.
+tool name and input as well as the call ID. It replaces the older
+`resolveToolMergeId()` helper, which is removed: its conversation-wide lookup
+could match the wrong turn when call IDs repeat. `agents/chat` is internal
+support for `@cloudflare/ai-chat` and `@cloudflare/think`, and its exports are
+not kept between releases: a host that imports `reconcileMessages()` pins
+`agents` to the version it was written against.
 
 ### Large messages
 

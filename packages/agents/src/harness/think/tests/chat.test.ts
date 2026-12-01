@@ -234,6 +234,11 @@ describe("ThinkChat", () => {
       (f) => f.type === "cf_agent_stream_resuming"
     );
     expect(offer.id).toBe("req-1");
+    // No message list came before the offer: sent first, it would replace
+    // what the tab is about to be replayed.
+    expect(
+      late.seen.slice(0, late.seen.indexOf(offer)).map((frame) => frame.type)
+    ).not.toContain("cf_agent_chat_messages");
     late.send({ type: "cf_agent_stream_resume_ack", id: "req-1" });
     await late.until((f) => f.replayComplete === true);
     const replayed = late.seen.filter((f) => f.replay && f.body);

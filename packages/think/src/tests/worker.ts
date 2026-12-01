@@ -61,6 +61,7 @@ export {
   ThinkExtensionTurnParent,
   ThinkPrefixChangedAgent,
   ThinkHarnessActionsAgent,
+  ThinkActionsAgent,
   ThinkExtensionBeforeTurnModelAgent,
   ThinkExecuteToolAgent,
   ThinkExecuteHitlAgent,
@@ -139,6 +140,7 @@ import type {
   ThinkExtensionTurnParent,
   ThinkPrefixChangedAgent,
   ThinkHarnessActionsAgent,
+  ThinkActionsAgent,
   ThinkExtensionBeforeTurnModelAgent,
   ThinkExecuteToolAgent,
   ThinkExecuteHitlAgent,
@@ -318,6 +320,7 @@ export type Env = {
   ThinkExtensionTurnParent: DurableObjectNamespace<ThinkExtensionTurnParent>;
   ThinkPrefixChangedAgent: DurableObjectNamespace<ThinkPrefixChangedAgent>;
   ThinkHarnessActionsAgent: DurableObjectNamespace<ThinkHarnessActionsAgent>;
+  ThinkActionsAgent: DurableObjectNamespace<ThinkActionsAgent>;
   ThinkExtensionBeforeTurnModelAgent: DurableObjectNamespace<ThinkExtensionBeforeTurnModelAgent>;
   ThinkMessengerDeliveryTestAgent: DurableObjectNamespace<ThinkMessengerDeliveryTestAgent>;
   ThinkMessengerRouteTestAgent: DurableObjectNamespace<ThinkMessengerRouteTestAgent>;

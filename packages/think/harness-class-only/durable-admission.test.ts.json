@@ -1,0 +1,20 @@
+[
+  {
+    "file": "durable-admission.test.ts",
+    "test": "a client tool call a reset cut off > continues with the client's answer, without waiting out recovery",
+    "reason": "reads the class's recovery incident record (`getIncidentsForTest`) to see recovery step aside",
+    "successor": {
+      "file": "durable-admission.test.ts",
+      "test": "a client tool call a reset cut off > continues with the client's answer, without waiting out recovery, and recovery adds nothing"
+    }
+  },
+  {
+    "file": "durable-admission.test.ts",
+    "test": "durable admission: a request queued behind a turn a reset cuts off > gets its own reply after the recovered one, and its tab its stream",
+    "reason": "reads the class's admission record on the chat lane (`getAdmissionsForTest`) before and after the reset",
+    "successor": {
+      "file": "durable-admission.test.ts",
+      "test": "durable admission: a request queued behind a turn a reset cuts off > gets its own reply after the recovered one, and its tab its stream, by what its tabs and the transcript show"
+    }
+  }
+]

@@ -3286,6 +3286,15 @@ export class TestSubAgentParent extends Agent {
     return (await this.subAgent(EventLogSubAgent, child)).publish(data);
   }
 
+  async eventLogFacetRelayOlderRootState(
+    child: string,
+    connectionId: string
+  ): Promise<boolean> {
+    return (await this.subAgent(EventLogSubAgent, child)).relayOlderRootState(
+      connectionId
+    );
+  }
+
   async eventLogFacetHead(
     child: string
   ): Promise<{ epoch: string; seq: number }> {

@@ -949,6 +949,18 @@ describe("ThinkHarness: a tool that calls other tools (invoke)", () => {
     expect(await stub.dangerousRuns()).toBe(0);
   });
 
+  it("describes the call that asked for approval, not the tool that made it", async () => {
+    const stub = fresh();
+    await stub.prompt("compose approve");
+    const [asking] = await stub.approvalDescriptors();
+    // The reply's part is the outer call's; the host was asked about the
+    // call that tool made, which has its own id.
+    const asked = asking?.asked ?? null;
+    expect(asked).not.toBeNull();
+    expect(asked).not.toBe(asking?.toolCallId);
+    expect(asked?.startsWith(`${asking?.toolCallId}/`)).toBe(true);
+  });
+
   it("aborts a nested tool whose call parks, as it aborts the tool that called it", async () => {
     const stub = fresh();
     await stub.prompt("compose relay");
@@ -1294,6 +1306,8 @@ describe("ThinkHarness durability", () => {
     stub = await crash(name);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     const result = await stub.wait(receipt.operationId);
+    // The host abandoned it ("abandon"): the operation was interrupted.
+    // (An app's own `{ continue: false }` reads as declined instead.)
     expect(result).toMatchObject({
       status: "unanswered",
       reason: "interrupted"
@@ -1820,6 +1834,23 @@ describe("ThinkHarness durability", () => {
     const result = await stub.wait(receipt.operationId);
     expect(result.status).toBe("done");
     expect((await stub.messages())[1]).toMatch(/^assistant: x+ continued$/);
+  });
+
+  it("says the app declined a turn whose attempt had failed, not what the attempt failed with", async () => {
+    const stub = fresh();
+    // The app answers recovery with options that say not to continue.
+    await stub.answerRecovery({ continue: false });
+    // The first attempt fails on a platform blip; before it is tried
+    // again the app is asked, and declines.
+    const receipt = await stub.submit("transient then gate-safe");
+    const result = await stub.wait(receipt.operationId);
+    // The decline is the operation's reason, not the attempt's failure.
+    expect(result).toMatchObject({
+      status: "unanswered",
+      reason:
+        "Submission was interrupted and automatic continuation was declined."
+    });
+    expect(await stub.gateRuns()).toBe(0);
   });
 
   it("finishes a turn whose recovery gave up: its partial reply kept, its stream gone", async () => {

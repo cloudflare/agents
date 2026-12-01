@@ -1,5 +1,6 @@
 /**
- * The class-only list of the harness score (`harness-class-only.json`).
+ * The class-only list of the harness score (`harness-class-only/`, one
+ * file of rows per test file).
  *
  * A test is class-only when it reaches its behaviour through something
  * private to the Think class: a row seeded in a private shape, a private
@@ -23,7 +24,8 @@
  * and nothing else. The score counts it apart, and H11 checks each cited
  * ruling's changeset line against these rows.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { readClassOnlyRows } from "./harness-records";
 
 /** A class-only test's file and full name. */
 type ClassOnlyTest = {
@@ -117,16 +119,22 @@ const isText = (value: unknown): value is string =>
   typeof value === "string" && value.trim() !== "";
 
 /**
- * Read the class-only list.
+ * Read the class-only list: a directory of record files (merged in file
+ * order), or one file holding the whole list.
  *
- * @returns The entries, and what is wrong with the file's shape. A missing
- *   file is an empty list.
+ * @returns The entries, and what is wrong with the shape. A missing path is
+ *   an empty list.
  */
 export function readClassOnly(file: string): {
   entries: ClassOnlyEntry[];
   problems: string[];
 } {
   if (!existsSync(file)) return { entries: [], problems: [] };
+  if (statSync(file).isDirectory()) {
+    const { rows, problems } = readClassOnlyRows(file);
+    const read = classOnlyEntries(rows);
+    return { entries: read.entries, problems: [...problems, ...read.problems] };
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(file, "utf8"));
@@ -136,6 +144,14 @@ export function readClassOnly(file: string): {
   if (!Array.isArray(parsed)) {
     return { entries: [], problems: [`${file} must hold a list`] };
   }
+  return classOnlyEntries(parsed);
+}
+
+/** The entries of a parsed class-only list, and what is wrong with it. */
+function classOnlyEntries(parsed: readonly unknown[]): {
+  entries: ClassOnlyEntry[];
+  problems: string[];
+} {
   const entries: ClassOnlyEntry[] = [];
   const problems: string[] = [];
   parsed.forEach((item: unknown, index) => {
@@ -338,7 +354,8 @@ Each of these reaches its behaviour through something private to the Think
 class, so it is not counted above. Its successor asserts the same behaviour
 through the public API: it passes here, and on the class in the ordinary
 suite (\`pnpm test:workers\`, which CI runs). The list is
-\`harness-class-only.json\`; a class-only test is deleted with the class.
+\`harness-class-only/\` (one file per test file); a class-only test is
+deleted with the class.
 
 A mechanics-only test asserts nothing an app can observe, so it has no
 successor; its row says what private thing it pins.

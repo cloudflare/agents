@@ -997,6 +997,18 @@ export type MockModelCallOptions = {
   }>;
 };
 
+/** The tools a model call's prompt names, in its tool-call and tool-result parts. */
+function promptToolNamesForTest(callOptions: MockModelCallOptions): string[] {
+  return (callOptions.prompt ?? []).flatMap((message) =>
+    typeof message.content === "string"
+      ? []
+      : (message.content ?? []).flatMap((part) => {
+          const name = (part as { toolName?: unknown }).toolName;
+          return typeof name === "string" ? [name] : [];
+        })
+  );
+}
+
 /** A model call's prompt as `role: text` lines, for prompt assertions. */
 function promptLinesForTest(callOptions: MockModelCallOptions): string[] {
   return (callOptions.prompt ?? []).map((message) => {
@@ -1209,6 +1221,104 @@ function toolInputHangsModelForTest(
 }
 
 /**
+ * The first call reasons (many deltas, so the stream log has them stored),
+ * then, by `stage`, stops there, opens a text part, or calls the server's
+ * `slowTool`; and waits until it is aborted. `started` runs as it waits.
+ * Later calls answer "Answered again." (or "Continued response." once a
+ * tool result is in the prompt). `asked` is given each call's prompt roles.
+ */
+function reasoningThenHangModelForTest(
+  stage: "reasoning" | "text-open" | "tool",
+  hasStarted: () => boolean,
+  started: () => void,
+  asked: (roles: string[]) => void
+): LanguageModel {
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "mock-reasoning-then-hang",
+    supportedUrls: {},
+    doGenerate() {
+      throw new Error("doGenerate not implemented in mock");
+    },
+    async doStream(options: {
+      abortSignal?: AbortSignal;
+      prompt?: Array<{ role: string }>;
+    }) {
+      const roles = (options.prompt ?? []).map((message) => message.role);
+      asked(roles);
+      const first = !hasStarted();
+      const stream = new ReadableStream({
+        async start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          if (!first) {
+            const text = roles.includes("tool")
+              ? "Continued response."
+              : "Answered again.";
+            controller.enqueue({ type: "text-start", id: "t-again" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "t-again",
+              delta: text
+            });
+            controller.enqueue({ type: "text-end", id: "t-again" });
+            controller.enqueue({
+              type: "finish",
+              finishReason: "stop",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }
+            });
+            controller.close();
+            return;
+          }
+          controller.enqueue({ type: "reasoning-start", id: "r" });
+          for (let i = 0; i < REASONING_DELTAS_FOR_TEST; i++) {
+            controller.enqueue({
+              type: "reasoning-delta",
+              id: "r",
+              delta: "Let me think. "
+            });
+          }
+          if (stage !== "reasoning") {
+            controller.enqueue({ type: "reasoning-end", id: "r" });
+          }
+          if (stage === "text-open") {
+            controller.enqueue({ type: "text-start", id: "t" });
+          }
+          if (stage === "tool") {
+            controller.enqueue({
+              type: "tool-call",
+              toolCallId: "tc-slow-tool",
+              toolName: "slowTool",
+              input: JSON.stringify({})
+            });
+            controller.enqueue({
+              type: "finish",
+              finishReason: "tool-calls",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }
+            });
+            started();
+            controller.close();
+            return;
+          }
+          started();
+          await new Promise<void>((resolve) => {
+            if (options.abortSignal?.aborted) return resolve();
+            options.abortSignal?.addEventListener("abort", () => resolve(), {
+              once: true
+            });
+          });
+          controller.close();
+        }
+      });
+      return { stream };
+    }
+  } as unknown as LanguageModel;
+}
+
+/** How many reasoning deltas that model streams before it stops. */
+export const REASONING_DELTAS_FOR_TEST = 25;
+
+/**
  * Asks the server's `slowTool` until its result (or its interruption) is in
  * the prompt; then answers "Continued response.".
  */
@@ -1386,7 +1496,9 @@ function failingModelForTest(
 function stallingModelForTest(
   model: LanguageModel,
   afterParts: number,
-  stalls: () => boolean
+  stalls: () => boolean,
+  /** Parts the model sends before its own, in a call that stalls. */
+  prefix: () => Array<{ type: string }> = () => []
 ): LanguageModel {
   const inner = model as unknown as {
     doStream(options: { abortSignal?: AbortSignal }): Promise<{
@@ -1401,9 +1513,15 @@ function stallingModelForTest(
       const { stream } = result;
       const reader = stream.getReader();
       let sent = 0;
+      const first = prefix();
       return {
         stream: new ReadableStream<{ type: string }>({
           async pull(controller) {
+            const leading = first.shift();
+            if (leading) {
+              controller.enqueue(leading);
+              return;
+            }
             if (sent >= afterParts) {
               // Silence until the watchdog aborts the call.
               await new Promise<void>((resolve) => {
@@ -1776,9 +1894,11 @@ type ChunkHoldForTest = {
   reached: boolean;
   released: Promise<void>;
   open: () => void;
+  /** The final-answer model waits halfway through its call's input. */
+  midInput?: boolean;
 };
 
-function createDelayedMultiChunkMockModel(
+export function createDelayedMultiChunkMockModel(
   chunks: string[],
   delayMs: number,
   hold?: ChunkHoldForTest | null
@@ -2125,6 +2245,10 @@ const TOOL_INPUT_HANGS_KEY = "test:tool-input-hangs-model";
 const TOOL_INPUT_STARTED_KEY = "test:tool-input-started";
 const TOOL_HANGS_KEY = "test:server-tool-hangs";
 const TOOL_RUNS_KEY = "test:server-tool-runs";
+/** A model that reasons, then stops, across resets: its stage, whether it has started, and the prompt roles of each call. */
+const REASONING_HANGS_KEY = "test:reasoning-hangs-model";
+const REASONING_STARTED_KEY = "test:reasoning-started";
+const REASONING_ASKED_KEY = "test:reasoning-asked";
 /** Where a test keeps a model that never answers, across resets. */
 const HANG_MODEL_KEY = "test:hang-model";
 /** Where a test keeps a slow model across resets: chunks and delay. */
@@ -2216,6 +2340,12 @@ export class ThinkTestAgent extends Think {
   // The stalling attempt streams only an internal final-answer tool call, which
   // persistence strips, before it hangs.
   private _stallWithFinalAnswerOnlyForTest = false;
+  private _finalAnswerCallsStalledForTest = 0;
+
+  /** Model calls that stalled after beginning the internal final-answer call. */
+  async finalAnswerCallsStalledForTest(): Promise<number> {
+    return this._finalAnswerCallsStalledForTest;
+  }
   private _streamChunkDelayMs: number | null = null;
   // Runs once, on the first inference that does not stall, before it yields
   // its `afterChunks`-th chunk.
@@ -2442,6 +2572,81 @@ export class ThinkTestAgent extends Think {
         status: inspection?.status,
         error: inspection?.error,
         modelCallsAfterStop: this._modelPromptsForTest.length - callsAtStop
+      };
+    } finally {
+      latch.release();
+      this._recoveryLatchForTest = null;
+      this._modelStallForTest = null;
+      this.chatStreamStallTimeoutMs = 0;
+    }
+  }
+
+  /**
+   * A run stalls and its recovery waits; another message is sent and waits
+   * behind it. The run is cancelled with `cancelAgentToolRun`: how the run
+   * ends, whether the other message was still answered, and the model calls
+   * made for the run after the cancel.
+   */
+  async cancelRecoveringRunBesideAnotherForTest(): Promise<{
+    status: string | undefined;
+    error: string | undefined;
+    otherAnswered: boolean;
+    runModelCallsAfterCancel: number;
+  }> {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const latch = { held: false, released, release };
+    this._recoveryLatchForTest = latch;
+    this._modelStallForTest = { afterParts: 2, calls: 1 };
+    this.chatStreamStallTimeoutMs = 50;
+    const runId = crypto.randomUUID();
+    try {
+      await this.startAgentToolRun("stall, then get cancelled", { runId });
+      const deadline = Date.now() + 10_000;
+      while (!latch.held && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      if (!latch.held) throw new Error("the recovery never asked");
+      const other = this.saveMessages([
+        {
+          id: "other-message",
+          role: "user",
+          parts: [{ type: "text", text: "another question" }]
+        }
+      ]);
+      const callsAtCancel = this._modelPromptsForTest.length;
+      // The cancel is asked while the recovery waits, then the recovery
+      // is let go: whichever way the host orders the two, the run ends.
+      const cancelled = this.cancelAgentToolRun(runId, "cancelled");
+      latch.release();
+      await cancelled;
+      let inspection = await this.inspectAgentToolRun(runId);
+      while (
+        inspection?.status !== "completed" &&
+        inspection?.status !== "error" &&
+        inspection?.status !== "aborted" &&
+        Date.now() < deadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inspection = await this.inspectAgentToolRun(runId);
+      }
+      await other;
+      await this.waitUntilStable({ timeout: 5000 });
+      const asked = this.messages.findIndex(
+        (message) => message.id === "other-message"
+      );
+      const prompts = this._modelPromptsForTest.slice(callsAtCancel);
+      return {
+        status: inspection?.status,
+        error: inspection?.error,
+        otherAnswered:
+          asked !== -1 && this.messages[asked + 1]?.role === "assistant",
+        runModelCallsAfterCancel: prompts.filter(
+          (prompt) =>
+            !prompt.some((line) => String(line).includes("another question"))
+        ).length
       };
     } finally {
       latch.release();
@@ -3340,8 +3545,17 @@ export class ThinkTestAgent extends Think {
       }
       return;
     }
+    // A test can keep the recovery's turn from starting until it lets go;
+    // a recovery that arrived (from its schedule) while held is counted.
+    if (this._recoveryTurnGateForTest) {
+      this._recoveryContinuesHeldForTest += 1;
+      await this._recoveryTurnGateForTest;
+    }
     return super._chatRecoveryContinue(data);
   }
+
+  private _recoveryTurnGateForTest: Promise<void> | null = null;
+  private _recoveryContinuesHeldForTest = 0;
 
   override beforeTurn(
     ctx: TurnContext
@@ -3522,7 +3736,12 @@ export class ThinkTestAgent extends Think {
       return continuation ? { ...stamp, ...continuationMetadata } : stamp;
     };
     try {
-      const result = await this.testChatWithStallThenRecover(3, 50);
+      // The watchdog is well above the time a loaded machine takes to
+      // deliver the first chunks: a stall that fires before them is a retry
+      // of the question, not the continuation this test is about.
+      const result = await this.testChatWithStallThenRecover(3, 500);
+      // The continuation has ended before its writer calls are read.
+      await this.waitUntilStable({ timeout: 8_000 });
       const assistant = (await this.getMessages()).filter(
         (message) => message.role === "assistant"
       );
@@ -3995,6 +4214,13 @@ export class ThinkTestAgent extends Think {
     return this._modelPromptsForTest;
   }
 
+  private _modelPromptToolNamesForTest: string[][] = [];
+
+  /** The tools each model call's prompt names, oldest call first. */
+  async getModelPromptToolNamesForTest(): Promise<string[][]> {
+    return this._modelPromptToolNamesForTest;
+  }
+
   async getBeforeStepLog(): Promise<
     Array<{
       stepNumber: number;
@@ -4042,6 +4268,9 @@ export class ThinkTestAgent extends Think {
       }
     }
     const stallAfter = willStall ? this._stallAfterChunks : null;
+    if (willStall && this._stallWithFinalAnswerOnlyForTest) {
+      this._finalAnswerCallsStalledForTest++;
+    }
     const stallPrefix: unknown[] =
       willStall && this._stallWithFinalAnswerOnlyForTest
         ? [
@@ -4415,6 +4644,24 @@ export class ThinkTestAgent extends Think {
    * as long as the agent lives; then ask once. Read the ids with
    * {@link recoveryIdsForTest}.
    */
+  /**
+   * The model's next call goes silent after `afterParts` parts, and the
+   * stall watchdog is armed: for a turn a test starts itself, over a socket.
+   */
+  async armModelStallForTest(
+    afterParts: number,
+    timeoutMs: number
+  ): Promise<void> {
+    this._modelStallForTest = { afterParts, calls: 1 };
+    this.chatStreamStallTimeoutMs = timeoutMs;
+    this._recoveryCallsForTest = [];
+  }
+
+  /** How many armed stalls the model has not gone through yet. */
+  async modelStallsLeftForTest(): Promise<number> {
+    return this._modelStallForTest?.calls ?? 0;
+  }
+
   async armGiveUpForTest(maxAttempts: number): Promise<void> {
     this._modelStallForTest = { afterParts: 2, calls: 1000 };
     this.chatStreamStallTimeoutMs = 50;
@@ -4886,6 +5133,46 @@ export class ThinkTestAgent extends Think {
     this.ctx.storage.kv.put(TOOL_HANGS_KEY, true);
   }
 
+  /**
+   * As {@link callToolThatHangsForTest}, but `slowTool` returns
+   * `{ done: true }` once {@link releaseSlowToolForTest} is called (in this
+   * isolate). For a tab that closes while the tool runs (LC-2).
+   */
+  async callToolThatWaitsForTest(): Promise<void> {
+    this.ctx.storage.kv.put(TOOL_HANGS_KEY, true);
+    let resolve = () => {};
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    this._slowToolRelease = { promise, resolve };
+  }
+
+  /** Let a waiting `slowTool` return. */
+  async releaseSlowToolForTest(): Promise<void> {
+    this._slowToolRelease?.resolve();
+  }
+
+  private _slowToolRelease:
+    | { promise: Promise<void>; resolve: () => void }
+    | undefined;
+
+  /**
+   * From now on, across resets: the first reply reasons and then, by
+   * `stage`, stops in its reasoning, opens a text part, or calls the
+   * server's `slowTool` (which never returns); later calls answer.
+   */
+  async reasonThenHangForTest(
+    stage: "reasoning" | "text-open" | "tool"
+  ): Promise<void> {
+    this.ctx.storage.kv.put(REASONING_HANGS_KEY, stage);
+    if (stage === "tool") this.ctx.storage.kv.put(TOOL_HANGS_KEY, true);
+  }
+
+  /** The roles of each model call's prompt under that model, across resets. */
+  async reasoningModelAskedForTest(): Promise<string[][]> {
+    return this.ctx.storage.kv.get<string[][]>(REASONING_ASKED_KEY) ?? [];
+  }
+
   /** How many times `slowTool`'s execute has started, across resets. */
   async slowToolRunsForTest(): Promise<number> {
     return this.ctx.storage.kv.get<number>(TOOL_RUNS_KEY) ?? 0;
@@ -4896,14 +5183,17 @@ export class ThinkTestAgent extends Think {
       return {
         ...super.getTools(),
         slowTool: tool({
-          description: "Never returns",
+          description: "Returns when a test lets it, or never",
           inputSchema: z.object({}),
           execute: async () => {
             this.ctx.storage.kv.put(
               TOOL_RUNS_KEY,
               (this.ctx.storage.kv.get<number>(TOOL_RUNS_KEY) ?? 0) + 1
             );
-            await new Promise<never>(() => {});
+            const release = this._slowToolRelease;
+            if (!release) await new Promise<never>(() => {});
+            await release?.promise;
+            return { done: true };
           }
         })
       };
@@ -5650,6 +5940,13 @@ export class ThinkTestAgent extends Think {
     this._stallAfterChunks = 2;
     this._stallAttemptsRemaining = 1;
     this.chatStreamStallTimeoutMs = 50;
+    // The recovery's turn waits until the run's state after the cut-off has
+    // been read: it may otherwise run, from its own alarm, before the read.
+    let openRecoveryTurn = () => {};
+    this._recoveryContinuesHeldForTest = 0;
+    this._recoveryTurnGateForTest = new Promise<void>((resolve) => {
+      openRecoveryTurn = resolve;
+    });
     try {
       await this.startAgentToolRun("stall then recover", { runId });
       const runs = this["_agentToolRuns"];
@@ -5659,8 +5956,13 @@ export class ThinkTestAgent extends Think {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       const afterCutOff = this._readChildRunStatusForTest(runId);
-      const scheduled = recoveryWorkCountForTest(this, "_chatRecoveryContinue");
-      if (scheduled > 0) {
+      // Still waiting on its schedule, or already taken from it by its own
+      // alarm and held at the gate: either way it was scheduled.
+      const pending = recoveryWorkCountForTest(this, "_chatRecoveryContinue");
+      const scheduled = pending + this._recoveryContinuesHeldForTest;
+      this._recoveryTurnGateForTest = null;
+      openRecoveryTurn();
+      if (pending > 0) {
         await runRecoveryWorkForTest(this, "_chatRecoveryContinue");
       }
       // The recovery attempt settles the run after its turn leaves the queue.
@@ -5676,6 +5978,8 @@ export class ThinkTestAgent extends Think {
         summary: inspection?.summary
       };
     } finally {
+      this._recoveryTurnGateForTest = null;
+      openRecoveryTurn();
       this._stallAfterChunks = null;
       this._stallAttemptsRemaining = null;
       this.chatStreamStallTimeoutMs = 0;
@@ -7773,6 +8077,21 @@ export class ThinkTestAgent extends Think {
     if (this.ctx.storage.kv.get<boolean>(SERVER_TOOL_THEN_SLOW_KEY)) {
       return serverToolThenSlowAnswerModelForTest(150);
     }
+    const reasoningStage = this.ctx.storage.kv.get<
+      "reasoning" | "text-open" | "tool"
+    >(REASONING_HANGS_KEY);
+    if (reasoningStage) {
+      return reasoningThenHangModelForTest(
+        reasoningStage,
+        () => this.ctx.storage.kv.get<boolean>(REASONING_STARTED_KEY) === true,
+        () => this.ctx.storage.kv.put(REASONING_STARTED_KEY, true),
+        (roles) =>
+          this.ctx.storage.kv.put(REASONING_ASKED_KEY, [
+            ...(this.ctx.storage.kv.get<string[][]>(REASONING_ASKED_KEY) ?? []),
+            roles
+          ])
+      );
+    }
     if (this.ctx.storage.kv.get<boolean>(TOOL_HANGS_KEY)) {
       return slowToolThenAnswerModelForTest();
     }
@@ -7839,12 +8158,29 @@ export class ThinkTestAgent extends Think {
     }
     // Counted per model call, as `_transformInferenceResult` counts them:
     // a turn reads its model more than once.
-    return stallingModelForTest(model, this._stallAfterChunks, () => {
-      if (this._stallAttemptsRemaining == null) return true;
-      if (this._stallAttemptsRemaining <= 0) return false;
-      this._stallAttemptsRemaining--;
-      return true;
-    });
+    return stallingModelForTest(
+      model,
+      this._stallAfterChunks,
+      () => {
+        if (this._stallAttemptsRemaining == null) return true;
+        if (this._stallAttemptsRemaining <= 0) return false;
+        this._stallAttemptsRemaining--;
+        return true;
+      },
+      // As `_transformInferenceResult` does on the class: the stalled call
+      // had begun the model's internal final-answer call, and nothing else.
+      () =>
+        this._stallWithFinalAnswerOnlyForTest
+          ? [
+              (this._finalAnswerCallsStalledForTest++,
+              {
+                type: "tool-input-start",
+                id: "final-answer-1",
+                toolName: "think_final_answer"
+              } as { type: string })
+            ]
+          : []
+    );
   }
 
   /** When set, the model answers with a stream that holds nothing. */
@@ -7882,6 +8218,9 @@ export class ThinkTestAgent extends Think {
     return createMockModel(
       (callOptions) => {
         this._modelPromptsForTest.push(promptLinesForTest(callOptions));
+        this._modelPromptToolNamesForTest.push(
+          promptToolNamesForTest(callOptions)
+        );
         return this._response;
       },
       {
@@ -8348,7 +8687,9 @@ export class ThinkAgentToolParent extends Agent {
    * its end, public steps only. Returns the agent-tool events the parent
    * broadcast and the child's stored reply text.
    */
-  async followThinkChildThroughResetForTest(): Promise<{
+  async followThinkChildThroughResetForTest(
+    eventDelivery?: "full" | "terminal"
+  ): Promise<{
     status: string;
     events: AgentToolEventMessage[];
     reply: string;
@@ -8361,7 +8702,8 @@ export class ThinkAgentToolParent extends Agent {
       runId,
       parentToolCallId: "think-tool-call",
       input: "count through a reset",
-      inputPreview: "count through a reset"
+      inputPreview: "count through a reset",
+      ...(eventDelivery && { eventDelivery })
     });
     const streaming = Date.now() + 5000;
     while (
@@ -10550,6 +10892,55 @@ function createAttachReplyMockModel(): LanguageModel {
 // connection-independent continuation after approval). While the latest tool
 // result is still paused, that text (and a reasoning part) describes the
 // pending state, as a real model would.
+/**
+ * A model call that never ends on its own: by `stage`, it waits before any
+ * stream (`connect`) or after 12 text deltas (`after-text`), until it is
+ * aborted. `started` runs as it waits.
+ */
+function hangingCallModelForTest(
+  stage: "connect" | "after-text",
+  started: () => void
+): LanguageModel {
+  const aborted = (signal: AbortSignal | undefined) =>
+    new Promise<void>((resolve) => {
+      if (!signal || signal.aborted) return resolve();
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "mock-hanging-call",
+    supportedUrls: {},
+    doGenerate() {
+      throw new Error("doGenerate not implemented in mock");
+    },
+    async doStream(options: { abortSignal?: AbortSignal }) {
+      if (stage === "connect") {
+        started();
+        await aborted(options.abortSignal);
+        throw new Error("aborted");
+      }
+      const stream = new ReadableStream({
+        async start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          controller.enqueue({ type: "text-start", id: "t-partial" });
+          for (let i = 0; i < 12; i++) {
+            controller.enqueue({
+              type: "text-delta",
+              id: "t-partial",
+              delta: "partial "
+            });
+          }
+          started();
+          await aborted(options.abortSignal);
+          controller.close();
+        }
+      });
+      return { stream };
+    }
+  } as LanguageModel;
+}
+
 function createDurablePauseMockModel(
   onPrompt?: (prompt: string) => void
 ): LanguageModel {
@@ -10704,7 +11095,24 @@ function createFinalAnswerMockModel(
         async start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
           controller.enqueue({ type: "tool-input-start", id, toolName });
-          controller.enqueue({ type: "tool-input-delta", id, delta: input });
+          if (hold?.midInput) {
+            // Half of the arguments, then a wait: the call is incomplete.
+            const half = Math.floor(input.length / 2);
+            controller.enqueue({
+              type: "tool-input-delta",
+              id,
+              delta: input.slice(0, half)
+            });
+            hold.reached = true;
+            await hold.released;
+            controller.enqueue({
+              type: "tool-input-delta",
+              id,
+              delta: input.slice(half)
+            });
+          } else {
+            controller.enqueue({ type: "tool-input-delta", id, delta: input });
+          }
           controller.enqueue({ type: "tool-input-end", id });
           controller.enqueue({
             type: "tool-call",
@@ -10712,7 +11120,7 @@ function createFinalAnswerMockModel(
             toolName,
             input
           });
-          if (hold) {
+          if (hold && !hold.midInput) {
             hold.reached = true;
             await hold.released;
           }
@@ -10728,6 +11136,10 @@ function createFinalAnswerMockModel(
     }
   } as LanguageModel;
 }
+
+const KEPT_DURABLE_PAUSE_KEY = "test:kept-durable-pause";
+const PAUSE_NEXT_CALL_HANGS_KEY = "test:next-call-hangs";
+const DURABLE_PAUSE_RUNS_KEY = "test:durable-pause-runs";
 
 export class ThinkToolsTestAgent extends Think {
   override maxSteps = 3;
@@ -11004,6 +11416,15 @@ export class ThinkToolsTestAgent extends Think {
 
   override getModel(): LanguageModel {
     if (this._useAttachReplyAction) return createAttachReplyMockModel();
+    const hang = this.ctx.storage.kv.get<"connect" | "after-text">(
+      PAUSE_NEXT_CALL_HANGS_KEY
+    );
+    if (hang) {
+      this.ctx.storage.kv.delete(PAUSE_NEXT_CALL_HANGS_KEY);
+      return hangingCallModelForTest(hang, () => {
+        this._nextCallHangingForTest = true;
+      });
+    }
     if (this._useDurablePauseAction) {
       return createDurablePauseMockModel((prompt) =>
         this._durablePausePrompts.push(prompt)
@@ -11197,19 +11618,34 @@ export class ThinkToolsTestAgent extends Think {
         this._durablePauseApproval === "predicate-hello"
           ? ({ input }: { input: { message: string } }) =>
               input.message === "hello"
-          : this._durablePauseApproval;
+          : this._durablePauseApproval === "slow-predicate"
+            ? async () => {
+                // Slower than the action's timeout.
+                await new Promise((resolve) => setTimeout(resolve, 60));
+                return true;
+              }
+            : this._durablePauseApproval;
       actions.pauseAction = action({
         name: "pauseAction",
         description: "A durable-pause action awaiting human approval",
         inputSchema: z.object({ message: z.string() }),
-        kind: "durable-pause",
+        kind: this._durablePauseUngated ? "server" : "durable-pause",
         approvalSummary: "Approve pause action",
         approvalRisk: "high",
         permissions: ["pause:run"],
         idempotencyKey: this._durablePauseIdempotencyKey ?? undefined,
-        ...(approval !== undefined && { approval }),
+        ...(approval !== undefined &&
+          !this._durablePauseUngated && { approval }),
+        ...(this._durablePauseApproval === "slow-predicate" && {
+          timeoutMs: 20
+        }),
         execute: async ({ message }, ctx): Promise<unknown> => {
           this._durablePauseExecCount++;
+          this._durablePauseSignalAbortedAtRun = ctx.signal.aborted;
+          this.ctx.storage.kv.put(
+            DURABLE_PAUSE_RUNS_KEY,
+            (this.ctx.storage.kv.get<number>(DURABLE_PAUSE_RUNS_KEY) ?? 0) + 1
+          );
           if (this._durablePauseAttachReply) {
             ctx.attachReply({ type: "voice_note" });
           }
@@ -11403,6 +11839,38 @@ export class ThinkToolsTestAgent extends Think {
     super(ctx, env);
     // Before this isolate's start, whose sweep reads the retention.
     this._applyKeptLedgerAction();
+    if (this.ctx.storage.kv.get<boolean>(KEPT_DURABLE_PAUSE_KEY)) {
+      this._useDurablePauseAction = true;
+    }
+  }
+
+  /** The durable-pause action, kept across resets. */
+  async keepDurablePauseActionForTest(): Promise<void> {
+    this.ctx.storage.kv.put(KEPT_DURABLE_PAUSE_KEY, true);
+    this._useDurablePauseAction = true;
+  }
+
+  /**
+   * The next model call (in this isolate or a later one) hangs, before any
+   * stream or after some text, until the isolate is reset.
+   */
+  async hangNextModelCallForTest(
+    stage: "connect" | "after-text"
+  ): Promise<void> {
+    this._nextCallHangingForTest = false;
+    this.ctx.storage.kv.put(PAUSE_NEXT_CALL_HANGS_KEY, stage);
+  }
+
+  private _nextCallHangingForTest = false;
+
+  /** Whether that call has started and hangs. */
+  async nextCallHangingForTest(): Promise<boolean> {
+    return this._nextCallHangingForTest;
+  }
+
+  /** What the durable-pause action has run, across resets. */
+  async durablePauseRunsKeptForTest(): Promise<number> {
+    return this.ctx.storage.kv.get<number>(DURABLE_PAUSE_RUNS_KEY) ?? 0;
   }
 
   /**
@@ -11470,8 +11938,11 @@ export class ThinkToolsTestAgent extends Think {
     | "attach-then-throw" = "two";
   private _useDurablePauseAction = false;
   private _durablePausePrompts: string[] = [];
-  private _durablePauseApproval: boolean | "predicate-hello" | undefined =
-    undefined;
+  private _durablePauseApproval:
+    | boolean
+    | "predicate-hello"
+    | "slow-predicate"
+    | undefined = undefined;
   private _durablePauseIdempotencyKey: string | null = null;
   private _durablePauseExecCount = 0;
   private _durablePauseExecThrows: boolean | "large" = false;
@@ -11786,13 +12257,16 @@ export class ThinkToolsTestAgent extends Think {
   // ── Durable-pause action test helpers ───────────────────────────
 
   async useDurablePauseActionForTest(options?: {
-    approval?: boolean | "predicate-hello";
+    approval?: boolean | "predicate-hello" | "slow-predicate";
     idempotencyKey?: string;
     execThrows?: boolean | "large";
     largeOutput?: boolean;
     attachReply?: boolean;
+    /** The same name, as an action that asks no one (`kind: "server"`). */
+    ungated?: boolean;
   }): Promise<void> {
     this._useDurablePauseAction = true;
+    this._durablePauseUngated = options?.ungated ?? false;
     this._durablePauseApproval = options?.approval;
     this._durablePauseIdempotencyKey = options?.idempotencyKey ?? null;
     this._durablePauseExecThrows = options?.execThrows ?? false;
@@ -11811,6 +12285,14 @@ export class ThinkToolsTestAgent extends Think {
 
   async waitUntilStableForTest(): Promise<boolean> {
     return this.waitUntilStable({ timeout: 5_000 });
+  }
+
+  private _durablePauseSignalAbortedAtRun: boolean | null = null;
+  private _durablePauseUngated = false;
+
+  /** Whether the action's signal was already aborted when it last ran. */
+  async durablePauseSignalAbortedAtRunForTest(): Promise<boolean | null> {
+    return this._durablePauseSignalAbortedAtRun;
   }
 
   async getDurablePauseExecCount(): Promise<number> {
@@ -12551,6 +13033,8 @@ const STALE_WINDOW_KEY = "test:submission-stale-ms";
 /** Where {@link ThinkProgrammaticTestAgent} keeps a hold across a reset. */
 const HOLD_AFTER_RESET_KEY = "test:hold-chunks-after-reset";
 const FAIL_AFTER_RESET_KEY = "test:fail-in-band-after-reset";
+const FINAL_ANSWER_KEY = "test:final-answer";
+const WORKFLOW_EVENTS_KEY = "test:workflow-events";
 
 export class ThinkProgrammaticTestAgent extends Think {
   protected static override submissionRecoveryStaleMs = 15 * 60 * 1000;
@@ -12800,6 +13284,13 @@ export class ThinkProgrammaticTestAgent extends Think {
         this._chunkHold
       );
     }
+    // A final answer kept across a reset.
+    const keptAnswer = this.ctx.storage.kv.get<{ args: unknown }>(
+      FINAL_ANSWER_KEY
+    );
+    if (keptAnswer && this._finalAnswerResponse === undefined) {
+      this._finalAnswerResponse = keptAnswer.args;
+    }
     if (this._finalAnswerResponse !== undefined) {
       return createFinalAnswerMockModel(
         this._finalAnswerResponse,
@@ -13008,6 +13499,30 @@ export class ThinkProgrammaticTestAgent extends Think {
       throw new Error("simulated workflow event failure");
     }
     this._workflowEventLog.push({ workflowName, workflowId, event });
+    // Kept in storage too, so a test can count events across a reset.
+    this.ctx.storage.kv.put(WORKFLOW_EVENTS_KEY, [
+      ...(this.ctx.storage.kv.get<unknown[]>(WORKFLOW_EVENTS_KEY) ?? []),
+      { workflowName, workflowId, event }
+    ]);
+  }
+
+  /** Every workflow event sent, across resets. */
+  async workflowEventsKeptForTest(): Promise<
+    Array<{
+      workflowName: string;
+      workflowId: string;
+      event: { type: string; payload?: unknown };
+    }>
+  > {
+    return (
+      this.ctx.storage.kv.get<
+        Array<{
+          workflowName: string;
+          workflowId: string;
+          event: { type: string; payload?: unknown };
+        }>
+      >(WORKFLOW_EVENTS_KEY) ?? []
+    );
   }
 
   override async onSubmissionStatus(
@@ -13374,6 +13889,21 @@ export class ThinkProgrammaticTestAgent extends Think {
     this._chunkHold = { after, reached: false, released, open };
   }
 
+  /** The next final-answer call waits halfway through its arguments. */
+  async holdFinalAnswerMidInputForTest(): Promise<void> {
+    let open = () => {};
+    const released = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    this._chunkHold = {
+      after: 0,
+      reached: false,
+      released,
+      open,
+      midInput: true
+    };
+  }
+
   /** Resolve once no turn runs or waits. */
   async waitForIdleForTest(): Promise<void> {
     await waitForThinkIdleForTest(this);
@@ -13604,6 +14134,12 @@ export class ThinkProgrammaticTestAgent extends Think {
     return JSON.stringify(this._finalAnswerCalls);
   }
 
+  /** As {@link setFinalAnswerResponseForTest}, and for the isolates after a reset. */
+  async keepFinalAnswerResponseForTest(args: unknown): Promise<void> {
+    this.ctx.storage.kv.put(FINAL_ANSWER_KEY, { args });
+    this._finalAnswerResponse = args;
+  }
+
   async setFinalAnswerResponseForTest(args: unknown): Promise<void> {
     this._finalAnswerResponse = args;
   }
@@ -13629,6 +14165,11 @@ export class ThinkProgrammaticTestAgent extends Think {
 
   async setWorkflowEventFailuresForTest(count: number): Promise<void> {
     this._workflowEventFailuresRemaining = count;
+  }
+
+  /** How many of the failures set above are still to come. */
+  async workflowEventFailuresLeftForTest(): Promise<number> {
+    return this._workflowEventFailuresRemaining;
   }
 
   private readonly _serverErrorLog: string[] = [];
@@ -14046,6 +14587,84 @@ export class ThinkProgrammaticTestAgent extends Think {
       await this.drainWorkflowNotificationsForTest();
 
       return {
+        submission: await this.inspectSubmission(submissionId),
+        messages: await this.getMessages(),
+        responses: this._responseLog,
+        submissionLog: this._submissionLog,
+        workflowEvents: this._workflowEventLog
+      };
+    } finally {
+      active.release();
+      await activeTurn.catch(() => {});
+    }
+  }
+
+  /**
+   * The same as `cancelQueuedRunningSubmissionBeforeSlotForTest`, through
+   * public steps only: a turn is parked in `beforeTurn`, a submission is
+   * accepted behind it and cancelled while it waits, then the turn is let
+   * go and the agent is left with no open run. A submission waiting behind
+   * a turn reads `running` on Think and, today, `pending` on the
+   * harness-backed Think (H11-DIFF section 3); the cancel lands on whichever
+   * it reads.
+   */
+  async cancelSubmissionWaitingBehindTurnForTest(options?: {
+    submissionId?: string;
+    metadata?: Record<string, unknown>;
+    messageTexts?: string[];
+    channel?: string;
+  }): Promise<{
+    waitingAs: ThinkSubmissionInspection["status"];
+    submission: ThinkSubmissionInspection | null;
+    messages: UIMessage[];
+    responses: ChatResponseResult[];
+    submissionLog: ThinkSubmissionInspection[];
+    workflowEvents: Array<{
+      workflowName: string;
+      workflowId: string;
+      event: { type: string; payload?: unknown };
+    }>;
+  }> {
+    const active = await this._holdActiveTurnForTest("active turn");
+    const activeTurn = active.turn;
+    try {
+      const submissionId = options?.submissionId ?? "sub-waiting-cancel";
+      const messageTexts = options?.messageTexts ?? ["queued then cancelled"];
+      await this.submitMessages(
+        messageTexts.map((text, index) => ({
+          id: `${submissionId}-message-${index}`,
+          role: "user" as const,
+          parts: [{ type: "text" as const, text }]
+        })),
+        {
+          submissionId,
+          metadata: options?.metadata,
+          channel: options?.channel
+        }
+      );
+      // Think reads `running` here; the harness-backed Think reads
+      // `pending` (H11-DIFF section 3). The cancel lands on whichever the
+      // waiting submission reads.
+      const waiting = await this._waitForSubmissionForTest(
+        submissionId,
+        (submission) =>
+          submission.status === "running" ||
+          (isHarnessBackedForTest(this) && submission.status === "pending")
+      );
+      const waitingAs = waiting.status;
+      await this.cancelSubmission(submissionId, "cancelled before queue slot");
+
+      active.release();
+      await activeTurn;
+      const deadline = Date.now() + 10_000;
+      while (!(await this.isTasksIdleForTest())) {
+        if (Date.now() > deadline) throw new Error("runs never settled");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await this.drainWorkflowNotificationsForTest();
+
+      return {
+        waitingAs,
         submission: await this.inspectSubmission(submissionId),
         messages: await this.getMessages(),
         responses: this._responseLog,

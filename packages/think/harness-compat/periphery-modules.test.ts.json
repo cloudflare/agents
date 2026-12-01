@@ -1,0 +1,24 @@
+{
+  "total": 23,
+  "passed": 18,
+  "passing": [
+    "periphery-modules.test.ts > ThinkConfigStore > lifts legacy rows at startup, before any config read",
+    "periphery-modules.test.ts > ThinkConfigStore on its own Durable Object > keeps a think_config value over the legacy one",
+    "periphery-modules.test.ts > ThinkConfigStore on its own Durable Object > lifts Think's keys out of assistant_config and drops it",
+    "periphery-modules.test.ts > ThinkConfigStore on its own Durable Object > skips a write whose value matches the last value it saw",
+    "periphery-modules.test.ts > ThinkConfigStore on its own Durable Object > stores, reads and deletes keys",
+    "periphery-modules.test.ts > ThinkModelResolver > builds string models through one provider",
+    "periphery-modules.test.ts > ThinkModelResolver > recognises Workers AI ids",
+    "periphery-modules.test.ts > ThinkModelResolver > rejects a getGateway that returns a Promise",
+    "periphery-modules.test.ts > ThinkModelResolver > rejects malformed ids",
+    "periphery-modules.test.ts > ThinkModelResolver > returns a LanguageModel as-is without reading the binding",
+    "periphery-modules.test.ts > legacy workflow notification migration > keeps a row whose send failed, and drops the table once a later start sends it",
+    "periphery-modules.test.ts > legacy workflow notification migration > sends each undelivered notification as a delivery and drops the legacy table",
+    "periphery-modules.test.ts > systemPromptForTurn > appends a capability line per kind of tool",
+    "periphery-modules.test.ts > systemPromptForTurn > leaves a prompt that already has the block alone",
+    "periphery-modules.test.ts > systemPromptForTurn > lists no tool lines for a turn without tools",
+    "periphery-modules.test.ts > tableExists > tells a present table from a missing one, and the store keeps working",
+    "periphery-modules.test.ts > unexecuted tool record > stores no row for a turn whose tools all run on the server",
+    "periphery-modules.test.ts > unexecuted tool record > stores no row inside a facet either"
+  ]
+}

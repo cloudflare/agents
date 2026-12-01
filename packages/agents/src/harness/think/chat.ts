@@ -206,13 +206,32 @@ export class ThinkChat extends LifecycleCapability {
 
   async #onConnect(connection: Connection): Promise<void> {
     const session = this.#harness.session(this.#session);
-    send(connection, {
-      type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
-      ...this.#harness.chatClientView(this.#session, await session.messages()),
-      connect: true
-    });
-    if (!this.#turnFrames) return;
-    const inFlight = await session.inFlight();
+    // A tab that connects while a turn streams is offered that turn and is
+    // sent no message list before it: the list would replace what the tab
+    // is about to be replayed. It gets the list when the turn ends. A
+    // request that waits behind the turn is the exception: the tab is sent
+    // the list at once, so it shows the waiting messages as queued.
+    // Only a turn that has sent something can be replayed: one that has
+    // started and not yet streamed leaves the tab with the list, as before.
+    // Turns this class frames itself need the running operation for the
+    // resume offer: it is read once, and says whether anything was sent.
+    const inFlight = this.#turnFrames ? await session.inFlight() : undefined;
+    const streaming = this.#turnFrames
+      ? (inFlight?.chunks.length ?? 0) > 0
+      : await this.#harness.isStreaming(this.#session);
+    if (
+      !streaming ||
+      this.#harness.chatClientView(this.#session, []).queuedMessageIds
+    ) {
+      send(connection, {
+        type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
+        ...this.#harness.chatClientView(
+          this.#session,
+          await session.messages()
+        ),
+        connect: true
+      });
+    }
     if (inFlight) this.#offerResume(connection, inFlight.operationId);
   }
 

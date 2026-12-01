@@ -187,9 +187,11 @@ pay 42 to write and 3 to cut over.
 
 ## Chat runs on this
 
-`AIChatAgent` and `Think` store their in-flight turn output here:
-`ResumableStream` (from `agents/chat`) is a thin adapter over Streams that
-packs ~10 wire chunks into one stored segment for write economy, and ends
+`AIChatAgent` and `Think` store their in-flight turn output here, through
+an internal adapter over Streams (not exported). It writes a turn's wire
+chunks about 10 at a time, in one row write into the stream's newest block
+while the batch fits there (otherwise into a new block), and each chunk keeps
+its own sequence number. It ends
 every turn with the cutover: the assistant message, the stream's
 settlement and the deletion of its rows commit in one transaction. Nothing
 is swept on an alarm any more. A stream a crash left behind is either

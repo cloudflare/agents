@@ -195,8 +195,13 @@ export class DynamicAgentsInternal extends LifecycleCapability {
   #connectionOperationTails = new Map<string, Promise<void>>();
   /** State writes of a virtual connection still on their way to the root. */
   #pendingStateWrites = new Map<string, number>();
-  /** This facet's event-log flag writes still on their way to the root. */
-  #pendingFlagWrites = new Map<string, number>();
+  /**
+   * Sockets whose event-log flag this facet wrote. Only the facet a socket
+   * is addressed to writes that flag, so its copy is the newest from then
+   * on: a frame the root sent before the write reached it carries an older
+   * one, and can arrive after the write is done.
+   */
+  #ownFlags = new Set<string>();
 
   /**
    * The newest queued send batch per connection, while it can still take
@@ -965,7 +970,13 @@ export class DynamicAgentsInternal extends LifecycleCapability {
   /** Drop all facet-side virtual connections (test/rehydration hook). */
   clearVirtualConnections(): void {
     this.#virtualConnections.clear();
+    this.#ownFlags.clear();
     this.#virtualConnectionsHydrated = false;
+  }
+
+  /** Resolves once this facet's queued writes to a socket reached the root (test hook). */
+  async connectionWritesSettled(id: string): Promise<void> {
+    await this.#connectionOperationTails.get(id);
   }
 
   /** Facet-side lookup of a virtual connection by id. */
@@ -1051,12 +1062,9 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     });
 
     this.#connectionOperationTails.set(connectionId, completion);
+    if (operationName === "setFlag") this.#ownFlags.add(connectionId);
     const pendingWrites =
-      operationName === "setState"
-        ? this.#pendingStateWrites
-        : operationName === "setFlag"
-          ? this.#pendingFlagWrites
-          : undefined;
+      operationName === "setState" ? this.#pendingStateWrites : undefined;
     if (pendingWrites) {
       pendingWrites.set(
         connectionId,
@@ -1803,6 +1811,9 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     bridge: DynamicAgentConnectionBridge,
     meta: DynamicAgentConnectionMeta
   ): Promise<void> {
+    // A socket that connects follows what the root holds for it: a new
+    // socket with an id this facet knew has no subscriptions.
+    this.#ownFlags.delete(meta.id);
     await this.runWithBridge(bridge, meta.id, async () => {
       const connection = this.createBridgeConnection(meta);
       const request = new Request(meta.uri ?? "http://placeholder/", {
@@ -1874,6 +1885,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       this.#host.onClose(connection, code, reason, wasClean)
     );
     this.#virtualConnections.delete(meta.id);
+    this.#ownFlags.delete(meta.id);
   }
 
   async runWithBridge<T>(
@@ -1907,7 +1919,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         ...meta,
         state: relayedConnectionState(stored.meta.state, meta.state, {
           stateWritePending: this.#pendingStateWrites.has(meta.id),
-          flagWritePending: this.#pendingFlagWrites.has(meta.id)
+          flagIsOurs: this.#ownFlags.has(meta.id)
         })
       };
       if (stored.connection) {
@@ -2271,17 +2283,18 @@ export class DynamicAgentsInternal extends LifecycleCapability {
 
 /**
  * @internal The state a facet keeps for a socket when a relayed message
- * brings the root's copy: its own while its own write of that part is in
- * flight, the root's otherwise. The user state and the event-log flag are
- * decided apart, because each is written on its own.
+ * brings the root's copy. The user state is its own while its own write of
+ * it is in flight, the root's otherwise. The event-log flag is its own once
+ * it has written it, the root's until then (a facet the socket only passes
+ * through never writes it).
  */
 export function relayedConnectionState(
   ours: unknown,
   root: unknown,
-  pending: { stateWritePending: boolean; flagWritePending: boolean }
+  pending: { stateWritePending: boolean; flagIsOurs: boolean }
 ): unknown {
   const state = pending.stateWritePending ? ours : root;
-  const flagSource = pending.flagWritePending ? ours : root;
+  const flagSource = pending.flagIsOurs ? ours : root;
   const flag = isPlainRecord(flagSource)
     ? flagSource[CF_EVENT_LOGS_KEY]
     : undefined;

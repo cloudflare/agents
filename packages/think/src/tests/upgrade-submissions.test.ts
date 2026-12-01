@@ -410,6 +410,56 @@ describe("Think upgraded over the submissions a release kept", () => {
     ).toBe(3);
   }, 30_000);
 
+  // Row B of the import's case table.
+  it("a running one whose recovery the app declines ends in an error that says so, and is not answered", async () => {
+    const name = `submissions-${crypto.randomUUID()}`;
+    const agent = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeSubmissionsAgent,
+        name
+      )) as unknown as {
+        atNextStartForTest(what: "decline"): Promise<void>;
+        leaveReleasedSubmissionsForTest(as: "task"): Promise<void>;
+        inspectForTest(id: string): Promise<Record<string, unknown> | null>;
+        transcriptForTest(): Promise<string[]>;
+        responsesForTest(): Promise<string[]>;
+        submitAndWaitForTest(text: string): Promise<string>;
+      };
+    await (await agent()).atNextStartForTest("decline");
+    await (
+      await agent()
+    )
+      .leaveReleasedSubmissionsForTest("task")
+      .catch(() => {});
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).inspectForTest("s-pending")).toMatchObject(
+          { status: "completed" }
+        );
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    expect(await (await agent()).submitAndWaitForTest("and after")).toBe(
+      "completed"
+    );
+    expect(await (await agent()).inspectForTest("s-running")).toMatchObject({
+      status: "error",
+      error:
+        "Submission was interrupted and automatic continuation was declined."
+    });
+    // The app declined it: its response hook hears nothing of it.
+    expect(
+      (await (await agent()).responsesForTest()).filter((line) =>
+        line.startsWith("s-running:")
+      )
+    ).toEqual([]);
+    // The old answer, the queued one's, the last one's: none for it.
+    const transcript = await (await agent()).transcriptForTest();
+    expect(
+      transcript.filter((line) => line.startsWith("assistant:")).length
+    ).toBe(3);
+  }, 30_000);
+
   // Row D of the import's case table.
   it("a pending one whose queue item the release had already taken still runs, once", async () => {
     const name = `submissions-${crypto.randomUUID()}`;

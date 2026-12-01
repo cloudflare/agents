@@ -1,0 +1,74 @@
+[
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — onConnect broadcast policy > resumes broadcasting CHAT_MESSAGES once the stream completes",
+    "reason": "starts and completes a stream in the class's resumable stream store (`testStartResumableStream`, `testCompleteResumableStream`) with no turn",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "Think — resume offers through real turns > sends a tab that connects after the turn ended the message list, and offers it nothing"
+    }
+  },
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — onConnect broadcast policy > does not send parent resume protocol on a sub-agent WebSocket",
+    "reason": "starts a stream in the parent's resumable stream store (`testStartResumableStream`) with no turn",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "Think — resume offers through real turns > gives a tab on a sub-agent's socket none of its parent's turn, whatever it asks"
+    }
+  },
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — onConnect broadcast policy > does not handle child resume protocol messages in the parent agent",
+    "reason": "starts a stream in the parent's resumable stream store (`testStartResumableStream`) with no turn",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "Think — resume offers through real turns > gives a tab on a sub-agent's socket none of its parent's turn, whatever it asks"
+    }
+  },
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — onConnect broadcast policy > finalizes resume if the stream completes before the client ACK arrives",
+    "reason": "starts, feeds and completes a stream in the class's resumable stream store (`testStartResumableStream`, `testStoreResumableChunk`, `testCompleteResumableStream`) with no turn",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "Think — resume offers through real turns > ends the turn once for a tab that acknowledges its offer only after the turn ended"
+    }
+  },
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — terminal replay on reconnect (#1645) > delivers the terminal over the resume handshake to a client that reconnects after it ended",
+    "reason": "writes the class's terminal record by hand (`recordTerminalForTest`, `_recordTerminalChatStatus`)",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "the terminal a reconnecting tab is told > tells a tab that reconnects after a turn failed, and stops once a later turn completes"
+    }
+  },
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — terminal replay on reconnect (#1645) > drops the terminal record when the conversation is cleared",
+    "reason": "writes and reads the class's terminal record by hand (`recordTerminalForTest`, `getPendingChatTerminalForTest`)",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "the terminal a reconnecting tab is told > tells no reconnecting tab of a failed turn once the chat is cleared"
+    }
+  },
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — terminal replay on reconnect (#1645) > eagerly drops the terminal record when a new turn is submitted, before it streams (#1645)",
+    "reason": "writes and reads the class's terminal record by hand (`recordTerminalForTest`, `getPendingChatTerminalForTest`)",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "the terminal a reconnecting tab is told > tells no reconnecting tab of a failed turn once a new question is asked, while its reply has not started"
+    }
+  },
+  {
+    "file": "onconnect-broadcast.test.ts",
+    "test": "Think — onConnect broadcast policy > suppresses CHAT_MESSAGES on connect while a resumable stream is active",
+    "reason": "opens a reply stream by hand through the class's resumable-stream store (`testStartResumableStream`) with no turn behind it; the successor holds a real turn's reply mid-stream, connects a second tab, and checks it is offered that turn with no message list before the offer",
+    "successor": {
+      "file": "onconnect-broadcast.test.ts",
+      "test": "Think — resume offers through real turns > offers a tab that connects while a turn streams that turn, and no message list before it"
+    }
+  }
+]

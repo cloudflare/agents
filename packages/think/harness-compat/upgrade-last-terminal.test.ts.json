@@ -1,0 +1,7 @@
+{
+  "total": 1,
+  "passed": 1,
+  "passing": [
+    "upgrade-last-terminal.test.ts > Think upgraded over the last failed turn's end a release kept > tells a tab that comes back how that turn ended"
+  ]
+}

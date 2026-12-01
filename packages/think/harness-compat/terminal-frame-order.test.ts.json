@@ -1,0 +1,10 @@
+{
+  "total": 5,
+  "passed": 4,
+  "passing": [
+    "terminal-frame-order.test.ts > Think — terminal frame ordering (#2119) > broadcasts the persisted partial before the error frame when chat()'s model fails mid-stream",
+    "terminal-frame-order.test.ts > Think — terminal frame ordering (#2119) > broadcasts the persisted transcript before done on a WebSocket turn",
+    "terminal-frame-order.test.ts > Think — terminal frame ordering (#2119) > broadcasts the persisted transcript before done on an RPC chat() turn",
+    "terminal-frame-order.test.ts > Think — terminal frame ordering (#2119) > tells every tab after the terminal frame when a stopped reply held nothing"
+  ]
+}

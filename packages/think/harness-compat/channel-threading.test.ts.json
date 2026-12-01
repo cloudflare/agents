@@ -1,0 +1,11 @@
+{
+  "total": 5,
+  "passed": 5,
+  "passing": [
+    "channel-threading.test.ts > channel threading (Phase 4a) > has no channel context when none is supplied",
+    "channel-threading.test.ts > channel threading (Phase 4a) > re-resolves the channel on continuation from persisted metadata",
+    "channel-threading.test.ts > channel threading (Phase 4a) > resolves an explicitly named channel",
+    "channel-threading.test.ts > channel threading (Phase 4a) > resolves the channel in wait mode and stamps it on the user message",
+    "channel-threading.test.ts > channel threading (Phase 4a) > runs an explicit-channel continuation on it, and the next continuation extends it"
+  ]
+}

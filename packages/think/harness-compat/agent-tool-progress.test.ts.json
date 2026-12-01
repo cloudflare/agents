@@ -1,0 +1,9 @@
+{
+  "total": 3,
+  "passed": 3,
+  "passing": [
+    "agent-tool-progress.test.ts > Think — a turn stopped while its child runs as a tool > stops the child's run as a plain abort, with no text of its own",
+    "agent-tool-progress.test.ts > Think — an app's broadcast override > is handed a turn's reply frames, with no tab connected",
+    "agent-tool-progress.test.ts > Think — reportProgress in an agent-tool run > is kept on the child's run, which its parent follows to the end"
+  ]
+}

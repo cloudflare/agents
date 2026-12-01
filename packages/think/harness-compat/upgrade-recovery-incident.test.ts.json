@@ -1,0 +1,7 @@
+{
+  "total": 1,
+  "passed": 1,
+  "passing": [
+    "upgrade-recovery-incident.test.ts > Think upgraded over the recovery incidents a release kept > drops one past its TTL once a real recovery runs, and keeps a live one"
+  ]
+}

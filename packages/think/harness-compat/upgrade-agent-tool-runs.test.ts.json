@@ -1,0 +1,10 @@
+{
+  "total": 4,
+  "passed": 4,
+  "passing": [
+    "upgrade-agent-tool-runs.test.ts > Think upgraded over an agent-tool run a release kept > settles a run the release was still running, for the parent that asks again (its turn kept as a fiber run)",
+    "upgrade-agent-tool-runs.test.ts > Think upgraded over an agent-tool run a release kept > settles a run the release was still running, for the parent that asks again (its turn kept as a legacy-fiber run)",
+    "upgrade-agent-tool-runs.test.ts > Think upgraded over an agent-tool run a release kept > settles a run the release was still running, for the parent that asks again (its turn kept as a task run)",
+    "upgrade-agent-tool-runs.test.ts > Think upgraded over an agent-tool run a release kept > still reports the finished run, with its progress and its milestones in order"
+  ]
+}
