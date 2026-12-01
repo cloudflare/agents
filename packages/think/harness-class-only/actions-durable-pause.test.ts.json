@@ -212,7 +212,7 @@
   {
     "file": "actions-durable-pause.test.ts",
     "test": "resolving a durable pause drops pending-state generation (#2054) > keeps earlier content and later non-generated parts",
-    "reason": "compiles the class's action tools by hand (`_compileActionTools`), seeds an assistant message with text before the call, reasoning and text after it, another tool and a file part, and approves through `approveExecutionForTest`; the successor runs real turns where the model writes before the paused call, writes while it waits, calls another tool and answers with text and a file, approves through the public method, and asserts the text before the call, the later tool part and the file are kept and only the waiting text is dropped",
+    "reason": "compiles the class's action tools by hand (`_compileActionTools`), seeds an assistant message with text before the call, reasoning and text after it, another tool and a file part, and approves through `approveExecutionForTest`; the successor runs real turns where the model writes before the paused call, thinks and writes while it waits, calls another tool and answers with text and a file, approves through the public method, and asserts the text before the call, the later tool part and the file are kept and only the waiting reasoning and text are dropped (the reasoning is in the reply before the approval and gone after)",
     "successor": {
       "file": "actions-public.test.ts",
       "test": "Think: what the model wrote while a durable pause waited (#2054) > keeps what the model wrote before the call and the later step's tool and file, and drops only what it wrote while the call waited"
@@ -230,10 +230,10 @@
   {
     "file": "actions-durable-pause.test.ts",
     "test": "a resolved pause continues like any other result > a queued connection-less continuation does not run once every chat was stopped",
-    "reason": "drives the class's connection-less continuation queue by hand (`runConnectionlessAfterStopForTest`); the successor, on harness's public gate (the lead, 01 Dec 12:50 (b)), approves a parked call, holds the continuation the approval starts before its model call, stops every chat, releases it, and asserts the approval still returns its outcome, the action ran once, the call holds its output, and the continuation wrote no answer to that outcome",
+    "reason": "drives the class's connection-less continuation queue by hand (`runConnectionlessAfterStopForTest`); the successor approves a parked call and stops every chat in the same event, before the continuation the approval queued can run, and asserts the approval returns its outcome, the action ran once, the call holds its output, the model is not asked again and no text names the outcome (without the stop the same test fails on both Thinks: the continuation runs)",
     "successor": {
       "file": "actions-public.test.ts",
-      "test": "Think: actions that need a human, through its turns > writes nothing from an approval's continuation once every chat was stopped"
+      "test": "Think: actions that need a human, through its turns > does not continue an approval when every chat is stopped before its continuation runs"
     }
   },
   {

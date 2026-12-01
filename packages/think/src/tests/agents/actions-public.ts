@@ -97,6 +97,16 @@ function actionModel(): LanguageModel {
           if (last.role === "tool" && prompt.includes("with a receipt")) {
             const answered = JSON.stringify(last.content);
             if (answered.includes('"paused"')) {
+              // "check first": the waiting step also thinks out loud.
+              if (prompt.includes("check first")) {
+                controller.enqueue({ type: "reasoning-start", id: "th" });
+                controller.enqueue({
+                  type: "reasoning-delta",
+                  id: "th",
+                  delta: "Waiting on a human."
+                });
+                controller.enqueue({ type: "reasoning-end", id: "th" });
+              }
               controller.enqueue({ type: "text-start", id: "w" });
               controller.enqueue({
                 type: "text-delta",
@@ -254,6 +264,13 @@ export class ThinkActionsAgent extends Think {
 
   #modelEntered = false;
   #releaseModel: (() => void) | undefined;
+
+  /** Approves a parked call, then stops every chat, in one event. */
+  async approveThenStopForTest(executionId: string): Promise<unknown> {
+    const outcome = await this.approveExecution(executionId);
+    await this.abortAllRequests();
+    return outcome;
+  }
 
   /** The next `getModel()` waits until released. */
   holdModelForTest(): void {

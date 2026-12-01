@@ -40,12 +40,30 @@ type ActionsStub = {
   idleForTest(): Promise<boolean>;
   cancelAllChats(): Promise<void>;
   abortAllRequests(): Promise<void>;
+  approveThenStopForTest(executionId: string): Promise<unknown>;
   rejectExecution(
     executionId: string,
     reason?: string,
     options?: { autoContinue?: boolean }
   ): Promise<unknown>;
 };
+
+/** The reasoning parts stored after a tool call, in its message. */
+async function reasoningAfterCall(
+  think: ActionsStub,
+  toolCallId: string
+): Promise<string[]> {
+  for (const message of await think.messagesForTest()) {
+    const index = message.parts.findIndex(
+      (part) => "toolCallId" in part && part.toolCallId === toolCallId
+    );
+    if (index === -1) continue;
+    return message.parts
+      .slice(index + 1)
+      .flatMap((part) => (part.type === "reasoning" ? [part.text] : []));
+  }
+  return [];
+}
 
 async function agent(name = crypto.randomUUID()): Promise<ActionsStub> {
   return (await getAgentByName(
@@ -427,6 +445,32 @@ describe("Think: actions that need a human, through its turns", () => {
     expect(calls).toBeLessThanOrEqual(2);
   });
 
+  it("does not continue an approval when every chat is stopped before its continuation runs", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    // Model calls are counted per isolate: count from here.
+    const before = await think.modelCallsForTest();
+    // The approval queues its continuation; the stop lands in the same
+    // event, before that continuation can run.
+    expect(await think.approveThenStopForTest(pending.executionId)).toEqual({
+      charged: 5
+    });
+    await vi.waitFor(async () => expect(await think.idleForTest()).toBe(true), {
+      timeout: 5000,
+      interval: 20
+    });
+    // The action ran and its outcome is kept; the model was not asked again.
+    expect(await think.charged()).toBe(1);
+    expect(await think.toolStates()).toEqual(["output-available"]);
+    expect(await think.toolOutputs()).toEqual([{ charged: 5 }]);
+    expect(await think.modelCallsForTest()).toBe(before);
+    const texts = (await think.messagesForTest()).flatMap((message) =>
+      message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
+    );
+    for (const text of texts) expect(text).not.toContain('"charged":5');
+  });
+
   it("writes nothing from an approval's continuation once every chat was stopped", async () => {
     const think = await agent();
     await think.say("pause and charge 5");
@@ -751,6 +795,10 @@ describe("Think: what the model wrote while a durable pause waited (#2054)", () 
     const think = await agent();
     await think.say("check first, then pause and charge 5 with a receipt");
     const [pending] = await think.pendingApprovals();
+    // While the call waits, the reply holds what the model thought and wrote.
+    expect(await reasoningAfterCall(think, "call-1")).toEqual([
+      "Waiting on a human."
+    ]);
     await think.approveExecution(pending.executionId);
     await vi.waitFor(
       async () =>
@@ -781,6 +829,8 @@ describe("Think: what the model wrote while a durable pause waited (#2054)", () 
     expect(parts.slice(callAt + 1).some((part) => part.type === "file")).toBe(
       true
     );
+    // The reasoning written while the call waited went with the text.
+    expect(await reasoningAfterCall(think, "call-1")).toEqual([]);
     expect(await think.textAfterCallForTest("call-1")).toContain(
       "The receipt went out."
     );
