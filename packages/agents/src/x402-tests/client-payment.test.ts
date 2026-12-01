@@ -1,4 +1,5 @@
 import { Client } from "@modelcontextprotocol/client";
+import { x402Client } from "@x402/core/client";
 import { describe, expect, it, vi } from "vitest";
 import {
   withX402Client,
@@ -103,6 +104,35 @@ describe("x402 selected-payment cap", () => {
       expect(JSON.parse(atob(token)).accepted).toEqual(requirement);
     }
   );
+
+  it("pays an affordable offer listed after an over-cap one", async () => {
+    const { client, callTool, signTypedData } = setup([
+      { ...requirement, amount: "2000000" },
+      requirement
+    ]);
+    expect(
+      (await client.callTool(null, { name: "test" })).isError
+    ).toBeUndefined();
+    expect(signTypedData).toHaveBeenCalledOnce();
+    const token = callTool.mock.calls[1][0]._meta?.["x402/payment"] as string;
+    expect(JSON.parse(atob(token)).accepted).toEqual(requirement);
+  });
+
+  it("keeps the @x402/core asset allowlist and drops only its USD cap", () => {
+    const proto = x402Client.prototype as unknown as {
+      setSpendControls?: (controls: unknown) => unknown;
+    };
+    const setSpendControls = vi.fn();
+    proto.setSpendControls = setSpendControls;
+    try {
+      setup([requirement]);
+    } finally {
+      delete proto.setSpendControls;
+    }
+    expect(setSpendControls).toHaveBeenCalledWith({
+      maxAmountPerPayment: false
+    });
+  });
 
   it("ignores requirement mutations made through the confirmation callback", async () => {
     const { client, callTool, signTypedData } = setup([{ ...requirement }]);

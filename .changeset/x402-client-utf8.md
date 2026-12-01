@@ -2,4 +2,4 @@
 "agents": patch
 ---
 
-`withX402Client` no longer lets `@x402/core` 2.23+ default spend controls override `maxPaymentValue`, and payment tokens are encoded as UTF-8 so tool descriptions outside Latin-1 no longer break payment. The server decodes tokens as UTF-8 too.
+`withX402Client` no longer lets the `@x402/core` 2.23+ USD cap override `maxPaymentValue` (its default-asset allowlist still applies), pays an affordable offer listed after an over-cap one, and encodes payment tokens as UTF-8 so tool descriptions outside Latin-1 no longer break payment. The server decodes UTF-8 tokens and older Latin-1 ones.
