@@ -4210,17 +4210,17 @@ importers:
         specifier: ^2.1.10
         version: 2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@x402/core':
-        specifier: ^2.17.0
-        version: 2.17.0
+        specifier: ^2.32.0
+        version: 2.32.0
       '@x402/evm':
-        specifier: ^2.17.0
-        version: 2.17.0(typescript@6.0.3)
+        specifier: ^2.32.0
+        version: 2.32.0(typescript@6.0.3)
       '@x402/fetch':
-        specifier: ^2.17.0
-        version: 2.17.0
+        specifier: ^2.32.0
+        version: 2.32.0
       '@x402/hono':
-        specifier: ^2.17.0
-        version: 2.17.0(hono@4.13.16)(typescript@6.0.3)
+        specifier: ^2.32.0
+        version: 2.32.0(hono@4.13.16)(typescript@6.0.3)
       agents:
         specifier: '*'
         version: link:../../packages/agents
@@ -4286,8 +4286,8 @@ importers:
         specifier: ^2.1.10
         version: 2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@x402/evm':
-        specifier: ^2.17.0
-        version: 2.17.0(typescript@6.0.3)
+        specifier: ^2.32.0
+        version: 2.32.0(typescript@6.0.3)
       agents:
         specifier: '*'
         version: link:../../packages/agents
@@ -4586,11 +4586,11 @@ importers:
         specifier: 1.3.0
         version: 1.3.0(valibot@1.4.2(typescript@6.0.3))
       '@x402/core':
-        specifier: ^2.17.0
-        version: 2.17.0
+        specifier: ^2.32.0
+        version: 2.32.0
       '@x402/evm':
-        specifier: ^2.17.0
-        version: 2.17.0(typescript@6.0.3)
+        specifier: ^2.32.0
+        version: 2.32.0(typescript@6.0.3)
       ai:
         specifier: ^7.0.0
         version: 7.0.18(zod@4.6.7)
@@ -9862,23 +9862,23 @@ packages:
   '@workflow/serde@4.1.0-beta.2':
     resolution: {integrity: sha512-8kkeoQKLDaKXefjV5dbhBj2aErfKp1Mc4pb6tj8144cF+Em5SPbyMbyLCHp+BVrFfFVCBluCtMx+jjvaFVZGww==}
 
-  '@x402/core@2.17.0':
-    resolution: {integrity: sha512-BBooe9Kewl5KLaKadElFwhZzZ+n/X/m2djzGtc7OY51D8fk2vHTVvDZtBFEJYdJxtQoUZMKX73hew0ss81FENQ==}
+  '@x402/core@2.32.0':
+    resolution: {integrity: sha512-HyS8vbaR3XP79EIATKGMt8eL0Ql46yrfVDrtv1Inmlx4qJl4NU61cJmTh/pSGOCJIeb7ETNhWR/GQ4XsWZcQIA==}
 
-  '@x402/evm@2.17.0':
-    resolution: {integrity: sha512-MjeouRdVJ1Y20Ikk03RHlnyOuo2FRkh0Nnrxt8aku2qt5fr5M7U8pUGn5iR6aFfRK3xlh48bp0Kypv1zjKuegw==}
+  '@x402/evm@2.32.0':
+    resolution: {integrity: sha512-dgsBYsUGs2Qem2NVV5QkhpyWJ4dssigE4LJ662LKcN1+9PKxBbX2Q5l2dpzkmHmXXzUoyapG5yBkYhMkckRZ7Q==}
 
-  '@x402/extensions@2.17.0':
-    resolution: {integrity: sha512-oYQPLJkRWiSutEVAsyNxwKh4EyviG//s8Ms7Jwkx4J8csm1gd7TfCQTsLwDmieYA5B2Qp8ajebdTkL+bT9/sQA==}
+  '@x402/extensions@2.32.0':
+    resolution: {integrity: sha512-bvhqNqCjmULkjCpjM1fJvDfoL8tzp1IFcMTXN7QJTwqM22ucNe8B4UefKeQOCpjJ3tuIEbp8k9A0fR0CiYtjrQ==}
 
-  '@x402/fetch@2.17.0':
-    resolution: {integrity: sha512-iy6ar1JTgs4gzdlc2q2Z7nuL5keBkQhoD4v5niVlTwLoivVvHnAA0p/wK5WTWRrJ1b+el8pthkjFS0Jc3nMIIg==}
+  '@x402/fetch@2.32.0':
+    resolution: {integrity: sha512-MxDqmBxQz6I5NWUVu90cQ1XRZayAi8oDpGllDwrwihxfAHloE7eqXkNuFC80IRE3BbMwj8h65aBEaOaiq3EBUQ==}
 
-  '@x402/hono@2.17.0':
-    resolution: {integrity: sha512-xWh7eTGTDRAX1DX4e/BaaCKErveFnx7HOE2GA3RQu5AQFgTuO+bQr9TRG9zyjqmt32ICrMKbkQ69YC5puw8djg==}
+  '@x402/hono@2.32.0':
+    resolution: {integrity: sha512-afLNgcwgaO0384EWGl6JzLQn1fQbyr0dmiBJ1wYgNDPW5G047GIW9ST3dV7UNjrEvxyRLztrftv7k/GJEh9B3Q==}
     peerDependencies:
-      '@x402/paywall': ^2.17.0
-      hono: ^4.0.0
+      '@x402/paywall': ^2.32.0
+      hono: '>=4.13.7 <5.0.0'
     peerDependenciesMeta:
       '@x402/paywall':
         optional: true
@@ -21780,45 +21780,45 @@ snapshots:
 
   '@workflow/serde@4.1.0-beta.2': {}
 
-  '@x402/core@2.17.0':
+  '@x402/core@2.32.0':
     dependencies:
-      zod: 3.25.76
+      zod: 4.6.7
 
-  '@x402/evm@2.17.0(typescript@6.0.3)':
+  '@x402/evm@2.32.0(typescript@6.0.3)':
     dependencies:
-      '@x402/core': 2.17.0
-      viem: 2.53.1(typescript@6.0.3)(zod@3.25.76)
-      zod: 3.25.76
+      '@x402/core': 2.32.0
+      viem: 2.53.1(typescript@6.0.3)(zod@4.6.7)
+      zod: 4.6.7
     transitivePeerDependencies:
       - bufferutil
       - typescript
       - utf-8-validate
 
-  '@x402/extensions@2.17.0(typescript@6.0.3)':
+  '@x402/extensions@2.32.0(typescript@6.0.3)':
     dependencies:
       '@noble/curves': 1.9.7
       '@scure/base': 1.2.6
       '@signinwithethereum/siwe': 4.2.0(viem@2.53.1(typescript@6.0.3)(zod@4.6.7))
-      '@x402/core': 2.17.0
+      '@x402/core': 2.32.0
       ajv: 8.20.0
       jose: 5.10.0
       tweetnacl: 1.0.3
-      viem: 2.53.1(typescript@6.0.3)(zod@3.25.76)
-      zod: 3.25.76
+      viem: 2.53.1(typescript@6.0.3)(zod@4.6.7)
+      zod: 4.6.7
     transitivePeerDependencies:
       - bufferutil
       - ethers
       - typescript
       - utf-8-validate
 
-  '@x402/fetch@2.17.0':
+  '@x402/fetch@2.32.0':
     dependencies:
-      '@x402/core': 2.17.0
+      '@x402/core': 2.32.0
 
-  '@x402/hono@2.17.0(hono@4.13.16)(typescript@6.0.3)':
+  '@x402/hono@2.32.0(hono@4.13.16)(typescript@6.0.3)':
     dependencies:
-      '@x402/core': 2.17.0
-      '@x402/extensions': 2.17.0(typescript@6.0.3)
+      '@x402/core': 2.32.0
+      '@x402/extensions': 2.32.0(typescript@6.0.3)
       hono: 4.13.16
     transitivePeerDependencies:
       - bufferutil
@@ -21866,11 +21866,6 @@ snapshots:
       argparse: 2.0.1
 
   abbrev@4.0.0: {}
-
-  abitype@1.2.3(typescript@6.0.3)(zod@3.25.76):
-    optionalDependencies:
-      typescript: 6.0.3
-      zod: 3.25.76
 
   abitype@1.2.3(typescript@6.0.3)(zod@4.6.7):
     optionalDependencies:
@@ -25392,21 +25387,6 @@ snapshots:
 
   outvariant@1.4.3: {}
 
-  ox@0.14.29(typescript@6.0.3)(zod@3.25.76):
-    dependencies:
-      '@adraffy/ens-normalize': 1.11.1
-      '@noble/ciphers': 1.3.0
-      '@noble/curves': 1.9.1
-      '@noble/hashes': 1.8.0
-      '@scure/bip32': 1.7.0
-      '@scure/bip39': 1.6.0
-      abitype: 1.2.3(typescript@6.0.3)(zod@3.25.76)
-      eventemitter3: 5.0.1
-    optionalDependencies:
-      typescript: 6.0.3
-    transitivePeerDependencies:
-      - zod
-
   ox@0.14.29(typescript@6.0.3)(zod@4.6.7):
     dependencies:
       '@adraffy/ens-normalize': 1.11.1
@@ -27278,23 +27258,6 @@ snapshots:
     dependencies:
       '@types/unist': 3.0.3
       vfile-message: 4.0.3
-
-  viem@2.53.1(typescript@6.0.3)(zod@3.25.76):
-    dependencies:
-      '@noble/curves': 1.9.1
-      '@noble/hashes': 1.8.0
-      '@scure/bip32': 1.7.0
-      '@scure/bip39': 1.6.0
-      abitype: 1.2.3(typescript@6.0.3)(zod@3.25.76)
-      isows: 1.0.7(ws@8.20.1)
-      ox: 0.14.29(typescript@6.0.3)(zod@3.25.76)
-      ws: 8.20.1
-    optionalDependencies:
-      typescript: 6.0.3
-    transitivePeerDependencies:
-      - bufferutil
-      - utf-8-validate
-      - zod
 
   viem@2.53.1(typescript@6.0.3)(zod@4.6.7):
     dependencies:

@@ -1,5 +1,4 @@
 import { Client } from "@modelcontextprotocol/client";
-import { x402Client } from "@x402/core/client";
 import { describe, expect, it, vi } from "vitest";
 import {
   withX402Client,
@@ -118,76 +117,30 @@ describe("x402 selected-payment cap", () => {
     expect(JSON.parse(atob(token)).accepted).toEqual(requirement);
   });
 
-  type SpendControls = {
-    maxAmountPerPayment: unknown;
-    allowedAssets: { network: string; asset: string }[];
-  };
-
-  // Records what `withX402Client` passes to `setSpendControls`, which the
-  // pinned @x402/core 2.17.0 lacks, using the given module instances.
-  function captureSpendControls(
-    core: typeof x402Client,
-    wrap: typeof withX402Client
-  ): SpendControls {
-    const proto = core.prototype as unknown as {
-      setSpendControls?: (controls: unknown) => unknown;
-    };
-    const original = Object.getOwnPropertyDescriptor(proto, "setSpendControls");
-    const setSpendControls = vi.fn();
-    proto.setSpendControls = setSpendControls;
-    try {
-      wrap(new Client({ name: "payment-test", version: "1.0.0" }), {
-        account: {
-          address: "0x2222222222222222222222222222222222222222",
-          signTypedData: vi.fn()
-        }
-      });
-    } finally {
-      if (original) Object.defineProperty(proto, "setSpendControls", original);
-      else delete proto.setSpendControls;
-    }
-    expect(setSpendControls).toHaveBeenCalledOnce();
-    return setSpendControls.mock.calls[0][0] as SpendControls;
-  }
-
-  function expectDefaultAssetsOnly(controls: SpendControls) {
-    expect(controls.maxAmountPerPayment).toBe(false);
-    // @x402/evm before 2.23 cannot look up default assets, so the allowlist
-    // lists its default stablecoins, and nothing else, explicitly.
-    expect(controls.allowedAssets).toContainEqual({
-      network: requirement.network,
-      asset: requirement.asset
-    });
-    expect(controls.allowedAssets).not.toContainEqual(
-      expect.objectContaining({
-        asset: "0x3333333333333333333333333333333333333333"
-      })
+  it("pays a default-asset offer above $1 within maxPaymentValue", async () => {
+    const { client, callTool, signTypedData } = setup(
+      [{ ...requirement, amount: "2000000" }],
+      undefined,
+      3000000n
     );
-  }
-
-  it("keeps the @x402/core asset allowlist and drops only its USD cap", () => {
-    expectDefaultAssetsOnly(captureSpendControls(x402Client, withX402Client));
+    expect(
+      (await client.callTool(null, { name: "test" })).isError
+    ).toBeUndefined();
+    expect(signTypedData).toHaveBeenCalledOnce();
+    expect(callTool).toHaveBeenCalledTimes(2);
+    const token = callTool.mock.calls[1][0]._meta?.["x402/payment"] as string;
+    expect(JSON.parse(atob(token)).accepted.amount).toBe("2000000");
   });
 
-  it("lists default USDC when @x402/evm keeps its stablecoin table private", async () => {
-    // @x402/evm 2.10 has the table but does not export it.
-    vi.resetModules();
-    vi.doMock("@x402/evm", async (importOriginal) => ({
-      ...(await importOriginal<Record<string, unknown>>()),
-      DEFAULT_STABLECOINS: undefined
-    }));
-    try {
-      const evm = await import("@x402/evm");
-      expect(
-        (evm as { DEFAULT_STABLECOINS?: unknown }).DEFAULT_STABLECOINS
-      ).toBeUndefined();
-      const core = await import("@x402/core/client");
-      const { withX402Client: wrap } = await import("../mcp/client/x402");
-      expectDefaultAssetsOnly(captureSpendControls(core.x402Client, wrap));
-    } finally {
-      vi.doUnmock("@x402/evm");
-      vi.resetModules();
-    }
+  it("blocks a non-default asset even within maxPaymentValue", async () => {
+    const { client, callTool, signTypedData } = setup([
+      { ...requirement, asset: "0x3333333333333333333333333333333333333333" }
+    ]);
+    const result = await client.callTool(null, { name: "test" });
+    expect(result).toBe(await callTool.mock.results[0].value);
+    expect(result._meta?.["x402/error"]).toBeDefined();
+    expect(signTypedData).not.toHaveBeenCalled();
+    expect(callTool).toHaveBeenCalledOnce();
   });
 
   it("ignores requirement mutations made through the confirmation callback", async () => {
