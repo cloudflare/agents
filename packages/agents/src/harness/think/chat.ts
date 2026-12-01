@@ -56,6 +56,13 @@ export type ThinkChatOptions = {
    * @internal The harness-backed Think.
    */
   readonly turnFrames?: false;
+  /**
+   * The recovering status to replay to a tab that connects while no turn
+   * streams (#1620), or `null` when no recovery waits.
+   *
+   * @internal The harness-backed Think.
+   */
+  readonly recovering?: () => Promise<Record<string, unknown> | null>;
 };
 
 /** Per-operation framing state, in memory. */
@@ -152,6 +159,7 @@ export class ThinkChat extends LifecycleCapability {
   readonly #webSockets: ThinkChatConnections;
   /** Whether this chat frames the turns' replies itself. */
   readonly #turnFrames: boolean;
+  readonly #recovering: ThinkChatOptions["recovering"];
   readonly #session: ThinkSessionId;
   readonly #framing = new Map<string, Framing>();
   /** Connections told of a stream, left out of live frames until they ACK. */
@@ -174,6 +182,7 @@ export class ThinkChat extends LifecycleCapability {
     this.#webSockets = options.webSockets;
     this.#session = options.session ?? ROOT_SESSION;
     this.#turnFrames = options.turnFrames !== false;
+    this.#recovering = options.recovering;
     this.#webSockets.use({
       onConnect: (connection) => this.#onConnect(connection),
       onMessage: (connection, message) => this.#onMessage(connection, message),
@@ -233,6 +242,14 @@ export class ThinkChat extends LifecycleCapability {
       });
     }
     if (inFlight) this.#offerResume(connection, inFlight.operationId);
+    // A turn being recovered: the tab learns it is working, not frozen.
+    // The option answers null while the recovered attempt sends. It cannot
+    // be read from \`streaming\`: a retry that waits still reads as streaming
+    // on the harness (its first attempt's opening chunks are live).
+    if (this.#recovering) {
+      const frame = await this.#recovering();
+      if (frame) send(connection, frame as never);
+    }
   }
 
   #forget(connection: Connection): void {

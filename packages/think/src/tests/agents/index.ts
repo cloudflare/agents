@@ -50,6 +50,7 @@ export { ThinkFetchToolsTestAgent } from "./fetch-tools";
 export { ThinkSkillsToolsTestAgent } from "./skills-tools";
 export { ThinkExecuteToolAgent } from "./execute-tool";
 export { ThinkExecuteHitlAgent } from "./execute-hitl";
+export { ThinkExecuteDescribeAgent } from "./execute-describe";
 export { ThinkFiberTestAgent } from "./fiber";
 export { ThinkClientToolsAgent } from "./client-tools";
 export {

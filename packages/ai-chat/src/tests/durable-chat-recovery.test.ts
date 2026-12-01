@@ -2860,12 +2860,13 @@ describe("platform-transient reader errors (#1964)", () => {
       }
       const lists = frames.filter(
         (frame, index) =>
-          frame.type === MessageType.CF_AGENT_CHAT_MESSAGES &&
-          index > lastChunk &&
-          index < end
+          frame.type === MessageType.CF_AGENT_CHAT_MESSAGES && index > lastChunk
       );
-      // One list once the recovered reply is done, with what the chat stored.
+      // One list once the recovered reply is done, with what the chat
+      // stored. It follows the end frame: a tab still reading the reply's
+      // stream keeps what it drew from it over a list.
       expect(lists).toHaveLength(1);
+      expect(frames.indexOf(lists[0])).toBeGreaterThan(end);
       expect(lists[0].messages).toEqual(stored);
     }
     asker.ws.close(1000);
@@ -3039,6 +3040,12 @@ describe("platform-transient reader errors (#1964)", () => {
       .toBe(true);
     await restarted.releaseHeldTurnForTest();
     await ended;
+    // The stored messages follow the end frame.
+    await vi.waitFor(() =>
+      expect(frames.map((frame) => frame.type)).toContain(
+        MessageType.CF_AGENT_CHAT_MESSAGES
+      )
+    );
     ws.close(1000);
 
     const types = frames.map((frame) => frame.type);

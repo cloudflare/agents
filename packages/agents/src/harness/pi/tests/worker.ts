@@ -536,7 +536,9 @@ export class PiHarnessTestObject extends DurableObject<Cloudflare.Env> {
        VALUES ('pi-wake:1', 'pi-harness', 'wake', ?, '{"session":"1"}', 1, 1)`,
       Date.now()
     );
-    await this.ctx.storage.setAlarm(Date.now());
+    // Armed later than the job, so the test's own runDurableObjectAlarm runs
+    // it, not an alarm that fires before the test has looked at the job.
+    await this.ctx.storage.setAlarm(Date.now() + 60_000);
   }
 
   /** When the harness's wake job is due, while it has one. */

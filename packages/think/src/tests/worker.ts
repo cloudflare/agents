@@ -65,6 +65,7 @@ export {
   ThinkExtensionBeforeTurnModelAgent,
   ThinkExecuteToolAgent,
   ThinkExecuteHitlAgent,
+  ThinkExecuteDescribeAgent,
   ThinkFetchToolsTestAgent,
   ThinkSkillsToolsTestAgent,
   ThinkMessengerDeliveryTestAgent,
@@ -144,6 +145,7 @@ import type {
   ThinkExtensionBeforeTurnModelAgent,
   ThinkExecuteToolAgent,
   ThinkExecuteHitlAgent,
+  ThinkExecuteDescribeAgent,
   ThinkFetchToolsTestAgent,
   ThinkSkillsToolsTestAgent,
   ThinkMessengerDeliveryTestAgent,
@@ -327,6 +329,7 @@ export type Env = {
   ThinkMcpToolMaterializationAgent: DurableObjectNamespace<ThinkMcpToolMaterializationAgent>;
   ThinkExecuteToolAgent: DurableObjectNamespace<ThinkExecuteToolAgent>;
   ThinkExecuteHitlAgent: DurableObjectNamespace<ThinkExecuteHitlAgent>;
+  ThinkExecuteDescribeAgent: DurableObjectNamespace<ThinkExecuteDescribeAgent>;
   ThinkFetchToolsTestAgent: DurableObjectNamespace<ThinkFetchToolsTestAgent>;
   ThinkSkillsToolsTestAgent: DurableObjectNamespace<ThinkSkillsToolsTestAgent>;
   ThinkOnStartReconcileFailureAgent: DurableObjectNamespace<ThinkOnStartReconcileFailureAgent>;

@@ -2185,6 +2185,10 @@ describe("chat recovery, through public behaviour", () => {
           }
         })
       );
+      // Reset until it is given up. The window is checked when a reset is
+      // recovered, so the resets go on past it, however fast they are: a
+      // count would end them before 300 ms had passed on a quick machine.
+      const deadline = Date.now() + 10_000;
       let resets = 0;
       for (;;) {
         // The attempt waits on the provider: no progress.
@@ -2197,7 +2201,7 @@ describe("chat recovery, through public behaviour", () => {
           },
           { timeout: 15_000, interval: 20 }
         );
-        if (exhausted.length > 0 || resets >= 20) break;
+        if (exhausted.length > 0 || Date.now() > deadline) break;
         await (await agent()).resetIsolateForTest().catch(() => undefined);
         resets++;
         ws.close();

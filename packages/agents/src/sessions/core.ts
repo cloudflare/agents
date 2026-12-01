@@ -108,15 +108,23 @@ const NEWEST_FIRST_WINDOW_ROWS = 8;
 const WALK_BATCH_STEPS = 512;
 
 /**
- * What a byte-budgeted read charges each message beyond its stored bytes.
- * A parsed message holds its JSON as UTF-16 strings plus the objects for
- * the message and its parts, so a budget over stored bytes alone admits
- * any number of tiny messages: 32 MiB took 190,570 messages of 100 bytes
- * on a deployment, a prompt the object could not build without being
- * reset. Charging 1 KiB per message bounds the count as well: at most
- * 32,768 messages under 32 MiB. A bound, stated here, not a measurement.
+ * What one `compact()` round charges each message beyond its stored bytes:
+ * a parsed message holds its JSON as UTF-16 strings plus the objects for
+ * the message and its parts. A bound, stated here, not a measurement.
  */
 const RECENT_MESSAGE_OVERHEAD_BYTES = 1024;
+
+/**
+ * The most messages a byte-budgeted read of recent history returns,
+ * whatever the budget: the released read followed a path for 10,001 rows
+ * and showed a longer one's most recent rows as truncated. The budget
+ * itself counts stored bytes, as it always has (an app's
+ * `hydrationByteBudget` keeps the window it had); this bounds the count,
+ * which stored bytes alone do not: 32 MiB took 190,570 messages of 100
+ * bytes on a deployment, a prompt the object could not build without
+ * being reset.
+ */
+export const RECENT_MESSAGE_LIMIT = 10_001;
 
 /**
  * What one `compact()` round hands the compaction function at most: the
@@ -1919,8 +1927,9 @@ export class SessionsCore {
   /**
    * Byte-budgeted read of the most recent visible messages: the walk from
    * the leaf, until the next message would pass `maxContentBytes`. An
-   * overlay counts as its summary, and every message is charged
-   * `RECENT_MESSAGE_OVERHEAD_BYTES` on top of its stored bytes. The newest message is always returned,
+   * overlay counts as its summary. The budget counts stored bytes; the
+   * number of messages is bounded apart from it (`RECENT_MESSAGE_LIMIT`).
+   * The newest message is always returned,
    * even alone over the budget, since returning nothing is worse. There is
    * no message-count floor: one used to admit rows regardless of size.
    * `totalContentBytes` is the size of the visible path. Once the budget
@@ -1948,13 +1957,16 @@ export class SessionsCore {
         const bytes = step.bytes ?? 0;
         totalContentBytes += bytes;
         if (truncated) continue;
-        const cost = bytes + RECENT_MESSAGE_OVERHEAD_BYTES;
-        if (window.length > 0 && used + cost > maxContentBytes) {
+        if (
+          window.length > 0 &&
+          (used + bytes > maxContentBytes ||
+            window.length >= RECENT_MESSAGE_LIMIT)
+        ) {
           truncated = true;
           continue;
         }
         window.push(step);
-        used += cost;
+        used += bytes;
       }
       if (truncated) break;
     }

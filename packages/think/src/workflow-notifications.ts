@@ -258,7 +258,12 @@ export function workflowPromptContext(
 export function sendWorkflowNotification(
   tasks: Tasks,
   submission: ThinkSubmissionInspection,
-  output?: unknown
+  output: unknown,
+  /**
+   * Called once the delivery is accepted (its run exists and retries on
+   * its own). Not called when the accept fails: a later report sends again.
+   */
+  accepted: () => void
 ): boolean {
   const workflowPrompt = workflowPromptContext(submission.metadata ?? null);
   if (!workflowPrompt) return false;
@@ -282,7 +287,7 @@ export function sendWorkflowNotification(
       workflowId: workflowPrompt.workflow.id,
       event: { type: workflowPrompt.workflow.eventType, payload }
     } satisfies WorkflowNotification
-  ).catch((error) => {
+  ).then(accepted, (error) => {
     console.error("[Think] Failed to send workflow notification", error);
   });
   return true;

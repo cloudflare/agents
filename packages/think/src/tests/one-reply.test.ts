@@ -322,4 +322,38 @@ describe("one reply is one assistant message, streamed as it is stored", () => {
     // known difference that goes with the class.)
     if (!classThink) expect(textOf(stored[0])).toBe(sent.text);
   });
+
+  it("a direct continueLastTurn() adds an assistant message; a recovery continuation does not", async () => {
+    // A direct call is a new server-started turn: "the new response is
+    // persisted as a separate assistant message" (docs/think/sub-agents.md).
+    const direct = await getAgentByName(
+      env.ThinkProgrammaticTestAgent,
+      crypto.randomUUID()
+    );
+    await direct.testChat("say something");
+    const before = assistants(
+      (await direct.getStoredMessages()) as UIMessage[]
+    );
+    expect(before).toHaveLength(1);
+    const continued = await direct.testContinueLastTurn();
+    expect(continued.status).toBe("completed");
+    const after = assistants((await direct.getStoredMessages()) as UIMessage[]);
+    // The first reply is as it was, and a second one follows it.
+    expect(after).toHaveLength(2);
+    expect(after[0]).toEqual(before[0]);
+    expect(after[1]?.id).not.toBe(before[0]?.id);
+
+    // A recovery continuation (here: after a stalled model call) streams
+    // into the interrupted message, so the answer stays one message.
+    const recovered = await getAgentByName(
+      env.ThinkTestAgent,
+      crypto.randomUUID()
+    );
+    await recovered.armModelStallForTest(2, 50);
+    await recovered.testChat("hello");
+    expect(await recovered.stableWithinForTest(8_000)).toBe(true);
+    expect(
+      assistants((await recovered.getMessages()) as UIMessage[])
+    ).toHaveLength(1);
+  }, 30_000);
 });

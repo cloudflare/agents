@@ -136,5 +136,68 @@
       "file": "actions-public.test.ts",
       "test": "Think: actions that need a human, through its turns > lists every call parked across turns past the first hundred, and finds one by its id"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > keeps the outcome when a stale client resubmits the paused message",
+    "reason": "hands the stale transcript to the class's private reconcile by hand (`persistClientMessagesForTest` -> `_reconcileAndPersistIncoming`) with the continuation held (`holdConnectionlessContinuationForTest`); the successor parks and approves a call through real turns, then a tab that still holds the paused call sends its next question over a WebSocket with that transcript, and asserts what an app sees: the call keeps its outcome, the waiting text stays gone, nothing runs again",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: what the model wrote while a durable pause waited (#2054) > keeps the outcome when a tab that missed it resends the transcript from before the approval"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > does not resolve a later paused call that reuses the toolCallId (#1992)",
+    "reason": "builds the later message with the reused id by hand and hands it to the class's private reconcile (`persistClientMessagesForTest` -> `_reconcileAndPersistIncoming`); the successor has the mock provider give a later turn's call the same id, through real turns, and asserts what an app sees: the later call is parked (listed, output paused), the earlier one keeps its outcome, nothing runs again",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: what the model wrote while a durable pause waited (#2054) > does not resolve a later paused call that reuses the call id of one already decided (#1992)"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > resolves a paused part outside the hydrated window in place",
+    "reason": "cuts the class's in-memory transcript cache down by hand (`windowCachedMessagesForTest`) with the continuation held; the successor parks a call, pushes it out of the recent window with later turns, restarts with a small `hydrationByteBudget` so the hydrated transcript no longer holds it, approves, and asserts the outcome is written in place in the stored history, the action ran once, nothing is pending",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: what the model wrote while a durable pause waited (#2054) > writes the outcome in place when the paused call is older than the hydrated window"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > keeps a stored paused call paused when an unsubmitted row settled the same call (#1992)",
+    "reason": "seeds the other turn's settled row by hand (`appendMessagesForTest`) and hands the client transcript to the class's private reconcile (`persistClientMessagesForTest`); the successor has another real turn settle a call under the same id (the mock provider reusing ids), then a tab that never saw that turn sends its next question over a WebSocket, and asserts the parked call is still listed and its stored output still paused",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: what the model wrote while a durable pause waited (#2054) > keeps a parked call parked when another turn settled a call under the same id and a tab resends a transcript without it (#1992)"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "paused-output descriptor derivation > derives a codemode descriptor from pending[0]",
+    "reason": "calls the class's private `_descriptorForPausedOutput` (`descriptorForPausedOutputForTest`) with a hand-made paused output; the successor pauses a real execute call in a turn on an agent that describes nothing and asserts what an app lists: the action and summary named after the first pending call, its input, kind durable-pause, the call's own toolCallId",
+    "successor": {
+      "file": "execute-describe.test.ts",
+      "test": "Think: what an approval card shows for a paused execute call > names it after the first pending call when the agent describes nothing"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "paused-output descriptor derivation > lets describePausedExecution override codemode descriptor fields",
+    "reason": "calls the class's private `_descriptorForPausedOutput` with a hand-made paused output and an override; the successor pauses a real execute call on an agent whose describePausedExecution sets summary, risk and permissions, and asserts the listed descriptor carries all three with the call's own toolCallId",
+    "successor": {
+      "file": "execute-describe.test.ts",
+      "test": "Think: what an approval card shows for a paused execute call > shows the permissions the agent's describePausedExecution sets"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > keeps a resolved pause an earlier version had not written yet",
+    "reason": "inserts an earlier version's resolved-but-unwritten pause by hand and reads the class's private record of deferred resolved pauses after its migration (`insertLegacyDeferredPauseForTest`, `listDeferredResolvedPausesForTest`); the released row stays carried by land's upgrade test, which seeds the release's row and asserts what an app sees after the upgrade: the decided outcome recorded once at the next interaction, the action not run again",
+    "successor": {
+      "file": "upgrade-resolved-pause.test.ts",
+      "test": "Think upgraded over a durable pause a release resolved but had not written > records the decided outcome once at the next interaction, without running the action again"
+    }
   }
 ]

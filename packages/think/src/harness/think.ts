@@ -29,6 +29,9 @@ import {
   unwrapChatFiberSnapshot,
   interruptedToolPartAsError,
   sweepStaleChatRecoveryIncidents,
+  CHAT_MESSAGE_TYPES,
+  buildChatRecoveringFrame,
+  setChatRecovering,
   unexecutedToolNames,
   type ChatRecoveryConfig,
   type ChatRecoveryContext,
@@ -40,7 +43,10 @@ import {
   truncateOlderToolResults,
   truncationKeepRecent
 } from "agents/chat";
-import { partialHasSettledToolResults } from "agents/chat";
+import {
+  partialHasSettledToolResults,
+  transcriptEndsInAnswer
+} from "agents/chat";
 import type {
   ChatResponseResult,
   SaveMessagesOptions,
@@ -234,6 +240,7 @@ import {
   admittedSubmissionMetadata,
   SKIPPED_BY_RESET,
   SUBMISSION_MESSAGES_INVALID,
+  SUBMISSION_PROGRESS_KEY,
   cancelReason,
   legacySubmissionAppMetadata,
   isTerminalSubmissionStatus,
@@ -398,6 +405,20 @@ function capErrorEnvelope(output: unknown): unknown {
     : output;
 }
 
+/** The wire type of the recovering status frame (#1620). */
+const CHAT_RECOVERING_FRAME = CHAT_MESSAGE_TYPES.CHAT_RECOVERING;
+
+/** Where think@0.24.0 kept a response hook a reset left owed. */
+const RELEASED_RESPONSE_HOOK_PREFIX = "cf_think_pending_response_hook:";
+
+type ReleasedResponseHook = {
+  requestId: string;
+  messageId: string;
+  continuation?: boolean;
+  status: "completed" | "error" | "aborted";
+  error?: string;
+};
+
 /** Marks an operation that answers the history with a new reply. */
 const NEW_REPLY_KEY = "cf_think_new_reply";
 
@@ -467,6 +488,10 @@ type ThinkOperationInspection = NonNullable<
 function submissionInspection(
   status: ThinkOperationInspection
 ): ThinkSubmissionInspection {
+  // The metadata the app gave, without what Think keeps beside it.
+  const { [SUBMISSION_PROGRESS_KEY]: _progress, ...app } =
+    status.metadata ?? {};
+  const metadata = Object.keys(app).length > 0 ? app : undefined;
   return {
     submissionId: status.operationId,
     requestId: status.operationId,
@@ -477,7 +502,7 @@ function submissionInspection(
     ...(status.idempotencyKey !== undefined && {
       idempotencyKey: status.idempotencyKey
     }),
-    ...(status.metadata !== undefined && { metadata: status.metadata }),
+    ...(metadata !== undefined && { metadata }),
     // A cancel's own reason, as on Think; else how the operation ended. A
     // turn that was interrupted and not recovered is reported in Think's
     // words.
@@ -1222,6 +1247,9 @@ export class Think<
         },
         onChunk: ({ chunk, operationId }) => {
           this.#streamed.add(operationId);
+          // It sends: a tab that connects now is offered the stream, not
+          // told it is recovering.
+          this.#recoveryAttempts.add(operationId);
           this.#noteLiveCall(operationId, chunk);
           // The AI SDK's stream part, which Think gives its extensions and
           // `onChunk` alike.
@@ -1234,6 +1262,8 @@ export class Think<
           // The decisions that waited for this turn's reply to be stored,
           // as their runs record it (durable): written one after another.
           this.#reportAwaitingDecisions(end.operationId);
+          // Its recovering status ends with it, however it ended.
+          await this.#endRecovering(end.operationId);
           // Its messenger context, for its response hook, taken first so it
           // is forgotten whichever way the hook ends. A turn that did not
           // run here (a terminal report replayed after a reset) reads it
@@ -1410,7 +1440,11 @@ export class Think<
                     ? "aborted"
                     : "error",
               ...(end.status === "unanswered" &&
-                end.reason !== undefined && { error: end.reason })
+                end.reason !== undefined && { error: end.reason }),
+              // As on Think: a hook delivered after a restart for a turn
+              // whose reply was stored before it (no model call here).
+              ...(continued === undefined &&
+                end.message !== undefined && { recovered: true })
             });
           } finally {
             this.#respondingContext = undefined;
@@ -1429,6 +1463,18 @@ export class Think<
       // resumes (H2c): ThinkChat keeps the transcript, clear and connect
       // frames.
       turnFrames: false,
+      // As on Think, replayed only while no attempt sends: a tab that
+      // connects during the recovered attempt's stream is offered it.
+      recovering: async () => {
+        const frame = await buildChatRecoveringFrame(
+          this.ctx.storage,
+          CHAT_RECOVERING_FRAME,
+          Date.now()
+        );
+        return frame && this.#recoveryAttempts.has(String(frame.id))
+          ? null
+          : frame;
+      },
       webSockets: {
         getConnections: () => this.getConnections(),
         use: (handlers) => {
@@ -1798,6 +1844,16 @@ export class Think<
         "Declared scheduled tasks were not reconciled on this wake; the " +
           "next successful wake will reconcile them."
       );
+      // Best-effort: a hook that throws must not stop the agent starting;
+      // the next row waits for the next wake.
+      try {
+        await this.#replayReleasedResponseHooks();
+      } catch (error) {
+        console.error(
+          "[Think] A response hook a released version left owed failed",
+          error
+        );
+      }
     };
   }
 
@@ -2321,6 +2377,52 @@ export class Think<
         "SELECT * FROM cf_think_submissions ORDER BY created_at ASC, submission_id ASC"
       )
       .toArray() as unknown as LegacySubmissionRow[];
+  }
+
+  /**
+   * TEMPORARY: remove in the next minor. The response hooks a reset left
+   * owed in think@0.24.0, kept in KV: each runs once, marked recovered, for
+   * a reply that was stored, and goes.
+   */
+  async #replayReleasedResponseHooks(): Promise<void> {
+    const owed = await this.ctx.storage.list<ReleasedResponseHook>({
+      prefix: RELEASED_RESPONSE_HOOK_PREFIX
+    });
+    if (owed.size === 0) return;
+    const handle = await this.#rootHandle();
+    const session = this.harness.session().id;
+    for (const [key, hook] of owed) {
+      // As the release skips a hook whose turn is still recoverable: a turn
+      // still open under that request ends on its own, and its end fires
+      // the hook. Firing here too would answer the request twice.
+      const open = hook?.requestId
+        ? await this.harness.inspection(session, hook.requestId)
+        : undefined;
+      if (open?.status === "queued" || open?.status === "running") {
+        await this.ctx.storage.delete(key);
+        continue;
+      }
+      const message = hook?.messageId
+        ? await handle.getMessage(hook.messageId)
+        : null;
+      if (message && hook) {
+        // Deleted first: a hook that fails is not run again on every wake.
+        await this.ctx.storage.delete(key);
+        await this.onChatResponse({
+          // After a restart a released turn's attachments are gone, as on
+          // think@0.24.0.
+          attachments: [],
+          message: message as UIMessage,
+          requestId: hook.requestId,
+          continuation: hook.continuation === true,
+          status: hook.status,
+          ...(hook.error !== undefined && { error: hook.error }),
+          recovered: true
+        });
+      } else {
+        await this.ctx.storage.delete(key);
+      }
+    }
   }
 
   #onStartDegradations: OnStartDegradation[] = [];
@@ -3398,6 +3500,11 @@ export class Think<
     // outcome is then recorded in place and nothing is continued, as on
     // Think (the model reads it with the transcript at its next turn).
     let movedOn = false;
+    // Whether the reply, with the outcome in place, already ends in the
+    // model's answer: as on Think, it is then not continued (a later step
+    // answered other tools and wrote the answer); the next turn reads the
+    // outcome.
+    let answered = false;
     for (let at = messages.length - 1; at >= 0 && !written; at--) {
       const message = messages[at];
       const toolCallId = executionToolCallIn(message, executionId, true);
@@ -3405,10 +3512,6 @@ export class Think<
       movedOn = at !== messages.length - 1;
       const repaused =
         (output as { status?: unknown } | null)?.status === "paused";
-      await receipt?.keep({
-        messageId: message.id,
-        continues: !repaused && verdict.autoContinue !== false && !movedOn
-      });
       // The call names the execution it resolves: written in the same
       // update as the outcome, so a replayed report knows it was written.
       const withOutcome = message.parts.map((part) =>
@@ -3420,15 +3523,24 @@ export class Think<
             } as unknown as UIMessage["parts"][number])
           : part
       );
-      await handle.updateMessage({
-        ...message,
-        // One that paused again still waits, as the text after it says.
-        parts: repaused
-          ? withOutcome
-          : withoutTrailingStepStart(
-              dropGenerationAfterToolCall(withOutcome, toolCallId)
-            )
-      } as never);
+      // One that paused again still waits, as the text after it says.
+      const parts = repaused
+        ? withOutcome
+        : withoutTrailingStepStart(
+            dropGenerationAfterToolCall(withOutcome, toolCallId)
+          );
+      // Decided on the reply as it will be stored, and before the receipt:
+      // a report a reset replays after the write makes the same choice.
+      answered =
+        !repaused &&
+        !movedOn &&
+        transcriptEndsInAnswer([{ role: message.role, parts }]);
+      await receipt?.keep({
+        messageId: message.id,
+        continues:
+          !repaused && verdict.autoContinue !== false && !movedOn && !answered
+      });
+      await handle.updateMessage({ ...message, parts } as never);
       written = true;
       await this.#sync();
       if (repaused) return;
@@ -3468,7 +3580,8 @@ export class Think<
           {
             type: "text",
             text:
-              `[execute tool] The paused execution "${executionId}" was ` +
+              // As on Think: the source the execution's id names.
+              `[${executionId.startsWith("actpause_") ? "durable action" : "execute tool"}] The paused execution "${executionId}" was ` +
               `resolved, but its tool call is no longer in the transcript ` +
               `(it may have been compacted). Outcome: ${summary}`
           }
@@ -3486,6 +3599,18 @@ export class Think<
       ).call(this, "chat:continuation:dropped", {
         requestId: null,
         reason: "moved_on"
+      });
+      return;
+    }
+    if (answered) {
+      (
+        this._emit as unknown as (
+          type: string,
+          payload: Record<string, unknown>
+        ) => void
+      ).call(this, "chat:continuation:dropped", {
+        requestId: null,
+        reason: "answered"
       });
       return;
     }
@@ -5255,15 +5380,33 @@ export class Think<
         idempotencyKey: inspection.idempotencyKey
       });
     }
-    // The workflow that submitted it is told first, as on Think. A repeated
-    // terminal report joins the delivery while it is open.
+    // The workflow that submitted it is told first, as on Think, and once
+    // per submission: a repeated terminal report (a reset cut the app's
+    // hook below short) must not queue an event the workflow already got.
     if (isTerminalSubmissionStatus(inspection.status)) {
       const final =
         this.#finalAnswer?.operationId === status.operationId
           ? this.#finalAnswer
           : undefined;
       if (final) this.#finalAnswer = undefined;
-      sendWorkflowNotification(this.tasks, inspection, final?.output?.value);
+      const told = (
+        status.metadata?.[SUBMISSION_PROGRESS_KEY] as
+          | { workflowNotified?: boolean }
+          | undefined
+      )?.workflowNotified;
+      // Marked once the event's delivery is accepted, not before: an
+      // accept that fails leaves the next report to send it.
+      if (told !== true) {
+        sendWorkflowNotification(
+          this.tasks,
+          inspection,
+          final?.output?.value,
+          () =>
+            this.tasks.patchMetadata(submissionId, SUBMISSION_PROGRESS_KEY, {
+              workflowNotified: true
+            })
+        );
+      }
     }
     this._emit("submission:status", {
       submissionId,
@@ -5701,6 +5844,33 @@ export class Think<
         })
       }
     };
+  }
+
+  /** The operations this isolate marked recovering, until their terminal. */
+  readonly #recovering = new Set<string>();
+  /**
+   * The turns that have sent a chunk since their recovery was last
+   * scheduled (or since they started): while one sends, the recovering
+   * status is not replayed to a tab that connects. Kept by what the turn
+   * sends, not by recovery events, so it holds in an isolate that did not
+   * schedule the recovery itself.
+   */
+  readonly #recoveryAttempts = new Set<string>();
+
+  /** Clear the recovering status of an operation that ended (#1620). */
+  async #endRecovering(
+    operationId: string,
+    /** A recovery's own end: cleared by what is stored, even if this isolate never marked it (a reset came between). */
+    stored = false
+  ): Promise<void> {
+    this.#recoveryAttempts.delete(operationId);
+    if (!this.#recovering.delete(operationId) && !stored) return;
+    await setChatRecovering(false, operationId, {
+      storage: this.ctx.storage,
+      messageType: CHAT_RECOVERING_FRAME,
+      broadcast: (frame) => this.broadcast(JSON.stringify(frame)),
+      now: Date.now()
+    });
   }
 
   async #onRecovery(context: {
@@ -6743,6 +6913,34 @@ export class Think<
         }
       },
       emit: (type: string, payload: Record<string, unknown>) => {
+        // As on Think (#1620): a scheduled recovery reads as recovering
+        // until the incident ends, for the tabs now and one that connects.
+        if (type === "chat:recovery:scheduled") {
+          const requestId = String(payload.requestId);
+          this.#recovering.add(requestId);
+          this.#recoveryAttempts.delete(requestId);
+          void setChatRecovering(true, requestId, {
+            storage: this.ctx.storage,
+            messageType: CHAT_RECOVERING_FRAME,
+            broadcast: (frame) => this.broadcast(JSON.stringify(frame)),
+            now: Date.now()
+          }).catch((error) =>
+            console.error("[Think] The recovering status was not set", error)
+          );
+        } else if (
+          type === "chat:recovery:completed" ||
+          type === "chat:recovery:skipped" ||
+          type === "chat:recovery:failed" ||
+          type === "chat:recovery:exhausted"
+        ) {
+          void this.#endRecovering(String(payload.requestId), true).catch(
+            (error) =>
+              console.error(
+                "[Think] The recovering status was not cleared",
+                error
+              )
+          );
+        }
         // A reply that failed as it streamed is reported once, by the
         // turn's end below (a message error, then the failed request, as
         // on Think): the definition's own report of it is not repeated.

@@ -106,7 +106,10 @@ export type { ToolInteractionOutcome } from "./continuation-state";
  * `ChatTurns` exposes each function as a method. Not a public API. See
  * `continuation-turn.ts`.
  */
-export { type ContinuationTurn } from "./continuation-turn";
+export {
+  type ContinuationTurn,
+  transcriptEndsInAnswer
+} from "./continuation-turn";
 
 /**
  * @internal The report of a turn that failed before it streamed, for a

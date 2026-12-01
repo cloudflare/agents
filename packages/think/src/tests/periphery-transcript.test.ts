@@ -39,6 +39,38 @@ describe("ThinkTranscriptCache", () => {
     expect(refreshed).toHaveBeenCalledOnce();
   });
 
+  it("re-windows a view that outgrew the read's message limit, though its bytes fit", async () => {
+    // What a budgeted read returns at most (sessions' RECENT_MESSAGE_LIMIT).
+    const limit = 10_001;
+    const stored = Array.from({ length: limit + 2000 }, (_, i) =>
+      text(`m${i}`)
+    );
+    let reads = 0;
+    const { transcript } = cache({
+      budget: () => 32 * 1024 * 1024,
+      readRecent: async () => {
+        reads++;
+        return {
+          messages: stored.slice(-limit),
+          truncated: true,
+          totalContentBytes: 100
+        };
+      }
+    });
+    // The whole path, held in memory within the byte budget.
+    transcript.replace([...stored]);
+    transcript.coversActivePath = true;
+    await transcript.refreshIfNeeded();
+    expect(reads).toBe(1);
+    expect(transcript.messages).toHaveLength(limit);
+
+    // Within an eighth past the limit the view is left as it is.
+    transcript.replace(stored.slice(-(limit + 1000)));
+    transcript.coversActivePath = true;
+    await transcript.refreshIfNeeded();
+    expect(reads).toBe(1);
+  });
+
   it("hydrates a window and reports it once per change", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { transcript, windowed } = cache({

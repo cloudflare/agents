@@ -481,5 +481,29 @@
       "file": "submissions.test.ts",
       "test": "Think durable submissions > the retired table's rows, carried by a real restart > keeps the settled rows, runs the open ones, fails a broken one, and moves nothing twice"
     }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not let a recovered retry overwrite cancellation before callback delivery",
+    "reason": "a `running` submission seeded in the class's shape (`insertSubmissionForTest`), the class's recovery retry scheduled and run by hand (`scheduleRecoveredRetryForTest`, `runScheduledRecoveryRetryForTest`) around a cancel; the successor cuts a real submission off with a reset, holds the restarted isolate's recovery, cancels it there, then releases the recovery: it stays aborted with the cancel's reason",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > a submission whose isolate is evicted while it runs > stays aborted when it is cancelled while its recovery waits"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not recreate a deleted leaf when recovering the continuation that extended it, however often",
+    "reason": "writes an interrupted continuation's orphan rows in the class's shape and replays them through the class's private orphan persistence twice (`persistContinuationOrphanForTest` -> `_replyStreams`, `_persistOrphanedStream`) after deleting the leaf by hand; the successor has a real continuation extend a stored reply, the app delete that reply through `session.deleteMessages` while it streams, and a real reset cut it off: the recovery does not bring the deleted reply back",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > does not bring back a reply the app deleted while its continuation streamed, after a reset"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not count a message id that was already in the conversation",
+    "reason": "marks a seeded `running` row as running in this isolate through the class's in-memory controllers (`markSubmissionRunningHereForTest` -> `_submissionAbortControllers`), the only state in which the class reports `messagesApplied: false` when a message under the same id already existed; through public steps the class reports `true` there",
+    "ruledOut": "the release contradicts docs/think/programmatic-submissions.md:116 ('`messagesApplied` says whether any of its messages reached the conversation') and the type comment ('Whether any of the submission's messages were written to the conversation'); fixed by the flip: the documented `false` is asserted on the harness-backed Think by 'a cancel while it starts says its messages were not applied, though a message under the same id was already in the conversation' (H11-DIFF V29, exception (i), lead via the conductor, 1 Dec)"
   }
 ]

@@ -13,7 +13,7 @@ tools) is left out of it. A failing test that reaches a Think feature the
 harness-backed class does not have yet fails with "Think.<name> is not
 supported by the harness-backed Think yet".
 
-**1091 of 1362 (293 class-only, 33 of them mechanics-only, 3 probe-covered, 28 ruled out, the rest each with a successor) tests that construct Think pass (80%).** Across the whole suite, 1421 of 1985.
+**1091 of 1362 (293 class-only, 33 of them mechanics-only, 3 probe-covered, 28 ruled out, the rest each with a successor) tests that construct Think pass (80%).** Across the whole suite, 1449 of 2008.
 
 A class-only test reaches its behaviour through something private to the
 Think class. It is left out of the headline, it has a successor that
@@ -90,7 +90,7 @@ end. The per-file counts below include it.
 | `stop-reason.test.ts`                  | 45 / 46   | 97%  |
 | `stream-cleanup.test.ts`               | 0 / 5     | 0%   |
 | `streaming-message-id.test.ts`         | 1 / 1     | 100% |
-| `submissions.test.ts`                  | 90 / 159  | 56%  |
+| `submissions.test.ts`                  | 118 / 182 | 64%  |
 | `telegram-messenger.test.ts`           | 2 / 2     | 100% |
 | `terminal-frame-order.test.ts`         | 4 / 5     | 80%  |
 | `think-eviction.test.ts`               | 3 / 3     | 100% |

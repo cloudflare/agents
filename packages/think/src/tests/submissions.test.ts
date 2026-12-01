@@ -31,6 +31,9 @@ type ThinkSubmissionTestStub = {
   setDelayedChunkResponse(chunks: string[], delayMs: number): Promise<void>;
   holdChunksAfterForTest(after: number): Promise<void>;
   holdFinalAnswerMidInputForTest(): Promise<void>;
+  addMessagesForTest(messages: UIMessage[]): Promise<void>;
+  deleteMessagesForTest(ids: string[]): Promise<void>;
+  testContinueLastTurn(): Promise<unknown>;
   isChunkStreamHeldForTest(): Promise<boolean>;
   setStallTimeoutForTest(timeoutMs: number): Promise<void>;
   failInBandAfterResetForTest(errorText: string): Promise<void>;
@@ -141,6 +144,7 @@ type ThinkSubmissionTestStub = {
       submissionId?: string;
       idempotencyKey?: string;
       metadata?: Record<string, unknown>;
+      messageId?: string;
     }
   ): Promise<SubmitMessagesResult>;
   testSubmitOnChannel(
@@ -302,6 +306,7 @@ type ThinkSubmissionTestStub = {
     latestUserMessageId: string;
     chunks: Array<Record<string, unknown>>;
   }): Promise<{ scheduledContinueCount: number; scheduledRetryCount: number }>;
+  refuseNextTaskRunForTest(): Promise<void>;
   insertSubmissionForTest(options: {
     submissionId: string;
     status?: ThinkSubmissionStatus;
@@ -2277,6 +2282,36 @@ describe("Think durable submissions", () => {
     );
   });
 
+  it("queues a submission's workflow event on a later report when its first accept failed", async () => {
+    const agent = await freshAgent();
+    await agent.insertSubmissionForTest({
+      submissionId: "sub-workflow-refused",
+      metadata: {
+        [workflowPromptMetadataKey]: {
+          workflow: {
+            name: "TEST_WORKFLOW",
+            id: "workflow-refused",
+            stepName: "draft-report",
+            eventType: "think-prompt-refused"
+          }
+        }
+      }
+    });
+    // The event's delivery is refused when the submission ends.
+    await agent.refuseNextTaskRunForTest();
+    await agent.cancelSubmissionForTest("sub-workflow-refused", "stop");
+    await agent.drainWorkflowNotificationsForTest();
+    const events = async () =>
+      (await agent.getWorkflowEventsForTest()).filter(
+        (entry) => entry.workflowId === "workflow-refused"
+      );
+    expect(await events()).toHaveLength(0);
+    // The report runs again: the event was never accepted, so it is sent.
+    await agent.repeatSubmissionReportForTest("sub-workflow-refused");
+    await agent.drainWorkflowNotificationsForTest();
+    expect(await events()).toHaveLength(1);
+  });
+
   it("queues a submission's workflow event once, even when its terminal report repeats", async () => {
     const agent = await freshAgent();
     await agent.insertSubmissionForTest({
@@ -2746,6 +2781,43 @@ describe("Think durable submissions", () => {
     expect(captured.at(-1)).toMatchObject({ continuation: true });
     expect(captured.at(-1)?.channel).toBeUndefined();
   });
+
+  // The documented value, through public steps: `messagesApplied` says
+  // whether the submission wrote any of its messages, so a message under the
+  // same id that was already in the conversation does not count
+  // (docs/think/programmatic-submissions.md:116 and the type comment). The
+  // class reports `true` here, against its docs, until the flip (H11-DIFF
+  // V29, lead via the conductor, 1 Dec), so this runs on the harness-backed
+  // Think only.
+  it.skipIf(classThink)(
+    "a cancel while it starts says its messages were not applied, though a message under the same id was already in the conversation",
+    async () => {
+      const agent = await freshAgent();
+      await agent.addMessagesForTest([
+        {
+          id: "sub-existing-a",
+          role: "user",
+          parts: [{ type: "text", text: "earlier" }]
+        }
+      ]);
+      // Its `running` report waits, before the turn stores anything.
+      await agent.holdSubmissionStatusHookForTest("running");
+      onTestFinished(() => agent.releaseSubmissionStatusHookForTest());
+      await agent.testSubmitMessages("the same id again", {
+        submissionId: "sub-existing",
+        messageId: "sub-existing-a"
+      });
+      await statusHookHeld(agent);
+      const cancel = agent.cancelSubmissionForTest("sub-existing");
+      await agent.releaseSubmissionStatusHookForTest();
+      await expect(cancel).resolves.toMatchObject({
+        outcome: "cancelled",
+        previousStatus: "running",
+        messagesApplied: false
+      });
+    },
+    30_000
+  );
 
   it("does not count a message id that was already in the conversation", async () => {
     const agent = await freshAgent();
@@ -4880,6 +4952,40 @@ describe("Think durable submissions", () => {
       (assistants[0].parts ?? []).map((part) => (part as { text: string }).text)
     ).toEqual(["earlier", "continued"]);
   });
+
+  // The same through public steps, on both Thinks: a continuation extends a
+  // stored reply, the app deletes that reply while the continuation streams,
+  // and a real reset cuts the continuation off. The recovery does not bring
+  // the deleted reply back.
+  it("does not bring back a reply the app deleted while its continuation streamed, after a reset", async () => {
+    const name = crypto.randomUUID();
+    const agent = await freshAgent(name);
+    await agent.addMessagesForTest([
+      {
+        id: "u-leaf",
+        role: "user",
+        parts: [{ type: "text", text: "question" }]
+      },
+      {
+        id: "leaf-deleted",
+        role: "assistant",
+        parts: [{ type: "text", text: "the earlier answer" }]
+      }
+    ]);
+    await agent.setDelayedChunkResponse(["continued ", "more "], 10);
+    await agent.holdChunksAfterForTest(1);
+    void agent.testContinueLastTurn().catch(() => {});
+    await chunkStreamHeld(agent);
+    await agent.deleteMessagesForTest(["leaf-deleted"]);
+    await agent.resetIsolateForTest().catch(() => {});
+    const restarted = await freshAgent(name);
+    await tasksIdle(restarted);
+
+    const stored = await restarted.getStoredMessages();
+    expect(stored.map((message) => message.id)).not.toContain("leaf-deleted");
+    expect(JSON.stringify(stored)).not.toContain("the earlier answer");
+    expect(stored.filter((message) => message.role === "user")).toHaveLength(1);
+  }, 30_000);
 
   it("does not recreate a deleted leaf when recovering the continuation that extended it, however often", async () => {
     const agent = await freshAgent();

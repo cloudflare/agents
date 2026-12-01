@@ -416,8 +416,12 @@ describe("useAgent RPC robustness", () => {
         { timeout: 10000 }
       );
 
+      // The 200 ms default is for the call the address change leaves with
+      // no connection; this one has a live socket and may take longer.
       await expect(
-        latestAgent!.call("closeConnectionsForTest", [1008, "policy"])
+        latestAgent!.call("closeConnectionsForTest", [1008, "policy"], {
+          timeout: 10000
+        })
       ).resolves.toBeGreaterThan(0);
 
       await vi.waitFor(() => {

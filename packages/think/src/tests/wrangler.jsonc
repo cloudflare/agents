@@ -236,6 +236,10 @@
         "name": "ThinkExecuteHitlAgent"
       },
       {
+        "class_name": "ThinkExecuteDescribeAgent",
+        "name": "ThinkExecuteDescribeAgent"
+      },
+      {
         "class_name": "ThinkFetchToolsTestAgent",
         "name": "ThinkFetchToolsTestAgent"
       },
@@ -393,6 +397,7 @@
         "ThinkMcpToolMaterializationAgent",
         "ThinkExecuteToolAgent",
         "ThinkExecuteHitlAgent",
+        "ThinkExecuteDescribeAgent",
         "ThinkFetchToolsTestAgent",
         "ThinkSkillsToolsTestAgent",
         "ThinkOnStartReconcileFailureAgent",

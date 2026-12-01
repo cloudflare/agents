@@ -443,13 +443,61 @@ export interface LiveTurn {
  */
 export const STOPPED_METADATA = { key: "chat", field: "stopped" } as const;
 
-/** Replies whose batch an answer asked to continue, once it is answered. */
-const continueRequests = new WeakMap<Streams, Set<string>>();
+/** The storage key of the replies an answer asked to continue. */
+const CONTINUE_REQUESTS_KEY = "cf:chat:continue-requests";
+
+/**
+ * Replies whose batch an answer asked to continue, once it is answered.
+ * Stored, so that the last answer of a batch still continues it when the
+ * object was reset since an earlier one asked; read once per isolate and
+ * written only when it changes.
+ */
+export interface ContinueRequests {
+  readonly size: number;
+  has(replyId: string): boolean;
+  add(replyId: string): void;
+  /** @returns whether it was there. */
+  delete(replyId: string): boolean;
+  /** The replies asked to continue. */
+  list(): string[];
+  clear(): void;
+}
+
+const continueRequests = new WeakMap<Streams, ContinueRequests>();
 
 /** @internal The replies of this chat host an answer asked to continue. */
-export function continueRequestsOf(streams: Streams): Set<string> {
-  let wanted = continueRequests.get(streams);
-  if (!wanted) continueRequests.set(streams, (wanted = new Set()));
+export function continueRequestsOf(deps: {
+  streams: Streams;
+  kv: ChatDeps["kv"];
+}): ContinueRequests {
+  const existing = continueRequests.get(deps.streams);
+  if (existing) return existing;
+  const stored = deps.kv.get<string[]>(CONTINUE_REQUESTS_KEY);
+  const ids = new Set<string>(Array.isArray(stored) ? stored : []);
+  const write = () => deps.kv.put(CONTINUE_REQUESTS_KEY, [...ids]);
+  const wanted: ContinueRequests = {
+    get size() {
+      return ids.size;
+    },
+    has: (replyId) => ids.has(replyId),
+    add: (replyId) => {
+      if (ids.has(replyId)) return;
+      ids.add(replyId);
+      write();
+    },
+    delete: (replyId) => {
+      if (!ids.delete(replyId)) return false;
+      write();
+      return true;
+    },
+    clear: () => {
+      if (ids.size === 0) return;
+      ids.clear();
+      write();
+    },
+    list: () => [...ids]
+  };
+  continueRequests.set(deps.streams, wanted);
   return wanted;
 }
 
@@ -1549,7 +1597,7 @@ export function chatTurnDefinition(
           return state === "input-available" || state === "approval-requested";
         })
       ) {
-        continueRequestsOf(deps.streams).delete(result.messageId);
+        continueRequestsOf(deps).delete(result.messageId);
       }
       // A tab still waiting learns there is no stream to resume.
       if (parked.size > 0) {
@@ -1604,15 +1652,20 @@ export function chatTurnDefinition(
       };
       // A recovered reply is sent to the tab that asked too: what the chat
       // stored (repaired parts, sanitised, or not kept) need not be what the
-      // tab put together from the attempts' streams.
+      // tab put together from the attempts' streams. It goes after the end
+      // frame, as a stop's does: a tab still reading the stream keeps what
+      // it drew over a transcript.
       const recovered =
         step.attempt > 1 ||
         step.checkpoint.get(FAILED_CHECKPOINT) !== undefined;
-      if (result.messageId !== undefined && result.status !== "aborted") {
+      const transcriptAfterEnd =
+        result.status === "aborted" ||
+        (recovered && result.messageId !== undefined);
+      if (result.messageId !== undefined && !transcriptAfterEnd) {
         // A continuation's tab gets it too: it answered, it did not send
         // the reply's question.
         await sendTranscript(
-          client && !recovered && host.options?.transcriptToOrigin !== true
+          client && host.options?.transcriptToOrigin !== true
         );
       }
       if (inBand && result.error !== undefined) {
@@ -1657,7 +1710,7 @@ export function chatTurnDefinition(
           ...(messageIds && { messageIds })
         });
       }
-      if (result.status === "aborted") await sendTranscript(false);
+      if (transcriptAfterEnd) await sendTranscript(false);
       await host.hooks?.onResponse?.(result);
       return result;
     };
@@ -2475,6 +2528,19 @@ export function chatTurnDefinition(
       messages.length,
       ...repaired.messages.filter((message) => !emptied.has(message.id))
     );
+    // A request to continue is for the reply the transcript ends on. One
+    // for an earlier reply of this transcript is for a batch the chat moved
+    // past (a new question overtook it): it is dropped, so it is not kept
+    // for good. One for a reply this transcript does not hold is another
+    // session's, and stays.
+    const wanted = continueRequestsOf(deps);
+    if (wanted.size > 0) {
+      const last = messages.at(-1);
+      for (const replyId of wanted.list()) {
+        if (last?.role === "assistant" && last.id === replyId) continue;
+        if (await session.getMessage(replyId)) wanted.delete(replyId);
+      }
+    }
     // The reply a continuation extends, as the repair left it (only when
     // the repair changed it).
     if (partial !== undefined) {
@@ -2590,11 +2656,11 @@ export function chatTurnDefinition(
           Math.max(0, lastPauseFlush + PAUSE_FLUSH_MS - Date.now())
         );
       };
-      /** Store `chunk`; its seq goes on the frame the tabs get (#1951). */
       /** The seq of the first chunk this attempt stored. */
       let firstSeq: number | undefined;
       /** The seq of the last chunk this attempt stored. */
       let lastSeq: number | undefined;
+      /** Store `chunk`; its seq goes on the frame the tabs get (#1951). */
       const record = (chunk: UIMessageChunk): number => {
         const json = JSON.stringify(chunk);
         const bytes = utf8Length(json);
