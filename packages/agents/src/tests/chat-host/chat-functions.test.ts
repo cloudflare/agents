@@ -4213,7 +4213,7 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
-  it("a tab offered a stream gets none of its live frames until it acks, then the replay and the rest", async () => {
+  it("a tab offered a stream gets none of its chunks until it acks, and its end once if it never does", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
       await instance.lifecycle.start();
@@ -4232,13 +4232,16 @@ describe("chat functions over a minimal host", () => {
       });
       release();
       await instance.resultFor("r1");
-      // Nothing of r1 reached it live: it had not acked.
-      expect(
-        sent.filter(
-          (frame) =>
-            frame.id === "r1" && frame.type === "cf_agent_use_chat_response"
-        )
-      ).toEqual([]);
+      // None of r1's chunks reached it live: it had not acked. Its end
+      // did: the tab waits on the turn, and no replay will bring it.
+      const frames = sent.filter(
+        (frame) =>
+          frame.id === "r1" && frame.type === "cf_agent_use_chat_response"
+      );
+      expect(frames.map((frame) => frame.done)).toEqual([true]);
+      // An acknowledgement after that brings no second end.
+      await replayTurn(instance.deps, back, "r1");
+      expect(sent.filter((frame) => frame.done === true)).toHaveLength(1);
     });
   });
 

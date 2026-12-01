@@ -1397,10 +1397,21 @@ export function chatTurnDefinition(
         sockets && reachesATab(sockets) ? frameText(frame) : undefined;
       if (sockets && text !== undefined) {
         const offered = offeredIn(deps.streams);
-        // A tab offered this stream gets it from the ack's replay.
-        const without = [...offered]
-          .filter(([, id]) => id === requestId)
-          .map(([tab]) => tab);
+        const replayed = replayedIn(deps.streams);
+        // A tab offered this stream gets it from the ack's replay. One that
+        // never acknowledged the offer is still told the model's error and
+        // the end, as they are sent: it waits on the turn, and no replay
+        // will bring them. It has then had the turn's end.
+        const ends = fields.done === true || fields.error === true;
+        const without: string[] = [];
+        for (const [tab, id] of offered) {
+          if (id !== requestId) continue;
+          if (!ends || replayed.get(tab) === requestId) without.push(tab);
+          else if (fields.done === true) {
+            offered.delete(tab);
+            replayed.set(tab, requestId);
+          }
+        }
         if (sockets.broadcast) sockets.broadcast(text, without);
         else {
           for (const connection of sockets.getConnections()) {
