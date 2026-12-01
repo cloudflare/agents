@@ -1887,11 +1887,9 @@ describe("Think agent tools", () => {
     expect(resolved.unknown).toBeNull();
   });
 
-  // Public form of the test below. On Think, `reconcile: false` reads a
-  // run without sealing a stale one first. The harness-backed Think never
-  // seals a run in an inspection (the run's own turn is recovered), so the
-  // option and the default read the same there: what both must do is read
-  // a run that is still running as running, and leave it running.
+  // `reconcile: false` on a live run: it reads `running` and leaves the run
+  // running. (Not the successor of the test below, whose promise is about
+  // a STALE run: that one is owed until the lead rules.)
   it("reads a running run as running with reconcile: false, and leaves it running", async () => {
     const name = `agent-tool-read-only-${crypto.randomUUID()}`;
     type Child = {

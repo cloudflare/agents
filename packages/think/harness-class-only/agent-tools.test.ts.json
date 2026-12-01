@@ -271,14 +271,5 @@
       "file": "agent-tools.test.ts",
       "test": "Think agent tools > closes a parent's tail of a run a release left running, and the run has ended"
     }
-  },
-  {
-    "file": "agent-tools.test.ts",
-    "test": "Think agent tools > inspects a stale run read-only when asked not to reconcile",
-    "reason": "inserts a `running` row into the class's `cf_agent_tool_child_runs` by hand and reads it back from the table (`inspectStaleRunReadOnlyForTest`). On Think, `reconcile: false` reads a run without sealing a stale one first; the harness-backed Think never seals a run in an inspection (the run's own turn is recovered by Tasks), so there the option and the default read the same, and a stale row has no existence past start. What both must do is the successor: a run that is still running reads `running` with `reconcile: false`, a plain inspection after it still finds it running, and once cancelled it reads `aborted`",
-    "successor": {
-      "file": "agent-tools.test.ts",
-      "test": "Think agent tools > reads a running run as running with reconcile: false, and leaves it running"
-    }
   }
 ]
