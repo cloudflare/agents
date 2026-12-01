@@ -2099,6 +2099,21 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     return asUIMessages(await this.#handle(session).getHistory());
   }
 
+  /**
+   * @internal Whether an operation's own turn has placed what it brought
+   * (written its messages to the transcript). Read before a cancel, which
+   * clears the run's checkpoint.
+   */
+  async placed(session: ThinkSessionId, operationId: string): Promise<boolean> {
+    await this.lifecycle.ready();
+    return (
+      this.#tasks.checkpointOf<Placed>(
+        this.#runIdFor(session, operationId),
+        PLACED_KEY
+      ) !== undefined
+    );
+  }
+
   /** @internal The ids of the messages an operation submitted, if any. */
   async submittedMessageIds(
     session: ThinkSessionId,

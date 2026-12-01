@@ -5686,13 +5686,17 @@ export class Think<
     const session = this.harness.session().id;
     // Read before the cancel: the app's terminal hook may delete the record.
     const ids = await this.harness.submittedMessageIds(session, submissionId);
+    // Whether its own turn wrote them, also read before the cancel.
+    const placed = await this.harness.placed(session, submissionId);
     await this.harness.abort(session, submissionId, cancelReason(reason));
     await this.harness.session().wait(submissionId);
     const after = (await this.inspectSubmission(submissionId)) ?? before;
-    // Only a started submission places its messages; one that never ran
-    // placed nothing, even if a message of the same id was already there.
+    // Only a submission whose turn placed its messages applied them: one
+    // cancelled before that wrote nothing, even if a message of the same
+    // id was already in the conversation.
     const messagesApplied =
       before.status === "running" &&
+      placed &&
       ids.length > 0 &&
       (await this.harness.storedIds(session, ids)).size > 0;
     return {
