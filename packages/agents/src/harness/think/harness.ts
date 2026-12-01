@@ -2303,7 +2303,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * (H2c): a tab's request runs as one of them, in the session's lane.
    */
   chatLane(session: ThinkSessionId): ChatLane {
-    return { definition: OPERATION_DEFINITION, lane: laneOf(session) };
+    return {
+      definition: OPERATION_DEFINITION,
+      lane: laneOf(session),
+      // Think's documented shape under `merge`: every overlapping user
+      // message stays in the conversation, and one turn answers them all.
+      merged: "each"
+    };
   }
 
   /**
