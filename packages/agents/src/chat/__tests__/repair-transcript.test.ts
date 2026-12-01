@@ -59,6 +59,33 @@ describe("toolPartHasSettledResult", () => {
 });
 
 describe("repairInterruptedToolParts", () => {
+  it("drops an interrupted tool call when repairPart returns null", () => {
+    const messages = [
+      {
+        id: "a1",
+        role: "assistant",
+        parts: [
+          { type: "text", text: "Looking." },
+          {
+            type: "tool-search",
+            toolCallId: "tc1",
+            state: "input-streaming",
+            input: undefined
+          }
+        ]
+      } as unknown as ChatMessage
+    ];
+    const result = repairInterruptedToolParts(messages, {
+      repairPart: () => null
+    });
+    // The call is gone from the message and still counted as handled.
+    expect(result.messages[0].parts).toEqual([
+      { type: "text", text: "Looking." }
+    ]);
+    expect(result.removedToolCalls).toBe(1);
+    expect(result.toolCallIds).toEqual(["tc1"]);
+  });
+
   it("flips an interrupted (input-available) tool call to the repaired shape", () => {
     const messages = [
       toolMsg("a1", {

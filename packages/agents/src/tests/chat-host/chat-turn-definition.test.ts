@@ -2933,6 +2933,152 @@ describe("chatTurnDefinition", () => {
     });
   });
 
+  it("drops a cut-off tool call from the kept reply when the host's repair hook returns null", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Look it up" }]
+      } as never);
+      // The reply had some text, and a tool call whose input was still
+      // streaming when it was cut off.
+      const cut = await instance.streams.open(chatTurnStreamId("dp-1"), {
+        tag: "dp-1"
+      });
+      for (const chunk of [
+        { type: "start", messageId: "a1" },
+        { type: "text-start", id: "t" },
+        { type: "text-delta", id: "t", delta: "Looking." },
+        { type: "text-end", id: "t" },
+        { type: "tool-input-start", toolCallId: "s1", toolName: "lookup" },
+        { type: "tool-input-delta", toolCallId: "s1", inputTextDelta: '{"q' }
+      ]) {
+        cut.append(chunk as never);
+      }
+      const seen: string[] = [];
+      await definitionOf(instance, {
+        ...instance.host,
+        hooks: {
+          ...instance.host.hooks,
+          // A host that drops a call the model never finished writing.
+          repairInterruptedToolPart: (part) => {
+            seen.push(String((part as { state?: unknown }).state));
+            return (part as { state?: unknown }).state === "input-streaming"
+              ? null
+              : part;
+          }
+        }
+      })({ trigger: "submit-message" }, laterAttempt("dp-1", 2));
+      expect(seen).toContain("input-streaming");
+      const reply = (await session.getMessage("a1")) as unknown as {
+        parts: Array<{ type: string; toolCallId?: string }>;
+      };
+      // The text is kept; the call is gone, not stored as an error.
+      expect(reply.parts.some((p) => p.type === "text")).toBe(true);
+      expect(reply.parts.find((p) => p.toolCallId === "s1")).toBeUndefined();
+    });
+  });
+
+  it("keeps no reply when the call the host's repair hook drops was all it held: the question is answered again", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Look it up" }]
+      } as never);
+      // The reply was cut off inside its first tool call's input.
+      const cut = await instance.streams.open(chatTurnStreamId("dp-2"), {
+        tag: "dp-2"
+      });
+      for (const chunk of [
+        { type: "start", messageId: "a1" },
+        { type: "tool-input-start", toolCallId: "s1", toolName: "lookup" },
+        { type: "tool-input-delta", toolCallId: "s1", inputTextDelta: '{"q' }
+      ]) {
+        cut.append(chunk as never);
+      }
+      const stored: number[] = [];
+      const upsert = session.upsertMessage.bind(session);
+      (session as { upsertMessage: typeof upsert }).upsertMessage = async (
+        message,
+        ...rest
+      ) => {
+        stored.push((message as { parts: unknown[] }).parts.length);
+        return upsert(message, ...rest);
+      };
+      await definitionOf(instance, {
+        ...instance.host,
+        hooks: {
+          ...instance.host.hooks,
+          repairInterruptedToolPart: (part) =>
+            (part as { state?: unknown }).state === "input-streaming"
+              ? null
+              : part
+        }
+      })(
+        { trigger: "submit-message", questionId: "u1" },
+        laterAttempt("dp-2", 2)
+      );
+      // No reply with nothing in it was stored on the way, and the model
+      // was asked the question, not to continue an empty reply.
+      expect(stored).not.toContain(0);
+      const call = instance.calls.at(-1);
+      expect(
+        (call?.messages ?? []).filter((m) => m.role === "assistant")
+      ).toEqual([]);
+    });
+  });
+
+  it("ends the request as an error when the host's repair hook throws", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      // An earlier reply holds a server tool call nothing answered; a new
+      // question follows it.
+      for (const message of [
+        { id: "u1", role: "user", parts: [{ type: "text", text: "Look" }] },
+        {
+          id: "a1",
+          role: "assistant",
+          parts: [
+            {
+              type: "tool-lookup",
+              toolCallId: "c1",
+              state: "input-available",
+              input: {}
+            }
+          ]
+        },
+        { id: "u2", role: "user", parts: [{ type: "text", text: "And?" }] }
+      ]) {
+        await session.appendMessage(message as never);
+      }
+      const result = await definitionOf(instance, {
+        ...instance.host,
+        hooks: {
+          ...instance.host.hooks,
+          repairInterruptedToolPart: () => {
+            throw new Error("repair failed");
+          }
+        }
+      })({ trigger: "submit-message" }, laterAttempt("rt-1", 1));
+      // Reported like any reply that failed before it streamed: the turn
+      // does not leave its definition with no result.
+      expect(result).toMatchObject({
+        requestId: "rt-1",
+        status: "error",
+        error: "repair failed"
+      });
+    });
+  });
+
   it("marks the first frame of a continuation that sent no start as a continuation", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

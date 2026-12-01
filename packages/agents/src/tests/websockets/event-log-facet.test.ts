@@ -292,6 +292,28 @@ describe("event log in a facet", () => {
     other.ws.close();
   });
 
+  it("keeps a sub-agent socket's state when a frame relayed with the root's older state arrives after setState", async () => {
+    const parentName = unique();
+    const child = unique();
+    const parent = await getAgentByName(env.TestSubAgentParent, parentName);
+    const tab = await follow(parentName, child);
+    tab.subscribe();
+    await tab.until(EVENT_LOG_RESYNC);
+    const [id] = Object.keys(await parent.rootEventLogFlags());
+    // The root hands a frame over once the one before it was sent, not
+    // once it was handled: a frame sent right after the one whose handler
+    // called setState can carry the root's state from before it.
+    expect(
+      await parent.eventLogFacetSetStateThenRelayOlder(
+        child,
+        id,
+        { step: 2 },
+        { step: 1 }
+      )
+    ).toEqual({ step: 2 });
+    tab.ws.close();
+  });
+
   it("sends a nested facet's follower only that facet's events, not its parent facet's log of the same name", async () => {
     const parentName = unique();
     const outer = unique();

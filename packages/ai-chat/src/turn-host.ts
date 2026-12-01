@@ -424,13 +424,17 @@ export class TurnHost {
             : "terminal"
       },
       options: {
-        hydrationByteBudget: this.agent.hydrationByteBudget,
-        ...(this.agent.maxPersistedMessages !== undefined && {
-          maxPersistedMessages: this.agent.maxPersistedMessages
-        }),
+        // Each is read when a turn runs, so a value an app sets after the
+        // base class was built (a class field, its constructor) holds: this
+        // host is made while the base class is.
+        get hydrationByteBudget() {
+          return agent.hydrationByteBudget;
+        },
+        get maxPersistedMessages() {
+          return agent.maxPersistedMessages;
+        },
         // The app's whole budget: the turn definition applies it. A stream
         // that sends nothing for the app's stall timeout is interrupted.
-        // Read when a turn runs, so a value set after construction holds.
         get recovery() {
           const recovery = agent.chatRecovery;
           return {

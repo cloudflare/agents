@@ -2090,6 +2090,11 @@ export class TestChatAgent extends AIChatAgent<Env> {
     this.maxPersistedMessages = max ?? undefined;
   }
 
+  /** Set after construction, as an app's class field or constructor does. */
+  setHydrationByteBudgetForTest(bytes: number): void {
+    this.hydrationByteBudget = bytes;
+  }
+
   getMessageCount(): Promise<number> {
     return persistedMessageCount(this);
   }
