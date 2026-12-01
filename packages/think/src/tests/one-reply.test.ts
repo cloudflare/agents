@@ -247,12 +247,15 @@ describe("one reply is one assistant message, streamed as it is stored", () => {
     // The server has taken the acknowledgement once it replays what the
     // reply holds: only then is the recovery let go on, so it cannot
     // finish before the replay starts.
-    await back.next(
+    // A replay that holds nothing ends at once: that fails here, by name,
+    // not as a wait that times out.
+    const replayed = await back.next(
       (frame) =>
         frame.type === CHAT_RESPONSE &&
-        typeof frame.body === "string" &&
-        frame.body.length > 0
+        ((typeof frame.body === "string" && frame.body.length > 0) ||
+          frame.done === true)
     );
+    expect(replayed.body, "the replay held no chunk").not.toBe("");
     await (await agent()).releaseRecoveryHoldForTest();
     await back.next(ended);
     // Everything the reply still brings has reached the tab.
