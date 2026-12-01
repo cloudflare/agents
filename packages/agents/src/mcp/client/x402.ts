@@ -296,7 +296,11 @@ export function withX402(
         // Decode the payment payload (base64-encoded JSON)
         let paymentPayload: PaymentPayload;
         try {
-          paymentPayload = JSON.parse(atob(token));
+          paymentPayload = JSON.parse(
+            new TextDecoder().decode(
+              Uint8Array.from(atob(token), (c) => c.charCodeAt(0))
+            )
+          );
         } catch {
           return paymentRequired("INVALID_PAYMENT");
         }
@@ -452,6 +456,12 @@ export function withX402Client<T extends CompatibleMcpClient>(
   // Create v2 x402 payment client with EVM scheme support
   const paymentClient = new x402Client();
   registerClientEvmScheme(paymentClient, { signer: account });
+  // @x402/core 2.23+ applies default spend controls (a $1 per-payment cap and
+  // a default-asset allowlist) before selection. This client enforces
+  // `maxPaymentValue` itself, so turn them off; older versions lack the method.
+  (
+    paymentClient as { setSpendControls?: (controls: false) => unknown }
+  ).setSpendControls?.(false);
 
   // Payment requests whose selection reached the hook below. x402 selects a
   // requirement before it runs any hook, so a request that failed without
@@ -605,7 +615,15 @@ export function withX402Client<T extends CompatibleMcpClient>(
       }
 
       // Encode the payment payload as a base64 JSON token for MCP transport
-      const token = btoa(JSON.stringify(paymentPayload));
+      // UTF-8 first: btoa alone throws on characters outside Latin-1, and the
+      // payload carries the resource description.
+      let binary = "";
+      for (const byte of new TextEncoder().encode(
+        JSON.stringify(paymentPayload)
+      )) {
+        binary += String.fromCharCode(byte);
+      }
+      const token = btoa(binary);
 
       // Retry the tool call with the payment token
       return invoke({

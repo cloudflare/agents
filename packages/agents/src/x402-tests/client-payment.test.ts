@@ -196,3 +196,40 @@ describe("x402 selected-payment cap", () => {
     }
   );
 });
+
+describe("x402 token encoding", () => {
+  it("pays for a tool whose description is outside Latin-1", async () => {
+    const client = new Client({ name: "payment-test", version: "1.0.0" });
+    const callTool = vi
+      .spyOn(client, "callTool")
+      .mockResolvedValueOnce({
+        isError: true,
+        content: [],
+        _meta: {
+          "x402/error": {
+            x402Version: 2,
+            resource: { url: "x402://test", description: "Weather — in °C ☀" },
+            accepts: [requirement]
+          }
+        }
+      })
+      .mockResolvedValue({ content: [{ type: "text", text: "Paid" }] });
+    const wrapped = withX402Client(client, {
+      account: {
+        address: "0x2222222222222222222222222222222222222222",
+        signTypedData: vi.fn().mockResolvedValue(`0x${"11".repeat(65)}`)
+      }
+    });
+    const result = await wrapped.callTool(null, { name: "test" });
+    expect(result.content).toEqual([{ type: "text", text: "Paid" }]);
+    const token = (callTool.mock.calls[1][0]._meta as Record<string, string>)[
+      "x402/payment"
+    ];
+    const decoded = JSON.parse(
+      new TextDecoder().decode(
+        Uint8Array.from(atob(token), (c) => c.charCodeAt(0))
+      )
+    );
+    expect(decoded.resource.description).toBe("Weather — in °C ☀");
+  });
+});
