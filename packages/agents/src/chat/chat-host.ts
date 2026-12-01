@@ -352,6 +352,21 @@ export function offeredIn(streams: Streams): Map<string, string> {
   return tabs;
 }
 
+/**
+ * Tabs a turn's stream was replayed to (they acknowledged its offer), by
+ * connection id, with the turn's request id. A tab is offered a stream
+ * once and gets its replay once: an acknowledgement after that would send
+ * it the turn's chunks, and its end, a second time.
+ */
+const replayedTabs = new WeakMap<Streams, Map<string, string>>();
+
+/** @internal The tabs a stream was replayed to, in this isolate. */
+export function replayedIn(streams: Streams): Map<string, string> {
+  let tabs = replayedTabs.get(streams);
+  if (!tabs) replayedTabs.set(streams, (tabs = new Map()));
+  return tabs;
+}
+
 /** Tabs waiting for a turn's stream to start, by chat, in this isolate. */
 const parkedTabs = new WeakMap<Streams, Map<string, Map<string, ParkedTab>>>();
 
@@ -1414,8 +1429,16 @@ export function chatTurnDefinition(
     const parked = parkedIn(deps.streams, sessionId);
     const offerStream = () => {
       if (parked.size === 0) return;
+      const offered = offeredIn(deps.streams);
+      const replayed = replayedIn(deps.streams);
       for (const [id, tab] of parked) {
-        if (tab.asked) offeredIn(deps.streams).set(id, requestId);
+        // A tab that has this stream's offer, or its replay, is not
+        // offered it again: it waits for nothing more.
+        if (offered.get(id) === requestId || replayed.get(id) === requestId) {
+          parked.delete(id);
+          continue;
+        }
+        if (tab.asked) offered.set(id, requestId);
       }
       releaseParked(parked, {
         type: CHAT_MESSAGE_TYPES.STREAM_RESUMING,

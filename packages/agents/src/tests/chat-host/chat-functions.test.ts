@@ -1219,6 +1219,50 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("offers a stream to a tab once and replays it to that tab once, however often the tab asks or acknowledges", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" },
+        { type: "text-start", id: "t1" },
+        { type: "text-delta", id: "t1", delta: "a" }
+      ]);
+      const sent: Array<Record<string, unknown>> = [];
+      const tab = recordingTab("tab-twice", sent);
+      // The tab asks to resume, and asks again before it has answered.
+      await resumeChat(instance.deps, instance.lane, tab);
+      await resumeChat(instance.deps, instance.lane, tab);
+      expect(
+        sent.filter((frame) => frame.type === "cf_agent_stream_resuming")
+      ).toHaveLength(1);
+      // It acknowledges the offer twice (a client that was sent two would).
+      await replayTurn(instance.deps, tab, "r1");
+      await replayTurn(instance.deps, tab, "r1");
+      expect(
+        sent.filter((frame) => frame.replayComplete === true)
+      ).toHaveLength(1);
+      // A chat that mounts again on the same socket probes: it is a new
+      // reader, offered the stream and replayed it from the start.
+      await resumeChat(instance.deps, instance.lane, tab, "probe-2");
+      expect(sent.at(-1)).toMatchObject({
+        type: "cf_agent_stream_resuming",
+        probeId: "probe-2"
+      });
+      await replayTurn(instance.deps, tab, "r1");
+      expect(
+        sent.filter((frame) => frame.replayComplete === true)
+      ).toHaveLength(2);
+      release();
+      await instance.resultFor("r1");
+      // And once more after the turn ended: its end went to the tabs live,
+      // so this acknowledgement sends no second end.
+      const before = sent.length;
+      await replayTurn(instance.deps, tab, "r1");
+      expect(sent.slice(before)).toEqual([]);
+    });
+  });
+
   it("a batch asked to continue by one answer continues when an answer that did not ask finishes it", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

@@ -19,6 +19,7 @@ import {
   liveTurnsOf,
   offeredIn,
   parkedIn,
+  replayedIn,
   releaseParked,
   retryingTurn,
   type ChatDeps,
@@ -396,6 +397,7 @@ export async function stopAllTurns(
 export function forgetTab(deps: ChatDeps, connectionId: string): void {
   parkedIn(deps.streams, deps.session ?? "").delete(connectionId);
   offeredIn(deps.streams).delete(connectionId);
+  replayedIn(deps.streams).delete(connectionId);
 }
 
 /** Clear the chat: no waiting or running turn goes on, and the transcript is emptied. */
@@ -790,7 +792,21 @@ export async function resumeChat(
   };
   if (requestId) {
     endOthers();
-    offeredIn(deps.streams).set(connection.id, requestId);
+    // The tab waits for this stream to start no longer.
+    parkedIn(deps.streams, deps.session ?? "").delete(connection.id);
+    // One offer of a stream to a tab: a tab that has the offer, or has
+    // had the replay, is not sent another (it would acknowledge that one
+    // too, and get the turn's chunks and its end twice). A probe is a new
+    // reader on the same socket (a chat that mounted again): it is
+    // offered the stream and gets a replay of its own.
+    const offered = offeredIn(deps.streams);
+    const replayed = replayedIn(deps.streams);
+    const has =
+      offered.get(connection.id) === requestId ||
+      replayed.get(connection.id) === requestId;
+    if (has && !probeId) return;
+    if (probeId) replayed.delete(connection.id);
+    offered.set(connection.id, requestId);
     sendIfOpen(
       connection,
       JSON.stringify({
@@ -912,6 +928,11 @@ export async function replayTurn(
   requestId: string
 ): Promise<void> {
   const streamId = chatTurnStreamId(requestId);
+  // The stream is replayed to a tab once: a second acknowledgement of it
+  // (the tab was offered it twice, or answered twice) replays nothing.
+  const replayed = replayedIn(deps.streams);
+  if (replayed.get(connection.id) === requestId) return;
+  replayed.set(connection.id, requestId);
   const offered = offeredIn(deps.streams);
   // Its live frames reach the tab again from here (or, if it acked another
   // stream, it waits on nothing).
