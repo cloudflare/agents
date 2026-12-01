@@ -14679,17 +14679,20 @@ export class ThinkProgrammaticTestAgent extends Think {
       submissionId?: string;
       idempotencyKey?: string;
       metadata?: Record<string, unknown>;
+      /** The user message's id; a new one when unset. */
+      messageId?: string;
     }
   ): Promise<SubmitMessagesResult> {
+    const { messageId, ...submitOptions } = options ?? {};
     return this.submitMessages(
       [
         {
-          id: crypto.randomUUID(),
+          id: messageId ?? crypto.randomUUID(),
           role: "user" as const,
           parts: [{ type: "text" as const, text }]
         }
       ],
-      options
+      submitOptions
     );
   }
 

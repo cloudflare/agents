@@ -144,6 +144,7 @@ type ThinkSubmissionTestStub = {
       submissionId?: string;
       idempotencyKey?: string;
       metadata?: Record<string, unknown>;
+      messageId?: string;
     }
   ): Promise<SubmitMessagesResult>;
   testSubmitOnChannel(
@@ -2749,6 +2750,43 @@ describe("Think durable submissions", () => {
     expect(captured.at(-1)).toMatchObject({ continuation: true });
     expect(captured.at(-1)?.channel).toBeUndefined();
   });
+
+  // The documented value, through public steps: `messagesApplied` says
+  // whether the submission wrote any of its messages, so a message under the
+  // same id that was already in the conversation does not count
+  // (docs/think/programmatic-submissions.md:116 and the type comment). The
+  // class reports `true` here, against its docs, until the flip (H11-DIFF
+  // V29, lead via the conductor, 1 Dec), so this runs on the harness-backed
+  // Think only.
+  it.skipIf(classThink)(
+    "a cancel while it starts says its messages were not applied, though a message under the same id was already in the conversation",
+    async () => {
+      const agent = await freshAgent();
+      await agent.addMessagesForTest([
+        {
+          id: "sub-existing-a",
+          role: "user",
+          parts: [{ type: "text", text: "earlier" }]
+        }
+      ]);
+      // Its `running` report waits, before the turn stores anything.
+      await agent.holdSubmissionStatusHookForTest("running");
+      onTestFinished(() => agent.releaseSubmissionStatusHookForTest());
+      await agent.testSubmitMessages("the same id again", {
+        submissionId: "sub-existing",
+        messageId: "sub-existing-a"
+      });
+      await statusHookHeld(agent);
+      const cancel = agent.cancelSubmissionForTest("sub-existing");
+      await agent.releaseSubmissionStatusHookForTest();
+      await expect(cancel).resolves.toMatchObject({
+        outcome: "cancelled",
+        previousStatus: "running",
+        messagesApplied: false
+      });
+    },
+    30_000
+  );
 
   it("does not count a message id that was already in the conversation", async () => {
     const agent = await freshAgent();

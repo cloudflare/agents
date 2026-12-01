@@ -499,5 +499,11 @@
       "file": "submissions.test.ts",
       "test": "Think durable submissions > does not bring back a reply the app deleted while its continuation streamed, after a reset"
     }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not count a message id that was already in the conversation",
+    "reason": "marks a seeded `running` row as running in this isolate through the class's in-memory controllers (`markSubmissionRunningHereForTest` -> `_submissionAbortControllers`), the only state in which the class reports `messagesApplied: false` when a message under the same id already existed; through public steps the class reports `true` there",
+    "ruledOut": "the release contradicts docs/think/programmatic-submissions.md:116 ('`messagesApplied` says whether any of its messages reached the conversation') and the type comment ('Whether any of the submission's messages were written to the conversation'); fixed by the flip: the documented `false` is asserted on the harness-backed Think by 'a cancel while it starts says its messages were not applied, though a message under the same id was already in the conversation' (H11-DIFF V29, exception (i), lead via the conductor, 1 Dec)"
   }
 ]
