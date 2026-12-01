@@ -1440,6 +1440,47 @@ function clientToolThenSlowAnswerModelForTest(delayMs: number): LanguageModel {
  * `model`, counting its calls; while `fails()` says so, a call fails: before
  * its stream opens (`inStream: false`), or in its stream after two parts.
  */
+/**
+ * A model whose call, while `hold` is armed, sends `afterParts` parts and
+ * then waits until the hold is released (or the call is aborted).
+ */
+function heldModelForTest(
+  model: LanguageModel,
+  hold: { afterParts: number; entered: boolean; released: Promise<void> }
+): LanguageModel {
+  const inner = model as unknown as {
+    doStream(options: { abortSignal?: AbortSignal }): Promise<{
+      stream: ReadableStream<{ type: string }>;
+    }>;
+  };
+  return {
+    ...(model as object),
+    async doStream(options: { abortSignal?: AbortSignal }) {
+      const result = await inner.doStream(options);
+      const reader = result.stream.getReader();
+      let sent = 0;
+      return {
+        ...result,
+        stream: new ReadableStream<{ type: string }>({
+          async pull(controller) {
+            if (sent === hold.afterParts) {
+              hold.entered = true;
+              await hold.released;
+            }
+            const next = await reader.read();
+            if (next.done) {
+              controller.close();
+              return;
+            }
+            sent++;
+            controller.enqueue(next.value);
+          }
+        })
+      };
+    }
+  } as unknown as LanguageModel;
+}
+
 function failingModelForTest(
   model: LanguageModel,
   options: {
@@ -6795,6 +6836,37 @@ export class ThinkTestAgent extends Think {
    * chat() runs. Returns what the caller was told; read the transcript and
    * the model's calls afterwards.
    */
+  /**
+   * The retry after an armed classified error holds its reply after
+   * `afterParts` of the model's parts, until released: the recovered
+   * attempt is sending.
+   */
+  async holdRetryStreamForTest(afterParts = 3): Promise<void> {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this._retryHoldForTest = { afterParts, entered: false, released, release };
+  }
+
+  async retryStreamHeldForTest(): Promise<boolean> {
+    return this._retryHoldForTest?.entered ?? false;
+  }
+
+  async releaseRetryStreamForTest(): Promise<void> {
+    this._retryHoldForTest?.release();
+    this._retryHoldForTest = undefined;
+  }
+
+  private _retryHoldForTest:
+    | {
+        afterParts: number;
+        entered: boolean;
+        released: Promise<void>;
+        release: () => void;
+      }
+    | undefined;
+
   async chatWithClassifiedErrorForTest(
     options: Parameters<ThinkTestAgent["armClassifiedErrorForTest"]>[0]
   ): Promise<TestChatResult> {
@@ -8178,13 +8250,18 @@ export class ThinkTestAgent extends Think {
       : this._baseModelForTest();
     const failing = this._classifiedErrorForTest;
     if (failing && typeof model !== "string") {
-      return failingModelForTest(model, failing, () => {
-        failing.calls++;
-        failing.times?.push(Date.now());
-        if (failing.failures <= 0) return false;
-        failing.failures--;
-        return true;
-      });
+      const hold = this._retryHoldForTest;
+      return failingModelForTest(
+        hold ? heldModelForTest(model, hold) : model,
+        failing,
+        () => {
+          failing.calls++;
+          failing.times?.push(Date.now());
+          if (failing.failures <= 0) return false;
+          failing.failures--;
+          return true;
+        }
+      );
     }
     const modelStall = this._modelStallForTest;
     if (modelStall && typeof model !== "string") {

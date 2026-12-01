@@ -29,6 +29,9 @@ import {
   unwrapChatFiberSnapshot,
   interruptedToolPartAsError,
   sweepStaleChatRecoveryIncidents,
+  CHAT_MESSAGE_TYPES,
+  buildChatRecoveringFrame,
+  setChatRecovering,
   unexecutedToolNames,
   type ChatRecoveryConfig,
   type ChatRecoveryContext,
@@ -398,6 +401,9 @@ function capErrorEnvelope(output: unknown): unknown {
     ? prepareActionOutputForModel(output)
     : output;
 }
+
+/** The wire type of the recovering status frame (#1620). */
+const CHAT_RECOVERING_FRAME = CHAT_MESSAGE_TYPES.CHAT_RECOVERING;
 
 /** Marks an operation that answers the history with a new reply. */
 const NEW_REPLY_KEY = "cf_think_new_reply";
@@ -1239,6 +1245,8 @@ export class Think<
           // The decisions that waited for this turn's reply to be stored,
           // as their runs record it (durable): written one after another.
           this.#reportAwaitingDecisions(end.operationId);
+          // Its recovering status ends with it, however it ended.
+          await this.#endRecovering(end.operationId);
           // Its messenger context, for its response hook, taken first so it
           // is forgotten whichever way the hook ends. A turn that did not
           // run here (a terminal report replayed after a reset) reads it
@@ -1434,6 +1442,18 @@ export class Think<
       // resumes (H2c): ThinkChat keeps the transcript, clear and connect
       // frames.
       turnFrames: false,
+      // As on Think, replayed only while no attempt sends: a tab that
+      // connects during the recovered attempt's stream is offered it.
+      recovering: async () => {
+        const frame = await buildChatRecoveringFrame(
+          this.ctx.storage,
+          CHAT_RECOVERING_FRAME,
+          Date.now()
+        );
+        return frame && this.#recoveryAttempts.has(String(frame.id))
+          ? null
+          : frame;
+      },
       webSockets: {
         getConnections: () => this.getConnections(),
         use: (handlers) => {
@@ -5721,6 +5741,27 @@ export class Think<
     };
   }
 
+  /** The operations this isolate marked recovering, until their terminal. */
+  readonly #recovering = new Set<string>();
+  /** Of those, the ones whose recovered attempt runs (and so sends). */
+  readonly #recoveryAttempts = new Set<string>();
+
+  /** Clear the recovering status of an operation that ended (#1620). */
+  async #endRecovering(
+    operationId: string,
+    /** A recovery's own end: cleared by what is stored, even if this isolate never marked it (a reset came between). */
+    stored = false
+  ): Promise<void> {
+    this.#recoveryAttempts.delete(operationId);
+    if (!this.#recovering.delete(operationId) && !stored) return;
+    await setChatRecovering(false, operationId, {
+      storage: this.ctx.storage,
+      messageType: CHAT_RECOVERING_FRAME,
+      broadcast: (frame) => this.broadcast(JSON.stringify(frame)),
+      now: Date.now()
+    });
+  }
+
   async #onRecovery(context: {
     readonly operationId: string;
     readonly attempt: number;
@@ -6761,6 +6802,40 @@ export class Think<
         }
       },
       emit: (type: string, payload: Record<string, unknown>) => {
+        // As on Think (#1620): a scheduled recovery reads as recovering
+        // until the incident ends, for the tabs now and one that connects.
+        if (type === "chat:recovery:scheduled") {
+          const requestId = String(payload.requestId);
+          this.#recovering.add(requestId);
+          this.#recoveryAttempts.delete(requestId);
+          void setChatRecovering(true, requestId, {
+            storage: this.ctx.storage,
+            messageType: CHAT_RECOVERING_FRAME,
+            broadcast: (frame) => this.broadcast(JSON.stringify(frame)),
+            now: Date.now()
+          }).catch((error) =>
+            console.error("[Think] The recovering status was not set", error)
+          );
+        } else if (
+          type === "chat:recovery:attempt" &&
+          this.#recovering.has(String(payload.requestId))
+        ) {
+          // The scheduled recovery's attempt runs now: it sends.
+          this.#recoveryAttempts.add(String(payload.requestId));
+        } else if (
+          type === "chat:recovery:completed" ||
+          type === "chat:recovery:skipped" ||
+          type === "chat:recovery:failed" ||
+          type === "chat:recovery:exhausted"
+        ) {
+          void this.#endRecovering(String(payload.requestId), true).catch(
+            (error) =>
+              console.error(
+                "[Think] The recovering status was not cleared",
+                error
+              )
+          );
+        }
         // A reply that failed as it streamed is reported once, by the
         // turn's end below (a message error, then the failed request, as
         // on Think): the definition's own report of it is not repeated.

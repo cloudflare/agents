@@ -5112,6 +5112,143 @@ describe("Think — onChatRecovery", () => {
     expect(await agent.getPendingChatTerminalForTest()).toBeNull();
   });
 
+  it("tells a tab that connects while a retry waits that the turn is recovering, and a later tab nothing once it ended (#1620)", async () => {
+    const room = `recovering-public-${crypto.randomUUID()}`;
+    const agent = await getAgentByName(env.ThinkTestAgent, room);
+    /** The frames a tab is sent as it connects, up to its resume answer. */
+    async function onConnect(): Promise<
+      Array<{ type?: string; recovering?: boolean; id?: string }>
+    > {
+      const res = await exports.default.fetch(
+        `http://example.com/agents/think-test-agent/${room}`,
+        { headers: { Upgrade: "websocket" } }
+      );
+      const ws = res.webSocket as WebSocket;
+      const frames: Array<{
+        type?: string;
+        recovering?: boolean;
+        id?: string;
+      }> = [];
+      const answered = new Promise<void>((resolve) => {
+        ws.addEventListener("message", (event) => {
+          const frame = JSON.parse(String(event.data)) as {
+            type?: string;
+            recovering?: boolean;
+            id?: string;
+          };
+          frames.push(frame);
+          if (
+            frame.type === "cf_agent_stream_resume_none" ||
+            frame.type === "cf_agent_stream_resuming"
+          ) {
+            resolve();
+          }
+        });
+      });
+      ws.accept();
+      ws.send(JSON.stringify({ type: "cf_agent_stream_resume_request" }));
+      await answered;
+      ws.close();
+      return frames;
+    }
+
+    // A rate limit asks the turn to wait 2 s before it is tried again.
+    const scheduled: string[] = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.type === "chat:recovery:scheduled" && event.name === room) {
+        scheduled.push(event.type);
+      }
+    });
+    try {
+      await (
+        agent as unknown as { holdRetryStreamForTest(): Promise<void> }
+      ).holdRetryStreamForTest();
+      const first = (
+        agent as unknown as {
+          chatWithClassifiedErrorForTest(options: {
+            classification: "rate_limit";
+            inStream: boolean;
+            providerError: {
+              statusCode: number;
+              responseHeaders: Record<string, string>;
+            };
+          }): Promise<{ error?: unknown }>;
+        }
+      ).chatWithClassifiedErrorForTest({
+        classification: "rate_limit",
+        inStream: false,
+        providerError: {
+          statusCode: 503,
+          responseHeaders: { "retry-after": "2" }
+        }
+      });
+      await vi.waitFor(() => expect(scheduled).toHaveLength(1), {
+        timeout: 5_000,
+        interval: 10
+      });
+
+      // A tab that connects while the retry waits is told it is recovering.
+      expect(await onConnect()).toContainEqual(
+        expect.objectContaining({
+          type: "cf_agent_chat_recovering",
+          recovering: true,
+          id: expect.any(String)
+        })
+      );
+
+      // A tab that connects while the retry's reply streams is offered the
+      // stream, and not told it is recovering (Think replays the status only
+      // when no stream is active).
+      await vi.waitFor(
+        async () =>
+          expect(
+            await (
+              agent as unknown as {
+                retryStreamHeldForTest(): Promise<boolean>;
+              }
+            ).retryStreamHeldForTest()
+          ).toBe(true),
+        { timeout: 10_000, interval: 10 }
+      );
+      const whileSending = await onConnect();
+      expect(whileSending).toContainEqual(
+        expect.objectContaining({ type: "cf_agent_stream_resuming" })
+      );
+      expect(whileSending).not.toContainEqual(
+        expect.objectContaining({
+          type: "cf_agent_chat_recovering",
+          recovering: true
+        })
+      );
+      await (
+        agent as unknown as { releaseRetryStreamForTest(): Promise<void> }
+      ).releaseRetryStreamForTest();
+
+      // The retry answers the turn; a tab that connects after is told nothing.
+      expect((await first).error).toBeUndefined();
+      await vi.waitFor(
+        async () => {
+          const messages = (await agent.getStoredMessages()) as Array<{
+            role: string;
+          }>;
+          expect(messages.map((message) => message.role)).toEqual([
+            "user",
+            "assistant"
+          ]);
+        },
+        { timeout: 10_000, interval: 50 }
+      );
+      expect(
+        (await onConnect()).filter(
+          (frame) =>
+            frame.type === "cf_agent_chat_recovering" && frame.recovering
+        )
+      ).toEqual([]);
+    } finally {
+      unsubscribe();
+    }
+  }, 30_000);
+
   it("broadcasts + hydrates a 'recovering…' status, cleared on terminal (#1620)", async () => {
     const agent = await freshRecoveryAgent(`recovering-${crypto.randomUUID()}`);
     await agent.seedIncidentForTest({

@@ -1273,5 +1273,14 @@
       "file": "chat-recovery-public.test.ts",
       "test": "chat recovery, through public behaviour > the recovery budget > tells a tab that comes back the terminal message once the attempts are spent, not the stall's error (onExhausted throws: false)"
     }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > broadcasts + hydrates a 'recovering…' status, cleared on terminal (#1620)",
+    "reason": "seeds and moves an incident in the class's recovery engine by hand (`seedIncidentForTest`, `updateIncidentForTest`) and reads the class's idle-connect frames (`getIdleConnectMessagesForTest`); the successor has a real rate limit ask the turn to wait 2 s, connects a tab while the retry waits and asserts the `cf_agent_chat_recovering` frame (recovering, with the request id), then a tab after the retry answered the turn gets none (docs/agents/chat-agents.md:811)",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatRecovery > tells a tab that connects while a retry waits that the turn is recovering, and a later tab nothing once it ended (#1620)"
+    }
   }
 ]
