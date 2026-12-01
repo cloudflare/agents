@@ -2873,6 +2873,9 @@ export class Think<
           requestId: () =>
             (input as { requestId?: string | null }).requestId ?? "",
           authorizeAction: () => true,
+          // It ran because a human approved it: no reply attachment, as on
+          // Think, whatever turn is current.
+          ranAfterApproval: async () => true,
           runLedgered: (args) =>
             host.runLedgered({
               ...args,
@@ -2931,48 +2934,39 @@ export class Think<
       }));
       await this.ctx.storage.sync();
     }
-    // No paused call names this execution in the stored transcript. Either
-    // an earlier report already wrote the outcome (a reset came before the
-    // run was deleted: the call now holds exactly this outcome), or the
-    // reply that parked it is still being written: the report waits for it.
-    // Only then is the call taken as gone (compacted) and noted.
-    const stored = await this.harness.session().messages();
-    if (
-      !stored.some(
-        (message) => executionToolCallIn(message, executionId, true) !== null
-      )
-    ) {
-      const written = stored.some((message) =>
-        message.parts.some((part) => {
-          const call = part as {
-            toolCallId?: unknown;
-            state?: unknown;
-            output?: unknown;
-          };
-          return (
-            call.toolCallId === input.toolCallId &&
-            call.state === "output-available" &&
-            stableStringify(call.output) === stableStringify(output)
-          );
-        })
-      );
-      if (written) {
-        this.#pausedDescriptors.delete(executionId);
-        this.tasks.deleteRun(runId);
-        return;
-      }
-      if (await this.harness.session().inFlight()) {
+    // The write's record, kept on the run before the transcript write: a
+    // report a reset replays after the write finds it, never another call
+    // that reused the provider's tool-call id.
+    const receipt = {
+      written: record.metadata?.written as
+        | { messageId: string; continues: boolean }
+        | undefined,
+      keep: async (written: { messageId: string; continues: boolean }) => {
         this.tasks.updateMetadata(runId, (metadata) => ({
           ...metadata,
-          tries: tries - 1
+          written: written as unknown as TaskJson
         }));
-        throw new Error(`Decision "${runId}" waits for its reply to be stored`);
+        await this.ctx.storage.sync();
+      }
+    };
+    // The reply that parked it may still be being written (approved during
+    // its turn): wait for that turn, not any other, then write.
+    const parking = (input as { requestId?: string | null }).requestId;
+    if (!receipt.written && parking) {
+      const stored = await this.harness.session().messages();
+      if (
+        !stored.some(
+          (message) => executionToolCallIn(message, executionId, true) !== null
+        ) &&
+        (await this.harness.session().inFlight())?.operationId === parking
+      ) {
+        await this.harness.session().wait(parking);
       }
     }
     this.#pausedDescriptors.delete(executionId);
     // Written over the paused output, the reply's waiting text dropped, and
     // the turn continued unless the verdict or a later message says not to.
-    await this.#applyExecutionOutcome(executionId, output, verdict);
+    await this.#applyExecutionOutcome(executionId, output, verdict, receipt);
     this.tasks.deleteRun(runId);
   }
 
@@ -3036,7 +3030,19 @@ export class Think<
 
   /** A reply with each paused call this isolate parked described. */
   #withPausedDescriptors(message: UIMessage): UIMessage {
-    if (this.#pausedDescriptors.size === 0) return message;
+    if (
+      !message.parts.some(
+        (part) =>
+          (
+            (part as { output?: unknown }).output as
+              | { status?: unknown }
+              | null
+              | undefined
+          )?.status === "paused"
+      )
+    ) {
+      return message;
+    }
     let changed = false;
     const parts = message.parts.map((part) => {
       const output = (part as { output?: unknown }).output as
@@ -3045,7 +3051,9 @@ export class Think<
         | undefined;
       const descriptor =
         output?.status === "paused" && typeof output.executionId === "string"
-          ? this.#pausedDescriptors.get(output.executionId)
+          ? (this.#pausedDescriptors.get(output.executionId) ??
+            (this.tasks.peek(decisionRunId(output.executionId))?.metadata
+              ?.descriptor as ActionApprovalDescriptor | undefined))
           : undefined;
       if (!descriptor) return part;
       changed = true;
@@ -3233,10 +3241,26 @@ export class Think<
   async #applyExecutionOutcome(
     executionId: string,
     output: unknown,
-    verdict: DecisionVerdict
+    verdict: DecisionVerdict,
+    /**
+     * A durable record of the write, for a report a reset may replay: it
+     * is kept before the transcript is written, and names the reply and
+     * whether a continuation is owed. A replay that finds no paused call
+     * but this record knows the outcome was written.
+     */
+    receipt?: {
+      readonly written?: { messageId: string; continues: boolean };
+      keep(written: { messageId: string; continues: boolean }): Promise<void>;
+    }
   ): Promise<void> {
     const handle = await this.#rootHandle();
     const messages = await this.harness.session().messages();
+    // A continuation has a stable id per execution, so a replayed report
+    // never starts a second one.
+    const continueOnce = () =>
+      this.harness
+        .session()
+        .continue({ operationId: `decision-continue:${executionId}` });
     let written = false;
     // Whether the conversation moved on past the reply that paused: its
     // outcome is then recorded in place and nothing is continued, as on
@@ -3249,6 +3273,10 @@ export class Think<
       movedOn = at !== messages.length - 1;
       const repaused =
         (output as { status?: unknown } | null)?.status === "paused";
+      await receipt?.keep({
+        messageId: message.id,
+        continues: !repaused && verdict.autoContinue !== false && !movedOn
+      });
       const withOutcome = message.parts.map((part) =>
         "toolCallId" in part && part.toolCallId === toolCallId
           ? ({ ...part, output } as UIMessage["parts"][number])
@@ -3266,6 +3294,11 @@ export class Think<
       written = true;
       await this.#sync();
       if (repaused) return;
+    }
+    // A replay after the write: the record says what was owed.
+    if (!written && receipt?.written) {
+      if (receipt.written.continues) await continueOnce();
+      return;
     }
     // Already resolved in place (from another tab): nothing more to do.
     if (
@@ -3313,7 +3346,7 @@ export class Think<
       });
       return;
     }
-    await this.harness.session().continue();
+    await continueOnce();
   }
 
   /**
