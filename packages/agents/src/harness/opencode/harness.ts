@@ -115,7 +115,12 @@ export type OpenCodeHarnessContext = {
  *
  * ```ts
  * opencode: ({ storage }) =>
- *   OpenCodeWorkerd.create({ storage, plugins: [ai.plugin] })
+ *   OpenCodeWorkerd.create({
+ *     storage,
+ *     // OpenCode's automations don't run in a Durable Object yet.
+ *     config: { automations: false },
+ *     plugins: [ai.plugin]
+ *   })
  * ```
  */
 export type OpenCodeHarnessFactory = (

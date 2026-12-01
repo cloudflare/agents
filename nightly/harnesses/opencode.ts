@@ -121,6 +121,8 @@ export class OpenCodeProbe extends DurableObject<Env> {
     opencode: ({ storage }) =>
       OpenCodeWorkerd.create({
         storage,
+        // Automations don't run in a Durable Object yet.
+        config: { automations: false },
         models: { fetch: false },
         plugins: [this.ai.plugin, shoutPlugin]
       }),

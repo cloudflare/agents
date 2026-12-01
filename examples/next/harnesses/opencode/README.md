@@ -16,7 +16,11 @@ This example is the only documentation for them for now.
   ```ts
   readonly harness = new OpenCodeHarness({
     opencode: ({ storage }) =>
-      OpenCodeWorkerd.create({ storage, plugins: [this.ai.plugin] }),
+      OpenCodeWorkerd.create({
+        storage,
+        config: { automations: false },
+        plugins: [this.ai.plugin]
+      }),
     defaults: { model: this.ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017") }
   });
   ```
@@ -101,6 +105,14 @@ By default OpenCode wraps plugin tools in its `execute` code-mode tool;
 `options: { codemode: false }` offers each one to the model by name.
 
 There's no shell: `exec` runs JavaScript modules only, with no npm.
+
+OpenCode's automations (reminders, timers, cron jobs) aren't supported here
+yet. In a Durable Object they would be created but never run, because
+OpenCode's Workers build doesn't run them
+([anomalyco/opencode#66133](https://github.com/anomalyco/opencode/issues/66133)).
+Set `config: { automations: false }` in `OpenCodeWorkerd.create`, as this
+example does, so the model isn't offered them and doesn't promise a reminder
+that never comes.
 
 The OpenCode CLI can't attach to a session here yet. OpenCode doesn't
 expose its in-process HTTP handler

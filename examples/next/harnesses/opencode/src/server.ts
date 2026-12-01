@@ -41,7 +41,9 @@ export class OpenCodeAgent extends DurableObject<Env> {
       OpenCodeWorkerd.create({
         // The object's storage, with OpenCode's tables under `opencode_`.
         storage,
-        config: { default_agent: "build" },
+        // OpenCode's automations (reminders, cron jobs) don't run in a
+        // Durable Object yet, so the model isn't offered them.
+        config: { default_agent: "build", automations: false },
         // OpenCode refreshes its model catalog from models.dev; this app
         // only uses the Workers AI models it names.
         models: { fetch: false },

@@ -70,6 +70,11 @@ export class OpenCodeHarnessTestObject extends DurableObject<Cloudflare.Env> {
     opencode: ({ storage }) =>
       OpenCodeWorkerd.create({
         storage,
+        // An object named `automations-on-…` turns them on, as OpenCode's
+        // default does, so a test can compare what the model is offered.
+        config: {
+          automations: this.ctx.id.name?.startsWith("automations-on-") ?? false
+        },
         models: { fetch: false },
         plugins: [this.ai.plugin, shoutPlugin]
       }),
