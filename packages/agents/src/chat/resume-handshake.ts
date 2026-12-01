@@ -638,8 +638,11 @@ export class ResumeHandshake {
     return true;
   }
 
-  /** The terminal error frame of a pending terminal. */
-  #pendingEnd(pending: PendingChatTerminal): string {
+  /**
+   * The terminal error frame of a pending terminal; marked `replay` when it
+   * repeats an end the tab was sent before.
+   */
+  #pendingEnd(pending: PendingChatTerminal, replay = false): string {
     const messageIds =
       pending.messageIds ??
       this.host.resumableStream.getOriginMessageIds(pending.requestId);
@@ -649,13 +652,19 @@ export class ResumeHandshake {
       error: true,
       id: pending.requestId,
       type: this.host.responseMessageType,
+      ...(replay && { replay: true }),
       ...(messageIds && { messageIds })
     });
   }
 
-  /** {@link #pendingEnd} of the pending terminal, when it is `requestId`'s. */
+  /**
+   * {@link #pendingEnd} of the pending terminal, when it is `requestId`'s,
+   * for a reader that is sent it again.
+   */
   async #pendingEndFrame(requestId: string): Promise<string | null> {
     const pending = await this.host.pendingChatTerminal();
-    return pending?.requestId === requestId ? this.#pendingEnd(pending) : null;
+    return pending?.requestId === requestId
+      ? this.#pendingEnd(pending, true)
+      : null;
   }
 }

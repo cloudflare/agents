@@ -151,7 +151,12 @@ describe("a second reader on the same socket", () => {
       error: true
     };
     expect(await read(back, "req-before-upgrade", "p1")).toMatchObject(kept);
-    expect(await read(back, "req-before-upgrade", "p2")).toMatchObject(kept);
+    // The second reader's end repeats one the tab was sent: it says so,
+    // and a client reports it as a replay, not as a turn ending now.
+    expect(await read(back, "req-before-upgrade", "p2")).toMatchObject({
+      ...kept,
+      replay: true
+    });
     back.ws.close();
   }, 20_000);
 
