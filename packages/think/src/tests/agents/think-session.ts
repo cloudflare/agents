@@ -6071,7 +6071,9 @@ export class ThinkTestAgent extends Think {
    * The same stop right after a stall, told by what an app can see: the
    * hooks that ran, what its caller was told, and whether the chat settles.
    */
-  async stopRightAfterStallSeenForTest(via: "chat" | "save"): Promise<{
+  async stopRightAfterStallSeenForTest(
+    via: "chat" | "save" | "submit"
+  ): Promise<{
     stepsAfterStop: number;
     done: boolean;
     error: string | null;
@@ -6080,6 +6082,8 @@ export class ThinkTestAgent extends Think {
     /** Stalls the app heard of, each answered with a stop. */
     stops: number;
     saved?: string;
+    /** How the submission ended (`submit` only). */
+    submitted?: string;
   }> {
     this._stallAfterChunks = 2;
     this._stallAttemptsRemaining = 1;
@@ -6097,8 +6101,20 @@ export class ThinkTestAgent extends Think {
     });
     try {
       let saved: string | undefined;
+      let submitted: string | undefined;
       if (via === "chat") await this.chat("stall, then stop", callback);
-      else {
+      else if (via === "submit") {
+        const { submissionId } = await this.submitMessages([
+          {
+            id: crypto.randomUUID(),
+            role: "user",
+            parts: [{ type: "text", text: "stall, then stop" }]
+          }
+        ]);
+        submitted = (
+          await this.waitForSubmission(submissionId, { timeoutMs: 8_000 })
+        )?.status;
+      } else {
         saved = (
           await this.saveMessages([
             {
@@ -6119,7 +6135,8 @@ export class ThinkTestAgent extends Think {
         responses: this._responseLog.map((response) => response.status),
         stable,
         stops,
-        ...(saved !== undefined && { saved })
+        ...(saved !== undefined && { saved }),
+        ...(submitted !== undefined && { submitted })
       };
     } finally {
       unsubscribe();

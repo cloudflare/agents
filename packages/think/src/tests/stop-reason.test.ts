@@ -190,7 +190,7 @@ describe("a stop right after a stall", () => {
 });
 
 describe("a stop right after a stall, as an app sees it", () => {
-  it.each(["chat", "save"] as const)(
+  it.each(["chat", "save", "submit"] as const)(
     "is a stop: the stalled reply is not recovered (%s)",
     async (via) => {
       const room = crypto.randomUUID();
@@ -198,7 +198,9 @@ describe("a stop right after a stall, as an app sees it", () => {
         env.ThinkTestAgent as unknown as DurableObjectNamespace<ThinkTestAgent>,
         room
       )) as unknown as {
-        stopRightAfterStallSeenForTest(via: "chat" | "save"): Promise<{
+        stopRightAfterStallSeenForTest(
+          via: "chat" | "save" | "submit"
+        ): Promise<{
           stepsAfterStop: number;
           done: boolean;
           error: string | null;
@@ -206,6 +208,7 @@ describe("a stop right after a stall, as an app sees it", () => {
           stable: boolean;
           stops: number;
           saved?: string;
+          submitted?: string;
         }>;
       };
       const result = await agent.stopRightAfterStallSeenForTest(via);
@@ -219,6 +222,8 @@ describe("a stop right after a stall, as an app sees it", () => {
         []
       );
       if (via === "save") expect(result.saved).toBe("aborted");
+      // A stopped submission ends aborted, never completed.
+      if (via === "submit") expect(result.submitted).toBe("aborted");
     }
   );
 });
