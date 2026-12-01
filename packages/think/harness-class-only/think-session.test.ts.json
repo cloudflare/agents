@@ -1505,7 +1505,7 @@
   {
     "file": "think-session.test.ts",
     "test": "Think — error handling > does not re-arm a held auto-continuation when an RPC stall routes into bounded recovery",
-    "reason": "reads the class's coalesce timer and streaming accumulator after a stall it drives by hand (`testStallRecoveryDoesNotRearmPendingContinuation`); the successor answers a real client tool's call while its reply is still open, lets that reply stall into bounded recovery, and asserts the model is asked exactly twice: the reply that stalled, and one call that read the tool's result",
+    "reason": "reads the class's coalesce timer and streaming accumulator after a stall it drives by hand (`testStallRecoveryDoesNotRearmPendingContinuation`); the successor answers a real client tool's call while its reply is still open, lets that reply stall into bounded recovery, and asserts the model is asked exactly twice: the reply that stalled, and one call that read the tool's result. The old test stalls an RPC `chat()` turn, whose stream the class reads on a path of its own (`_streamResultToRpcCallback`); the harness-backed Think has one turn path for a tab's request and an RPC `chat()`, so the successor's WebSocket turn is the same code there. The old test keeps running against the Think class, where the RPC path lives until the flip",
     "successor": {
       "file": "think-session.test.ts",
       "test": "Think — error handling > answers a client tool's result once when the reply that asked for it stalls and is recovered"
@@ -1529,10 +1529,10 @@
   {
     "file": "think-session.test.ts",
     "test": "Think — chatRecovery > settles an exact terminal stream even beyond the active-evidence stale window",
-    "reason": "seeds a running submission and an aged, completed row in the class's stream table (`seedRunningSubmissionForTest`, `insertAgedStreamForTest`) and runs the class's start recovery by hand (`recoverSubmissionsOnStartForTest`). The successor makes that state as the release does: a submission's reply is stored and the isolate resets inside its response hook; after the restart the submission reads `completed`, the owed hook runs once more, and the reply is not answered again. think@0.24.0 does the same on a deployment (verify, RUNTIME-FACTS.md 'Row 7': root and sub-agent, 3 of 3)",
+    "reason": "seeds a running submission and a completed row aged 24 hours in the class's stream table (`seedRunningSubmissionForTest`, `insertAgedStreamForTest`) and runs the class's start recovery by hand (`recoverSubmissionsOnStartForTest`). The successor makes that state as the release does: a submission's reply is stored, its turn is older than the stale window (`submissionRecoveryStaleMs`, set to 30 ms and kept across the reset), and the isolate resets inside its response hook; after the restart the submission reads `completed`, the owed hook runs once more, and the reply is not answered again. think@0.24.0 ends the un-aged state the same way on a deployment (verify, RUNTIME-FACTS.md 'Row 7': root and sub-agent, 3 of 3). The old test keeps running against the Think class",
     "successor": {
       "file": "think-session.test.ts",
-      "test": "Think — chatRecovery > ends a submission whose reply was stored before a reset completed, and does not answer it again"
+      "test": "Think — chatRecovery > ends a submission whose reply was stored before a reset completed, and does not answer it again, also when its turn is older than the stale window"
     }
   },
   {

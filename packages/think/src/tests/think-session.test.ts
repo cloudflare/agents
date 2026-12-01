@@ -5059,66 +5059,89 @@ describe("Think — chatRecovery", () => {
   // Public successor of the test below, made as verify made it on the
   // release: a submission's reply is stored, and the isolate resets inside
   // its response hook.
-  it("ends a submission whose reply was stored before a reset completed, and does not answer it again", async () => {
-    const room = `submission-stored-reset-${crypto.randomUUID()}`;
-    type Agent = {
-      holdResponseHookOnceForTest(): Promise<void>;
-      responseHookCallsForTest(): Promise<string[]>;
-      submitMessages(
-        messages: UIMessage[],
-        options?: { submissionId?: string }
-      ): Promise<{ submissionId: string }>;
-      inspectSubmission(
-        submissionId: string
-      ): Promise<{ status: string } | null>;
-      resetIsolateForTest(): Promise<void>;
-      getMessages(): Promise<UIMessage[]>;
-    };
-    const agent = async () =>
-      (await getAgentByName(env.ThinkTestAgent, room)) as unknown as Agent;
-    await (await agent()).holdResponseHookOnceForTest();
-    await (
-      await agent()
-    ).submitMessages(
-      [
-        {
-          id: "u-stored-reset",
-          role: "user",
-          parts: [{ type: "text", text: "hello" }]
-        }
-      ],
-      { submissionId: "sub-stored-reset" }
-    );
-    // The reply is stored: the hook after it has been called, and holds.
-    await vi.waitFor(
-      async () =>
-        expect(await (await agent()).responseHookCallsForTest()).toEqual([
-          "completed"
-        ]),
-      { timeout: 10_000, interval: 20 }
-    );
-    const stored = await (await agent()).getMessages();
-    await (await agent()).resetIsolateForTest().catch(() => undefined);
+  it.each([
+    ["", null],
+    [", also when its turn is older than the stale window", 30]
+  ] as const)(
+    "ends a submission whose reply was stored before a reset completed, and does not answer it again%s",
+    async (_case, staleMs) => {
+      const room = `submission-stored-reset-${crypto.randomUUID()}`;
+      type Agent = {
+        holdResponseHookOnceForTest(): Promise<void>;
+        responseHookCallsForTest(): Promise<string[]>;
+        submitMessages(
+          messages: UIMessage[],
+          options?: { submissionId?: string }
+        ): Promise<{ submissionId: string }>;
+        inspectSubmission(
+          submissionId: string
+        ): Promise<{ status: string } | null>;
+        resetIsolateForTest(): Promise<void>;
+        getMessages(): Promise<UIMessage[]>;
+        keepSubmissionStaleWindowForTest(ms: number | null): Promise<void>;
+      };
+      const agent = async () =>
+        (await getAgentByName(env.ThinkTestAgent, room)) as unknown as Agent;
+      await (await agent()).holdResponseHookOnceForTest();
+      const started = Date.now();
+      await (
+        await agent()
+      ).submitMessages(
+        [
+          {
+            id: "u-stored-reset",
+            role: "user",
+            parts: [{ type: "text", text: "hello" }]
+          }
+        ],
+        { submissionId: "sub-stored-reset" }
+      );
+      // The reply is stored: the hook after it has been called, and holds.
+      await vi.waitFor(
+        async () =>
+          expect(await (await agent()).responseHookCallsForTest()).toEqual([
+            "completed"
+          ]),
+        { timeout: 10_000, interval: 20 }
+      );
+      const stored = await (await agent()).getMessages();
+      if (staleMs !== null) {
+        // The turn is older than the window by the time the isolate resets:
+        // a submission cut off MID-turn would not be recovered any more, but
+        // this one's reply is stored.
+        await (await agent()).keepSubmissionStaleWindowForTest(staleMs);
+        await vi.waitFor(
+          () => expect(Date.now() - started).toBeGreaterThan(staleMs * 3),
+          { timeout: 5_000, interval: 10 }
+        );
+      }
+      await (await agent()).resetIsolateForTest().catch(() => undefined);
 
-    // After the restart it reads completed, the owed hook runs once more,
-    // and the reply is the one that was stored: not answered again.
-    await vi.waitFor(
-      async () =>
-        expect(
-          (await (await agent()).inspectSubmission("sub-stored-reset"))?.status
-        ).toBe("completed"),
-      { timeout: 15_000, interval: 50 }
-    );
-    await vi.waitFor(
-      async () =>
-        expect(await (await agent()).responseHookCallsForTest()).toEqual([
-          "completed",
-          "completed"
-        ]),
-      { timeout: 15_000, interval: 50 }
-    );
-    expect(await (await agent()).getMessages()).toEqual(stored);
-  }, 40_000);
+      // After the restart it reads completed, the owed hook runs once more,
+      // and the reply is the one that was stored: not answered again.
+      await vi.waitFor(
+        async () =>
+          expect(
+            (await (await agent()).inspectSubmission("sub-stored-reset"))
+              ?.status
+          ).toBe("completed"),
+        { timeout: 15_000, interval: 50 }
+      );
+      await vi.waitFor(
+        async () =>
+          expect(await (await agent()).responseHookCallsForTest()).toEqual([
+            "completed",
+            "completed"
+          ]),
+        { timeout: 15_000, interval: 50 }
+      );
+      expect(await (await agent()).getMessages()).toEqual(stored);
+      if (staleMs !== null) {
+        await (await agent()).keepSubmissionStaleWindowForTest(null);
+      }
+    },
+    40_000
+  );
 
   it("settles an exact terminal stream even beyond the active-evidence stale window", async () => {
     const agent = await freshRecoveryAgent(

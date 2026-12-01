@@ -2418,6 +2418,26 @@ export class ThinkTestAgent extends Think {
     return this.ctx.storage.kv.get<number>("test:compactions") ?? 0;
   }
 
+  // A stale window a test kept for this object, applied as each isolate
+  // constructs it (the window is the class's static: the test puts it back).
+  private readonly _staleWindowApplied = ((): boolean => {
+    const ms = this.ctx.storage.kv.get<number>("test:stale-window");
+    if (ms === undefined) return false;
+    (
+      this.constructor as unknown as { submissionRecoveryStaleMs: number }
+    ).submissionRecoveryStaleMs = ms;
+    return true;
+  })();
+
+  /** The submission stale window from now on, across resets. */
+  async keepSubmissionStaleWindowForTest(ms: number | null): Promise<void> {
+    if (ms === null) this.ctx.storage.kv.delete("test:stale-window");
+    else this.ctx.storage.kv.put("test:stale-window", ms);
+    (
+      this.constructor as unknown as { submissionRecoveryStaleMs: number }
+    ).submissionRecoveryStaleMs = ms ?? 15 * 60 * 1000;
+  }
+
   // A test that resets the isolate can leave its config in storage: the
   // next isolate's recovery, which runs before any call, reads it here.
   override chatRecovery: ChatRecoveryConfig =

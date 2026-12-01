@@ -271,5 +271,11 @@
       "file": "agent-tools.test.ts",
       "test": "Think agent tools > closes a parent's tail of a run a release left running, and the run has ended"
     }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > inspects a stale run read-only when asked not to reconcile",
+    "reason": "inserts a `running` row into the class's `cf_agent_tool_child_runs` by hand after the agent started and reads it back from the table (`inspectStaleRunReadOnlyForTest`), to show that `reconcile: false` does not seal a stale run where the default would. Measured on the real stale run (a row think@0.24.0 left `running`, then a restart): the Think class reads `error` and the harness-backed Think `completed` at every read, the first `reconcile: false` one included, because start settles or carries the run on both. 'reads a running run as running with reconcile: false, and leaves it running' pins the option on a live run",
+    "ruledOut": "the conductor for the lead, 1 Dec 22:15 (LEAD-QUESTIONS): no public path leaves a stale agent-tool row past start on either Think, so `reconcile: false` has nothing to skip; the harness-backed Think reads the same with and without it (docs/agents/agent-tools.md:322-327 is silent on the option; the released signature has no comment)"
   }
 ]
