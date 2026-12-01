@@ -71,9 +71,10 @@ the repository root before anything else.
   `package.json`: many select a config (`--config src/tests/vitest.config.ts`) or a project
   (`--project workers`) that sets up the Workers runtime, so add the same flags plus the file
   (`pnpm exec vitest --run <flags> <test file>` from the package directory). Use the same command
-  for the failing run and the passing run. A test that runs in a browser (its Vitest config
-  enables `browser`, as under `react-tests/`, `browser-tests/` or a `vitest.browser.config.ts`)
-  needs Chromium: run `pnpm exec playwright install chromium` first.
+  for the failing run and the passing run. A test whose Vitest config enables `browser` (as
+  under `react-tests/` or in a `vitest.browser.config.ts`) needs Playwright's Chromium: run
+  `pnpm exec playwright install chromium` first. Tests that start `wrangler dev` with Browser
+  Rendering (such as `browser-tests/`) use Wrangler's own Chrome, which it downloads itself.
 - If installing or running tests fails for a reason unrelated to the issue, open nothing, say so in
   your comment on the issue, and start `fix-blocked` (step 7).
 

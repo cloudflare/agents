@@ -24,7 +24,7 @@ limits:
   runs-per-author: 10/day
 ---
 
-Gardener's fix task couldn't complete a fix for the issue that started this run. Check it with one
+Gardener's fix task couldn't complete a fix for the issue that started this run. Check it with this
 `provider.api.read` GraphQL query (never list all pull requests or all comments):
 
 ```graphql
@@ -45,8 +45,8 @@ query {
 
 The issue must be open. Of the refs, count only `gardener/issue-<number>` and
 `gardener/issue-<number>-<n>` (another issue's branch, such as `gardener/issue-<number>3`, doesn't
-count); none of them may have an open pull request. If `hasNextPage` is true, read the next page
-of `refs` (`after: "<endCursor>"`) before deciding. If either check fails, send nothing.
+count); none of them may have an open pull request. While `refs` has `hasNextPage` true, query
+again with `after: "<endCursor>"` on `refs` until the last page, checking each page the same way. If either check fails, send nothing.
 
 Otherwise post it to the team's chat with `message.send`. The fix task's last comment on the issue
 says why it stopped. Its summary is one lower-case line of plain text, under about 200 characters,
