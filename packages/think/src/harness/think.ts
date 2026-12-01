@@ -1292,13 +1292,13 @@ export class Think<
           // A turn no `chat()` caller waits on: an overflow it could not
           // recover reaches `onChatError` here, classified, as Think reports
           // it for every turn. A stopped turn did not fail.
-          if (
+          const overflowReported =
             !this.#chatClears.has(end.operationId) &&
             this.#overflowed.delete(end.operationId) &&
             end.status === "unanswered" &&
             end.reason !== "aborted" &&
-            end.reason !== "withdrawn"
-          ) {
+            end.reason !== "withdrawn";
+          if (overflowReported) {
             try {
               this.onChatError(end.reason ?? "Context window exceeded.", {
                 requestId: end.operationId,
@@ -1394,11 +1394,30 @@ export class Think<
             // stream once the model streamed (a message error too, as the
             // reply pump reports one), in the turn before that. Its messages
             // were placed once it reached `beforeTurn`.
-            const error = end.reason ?? "unanswered";
+            let error = end.reason ?? "unanswered";
+            const stage = streamed ? "stream" : "turn";
+            // As on Think, the app's `onChatError` hears every failed turn
+            // with the turn it failed in, a continuation's included, and
+            // the event carries what it returned. A `chat()` caller's turn
+            // is reported through its callback, and an overflow above.
+            if (!overflowReported && !this.#chatClears.has(end.operationId)) {
+              try {
+                error = errorText(
+                  this.onChatError(new Error(error), {
+                    requestId: end.operationId,
+                    stage,
+                    messagesPersisted: continued !== undefined,
+                    ...(continued === true && { continuation: true })
+                  })
+                );
+              } catch (hookError) {
+                console.error("[Think] onChatError threw", hookError);
+              }
+            }
             if (streamed) this._emit("message:error", { error });
             this._emit("chat:request:failed", {
               requestId: end.operationId,
-              stage: streamed ? "stream" : "turn",
+              stage,
               messagesPersisted: continued !== undefined,
               error
             });

@@ -1324,6 +1324,11 @@ describe("Think — auto-continuation", () => {
       })
     );
     expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+    // The approved call never started: it stays approved, not errored.
+    const call = ((await agent.getMessages()) as UIMessage[])
+      .flatMap((message) => message.parts as Array<Record<string, unknown>>)
+      .find((part) => part.toolCallId === "tc-server-approval-1");
+    expect(call?.state).toBe("approval-responded");
 
     await closeWS(ws);
   });

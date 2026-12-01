@@ -151,6 +151,7 @@ import {
   type ToolCallPart
 } from "./turn";
 import type {
+  ThinkTurnConfig,
   ThinkErrorClass,
   ThinkHarnessOptions,
   ThinkInFlight,
@@ -376,6 +377,16 @@ type SessionBuild = {
 /** The operation a session is running in this isolate. */
 type LiveRun = {
   /**
+   * Answered calls this attempt did not start, because `beforeTurn` failed
+   * ahead of them: kept as they are, not reported as interrupted.
+   */
+  unrun?: Set<string>;
+  /**
+   * The shared dispatch started this turn to continue a reply a tab
+   * answered: `beforeTurn` runs before the answered calls do.
+   */
+  toolAnswer?: boolean;
+  /**
    * The host abandoned this attempt's recovery itself (a turn too stale to
    * recover), which is not the app declining to continue it.
    */
@@ -454,6 +465,15 @@ type TurnContext = {
   readonly built: SessionBuild;
   readonly placed: PlacedTurn;
   readonly live: LiveRun;
+};
+
+/**
+ * What `beforeTurn` chose for a model call when it ran ahead of it, with
+ * the context preparation it was shown, which the call then keeps.
+ */
+type PreparedAhead = {
+  readonly config: ThinkTurnConfig;
+  readonly prepared: PreparedTurn | undefined;
 };
 
 /** A model call's error, as the extensions classified it. */
@@ -880,12 +900,18 @@ function withOutcome(part: ToolCallPart, outcome: ToolOutcome): ToolCallPart {
  * A message with every server tool call it left open (waiting to run, or
  * approved) failed with `reason`.
  */
-function settleOpenCalls(message: UIMessage, reason: string): UIMessage {
+function settleOpenCalls(
+  message: UIMessage,
+  reason: string,
+  /** Answered calls the turn did not start: left as they are. */
+  unrun?: ReadonlySet<string>
+): UIMessage {
   let settled = message;
   for (const part of lastStep(message)) {
     if (
       isToolCallPart(part) &&
       !part.providerExecuted &&
+      !unrun?.has(part.toolCallId) &&
       (part.state === "input-available" || part.state === "approval-responded")
     ) {
       settled = withToolPart(settled, part.toolCallId, (call) =>
@@ -2701,6 +2727,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     let finish = () => {};
     const live: LiveRun = {
       operationId,
+      ...(stored.toolAnswer && { toolAnswer: true }),
       partial: [],
       discarded: 0,
       continues: false,
@@ -2946,7 +2973,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
       if (stored) {
         const message = asUIMessage(stored);
-        const settled = settleOpenCalls(message, "interrupted");
+        const settled = settleOpenCalls(message, "interrupted", live.unrun);
         if (settled !== message) {
           await this.#commit(run, session, undefined, (put) =>
             put(settled, {})
@@ -3150,6 +3177,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // A server tool call an interruption cut off is reported to the
         // model as interrupted, unless its tool is safe to run again.
         repairInterruptedToolPart: (part) => {
+          // Not cut off: its turn failed before it was started.
+          if (live.unrun?.has((part as ToolCallPart).toolCallId)) {
+            return part as InterruptedToolPart;
+          }
           const name = toolNameOf(part as ToolCallPart);
           const tool = toolOf(tools, built.overrides, part as ToolCallPart);
           // A call whose input was still streaming was never made: the
@@ -3602,6 +3633,25 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     let finish: UIMessageChunk = { type: "finish" };
     const stop = new AbortController();
     const signal = AbortSignal.any([call.signal, stop.signal]);
+    /** `beforeTurn`'s answer for the first model call, when it ran ahead. */
+    let ahead: PreparedAhead | undefined;
+    // A platform transient (a storage blip, a lost connection) while
+    // preparing a call is not the app's error: the turn is tried again
+    // within its budget, as Think does, unless the app's classifier says
+    // otherwise, as for a model call's failure.
+    const unprepared = async (error: unknown): Promise<never> => {
+      if (isPlatformTransientError(error)) {
+        const kind = await this.#extensions.hook("classifyError", {
+          error,
+          session: turn.session,
+          operationId: turn.operationId
+        });
+        if (kind === undefined || kind === "retry") {
+          throw new ModelCallError("retry", error);
+        }
+      }
+      throw error;
+    };
     try {
       for (;;) {
         if (signal.aborted) return;
@@ -3625,24 +3675,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             messageId,
             steps,
             AbortSignal.any([signal, stall.signal]),
-            call.signal
-          ).catch(async (error: unknown) => {
-            // A platform transient (a storage blip, a lost connection) while
-            // preparing the call is not the app's error: the turn is tried
-            // again within its budget, as Think does, unless the app's
-            // classifier says otherwise, as for a model call's failure.
-            if (isPlatformTransientError(error)) {
-              const kind = await this.#extensions.hook("classifyError", {
-                error,
-                session: turn.session,
-                operationId: turn.operationId
-              });
-              if (kind === undefined || kind === "retry") {
-                throw new ModelCallError("retry", error);
-              }
-            }
-            throw error;
-          });
+            call.signal,
+            ahead
+          ).catch(unprepared);
+          ahead = undefined;
           // The reply's parts as they stand before this call's chunks.
           const held = [...(reply?.parts ?? [])];
           // An error the model streamed in band, if it sent one.
@@ -3821,6 +3857,36 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           continue;
         }
         if (action._tag === "run-tools" && reply) {
+          // A tab's answer continued by the shared dispatch (an approval
+          // sent over the socket): `beforeTurn` runs before the answered
+          // calls do, as Think runs it before the model call that executes
+          // them. A hook that fails leaves them unrun; its answer serves
+          // the model call after. An answer submitted to the harness
+          // itself runs its call first, as `submit` says.
+          if (
+            live.toolAnswer &&
+            !started &&
+            steps === 0 &&
+            ahead === undefined
+          ) {
+            const unrun = action.calls;
+            const prepared = await this.#prepareCall(
+              call,
+              turn,
+              [...before, reply],
+              reply,
+              steps,
+              call.signal
+            )
+              .catch((error: unknown) => {
+                // The answered calls never started: the failed turn keeps
+                // them as they are (still approved), as on Think.
+                live.unrun = new Set(unrun.map((part) => part.toolCallId));
+                throw error;
+              })
+              .catch(unprepared);
+            ahead = { config: prepared.config, prepared: prepared.prepared };
+          }
           const tooled = this.#runTools(
             call,
             turn,
@@ -3940,37 +4006,21 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
-   * One model call: the session's context prepared, `beforeTurn` run, and
-   * the call streamed as UI message chunks.
+   * What a model call is sent, and what `beforeTurn` chose for it: the
+   * session's context prepared, the request cut, the hook run. `ahead` is
+   * the hook's answer when it already ran for this call (before an
+   * answered tool call the response starts with): it is not asked again.
    */
-  async #modelCall(
+  async #prepareCall(
     call: ChatModelCall,
     turn: TurnContext,
     history: UIMessage[],
     existing: UIMessage | undefined,
-    messageId: string,
     step: number,
-    signal: AbortSignal,
-    /**
-     * The operation's own signal: a stop aborts it; a stall, and the end of
-     * this response, do not.
-     */
-    stopSignal: AbortSignal
-  ): Promise<{
-    readonly stream: AsyncIterable<UIMessageChunk>;
-    /**
-     * Whether the call's reasoning stays out of the turn's stream: the
-     * loop's own reply keeps it, for the next call (a provider's signed
-     * reasoning), as the AI SDK keeps it between steps.
-     */
-    readonly hideReasoning: boolean;
-    readonly error: () => unknown;
-    /** The call's token usage, once its stream ended. */
-    readonly usage: () => Promise<LanguageModelUsage | undefined>;
-    /** The call's parsed structured output, when `output` asked for one. */
-    readonly output?: () => Promise<unknown>;
-  }> {
-    const { session, operationId, built, placed } = turn;
+    stopSignal: AbortSignal,
+    ahead?: PreparedAhead
+  ) {
+    const { session, operationId, built } = turn;
     const { tools } = built;
     const hooks = this.#options.hooks;
     // Every call prepares the session's context. The call that starts a
@@ -3985,13 +4035,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     let blockReminder: string | null = null;
     let request = history;
     let optionsSystem = built.system;
+    let prepared: PreparedTurn | undefined;
     if (context) {
-      await this.#remindBlocks(context, built.remind);
-      const prepared = await context.prepareTurn({
-        messages: history,
-        // A call after an interruption is sent as the first attempt was.
-        retry: call.attempt > 1 && step === 0
-      });
+      // Prepared once: a call whose hook ran ahead keeps that preparation.
+      if (ahead?.prepared) {
+        prepared = ahead.prepared;
+      } else {
+        await this.#remindBlocks(context, built.remind);
+        prepared = await context.prepareTurn({
+          messages: history,
+          // A call after an interruption is sent as the first attempt was.
+          retry: call.attempt > 1 && step === 0
+        });
+      }
       contextSystem = prepared.system;
       recordSent = prepared.recordSent;
       blockReminder = prepared.reminder;
@@ -4024,6 +4080,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       );
     const shown = request;
     const config =
+      ahead?.config ??
       (await hooks?.beforeTurn?.({
         session,
         operationId,
@@ -4040,7 +4097,75 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // The request body is read from the run's input, where it is kept
         // once, not copied into the placement.
         ...(body !== undefined && { body })
-      })) ?? {};
+      })) ??
+      {};
+    return {
+      context,
+      prepared,
+      recordSent,
+      blockReminder,
+      request,
+      system,
+      keep,
+      convert,
+      config
+    };
+  }
+
+  /**
+   * One model call: the session's context prepared, `beforeTurn` run, and
+   * the call streamed as UI message chunks.
+   */
+  async #modelCall(
+    call: ChatModelCall,
+    turn: TurnContext,
+    history: UIMessage[],
+    existing: UIMessage | undefined,
+    messageId: string,
+    step: number,
+    signal: AbortSignal,
+    /**
+     * The operation's own signal: a stop aborts it; a stall, and the end of
+     * this response, do not.
+     */
+    stopSignal: AbortSignal,
+    /** `beforeTurn`'s answer, when it ran ahead of this call. */
+    ahead?: PreparedAhead
+  ): Promise<{
+    readonly stream: AsyncIterable<UIMessageChunk>;
+    /**
+     * Whether the call's reasoning stays out of the turn's stream: the
+     * loop's own reply keeps it, for the next call (a provider's signed
+     * reasoning), as the AI SDK keeps it between steps.
+     */
+    readonly hideReasoning: boolean;
+    readonly error: () => unknown;
+    /** The call's token usage, once its stream ended. */
+    readonly usage: () => Promise<LanguageModelUsage | undefined>;
+    /** The call's parsed structured output, when `output` asked for one. */
+    readonly output?: () => Promise<unknown>;
+  }> {
+    const { session, operationId, built, placed } = turn;
+    const { tools } = built;
+    const prepared = await this.#prepareCall(
+      call,
+      turn,
+      history,
+      existing,
+      step,
+      stopSignal,
+      ahead
+    );
+    const {
+      context,
+      recordSent,
+      blockReminder,
+      system,
+      keep,
+      convert,
+      config
+    } = prepared;
+    let { request } = prepared;
     const model = config.model ?? (await resolve(this.#options.model, session));
     if (model === undefined) throw new Error("ThinkHarness has no model");
     const offered = modelTools(tools, config.activeTools);
@@ -4959,7 +5084,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
     };
     // As the chat host stores a reply: the host's policy for what is kept.
-    const settled = message && settleOpenCalls(message, reason);
+    const settled = message && settleOpenCalls(message, reason, live?.unrun);
     const storedReply = this.#options.hooks?.storedReply;
     const keep = settled && storedReply ? storedReply(settled) : settled;
     if (!keep || !hasContent(keep)) {
