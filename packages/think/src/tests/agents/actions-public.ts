@@ -154,6 +154,18 @@ function actionModel(): LanguageModel {
                   : prompt.includes("pause")
                     ? "pauseCharge"
                     : "charge";
+          // "ask the tab": the step also calls the tab's own tool.
+          if (
+            last.role === "user" &&
+            JSON.stringify(last).includes("ask the tab")
+          ) {
+            controller.enqueue({
+              type: "tool-call",
+              toolCallId: "client-1",
+              toolName: "client_action",
+              input: JSON.stringify({ action: "go" })
+            });
+          }
           // "check first": the step says something before its call.
           if (
             last.role === "user" &&

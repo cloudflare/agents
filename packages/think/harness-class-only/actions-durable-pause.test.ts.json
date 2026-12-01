@@ -217,5 +217,14 @@
       "file": "actions-public.test.ts",
       "test": "Think: what the model wrote while a durable pause waited (#2054) > keeps what the model wrote before the call and the later step's tool and file, and drops only what it wrote while the call waited"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions (turn-driven, connection-less) > continues once for a sibling that opted in beside a rejection that did not",
+    "reason": "compiles the class's action tools by hand (`_compileActionTools`), parks the pause and seeds the batch with `appendMessagesForTest`, and rejects through `rejectExecutionForTest`; the successor runs a real turn over a WebSocket whose step calls the tab's tool beside a paused call, rejects the pause with autoContinue: false through the public method, sends the tab's result with autoContinue: true, and asserts exactly one continuation, two model calls, the rejection and the tab's output recorded and nothing charged",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > continues once for a tab's tool result that asks to, beside a rejection that did not"
+    }
   }
 ]

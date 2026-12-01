@@ -299,6 +299,100 @@ describe("Think: actions that need a human, through its turns", () => {
     ]);
     expect(await think.attachmentsForTest("another-turn")).toEqual([]);
   });
+
+  it("continues once for a tab's tool result that asks to, beside a rejection that did not", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    // Model calls are counted per isolate: count from here.
+    const before = await think.modelCallsForTest();
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-actions-agent/${name}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    const done: Array<{ id?: string; continuation?: boolean }> = [];
+    ws.addEventListener("message", (event: MessageEvent) => {
+      const frame = JSON.parse(String(event.data)) as {
+        type?: string;
+        id?: string;
+        done?: boolean;
+        continuation?: boolean;
+      };
+      if (frame.type === "cf_agent_use_chat_response" && frame.done) {
+        done.push(frame);
+      }
+    });
+    try {
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: "req-both",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "u-both",
+                  role: "user",
+                  parts: [
+                    { type: "text", text: "pause and charge 5 and ask the tab" }
+                  ]
+                }
+              ],
+              clientTools: [
+                { name: "client_action", description: "The tab's own" }
+              ]
+            })
+          }
+        })
+      );
+      await vi.waitFor(
+        async () => {
+          // The reply ends on both calls: one parked, one the tab answers.
+          expect(done.some((frame) => frame.id === "req-both")).toBe(true);
+          expect(await think.pendingApprovals()).toHaveLength(1);
+        },
+        { timeout: 5000, interval: 20 }
+      );
+      const [pending] = await think.pendingApprovals();
+      await think.rejectExecution(pending.executionId, "not this one", {
+        autoContinue: false
+      });
+      expect(await think.modelCallsForTest()).toBe(before + 1);
+
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_tool_result",
+          toolCallId: "client-1",
+          toolName: "client_action",
+          output: "done",
+          autoContinue: true
+        })
+      );
+      await vi.waitFor(
+        async () => {
+          expect(done.some((frame) => frame.continuation)).toBe(true);
+          expect(await think.idleForTest()).toBe(true);
+        },
+        { timeout: 5000, interval: 20 }
+      );
+      expect(await think.modelCallsForTest()).toBe(before + 2);
+      expect(done.filter((frame) => frame.continuation)).toHaveLength(1);
+      const parts = (await think.messagesForTest()).flatMap(
+        (message) => message.parts
+      ) as Array<Record<string, unknown>>;
+      expect(
+        parts.find((part) => part.toolCallId === "call-1")?.output
+      ).toMatchObject({ status: "rejected" });
+      expect(parts.find((part) => part.toolCallId === "client-1")?.output).toBe(
+        "done"
+      );
+      expect(await think.charged()).toBe(0);
+    } finally {
+      ws.close();
+    }
+  });
 });
 
 describe("Think: a lost connection to the model, through its turns", () => {
