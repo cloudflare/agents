@@ -591,4 +591,25 @@ describe("Think: what the model wrote while a durable pause waited (#2054)", () 
     });
     expect(await think.charged()).toBe(0);
   });
+
+  it("drops what the model wrote while the call waited, and keeps a later step that answered another tool", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5 with a receipt");
+    expect(await think.textAfterCallForTest("call-1")).toEqual([
+      "Once approved, it runs.",
+      "The receipt went out."
+    ]);
+    const [pending] = await think.pendingApprovals();
+    await think.approveExecution(pending.executionId);
+    await vi.waitFor(
+      async () => {
+        const after = await think.textAfterCallForTest("call-1");
+        expect(after).not.toContain("Once approved, it runs.");
+        expect(after).toContain("The receipt went out.");
+      },
+      { timeout: 5000, interval: 20 }
+    );
+    expect(await think.toolOutputs()).toContainEqual({ charged: 5 });
+    expect(await think.toolOutputs()).toContainEqual({ sent: true });
+  });
 });

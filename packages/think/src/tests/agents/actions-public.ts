@@ -92,6 +92,39 @@ function actionModel(): LanguageModel {
             finish(controller, "stop");
             return;
           }
+          // "with a receipt": after the paused call, the next step says it
+          // waits and sends a receipt; the step after the receipt answers it.
+          if (last.role === "tool" && prompt.includes("with a receipt")) {
+            const answered = JSON.stringify(last.content);
+            if (answered.includes('"paused"')) {
+              controller.enqueue({ type: "text-start", id: "w" });
+              controller.enqueue({
+                type: "text-delta",
+                id: "w",
+                delta: "Once approved, it runs."
+              });
+              controller.enqueue({ type: "text-end", id: "w" });
+              controller.enqueue({
+                type: "tool-call",
+                toolCallId: "receipt-1",
+                toolName: "receipt",
+                input: JSON.stringify({ amount: 5 })
+              });
+              finish(controller, "tool-calls");
+              return;
+            }
+            if (answered.includes('"sent"')) {
+              controller.enqueue({ type: "text-start", id: "r" });
+              controller.enqueue({
+                type: "text-delta",
+                id: "r",
+                delta: "The receipt went out."
+              });
+              controller.enqueue({ type: "text-end", id: "r" });
+              finish(controller, "stop");
+              return;
+            }
+          }
           if (last.role === "tool") {
             controller.enqueue({ type: "text-start", id: "t" });
             controller.enqueue({
@@ -103,15 +136,16 @@ function actionModel(): LanguageModel {
             finish(controller, "stop");
             return;
           }
-          const toolName = prompt.includes("receipt")
-            ? "receipt"
-            : prompt.includes("maybe")
-              ? "maybePauseCharge"
-              : prompt.includes("keyed")
-                ? "keyedPauseCharge"
-                : prompt.includes("pause")
-                  ? "pauseCharge"
-                  : "charge";
+          const toolName =
+            prompt.includes("receipt") && !prompt.includes("with a receipt")
+              ? "receipt"
+              : prompt.includes("maybe")
+                ? "maybePauseCharge"
+                : prompt.includes("keyed")
+                  ? "keyedPauseCharge"
+                  : prompt.includes("pause")
+                    ? "pauseCharge"
+                    : "charge";
           // "big" asks for an amount the approval predicate parks.
           controller.enqueue({
             type: "tool-call",

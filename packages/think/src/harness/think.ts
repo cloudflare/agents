@@ -43,7 +43,10 @@ import {
   truncateOlderToolResults,
   truncationKeepRecent
 } from "agents/chat";
-import { partialHasSettledToolResults } from "agents/chat";
+import {
+  partialHasSettledToolResults,
+  transcriptEndsInAnswer
+} from "agents/chat";
 import type {
   ChatResponseResult,
   SaveMessagesOptions,
@@ -3493,7 +3496,8 @@ export class Think<
           {
             type: "text",
             text:
-              `[execute tool] The paused execution "${executionId}" was ` +
+              // As on Think: the source the execution's id names.
+              `[${executionId.startsWith("actpause_") ? "durable action" : "execute tool"}] The paused execution "${executionId}" was ` +
               `resolved, but its tool call is no longer in the transcript ` +
               `(it may have been compacted). Outcome: ${summary}`
           }
@@ -3511,6 +3515,24 @@ export class Think<
       ).call(this, "chat:continuation:dropped", {
         requestId: null,
         reason: "moved_on"
+      });
+      return;
+    }
+    // As on Think: a reply that already went on to the model's answer after
+    // the paused call (its later steps answered other tools, then it wrote
+    // its answer) is not continued; the next turn reads the outcome.
+    if (
+      written &&
+      transcriptEndsInAnswer(await this.harness.session().messages())
+    ) {
+      (
+        this._emit as unknown as (
+          type: string,
+          payload: Record<string, unknown>
+        ) => void
+      ).call(this, "chat:continuation:dropped", {
+        requestId: null,
+        reason: "answered"
       });
       return;
     }
