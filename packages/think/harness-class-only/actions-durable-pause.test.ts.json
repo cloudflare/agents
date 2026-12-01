@@ -136,5 +136,23 @@
       "file": "actions-public.test.ts",
       "test": "Think: actions that need a human, through its turns > lists every call parked across turns past the first hundred, and finds one by its id"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > keeps the outcome when a stale client resubmits the paused message",
+    "reason": "hands the stale transcript to the class's private reconcile by hand (`persistClientMessagesForTest` -> `_reconcileAndPersistIncoming`) with the continuation held (`holdConnectionlessContinuationForTest`); the successor parks and approves a call through real turns, then a tab that still holds the paused call sends its next question over a WebSocket with that transcript, and asserts what an app sees: the call keeps its outcome, the waiting text stays gone, nothing runs again",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: what the model wrote while a durable pause waited (#2054) > keeps the outcome when a tab that missed it resends the transcript from before the approval"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > does not resolve a later paused call that reuses the toolCallId (#1992)",
+    "reason": "builds the later message with the reused id by hand and hands it to the class's private reconcile (`persistClientMessagesForTest` -> `_reconcileAndPersistIncoming`); the successor has the mock provider give a later turn's call the same id, through real turns, and asserts what an app sees: the later call is parked (listed, output paused), the earlier one keeps its outcome, nothing runs again",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: what the model wrote while a durable pause waited (#2054) > does not resolve a later paused call that reuses the call id of one already decided (#1992)"
+    }
   }
 ]

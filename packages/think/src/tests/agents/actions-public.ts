@@ -104,7 +104,11 @@ function actionModel(): LanguageModel {
           controller.enqueue({
             type: "tool-call",
             // One id per user turn: call-1 for the first.
-            toolCallId: `call-${options.prompt.filter((m) => m.role === "user").length}`,
+            // "reuse ids": a provider that reuses tool call ids across turns.
+            toolCallId:
+              last.role === "user" && JSON.stringify(last).includes("reuse ids")
+                ? "call-1"
+                : `call-${options.prompt.filter((m) => m.role === "user").length}`,
             toolName,
             input: JSON.stringify({ amount: prompt.includes("big") ? 50 : 5 })
           });
@@ -446,6 +450,11 @@ export class ThinkActionsAgent extends Think {
         .flatMap((part) => (part.type === "text" ? [part.text] : []));
     }
     return [];
+  }
+
+  /** The stored transcript, as a tab holds it. */
+  messagesForTest(): UIMessage[] {
+    return this.messages;
   }
 
   async lastText(): Promise<string> {
