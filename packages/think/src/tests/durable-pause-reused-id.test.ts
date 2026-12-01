@@ -75,5 +75,6 @@ describe("an approved durable pause whose continuation reuses its call id", () =
       // is dropped.
       expect(calls).toHaveLength(1);
     }
-  });
+    // Room for the setup, the two waits (10 s and 5 s) and the reads.
+  }, 30_000);
 });
