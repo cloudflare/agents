@@ -14111,6 +14111,16 @@ export class ThinkProgrammaticTestAgent extends Think {
     this.ctx.storage.kv.put(FAIL_AFTER_RESET_KEY, errorText);
   }
 
+  /** Add messages through the public `addMessages`. */
+  async addMessagesForTest(messages: UIMessage[]): Promise<void> {
+    await this.addMessages(messages);
+  }
+
+  /** Delete messages through the session, as an app can. */
+  async deleteMessagesForTest(ids: string[]): Promise<void> {
+    await this.session.deleteMessages(ids);
+  }
+
   async holdChunksAfterForTest(after: number): Promise<void> {
     let open = () => {};
     const released = new Promise<void>((resolve) => {

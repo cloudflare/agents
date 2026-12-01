@@ -31,6 +31,9 @@ type ThinkSubmissionTestStub = {
   setDelayedChunkResponse(chunks: string[], delayMs: number): Promise<void>;
   holdChunksAfterForTest(after: number): Promise<void>;
   holdFinalAnswerMidInputForTest(): Promise<void>;
+  addMessagesForTest(messages: UIMessage[]): Promise<void>;
+  deleteMessagesForTest(ids: string[]): Promise<void>;
+  testContinueLastTurn(): Promise<unknown>;
   isChunkStreamHeldForTest(): Promise<boolean>;
   setStallTimeoutForTest(timeoutMs: number): Promise<void>;
   failInBandAfterResetForTest(errorText: string): Promise<void>;
@@ -4880,6 +4883,40 @@ describe("Think durable submissions", () => {
       (assistants[0].parts ?? []).map((part) => (part as { text: string }).text)
     ).toEqual(["earlier", "continued"]);
   });
+
+  // The same through public steps, on both Thinks: a continuation extends a
+  // stored reply, the app deletes that reply while the continuation streams,
+  // and a real reset cuts the continuation off. The recovery does not bring
+  // the deleted reply back.
+  it("does not bring back a reply the app deleted while its continuation streamed, after a reset", async () => {
+    const name = crypto.randomUUID();
+    const agent = await freshAgent(name);
+    await agent.addMessagesForTest([
+      {
+        id: "u-leaf",
+        role: "user",
+        parts: [{ type: "text", text: "question" }]
+      },
+      {
+        id: "leaf-deleted",
+        role: "assistant",
+        parts: [{ type: "text", text: "the earlier answer" }]
+      }
+    ]);
+    await agent.setDelayedChunkResponse(["continued ", "more "], 10);
+    await agent.holdChunksAfterForTest(1);
+    void agent.testContinueLastTurn().catch(() => {});
+    await chunkStreamHeld(agent);
+    await agent.deleteMessagesForTest(["leaf-deleted"]);
+    await agent.resetIsolateForTest().catch(() => {});
+    const restarted = await freshAgent(name);
+    await tasksIdle(restarted);
+
+    const stored = await restarted.getStoredMessages();
+    expect(stored.map((message) => message.id)).not.toContain("leaf-deleted");
+    expect(JSON.stringify(stored)).not.toContain("the earlier answer");
+    expect(stored.filter((message) => message.role === "user")).toHaveLength(1);
+  }, 30_000);
 
   it("does not recreate a deleted leaf when recovering the continuation that extended it, however often", async () => {
     const agent = await freshAgent();

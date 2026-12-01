@@ -490,5 +490,14 @@
       "file": "submissions.test.ts",
       "test": "Think durable submissions > a submission whose isolate is evicted while it runs > stays aborted when it is cancelled while its recovery waits"
     }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > does not recreate a deleted leaf when recovering the continuation that extended it, however often",
+    "reason": "writes an interrupted continuation's orphan rows in the class's shape and replays them through the class's private orphan persistence twice (`persistContinuationOrphanForTest` -> `_replyStreams`, `_persistOrphanedStream`) after deleting the leaf by hand; the successor has a real continuation extend a stored reply, the app delete that reply through `session.deleteMessages` while it streams, and a real reset cut it off: the recovery does not bring the deleted reply back",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > does not bring back a reply the app deleted while its continuation streamed, after a reset"
+    }
   }
 ]
