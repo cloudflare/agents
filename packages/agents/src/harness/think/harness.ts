@@ -5622,25 +5622,36 @@ function toolsForResults(
   // A tool-call id is not unique across replies (a provider may reuse
   // one), so each result is told by its place: a tool's results of an id,
   // in transcript order, which is the order they are converted in.
-  const given = new Map<string, boolean[]>();
   const names = new Set(overrides.keys());
+  // Found first: a transcript with no such call and no override now, which
+  // is nearly every one, builds nothing.
   let marked = false;
   for (const message of messages) {
     if (message.role !== "assistant") continue;
     for (const part of message.parts) {
-      if (!isToolCallPart(part) || part.state !== "output-available") continue;
-      const own = executorOf(part) !== undefined;
-      const key = resultKey(toolNameOf(part), part.toolCallId);
-      const results = given.get(key) ?? [];
-      results.push(own);
-      given.set(key, results);
-      if (own) {
-        marked = true;
-        names.add(toolNameOf(part));
-      }
+      if (!isToolCallPart(part) || executorOf(part) === undefined) continue;
+      marked = true;
+      names.add(toolNameOf(part));
     }
   }
   if (names.size === 0) return tools;
+  const given = new Map<string, boolean[]>();
+  if (marked) {
+    for (const message of messages) {
+      if (message.role !== "assistant") continue;
+      for (const part of message.parts) {
+        if (!isToolCallPart(part) || part.state !== "output-available") {
+          continue;
+        }
+        const name = toolNameOf(part);
+        if (!names.has(name)) continue;
+        const key = resultKey(name, part.toolCallId);
+        const results = given.get(key) ?? [];
+        results.push(executorOf(part) !== undefined);
+        given.set(key, results);
+      }
+    }
+  }
   const seen = new Map<string, number>();
   const asGiven = (name: string, toolCallId: string): boolean => {
     if (!marked) return false;
