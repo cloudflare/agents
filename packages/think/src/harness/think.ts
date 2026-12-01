@@ -5152,6 +5152,8 @@ export class Think<
    */
   protected resetTurnState(): void {
     this.#stopEveryTurn("cleared");
+    // The channel a continuation would extend goes with the turns.
+    this.#lastTurnChannel = undefined;
   }
 
   /**
