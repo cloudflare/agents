@@ -236,6 +236,12 @@ const CHAT_STASH_CHECKPOINT = "chat:stash";
 const KEPT_REPLY_KEY = "think:kept-reply";
 
 /**
+ * How many of the newest messages a tab's resent list is matched against
+ * for a reply it holds under another id, as Think's reconcile reads.
+ */
+const RECONCILE_LOOKBACK = 10_001;
+
+/**
  * The session value (Sessions config) that records a session the harness
  * knows of: `{ parent?, createdAt }`. Not a `transcript:` key, so a reset
  * keeps it.
@@ -1218,9 +1224,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // Think's and AIChatAgent's are: a reply it holds under another id
           // (an optimistic copy) or a stale copy beside its echoed row is
           // the stored one, and only what the session lacks is placed.
-          const history = asUIMessages(
-            await this.#handle(session).getHistory()
-          );
+          const handle = this.#handle(session);
           // The request holds only what differed from the transcript when
           // it arrived. The replies the tab sent as stored are put back for
           // the matching, so each stored row is matched by its own copy
@@ -1229,16 +1233,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             this.#operationOf(run.id)[1]
           );
           const given = new Set(stored.input.messages.map((m) => m.id));
-          const echoed = sent
-            ? history.filter(
-                (message) =>
-                  message.role === "assistant" &&
-                  sent.has(message.id) &&
-                  !given.has(message.id)
-              )
-            : [];
+          const echoed: UIMessage[] = [];
+          for (const id of sent ?? []) {
+            if (given.has(id)) continue;
+            const row = await handle.getMessage(id);
+            if (row?.role === "assistant") echoed.push(asUIMessage(row));
+          }
+          const incoming = [...echoed, ...stored.input.messages];
+          const history = await this.#storedForReconcile(
+            session,
+            incoming,
+            echoed
+          );
           const reconciled = keepStoredReplies(
-            reconcileMessages([...echoed, ...stored.input.messages], history),
+            reconcileMessages(incoming, history),
             history
           );
           const known = await this.storedIds(
@@ -1249,7 +1257,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // A list that brings nothing new and ends in a question asks it
           // again, as Think does: the reply follows what the transcript
           // already holds.
-          const leaf = history.at(-1);
+          const leaf = (await handle.getLatestLeaf()) ?? undefined;
           // The dispatch drops from the request what the transcript holds
           // word for word, so a question resent as stored arrives as an
           // empty list: the question the dispatch named says it was there.
@@ -1258,10 +1266,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             stored.input.messages.length > 0
               ? stored.input.messages.at(-1)?.role === "user"
               : typeof question === "string" &&
-                history.some(
-                  (message) =>
-                    message.id === question && message.role === "user"
-                );
+                (await handle.getMessage(question))?.role === "user";
           return this.#operate(
             {
               ...stored,
@@ -2280,6 +2285,59 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     ids: readonly string[]
   ): Promise<Set<string>> {
     return this.#handle(session).internal_existingIds(ids);
+  }
+
+  /**
+   * The stored rows a tab's list is reconciled against, without reading
+   * the whole transcript: each incoming message's own row, read by id, and
+   * for a reply the transcript does not hold under its id (an optimistic
+   * copy) the stored replies it could be, looked for newest-first within
+   * `RECONCILE_LOOKBACK` messages of the latest. A list with no such reply
+   * costs its point reads only.
+   */
+  async #storedForReconcile(
+    session: ThinkSessionId,
+    incoming: readonly UIMessage[],
+    read: readonly UIMessage[]
+  ): Promise<UIMessage[]> {
+    const handle = this.#handle(session);
+    const byId = new Map(read.map((message) => [message.id, message]));
+    const unmatched: UIMessage[] = [];
+    for (const message of incoming) {
+      if (byId.has(message.id)) continue;
+      const row = await handle.getMessage(message.id);
+      if (row) byId.set(message.id, asUIMessage(row));
+      else if (message.role === "assistant") unmatched.push(message);
+    }
+    const older = [...byId.values()];
+    if (unmatched.length === 0) return older;
+    // Each such reply keeps its `k` oldest candidates (`k` = how many
+    // replies are unmatched): the reconciler then picks the oldest
+    // unclaimed row as it would over the whole range, holding at most k²
+    // messages. A row found by id is not a candidate again.
+    const found = unmatched.map(
+      () => [] as Array<{ at: number; message: UIMessage }>
+    );
+    let at = 0;
+    for await (const row of handle.history({ newestFirst: true })) {
+      if (++at > RECONCILE_LOOKBACK) break;
+      if (byId.has(row.id) || row.role !== "assistant") continue;
+      const candidate = asUIMessage(row);
+      unmatched.forEach((reply, index) => {
+        const [paired] = reconcileMessages([reply], [candidate]);
+        if (paired?.id !== candidate.id) return;
+        found[index].push({ at, message: candidate });
+        if (found[index].length > unmatched.length) found[index].shift();
+      });
+    }
+    const candidates = new Map<string, { at: number; message: UIMessage }>();
+    for (const entry of found.flat()) candidates.set(entry.message.id, entry);
+    return [
+      ...[...candidates.values()]
+        .sort((a, b) => b.at - a.at)
+        .map((entry) => entry.message),
+      ...older
+    ];
   }
 
   /**
