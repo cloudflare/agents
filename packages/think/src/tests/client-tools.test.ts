@@ -6104,6 +6104,70 @@ describe("Think — stop means stop for continuations", () => {
     await closeWS(ws);
   }, 25000);
 
+  // The two tests around this one hold the class's turn queue. Through
+  // public steps: the continuation is held in `beforeTurn`, and the tab
+  // stops it there.
+  it.each([
+    ["stops it", true],
+    ["leaves it", false]
+  ] as const)(
+    "a continuation held before its reply starts: a tab that %s",
+    async (_name, stops) => {
+      const room = crypto.randomUUID();
+      const agent = await freshAgent(room);
+      const { ws } = await connectWS(room);
+      await collectMessages(ws, 3);
+      await agent.setTextOnlyMode(true);
+      const toolCallId = "tc-stop-held";
+      await agent.persistToolCallMessage([
+        makeUserMessage("first"),
+        makeToolMessage(toolCallId, "client_action", "input-available")
+      ]);
+      await agent.clearResponseLog();
+      await agent.holdContinuationStartForTest();
+      ws.send(
+        JSON.stringify({
+          type: MSG_TOOL_RESULT,
+          toolCallId,
+          toolName: "client_action",
+          output: "result",
+          autoContinue: true
+        })
+      );
+      await waitUntil(() => agent.isContinuationStartHeldForTest(), 8000);
+
+      if (stops) {
+        // The tab has no request id for the continuation yet: its stop
+        // names the continuation it waits for.
+        ws.send(
+          JSON.stringify({
+            type: "cf_agent_chat_request_cancel",
+            continuation: true
+          })
+        );
+        await handled(agent, "cf_agent_chat_request_cancel");
+      }
+      await agent.releaseContinuationStartForTest();
+      expect(await agent.waitUntilStableForTest({ timeout: 15_000 })).toBe(
+        true
+      );
+
+      // Stopped, it ends as aborted and stores nothing; left alone, it
+      // answers.
+      const log = (await agent.getResponseLog()) as ChatResponseResult[];
+      expect(
+        log.filter((entry) => entry.continuation).map((entry) => entry.status)
+      ).toEqual([stops ? "aborted" : "completed"]);
+      const answered = ((await agent.getMessages()) as UIMessage[]).some(
+        (message) =>
+          message.role === "assistant" &&
+          message.parts.some((part) => part.type === "text")
+      );
+      expect(answered).toBe(!stops);
+      await closeWS(ws);
+    }
+  );
+
   it("a tab's stop while it waits for a continuation to start reaches the server", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);

@@ -373,5 +373,23 @@
       "file": "client-tools.test.ts",
       "test": "Think — auto-continuation > applies a client tool result that arrives mid-stream over the WebSocket (#1649)"
     }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — the continuation turn > a continuation stopped while it waits in the queue never calls the model",
+    "reason": "parks the continuation behind a turn put on the class's private queue (`holdTurnQueueForTest` enqueues on `_turnQueue`) and reads its id from `_turns.continuation`; the successor holds the continuation in `beforeTurn` and stops it there: it ends aborted and stores nothing, and the same steps without the stop answer",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — stop means stop for continuations > a continuation held before its reply starts: a tab that stops it"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — stop means stop for continuations > a tab's stop while it waits for a continuation to start reaches the server",
+    "reason": "parks the continuation behind a turn put on the class's private queue (`holdTurnQueueForTest`) and waits on `_turns.continuation`; the successor sends the same stop (`continuation: true`, no request id) while the continuation is held in `beforeTurn`",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — stop means stop for continuations > a continuation held before its reply starts: a tab that stops it"
+    }
   }
 ]
