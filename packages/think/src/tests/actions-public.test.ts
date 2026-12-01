@@ -108,10 +108,18 @@ describe("Think: actions that need a human, through its turns", () => {
     await think.say("pause and charge 5");
     const [pending] = await think.pendingApprovals();
 
-    await Promise.all([
+    const results = await Promise.all([
       think.approveExecution(pending.executionId),
       think.approveExecution(pending.executionId)
     ]);
+    // One approval runs it and gets its result; the other is refused.
+    expect(results).toContainEqual({ charged: 5 });
+    expect(results).toContainEqual(
+      expect.objectContaining({
+        executionId: pending.executionId,
+        error: expect.stringContaining("no longer pending")
+      })
+    );
     expect(await think.charged()).toBe(1);
     expect(await think.pendingApprovals()).toEqual([]);
   });
@@ -145,7 +153,10 @@ describe("Think: actions that need a human, through its turns", () => {
     await think.say("keyed charge 5 again");
     const [second] = await think.pendingApprovals();
     expect(second.executionId).not.toBe(first.executionId);
-    await think.approveExecution(second.executionId);
+    // The second approval gets the first run's result back, not a refusal.
+    expect(await think.approveExecution(second.executionId)).toEqual({
+      charged: 5
+    });
     expect(await think.charged()).toBe(1);
   });
 
@@ -170,7 +181,9 @@ describe("Think: actions that need a human, through its turns", () => {
     );
     expect(await think.idleForTest()).toBe(true);
     expect(await think.charged()).toBe(1);
-    expect(await think.lastText()).toContain("got");
+    // The reply after the outcome answers the action's result (the
+    // waiting reply answered the paused one).
+    expect(await think.lastText()).toContain('{"charged":5}');
   });
 
   it("gives two racing rejections the reason of the one that was applied", async () => {
@@ -315,7 +328,9 @@ describe("Think: actions that need a human, in a sub-agent", () => {
     expect(await think.charged()).toBe(2);
     await think.say("keyed charge 5 again");
     const [second] = await think.pendingApprovals();
-    await think.approveExecution(second.executionId);
+    expect(await think.approveExecution(second.executionId)).toEqual({
+      charged: 5
+    });
     expect(await think.charged()).toBe(2);
   });
 });

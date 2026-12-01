@@ -91,24 +91,6 @@
   },
   {
     "file": "actions-durable-pause.test.ts",
-    "test": "paused-output descriptor derivation > derives a codemode descriptor from pending[0]",
-    "reason": "calls the class's private `_descriptorForPausedOutput` (`descriptorForPausedOutputForTest`) with a hand-made paused output; the successor pauses a real execute call in a turn and asserts what an app lists: the descriptor's action and input from the first pending call, kind durable-pause, and the paused part's toolCallId",
-    "successor": {
-      "file": "execute-hitl.test.ts",
-      "test": "Think HITL — approve/reject paused executions > lists a paused execution among the pending approvals, described by describePausedExecution"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
-    "test": "paused-output descriptor derivation > lets describePausedExecution override codemode descriptor fields",
-    "reason": "calls the class's private `_descriptorForPausedOutput` (`descriptorForPausedOutputForTest`) with a hand-made paused output; the successor pauses a real execute call in a turn on an agent that overrides describePausedExecution, and asserts the listed descriptor carries the override's summary and risk with its own toolCallId",
-    "successor": {
-      "file": "execute-hitl.test.ts",
-      "test": "Think HITL — approve/reject paused executions > lists a paused execution among the pending approvals, described by describePausedExecution"
-    }
-  },
-  {
-    "file": "actions-durable-pause.test.ts",
     "test": "paused-output descriptor derivation > returns undefined for non-paused output",
     "reason": "calls the class's private `_descriptorForPausedOutput` (`descriptorForPausedOutputForTest`) with a hand-made paused output; the successor runs a call that finishes in its turn and asserts nothing is listed for approval",
     "successor": {
