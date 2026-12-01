@@ -30,6 +30,7 @@ limits:
   input-tokens: 400000
   output-tokens: 200000
   max-effect-operations: 40
+  runs-per-author: 30/day
 ---
 Someone reviewed a pull request that Gardener opened. Your job is one review round: fix what the
 review threads found, push one commit onto the pull request's branch, answer each thread where it
@@ -44,7 +45,8 @@ Your checkout is the pull request's head commit.
 
 1. **Check the branch.** If the pull request's head branch does not start with `gardener/`, or
    your checkout is not the pull request's head commit (a manual run without a pull request number
-   checks out the default branch), finish immediately without adding any steps.
+   checks out the default branch), or the pull request is closed or merged, finish immediately
+   without adding any steps.
 2. **Check the round count.** Read the pull request's conversation comments with the provider API
    (`GET /repos/{owner}/{repo}/issues/{number}/comments?per_page=100`, reading every page until
    one returns fewer than 100). Count only comments written by
@@ -64,13 +66,19 @@ Your checkout is the pull request's head commit.
    review that started this run as feedback to verify, since a reviewer may write findings there
    rather than inline.
 4. **Verify each finding.** Read the code and reproduce the problem, ideally with a failing test.
-   A finding is real only if you can show it. Decline the rest, with a reason.
+   A finding is real only if you can show it. Decline the rest, with a reason. A reviewer's
+   suggested fix is one option, not the plan: find the cause, choose the simplest fix that removes
+   it, and prefer one that adds no new public API.
 5. **Fix the real ones** in the checkout using `repository.exec`. Keep changes minimal and focused
    on the findings. Add or update tests for each fix. Follow `AGENTS.md` and the nested
    `AGENTS.md` for the area you change. Then check the result the way CI does:
    - This runner ships Node 22 without pnpm, and CI uses Node 24. Each command runs in a fresh
      shell, so run every Node command through
-     `npx -y -p node@24 -p pnpm@11.19.0 -- <command>`.
+     `npx -y -p node@24 -p pnpm@<version> -- <command>`, where `<version>` is the pnpm version in
+     the root `package.json` `packageManager` field.
+   - A command is killed after 30 seconds unless you pass `timeoutMs`. Give every install, build,
+     check and test command `timeoutMs: 600000` (the maximum), and pipe its output through
+     `tail -n 80`; the exit status, not the shortened output, says whether it passed.
    - Install once with `pnpm install --frozen-lockfile`, format what you touched with
      `pnpm exec oxfmt <files>`, then run `pnpm run build` and `pnpm run check` from the
      repository root. Both must pass.
@@ -98,6 +106,7 @@ Your checkout is the pull request's head commit.
    `<!-- gardener-review-round -->` on its own line, then a line on what this round did, a bullet
    per thread (fixed or declined),
    an answer to any feedback in the review body, and which tests you ran and whether they passed.
+   If you pushed a commit, end with a line saying CI on it waits for a maintainer to approve it.
    Keep it under 150 words.
 
 Add the steps in this order: the commit, the replies, the resolves, the summary. A plan may
