@@ -1025,7 +1025,7 @@ describe("chat functions over a minimal host", () => {
       // The tab still shows the question and sends its list to continue.
       await chatDispatch(
         instance.deps,
-        instance.lane,
+        { ...instance.lane, trims: true },
         tab,
         JSON.stringify({
           type: "cf_agent_use_chat_request",
@@ -1063,6 +1063,53 @@ describe("chat functions over a minimal host", () => {
           output: { city: "Lisbon" }
         })
       ]);
+    });
+  });
+
+  it("a host with no message limit stores a message a tab lists before one the chat holds, for its own reconciliation", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "a1",
+        role: "assistant",
+        parts: [{ type: "text", text: "Lisbon" }]
+      } as never);
+      // The tab lists a message the chat does not hold under that id (its
+      // own copy of an older one, say), then one it holds, then a question.
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: "r1",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "copy-1",
+                  role: "user",
+                  parts: [{ type: "text", text: "Where?" }]
+                },
+                await session.getMessage("a1"),
+                {
+                  id: "u2",
+                  role: "user",
+                  parts: [{ type: "text", text: "And then?" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      expect(await instance.resultFor("r1")).toMatchObject({
+        status: "completed"
+      });
+      // Nothing says the chat removed it: it is stored, as before.
+      expect(await session.getMessage("copy-1")).not.toBeNull();
     });
   });
 

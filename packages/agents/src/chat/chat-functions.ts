@@ -66,6 +66,14 @@ export interface ChatLane {
    * Each host passes the shape its docs state.
    */
   readonly merged?: "one" | "each";
+  /**
+   * The host removes the chat's oldest messages past a limit
+   * (`maxPersistedMessages`). A message a tab lists before one the
+   * transcript holds, and that the transcript does not hold, is then one
+   * the limit removed, and is not stored again. Without it such a message
+   * is stored, and the host reconciles it (a tab's own copy of a reply).
+   */
+  readonly trims?: boolean;
 }
 
 /**
@@ -145,12 +153,11 @@ export async function submitTurn(
   // Messages the transcript already holds that the tab sent back changed:
   // they are stored again as themselves, never as part of a new question.
   const edited = new Set<(typeof fresh)[number]>();
-  // A message the tab lists BEFORE one the transcript still holds, and that
-  // the transcript does not hold, was removed (a message limit trims the
-  // oldest after each reply; an app deletes some): a tab that still shows
-  // it sends it back, and it is not stored again. Stored again it would
-  // land after the newer messages, and the next trim would keep it and
-  // drop those.
+  // On a host that trims (`lane.trims`), a message the tab lists BEFORE one
+  // the transcript still holds, and that the transcript does not hold, was
+  // removed by the limit: a tab that still shows it sends it back, and it
+  // is not stored again. Stored again it would land after the newer
+  // messages, and the next trim would keep it and drop those.
   const sent = input.messages ?? [];
   const held: Array<unknown> = [];
   let lastHeld = -1;
@@ -162,7 +169,7 @@ export async function submitTurn(
   for (let i = 0; i < sent.length; i++) {
     const message = sent[i];
     const stored = held[i];
-    if (!stored && i < lastHeld) {
+    if (lane.trims && !stored && i < lastHeld) {
       removed.add(message.id);
       continue;
     }
