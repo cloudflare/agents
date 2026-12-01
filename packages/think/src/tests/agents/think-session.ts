@@ -11517,19 +11517,30 @@ export class ThinkToolsTestAgent extends Think {
         this._durablePauseApproval === "predicate-hello"
           ? ({ input }: { input: { message: string } }) =>
               input.message === "hello"
-          : this._durablePauseApproval;
+          : this._durablePauseApproval === "slow-predicate"
+            ? async () => {
+                // Slower than the action's timeout.
+                await new Promise((resolve) => setTimeout(resolve, 60));
+                return true;
+              }
+            : this._durablePauseApproval;
       actions.pauseAction = action({
         name: "pauseAction",
         description: "A durable-pause action awaiting human approval",
         inputSchema: z.object({ message: z.string() }),
-        kind: "durable-pause",
+        kind: this._durablePauseUngated ? "server" : "durable-pause",
         approvalSummary: "Approve pause action",
         approvalRisk: "high",
         permissions: ["pause:run"],
         idempotencyKey: this._durablePauseIdempotencyKey ?? undefined,
-        ...(approval !== undefined && { approval }),
+        ...(approval !== undefined &&
+          !this._durablePauseUngated && { approval }),
+        ...(this._durablePauseApproval === "slow-predicate" && {
+          timeoutMs: 20
+        }),
         execute: async ({ message }, ctx): Promise<unknown> => {
           this._durablePauseExecCount++;
+          this._durablePauseSignalAbortedAtRun = ctx.signal.aborted;
           this.ctx.storage.kv.put(
             DURABLE_PAUSE_RUNS_KEY,
             (this.ctx.storage.kv.get<number>(DURABLE_PAUSE_RUNS_KEY) ?? 0) + 1
@@ -11826,8 +11837,11 @@ export class ThinkToolsTestAgent extends Think {
     | "attach-then-throw" = "two";
   private _useDurablePauseAction = false;
   private _durablePausePrompts: string[] = [];
-  private _durablePauseApproval: boolean | "predicate-hello" | undefined =
-    undefined;
+  private _durablePauseApproval:
+    | boolean
+    | "predicate-hello"
+    | "slow-predicate"
+    | undefined = undefined;
   private _durablePauseIdempotencyKey: string | null = null;
   private _durablePauseExecCount = 0;
   private _durablePauseExecThrows: boolean | "large" = false;
@@ -12142,13 +12156,16 @@ export class ThinkToolsTestAgent extends Think {
   // ── Durable-pause action test helpers ───────────────────────────
 
   async useDurablePauseActionForTest(options?: {
-    approval?: boolean | "predicate-hello";
+    approval?: boolean | "predicate-hello" | "slow-predicate";
     idempotencyKey?: string;
     execThrows?: boolean | "large";
     largeOutput?: boolean;
     attachReply?: boolean;
+    /** The same name, as an action that asks no one (`kind: "server"`). */
+    ungated?: boolean;
   }): Promise<void> {
     this._useDurablePauseAction = true;
+    this._durablePauseUngated = options?.ungated ?? false;
     this._durablePauseApproval = options?.approval;
     this._durablePauseIdempotencyKey = options?.idempotencyKey ?? null;
     this._durablePauseExecThrows = options?.execThrows ?? false;
@@ -12167,6 +12184,14 @@ export class ThinkToolsTestAgent extends Think {
 
   async waitUntilStableForTest(): Promise<boolean> {
     return this.waitUntilStable({ timeout: 5_000 });
+  }
+
+  private _durablePauseSignalAbortedAtRun: boolean | null = null;
+  private _durablePauseUngated = false;
+
+  /** Whether the action's signal was already aborted when it last ran. */
+  async durablePauseSignalAbortedAtRunForTest(): Promise<boolean | null> {
+    return this._durablePauseSignalAbortedAtRun;
   }
 
   async getDurablePauseExecCount(): Promise<number> {

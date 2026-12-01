@@ -1703,6 +1703,13 @@ export class Think<
         () => migrateLegacyActionRecords(this.ctx.storage, this.tasks),
         "Action records an earlier version stored were not carried forward."
       );
+      // As Think does at the next interaction: the durable pauses a release
+      // had resolved but not yet written into the transcript.
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        () => this.#writeReleasedResolvedPauses(),
+        "Resolved durable pauses an earlier version kept were not written."
+      );
       // As in Think: expired action ledger rows are deleted at start.
       try {
         await this.#sweepActionLedger();
@@ -2454,6 +2461,39 @@ export class Think<
     authorizeAction: (ctx) => this.authorizeAction(ctx),
     recordApprovalDescriptor: (toolCallId, descriptor) =>
       this.#actionDescriptors.set(toolCallId, descriptor),
+    // The stored call was a durable pause, approved before this run: the
+    // kind it was asked as (its stored tool metadata: an action whose
+    // approval is not an AI SDK approval gate), not what the action is now.
+    ranAfterApproval: async (toolCallId) => {
+      // Only the latest stored reply can hold the call this run answers: the
+      // run continues it. One message is read, not the transcript, and a
+      // call there counts only while it waits for this run (approved, no
+      // output yet): a new call that reused an older call's id is not
+      // stored yet, and the older call already has its output.
+      const leaf = (await (await this.#rootHandle()).getLatestLeaf()) as
+        | { role?: string; parts?: unknown[] }
+        | null
+        | undefined;
+      if (leaf?.role !== "assistant") return false;
+      return (leaf.parts ?? []).some((part) => {
+        const record = part as {
+          toolCallId?: unknown;
+          state?: unknown;
+          toolMetadata?: {
+            cfThinkAction?: unknown;
+            cfThinkActionApprovalConfigured?: unknown;
+          };
+          approval?: { approved?: unknown };
+        };
+        return (
+          record.toolCallId === toolCallId &&
+          record.state === "approval-responded" &&
+          record.approval?.approved === true &&
+          record.toolMetadata?.cfThinkAction === true &&
+          record.toolMetadata.cfThinkActionApprovalConfigured === false
+        );
+      });
+    },
     recordReplyAttachment: (requestId, attachment, actionName) => {
       const attachmentType = this.#replyAttachments.record(
         requestId,
@@ -2533,7 +2573,21 @@ export class Think<
         continue;
       }
       const metadata = this.#actionMetadata.get(call.toolName);
-      if (!metadata) continue;
+      if (!metadata) {
+        // No action of that name is offered now (it was removed, or a
+        // fresh isolate never compiled it): the stored call still names
+        // its action through the descriptor it was asked with, so it stays
+        // listed and its approval is answered, as on Think.
+        const stored = await this.#storedActionDescriptor(call.approvalId);
+        if (stored) {
+          out.push({
+            executionId: call.approvalId,
+            source: "action",
+            descriptor: stored
+          });
+        }
+        continue;
+      }
       out.push({
         executionId: call.approvalId,
         source: "action",
@@ -2699,6 +2753,10 @@ export class Think<
         reason: verdict.reason ?? "Rejected by user"
       };
     }
+    // For the `approveExecution` / `rejectExecution` call that settled the
+    // decision in this isolate: it returns the outcome, as Think does, also
+    // when the released reply holds no paused part to write it to.
+    this.#releasedOutcomes.set(runId, output);
     if (kept === undefined) {
       // Kept, and synced, before the transcript write. (An action run
       // through the ledger is also claimed there, so a reset while it ran
@@ -2729,6 +2787,60 @@ export class Think<
     this.tasks.deleteRun(runId);
   }
 
+  /**
+   * Write each durable pause a release had resolved but not written (its
+   * completed decision run keeps `resolvedPause`) into the paused call of
+   * the transcript, once: the action is not run again. The run goes after.
+   */
+  async #writeReleasedResolvedPauses(): Promise<void> {
+    const records = this.tasks.peekList({
+      definition: DECISION_TASK,
+      status: ["completed"],
+      order: "oldest"
+    });
+    if (records.length === 0) return;
+    const handle = await this.#rootHandle();
+    for (const record of records) {
+      const pause = record.metadata?.resolvedPause as
+        | { toolCallId: string; executionId: string; output: unknown }
+        | undefined;
+      if (!pause) continue;
+      // The paused call is the one whose output names this execution (a
+      // provider may reuse a tool-call id across replies), newest first; it
+      // takes the outcome, and the text that described the wait goes, as on
+      // Think.
+      const messages = await this.harness.session().messages();
+      for (let at = messages.length - 1; at >= 0; at--) {
+        const message = messages[at];
+        const toolCallId = executionToolCallIn(
+          message,
+          pause.executionId,
+          true
+        );
+        if (toolCallId === null) continue;
+        const parts = message.parts.map((part) =>
+          "toolCallId" in part && part.toolCallId === toolCallId
+            ? ({
+                ...part,
+                state: "output-available",
+                output: pause.output
+              } as UIMessage["parts"][number])
+            : part
+        );
+        await handle.updateMessage({
+          ...message,
+          parts: dropGenerationAfterToolCall(parts, toolCallId)
+        } as never);
+        break;
+      }
+      this.tasks.deleteRun(record.runId);
+    }
+    await this.#sync();
+  }
+
+  /** A released decision's outcome, until its decide call reads it. */
+  readonly #releasedOutcomes = new Map<string, unknown>();
+
   /** Decide a released Think's parked durable-pause. */
   async #decideReleased(
     executionId: string,
@@ -2750,6 +2862,11 @@ export class Think<
       approved,
       ...(reason !== undefined && { reason })
     });
+    if (this.#releasedOutcomes.has(runId)) {
+      const output = this.#releasedOutcomes.get(runId);
+      this.#releasedOutcomes.delete(runId);
+      return output;
+    }
     // The outcome, read where it was written: the decided tool call.
     for (const message of await this.harness.session().messages()) {
       const part = message.parts.find(
@@ -2946,6 +3063,34 @@ export class Think<
     }
   }
 
+  /**
+   * The descriptor the waiting call with this approval id was asked with:
+   * only that call, still waiting, so an earlier call that reused the id is
+   * never read.
+   */
+  async #storedActionDescriptor(
+    approvalId: string
+  ): Promise<PendingApproval["descriptor"] | undefined> {
+    const messages = await this.harness.session().messages();
+    for (let at = messages.length - 1; at >= 0; at--) {
+      for (const part of messages[at].parts) {
+        const record = part as {
+          state?: unknown;
+          approval?: { id?: unknown; descriptor?: { action?: unknown } };
+        };
+        if (
+          record.state === "approval-requested" &&
+          record.approval?.id === approvalId &&
+          typeof record.approval.descriptor?.action === "string"
+        ) {
+          return record.approval
+            .descriptor as unknown as PendingApproval["descriptor"];
+        }
+      }
+    }
+    return undefined;
+  }
+
   /** The pending approvals that are action calls (not paused executions). */
   async #pendingActionApprovals(
     executionId: string
@@ -3005,14 +3150,40 @@ export class Think<
       };
     }
     const session = this.harness.session();
+    // As on Think: an approval for an action the app no longer offers runs
+    // nothing. The call is refused, so the approval is consumed, and the
+    // caller is told why.
+    const action = pending.descriptor.action;
+    // Every action offered now, gated or not: one whose gate was taken off
+    // but whose name stays is still the app's action.
+    const offered = compileActionTools(
+      await this.getActions(),
+      this.#actionToolHost,
+      new Map()
+    );
+    const removed = approved && !Object.hasOwn(offered, action);
+    const removedError =
+      `Action "${action}" is no longer registered, so the ` +
+      `approved call cannot run. The approval was consumed.`;
     const receipt = await session.submit(
-      {
-        type: "approval",
-        approvalId: executionId,
-        approved,
-        ...(reason !== undefined && { reason })
-      },
-      autoContinue === undefined ? {} : { autoContinue }
+      removed
+        ? {
+            type: "approval",
+            approvalId: executionId,
+            approved: false,
+            reason: removedError
+          }
+        : {
+            type: "approval",
+            approvalId: executionId,
+            approved,
+            ...(reason !== undefined && { reason })
+          },
+      removed
+        ? { autoContinue: false }
+        : autoContinue === undefined
+          ? {}
+          : { autoContinue }
     );
     // Recorded, so the call is never listed again. A decision stopped
     // before this point leaves the call pending with its descriptor.
@@ -3032,6 +3203,8 @@ export class Think<
             : (result.reason ?? result.status)
       };
     }
+    if (removed)
+      return { status: "error", executionId, action, error: removedError };
     // As on Think: the action's outcome, or the rejection. Read from the
     // call's final state, not from this decision: when two decisions race,
     // the one the harness applied is what happened.
