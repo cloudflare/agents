@@ -2978,13 +2978,28 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   parts: context.partialParts
                 } as UIMessage)
               : undefined;
-          const decision = await this.#extensions.hook("onRecovery", {
+          // A stop while the host decides is not held up by the decision:
+          // a hook does not watch the turn's signal, and the stopped turn
+          // asks the model nothing whatever it would have answered.
+          let stopped!: () => void;
+          const stop = new Promise<undefined>((resolve) => {
+            stopped = () => resolve(undefined);
+          });
+          if (run.signal.aborted) stopped();
+          else run.signal.addEventListener("abort", stopped, { once: true });
+          const asked = this.#extensions.hook("onRecovery", {
             session,
             operationId,
             attempt: context.attempt,
             partial,
             recoveryData: context.recoveryData
           });
+          // What a hook let go of throws later is its own.
+          void asked.catch(() => undefined);
+          const decision = await Promise.race([asked, stop]).finally(() =>
+            run.signal.removeEventListener("abort", stopped)
+          );
+          if (run.signal.aborted) return undefined;
           // What was streamed is dropped: the reply is not rebuilt from it.
           // An options object is the definition's own answer, as given.
           if (decision === "abandon") {
