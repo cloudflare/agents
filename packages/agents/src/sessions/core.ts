@@ -124,7 +124,7 @@ const RECENT_MESSAGE_OVERHEAD_BYTES = 1024;
  * bytes on a deployment, a prompt the object could not build without
  * being reset.
  */
-const RECENT_MESSAGE_LIMIT = 10_001;
+export const RECENT_MESSAGE_LIMIT = 10_001;
 
 /**
  * What one `compact()` round hands the compaction function at most: the

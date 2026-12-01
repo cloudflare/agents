@@ -11,6 +11,7 @@
  * whether the cache covers the whole active path.
  */
 
+import { RECENT_MESSAGE_LIMIT } from "agents/internal";
 import type { UIMessage } from "ai";
 
 const encoder = new TextEncoder();
@@ -136,6 +137,18 @@ export class ThinkTranscriptCache {
    * the budget plus that eighth.
    */
   async refreshIfNeeded(): Promise<void> {
+    // A budgeted read returns at most `RECENT_MESSAGE_LIMIT` messages, so
+    // a view that outgrew it by an eighth re-windows too: short messages
+    // never reach the byte allowance, and a restart would hold fewer.
+    const budget = this.#host.budget();
+    if (
+      Number.isFinite(budget) &&
+      budget > 0 &&
+      this.messages.length > RECENT_MESSAGE_LIMIT + RECENT_MESSAGE_LIMIT / 8
+    ) {
+      await this.sync();
+      return;
+    }
     if (this.coversActivePath) return;
     if (
       this.#windowCurrent &&

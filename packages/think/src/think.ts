@@ -5167,12 +5167,15 @@ import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
     // Queued once per submission: a repeated report (a reset cut the user
     // hook below short) must not queue an event the workflow already got.
     const progress = submissionProgress(record);
+    // Marked once the event's delivery is accepted, not before: an accept
+    // that fails leaves the next report to send it.
     if (
       isTerminalSubmissionStatus(inspection.status) &&
-      !progress.workflowNotified &&
-      sendWorkflowNotification(this.tasks, inspection, record.result)
+      !progress.workflowNotified
     ) {
-      this._updateSubmissionProgress(submissionId, { workflowNotified: true });
+      sendWorkflowNotification(this.tasks, inspection, record.result, () =>
+        this._updateSubmissionProgress(submissionId, { workflowNotified: true })
+      );
     }
     this._emit("submission:status", {
       submissionId: inspection.submissionId,

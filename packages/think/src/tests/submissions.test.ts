@@ -306,6 +306,7 @@ type ThinkSubmissionTestStub = {
     latestUserMessageId: string;
     chunks: Array<Record<string, unknown>>;
   }): Promise<{ scheduledContinueCount: number; scheduledRetryCount: number }>;
+  refuseNextTaskRunForTest(): Promise<void>;
   insertSubmissionForTest(options: {
     submissionId: string;
     status?: ThinkSubmissionStatus;
@@ -2279,6 +2280,36 @@ describe("Think durable submissions", () => {
         }
       })
     );
+  });
+
+  it("queues a submission's workflow event on a later report when its first accept failed", async () => {
+    const agent = await freshAgent();
+    await agent.insertSubmissionForTest({
+      submissionId: "sub-workflow-refused",
+      metadata: {
+        [workflowPromptMetadataKey]: {
+          workflow: {
+            name: "TEST_WORKFLOW",
+            id: "workflow-refused",
+            stepName: "draft-report",
+            eventType: "think-prompt-refused"
+          }
+        }
+      }
+    });
+    // The event's delivery is refused when the submission ends.
+    await agent.refuseNextTaskRunForTest();
+    await agent.cancelSubmissionForTest("sub-workflow-refused", "stop");
+    await agent.drainWorkflowNotificationsForTest();
+    const events = async () =>
+      (await agent.getWorkflowEventsForTest()).filter(
+        (entry) => entry.workflowId === "workflow-refused"
+      );
+    expect(await events()).toHaveLength(0);
+    // The report runs again: the event was never accepted, so it is sent.
+    await agent.repeatSubmissionReportForTest("sub-workflow-refused");
+    await agent.drainWorkflowNotificationsForTest();
+    expect(await events()).toHaveLength(1);
   });
 
   it("queues a submission's workflow event once, even when its terminal report repeats", async () => {

@@ -15121,6 +15121,18 @@ export class ThinkProgrammaticTestAgent extends Think {
     return this.listSubmissions(options);
   }
 
+  /** The next run Tasks is asked to start (a delivery's accept) is refused. */
+  async refuseNextTaskRunForTest(): Promise<void> {
+    const tasks = this.tasks as unknown as {
+      run(...args: unknown[]): Promise<unknown>;
+    };
+    const run = tasks.run;
+    tasks.run = async () => {
+      tasks.run = run;
+      throw new Error("storage refused the write");
+    };
+  }
+
   async cancelSubmissionForTest(
     submissionId: string,
     reason?: string

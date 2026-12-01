@@ -5391,13 +5391,18 @@ export class Think<
           | { workflowNotified?: boolean }
           | undefined
       )?.workflowNotified;
-      if (
-        told !== true &&
-        sendWorkflowNotification(this.tasks, inspection, final?.output?.value)
-      ) {
-        this.tasks.patchMetadata(submissionId, SUBMISSION_PROGRESS_KEY, {
-          workflowNotified: true
-        });
+      // Marked once the event's delivery is accepted, not before: an
+      // accept that fails leaves the next report to send it.
+      if (told !== true) {
+        sendWorkflowNotification(
+          this.tasks,
+          inspection,
+          final?.output?.value,
+          () =>
+            this.tasks.patchMetadata(submissionId, SUBMISSION_PROGRESS_KEY, {
+              workflowNotified: true
+            })
+        );
       }
     }
     this._emit("submission:status", {
