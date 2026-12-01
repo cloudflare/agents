@@ -1855,6 +1855,61 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("under merge, a question the transcript already holds is not joined into the new one", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const lane = { ...instance.lane, arrival: "merge" as const };
+      const finish = await holdFirstTurn(instance, lane);
+      // Each request carries the tab's whole list. Its copy of the first
+      // question is not the stored one byte for byte.
+      const [first] = await instance.sessions.session("s1").getHistory();
+      const firstText = JSON.stringify(first.parts);
+      const request = (id: string, ...asked: [string, string][]) =>
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id,
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                { ...first, metadata: { seenByTab: true } },
+                ...asked.map(([messageId, text]) => ({
+                  id: messageId,
+                  role: "user",
+                  parts: [{ type: "text", text }]
+                }))
+              ]
+            })
+          }
+        });
+      await chatDispatch(
+        instance.deps,
+        lane,
+        tab,
+        request("r2", ["u2", "two"])
+      );
+      await chatDispatch(
+        instance.deps,
+        lane,
+        tab,
+        request("r3", ["u2", "two"], ["u3", "three"])
+      );
+      await finish();
+      await instance.resultFor("r3");
+      const history = await instance.sessions.session("s1").getHistory();
+      expect(history.filter((m) => m.role === "user").map((m) => m.id)).toEqual(
+        [first.id, "u3"]
+      );
+      expect(
+        JSON.stringify(history.find((m) => m.id === first.id)?.parts)
+      ).toBe(firstText);
+      expect(history.find((m) => m.id === "u3")?.parts).toEqual([
+        { type: "text", text: "two\n\nthree" }
+      ]);
+    });
+  });
+
   it("under debounce, a burst of messages is answered by its last turn", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

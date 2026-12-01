@@ -133,26 +133,25 @@ export async function submitTurn(
       }
     }
   }
+  // Messages the transcript already holds that the tab sent back changed:
+  // they are stored again as themselves, never as part of a new question.
+  const edited = new Set<(typeof fresh)[number]>();
   for (const message of input.messages ?? []) {
     const stored = await session.getMessage(message.id);
     if (!stored || JSON.stringify(stored) !== JSON.stringify(message)) {
       fresh.push(message);
+      if (stored) edited.add(message);
     }
   }
   // `merge` joins the queued questions into one message, which keeps the
-  // newest one's id (as the hosts' merge does).
-  if (
-    arrival === "merge" &&
-    fresh.filter((m) => m.role === "user").length > 1
-  ) {
-    const users = fresh.filter((m) => m.role === "user");
-    const merged = mergeUserMessages(users);
-    fresh.splice(
-      0,
-      fresh.length,
-      ...fresh.filter((m) => m.role !== "user"),
-      merged
-    );
+  // newest one's id (as the hosts' merge does). Only questions the
+  // transcript does not hold yet are joined: one it holds was asked, and
+  // perhaps answered, before.
+  const asked = (m: (typeof fresh)[number]) =>
+    m.role === "user" && !edited.has(m);
+  if (arrival === "merge" && fresh.filter(asked).length > 1) {
+    const merged = mergeUserMessages(fresh.filter(asked));
+    fresh.splice(0, fresh.length, ...fresh.filter((m) => !asked(m)), merged);
   }
   const { messages: _messages, ...rest } = input;
   const given: ChatTurnInput = fresh.length
