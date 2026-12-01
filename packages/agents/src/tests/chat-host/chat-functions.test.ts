@@ -1855,6 +1855,48 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("under merge, a host that keeps each question stores them as messages of their own, answered by one turn", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const lane = {
+        ...instance.lane,
+        arrival: "merge" as const,
+        merged: "each" as const
+      };
+      const finish = await holdFirstTurn(instance, lane);
+      await chatDispatch(
+        instance.deps,
+        lane,
+        tab,
+        chatRequestWith("r2", "u2", "two")
+      );
+      await chatDispatch(
+        instance.deps,
+        lane,
+        tab,
+        chatRequestWith("r3", "u3", "three")
+      );
+      await finish();
+      await instance.resultFor("r3");
+      // One turn for the two questions that arrived while the first ran.
+      expect(instance.calls.map((c) => c.requestId)).toEqual(["r1", "r3"]);
+      const users = (await instance.sessions.session("s1").getHistory()).filter(
+        (m) => m.role === "user"
+      );
+      expect(users.map((m) => m.id)).toEqual(["u1", "u2", "u3"]);
+      expect(users.map((m) => m.parts)).toEqual([
+        [{ type: "text", text: "one" }],
+        [{ type: "text", text: "two" }],
+        [{ type: "text", text: "three" }]
+      ]);
+      // The turn's model call sees both.
+      expect(instance.calls[1].messages.map((m) => m.id)).toEqual(
+        expect.arrayContaining(["u2", "u3"])
+      );
+    });
+  });
+
   it("under merge, a question the transcript already holds is not joined into the new one", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

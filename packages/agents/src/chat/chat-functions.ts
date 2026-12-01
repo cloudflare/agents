@@ -57,6 +57,13 @@ export interface ChatLane {
   readonly lane: string;
   /** How a new message that arrives while turns wait or run joins them. */
   readonly arrival?: ChatArrival;
+  /**
+   * What `"merge"` stores for the questions one turn answers together:
+   * `"one"` (the default) joins them into one user message, which keeps the
+   * newest one's id; `"each"` keeps every question as a message of its own.
+   * Each host passes the shape its docs state.
+   */
+  readonly merged?: "one" | "each";
 }
 
 /**
@@ -149,7 +156,11 @@ export async function submitTurn(
   // perhaps answered, before.
   const asked = (m: (typeof fresh)[number]) =>
     m.role === "user" && !edited.has(m);
-  if (arrival === "merge" && fresh.filter(asked).length > 1) {
+  if (
+    arrival === "merge" &&
+    lane.merged !== "each" &&
+    fresh.filter(asked).length > 1
+  ) {
     const merged = mergeUserMessages(fresh.filter(asked));
     fresh.splice(0, fresh.length, ...fresh.filter((m) => !asked(m)), merged);
   }
