@@ -449,6 +449,29 @@ function decodePaymentToken(token: string): string {
   }
 }
 
+// Default stablecoins of @x402/evm before 2.23 (`DEFAULT_STABLECOINS` in
+// 2.17), for versions that do not export the table. See `withX402Client`.
+const LEGACY_EVM_DEFAULT_STABLECOINS: Record<string, { address: string }> = {
+  "eip155:8453": { address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" },
+  "eip155:84532": { address: "0x036CbD53842c5426634e7929541eC2318f3dCF7e" },
+  "eip155:4326": { address: "0xFAfDdbb3FC7688494971a79cc65DCa3EF82079E7" },
+  "eip155:143": { address: "0x754704Bc059F8C67012fEd69BC8A327a5aafb603" },
+  "eip155:988": { address: "0x779Ded0c9e1022225f8E0630b35a9b54bE713736" },
+  "eip155:2201": { address: "0x78Cf24370174180738C5B8E352B6D14c83a6c9A9" },
+  "eip155:137": { address: "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359" },
+  "eip155:42161": { address: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831" },
+  "eip155:421614": { address: "0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d" },
+  "eip155:31612": { address: "0xdD468A1DDc392dcdbEf6db6e34E89AA338F9F186" },
+  "eip155:31611": { address: "0x118917a40FAF1CD7a13dB0Ef56C86De7973Ac503" },
+  "eip155:723487": { address: "0x33ad9e4BD16B69B5BFdED37D8B5D9fF9aba014Fb" },
+  "eip155:72344": { address: "0x33ad9e4BD16B69B5BFdED37D8B5D9fF9aba014Fb" },
+  "eip155:36900": { address: "0x9cb8142aEBBcdc60AF7c97Af897A67A8f3CA71C2" },
+  "eip155:190415": { address: "0x401eCb1D350407f13ba348573E5630B83638E30D" },
+  "eip155:181228": { address: "0x401eCb1D350407f13ba348573E5630B83638E30D" },
+  "eip155:50": { address: "0xfA2958CB79b0491CC627c1557F441eF849Ca8eb1" },
+  "eip155:51": { address: "0xb5AB69F7bBada22B28e79C8FFAECe55eF1c771D4" }
+};
+
 class PaymentCapError extends Error {}
 // Thrown when the selected requirement cannot be cap-checked; the caller
 // returns the server's original 402 result, as before the hook existed.
@@ -473,14 +496,18 @@ export function withX402Client<T extends CompatibleMcpClient>(
   // different tokens. Older versions lack the method.
   // The allowlist asks the EVM scheme for its default assets, which
   // @x402/evm before 2.23 cannot answer, so it would reject every offer.
-  // List those versions' default stablecoins explicitly; newer versions no
-  // longer export the table and answer the lookup themselves.
-  const legacyDefaults =
-    (
+  // List the default stablecoins explicitly: the table @x402/evm exports in
+  // some versions (2.17 does), plus a copy of it for older versions such as
+  // 2.10 that keep it private.
+  // Newer versions no longer export the table and answer the lookup themselves.
+  const legacyDefaults = {
+    ...LEGACY_EVM_DEFAULT_STABLECOINS,
+    ...(
       x402Evm as {
         DEFAULT_STABLECOINS?: Record<string, { address: string }>;
       }
-    ).DEFAULT_STABLECOINS ?? {};
+    ).DEFAULT_STABLECOINS
+  };
   (
     paymentClient as {
       setSpendControls?: (controls: {
