@@ -3,7 +3,7 @@ import type { FiberRecoveryResult } from "agents";
 import { getAgentByName } from "agents";
 import { Chat } from "chat";
 import type { Adapter } from "chat";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   chatSdkMessenger,
   defaultChatSdkEvent,
@@ -1236,6 +1236,29 @@ describe("think messengers core", () => {
       expect(calls.at(-1)?.content).toBe("Got it");
     });
 
+    it("answers a webhook its platform sent twice once", async () => {
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        "twice-sent"
+      );
+      for (let i = 0; i < 2; i++) {
+        const response = await agent.fetch(
+          "https://example.com/messengers/fake/webhook",
+          {
+            body: JSON.stringify({
+              id: "d1",
+              text: "hello",
+              threadId: "fake:dm"
+            }),
+            method: "POST"
+          }
+        );
+        await response.text();
+      }
+      expect(await agent.getRecorded("prompt")).toEqual(["hello"]);
+      expect(await agent.getPostThreadsForTest()).toEqual(["fake:dm"]);
+    });
+
     it("posts each reply only to the thread that asked", async () => {
       const agent = await getAgentByName(
         env.ThinkMessengerDeliveryTestAgent,
@@ -1453,6 +1476,79 @@ describe("think messengers core", () => {
       ).toEqual(["one", "three"]);
     });
 
+    /** Seed a reply think@0.24.0 kept, restart, and wait for `expected`. */
+    async function afterRestart(
+      name: string,
+      reply: Record<string, unknown>,
+      expected: string[],
+      failPost?: string
+    ): Promise<string[]> {
+      const agent = () =>
+        getAgentByName(env.ThinkMessengerDeliveryTestAgent, name);
+      await (await agent()).seedReleasedRecoveryForTest(reply, failPost);
+      await (await agent()).restartForTest().catch(() => undefined);
+      // A reset stub stays broken: each call takes a new one.
+      const deadline = Date.now() + 20_000;
+      let posted: string[] = [];
+      while (Date.now() < deadline) {
+        posted = ((await (await agent()).getAdapterCalls()) ?? []).map(
+          (call) => call.content
+        );
+        if (posted.length >= expected.length) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return posted;
+    }
+
+    it("apologizes after a restart for a reply think@0.24.0 left unsettled", async () => {
+      expect(
+        await afterRestart(
+          `orphan-restart-${crypto.randomUUID()}`,
+          { threadId: "fake:dm-orphan" },
+          [INTERRUPTED_MESSENGER_RESPONSE]
+        )
+      ).toEqual([INTERRUPTED_MESSENGER_RESPONSE]);
+    });
+
+    it("posts the rest of a reply think@0.24.0 settled, from its cursor, after a restart", async () => {
+      expect(
+        await afterRestart(
+          `split-restart-${crypto.randomUUID()}`,
+          { outcome: "completed", text: "one|two|three", posted: 1 },
+          ["two", "three"]
+        )
+      ).toEqual(["two", "three"]);
+    });
+
+    it("apologizes for a reply think@0.24.0 held when its recovery job runs after a restart", async () => {
+      const name = `orphan-job-${crypto.randomUUID()}`;
+      const agent = () =>
+        getAgentByName(env.ThinkMessengerDeliveryTestAgent, name);
+      await (await agent()).seedReleasedRecoveryJobForTest();
+      await (await agent()).restartForTest().catch(() => undefined);
+      let posted: string[] = [];
+      const deadline = Date.now() + 20_000;
+      while (Date.now() < deadline) {
+        posted = (await (await agent()).getAdapterCalls()).map(
+          (call) => call.content
+        );
+        if (posted.length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(posted).toEqual([INTERRUPTED_MESSENGER_RESPONSE]);
+    }, 30_000);
+
+    it("never posts again a part of a reply think@0.24.0 settled that was rejected", async () => {
+      expect(
+        await afterRestart(
+          `split-reject-${crypto.randomUUID()}`,
+          { outcome: "completed", text: "one|two|three" },
+          ["one", "three"],
+          "two"
+        )
+      ).toEqual(["one", "three"]);
+    }, 30_000);
+
     it("posts each chunk once when overlapping deliveries share a recovered reply", async () => {
       const agent = await getAgentByName(
         env.ThinkMessengerDeliveryTestAgent,
@@ -1484,6 +1580,63 @@ describe("think messengers core", () => {
       return agent;
     }
 
+    it('answers each thread in its own conversation (conversation: "thread")', async () => {
+      const name = `threads-${crypto.randomUUID()}`;
+      await sendBurst(name, [
+        { id: "a1", text: "alpha one", threadId: "fake:dm-a" }
+      ]);
+      await sendBurst(name, [
+        { id: "b1", text: "beta one", threadId: "fake:dm-b" }
+      ]);
+      const agent = await sendBurst(name, [
+        { id: "a2", text: "alpha two", threadId: "fake:dm-a" }
+      ]);
+
+      // Each thread is its own sub-agent, named for the thread, as on Think;
+      // the root answers none of them itself.
+      expect(await agent.getRecorded("prompt")).toEqual([]);
+      expect(
+        await agent.getThreadRecordedForTest(
+          "messenger:fake:fake:dm-a",
+          "prompt"
+        )
+      ).toEqual(["alpha one", "alpha two"]);
+      expect(
+        await agent.getThreadRecordedForTest(
+          "messenger:fake:fake:dm-b",
+          "prompt"
+        )
+      ).toEqual(["beta one"]);
+      // A thread's second turn sees its own history and not the other's.
+      expect(
+        (
+          await agent.getThreadRecordedForTest(
+            "messenger:fake:fake:dm-a",
+            "history"
+          )
+        ).at(-1)
+      ).toBe("alpha one|alpha two");
+    });
+
+    it("answers a resolver's target of a class with no messengers, and posts its reply from here", async () => {
+      const agent = await sendBurst(`other-thread-${crypto.randomUUID()}`, [
+        { id: "o1", text: "hello other", threadId: "fake:dm-other" }
+      ]);
+
+      expect(
+        await agent.getOtherThreadRecordedForTest("other:fake:dm-other")
+      ).toEqual(["hello other"]);
+      expect(await agent.getRecorded("prompt")).toEqual([]);
+      // The reply reaches the thread once, through this agent's messenger.
+      const posted = (await agent.getAdapterCalls()).map(
+        (call) => call.content
+      );
+      expect(posted.at(-1)).toBe("Other reply");
+      expect(new Set(await agent.getPostThreadsForTest())).toEqual(
+        new Set(["fake:dm-other"])
+      );
+    });
+
     it("answers a direct-message burst once, with every line in order", async () => {
       const agent = await sendBurst("burst-dm", [
         { id: "b1", text: "summarize the thread", threadId: "fake:dm-burst" },
@@ -1512,6 +1665,85 @@ describe("think messengers core", () => {
         "summarize the thread"
       ]);
       expect(await agent.getRecorded("post")).toHaveLength(prompts.length);
+    });
+
+    it("answers a messenger declared in configureChannels()", async () => {
+      const agent = await sendBurst(`configured-${crypto.randomUUID()}`, [
+        { id: "c1", text: "hello", threadId: "fake:dm" }
+      ]);
+      expect(await agent.getRecorded("prompt")).toEqual(["hello"]);
+      expect(
+        (await agent.getAdapterCalls()).map((call) => call.content).at(-1)
+      ).toBe("Got it");
+    });
+
+    it("starts with an async configureChannels() that reads a private field", async () => {
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        `async-config-${crypto.randomUUID()}`
+      );
+      await expect(agent.getAdapterCalls()).resolves.toEqual([]);
+    });
+
+    it("gives a messenger's turn its thread as the messenger context", async () => {
+      const agent = await sendBurst(`context-${crypto.randomUUID()}`, [
+        { id: "t1", text: "hello", threadId: "fake:dm-context" }
+      ]);
+      expect(await agent.getTurnThreadsForTest()).toEqual(["fake:dm-context"]);
+    });
+
+    it("gives a messenger turn's channel context and response hook its thread", async () => {
+      const agent = await sendBurst(`context-hooks-${crypto.randomUUID()}`, [
+        { id: "h1", text: "hello", threadId: "fake:dm-hooks" }
+      ]);
+      expect(await agent.getContextThreadsForTest()).toEqual({
+        channel: ["fake:dm-hooks"],
+        response: ["fake:dm-hooks"]
+      });
+    });
+
+    it("posts a response hook's notice to the turn's thread", async () => {
+      const agent = await sendBurst(`notice-hook-${crypto.randomUUID()}`, [
+        { id: "n1", text: "hello", threadId: "fake:dm-notice" }
+      ]);
+      await vi.waitFor(
+        async () =>
+          expect(await agent.getAdapterCalls()).toContainEqual({
+            kind: "post",
+            content: "hook notice"
+          }),
+        { timeout: 5000, interval: 20 }
+      );
+      expect(new Set(await agent.getPostThreadsForTest())).toEqual(
+        new Set(["fake:dm-notice"])
+      );
+    });
+
+    it("posts a tool's notice to the turn's thread", async () => {
+      const agent = await sendBurst(`notice-tool-${crypto.randomUUID()}`, [
+        { id: "n1", text: "hello", threadId: "fake:dm-tool" }
+      ]);
+      await vi.waitFor(
+        async () =>
+          expect(
+            (await agent.getAdapterCalls()).map((call) => call.content)
+          ).toContain("Got it"),
+        { timeout: 5000, interval: 20 }
+      );
+      expect(await agent.getAdapterCalls()).toContainEqual({
+        kind: "post",
+        content: "tool notice"
+      });
+      expect(new Set(await agent.getPostThreadsForTest())).toEqual(
+        new Set(["fake:dm-tool"])
+      );
+    });
+
+    it("runs a messenger's turn on its channel", async () => {
+      const agent = await sendBurst(`channel-${crypto.randomUUID()}`, [
+        { id: "m1", text: "hello", threadId: "fake:dm" }
+      ]);
+      expect(await agent.getTurnChannelsForTest()).toEqual(["fake"]);
     });
 
     it("labels a group speaker with the messenger's channelSpeakerLabel", async () => {
@@ -1636,13 +1868,19 @@ describe("think messengers core", () => {
         `slow-dm-${crypto.randomUUID()}`
       );
       const first = send("l1", "first");
-      for (let i = 0; i < 100; i++) {
-        if ((await agent.getModelLog()).length > 0) break;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      // Past the 1s lock TTL, while the first turn's model call is held.
-      // This waits out the lock's own timer; the turn cannot end meanwhile.
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await vi.waitFor(
+        async () =>
+          expect((await agent.getModelLog()).length).toBeGreaterThan(0),
+        { timeout: 5000, interval: 50 }
+      );
+      // Past the lock's TTL while the first turn's model call is held: the
+      // heartbeat extends the lock every third of its TTL, so four
+      // extensions mean it has been held longer than the TTL itself.
+      await vi.waitFor(
+        async () =>
+          expect(await agent.lockExtensionsForTest()).toBeGreaterThanOrEqual(4),
+        { timeout: 20_000, interval: 50 }
+      );
       await send("l2", "second");
       // Queued behind the running turn, not handled under a lock of its own.
       expect(await agent.queueDepthForTest(threadId)).toBe(1);
@@ -1752,6 +1990,60 @@ describe("think messengers core", () => {
       ).toBeGreaterThan(1);
     }, 30_000);
 
+    // Successor of think-session's "keeps a messenger reply pending while
+    // the platform re-runs recovery": the recovery attempt for a reply a
+    // reset cut is itself cut by a reset while onChatRecovery runs; the reply
+    // stays pending (nothing failed is posted) and is answered once.
+    it("answers a webhook reply once when a reset also cuts its recovery", async () => {
+      const name = `reset-${crypto.randomUUID()}`;
+      // A reset stub stays broken: each call takes a new one.
+      const agent = () =>
+        getAgentByName(env.ThinkMessengerDeliveryTestAgent, name);
+      await (await agent()).holdRecoveryOnceForTest();
+      await (
+        await agent()
+      )
+        .fetch("https://example.com/messengers/fake/webhook", {
+          body: JSON.stringify({
+            id: "p1",
+            text: "hello",
+            threadId: "fake:dm"
+          }),
+          method: "POST"
+        })
+        .catch(() => undefined);
+      // The first reset (mid-reply) is the agent's own; its recovery holds.
+      const heldBy = Date.now() + 20_000;
+      while (
+        !(await (await agent()).recoveryHeldForTest().catch(() => false))
+      ) {
+        if (Date.now() > heldBy) throw new Error("recovery never held");
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      // The platform cuts the recovery attempt.
+      await (await agent()).resetIsolateForTest().catch(() => undefined);
+
+      let posted: Array<{ kind: string; content: string }> = [];
+      let open = 1;
+      const deadline = Date.now() + 20_000;
+      while (Date.now() < deadline) {
+        const stub = await agent();
+        open = await stub.openReplyRunsForTest().catch(() => 1);
+        posted = await stub.getAdapterCalls().catch(() => []);
+        if (open === 0 && posted.length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      expect(open).toBe(0);
+      // Read again after the barrier: what was posted is all there is.
+      posted = await (await agent()).getAdapterCalls();
+      // Nothing failed was posted: one message, edited as the answer
+      // streamed.
+      expect(posted).toEqual([
+        { kind: "post", content: "Got" },
+        { kind: "edit", content: "Got it" }
+      ]);
+    }, 45_000);
+
     it("finds the private Chat SDK queue methods the recovery drain relies on", () => {
       // The drain feature-checks these at runtime and silently skips when a
       // `chat` release drops or renames them; this fails the upgrade instead.
@@ -1825,6 +2117,36 @@ describe("think messengers core", () => {
         { kind: "edit", content: "Got it" }
       ]);
       expect(await agent.replyRowsHoldForTest("42 Main Street")).toBe(false);
+    });
+
+    it("keeps no message text in a delivery once the reply is answered", async () => {
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        `private-delivery-${crypto.randomUUID()}`
+      );
+      const response = await agent.fetch(
+        "https://example.com/messengers/fake/webhook",
+        {
+          body: JSON.stringify({
+            id: "p2",
+            text: "my address is 42 Main Street",
+            threadId: "fake:dm-private"
+          }),
+          method: "POST"
+        }
+      );
+      await response.text();
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        const asked = (await agent.getRecorded("prompt")).length > 0;
+        if (asked && (await agent.openReplyRunsForTest()) === 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(await agent.getAdapterCalls()).toEqual([
+        { kind: "post", content: "Got" },
+        { kind: "edit", content: "Got it" }
+      ]);
+      expect(await agent.deliveryRowsHoldForTest("42 Main Street")).toBe(false);
     });
 
     it("answers a repeated reply id once, after the first was answered", async () => {
@@ -1906,6 +2228,40 @@ describe("think messengers core", () => {
       }
       expect(prompts).toEqual(["follow up"]);
     });
+
+    it("answers a message queued behind a reply a reset cut off", async () => {
+      const name = `queue-slowreset-${crypto.randomUUID()}`;
+      // A reset stub stays broken: each call takes a new one.
+      const agent = () =>
+        getAgentByName(env.ThinkMessengerDeliveryTestAgent, name);
+      const send = async (id: string, text: string) =>
+        (await agent())
+          .fetch("https://example.com/messengers/fake/webhook", {
+            body: JSON.stringify({ id, text, threadId: "fake:dm" }),
+            method: "POST"
+          })
+          .catch(() => undefined);
+      const first = send("q1", "hello");
+      // The first reply holds its model call; the second message queues.
+      let prompts: string[] = [];
+      for (let i = 0; i < 100 && prompts.length === 0; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        prompts = await (await agent()).getRecorded("prompt");
+      }
+      expect(prompts).toEqual(["hello"]);
+      await send("q2", "follow up");
+      // Released, the first reply's turn resets mid-reply.
+      await (await agent()).releaseSlowModelForTest();
+      await first;
+      // Drained once the cut-off reply's thread lock expires (30 s).
+      const deadline = Date.now() + 45_000;
+      while (Date.now() < deadline) {
+        prompts = await (await agent()).getRecorded("prompt");
+        if (prompts.includes("follow up")) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(prompts).toContain("follow up");
+    }, 60_000);
   });
 
   it("separates text segments across tool-call boundaries (#1841)", async () => {
@@ -2020,155 +2376,6 @@ describe("think messengers core", () => {
     // The one-shot delivery is checkpointed completed (recovery owns the WS
     // answer; this surface won't receive it).
     expect(stages).toContain("completed");
-  });
-
-  describe("typing indicator (#2324)", () => {
-    // A fake clock: the refresh interval, the model's delay and the checks
-    // after the turn all move only when the test advances time.
-    beforeEach(() => {
-      vi.useFakeTimers();
-    });
-    afterEach(() => {
-      vi.useRealTimers();
-    });
-    const sleep = (ms: number) =>
-      new Promise((resolve) => setTimeout(resolve, ms));
-    /** Run the delivery to its end on the fake clock. */
-    async function settle<T>(delivered: Promise<T>): Promise<T> {
-      let done = false;
-      void delivered.then(
-        () => (done = true),
-        () => (done = true)
-      );
-      for (let i = 0; i < 1000 && !done; i++) {
-        await vi.advanceTimersByTimeAsync(5);
-      }
-      if (!done) throw new Error("the delivery never ended on the fake clock");
-      return delivered;
-    }
-
-    function deliver(
-      startTyping: () => Promise<void>,
-      chat: (callback: TextStreamCallback) => Promise<void> = async (
-        callback
-      ) => {
-        await sleep(60);
-        callback.onEvent(JSON.stringify({ type: "text-delta", delta: "hi" }));
-      },
-      log: string[] = []
-    ) {
-      const posts: string[] = [];
-      const delivered = deliverMessengerReply({
-        event: baseEvent,
-        policy: { typingRefreshMs: 10 },
-        surface: {
-          async post(message) {
-            log.push("post");
-            if (isAsyncIterable(message)) {
-              posts.push(...(await collectText(message)));
-              return;
-            }
-            posts.push(
-              typeof message === "string" ? message : message.markdown
-            );
-          },
-          startTyping
-        },
-        target: {
-          cancelChat() {
-            return Promise.resolve(false);
-          },
-          chat: (_message, callback) =>
-            chat(callback as unknown as TextStreamCallback)
-        }
-      });
-      return { delivered, posts };
-    }
-
-    it("still runs the turn when the typing indicator fails", async () => {
-      const { delivered, posts } = deliver(() =>
-        Promise.reject(new Error("typing unavailable"))
-      );
-      await settle(delivered);
-
-      expect(posts).toEqual(["hi"]);
-    });
-
-    it("refreshes until the first text, then stops", async () => {
-      let typing = 0;
-      const { delivered } = deliver(() => {
-        typing++;
-        return Promise.resolve();
-      });
-      await settle(delivered);
-      const afterTurn = typing;
-      await vi.advanceTimersByTimeAsync(50);
-
-      expect(afterTurn).toBeGreaterThan(1);
-      expect(typing).toBe(afterTurn);
-    });
-
-    it("stops refreshing when the turn fails", async () => {
-      let typing = 0;
-      const { delivered, posts } = deliver(
-        () => {
-          typing++;
-          return Promise.resolve();
-        },
-        async () => {
-          await sleep(30);
-          throw new Error("model failed");
-        }
-      );
-      await settle(delivered);
-      const afterTurn = typing;
-      await vi.advanceTimersByTimeAsync(50);
-
-      expect(typing).toBe(afterTurn);
-      expect(posts).toEqual([ERROR_MESSENGER_RESPONSE]);
-    });
-
-    it("never overlaps slow typing requests or lets one land after the first post", async () => {
-      const log: string[] = [];
-      let inFlight = 0;
-      let maxInFlight = 0;
-      const { delivered, posts } = deliver(
-        async () => {
-          inFlight++;
-          maxInFlight = Math.max(maxInFlight, inFlight);
-          log.push("typing:start");
-          await sleep(25);
-          log.push("typing:end");
-          inFlight--;
-        },
-        undefined,
-        log
-      );
-      await settle(delivered);
-      await vi.advanceTimersByTimeAsync(50);
-
-      expect(posts).toEqual(["hi"]);
-      expect(maxInFlight).toBe(1);
-      const firstPost = log.indexOf("post");
-      expect(firstPost).toBeGreaterThan(0);
-      expect(log.slice(firstPost).filter((e) => e !== "post")).toEqual([]);
-    });
-
-    it.each(["first", "refresh"] as const)(
-      "still posts the reply when the %s typing request never settles",
-      async (stalled) => {
-        let calls = 0;
-        const { delivered, posts } = deliver(() => {
-          calls++;
-          return stalled === "first" || calls > 1
-            ? new Promise<void>(() => {})
-            : Promise.resolve();
-        });
-        await settle(delivered);
-
-        expect(posts).toEqual(["hi"]);
-      }
-    );
   });
 
   it("posts only the apology, never an empty stream, when an interrupted turn has no text", async () => {

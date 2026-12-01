@@ -17,9 +17,15 @@ import { agentTool } from "agents/agent-tools";
 import { createAI } from "agents/models/ai-sdk";
 import { genericObservability } from "agents/observability";
 import type { Observability } from "agents/observability";
-import { tool } from "ai";
-import type { ToolSet, UIMessage } from "ai";
+import { tool, wrapLanguageModel } from "ai";
+import type {
+  LanguageModel,
+  LanguageModelMiddleware,
+  ToolSet,
+  UIMessage
+} from "ai";
 import { z } from "zod";
+import { TEST_MODEL } from "../../scripts/test-model";
 
 type Env = {
   PROBE_KEY: string;
@@ -29,7 +35,7 @@ type Env = {
   ProbeThink: DurableObjectNamespace<ProbeThink>;
 };
 
-const MODEL = "@cf/zai-org/glm-4.7-flash";
+const MODEL = TEST_MODEL;
 
 type Sql = (
   strings: TemplateStringsArray,
@@ -59,7 +65,12 @@ function recording(sql: Sql): Observability {
           {
             incidentId: p.incidentId,
             status: p.status,
-            reason: p.reason
+            reason: p.reason,
+            // For reading a turn that went wrong: which request, tool and error.
+            requestId: p.requestId,
+            toolName: p.toolName,
+            error:
+              p.error === undefined ? undefined : String(p.error).slice(0, 300)
           }
         )})`;
       } catch {
@@ -120,8 +131,54 @@ export class ProbeThink extends Think<Env> {
     return this.sql.bind(this) as Sql;
   }
 
+  /**
+   * Set by `probeHoldReply` for the next reply only: the reply holds after
+   * its first streamed chunk until this instance is reset, so a reset cuts
+   * it off whatever the model's speed.
+   */
+  #holdReply = false;
+
   override getModel() {
-    return this.#ai(MODEL);
+    const model = this.#ai(MODEL);
+    const hold: LanguageModelMiddleware = {
+      specificationVersion: "v4",
+      wrapStream: async ({
+        doStream
+      }: {
+        doStream: () => Promise<{ stream: ReadableStream<unknown> }>;
+      }) => {
+        const result = await doStream();
+        if (!this.#holdReply) return result;
+        this.#holdReply = false;
+        let held = false;
+        const stream = result.stream.pipeThrough(
+          new TransformStream({
+            async transform(chunk, controller) {
+              controller.enqueue(chunk);
+              if (
+                !held &&
+                (chunk as { type: string }).type.endsWith("-delta")
+              ) {
+                held = true;
+                // Until the reset ends this instance.
+                await new Promise(() => {});
+              }
+            }
+          })
+        );
+        return { ...result, stream };
+      }
+    } as unknown as LanguageModelMiddleware;
+    return wrapLanguageModel({
+      model: model as unknown as Parameters<
+        typeof wrapLanguageModel
+      >[0]["model"],
+      middleware: hold
+    }) as unknown as LanguageModel;
+  }
+  /** The next reply holds after its first streamed chunk (see `#holdReply`). */
+  async probeHoldReply() {
+    this.#holdReply = true;
   }
   override getSystemPrompt() {
     return "You are a terse assistant. Use the tools when the user asks for what they do. Answer in one short sentence.";
@@ -159,7 +216,10 @@ export class ProbeThink extends Think<Env> {
       {
         status: result.status,
         continuation: result.continuation,
-        requestId: result.requestId
+        requestId: result.requestId,
+        error: (result as { error?: unknown }).error
+          ? String((result as { error?: unknown }).error).slice(0, 300)
+          : undefined
       }
     )})`;
   }
@@ -171,6 +231,19 @@ export class ProbeThink extends Think<Env> {
       parts: [{ type: "text", text }]
     };
     return this.submitMessages([message]);
+  }
+  /** The object's own runs (turns, submissions), newest first, for a failure. */
+  async probeRuns() {
+    return (await this.tasks.list()).slice(0, 60).map((r) => ({
+      id: r.runId,
+      definition: r.definition,
+      status: r.status,
+      attempt: (r as { attempt?: number }).attempt,
+      // A settled run's snapshot keeps no attempt count; its error is an object.
+      error: (r as { error?: unknown }).error
+        ? JSON.stringify((r as { error?: unknown }).error).slice(0, 300)
+        : undefined
+    }));
   }
   async probeState() {
     tables(this.s);

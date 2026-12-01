@@ -1,0 +1,65 @@
+[
+  {
+    "file": "empty-reply.test.ts",
+    "test": "Think: a reply that holds nothing > does not store a reply cut off while the model was still reasoning",
+    "reason": "an interrupted turn seeded in the class's shape (`insertInterruptedStream` writes the cut-off reply into the class's reply-stream tables, `insertInterruptedFiber` its chat-turn run and snapshot), then evicted; the successor resets the isolate while a real model call still reasons, after the tab has seen all of it",
+    "successor": {
+      "file": "empty-reply.test.ts",
+      "test": "Think: a reply that holds nothing, cut off by a real reset > is not stored when the reset comes while the model still reasons: the question is asked again and answered in a reply of its own"
+    }
+  },
+  {
+    "file": "empty-reply.test.ts",
+    "test": "Think: a reply that holds nothing > does not store a reply cut off right after its text part opened",
+    "reason": "an interrupted turn seeded in the class's shape (`insertInterruptedStream` writes the cut-off reply into the class's reply-stream tables, `insertInterruptedFiber` its chat-turn run and snapshot), then evicted; the successor resets the isolate right after a real model call opened its text part",
+    "successor": {
+      "file": "empty-reply.test.ts",
+      "test": "Think: a reply that holds nothing, cut off by a real reset > is not stored when the reset comes right after its text part opened"
+    }
+  },
+  {
+    "file": "empty-reply.test.ts",
+    "test": "Think: a reply that holds nothing > retries the question of a turn cut off in its reasoning",
+    "reason": "an interrupted turn seeded in the class's shape (`insertInterruptedStream` writes the cut-off reply into the class's reply-stream tables, `insertInterruptedFiber` its chat-turn run and snapshot), then evicted, and the class's recovery scan run by hand (`triggerFiberRecovery`) to count its scheduled retry and continue callbacks; the successor asserts the same through the model's own request after a real reset: the question asked again, with no reply after it",
+    "successor": {
+      "file": "empty-reply.test.ts",
+      "test": "Think: a reply that holds nothing, cut off by a real reset > is not stored when the reset comes while the model still reasons: the question is asked again and answered in a reply of its own"
+    }
+  },
+  {
+    "file": "empty-reply.test.ts",
+    "test": "Think: a reply that holds nothing > keeps a server tool call cut off mid-run, settled as an error that says it may have run",
+    "reason": "an interrupted turn seeded in the class's shape (`insertInterruptedStream` writes the cut-off reply into the class's reply-stream tables, `insertInterruptedFiber` its chat-turn run and snapshot), then evicted; the successor resets the isolate while a real server tool runs after the model's reasoning; the error text is per config (the harness-backed Think's interrupted-tool result is H11's decided change)",
+    "successor": {
+      "file": "empty-reply.test.ts",
+      "test": "Think: a reply that holds nothing, cut off by a real reset > keeps a server tool call the reset cut off mid-run, settled as an error that says it may have run"
+    }
+  },
+  {
+    "file": "empty-reply.test.ts",
+    "test": "Think: a reply that holds nothing > leaves no reasoning-only reply of a turn cut off in its reasoning before the next question",
+    "reason": "an interrupted turn seeded in the class's shape (`insertInterruptedStream` writes the cut-off reply into the class's reply-stream tables, `insertInterruptedFiber` its chat-turn run and snapshot), then evicted; the successor resets a real turn in its reasoning, then asks the next question",
+    "successor": {
+      "file": "empty-reply.test.ts",
+      "test": "Think: a reply that holds nothing, cut off by a real reset > leaves no reasoning-only reply before the next question"
+    }
+  },
+  {
+    "file": "empty-reply.test.ts",
+    "test": "Think: a reply that holds nothing > a re-run of the continue attempt after the reply was removed answers the question",
+    "reason": "the class's continue callback delivered by hand (`runRecoveryContinueForTest` -> `_chatRecoveryContinueDetached`) naming a target message the state says a first delivery already removed",
+    "ruledOut": "a recovery is the turn's own next attempt, claimed once; no separately delivered continuation names a target message (CHAT-MODULE.md, one run per turn across attempts; arch ruling (std theme f, 6238 re-ruled), 27 Nov)"
+  },
+  {
+    "file": "empty-reply.test.ts",
+    "test": "Think: a reply that holds nothing > a second delivery of the continue payload retries when the incident recorded the removal",
+    "reason": "a recovery incident seeded in the class's shape (`seedIncidentForTest`, `replyRemoved: true`) and the class's continue callback delivered a second time by hand (`runChatRecoveryContinueForTestWith`) naming a target message",
+    "ruledOut": "a recovery is the turn's own next attempt, claimed once; no separately delivered continuation names a target message (CHAT-MODULE.md, one run per turn across attempts; arch ruling (std theme f, 6238 re-ruled), 27 Nov)"
+  },
+  {
+    "file": "empty-reply.test.ts",
+    "test": "Think: a reply that holds nothing > a continue attempt whose reply is gone leaves a newer question alone",
+    "reason": "the class's continue callback delivered by hand (`runRecoveryContinueForTest`) after a newer user message was persisted by hand behind the turn it continues",
+    "ruledOut": "a later request waits behind the recovery on the chat lane, so a recovery never finds a newer user leaf; the state is reachable only by seeding (arch ruling (std theme f), 27 Nov)."
+  }
+]

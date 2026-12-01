@@ -148,6 +148,7 @@ import {
 } from "./messengers/reply-task";
 import { ThinkModelResolver } from "./model";
 import {
+  HYDRATION_MESSAGE_OVERHEAD_BYTES,
   ThinkTranscriptCache,
   cachedMessageBytes,
   type HydrationResult
@@ -496,34 +497,6 @@ function ownsPausedToolCall(message: UIMessage, toolCallId: string): boolean {
   );
 }
 
-/** The tool call id of a part whose output carries `executionId`, if any. */
-function executionToolCallIn(
-  message: UIMessage,
-  executionId: string,
-  pausedOnly: boolean
-): string | null {
-  if (message.role !== "assistant") return null;
-  for (const part of message.parts as unknown as Array<
-    Record<string, unknown>
-  >) {
-    if (part.state !== "output-available") continue;
-    if (typeof part.toolCallId !== "string") continue;
-    const output = part.output as
-      | { status?: unknown; executionId?: unknown }
-      | null
-      | undefined;
-    if (
-      output != null &&
-      typeof output === "object" &&
-      (!pausedOnly || output.status === "paused") &&
-      output.executionId === executionId
-    ) {
-      return part.toolCallId;
-    }
-  }
-  return null;
-}
-
 /**
  * A client that missed a pause's resolution resubmits its part still paused,
  * and reconciliation protects server results only from pre-output client
@@ -624,6 +597,10 @@ import {
 } from "./media-eviction";
 import { createFetchTools } from "./tools/fetch";
 import type { CreateFetchToolsOptions, FetchToolEvent } from "./tools/fetch";
+import {
+  dropGenerationAfterToolCall,
+  executionToolCallIn
+} from "./execution-parts";
 import { truncatePausedExecutionOutput } from "./tools/execute";
 import {
   callThinkHostApi,
@@ -636,7 +613,6 @@ import {
   createThinkExtensionManager,
   loadThinkExtensions
 } from "./extensions/wiring";
-import { coreOf } from "./extensions/manager";
 import { ThinkMessengerRuntime } from "./messengers/chat-sdk";
 import { DEFAULT_MESSENGER_CONCURRENCY } from "./messengers";
 import type {
@@ -1067,37 +1043,6 @@ function submissionRunItemId(submissionId: string): string {
   return `submission:${submissionId}`;
 }
 
-/**
- * `parts` without the text and reasoning that follow the part for
- * `toolCallId`, up to the end of the step that read its output: the rest of
- * the tool call's own step and the next one. Later steps answer other tool
- * results and are kept. Returns `parts` itself when nothing is dropped.
- */
-function dropGenerationAfterToolCall(
-  parts: UIMessage["parts"],
-  toolCallId: string
-): UIMessage["parts"] {
-  const index = parts.findIndex(
-    (part) => "toolCallId" in part && part.toolCallId === toolCallId
-  );
-  if (index === -1) return parts;
-  let end = parts.length;
-  let stepStarts = 0;
-  for (let i = index + 1; i < parts.length; i++) {
-    if (parts[i].type === "step-start" && ++stepStarts === 2) {
-      end = i;
-      break;
-    }
-  }
-  const kept = parts.filter(
-    (part, i) =>
-      i <= index ||
-      i >= end ||
-      (part.type !== "text" && part.type !== "reasoning")
-  );
-  return kept.length === parts.length ? parts : kept;
-}
-
 // Lifecycle / result types are shared with `@cloudflare/ai-chat` via
 // `agents/chat`. Re-exported from Think so subclasses can import them
 // from `@cloudflare/think` directly.
@@ -1140,12 +1085,6 @@ type StoredThinkClientRequest = {
   /** A regenerate: the message whose reply it replaces. */
   branchParentId: string | undefined;
 };
-
-/**
- * What a budgeted read (`getRecentHistory`) charges each message on top of
- * its stored bytes; growth since a refresh is charged the same way.
- */
-const HYDRATION_MESSAGE_OVERHEAD_BYTES = 1024;
 
 /**
  * How many messages past a windowed cache reconciliation looks for an older
@@ -2938,11 +2877,19 @@ import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
     // SAFETY: the recovery engine is the sole producer of each callback's
     // payload and Tasks persists it verbatim, so the callback name selects
     // the matching host input type.
+    // A turn's run is started from inside that turn, so whatever the run
+    // does after the turn still carries the turn's context. A recovery
+    // attempt is not part of that turn: it starts turns of its own, which
+    // a turn may not.
     const attempts: ChatRecoveryTaskHooks = {
       _chatRecoveryContinue: (data) =>
-        this._chatRecoveryContinue(data as ChatRecoveryContinueData),
+        admittedTurnContext.exit(() =>
+          this._chatRecoveryContinue(data as ChatRecoveryContinueData)
+        ),
       _chatRecoveryRetry: (data) =>
-        this._chatRecoveryRetry(data as ChatRecoveryRetryData)
+        admittedTurnContext.exit(() =>
+          this._chatRecoveryRetry(data as ChatRecoveryRetryData)
+        )
     };
     const chatFiberName = (this.constructor as typeof Think).CHAT_FIBER_NAME;
     this.tasks.register(
@@ -3926,7 +3873,7 @@ import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
     // re-summarize the (now-compacted) head. Captured from the FINAL messages
     // and tools — after `beforeTurn` may have overridden them — so the tail
     // splice stays correct even when the override changes the message count.
-    this.#overflow.beginRun(finalMessages.length);
+    this.#overflow.beginRun(finalMessages);
     this._activeTurnTools = mergedTools;
     this._recordUnexecutedTools(mergedTools);
 
@@ -4116,7 +4063,7 @@ import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
   readonly #extensionHooks = new ThinkExtensionHooks(
     () =>
       this.extensionManager &&
-      coreOf(this.extensionManager, () => this.hookTimeout)
+      this.extensionManager.coreFor(() => this.hookTimeout)
   );
 
   /**

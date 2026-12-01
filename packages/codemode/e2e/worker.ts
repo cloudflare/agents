@@ -15,6 +15,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { codeMcpServer } from "../src/mcp";
+import { TEST_MODEL } from "../../../scripts/test-model";
 
 type Env = {
   AI: Ai;
@@ -23,6 +24,10 @@ type Env = {
 };
 
 // ── Tool definitions ──────────────────────────────────────────────
+
+// The arithmetic tools state their result's shape, so the generated types
+// the model writes against say `{ result: number }`, not `unknown`.
+const numberResult = z.object({ result: z.number() });
 
 const pmTools = {
   createProject: tool({
@@ -53,6 +58,7 @@ const pmTools = {
       a: z.number().describe("First number"),
       b: z.number().describe("Second number")
     }),
+    outputSchema: numberResult,
     execute: async ({ a, b }) => ({ result: a + b })
   }),
 
@@ -76,6 +82,7 @@ const mathTools = {
       a: z.number().describe("First number"),
       b: z.number().describe("Second number")
     }),
+    outputSchema: numberResult,
     execute: async ({ a, b }) => ({ result: a * b })
   }),
 
@@ -85,6 +92,7 @@ const mathTools = {
       a: z.number().describe("Numerator"),
       b: z.number().describe("Denominator")
     }),
+    outputSchema: numberResult,
     execute: async ({ a, b }) => {
       if (b === 0) throw new Error("Division by zero");
       return { result: a / b };
@@ -124,7 +132,7 @@ export class CodemodeAgent extends Agent<Env> {
     const body = (await request.json()) as { messages: UIMessage[] };
 
     const workersai = createWorkersAI({ binding: this.env.AI });
-    const model = workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017", {
+    const model = workersai(TEST_MODEL, {
       sessionAffinity: this.sessionAffinity
     });
 
@@ -305,7 +313,7 @@ async function handleRunMulti(request: Request, env: Env): Promise<Response> {
   const body = (await request.json()) as { messages: UIMessage[] };
 
   const workersai = createWorkersAI({ binding: env.AI });
-  const model = workersai("@cf/deepseek-ai/deepseek-v4.1-flash-1017");
+  const model = workersai(TEST_MODEL);
 
   const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
 

@@ -134,7 +134,7 @@ Input submitted with `source: "client"` is untrusted:
 
 - It may only add `user` messages. Any other role ends the operation `unanswered` with reason `client_role`.
 - A message whose id is already stored, on any branch, is dropped rather than rewritten.
-- A client tool never replaces a server tool of the same name.
+- A client tool with the name of a server tool replaces it for that turn, as on Think: the client's tool runs.
 - A tool result answers only a client tool. A result for a server tool call ends `unanswered` with reason `not_client_tool`, so a server tool's result always comes from running it under its approval policy.
 
 ## Code Mode
@@ -214,17 +214,17 @@ Every step of a turn reads only durable state, so a restarted object continues w
 
 ## Hooks
 
-| Hook             | When                                                                                                                                               |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `beforeTurn`     | Before every model call. Return `model`, `system`, `messages`, `activeTools`, `toolChoice`, `providerOptions`, `maxOutputTokens` or `temperature`. |
-| `beforeToolCall` | Before each server tool call. Return `{ action: "block", reason }`, `{ action: "substitute", output }`, or `{ action: "run", input }`.             |
-| `afterToolCall`  | After each server tool call, with its result.                                                                                                      |
-| `onStepFinish`   | After each model call's message is persisted.                                                                                                      |
-| `onChunk`        | For each UI chunk the model streams.                                                                                                               |
-| `onTurnEnd`      | After an operation settles.                                                                                                                        |
-| `onError`        | Observe a model call's error.                                                                                                                      |
-| `classifyError`  | Return `fail`, `retry`, or `context-overflow`. `classifyContextOverflow` matches the common providers' overflow errors.                            |
-| `onRecovery`     | Return `continue` or `abandon` for an interrupted model call.                                                                                      |
+| Hook             | When                                                                                                                                                                                                                                   |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `beforeTurn`     | Before every model call. Return `model`, `system`, `messages`, `activeTools`, `toolChoice`, `providerOptions`, `maxOutputTokens` or `temperature`.                                                                                     |
+| `beforeToolCall` | Before each server tool call. Return `{ action: "block", reason }`, `{ action: "substitute", output }`, or `{ action: "run", input }`.                                                                                                 |
+| `afterToolCall`  | After each server tool call, with its result.                                                                                                                                                                                          |
+| `onStepFinish`   | After each model call's message is persisted.                                                                                                                                                                                          |
+| `onChunk`        | For each UI chunk the model streams.                                                                                                                                                                                                   |
+| `onTurnEnd`      | After an operation settles.                                                                                                                                                                                                            |
+| `onError`        | Observe a model call's error.                                                                                                                                                                                                          |
+| `classifyError`  | Return `fail`, `retry`, or `context-overflow`. `classifyContextOverflow` matches the common providers' overflow errors and retries platform transients.                                                                                |
+| `onRecovery`     | Return `continue` or `abandon` for an interrupted model call, or `{ continue, persist }`: `persist: false` drops what it streamed, unless that holds a settled tool result. Its context has `recoveryData`, the turn's last `stash()`. |
 
 `beforeTurn` runs before every model call because a turn makes several, and after an eviction the harness has no memory of what an earlier call returned. On `context-overflow` the harness compacts the session with its compaction function and calls the model again, once.
 
@@ -246,6 +246,8 @@ lifecycle = Lifecycle.install(this)
 ```
 
 It handles chat requests (`submit-message` and `regenerate-message`), cancel, clear, client tool results, approvals, and stream resume after a reconnect or an eviction.
+
+In a sub-agent, `ThinkChat` serves the tabs connected to that sub-agent through its parent: their frames reach them, and their requests run on the sub-agent's own sessions.
 
 ## Compared with Think
 

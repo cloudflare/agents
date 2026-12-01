@@ -22,6 +22,13 @@ function testWorkspace(files: Record<string, string>): MemorySkillWorkspace {
   return new MemorySkillWorkspace(files);
 }
 
+/**
+ * Each python run starts a fresh Python isolate (the runner names its
+ * worker with a random id), which takes seconds under load: a full run at
+ * load ~30 took one past the default 10 s. The budget covers that start.
+ */
+const PYTHON_TEST_TIMEOUT_MS = 30_000;
+
 describe("skill script runner", () => {
   it("runs function-style JavaScript scripts with input, context, and tools", async () => {
     const runner = createRunner({
@@ -365,25 +372,29 @@ export {
     ).resolves.toBe("inside");
   });
 
-  it("keeps python and bash workspace access inside /workspace", async () => {
-    const workspace = testWorkspace({});
-    await workspace.writeText("/secrets/token.txt", "outside");
-    const runner = createRunner({
-      loader: env.LOADER,
-      workspaceInstance: workspace
-    });
+  it(
+    "keeps python and bash workspace access inside /workspace",
+    { timeout: PYTHON_TEST_TIMEOUT_MS },
+    async () => {
+      const workspace = testWorkspace({});
+      await workspace.writeText("/secrets/token.txt", "outside");
+      const runner = createRunner({
+        loader: env.LOADER,
+        workspaceInstance: workspace
+      });
 
-    const bash = await runner.run({
-      skill: testSkill("escape", "Try to escape the workspace.", "Use bash."),
-      path: "scripts/escape.sh",
-      input: {},
-      source: "workspace-read ../secrets/token.txt"
-    });
-    expect(JSON.stringify(bash)).not.toContain("outside");
-    expect(JSON.stringify(bash)).toContain(
-      "can only access paths under /workspace"
-    );
-  });
+      const bash = await runner.run({
+        skill: testSkill("escape", "Try to escape the workspace.", "Use bash."),
+        path: "scripts/escape.sh",
+        input: {},
+        source: "workspace-read ../secrets/token.txt"
+      });
+      expect(JSON.stringify(bash)).not.toContain("outside");
+      expect(JSON.stringify(bash)).toContain(
+        "can only access paths under /workspace"
+      );
+    }
+  );
 
   it("returns sizes from ctx.workspace.glob, and nothing for a missing directory", async () => {
     const runner = createRunner({
@@ -626,47 +637,54 @@ tool shout '{"text":"hello"}'`,
     ).rejects.toThrow("normalized relative path");
   });
 
-  it("runs python skill scripts with input and context", async () => {
-    const runner = createRunner({
-      loader: env.LOADER
-    });
+  it(
+    "runs python skill scripts with input and context",
+    { timeout: PYTHON_TEST_TIMEOUT_MS },
+    async () => {
+      const runner = createRunner({
+        loader: env.LOADER
+      });
 
-    await expect(
-      runner.run({
-        skill: testSkill(
-          "release-notes",
-          "Draft release notes.",
-          "Use the python script."
-        ),
-        path: "scripts/format.py",
-        input: { text: "hello" },
-        source: `def run(input, ctx):
+      await expect(
+        runner.run({
+          skill: testSkill(
+            "release-notes",
+            "Draft release notes.",
+            "Use the python script."
+          ),
+          path: "scripts/format.py",
+          input: { text: "hello" },
+          source: `def run(input, ctx):
     return {
         "text": input["text"].upper(),
         "skill": ctx["skill"]["name"]
     }`
-      })
-    ).resolves.toEqual({
-      text: "HELLO",
-      skill: "release-notes"
-    });
-  });
+        })
+      ).resolves.toEqual({
+        text: "HELLO",
+        skill: "release-notes"
+      });
+    }
+  );
 
-  it("runs python skill files as CLI-style scripts", async () => {
-    const runner = createRunner({
-      loader: env.LOADER
-    });
+  it(
+    "runs python skill files as CLI-style scripts",
+    { timeout: PYTHON_TEST_TIMEOUT_MS },
+    async () => {
+      const runner = createRunner({
+        loader: env.LOADER
+      });
 
-    await expect(
-      runner.run({
-        skill: testSkill(
-          "release-notes",
-          "Draft release notes.",
-          "Use the python script."
-        ),
-        path: "scripts/format.py",
-        input: { text: "hello" },
-        source: `import json
+      await expect(
+        runner.run({
+          skill: testSkill(
+            "release-notes",
+            "Draft release notes.",
+            "Use the python script."
+          ),
+          path: "scripts/format.py",
+          input: { text: "hello" },
+          source: `import json
 
 with open("/input.json") as handle:
     data = json.load(handle)
@@ -675,37 +693,41 @@ with open("/skill/references/template.txt") as handle:
     template = handle.read()
 
 print(template.replace("{{text}}", data["text"].upper()))`,
-        resources: [
-          {
-            path: "references/template.txt",
-            kind: "reference",
-            encoding: "text",
-            content: "Result: {{text}}"
-          }
-        ]
-      })
-    ).resolves.toEqual({
-      stdout: "Result: HELLO\n",
-      stderr: "",
-      exitCode: 0
-    });
-  });
+          resources: [
+            {
+              path: "references/template.txt",
+              kind: "reference",
+              encoding: "text",
+              content: "Result: {{text}}"
+            }
+          ]
+        })
+      ).resolves.toEqual({
+        stdout: "Result: HELLO\n",
+        stderr: "",
+        exitCode: 0
+      });
+    }
+  );
 
-  it("returns output files from python CLI-style scripts", async () => {
-    const runner = createRunner({
-      loader: env.LOADER
-    });
+  it(
+    "returns output files from python CLI-style scripts",
+    { timeout: PYTHON_TEST_TIMEOUT_MS },
+    async () => {
+      const runner = createRunner({
+        loader: env.LOADER
+      });
 
-    await expect(
-      runner.run({
-        skill: testSkill(
-          "python-writer",
-          "Write output files.",
-          "Use the python script."
-        ),
-        path: "scripts/write.py",
-        input: {},
-        source: `import os
+      await expect(
+        runner.run({
+          skill: testSkill(
+            "python-writer",
+            "Write output files.",
+            "Use the python script."
+          ),
+          path: "scripts/write.py",
+          input: {},
+          source: `import os
 
 os.makedirs("/output/nested", exist_ok=True)
 with open("/output/result.txt", "w") as handle:
@@ -713,56 +735,61 @@ with open("/output/result.txt", "w") as handle:
 with open("/output/nested/data.bin", "wb") as handle:
     handle.write(bytes([0xff, 0x00, 0x01]))
 print("done")`
-      })
-    ).resolves.toEqual({
-      stdout: "done\n",
-      stderr: "",
-      exitCode: 0,
-      outputFiles: [
-        {
-          path: "/output/nested/data.bin",
-          encoding: "base64",
-          content: "/wAB"
-        },
-        {
-          path: "/output/result.txt",
-          encoding: "text",
-          content: "hello"
-        }
-      ]
-    });
-  });
+        })
+      ).resolves.toEqual({
+        stdout: "done\n",
+        stderr: "",
+        exitCode: 0,
+        outputFiles: [
+          {
+            path: "/output/nested/data.bin",
+            encoding: "base64",
+            content: "/wAB"
+          },
+          {
+            path: "/output/result.txt",
+            encoding: "text",
+            content: "hello"
+          }
+        ]
+      });
+    }
+  );
 
-  it("returns output files from python function-style scripts", async () => {
-    const runner = createRunner({
-      loader: env.LOADER
-    });
+  it(
+    "returns output files from python function-style scripts",
+    { timeout: PYTHON_TEST_TIMEOUT_MS },
+    async () => {
+      const runner = createRunner({
+        loader: env.LOADER
+      });
 
-    await expect(
-      runner.run({
-        skill: testSkill(
-          "python-writer",
-          "Write output files.",
-          "Use the python script."
-        ),
-        path: "scripts/write.py",
-        input: {},
-        source: `def run(input, ctx):
+      await expect(
+        runner.run({
+          skill: testSkill(
+            "python-writer",
+            "Write output files.",
+            "Use the python script."
+          ),
+          path: "scripts/write.py",
+          input: {},
+          source: `def run(input, ctx):
     with open("/output/function.txt", "w") as handle:
         handle.write("function")
     return "ok"`
-      })
-    ).resolves.toEqual({
-      result: "ok",
-      outputFiles: [
-        {
-          path: "/output/function.txt",
-          encoding: "text",
-          content: "function"
-        }
-      ]
-    });
-  });
+        })
+      ).resolves.toEqual({
+        result: "ok",
+        outputFiles: [
+          {
+            path: "/output/function.txt",
+            encoding: "text",
+            content: "function"
+          }
+        ]
+      });
+    }
+  );
 
   it("rejects oversized python output artifacts", async () => {
     const runner = createRunner({

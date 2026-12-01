@@ -26,7 +26,7 @@ export type RecoveredReplyOutcome = {
 };
 
 /** What the messenger host needs to post one part of a recovered reply. */
-type RecoveredReplyPost = {
+export type RecoveredReplyPost = {
   messengerId: string;
   threadId: string;
   outcome: "completed" | "interrupted";

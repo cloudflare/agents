@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Agent } from "../../../index";
-import { tool, type UIMessage } from "ai";
+import { tool, type ModelMessage, type UIMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { z } from "zod";
 import type {
@@ -14,10 +14,16 @@ import { forgetSchemaVersion } from "../../../lifecycle/durable-object-lifecycle
 import { openHarnessStore, type JsonValue } from "../../store/store";
 import type { ClientToolSchema } from "../../../chat/client-tools";
 import { Streams } from "../../../streams/streams";
+import { submitTurn } from "../../../chat/chat-functions";
+import { CHAT_REQUEST_CONTEXT_KEY } from "../../../chat/chat-host";
 import { Tasks } from "../../../tasks/tasks";
 import type { Session } from "../../../sessions/handle";
 import { WebSockets } from "../../../websockets/websockets";
 import { ThinkChat } from "../chat";
+import type { ToolInvoke } from "../extensions/types";
+import { codemode, sandboxExecutor } from "../extensions/index";
+export { CodemodeSandbox } from "../extensions/codemode";
+import { DynamicWorkerExecutor } from "@cloudflare/codemode";
 import {
   classifyContextOverflow,
   SteerNotSupportedError,
@@ -31,13 +37,38 @@ import type {
 } from "../types";
 
 const GATE_RUNS_KEY = "test:gate:runs";
+const LENT_RUNS_KEY = "test:lent:runs";
 const RELEASE_KEY = "test:gate:release";
 const DANGEROUS_RUNS_KEY = "test:dangerous:runs";
 const MULTIPLY_RUNS_KEY = "test:multiply:runs";
+const CONTINUE_CALLS_KEY = "test:continue-calls";
 const TOOL_ATTEMPTS_KEY = "test:tool-attempts";
 const THROW_AFTER_KEY = "test:throw-after";
 const RECOVERY_PARTIAL_KEY = "test:recovery:partial";
+/** What `onRecovery` answers, once a test sets it. */
+const RECOVERY_ANSWER_KEY = "test:recovery:answer";
+/** The `beforeTurn` call (1-based) that throws, once a test sets it. */
+const THROW_AT_KEY = "test:before-turn:throw-at";
+const BEFORE_TURN_CALLS_KEY = "test:before-turn:calls";
 const SYSTEM_KEY = "test:system";
+const CODE_COUNT_KEY = "test:code-count";
+const SANDBOXED_KEY = "test:sandboxed";
+const TRIPLED_KEY = "test:tripled";
+const RELAY_ABORTED_KEY = "relay-aborted";
+const ABORTABLE_RUNS_KEY = "abortable-runs";
+const WRITE_RUNS_KEY = "write-runs";
+const READ_RUNS_KEY = "read-runs";
+const RECEIPT_RUNS_KEY = "receipt-runs";
+const RECEIPT_HOPS_KEY = "receipt-hops";
+const PENDING_RUNS_KEY = "pending-runs";
+const ORDER_RUNS_KEY = "order-runs";
+const LABEL_RUNS_KEY = "label-runs";
+const PENDING_RELEASE_KEY = "pending-release";
+const DANGEROUS_FLAVOR_KEY = "dangerous-flavor";
+const COMPOSE_ABORTED_KEY = "test:compose-aborted";
+const PROGRESS_DONE_KEY = "test:progress-done";
+const CLASSIFIED_FOR_KEY = "test:classified-for";
+const STALL_NEXT_KEY = "test:stall-next";
 const NOTE_IN_BEFORE_TURN_KEY = "test:note-in-before-turn";
 const ACTIVE_TOOLS_KEY = "test:active-tools";
 const LATE_EXAMPLES_KEY = "test:late-examples";
@@ -56,6 +87,10 @@ const ENDED_KEY = "test:ended";
 const LATE_TOOL_KEY = "test:late-tool";
 const HOLD_AFTER_KEY = "test:hold-after-tool-call";
 const EDIT_TOOLSET_KEY = "test:edit-toolset";
+/** The `truncationStep` option, once a test sets one. */
+const TRUNCATION_STEP_KEY = "test:truncation-step";
+/** Model messages a `beforeTurn` returns, once a test sets them. */
+const RETURNED_MESSAGES_KEY = "test:returned-messages";
 const WAIT_ON_SIGNAL_KEY = "test:before-turn-waits-on-signal";
 const SIGNAL_SEEN_KEY = "test:before-turn-signal-seen";
 const AFTER_KEY = "test:after-tool-call";
@@ -188,6 +223,9 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     tasks: this.tasks,
     system: "You are a test.",
     recovery: this.#recovery,
+    // What this host says of a call asked for approval: its own id.
+    approvalDescriptor: (toolCallId) => ({ asked: toolCallId }),
+    truncationStep: () => this.ctx.storage.kv.get<number>(TRUNCATION_STEP_KEY),
     model: new MockLanguageModelV4({
       doStream: async ({ prompt, tools }) => {
         // SAFETY: the mock's prompt is the provider's message list.
@@ -212,6 +250,17 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             return value * 3;
           }
         }),
+        // Its result is shown to the model through its own formatter,
+        // which reads a field of what its executor returns.
+        formatted: tool({
+          description: "Report, formatted",
+          inputSchema: z.object({}),
+          execute: async () => ({ ok: true }),
+          toModelOutput: ({ output }) => ({
+            type: "text",
+            value: (output as { ok: boolean }).ok ? "fine" : "not fine"
+          })
+        }),
         approve_gate: tool({
           description: "Needs approval, then waits until released",
           inputSchema: z.object({}),
@@ -223,6 +272,406 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           inputSchema: z.object({}),
           execute: () => this.#gate()
         }),
+        // Offered to other tools' code only.
+        tripled: {
+          ...tool({
+            description: "Triple a number",
+            inputSchema: z.object({ value: z.number() }),
+            execute: async ({ value }) => {
+              const kv = this.ctx.storage.kv;
+              kv.put(TRIPLED_KEY, (kv.get<number>(TRIPLED_KEY) ?? 0) + 1);
+              return value * 3;
+            }
+          }),
+          callers: ["code"] as const
+        },
+        // Streams "before", calls dangerous (which parks), then, ignoring
+        // its abort, streams "after".
+        progress_park: tool({
+          description: "Stream progress around a call that needs approval",
+          inputSchema: z.object({}),
+          execute: (_input, options) => {
+            const { invoke, abortSignal } = options as unknown as {
+              invoke: ToolInvoke;
+              abortSignal: AbortSignal;
+            };
+            const kv = this.ctx.storage.kv;
+            return (async function* () {
+              yield "before";
+              const parked = new Promise<void>((resolve) => {
+                if (abortSignal.aborted) resolve();
+                abortSignal.addEventListener("abort", () => resolve());
+              });
+              void invoke("dangerous", {}).catch(() => {});
+              await parked;
+              yield "after";
+              // Resumed once the harness took "after".
+              kv.put(PROGRESS_DONE_KEY, true);
+            })();
+          }
+        }),
+        // Calls multiply, then tripled (then gate_safe), through invoke.
+        compose: {
+          ...tool({
+            description: "Multiply by three, then triple",
+            inputSchema: z.object({
+              gate: z.boolean().optional(),
+              approve: z.boolean().optional(),
+              parallel: z.boolean().optional(),
+              relay: z.boolean().optional(),
+              abortable: z.boolean().optional(),
+              write: z.boolean().optional(),
+              receipt: z.boolean().optional(),
+              rounds: z.boolean().optional(),
+              pending: z.boolean().optional(),
+              order: z.boolean().optional(),
+              orderGate: z.boolean().optional(),
+              orderGateApprove: z.boolean().optional(),
+              keyOrder: z.boolean().optional()
+            }),
+            execute: async (
+              {
+                gate,
+                approve,
+                parallel,
+                relay,
+                abortable,
+                write,
+                receipt,
+                rounds,
+                pending,
+                order,
+                orderGate,
+                orderGateApprove,
+                keyOrder
+              },
+              options
+            ) => {
+              const { invoke } = options as unknown as { invoke: ToolInvoke };
+              // A write that commits and returns its receipt when aborted.
+              if (receipt) {
+                const writing = invoke("receipt_write", {});
+                while (!this.ctx.storage.kv.get<number>(RECEIPT_RUNS_KEY)) {
+                  await new Promise((resolve) => setTimeout(resolve, 5));
+                }
+                const [written, done] = await Promise.all([
+                  writing,
+                  invoke("dangerous", {})
+                ]);
+                if (!written.ok) return written.errorText;
+                return done.ok ? `${written.output}` : done.errorText;
+              }
+              // Two calls whose order flips on the rerun, then an approval
+              // (or, with `orderGate`, the gate an eviction cuts short).
+              // The same input, its keys in another order on the rerun.
+              if (keyOrder) {
+                const kv = this.ctx.storage.kv;
+                const runs = (kv.get<number>(ORDER_RUNS_KEY) ?? 0) + 1;
+                kv.put(ORDER_RUNS_KEY, runs);
+                const paired = await invoke(
+                  "pair",
+                  runs === 1 ? { x: "1", y: "2" } : { y: "2", x: "1" }
+                );
+                const done = await invoke("dangerous", {});
+                if (!done.ok) return done.errorText;
+                return paired.ok ? `pair ${paired.output}` : paired.errorText;
+              }
+              if (order || orderGate || orderGateApprove) {
+                const kv = this.ctx.storage.kv;
+                const runs = (kv.get<number>(ORDER_RUNS_KEY) ?? 0) + 1;
+                kv.put(ORDER_RUNS_KEY, runs);
+                const [first, second] = runs === 1 ? ["a", "b"] : ["b", "a"];
+                const one = await invoke("label", { label: first });
+                const two = await invoke("label", { label: second });
+                const last =
+                  orderGate || orderGateApprove
+                    ? await invoke("gate_safe", {})
+                    : await invoke("dangerous", {});
+                if (!last.ok) return last.errorText;
+                // Then an approval, after the eviction.
+                if (orderGateApprove) {
+                  const done = await invoke("dangerous", {});
+                  if (!done.ok) return done.errorText;
+                }
+                const said = (o: typeof one) => (o.ok ? o.output : o.errorText);
+                return `${first}: ${said(one)}; ${second}: ${said(two)}`;
+              }
+              // A write still running at the first approval, then a second
+              // approval.
+              if (pending) {
+                const kv = this.ctx.storage.kv;
+                const before = kv.get<number>(PENDING_RUNS_KEY) ?? 0;
+                const writing = invoke("pending_write", {});
+                let answered = false;
+                const settle = () => {
+                  answered = true;
+                };
+                void writing.then(settle, settle);
+                while (
+                  !answered &&
+                  (kv.get<number>(PENDING_RUNS_KEY) ?? 0) <= before
+                ) {
+                  await new Promise((resolve) => setTimeout(resolve, 5));
+                }
+                const [written, first] = await Promise.all([
+                  writing,
+                  invoke("dangerous", { flavor: "one" })
+                ]);
+                if (!first.ok) return first.errorText;
+                const second = await invoke("dangerous", { flavor: "two" });
+                if (!second.ok) return second.errorText;
+                return written.ok ? `${written.output}` : written.errorText;
+              }
+              // A read beside one approval, then a second approval.
+              if (rounds) {
+                // The read has started (or was answered) before its
+                // sibling asks.
+                const kv = this.ctx.storage.kv;
+                const before = kv.get<number>(READ_RUNS_KEY) ?? 0;
+                const reading = invoke("versioned_read", {});
+                let answered = false;
+                const settle = () => {
+                  answered = true;
+                };
+                void reading.then(settle, settle);
+                while (
+                  !answered &&
+                  (kv.get<number>(READ_RUNS_KEY) ?? 0) <= before
+                ) {
+                  await new Promise((resolve) => setTimeout(resolve, 5));
+                }
+                const [read, first] = await Promise.all([
+                  reading,
+                  invoke("dangerous", { flavor: "one" })
+                ]);
+                if (!first.ok) return first.errorText;
+                const second = await invoke("dangerous", { flavor: "two" });
+                if (!second.ok) return second.errorText;
+                return read.ok ? `read ${read.output}` : read.errorText;
+              }
+              // A write the park cuts short.
+              if (write) {
+                const writing = invoke("abortable_write", {});
+                while (!this.ctx.storage.kv.get<number>(WRITE_RUNS_KEY)) {
+                  await new Promise((resolve) => setTimeout(resolve, 5));
+                }
+                const [written, done] = await Promise.all([
+                  writing,
+                  invoke("dangerous", {})
+                ]);
+                if (!written.ok) return written.errorText;
+                return done.ok ? done.output : done.errorText;
+              }
+              // A sibling that stops when the park aborts it.
+              if (abortable) {
+                const slow = invoke("abortable_slow", {});
+                while (!this.ctx.storage.kv.get<number>(ABORTABLE_RUNS_KEY)) {
+                  await new Promise((resolve) => setTimeout(resolve, 5));
+                }
+                const [slowed, done] = await Promise.all([
+                  slow,
+                  invoke("dangerous", {})
+                ]);
+                if (!slowed.ok) return slowed.errorText;
+                return done.ok ? done.output : done.errorText;
+              }
+              // A write still running when its sibling asks for approval.
+              if (parallel) {
+                const writing = invoke("gate_safe", {});
+                // The write has started before its sibling asks.
+                while (!this.ctx.storage.kv.get<number>(GATE_RUNS_KEY)) {
+                  await new Promise((resolve) => setTimeout(resolve, 5));
+                }
+                const [written, done] = await Promise.all([
+                  writing,
+                  invoke("dangerous", {})
+                ]);
+                if (!written.ok) return written.errorText;
+                return done.ok ? done.output : done.errorText;
+              }
+              // The call that asks for approval is made by a nested tool.
+              if (relay) {
+                const relayed = await invoke("relay", {});
+                return relayed.ok ? relayed.output : relayed.errorText;
+              }
+              const multiplied = await invoke("multiply", { value: 1 });
+              if (!multiplied.ok) return multiplied.errorText;
+              const tripled = await invoke("tripled", {
+                value: multiplied.output
+              });
+              if (!tripled.ok) return tripled.errorText;
+              if (gate) {
+                const gated = await invoke("gate_safe", {});
+                if (!gated.ok) return gated.errorText;
+              }
+              if (approve) {
+                options.abortSignal?.addEventListener("abort", () =>
+                  this.ctx.storage.kv.put(COMPOSE_ABORTED_KEY, true)
+                );
+                const flavor =
+                  this.ctx.storage.kv.get<string>(DANGEROUS_FLAVOR_KEY);
+                const done = await invoke(
+                  "dangerous",
+                  flavor === undefined ? {} : { flavor }
+                );
+                return done.ok ? done.output : done.errorText;
+              }
+              return tripled.output;
+            }
+          }),
+          recovery: "rerun" as const
+        },
+        // Code-only: waits for the release, or stops when aborted.
+        abortable_slow: {
+          ...tool({
+            description: "Wait, unless aborted",
+            inputSchema: z.object({}),
+            execute: async (_input, options) => {
+              const kv = this.ctx.storage.kv;
+              kv.put(
+                ABORTABLE_RUNS_KEY,
+                (kv.get<number>(ABORTABLE_RUNS_KEY) ?? 0) + 1
+              );
+              while (!kv.get(RELEASE_KEY)) {
+                if (options.abortSignal?.aborted)
+                  throw new Error("slow aborted");
+                await new Promise((resolve) => setTimeout(resolve, 5));
+              }
+              return "slow done";
+            }
+          }),
+          callers: ["code"] as const,
+          // Safe to run again: a park that cuts it short reruns it.
+          recovery: "rerun" as const
+        },
+        // Code-only, not safe to rerun: commits, and returns its receipt
+        // as soon as it's aborted.
+        receipt_write: {
+          ...tool({
+            description: "Write and return a receipt",
+            inputSchema: z.object({}),
+            execute: async (_input, options) => {
+              const kv = this.ctx.storage.kv;
+              kv.put(
+                RECEIPT_RUNS_KEY,
+                (kv.get<number>(RECEIPT_RUNS_KEY) ?? 0) + 1
+              );
+              await new Promise<void>((resolve) => {
+                if (options.abortSignal?.aborted) resolve();
+                options.abortSignal?.addEventListener("abort", () => resolve());
+              });
+              // Settles this many microtasks after the abort: a test walks
+              // it across the park.
+              const hops = kv.get<number>(RECEIPT_HOPS_KEY) ?? 0;
+              for (let i = 0; i < hops; i++) {
+                await (i % 2
+                  ? Promise.resolve()
+                  : new Promise((resolve) => setTimeout(resolve, 0)));
+              }
+              return "receipt";
+            }
+          }),
+          callers: ["code"] as const
+        },
+        // Code-only: joins its two fields, counted with the labels.
+        pair: {
+          ...tool({
+            description: "Join two strings",
+            inputSchema: z.object({ x: z.string(), y: z.string() }),
+            execute: async ({ x, y }) => {
+              const kv = this.ctx.storage.kv;
+              kv.put(LABEL_RUNS_KEY, (kv.get<number>(LABEL_RUNS_KEY) ?? 0) + 1);
+              return `${x}${y}`;
+            }
+          }),
+          callers: ["code"] as const
+        },
+        // Code-only: says the label it was given, and counts its runs.
+        label: {
+          ...tool({
+            description: "Say a label",
+            inputSchema: z.object({ label: z.string() }),
+            execute: async ({ label }) => {
+              const kv = this.ctx.storage.kv;
+              kv.put(LABEL_RUNS_KEY, (kv.get<number>(LABEL_RUNS_KEY) ?? 0) + 1);
+              return `label ${label}`;
+            }
+          }),
+          callers: ["code"] as const
+        },
+        // Code-only, not safe to rerun: a write that runs on past a park
+        // until released.
+        pending_write: {
+          ...tool({
+            description: "Write, when released",
+            inputSchema: z.object({}),
+            execute: async () => {
+              const kv = this.ctx.storage.kv;
+              kv.put(
+                PENDING_RUNS_KEY,
+                (kv.get<number>(PENDING_RUNS_KEY) ?? 0) + 1
+              );
+              while (!kv.get(PENDING_RELEASE_KEY)) {
+                await new Promise((resolve) => setTimeout(resolve, 5));
+              }
+              return "pending receipt";
+            }
+          }),
+          callers: ["code"] as const
+        },
+        // Code-only, safe to rerun: read n waits for its own release, and
+        // returns `v<n>`.
+        versioned_read: {
+          ...tool({
+            description: "Read a version",
+            inputSchema: z.object({}),
+            execute: async () => {
+              const kv = this.ctx.storage.kv;
+              const n = (kv.get<number>(READ_RUNS_KEY) ?? 0) + 1;
+              kv.put(READ_RUNS_KEY, n);
+              while (!kv.get(`read-release:${n}`)) {
+                await new Promise((resolve) => setTimeout(resolve, 5));
+              }
+              return `v${n}`;
+            }
+          }),
+          callers: ["code"] as const,
+          recovery: "rerun" as const
+        },
+        // Code-only, not safe to rerun: a write the park may cut short.
+        abortable_write: {
+          ...tool({
+            description: "Write, unless aborted",
+            inputSchema: z.object({}),
+            execute: async (_input, options) => {
+              const kv = this.ctx.storage.kv;
+              kv.put(WRITE_RUNS_KEY, (kv.get<number>(WRITE_RUNS_KEY) ?? 0) + 1);
+              while (!kv.get(RELEASE_KEY)) {
+                if (options.abortSignal?.aborted)
+                  throw new Error("write aborted");
+                await new Promise((resolve) => setTimeout(resolve, 5));
+              }
+              return "written";
+            }
+          }),
+          callers: ["code"] as const
+        },
+        // Code-only: calls dangerous, and notes when it's aborted.
+        relay: {
+          ...tool({
+            description: "Call dangerous",
+            inputSchema: z.object({}),
+            execute: async (_input, options) => {
+              const { invoke } = options as unknown as { invoke: ToolInvoke };
+              options.abortSignal?.addEventListener("abort", () =>
+                this.ctx.storage.kv.put(RELAY_ABORTED_KEY, true)
+              );
+              const done = await invoke("dangerous", {});
+              return done.ok ? done.output : done.errorText;
+            }
+          }),
+          callers: ["code"] as const
+        },
         // Gone from the tools once a test removes it.
         ...(!this.ctx.storage.kv.get<boolean>(NO_GATE_SAFE_KEY) && {
           gate_safe: {
@@ -238,7 +687,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         ...(!this.ctx.storage.kv.get<boolean>(NO_DANGEROUS_KEY) && {
           dangerous: tool({
             description: "Needs approval",
-            inputSchema: z.object({}),
+            inputSchema: z.object({ flavor: z.string().optional() }),
             needsApproval: true,
             execute: async () => {
               const runs =
@@ -294,12 +743,47 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       this.ctx.storage.kv.put(SUBMISSION_STATUS_KEY, seen);
     },
     hooks: {
-      classifyError: classifyContextOverflow,
+      // An app's own classifier that ends a lost connection, when asked.
+      classifyError: (error, context) => {
+        // The operation each classification was asked for.
+        this.ctx.storage.kv.put(CLASSIFIED_FOR_KEY, [
+          ...(this.ctx.storage.kv.get<string[]>(CLASSIFIED_FOR_KEY) ?? []),
+          context?.operationId ?? ""
+        ]);
+        // An app that calls a failure named like a stop one to try again.
+        if (error instanceof Error && error.message === "aborted") {
+          return "retry";
+        }
+        return this.ctx.storage.kv.get<boolean>(FATAL_CLASSIFIER_KEY)
+          ? "fail"
+          : classifyContextOverflow(error);
+      },
       onRecovery: ({ partial }) => {
         this.ctx.storage.kv.put(RECOVERY_PARTIAL_KEY, partial?.id ?? null);
-        return "continue";
+        if (this.ctx.storage.kv.get<boolean>(ABANDON_KEY)) return "abandon";
+        // What a test set, first.
+        const answer = this.ctx.storage.kv.get<{ persist?: boolean }>(
+          RECOVERY_ANSWER_KEY
+        );
+        if (answer) return answer;
+        // Given up at the n-th interruption, when asked.
+        const left = this.ctx.storage.kv.get<number>(ABANDON_AT_KEY);
+        if (left === undefined) return "continue";
+        this.ctx.storage.kv.put(ABANDON_AT_KEY, left - 1);
+        return left <= 1 ? "abandon" : "continue";
       },
       beforeTurn: async ({ toolSet, session, system: built, signal }) => {
+        // A platform blip while the call is prepared, once.
+        if (this.ctx.storage.kv.get<boolean>(PREPARE_BLIP_KEY)) {
+          this.ctx.storage.kv.put(PREPARE_BLIP_KEY, false);
+          throw new Error("Network connection lost.");
+        }
+        const calls =
+          (this.ctx.storage.kv.get<number>(BEFORE_TURN_CALLS_KEY) ?? 0) + 1;
+        this.ctx.storage.kv.put(BEFORE_TURN_CALLS_KEY, calls);
+        if (this.ctx.storage.kv.get<number>(THROW_AT_KEY) === calls) {
+          throw new Error("beforeTurn failed");
+        }
         // A hook that waits on I/O, given the operation's signal.
         if (this.ctx.storage.kv.get<boolean>(WAIT_ON_SIGNAL_KEY)) {
           this.ctx.storage.kv.put(SIGNAL_SEEN_KEY, "waiting");
@@ -326,6 +810,10 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         if (this.ctx.storage.kv.get<boolean>(EDIT_TOOLSET_KEY)) {
           delete toolSet.multiply;
         }
+        const returned = this.ctx.storage.kv.get<ModelMessage[]>(
+          RETURNED_MESSAGES_KEY
+        );
+        if (returned) return { messages: returned };
         const system = this.ctx.storage.kv.get<string>(SYSTEM_KEY);
         const activeTools = this.ctx.storage.kv.get<string[]>(ACTIVE_TOOLS_KEY);
         if (!system && !activeTools) return undefined;
@@ -364,6 +852,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         kv.put(AFTER_KEY, "returned");
       },
       onTurnEnd: ({ status }) => {
+        this.turnEndProbe?.();
         const ended = this.ctx.storage.kv.get<string[]>(ENDED_KEY) ?? [];
         this.ctx.storage.kv.put(ENDED_KEY, [...ended, status]);
       }
@@ -431,8 +920,37 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     .use(this.webSockets)
     .use(this.chat);
 
+  #transientThrown = false;
+  #stalledEmpty = false;
+
   #reply(prompt: PromptMessage[]): ReadableStream<StreamPart> {
-    const last = prompt.filter((m) => m.role !== "system").at(-1);
+    if (this.ctx.storage.kv.get<boolean>(STALL_NEXT_KEY)) {
+      // The next call streams a little, then stalls: its retry waits.
+      this.ctx.storage.kv.put(STALL_NEXT_KEY, false);
+      return new ReadableStream({
+        start(controller) {
+          controller.enqueue({ type: "stream-start", warnings: [] });
+          controller.enqueue({ type: "text-start", id: "partial" });
+          controller.enqueue({
+            type: "text-delta",
+            id: "partial",
+            delta: "half an answer"
+          });
+        }
+      });
+    }
+    // A request that continues a partial reply ends in the harness's
+    // continue prompt, not in the reply: the fixture answers the reply.
+    const spoken = prompt.filter((m) => m.role !== "system");
+    const prompted = spoken.at(-1);
+    const last =
+      prompted?.role === "user" &&
+      spoken.at(-2)?.role === "assistant" &&
+      contentText(prompted.content).startsWith(
+        "Continue your previous response"
+      )
+        ? spoken.at(-2)
+        : prompted;
     let parts: StreamPart[];
     const first = prompt.find((m) => m.role === "user");
     if (
@@ -467,6 +985,14 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       firstText === "slow then multiply"
     ) {
       parts = callReply([{ name: "multiply", input: { value: 1 } }]);
+    } else if (
+      last?.role === "assistant" &&
+      this.ctx.storage.kv.get<boolean>(CONTINUE_CALLS_KEY) &&
+      !contentText(last?.content).includes("multiplied")
+    ) {
+      // A continuation whose model calls a server tool, once.
+      this.ctx.storage.kv.delete(CONTINUE_CALLS_KEY);
+      parts = callReply([{ name: "multiply", input: { value: 4 } }]);
     } else if (last?.role === "assistant") {
       parts = textReply("continued");
     } else {
@@ -489,6 +1015,36 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         parts = callReply([
           { name: "multiply", input: { value: 5 }, id: "constructor" }
         ]);
+      } else if (text === "compose approve twice") {
+        parts = callReply([
+          { name: "compose", input: { approve: true }, id: "compose-1" },
+          { name: "compose", input: { approve: true }, id: "compose-2" }
+        ]);
+      } else if (text.startsWith("compose")) {
+        parts = callReply([
+          {
+            name: "compose",
+            input: {
+              gate: text === "compose gate",
+              approve: text === "compose approve",
+              parallel: text === "compose parallel",
+              relay: text === "compose relay",
+              abortable: text === "compose abortable",
+              write: text === "compose write",
+              receipt: text === "compose receipt",
+              rounds: text === "compose rounds",
+              pending: text === "compose pending",
+              order: text === "compose order",
+              orderGate: text === "compose order gate",
+              orderGateApprove: text === "compose order gate approve",
+              keyOrder: text === "compose key order"
+            }
+          }
+        ]);
+      } else if (text === "progress park") {
+        parts = callReply([{ name: "progress_park", input: {} }]);
+      } else if (text === "call tripled") {
+        parts = callReply([{ name: "tripled", input: { value: 2 } }]);
       } else if (text === "two tools") {
         parts = callReply([
           { name: "multiply", input: { value: 2 } },
@@ -498,6 +1054,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         parts = callReply([{ name: "gate" }]);
       } else if (text === "gate" || text === "gate-safe") {
         parts = callReply([{ name: text === "gate" ? "gate" : "gate_safe" }]);
+      } else if (text === "formatted" || text === "formatted again") {
+        // The same call id each time, as a provider may reuse one.
+        parts = callReply([{ name: "formatted", id: "formatted-1" }]);
+      } else if (text === "approve reused") {
+        parts = callReply([{ name: "dangerous", id: "formatted-1" }]);
       } else if (text === "approve gate") {
         parts = callReply([{ name: "approve_gate" }]);
       } else if (
@@ -534,7 +1095,21 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         parts = callReply([
           { name: "ask", input: { question: "again?" }, id: "reused-call" }
         ]);
-      } else if (text === "stall in safe input") {
+      } else if (text === "stall empty, then in input" && !this.#stalledEmpty) {
+        // The first attempt stalls before it streams anything.
+        this.#stalledEmpty = true;
+        const held = this.#slowHeld;
+        return new ReadableStream({
+          async start(controller) {
+            controller.enqueue({ type: "stream-start", warnings: [] });
+            await held;
+            controller.close();
+          }
+        });
+      } else if (
+        text === "stall in safe input" ||
+        text === "stall empty, then in input"
+      ) {
         const held = this.#slowHeld;
         return new ReadableStream({
           async start(controller) {
@@ -559,6 +1134,32 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         return this.#slow(12);
       } else if (text === "slow-short") {
         return this.#slow(2);
+      } else if (
+        text === "transient then gate-safe" &&
+        !this.ctx.storage.kv.get<boolean>(TRANSIENT_THROWN_KEY)
+      ) {
+        // A platform blip on the first call (remembered across a reset):
+        // the turn is tried again, and that attempt calls the held tool.
+        this.ctx.storage.kv.put(TRANSIENT_THROWN_KEY, true);
+        parts = [
+          { type: "stream-start", warnings: [] },
+          { type: "error", error: new Error("Network connection lost.") }
+        ];
+      } else if (text === "transient then gate-safe") {
+        parts = callReply([{ name: "gate_safe" }]);
+      } else if (text === "fails as aborted") {
+        // The model's own failure, whose message is the word a stop uses.
+        parts = [
+          { type: "stream-start", warnings: [] },
+          { type: "error", error: new Error("aborted") }
+        ];
+      } else if (text === "transient once" && !this.#transientThrown) {
+        // A platform blip on the first call only: the turn is tried again.
+        this.#transientThrown = true;
+        parts = [
+          { type: "stream-start", warnings: [] },
+          { type: "error", error: new Error("Network connection lost.") }
+        ];
       } else if (text === "fail and stay open") {
         // A provider that reports an in-band error and never closes.
         return new ReadableStream({
@@ -575,7 +1176,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           { type: "stream-start", warnings: [] },
           { type: "error", error: new Error("model exploded") }
         ];
-      } else if (text === "overflow" && !this.#overflowed) {
+      } else if (text.startsWith("overflow") && !this.#overflowed) {
         this.#overflowed = true;
         parts = [
           { type: "stream-start", warnings: [] },
@@ -630,6 +1231,12 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   }
 
   // ── RPC for the tests ────────────────────────────────────────────────────
+
+  /** Continue the session's last reply; its model then calls multiply. */
+  continueCallingTool(session?: string): Promise<ThinkReceipt> {
+    this.ctx.storage.kv.put(CONTINUE_CALLS_KEY, true);
+    return this.harness.session(session).continue();
+  }
 
   submit(
     text: string,
@@ -737,6 +1344,26 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return this.#prefixChanges;
   }
 
+  /** Each tool's preliminary outputs, in order. */
+  readonly #progress: unknown[] = [];
+  readonly unobserveProgress = this.harness.observe((_session, event) => {
+    if (
+      event.type === "chunk" &&
+      event.chunk.type === "tool-output-available" &&
+      event.chunk.preliminary === true
+    ) {
+      this.#progress.push(event.chunk.output);
+    }
+  });
+
+  progress(): unknown[] {
+    return this.#progress;
+  }
+
+  progressDone(): boolean {
+    return this.ctx.storage.kv.get<boolean>(PROGRESS_DONE_KEY) ?? false;
+  }
+
   /** Edit a message on the Sessions handle, around the harness. */
   async editMessage(session: string, id: string, text: string): Promise<void> {
     const handle = this.#handles.get(session);
@@ -746,6 +1373,114 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       ...message,
       parts: [{ type: "text", text }]
     });
+  }
+
+  setTruncationStep(step: number): void {
+    this.ctx.storage.kv.put(TRUNCATION_STEP_KEY, step);
+  }
+
+  returnMessagesFromBeforeTurn(messages: ModelMessage[]): void {
+    this.ctx.storage.kv.put(RETURNED_MESSAGES_KEY, messages);
+  }
+
+  pendingApprovals(session?: string) {
+    return this.harness.pendingApprovals(this.harness.session(session).id);
+  }
+
+  composeAborted(): boolean {
+    return this.ctx.storage.kv.get<boolean>(COMPOSE_ABORTED_KEY) ?? false;
+  }
+
+  labelRuns(): number {
+    return this.ctx.storage.kv.get<number>(LABEL_RUNS_KEY) ?? 0;
+  }
+
+  dangerousCount(): number {
+    return this.ctx.storage.kv.get<number>(DANGEROUS_RUNS_KEY) ?? 0;
+  }
+
+  pendingRuns(): number {
+    return this.ctx.storage.kv.get<number>(PENDING_RUNS_KEY) ?? 0;
+  }
+
+  releasePending(): void {
+    this.ctx.storage.kv.put(PENDING_RELEASE_KEY, true);
+  }
+
+  setReceiptHops(hops: number): void {
+    this.ctx.storage.kv.put(RECEIPT_HOPS_KEY, hops);
+  }
+
+  receiptRuns(): number {
+    return this.ctx.storage.kv.get<number>(RECEIPT_RUNS_KEY) ?? 0;
+  }
+
+  /** Resolve once the versioned read has started `runs` times. */
+  async readStarted(runs: number): Promise<void> {
+    for (let i = 0; i < 300; i++) {
+      if ((this.ctx.storage.kv.get<number>(READ_RUNS_KEY) ?? 0) >= runs) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("The read never started");
+  }
+
+  releaseRead(n: number): void {
+    this.ctx.storage.kv.put(`read-release:${n}`, true);
+  }
+
+  writeRuns(): number {
+    return this.ctx.storage.kv.get<number>(WRITE_RUNS_KEY) ?? 0;
+  }
+
+  /** The calls the parked tools kept, across every annotation. */
+  parkedKept(): number {
+    let n = 0;
+    for (const row of this.ctx.storage.sql.exec<{ value: string }>(
+      "SELECT value FROM cf_agents_session_annotations WHERE kind = 'think:parked-calls'"
+    )) {
+      for (const call of Object.values(
+        JSON.parse(row.value) as Record<string, { calls: object }>
+      )) {
+        n += Object.keys(call.calls).length;
+      }
+    }
+    return n;
+  }
+
+  abortableRuns(): number {
+    return this.ctx.storage.kv.get<number>(ABORTABLE_RUNS_KEY) ?? 0;
+  }
+
+  relayAborted(): boolean {
+    return this.ctx.storage.kv.get<boolean>(RELAY_ABORTED_KEY) ?? false;
+  }
+
+  setDangerousFlavor(flavor: string): void {
+    this.ctx.storage.kv.put(DANGEROUS_FLAVOR_KEY, flavor);
+  }
+
+  /** The parked calls kept, across every message and session. */
+  parkedCalls(): number {
+    let n = 0;
+    for (const row of this.ctx.storage.sql.exec<{ value: string }>(
+      "SELECT value FROM cf_agents_session_annotations WHERE kind = 'think:parked-calls'"
+    )) {
+      n += Object.keys(JSON.parse(row.value) as object).length;
+    }
+    return n;
+  }
+
+  /** Messages with what a parked tool kept. */
+  parkedAnnotations(): number {
+    return this.ctx.storage.sql
+      .exec<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM cf_agents_session_annotations WHERE kind = 'think:parked-calls'"
+      )
+      .one().n;
+  }
+
+  tripledRuns(): number {
+    return this.ctx.storage.kv.get<number>(TRIPLED_KEY) ?? 0;
   }
 
   addLateTool(): void {
@@ -823,8 +1558,43 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return { ...response, messages: summarize(response.messages) };
   }
 
+  /** Continue the session's last reply. */
+  continueLast(session?: string): Promise<ThinkReceipt> {
+    return this.harness.session(session).continue();
+  }
+
   wait(operationId: string, session?: string): Promise<ThinkOperationResult> {
     return this.harness.session(session).wait(operationId);
+  }
+
+  /**
+   * Submit a turn as the shared chat dispatch does: a run named by its
+   * request id, on the root session's lane.
+   */
+  async dispatchTurn(requestId: string, text: string): Promise<void> {
+    // Started first: the dispatch reads the harness's capabilities at once.
+    await this.harness.session().messages();
+    await submitTurn(
+      this.harness.chatDeps("", { kv: this.ctx.storage.kv }),
+      this.harness.chatLane(""),
+      {
+        trigger: "submit-message",
+        messages: [
+          {
+            id: `u-${requestId}`,
+            role: "user",
+            parts: [{ type: "text", text }]
+          }
+        ]
+      },
+      // Kept after it settles, as an agent-tool turn's run is.
+      { requestId, retain: true }
+    );
+  }
+
+  /** An operation's status, by its id. */
+  statusOf(operationId: string) {
+    return this.harness.session().inspect(operationId);
   }
 
   async messages(session?: string): Promise<string[]> {
@@ -837,6 +1607,28 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   }
 
   /** The latest message's tool calls, with their approval ids. */
+  /**
+   * For each call of the last reply that asks for approval: the call the
+   * host was asked to describe (this host's descriptor is that call's id).
+   */
+  async approvalDescriptors(): Promise<
+    { toolCallId: string; asked: string | null }[]
+  > {
+    const last = (await this.harness.session().messages()).at(-1);
+    return (last?.parts ?? []).flatMap((part) =>
+      "toolCallId" in part && "approval" in part && part.approval
+        ? [
+            {
+              toolCallId: part.toolCallId,
+              asked:
+                (part.approval as { descriptor?: { asked?: string } })
+                  .descriptor?.asked ?? null
+            }
+          ]
+        : []
+    );
+  }
+
   async lastToolCalls(
     session?: string
   ): Promise<{ toolCallId: string; approvalId: string | undefined }[]> {
@@ -878,36 +1670,56 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return JSON.stringify(settled ?? null);
   }
 
+  /** Abort with the caller's own reason, through the internal method. */
   /**
-   * Follow an operation, abort it, and say whether the follower got its
-   * end. The operation must be queued or running.
+   * A question in the transcript, then "continue the last turn" with a
+   * body of its own: the operation's id.
    */
-  async followThenAbort(operationId: string): Promise<boolean> {
-    let ended!: () => void;
-    const end = new Promise<boolean>((resolve) => {
-      ended = () => resolve(true);
+  async replyWithBody(
+    question: string,
+    body: Record<string, unknown>
+  ): Promise<string> {
+    await this.harness.session().messages();
+    await this.#handles.get("")?.appendMessage({
+      id: "q-pinned",
+      role: "user",
+      parts: [{ type: "text", text: question }]
     });
-    const { stop } = this.harness.followOperation(
+    const receipt = await this.harness.enqueue(
       this.harness.session().id,
-      operationId,
-      (event) => {
-        if (event.type === "end") ended();
-      }
+      { kind: "reply" },
+      { body }
     );
-    await this.harness.abort(this.harness.session().id, operationId);
-    try {
-      return await Promise.race([
-        end,
-        new Promise<boolean>((resolve) =>
-          setTimeout(() => resolve(false), 2000)
-        )
-      ]);
-    } finally {
-      stop();
-    }
+    return receipt.operationId;
   }
 
-  /** Abort with the caller's own reason, through the internal method. */
+  /** Collect what is warned from now on, in this isolate. */
+  captureWarnings(): void {
+    const seen: string[] = [];
+    this.#warnings = seen;
+    const warn = console.warn.bind(console);
+    console.warn = (...args: unknown[]) => {
+      seen.push(args.map(String).join(" "));
+      warn(...args);
+    };
+  }
+
+  #warnings: string[] = [];
+
+  warnings(): string[] {
+    return this.#warnings;
+  }
+
+  /** The chat's request context as stored, or null. */
+  async requestContext(): Promise<string | null> {
+    await this.harness.session().messages();
+    return (
+      (await this.#handles
+        .get("")
+        ?.internal_config(CHAT_REQUEST_CONTEXT_KEY)) ?? null
+    );
+  }
+
   abortWithReason(operationId: string, reason: string): Promise<boolean> {
     return this.harness.abort(this.harness.session().id, operationId, reason);
   }
@@ -939,6 +1751,39 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     });
     stop();
     return seen;
+  }
+
+  /** A question and a reply the model finished with reasoning only. */
+  async seedReasoningOnlyReply(): Promise<void> {
+    await this.harness.session().messages();
+    const handle = this.#handles.get("");
+    await handle?.appendMessage({
+      id: "q-reasoning",
+      role: "user",
+      parts: [{ type: "text", text: "think about it" }]
+    });
+    await handle?.appendMessage({
+      id: "a-reasoning",
+      role: "assistant",
+      parts: [
+        { type: "step-start" },
+        { type: "reasoning", text: "Let me think", state: "done" }
+      ]
+    } as never);
+  }
+
+  /** The type of each assistant message's last block in the last prompt. */
+  lastPromptAssistantEnds(): string[] {
+    const prompt = this.prompts.at(-1) ?? [];
+    return prompt.flatMap((m) =>
+      m.role !== "assistant"
+        ? []
+        : [
+            Array.isArray(m.content)
+              ? String((m.content.at(-1) as { type?: unknown })?.type)
+              : "text"
+          ]
+    );
   }
 
   /** Compact on the Sessions handle, around the harness (as auto-compaction). */
@@ -1118,11 +1963,78 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
 
   answerAsClient(
     answer: ToolAnswer,
-    autoContinue = true
+    autoContinue = true,
+    clientTools?: { name: string }[]
   ): Promise<ThinkReceipt> {
-    return this.harness
-      .session()
-      .submit(answer, { source: "client", autoContinue });
+    return this.harness.session().submit(answer, {
+      source: "client",
+      autoContinue,
+      ...(clientTools && { clientTools })
+    });
+  }
+
+  /**
+   * Submit `text` with a tool named `name` lent to the operation, as a
+   * `chat()` caller lends its client tools. The lent executor counts its
+   * runs and never returns: only a reset ends it.
+   */
+  async submitLendingHeldTool(text: string, name: string): Promise<string> {
+    const session = this.harness.session();
+    // The harness has started before a caller lends.
+    await session.messages();
+    const operationId = crypto.randomUUID();
+    this.harness.lendTools(session.id, operationId, {
+      [name]: tool({
+        description: "The caller's own",
+        inputSchema: z.object({}),
+        execute: () => {
+          const kv = this.ctx.storage.kv;
+          kv.put(LENT_RUNS_KEY, (kv.get<number>(LENT_RUNS_KEY) ?? 0) + 1);
+          return new Promise<string>(() => {});
+        }
+      })
+    });
+    await session.submit(text, { operationId });
+    return operationId;
+  }
+
+  /**
+   * Submit `text` with a tool named `name` lent to the operation with no
+   * executor: its call is the caller's to answer after the turn.
+   */
+  async submitLendingSchemaOnly(text: string, name: string): Promise<string> {
+    const session = this.harness.session();
+    await session.messages();
+    const operationId = crypto.randomUUID();
+    this.harness.lendTools(session.id, operationId, {
+      [name]: tool({
+        description: "The caller's own",
+        inputSchema: z.object({})
+      })
+    });
+    await session.submit(text, { operationId });
+    return operationId;
+  }
+
+  /** Each tool result the last model call was shown, as the model got it. */
+  lastPromptToolResults(): string[] {
+    return (this.prompts.at(-1) ?? []).flatMap((message) =>
+      message.role === "tool" && Array.isArray(message.content)
+        ? message.content.map((part: { output?: unknown }) =>
+            JSON.stringify(part.output)
+          )
+        : []
+    );
+  }
+
+  /** Runs of a lent tool's executor, once `runs` of them have started. */
+  async lentStarted(runs: number): Promise<number> {
+    for (let i = 0; i < 300; i++) {
+      const count = this.ctx.storage.kv.get<number>(LENT_RUNS_KEY) ?? 0;
+      if (count >= runs) return count;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("The lent tool never started");
   }
 
   async search(query: string): Promise<number> {
@@ -1184,7 +2096,74 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return this.ctx.storage.kv.get<string | null>(RECOVERY_PARTIAL_KEY);
   }
 
+  /** From now on, the app's classifier calls every model error `fail`. */
+  /** The operation each `classifyError` call was given, in order. */
+  classifiedFor(): string[] {
+    return this.ctx.storage.kv.get<string[]>(CLASSIFIED_FOR_KEY) ?? [];
+  }
+
+  classifyEveryErrorAsFail(): void {
+    this.ctx.storage.kv.put(FATAL_CLASSIFIER_KEY, true);
+  }
+
+  /** The next model call's preparation hits a platform transient once. */
+  blipNextPreparation(): void {
+    this.ctx.storage.kv.put(PREPARE_BLIP_KEY, true);
+  }
+
+  /** `onRecovery` gives the turn up at its `n`-th interruption. */
+  abandonRecoveryAt(n: number): void {
+    this.ctx.storage.kv.put(ABANDON_AT_KEY, n);
+  }
+
+  /** From now on, `onRecovery` gives every interrupted turn up. */
+  abandonRecovery(): void {
+    this.ctx.storage.kv.put(ABANDON_KEY, true);
+  }
+
+  /** Ids of the streams left in the harness's own Streams tables. */
+  harnessStreamIds(): string[] {
+    return this.ctx.storage.sql
+      .exec<{ stream_id: string }>(
+        `SELECT stream_id FROM cf_agents_streams${HARNESS_SUFFIX}`
+      )
+      .toArray()
+      .map((row) => row.stream_id);
+  }
+
+  /** Make `onRecovery` answer `answer`. */
+  answerRecovery(answer: { continue?: boolean; persist?: boolean }): void {
+    this.ctx.storage.kv.put(RECOVERY_ANSWER_KEY, answer);
+  }
+
+  /** Make the `call`-th `beforeTurn` throw. */
+  throwInBeforeTurn(call: number): void {
+    this.ctx.storage.kv.put(THROW_AT_KEY, call);
+  }
+
   /** Treat a model stream silent this long as stalled. */
+  /** The next model call streams a little, then stalls. */
+  stallNextCall(): void {
+    this.ctx.storage.kv.put(STALL_NEXT_KEY, true);
+  }
+
+  /** Whether an operation's run waits out a retry's backoff now. */
+  waitsToRetry(operationId: string, session = ""): boolean {
+    return (
+      this.tasks.peek(JSON.stringify([session, operationId]))?.waitReason ===
+      "retry"
+    );
+  }
+
+  /** Each message's text, along the latest path. */
+  async messageTexts(): Promise<string[]> {
+    return (await this.harness.session().messages()).map((message) =>
+      message.parts
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("")
+    );
+  }
+
   setStallTimeout(ms: number): void {
     this.#recovery.stallTimeoutMs = ms;
   }
@@ -1425,6 +2404,41 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       options
     );
     return { types, end };
+  }
+
+  /** Called when a turn-end hook runs, while a test watches the order. */
+  turnEndProbe: (() => void) | undefined;
+
+  /**
+   * Think's chat() with an `onDone` that waits for the operation it
+   * completes and reads its result: what it read, and the order of the
+   * caller's `onDone` and the host's turn-end hook.
+   */
+  async chatWaitingInDone(
+    text: string
+  ): Promise<{ read: string; order: string[] }> {
+    const order: string[] = [];
+    this.turnEndProbe = () => order.push("turn-end");
+    let operationId = "";
+    let read = "";
+    try {
+      await this.harness.session().chat(text, {
+        onStart: (started) => {
+          operationId = started.operationId;
+        },
+        onEvent: () => {},
+        onDone: async () => {
+          order.push("onDone");
+          read = (await this.harness.session().wait(operationId)).status;
+        },
+        onError: (error) => {
+          read = `error: ${error}`;
+        }
+      });
+    } finally {
+      this.turnEndProbe = undefined;
+    }
+    return { read, order };
   }
 
   /** Every submission status report so far, as `<id>:<status>`. */
@@ -2013,6 +3027,11 @@ function downgradeToStore(
   }
 }
 /** The table suffix of the instances the harness composes. */
+const ABANDON_KEY = "test:abandon-recovery";
+const TRANSIENT_THROWN_KEY = "test:transient-thrown";
+const ABANDON_AT_KEY = "test:abandon-at";
+const PREPARE_BLIP_KEY = "test:prepare-blip";
+const FATAL_CLASSIFIER_KEY = "test:fatal-classifier";
 const HARNESS_SUFFIX = "__c_think_2dharness";
 
 /** The table prefix ThinkHarness keeps its records under in the shared store. */
@@ -2055,6 +3074,187 @@ function summarize(messages: readonly UIMessage[]): string[] {
     });
     return `${message.role}: ${pieces.join(" ")}`;
   });
+}
+
+/** ThinkHarness with codemode installed last, over a Worker executor. */
+export class ThinkCodemodeObject extends DurableObject<Cloudflare.Env> {
+  readonly prompts: PromptMessage[][] = [];
+  readonly offered: string[][] = [];
+  readonly harness = new ThinkHarness({
+    system: "You are a test.",
+    model: new MockLanguageModelV4({
+      doStream: async ({ prompt, tools }) => {
+        // SAFETY: the mock's prompt is the provider's message list.
+        const messages = prompt as unknown as PromptMessage[];
+        this.prompts.push(messages);
+        this.offered.push((tools ?? []).map((offered) => offered.name));
+        const last = messages.filter((m) => m.role !== "system").at(-1);
+        const parts =
+          last?.role === "tool"
+            ? textReply(`tool said: ${toolResultText(last.content)}`)
+            : callReply([
+                {
+                  name: "code",
+                  input: { code: contentText(last?.content) }
+                }
+              ]);
+        return {
+          stream: new ReadableStream<StreamPart>({
+            start(controller) {
+              for (const part of parts) controller.enqueue(part);
+              controller.close();
+            }
+          })
+        };
+      }
+    }),
+    tools: () => ({
+      multiply: tool({
+        description: "Multiply by three",
+        inputSchema: z.object({ value: z.number() }),
+        execute: async ({ value }) => value * 3
+      }),
+      count: tool({
+        description: "Count the calls",
+        inputSchema: z.object({}),
+        execute: async () => {
+          const kv = this.ctx.storage.kv;
+          const n = (kv.get<number>(CODE_COUNT_KEY) ?? 0) + 1;
+          kv.put(CODE_COUNT_KEY, n);
+          return n;
+        }
+      }),
+      wait_here: {
+        ...tool({
+          description: "Wait until released; safe to rerun",
+          inputSchema: z.object({}),
+          execute: async () => {
+            const kv = this.ctx.storage.kv;
+            kv.put(GATE_RUNS_KEY, (kv.get<number>(GATE_RUNS_KEY) ?? 0) + 1);
+            while (!kv.get(RELEASE_KEY)) {
+              await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            return "released";
+          }
+        }),
+        recovery: "rerun" as const
+      },
+      dangerous: tool({
+        description: "Needs approval",
+        inputSchema: z.object({}),
+        needsApproval: true,
+        execute: async () => "ran"
+      }),
+      // Two names that sanitize alike.
+      "get-file": tool({
+        description: "Get a file (dashed)",
+        inputSchema: z.object({}),
+        execute: async () => "dashed"
+      }),
+      get_file: tool({
+        description: "Get a file (underscored)",
+        inputSchema: z.object({}),
+        execute: async () => "underscored"
+      }),
+      ask: tool({
+        description: "Ask the user (direct)",
+        inputSchema: z.object({ question: z.string() }),
+        execute: async ({ question }) => question
+      })
+    }),
+    // Installed as an app installs it, from the public entry.
+    extensions: [
+      codemode({
+        // In this isolate, or in the sandbox object once a test says so.
+        executor: {
+          execute: (code, providers) =>
+            (this.ctx.storage.kv.get<boolean>(SANDBOXED_KEY)
+              ? sandboxExecutor(
+                  this.env.CODEMODE_SANDBOX,
+                  this.ctx.id.toString()
+                )
+              : new DynamicWorkerExecutor({
+                  loader: (this.env as unknown as { LOADER: WorkerLoader })
+                    .LOADER
+                })
+            ).execute(code, providers)
+        },
+        direct: ["ask"]
+      })
+    ]
+  });
+  readonly lifecycle = Lifecycle.install(this).use(this.harness);
+
+  async prompt(text: string) {
+    const response = await this.harness.session().prompt(text);
+    return { ...response, messages: summarize(response.messages) };
+  }
+
+  submit(text: string): Promise<ThinkReceipt> {
+    return this.harness.session().submit(text);
+  }
+
+  wait(operationId: string): Promise<ThinkOperationResult> {
+    return this.harness.session().wait(operationId);
+  }
+
+  lastOffered(): string[] {
+    return this.offered.at(-1) ?? [];
+  }
+
+  answer(answer: ToolAnswer): Promise<ThinkReceipt> {
+    return this.harness.session().submit(answer);
+  }
+
+  /** The last message's tool parts, as `name state approvalId`. */
+  async lastParts(): Promise<string[]> {
+    const last = (await this.harness.session().messages()).at(-1);
+    return (last?.parts ?? []).flatMap((part) =>
+      "toolCallId" in part
+        ? [
+            `${part.type} ${part.state} ${
+              "approval" in part && part.approval ? part.approval.id : ""
+            }`.trim()
+          ]
+        : []
+    );
+  }
+
+  lastSystem(): string {
+    const prompt = this.prompts.at(-1) ?? [];
+    return prompt
+      .filter((m) => m.role === "system")
+      .map((m) => contentText(m.content) || String(m.content))
+      .join("\n");
+  }
+
+  counted(): number {
+    return this.ctx.storage.kv.get<number>(CODE_COUNT_KEY) ?? 0;
+  }
+
+  useSandbox(): void {
+    this.ctx.storage.kv.put(SANDBOXED_KEY, true);
+  }
+
+  async waitStarted(runs: number): Promise<void> {
+    for (let i = 0; i < 300; i++) {
+      if ((this.ctx.storage.kv.get<number>(GATE_RUNS_KEY) ?? 0) >= runs) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("wait_here never started");
+  }
+
+  waitRuns(): number {
+    return this.ctx.storage.kv.get<number>(GATE_RUNS_KEY) ?? 0;
+  }
+
+  release(): void {
+    this.ctx.storage.kv.put(RELEASE_KEY, true);
+  }
+
+  alarmTime(): Promise<number | null> {
+    return this.ctx.storage.getAlarm();
+  }
 }
 
 export default {

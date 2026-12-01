@@ -37,6 +37,8 @@ export class TaskHarnessObject extends DurableObject<Cloudflare.Env> {
   rememberingGate: Promise<void> | null = null;
   /** Labels of `laned` runs, in the order they started. */
   readonly lanedStarted: string[] = [];
+  /** `start:<label>` and `end:<label>` of `laned` runs, in order. */
+  readonly lanedLog: string[] = [];
   /** The `local` each `laned` attempt was handed, when it had one. */
   readonly lanedLocals: unknown[] = [];
   /** `laned` runs park on their label's gate, when it has one. */
@@ -62,8 +64,13 @@ export class TaskHarnessObject extends DurableObject<Cloudflare.Env> {
       /** Records its label, parks on its gate, returns the label. */
       laned: async (input: { label: string }, step: TaskStep) => {
         this.lanedStarted.push(input.label);
+        this.lanedLog.push(`start:${input.label}`);
         if (step.local !== undefined) this.lanedLocals.push(step.local);
-        await this.lanedGates.get(input.label);
+        try {
+          await this.lanedGates.get(input.label);
+        } finally {
+          this.lanedLog.push(`end:${input.label}`);
+        }
         return input.label;
       },
 
@@ -84,6 +91,15 @@ export class TaskHarnessObject extends DurableObject<Cloudflare.Env> {
         keys.forEach((key, i) => step.checkpoint.set(key, { i }));
         step.checkpoint.set("plain", { i: 9 });
         return keys.map((key) => step.checkpoint.get(key) ?? null);
+      },
+
+      /** `count` journaled steps, one after another. */
+      manySteps: async (input: { count: number }, step: TaskStep) => {
+        let total = 0;
+        for (let i = 0; i < input.count; i++) {
+          total += await step.do(`step-${i}`, () => i);
+        }
+        return total;
       },
 
       /** One journaled step that waits on `stepGate` inside it. */
@@ -501,6 +517,20 @@ export class TaskHarnessObject extends DurableObject<Cloudflare.Env> {
   }
 
   readonly lifecycle = Lifecycle.install(this).use(this.tasks);
+
+  /**
+   * With `startupLaneRun` stored, an `onStart` that awaits its own lane run
+   * (`laned`, label "startup", lane "l"), as a host's `onStart` awaiting a
+   * turn does.
+   */
+  async onStart(): Promise<void> {
+    if (!this.ctx.storage.kv.get("startupLaneRun")) return;
+    await this.tasks.run(
+      "laned",
+      { label: "startup" },
+      { runId: "startup", lane: "l", local: "here", start: "now" }
+    );
+  }
 }
 
 /**

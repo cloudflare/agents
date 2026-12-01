@@ -1,0 +1,9 @@
+{
+  "total": 3,
+  "passed": 3,
+  "passing": [
+    "nested-agent-tools.test.ts > nested agent-tools (grandparent → middle → grandchild) > does not bridge grandchild observation up to the grandparent",
+    "nested-agent-tools.test.ts > nested agent-tools (grandparent → middle → grandchild) > enforces each nesting level's own maxConcurrentAgentTools independently",
+    "nested-agent-tools.test.ts > nested agent-tools (grandparent → middle → grandchild) > runs a 3-level chain to completion at every level"
+  ]
+}

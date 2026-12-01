@@ -8,26 +8,15 @@
 import type { ModelMessage, ToolSet, UIMessage } from "ai";
 import { convertToModelMessages } from "ai";
 import {
+  CONTINUE_CHECKPOINT_PROMPT,
+  MODEL_RECENT_WINDOW,
+  ensureValidContinueCheckpoint,
   truncateOlderMessages,
   truncateOlderToolResults,
+  truncationKeepRecent,
+  truncationStepSize,
   type BeforeTurnRepairResult
 } from "agents/chat";
-
-/**
- * The shortest recent-message span the model sees at FULL fidelity each turn
- * (see `_assembleModelMessages` and {@link MODEL_TRUNCATION_STEP}).
- *
- * Both memory bounds are anchored to this window (#1710):
- * - budgeted hydration (`hydrationByteBudget`) is a hard byte ceiling, so a
- *   window of unusually large messages can be shorter than this; the model
- *   then sees what fits rather than exhausting isolate memory;
- * - media eviction never rewrites messages above the stepped truncation
- *   cutoff (see {@link mediaEvictionCutoff}), so the rows the model replays
- *   at full fidelity are never stripped.
- *
- * @internal
- */
-export const MODEL_RECENT_WINDOW = 4;
 
 /**
  * Default `truncationStep`. Read-time truncation cuts the history at a
@@ -41,29 +30,6 @@ export const MODEL_RECENT_WINDOW = 4;
  * @internal
  */
 export const MODEL_TRUNCATION_STEP = 8;
-
-/**
- * `Infinity` never moves the cutoff; any other invalid step cuts every turn.
- *
- * @internal
- */
-function truncationStepSize(step: number): number {
-  if (step === Number.POSITIVE_INFINITY) return step;
-  return Number.isFinite(step) ? Math.max(1, Math.floor(step)) : 1;
-}
-
-/** @internal */
-export function truncationKeepRecent(
-  messageCount: number,
-  step: number
-): number {
-  const safeStep = truncationStepSize(step);
-  if (messageCount <= MODEL_RECENT_WINDOW) return MODEL_RECENT_WINDOW;
-  if (safeStep === Number.POSITIVE_INFINITY) return messageCount;
-  return (
-    MODEL_RECENT_WINDOW + ((messageCount - MODEL_RECENT_WINDOW) % safeStep)
-  );
-}
 
 /**
  * Index below which media eviction may rewrite messages: the stepped
@@ -121,32 +87,9 @@ export function toProviderSafeExecutionOutcomeMessage(
     : message;
 }
 
-// Ephemeral user message appended when a model request would otherwise end in
-// an assistant message (see `ensureValidContinueCheckpoint`).
-/** @internal */
-const CONTINUE_CHECKPOINT_PROMPT =
-  "Continue your previous response from exactly where it left off. Do not repeat any of it.";
-
-/**
- * Ensure a model request does not end in an assistant message.
- *
- * Continuing a partial assistant turn (e.g. after a deploy interrupts a stream)
- * replays a transcript whose final message is that partial assistant message —
- * an "assistant prefill". Modern chat models reject this: Anthropic Claude 4.6+
- * returns a 400 ("This model does not support assistant message prefill. The
- * conversation must end with a user message."). To reach a valid continue
- * checkpoint across providers we append an ephemeral user message. This shapes
- * only the model request; it is never persisted to the transcript.
- *
- * @internal
- */
-export function ensureValidContinueCheckpoint(
-  messages: ModelMessage[]
-): ModelMessage[] {
-  if (messages.length === 0) return messages;
-  if (messages[messages.length - 1]?.role !== "assistant") return messages;
-  return [...messages, { role: "user", content: CONTINUE_CHECKPOINT_PROMPT }];
-}
+// The continue prompt and the rule that ends a request in it are the chat
+// module's, shared with `AIChatAgent`.
+export { ensureValidContinueCheckpoint };
 
 /**
  * Carry a context reminder (`Context.prepare()`) after the cached

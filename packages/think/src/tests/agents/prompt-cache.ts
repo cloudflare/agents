@@ -3,7 +3,13 @@ import { tool } from "ai";
 import { AgentContextProvider, type ContextConfig } from "agents/context";
 import { z } from "zod";
 import { Think } from "../../think";
-import type { MediaEvictionConfig, ThinkSession } from "../../think";
+import { PASS_JOB_ID } from "../../media-eviction";
+import type {
+  MediaEvictionConfig,
+  ThinkSession,
+  TurnConfig,
+  TurnContext
+} from "../../think";
 
 /**
  * Prompt-cache prefix measurement (#2200). Providers cache on a byte-identical
@@ -22,6 +28,11 @@ export type PromptCacheScenario = {
   everyTurnMediaChars?: number;
   /** Run a Think media eviction pass after each turn. */
   mediaEviction?: MediaEvictionConfig;
+  /**
+   * With `mediaEviction`: let passes run on their own, as an app's do, and
+   * wait after each turn until none is queued, instead of running one.
+   */
+  evictOnItsOwn?: boolean;
   /** Compact every older message into one summary past this token estimate. */
   compactAfterTokens?: number;
   /** Override `truncationStep`. */
@@ -72,6 +83,29 @@ export class ThinkPromptCacheTestAgent extends Think {
   /** Make the next model call fail after its request is captured. */
   protected failNextCall = false;
 
+  /**
+   * When set, the next model call fails in its stream with a provider 503
+   * (a transient error both Thinks try again), and the environment block
+   * changes to this text as it fails.
+   */
+  protected transientFailureThenEnvironment: string | null = null;
+
+  /** Called after each model request is captured. */
+  private _onRequest: (() => void) | undefined;
+
+  /** Resolves once `count` model requests have been captured in all. */
+  protected requestsReach(count: number): Promise<void> {
+    return new Promise((resolve) => {
+      const check = () => {
+        if (this.requestCountForTest() < count) return;
+        this._onRequest = undefined;
+        resolve();
+      };
+      this._onRequest = check;
+      check();
+    });
+  }
+
   override getModel(): LanguageModel {
     const requests = this._requests;
     const useTool = () => this._toolOutputChars > 0;
@@ -80,6 +114,13 @@ export class ThinkPromptCacheTestAgent extends Think {
       this.failNextCall = false;
       return fail;
     };
+    const takeTransient = () => {
+      const changeTo = this.transientFailureThenEnvironment;
+      this.transientFailureThenEnvironment = null;
+      return changeTo;
+    };
+    const setEnvironment = (value: string) => this.setEnvironmentForTest(value);
+    const requested = () => this._onRequest?.();
     return {
       specificationVersion: "v3",
       provider: "test",
@@ -90,8 +131,27 @@ export class ThinkPromptCacheTestAgent extends Think {
       },
       doStream(options: { prompt: unknown[] }) {
         requests.push(options.prompt);
+        requested();
         if (failNext()) {
           return Promise.reject(new Error("model unavailable"));
+        }
+        const changeTo = takeTransient();
+        if (changeTo !== null) {
+          setEnvironment(changeTo);
+          return Promise.resolve({
+            stream: new ReadableStream({
+              start(controller) {
+                controller.enqueue({ type: "stream-start", warnings: [] });
+                controller.error(
+                  Object.assign(new Error("service unavailable"), {
+                    name: "AI_APICallError",
+                    statusCode: 503,
+                    isRetryable: true
+                  })
+                );
+              }
+            })
+          });
         }
         const call = requests.length;
         const last = options.prompt.at(-1) as { role?: string } | undefined;
@@ -131,6 +191,28 @@ export class ThinkPromptCacheTestAgent extends Think {
     } as LanguageModel;
   }
 
+  /** When set, `beforeTurn` adds this user text to `ctx.messages` in place. */
+  private _editInPlace: string | null = null;
+
+  override beforeTurn(ctx: TurnContext): TurnConfig | void {
+    const text = this._editInPlace;
+    if (text === null) return;
+    // Edited in place and returned as the same array.
+    ctx.messages.push({ role: "user", content: [{ type: "text", text }] });
+    return { messages: ctx.messages };
+  }
+
+  /** Run one turn whose `beforeTurn` edits `ctx.messages` in place. */
+  async editMessagesInPlaceForTest(text: string): Promise<string> {
+    this._editInPlace = text;
+    const before = this.requestCountForTest();
+    await this.saveMessages([
+      { id: "u0", role: "user", parts: [{ type: "text", text: "hello" }] }
+    ]);
+    this._editInPlace = null;
+    return JSON.stringify(this.requestForTest(before));
+  }
+
   override getTools(): ToolSet {
     return {
       lookup: tool({
@@ -151,6 +233,27 @@ export class ThinkPromptCacheTestAgent extends Think {
 
   requestForTest(index: number): unknown[] {
     return this._requests[index] ?? [];
+  }
+
+  /**
+   * Wait until no media-eviction pass job is queued on this object. A pass
+   * runs as a job on the Agent queue and deletes its row when it ends, and a
+   * pass that leaves a backlog queues the next one first.
+   */
+  async evictionPassesSettledForTest(): Promise<void> {
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      const queued =
+        this.sql<{ count: number }>`
+          SELECT COUNT(*) AS count FROM cf_agents_jobs
+          WHERE id = ${PASS_JOB_ID}
+        `[0]?.count ?? 0;
+      if (queued === 0) return;
+      if (Date.now() > deadline) {
+        throw new Error("media eviction passes did not settle within 5 s");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
   }
 
   async measurePromptCacheForTest(
@@ -197,7 +300,11 @@ export class ThinkPromptCacheTestAgent extends Think {
         });
       }
       await this.saveMessages([{ id: `u${turn}`, role: "user", parts }]);
-      if (scenario.mediaEviction) await this._evictAgedMediaBestEffort();
+      if (scenario.mediaEviction && scenario.evictOnItsOwn) {
+        await this.evictionPassesSettledForTest();
+      } else if (scenario.mediaEviction) {
+        await this._evictAgedMediaBestEffort();
+      }
 
       const current = this._requests[before];
       const previous = this._requests[before - 1];
@@ -389,6 +496,44 @@ export class ThinkUpgradeTestAgent extends ThinkPromptCacheTestAgent {
     const retryIndex = this.requestCountForTest();
     await this._chatRecoveryRetry({ targetUserId: "u1" });
     await this.waitUntilStable();
+    const nextIndex = this.requestCountForTest();
+    await this.saveMessages([
+      { id: "u2", role: "user", parts: [{ type: "text", text: "u2" }] }
+    ]);
+    return {
+      first: sent(firstIndex),
+      retry: sent(retryIndex),
+      next: sent(nextIndex)
+    };
+  }
+
+  /**
+   * A turn whose first model call fails with a transient error, and the
+   * environment changes as it fails: what the first attempt, its retry and
+   * the next new message sent, through public steps only.
+   */
+  async transientRetryAcrossAChangeForTest(): Promise<{
+    first: string[];
+    retry: string[];
+    next: string[];
+  }> {
+    this.setEnvironmentForTest("Today is Monday.");
+    await this.context.load();
+    const sent = (index: number) =>
+      this.requestForTest(index).map((message) => JSON.stringify(message));
+    await this.saveMessages([
+      { id: "u0", role: "user", parts: [{ type: "text", text: "u0" }] }
+    ]);
+    const firstIndex = this.requestCountForTest();
+    this.transientFailureThenEnvironment = "Today is Tuesday.";
+    // Its retry may come after the turn's caller hears back.
+    const retried = this.requestsReach(firstIndex + 2);
+    await this.saveMessages([
+      { id: "u1", role: "user", parts: [{ type: "text", text: "u1" }] }
+    ]);
+    await retried;
+    await this.waitUntilStable();
+    const retryIndex = firstIndex + 1;
     const nextIndex = this.requestCountForTest();
     await this.saveMessages([
       { id: "u2", role: "user", parts: [{ type: "text", text: "u2" }] }

@@ -153,11 +153,7 @@ export function registerMessengerReplies(
   storage: DurableObjectStorage,
   runtime: () => MessengerReplyRuntime | undefined
 ): void {
-  registerDeliverySink(
-    tasks,
-    MESSENGER_REPLY_SINK,
-    messengerReplySink(runtime)
-  );
+  registerMessengerReplySink(tasks, runtime);
 
   // TEMPORARY: remove in the next minor after this ships.
   tasks.register(RELEASED_REPLY_DEFINITION, async (_input, step) => {
@@ -194,6 +190,23 @@ export function registerMessengerReplies(
 }
 
 /**
+ * Register the sink each reply runs on (`sendMessengerReply`), without the
+ * runs think@0.24.0 left.
+ *
+ * @internal
+ */
+export function registerMessengerReplySink(
+  tasks: Tasks,
+  runtime: () => MessengerReplyRuntime | undefined
+): void {
+  registerDeliverySink(
+    tasks,
+    MESSENGER_REPLY_SINK,
+    messengerReplySink(runtime)
+  );
+}
+
+/**
  * Accept one reply and answer it here and now. A repeated webhook (same
  * id) joins the reply, or finds it answered.
  *
@@ -215,11 +228,19 @@ export function sendMessengerReply(
   });
 }
 
-/** The definition think@0.24.0 ran replies on. */
-const RELEASED_REPLY_DEFINITION = "__cf_internal_messenger_reply";
+/**
+ * The definition think@0.24.0 ran replies on.
+ *
+ * @internal
+ */
+export const RELEASED_REPLY_DEFINITION = "__cf_internal_messenger_reply";
 
-/** A released reply snapshot, as think@0.24.0 kept it. */
-function releasedSnapshot(
+/**
+ * A released reply snapshot, as think@0.24.0 kept it.
+ *
+ * @internal
+ */
+export function releasedSnapshot(
   value: unknown
 ):
   | { stage: MessengerReplyStage; event: MessengerEvent; thread: unknown }

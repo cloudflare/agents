@@ -4,20 +4,24 @@
 "@cloudflare/think": patch
 ---
 
-Chat recovery after a restart or a dropped stream.
+Chat recovery.
 
-- A request waiting behind a turn that a reset cut off now runs after the recovered turn (#2922). See [Requests waiting behind an interrupted turn](https://developers.cloudflare.com/agents/api-reference/chat-agents/#requests-waiting-behind-an-interrupted-turn).
-- The recovery budget no longer grows by a conversation's whole history on each new isolate, which sealed long conversations with `work_budget_exceeded` (#3055).
-- Stopping a request being recovered always ends it `aborted` (#3027).
-- A turn found interrupted after a restart is skipped when the conversation moved on, its question is answered again when it is still the latest message, and the latest reply is continued.
-- Recovery no longer continues a reply twice and honours a provider's `Retry-After` (up to 60 seconds).
-- A rebuilt orphaned reply no longer repeats its parts (#2979).
-- Provider rate-limit, transient and context-overflow errors are recognised without `classifyChatError`. `AIChatAgent` recovers a rate-limited or transient error like a dropped stream when the error reaches it with its status (a `toUIMessageStreamResponse()` whose `onError` rethrows; the default masks it).
 - Recovery work units (`maxRecoveryWork`, `ctx.work`) now count ten stored chunks each. See [Recovery work units](https://developers.cloudflare.com/agents/api-reference/chat-agents/#recovery-work-units).
-- A reply cut off twice by resets a few seconds apart is recovered again before a request queued behind it runs, so that request no longer leaves it unanswered.
-- A stop issued while the stall watchdog aborts a reply (for example from an `abortRequest` override) is a stop: the stalled reply is not recovered.
-- A message sent while an interrupted reply waits to be recovered is answered after the recovered reply, not before it, so replies stay in the order their questions were sent.
-- A stop that lands just as a reply is cut off no longer makes the next message wait out the cancelled recovery's backoff.
+- Rate-limit, transient and overflow errors are recognised without `classifyChatError`, and recovery honours `Retry-After` (up to 60 s).
+- An interrupted turn is skipped if the conversation moved on, else answered or continued once, and requests behind it run afterwards in order (#2922).
+- An interrupted turn that left no reply answers the latest question when later questions were stored behind its own, where recovery skipped it and left every one of them unanswered.
+- A reply `AIChatAgent` continues after a mid-stream cut is no longer repeated from the start by OpenAI and Workers AI models, or refused by Claude 4.6 and later: for that turn `this.messages` ends in a user message (id `cf_continue_checkpoint`) asking the model to carry on, which is never stored or sent to a tab.
+- Long conversations are no longer sealed with `work_budget_exceeded` (#3055).
+- A stop during recovery always ends the request `aborted`, and the next message no longer waits out its backoff (#3027).
+- A rebuilt reply no longer repeats parts, and a tool that only reported progress before a reset is reported interrupted (#2979).
 - An agent-tool run on a sub-agent whose chat recovery gave up before running a turn now ends `error`; it stayed `running`.
-- A tool cut off by a reset after reporting only progress (an `async function*` `execute`) is reported interrupted, not given its progress as its result.
-- A reset that lands just after a recovered reply ends no longer leaves its recovery open with nothing to finish it; an agent-tool run on a sub-agent stayed `running` in that case.
+- `chatRecovery.stableTimeoutMs` is deprecated and has no effect: a recovered turn is the next attempt of the turn's own run, so there is no wait for a stable chat before it continues.
+- An `AIChatAgent` turn that is recovered keeps its request id and ends once, so a tab no longer sees an end with `outcome: "recovering"` followed by a new request.
+- `saveMessages` and `continueLastTurn` resolve once recovery has finished the turn, with how it ended, instead of with `reason: "interrupted"`.
+- `onError` hears of an `onChatMessage` failure once per turn, where a recovered `continueLastTurn` reported it twice.
+- Recovery no longer calls an overridden `continueLastTurn` or `waitUntilStable`: an interrupted turn is retried or continued as attempts of its own run, and `AIChatAgent` warns once at start when a subclass overrides `continueLastTurn` (decide recovery in `onChatRecovery`).
+- When a recovered `AIChatAgent` reply is waiting on a client tool or approval, its recovery ends at once with `chat:recovery:skipped` and reason `awaiting_client_interaction`, and the client's answer starts an ordinary continuation.
+- In that case tabs are sent `cf_agent_chat_recovering` off before `cf_agent_message_updated`.
+- A stalled `AIChatAgent` stream whose recovery `onChatRecovery` declines sends tabs `cf_agent_chat_recovering` on and then off.
+- A turn cut off before the upgrade is carried onto the new chat module under its request id, with the recovery budget of a new turn.
+- A stopped reply that was waiting to be retried is stored before the next request's question, and every tab is told the request ended.

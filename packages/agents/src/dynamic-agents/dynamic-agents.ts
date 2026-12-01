@@ -195,8 +195,20 @@ export class DynamicAgentsInternal extends LifecycleCapability {
   #connectionOperationTails = new Map<string, Promise<void>>();
   /** State writes of a virtual connection still on their way to the root. */
   #pendingStateWrites = new Map<string, number>();
-  /** This facet's event-log flag writes still on their way to the root. */
-  #pendingFlagWrites = new Map<string, number>();
+  /**
+   * Sockets addressed to this facet whose state it wrote. Only that facet
+   * writes a socket's user state, so its copy is the newest from then on,
+   * for the same reason as {@link #ownFlags}. A facet a socket only passes
+   * through keeps the root's copy once its own write has landed.
+   */
+  #ownStates = new Set<string>();
+  /**
+   * Sockets whose event-log flag this facet wrote. Only the facet a socket
+   * is addressed to writes that flag, so its copy is the newest from then
+   * on: a frame the root sent before the write reached it carries an older
+   * one, and can arrive after the write is done.
+   */
+  #ownFlags = new Set<string>();
 
   /**
    * The newest queued send batch per connection, while it can still take
@@ -547,6 +559,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         );
       }
       await this.#closeConnectionsForDeletedPath(targetPath);
+      await this.#emptyChild(target.className, target.name);
       try {
         ctx.facets.delete(`${target.className}\0${target.name}`);
       } catch {
@@ -653,7 +666,10 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         `Sub-agent bootstrap requires the root agent class "${rootClassName}" to be available as a Durable Object namespace, but ctx.exports["${rootClassName}"] is missing or doesn't expose idFromName.${minificationHint} Make sure the root agent class is exported under that class name and registered in your wrangler.jsonc durable_objects.bindings.`
       );
     }
+    this.#refuseWhileEmptying();
     const identity = await this.registry.identity(className, name, childPath);
+    // A delete may have started while the identity was worked out.
+    this.#refuseWhileEmptying();
     const facetId = rootNs.idFromName(identity.name);
     const stub = ctx.facets.get(facetKey, () => ({
       class: Cls as DurableObjectClass,
@@ -771,6 +787,90 @@ export class DynamicAgentsInternal extends LifecycleCapability {
   }
 
   /**
+   * Empty a child facet's storage, and its own children's, before the
+   * facet is deleted. On deployed Workers, deleting a facet under its
+   * `${class}\0${name}` key leaves its storage behind, so the child
+   * empties itself from inside. The child is reached without running its
+   * start: nothing in it runs again before it is deleted.
+   */
+  async #emptyChild(className: string, name: string): Promise<void> {
+    const ctx = this.#host.ctx as unknown as Partial<FacetCapableCtx>;
+    const row = this.registry.row(className, name);
+    const Cls = ctx.exports?.[className];
+    if (!row || !Cls || !ctx.facets) return;
+    const rootClassName = this.#rootClassName();
+    const rootNs = ctx.exports?.[rootClassName] as unknown as
+      | Pick<DurableObjectNamespace, "idFromName">
+      | undefined;
+    if (!rootNs?.idFromName) return;
+    const identityName =
+      row.identity_version === SUB_AGENT_IDENTITY_VERSION_PATH_V2 &&
+      typeof row.identity_name === "string"
+        ? row.identity_name
+        : name;
+    const stub = ctx.facets.get(`${className}\0${name}`, () => ({
+      class: Cls as DurableObjectClass,
+      id: rootNs.idFromName(identityName)
+    }));
+    try {
+      await (
+        stub as unknown as {
+          _cf_emptyFacetStorage(rootClassName: string): Promise<void>;
+        }
+      )._cf_emptyFacetStorage(rootClassName);
+    } catch (error) {
+      // The delete goes ahead, as it did before the child emptied itself.
+      console.error(
+        `[Agent] Could not empty sub-agent ${className} "${name}" before deleting it:`,
+        error
+      );
+    }
+  }
+
+  /**
+   * Run inside a facet that is about to be deleted: empty its children,
+   * then its own storage. `rootClassName` comes from the parent, because
+   * this facet's start has not run to restore its path.
+   */
+  async emptyStorage(rootClassName: string): Promise<void> {
+    this.#rootClassNameOverride = rootClassName;
+    this.#emptying = true;
+    // No sub-agent is made from here on, so this ends; a child recorded
+    // before the refusal took hold is read on the next pass.
+    for (
+      let children = this.registry.list();
+      children.length > 0;
+      children = this.registry.list()
+    ) {
+      for (const child of children) {
+        await this.#emptyChild(child.className, child.name);
+        this.registry.forget(child.className, child.name);
+      }
+    }
+    await this.#host.ctx.storage.deleteAll();
+  }
+
+  #rootClassNameOverride: string | undefined;
+  #emptying = false;
+
+  #refuseWhileEmptying(): void {
+    if (this.#emptying) {
+      throw new Error(
+        "This sub-agent is being deleted, so it cannot make sub-agents."
+      );
+    }
+  }
+
+  #rootClassName(): string {
+    return (
+      this.#rootClassNameOverride ??
+      this.#host._parentPath[0]?.className ??
+      (this.#host as unknown as { constructor: { name: string } }).constructor
+        .name
+    );
+  }
+
+  /**
    * Forcefully abort a running facet. Transitively aborts the child's
    * own children; storage is preserved.
    */
@@ -805,6 +905,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     const root = this.#host._isFacet ? await this.rootAlarmOwner() : undefined;
 
     await this.#closeConnectionsForDeletedPath(childPath, root);
+    await this.#emptyChild(className, name);
 
     // Remove the facet and its registry row before the awaited root
     // bookkeeping below, so a concurrent resolver observes "gone" as early
@@ -876,7 +977,14 @@ export class DynamicAgentsInternal extends LifecycleCapability {
   /** Drop all facet-side virtual connections (test/rehydration hook). */
   clearVirtualConnections(): void {
     this.#virtualConnections.clear();
+    this.#ownFlags.clear();
+    this.#ownStates.clear();
     this.#virtualConnectionsHydrated = false;
+  }
+
+  /** Resolves once this facet's queued writes to a socket reached the root (test hook). */
+  async connectionWritesSettled(id: string): Promise<void> {
+    await this.#connectionOperationTails.get(id);
   }
 
   /** Facet-side lookup of a virtual connection by id. */
@@ -962,12 +1070,9 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     });
 
     this.#connectionOperationTails.set(connectionId, completion);
+    if (operationName === "setFlag") this.#ownFlags.add(connectionId);
     const pendingWrites =
-      operationName === "setState"
-        ? this.#pendingStateWrites
-        : operationName === "setFlag"
-          ? this.#pendingFlagWrites
-          : undefined;
+      operationName === "setState" ? this.#pendingStateWrites : undefined;
     if (pendingWrites) {
       pendingWrites.set(
         connectionId,
@@ -1714,6 +1819,10 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     bridge: DynamicAgentConnectionBridge,
     meta: DynamicAgentConnectionMeta
   ): Promise<void> {
+    // A socket that connects follows what the root holds for it: a new
+    // socket with an id this facet knew has no subscriptions.
+    this.#ownFlags.delete(meta.id);
+    this.#ownStates.delete(meta.id);
     await this.runWithBridge(bridge, meta.id, async () => {
       const connection = this.createBridgeConnection(meta);
       const request = new Request(meta.uri ?? "http://placeholder/", {
@@ -1785,6 +1894,8 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       this.#host.onClose(connection, code, reason, wasClean)
     );
     this.#virtualConnections.delete(meta.id);
+    this.#ownFlags.delete(meta.id);
+    this.#ownStates.delete(meta.id);
   }
 
   async runWithBridge<T>(
@@ -1817,8 +1928,10 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       stored.meta = {
         ...meta,
         state: relayedConnectionState(stored.meta.state, meta.state, {
-          stateWritePending: this.#pendingStateWrites.has(meta.id),
-          flagWritePending: this.#pendingFlagWrites.has(meta.id)
+          stateIsOurs:
+            this.#pendingStateWrites.has(meta.id) ||
+            this.#ownStates.has(meta.id),
+          flagIsOurs: this.#ownFlags.has(meta.id)
         })
       };
       if (stored.connection) {
@@ -1866,6 +1979,9 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         const currentState = getStored().meta.state;
         const state = typeof next === "function" ? next(currentState) : next;
         updateStoredState(state);
+        if (!owner.connectionRoutesToChild(connection)) {
+          owner.#ownStates.add(meta.id);
+        }
         owner.routeConnectionOperation(meta.id, "setState", (bridge) =>
           bridge.setState(state)
         );
@@ -2182,17 +2298,18 @@ export class DynamicAgentsInternal extends LifecycleCapability {
 
 /**
  * @internal The state a facet keeps for a socket when a relayed message
- * brings the root's copy: its own while its own write of that part is in
- * flight, the root's otherwise. The user state and the event-log flag are
- * decided apart, because each is written on its own.
+ * brings the root's copy. Each part is its own once this facet has written
+ * it and the socket is addressed to it; a facet the socket only passes
+ * through keeps its own state while its write is in flight, and never
+ * writes the event-log flag. Until then the part is the root's.
  */
 export function relayedConnectionState(
   ours: unknown,
   root: unknown,
-  pending: { stateWritePending: boolean; flagWritePending: boolean }
+  pending: { stateIsOurs: boolean; flagIsOurs: boolean }
 ): unknown {
-  const state = pending.stateWritePending ? ours : root;
-  const flagSource = pending.flagWritePending ? ours : root;
+  const state = pending.stateIsOurs ? ours : root;
+  const flagSource = pending.flagIsOurs ? ours : root;
   const flag = isPlainRecord(flagSource)
     ? flagSource[CF_EVENT_LOGS_KEY]
     : undefined;

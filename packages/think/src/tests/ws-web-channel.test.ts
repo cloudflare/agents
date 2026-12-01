@@ -177,6 +177,37 @@ describe("Think — WebSocket chat runs on the web channel (#2255)", () => {
     ws.close();
   });
 
+  it("continues a voice reply on voice after its web regeneration fails in beforeTurn", async () => {
+    const { agent, ws } = await freshAgent();
+    await agent.runChannelTurnForTest({ input: "hello", channel: "voice" });
+    const stored = (await agent.getStoredMessages()) as UIMessage[];
+    const voiceUser = stored.find((m) => m.role === "user");
+    await agent.setBeforeTurnThrowChannelForTest("web");
+
+    await sendChat(
+      ws,
+      [{ ...voiceUser!, metadata: undefined }],
+      "regenerate-message"
+    );
+    await agent.setBeforeTurnThrowChannelForTest(null);
+    await agent.resetCapturedTurnChannelsForTest();
+
+    await agent.runChannelTurnForTest({ continuation: true });
+    expect(await agent.getCapturedTurnChannelsForTest()).toEqual(["voice"]);
+    ws.close();
+  });
+
+  it("runs an explicit-channel continuation on the channel it names", async () => {
+    const { agent, ws } = await freshAgent();
+    await sendChat(ws, [userMessage("hello")]);
+    await agent.resetCapturedTurnChannelsForTest();
+
+    await agent.runChannelTurnForTest({ continuation: true, channel: "voice" });
+
+    expect(await agent.getCapturedTurnChannelsForTest()).toEqual(["voice"]);
+    ws.close();
+  });
+
   it("extends the channel an explicit-channel continuation ran on", async () => {
     const { agent, ws } = await freshAgent();
     await sendChat(ws, [userMessage("hello")]);
@@ -213,6 +244,45 @@ describe("Think — WebSocket chat runs on the web channel (#2255)", () => {
       "voice",
       "voice"
     ]);
+    ws.close();
+  });
+
+  it("resolves a continuation's channel when it runs, behind another", async () => {
+    const { agent, ws } = await freshAgent();
+    await sendChat(ws, [userMessage("hello")]);
+    await agent.resetCapturedTurnChannelsForTest();
+
+    await agent.runConcurrentContinuationsForTest(["voice", undefined]);
+
+    expect(await agent.getCapturedTurnChannelsForTest()).toEqual([
+      "voice",
+      "voice"
+    ]);
+    ws.close();
+  });
+
+  it("continues a web regeneration of another channel's message on web", async () => {
+    const { agent, ws } = await freshAgent();
+    await agent.runChannelTurnForTest({ input: "hello", channel: "voice" });
+    const stored = (await agent.getStoredMessages()) as UIMessage[];
+    const voiceUser = stored.find((m) => m.role === "user");
+    await agent.resetCapturedTurnChannelsForTest();
+
+    await sendChat(
+      ws,
+      [{ ...voiceUser!, metadata: undefined }],
+      "regenerate-message"
+    );
+    expect(await agent.getCapturedTurnChannelsForTest()).toEqual(["web"]);
+    // The stored message keeps the channel it was sent on.
+    const messages = (await agent.getStoredMessages()) as UIMessage[];
+    expect(channelOf(messages.find((m) => m.id === voiceUser!.id))).toBe(
+      "voice"
+    );
+
+    await agent.resetCapturedTurnChannelsForTest();
+    await agent.runChannelTurnForTest({ continuation: true });
+    expect(await agent.getCapturedTurnChannelsForTest()).toEqual(["web"]);
     ws.close();
   });
 

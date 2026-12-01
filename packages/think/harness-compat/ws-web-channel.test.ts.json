@@ -1,0 +1,16 @@
+{
+  "total": 14,
+  "passed": 10,
+  "passing": [
+    "ws-web-channel.test.ts > Think — WebSocket chat runs on the web channel (#2255) > applies the web channel policy and exposes activeChannel",
+    "ws-web-channel.test.ts > Think — WebSocket chat runs on the web channel (#2255) > continues a voice reply on voice after its web regeneration fails in beforeTurn",
+    "ws-web-channel.test.ts > Think — WebSocket chat runs on the web channel (#2255) > continues a web regeneration of another channel's message on web",
+    "ws-web-channel.test.ts > Think — WebSocket chat runs on the web channel (#2255) > ignores a channel forged in client-sent metadata",
+    "ws-web-channel.test.ts > Think — WebSocket chat runs on the web channel (#2255) > keeps the stamp when the client re-sends the transcript",
+    "ws-web-channel.test.ts > Think — WebSocket chat runs on the web channel (#2255) > re-resolves the web channel when the turn is continued",
+    "ws-web-channel.test.ts > Think — WebSocket chat runs on the web channel (#2255) > resolves a continuation's channel when it runs, behind another",
+    "ws-web-channel.test.ts > Think — WebSocket chat runs on the web channel (#2255) > runs an explicit-channel continuation on the channel it names",
+    "ws-web-channel.test.ts > Think — WebSocket chat runs on the web channel (#2255) > stamps the web channel on the user message",
+    "ws-web-channel.test.ts > Think — WebSocket chat runs on the web channel (#2255) > still runs server-driven turns without a channel by default"
+  ]
+}

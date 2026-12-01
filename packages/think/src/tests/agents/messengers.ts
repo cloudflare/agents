@@ -1,4 +1,7 @@
-import type { LanguageModel, UIMessage } from "ai";
+import type { LanguageModel, ToolSet, UIMessage } from "ai";
+import { tool } from "ai";
+import { z } from "zod";
+import type { ChatRecoveryContext, ChatRecoveryOptions } from "agents/chat";
 import type { Adapter, Chat, ChatInstance } from "chat";
 import { Message, parseMarkdown } from "chat";
 import { Think } from "../../think";
@@ -10,6 +13,8 @@ import {
   sendMessengerReply
 } from "../../messengers/reply-task";
 import { telegramMessenger } from "../../messengers/telegram";
+import { messengerChannel } from "../../channels";
+import type { ThinkChannels } from "../../channels";
 import {
   chatSdkMessenger,
   type MessengerEvent,
@@ -91,6 +96,50 @@ function lastUserText(prompt: unknown): string {
     .join("");
 }
 
+/** Every user message's text in a model prompt, oldest first. */
+function userTexts(prompt: unknown): string[] {
+  const messages = Array.isArray(prompt) ? prompt : [];
+  return messages
+    .filter((message: { role?: string }) => message.role === "user")
+    .map((message: { content?: Array<{ type: string; text?: string }> }) =>
+      (message.content ?? [])
+        .filter((part) => part.type === "text")
+        .map((part) => part.text ?? "")
+        .join("")
+    );
+}
+
+function hasToolResult(prompt: unknown): boolean {
+  return (
+    Array.isArray(prompt) &&
+    prompt.some((message: { role?: string }) => message.role === "tool")
+  );
+}
+
+/** One model step that calls the `notify` tool. */
+function notifyToolCallStream(): ReadableStream {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue({ type: "stream-start", warnings: [] });
+      controller.enqueue({
+        type: "tool-call",
+        toolCallId: "notify-1",
+        toolName: "notify",
+        input: "{}"
+      });
+      controller.enqueue({
+        type: "finish",
+        finishReason: { unified: "tool-calls", raw: undefined },
+        usage: {
+          inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+          outputTokens: { total: 1, text: 1, reasoning: 0 }
+        }
+      });
+      controller.close();
+    }
+  });
+}
+
 /**
  * Drives real messenger replies end to end: each webhook is handed to the
  * runtime's own `Chat` (concurrency strategy, handlers, delivery), the model
@@ -100,10 +149,42 @@ function lastUserText(prompt: unknown): string {
  */
 type RecoveryMode = "self" | "thread" | "exhaust" | "twice" | "empty" | "later";
 
+/** The lock TTL of a `slow-` thread (the Chat SDK's is 30s). */
+export const LOCK_TTL_FOR_TEST_MS = 3000;
+
 export class ThinkMessengerDeliveryTestAgent extends Think {
+  private _lockExtensions = 0;
   private _chat: ChatInstance | undefined;
   private _streamCalls = 0;
   override chatRecovery = { maxAttempts: 2 };
+
+  /**
+   * A test can hold the next onChatRecovery, to cut the recovery attempt
+   * there with a reset, as the platform does during a deploy.
+   */
+  override async onChatRecovery(
+    _ctx: ChatRecoveryContext
+  ): Promise<ChatRecoveryOptions> {
+    if (this.ctx.storage.kv.get<boolean>("test:hold-recovery")) {
+      this.ctx.storage.kv.delete("test:hold-recovery");
+      this.ctx.storage.kv.put("test:recovery-held", true);
+      await new Promise<never>(() => {});
+    }
+    return {};
+  }
+
+  async holdRecoveryOnceForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:hold-recovery", true);
+  }
+
+  async recoveryHeldForTest(): Promise<boolean> {
+    return this.ctx.storage.kv.get<boolean>("test:recovery-held") === true;
+  }
+
+  /** Reset this agent's isolate, as an eviction or a deploy does. */
+  async resetIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: forced reset");
+  }
 
   /**
    * #2106: an agent named `recover-<mode>-…` fails its first model stream
@@ -140,17 +221,13 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
       type === "chat:recovery:completed" &&
       this._recoveryMode() === "later"
     ) {
-      const internal = this as unknown as {
-        _cfTranscript: { messages: UIMessage[] };
-      };
-      internal._cfTranscript.messages = [
-        ...internal._cfTranscript.messages,
-        {
-          id: crypto.randomUUID(),
-          role: "assistant",
-          parts: [{ type: "text", text: "a later reply" }]
-        }
-      ];
+      // Through the public view: the same on Think and on the
+      // harness-backed Think.
+      (this.messages as UIMessage[]).push({
+        id: crypto.randomUUID(),
+        role: "assistant",
+        parts: [{ type: "text", text: "a later reply" }]
+      });
     }
   }
 
@@ -164,6 +241,11 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
   });
 
   /** Let a `slow-…` agent's model calls, held and later, run on. */
+  /** How many times the heartbeat has extended a `slow-` thread's lock. */
+  lockExtensionsForTest(): number {
+    return this._lockExtensions;
+  }
+
   releaseSlowModelForTest(): void {
     this._releaseSlowModel();
   }
@@ -171,22 +253,45 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
   override getModel(): LanguageModel {
     const record = (text: string) => this._record("prompt", text);
     const recordEnd = (text: string) => this._record("stream-end", text);
+    // A `threads-…` agent (or a thread's sub-agent of one) also records each
+    // call's user history.
+    const recordHistory = (
+      this.parentPath.at(-1)?.name ?? this.name
+    ).startsWith("threads-")
+      ? (text: string) => this._record("history", text)
+      : () => {};
     const mode = this._recoveryMode();
     const nextCall = () => ++this._streamCalls;
+    // The agent's own name, or its parent's for a thread's sub-agent: the
+    // modes below follow the agent the test named.
+    const named = this.parentPath.at(-1)?.name ?? this.name;
     // An agent named `reset-…` resets in its first model call, mid-reply.
-    const resetOnce = /^(tg-)?reset-/.test(this.name)
+    // A thread's sub-agent resets its parent, which takes the sub-agent with
+    // it, as a deploy does.
+    const resetObject = async (reason: string) => {
+      if (this.parentPath.length === 0) this.ctx.abort(reason);
+      else
+        await (
+          this.env as unknown as {
+            ThinkMessengerDeliveryTestAgent: DurableObjectNamespace<ThinkMessengerDeliveryTestAgent>;
+          }
+        ).ThinkMessengerDeliveryTestAgent.getByName(
+          named
+        ).resetIsolateForTest();
+    };
+    const resetOnce = /^(tg-(configured-)?)?reset-/.test(named)
       ? async () => {
           if (this.ctx.storage.kv.get("reset-done")) return;
           this.ctx.storage.kv.put("reset-done", true);
           await this.ctx.storage.sync();
-          this.ctx.abort("reset mid-reply");
+          await resetObject("reset mid-reply");
         }
       : undefined;
     // An agent named `tg-resetmid-…` resets once its first text reached the
     // chat as a draft, mid-answer.
-    const bot = this.name;
+    const bot = named;
     const resetMidOnce =
-      /^tg-resetmid-/.test(this.name) && !this.ctx.storage.kv.get("reset-done")
+      /^tg-resetmid-/.test(named) && !this.ctx.storage.kv.get("reset-done")
         ? async () => {
             this.ctx.storage.kv.put("reset-done", true);
             for (;;) {
@@ -197,13 +302,26 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
               await new Promise((resolve) => setTimeout(resolve, 20));
             }
             await this.ctx.storage.sync();
-            this.ctx.abort("reset mid-answer");
+            await resetObject("reset mid-answer");
           }
         : undefined;
     // An agent named `slow-…` holds each model call until the test releases
     // it (`releaseSlowModelForTest`).
-    const slow = this.name.startsWith("slow-");
+    // An agent named `queue-slowreset-…` holds its first model call until
+    // the test releases it, then resets, mid-reply.
+    const slowReset =
+      this.name.startsWith("queue-slowreset-") &&
+      !this.ctx.storage.kv.get("reset-done")
+        ? async () => {
+            this.ctx.storage.kv.put("reset-done", true);
+            await this.ctx.storage.sync();
+            this.ctx.abort("reset mid-reply");
+          }
+        : undefined;
+    const slow = this.name.startsWith("slow-") || slowReset !== undefined;
     const held = () => this._slowModelHeld;
+    // An agent named `notice-tool-…` calls its `notify` tool first.
+    const callsNotifyTool = this.name.startsWith("notice-tool-");
     return {
       specificationVersion: "v3",
       provider: "test",
@@ -214,11 +332,16 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
       },
       async doStream(options: { prompt: unknown }) {
         const prompt = lastUserText(options.prompt);
+        if (callsNotifyTool && !hasToolResult(options.prompt)) {
+          return { stream: notifyToolCallStream() };
+        }
         record(prompt);
+        recordHistory(userTexts(options.prompt).join("|"));
         await resetOnce?.();
         if (slow) {
           await held();
           recordEnd(prompt);
+          await slowReset?.();
         }
         const call = nextCall();
         const fails =
@@ -282,7 +405,60 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     } as LanguageModel;
   }
 
+  /** A `notice-tool-…` agent's tool posts a notice naming no channel. */
+  override getTools(): ToolSet {
+    if (!this.name.startsWith("notice-tool-")) return {};
+    return {
+      notify: tool({
+        description: "Post a notice",
+        inputSchema: z.object({}),
+        execute: async () => {
+          await this.deliverNotice("tool notice");
+          return "posted";
+        }
+      })
+    };
+  }
+
+  /**
+   * An agent named `configured-…` (or `tg-configured-…`) declares its
+   * messenger in `configureChannels()` instead of `getMessengers()`.
+   */
+  /** Read by an `async-config-…` agent's `configureChannels()`. */
+  readonly #asyncVoice = "ASYNC VOICE";
+
+  override configureChannels(): ThinkChannels | Promise<ThinkChannels> {
+    // An agent named `async-config-…` configures its channels
+    // asynchronously, reading a private field before its first await.
+    if (this.name.startsWith("async-config-")) {
+      return (async () => {
+        const instructions = this.#asyncVoice;
+        await Promise.resolve();
+        return {
+          voice: {
+            kind: "voice" as const,
+            ingress: { transport: "voice" as const },
+            instructions
+          }
+        };
+      })();
+    }
+    // A `tg-configured-…` agent declares its Telegram messenger here.
+    if (this.name.startsWith("tg-configured-")) {
+      return { telegram: messengerChannel(this._messengers().telegram) };
+    }
+    if (!this.name.startsWith("configured-")) return {};
+    return { fake: messengerChannel(this._messengers().fake) };
+  }
+
   override getMessengers(): ThinkMessengers {
+    return this.name.startsWith("configured-") ||
+      this.name.startsWith("tg-configured-")
+      ? {}
+      : this._messengers();
+  }
+
+  private _messengers(): ThinkMessengers {
     // #2313: an agent named `queue-…` answers each message as it arrives.
     if (this.name.startsWith("queue-")) this.messengerConcurrency = "queue";
     // An agent named `tg-…` talks to the fake Telegram Bot API (the test
@@ -300,7 +476,18 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     return {
       fake: chatSdkMessenger({
         adapter: this._recordingAdapter(),
-        conversation: this._recoveryMode() === "thread" ? "thread" : "self",
+        // A `threads-…` agent answers each thread in its own sub-agent; an
+        // `other-thread-…` one in a sub-agent of a class with no messengers.
+        conversation: this.name.startsWith("other-thread-")
+          ? (event) => ({
+              target: "subagent" as const,
+              agentClass: ThinkThreadWithoutMessengersTestAgent,
+              name: `other:${event.thread.id}`
+            })
+          : this._recoveryMode() === "thread" ||
+              (this.parentPath.at(-1)?.name ?? this.name).startsWith("threads-")
+            ? "thread"
+            : "self",
         provider: "fake",
         userName: "fake_bot",
         verifyWebhook: false,
@@ -554,6 +741,26 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     };
   }
 
+  /**
+   * Keep a recovered reply as think@0.24.0 kept it, for the next start.
+   * `failPost` rejects that post once, across a restart.
+   */
+  async seedReleasedRecoveryForTest(
+    reply: Record<string, unknown>,
+    failPost?: string
+  ): Promise<void> {
+    await this._seedLegacyRecoveredReply(
+      `${crypto.randomUUID()}:user-1`,
+      reply
+    );
+    if (failPost !== undefined) this.ctx.storage.kv.put("fail-post", failPost);
+  }
+
+  /** Reset the object, as the platform does: the next call starts it. */
+  restartForTest(): void {
+    this.ctx.abort("restart for test");
+  }
+
   private _slowPostsForTest = false;
 
   /**
@@ -587,12 +794,78 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     return this._untilRecoveredReplyDelivered(incidentId);
   }
 
-  async getRecorded(kind: "prompt" | "post" | "edit"): Promise<string[]> {
+  async getRecorded(
+    kind: "prompt" | "post" | "edit" | "history"
+  ): Promise<string[]> {
     this._ensureTable();
     return this.sql<{ content: string }>`
       SELECT content FROM messenger_delivery_log
       WHERE kind = ${kind} ORDER BY seq ASC
     `.map((row) => row.content);
+  }
+
+  /** What a thread's sub-agent (`conversation: "thread"`) recorded. */
+  async getThreadRecordedForTest(
+    name: string,
+    kind: "prompt" | "post" | "edit" | "history"
+  ): Promise<string[]> {
+    const child = await this.subAgent(ThinkMessengerDeliveryTestAgent, name);
+    return child.getRecorded(kind);
+  }
+
+  /** Write `value` under `key` in this object's storage. */
+  async putForTest(key: string, value: unknown): Promise<void> {
+    await this.ctx.storage.put(key, value);
+  }
+
+  /** Write `value` under `key` in thread sub-agent `name`'s storage. */
+  async seedThreadChildForTest(
+    name: string,
+    key: string,
+    value: unknown
+  ): Promise<void> {
+    const child = await this.subAgent(ThinkMessengerDeliveryTestAgent, name);
+    await child.putForTest(key, value);
+  }
+
+  /**
+   * Write `value` under `key` in a resolver's sub-agent `name` of a class
+   * with no messengers.
+   */
+  async seedOtherThreadChildForTest(
+    name: string,
+    key: string,
+    value: unknown
+  ): Promise<void> {
+    const child = await this.subAgent(
+      ThinkThreadWithoutMessengersTestAgent,
+      name
+    );
+    await child.putForTest(key, value);
+  }
+
+  /** Start a resolver's sub-agent `name` of a class with no messengers. */
+  async wakeOtherThreadChildForTest(name: string): Promise<void> {
+    const child = await this.subAgent(
+      ThinkThreadWithoutMessengersTestAgent,
+      name
+    );
+    await child.getPromptsForTest();
+  }
+
+  /** What thread sub-agent `name`'s adapter posted (starting it). */
+  async threadPostsForTest(name: string): Promise<string[]> {
+    const child = await this.subAgent(ThinkMessengerDeliveryTestAgent, name);
+    return (await child.getAdapterCalls()).map((call) => call.content);
+  }
+
+  /** What a resolver's sub-agent of another class recorded. */
+  async getOtherThreadRecordedForTest(name: string): Promise<string[]> {
+    const child = await this.subAgent(
+      ThinkThreadWithoutMessengersTestAgent,
+      name
+    );
+    return child.getPromptsForTest();
   }
 
   private _stagedAtCompletion: Promise<string | null> | undefined;
@@ -744,6 +1017,14 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     return JSON.stringify(rows).includes(text);
   }
 
+  /** Whether any delivery run kept (if any is) holds `text`. */
+  async deliveryRowsHoldForTest(text: string): Promise<boolean> {
+    const rows = this.sql<Record<string, unknown>>`
+      SELECT * FROM cf_agents_task_runs WHERE definition LIKE '__cf_delivery:%'
+    `;
+    return JSON.stringify(rows).includes(text);
+  }
+
   /** Messenger reply runs not yet settled. */
   async openReplyRunsForTest(): Promise<number> {
     return (
@@ -751,7 +1032,8 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
         SELECT COUNT(*) AS n FROM cf_agents_task_runs
         WHERE (
           definition IN (
-            '__cf_internal_messenger_reply', '__cf_delivery:messenger-reply'
+            '__cf_internal_messenger_reply', '__cf_delivery:messenger-reply',
+            '__cf_delivery:think-messenger-recovery'
           )
           -- The harness-backed Think sends replies through Channels.
           OR definition LIKE '__cf_delivery:channels:%'
@@ -759,6 +1041,82 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
           AND status IN ('pending', 'running')
       `[0]?.n ?? 0
     );
+  }
+
+  /** The channel each turn ran on, as `beforeTurn` saw it. */
+  override beforeTurn(): void {
+    this.ctx.storage.kv.put("turn-channels", [
+      ...this.getTurnChannelsForTest(),
+      this.activeChannel?.channelId ?? ""
+    ]);
+    this.ctx.storage.kv.put("turn-threads", [
+      ...this.getTurnThreadsForTest(),
+      this.getMessengerContext()?.thread.id ?? ""
+    ]);
+    this.ctx.storage.kv.put("channel-threads", [
+      ...(this.ctx.storage.kv.get<string[]>("channel-threads") ?? []),
+      this.activeChannel?.messenger?.thread.id ?? ""
+    ]);
+  }
+
+  /**
+   * The messenger thread each response hook saw. A `notice-hook-…` agent
+   * also posts a notice from it, naming no channel.
+   */
+  override async onChatResponse(): Promise<void> {
+    this.ctx.storage.kv.put("response-threads", [
+      ...(this.ctx.storage.kv.get<string[]>("response-threads") ?? []),
+      this.getMessengerContext()?.thread.id ?? ""
+    ]);
+    if (this.name.startsWith("notice-hook-")) {
+      await this.deliverNotice("hook notice");
+    }
+  }
+
+  /** The thread each turn's channel context, and its response hook, had. */
+  getContextThreadsForTest(): { channel: string[]; response: string[] } {
+    return {
+      channel: this.ctx.storage.kv.get<string[]>("channel-threads") ?? [],
+      response: this.ctx.storage.kv.get<string[]>("response-threads") ?? []
+    };
+  }
+
+  /**
+   * A reply think@0.24.0 kept unsettled while its incident still recovered,
+   * with the recovery job it had queued, for the next start.
+   */
+  async seedReleasedRecoveryJobForTest(): Promise<void> {
+    const incidentId = `${crypto.randomUUID()}:user-1`;
+    await this.ctx.storage.put(
+      `cf:chat-recovery:incident:${encodeURIComponent(incidentId)}`,
+      { incidentId, status: "scheduled" }
+    );
+    await this._seedLegacyRecoveredReply(incidentId, {
+      threadId: "fake:dm-job"
+    });
+    const runId = `chatrec_${crypto.randomUUID()}`;
+    // The Tasks tables exist before a row is written into them.
+    await this.tasks.get(runId);
+    const now = Date.now();
+    this.sql`
+      INSERT INTO cf_agents_task_runs
+        (run_id, definition, input, status, metadata, idempotency_key,
+         retain, attempt, next_at, cancel_requested, created_at, updated_at,
+         checkpoint)
+      VALUES
+        (${runId}, '__cf_internal_chat_recovery',
+         ${JSON.stringify({ callback: "_chatRecoveryRetry", data: { incidentId }, delaySeconds: 0 })},
+         'pending', NULL, NULL, 0, 0, ${now}, 0, ${now}, ${now}, NULL)
+    `;
+  }
+
+  /** The messenger thread each turn had, as `beforeTurn` saw it. */
+  getTurnThreadsForTest(): string[] {
+    return this.ctx.storage.kv.get<string[]>("turn-threads") ?? [];
+  }
+
+  getTurnChannelsForTest(): string[] {
+    return this.ctx.storage.kv.get<string[]>("turn-channels") ?? [];
   }
 
   async getAdapterCalls(): Promise<Array<{ kind: string; content: string }>> {
@@ -796,6 +1154,31 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     return [
       ...this.ctx.storage.kv.list({ prefix: "cf_think_messenger_asker:" })
     ].length;
+  }
+
+  /**
+   * A notice to the messenger while a surface is bound, as
+   * `deliverMessengerReply` binds its reply's; returns what it posted.
+   */
+  async noticeThroughBoundSurfaceForTest(text: string): Promise<string[]> {
+    const posts: string[] = [];
+    const restore = this.bindActiveDeliverySurface({
+      post: async (message) => {
+        posts.push(
+          typeof message === "string"
+            ? message
+            : "markdown" in message
+              ? message.markdown
+              : "(stream)"
+        );
+      }
+    });
+    try {
+      await this.deliverNotice(text, { channel: "telegram" });
+    } finally {
+      restore();
+    }
+    return posts;
   }
 
   /** A notice to a messenger with no thread; returns the error's text. */
@@ -899,15 +1282,22 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
         this._chat = chat;
         if (this.name.startsWith("slow-")) {
           // Stand-in for the Chat SDK's fixed 30s lock: short enough that a
-          // slow turn outlives it unless the lock is kept alive, long enough
-          // that a loaded runner's stalls do not starve the heartbeat.
+          // slow turn outlives it unless the lock is kept alive. The
+          // heartbeat's extensions are counted, so a test waits on them
+          // (`lockExtensionsForTest`) instead of on the clock.
           const state = chat.getState();
           const acquireLock = state.acquireLock.bind(state);
           const extendLock = state.extendLock.bind(state);
           state.acquireLock = (threadId, ttlMs) =>
-            acquireLock(threadId, Math.min(ttlMs, 1000));
-          state.extendLock = (lock, ttlMs) =>
-            extendLock(lock, Math.min(ttlMs, 1000));
+            acquireLock(threadId, Math.min(ttlMs, LOCK_TTL_FOR_TEST_MS));
+          state.extendLock = async (lock, ttlMs) => {
+            const extended = await extendLock(
+              lock,
+              Math.min(ttlMs, LOCK_TTL_FOR_TEST_MS)
+            );
+            if (extended) this._lockExtensions++;
+            return extended;
+          };
         }
         return Promise.resolve();
       },
@@ -919,6 +1309,11 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
         }
         if (this._failPostForTest === text(message)) {
           this._failPostForTest = null;
+          throw new Error("simulated post failure");
+        }
+        // Kept across a restart: rejected once.
+        if (this.ctx.storage.kv.get("fail-post") === text(message)) {
+          this.ctx.storage.kv.delete("fail-post");
           throw new Error("simulated post failure");
         }
         if (this._slowPostsForTest) {
@@ -991,5 +1386,67 @@ export class ThinkMessengerRouteTestAgent extends Think {
 
   override onRequest(_request: Request): Response | Promise<Response> {
     return new Response("fallback");
+  }
+}
+
+/**
+ * A thread's conversation for a `MessengerConversationResolver` target of
+ * another class: it declares no messengers, so its parent posts its reply.
+ */
+export class ThinkThreadWithoutMessengersTestAgent extends Think {
+  /** Write `value` under `key` in this object's storage. */
+  async putForTest(key: string, value: unknown): Promise<void> {
+    await this.ctx.storage.put(key, value);
+  }
+
+  override getModel(): LanguageModel {
+    const record = (text: string) =>
+      this.ctx.storage.kv.put("prompts", [
+        ...(this.ctx.storage.kv.get<string[]>("prompts") ?? []),
+        text
+      ]);
+    return {
+      specificationVersion: "v3",
+      provider: "test",
+      modelId: "thread-without-messengers",
+      supportedUrls: {},
+      doGenerate() {
+        throw new Error("doGenerate not implemented in mock");
+      },
+      async doStream(options: { prompt: unknown }) {
+        record(lastUserText(options.prompt));
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "stream-start", warnings: [] });
+            controller.enqueue({ type: "text-start", id: "t" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "t",
+              delta: "Other reply"
+            });
+            controller.enqueue({ type: "text-end", id: "t" });
+            controller.enqueue({
+              type: "finish",
+              finishReason: { unified: "stop", raw: undefined },
+              usage: {
+                inputTokens: {
+                  total: 1,
+                  noCache: 1,
+                  cacheRead: 0,
+                  cacheWrite: 0
+                },
+                outputTokens: { total: 1, text: 1, reasoning: 0 }
+              }
+            });
+            controller.close();
+          }
+        });
+        return { stream };
+      }
+    } as LanguageModel;
+  }
+
+  getPromptsForTest(): string[] {
+    return this.ctx.storage.kv.get<string[]>("prompts") ?? [];
   }
 }

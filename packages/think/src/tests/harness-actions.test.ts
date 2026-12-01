@@ -1,10 +1,17 @@
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PendingApproval } from "../think";
 
 type ActionsStub = {
   say(text: string): Promise<void>;
+  loseConnectionsForTest(count: number): Promise<void>;
+  failWithProvider503ForTest(count: number): Promise<void>;
+  modelCallsForTest(): Promise<number>;
+  classifyErrorsAsForTest(
+    as: "fatal" | "transient" | "rate_limit"
+  ): Promise<void>;
+  seedReleasedPauseForTest(amount: number): Promise<string>;
   charged(): Promise<number>;
   toolStates(): Promise<string[]>;
   lastText(): Promise<string>;
@@ -17,6 +24,15 @@ type ActionsStub = {
   attachmentsForTest(requestId?: string): Promise<unknown[]>;
   pendingApprovals(executionId?: string): Promise<PendingApproval[]>;
   approveExecution(executionId: string): Promise<unknown>;
+  grantContext(): Promise<
+    { trigger: string | null; hasSignal: boolean } | undefined
+  >;
+  failModelForTest(): Promise<void>;
+  holdModelForTest(): Promise<void>;
+  modelEnteredForTest(): Promise<boolean>;
+  releaseModelForTest(): Promise<void>;
+  idleForTest(): Promise<boolean>;
+  abortAllRequests(): Promise<void>;
   rejectExecution(
     executionId: string,
     reason?: string,
@@ -86,10 +102,12 @@ describe("harness-backed Think: actions that need a human", () => {
     ).toEqual({
       status: "rejected",
       executionId: pending.executionId,
+      action: "pauseCharge",
       reason: "too much"
     });
     expect(await think.charged()).toBe(0);
-    expect(await think.toolStates()).toEqual(["output-denied"]);
+    // As on Think: the rejection is the paused call's output.
+    expect(await think.toolStates()).toEqual(["output-available"]);
     expect(await think.pendingApprovals()).toEqual([]);
   });
 
@@ -122,8 +140,45 @@ describe("harness-backed Think: actions that need a human", () => {
           ? "ran"
           : "other"
     );
-    // Neither answer contradicts what happened to the call.
+    // Neither answer contradicts what happened to the call, and at least
+    // one states it.
     expect(answers).not.toContain(ran ? "rejected" : "ran");
+    expect(answers).toContain(ran ? "ran" : "rejected");
+  });
+
+  it("gives two racing rejections the reason of the one that was applied", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+
+    const answers = (await Promise.all([
+      think.rejectExecution(pending.executionId, "first reason"),
+      think.rejectExecution(pending.executionId, "second reason")
+    ])) as Array<{ status?: string; reason?: string }>;
+
+    const rejected = answers.filter((answer) => answer.status === "rejected");
+    expect(rejected.length).toBeGreaterThanOrEqual(1);
+    const applied = rejected[0].reason;
+    expect(["first reason", "second reason"]).toContain(applied);
+    for (const answer of rejected) expect(answer.reason).toBe(applied);
+  });
+
+  it("reports the reason of the rejection that was applied", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+
+    const answer = await think.rejectExecution(pending.executionId, "too much");
+    expect(answer).toMatchObject({ status: "rejected", reason: "too much" });
+  });
+
+  it("tells authorizeTurn what started the turn, and gives it the turn's signal", async () => {
+    const think = await agent();
+    await think.say("charge 5");
+    expect(await think.grantContext()).toEqual({
+      trigger: "rpc",
+      hasSignal: true
+    });
   });
 
   it("lists the same descriptor after a restart, from the action and its input", async () => {
@@ -180,6 +235,74 @@ describe("harness-backed Think: actions that need a human", () => {
         error: expect.objectContaining({ name: "ActionAuthorizationError" })
       })
     ]);
+  });
+
+  it("runs a call approved after a restart when getModel() fails and the grant does not read the model", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.say("charge 5");
+    const [pending] = await think.pendingApprovals();
+    await think.failModelForTest();
+    await think.resetForTest().catch(() => {});
+    const fresh = await agent(name);
+    expect(await fresh.approveExecution(pending.executionId)).toEqual({
+      charged: 5
+    });
+    expect(await fresh.charged()).toBe(1);
+    // The grant of the resumed turn is told what resumed it, with a signal.
+    expect(await fresh.grantContext()).toEqual({
+      trigger: "auto-continuation",
+      hasSignal: true
+    });
+  });
+
+  it("gives a grant an aborted signal when its operation was stopped while getModel() ran", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.say("charge 5");
+    const [pending] = await think.pendingApprovals();
+    await think.resetForTest().catch(() => {});
+    const fresh = await agent(name);
+    await fresh.holdModelForTest();
+    const approved = fresh.approveExecution(pending.executionId);
+    await vi.waitFor(async () =>
+      expect(await fresh.modelEnteredForTest()).toBe(true)
+    );
+    await fresh.abortAllRequests();
+    // The stop has settled the operation before the grant is prepared.
+    await vi.waitFor(async () => expect(await fresh.idleForTest()).toBe(true));
+    await fresh.releaseModelForTest();
+    await approved;
+    expect(await fresh.grantContext()).toMatchObject({
+      hasSignal: true,
+      aborted: true
+    });
+  });
+
+  it("carries a released durable-pause forward: listed, and run once on approve", async () => {
+    const think = await agent();
+    const executionId = await think.seedReleasedPauseForTest(7);
+
+    const [pending] = await think.pendingApprovals();
+    expect(pending).toMatchObject({
+      executionId,
+      descriptor: { action: "pauseCharge", kind: "durable-pause" }
+    });
+    expect(await think.approveExecution(executionId)).toEqual({ charged: 7 });
+    expect(await think.charged()).toBe(1);
+    expect(await think.pendingApprovals()).toEqual([]);
+  });
+
+  it("carries a released durable-pause forward: a rejection runs nothing", async () => {
+    const think = await agent();
+    const executionId = await think.seedReleasedPauseForTest(7);
+
+    expect(await think.rejectExecution(executionId, "no")).toMatchObject({
+      status: "rejected",
+      executionId
+    });
+    expect(await think.charged()).toBe(0);
+    expect(await think.pendingApprovals()).toEqual([]);
   });
 
   it("does not run an approved action whose input beforeToolCall changed", async () => {
@@ -258,5 +381,48 @@ describe("harness-backed Think: actions that need a human", () => {
       { type: "receipt", amount: 5 }
     ]);
     expect(await think.attachmentsForTest("another-turn")).toEqual([]);
+  });
+});
+
+describe("harness-backed Think: a lost connection to the model", () => {
+  it("tries the turn again when classifyChatError says nothing", async () => {
+    const stub = await agent();
+    await stub.loseConnectionsForTest(1);
+    const before = await stub.modelCallsForTest();
+    await stub.say("send a receipt");
+    expect(await stub.lastText()).toMatch(/^got /);
+    // The lost call, then the receipt call and the reply after it.
+    expect((await stub.modelCallsForTest()) - before).toBe(3);
+  });
+
+  for (const as of ["transient", "rate_limit"] as const) {
+    it(`tries the turn again when classifyChatError says ${as}`, async () => {
+      const stub = await agent();
+      await stub.classifyErrorsAsForTest(as);
+      await stub.loseConnectionsForTest(1);
+      const before = await stub.modelCallsForTest();
+      await stub.say("send a receipt");
+      expect(await stub.lastText()).toMatch(/^got /);
+      expect((await stub.modelCallsForTest()) - before).toBe(3);
+    });
+  }
+
+  it("tries the turn again after the provider's 503 when classifyChatError says nothing", async () => {
+    const stub = await agent();
+    await stub.failWithProvider503ForTest(1);
+    const before = await stub.modelCallsForTest();
+    await stub.say("send a receipt");
+    expect(await stub.lastText()).toMatch(/^got /);
+    expect((await stub.modelCallsForTest()) - before).toBe(3);
+  });
+
+  it("ends the turn when classifyChatError says fatal", async () => {
+    const stub = await agent();
+    await stub.classifyErrorsAsForTest("fatal");
+    await stub.loseConnectionsForTest(1);
+    const before = await stub.modelCallsForTest();
+    await stub.say("send a receipt");
+    expect((await stub.modelCallsForTest()) - before).toBe(1);
+    expect(await stub.toolStates()).toEqual([]);
   });
 });

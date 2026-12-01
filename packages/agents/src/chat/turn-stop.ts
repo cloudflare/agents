@@ -24,6 +24,7 @@
  * `@cloudflare/think`, not a public API.
  */
 
+import { TaskCancellation } from "../tasks/replay";
 import { ChatStreamStalledError } from "./stall-watchdog";
 
 /**
@@ -71,4 +72,12 @@ export function turnSignal(aborts: TurnAborts, requestId: string): AbortSignal {
   let controller = aborts.get(requestId);
   if (!controller) aborts.set(requestId, (controller = new AbortController()));
   return controller.signal;
+}
+
+/** An abort reason as text, or `null` when none was given. */
+export function abortReasonText(reason: unknown): string | null {
+  if (reason === undefined || reason === null) return null;
+  // The chat module stops a turn with a `TaskCancellation`.
+  if (reason instanceof TaskCancellation) return reason.reason ?? null;
+  return reason instanceof Error ? reason.message : String(reason);
 }

@@ -38,10 +38,12 @@
  * `@cloudflare/think`, not a public API.
  */
 
+import { abortReasonText } from "./turn-stop";
 import type { SaveMessagesResult } from "./lifecycle";
 import { allChunks } from "../agent-tool-chunks";
 import { REPLAY_PAGE_BYTES, utf8Length } from "../internal/platform-limits";
 import {
+  AGENT_TOOL_PROGRESS_PART,
   isPositionlessAgentToolChunk,
   type AgentToolProgress,
   type AgentToolRunInspection,
@@ -210,12 +212,6 @@ function startAnchor(
   return null;
 }
 
-/** An abort reason as text, or `null` when none was given. */
-export function abortReasonText(reason: unknown): string | null {
-  if (reason === undefined || reason === null) return null;
-  return reason instanceof Error ? reason.message : String(reason);
-}
-
 const chunkEncoder = new TextEncoder();
 
 export class AgentToolRuns {
@@ -251,6 +247,8 @@ export class AgentToolRuns {
   /** Removes the listener on the parent's signal, per run that has one. */
   readonly parentSignals = new Map<string, () => void>();
   readonly #progress: AgentToolProgressEmitter;
+  /** Each live run's latest progress frame, for a tail that attaches late. */
+  readonly #lastProgress = new Map<string, AgentToolStoredChunk>();
 
   constructor(private readonly host: AgentToolRunsHost) {
     this.#progress = new AgentToolProgressEmitter({
@@ -262,7 +260,19 @@ export class AgentToolRuns {
         const requestId = host.activeRequestId() as string;
         return runId ? { runId, requestId } : null;
       },
-      broadcast: (requestId, body) => host.broadcastChunk(requestId, body),
+      broadcast: (requestId, body) => {
+        // Progress has no stored position, so a tail that attaches after
+        // this frame finds it in neither its backlog nor the live frames.
+        // The latest is kept here, in memory only, and handed to it.
+        const runId = this.runsByRequestId.get(requestId);
+        if (runId && body.includes(AGENT_TOOL_PROGRESS_PART)) {
+          this.#lastProgress.set(runId, {
+            sequence: this.liveSequences.get(runId) ?? 0,
+            body
+          });
+        }
+        host.broadcastChunk(requestId, body);
+      },
       persistSnapshot: (runId, snapshot, at) =>
         host.store.writeProgress(runId, snapshot, at),
       persistMilestone: (runId, name, data, at) =>
@@ -702,6 +712,7 @@ export class AgentToolRuns {
     this.preTurnAssistantIds.delete(runId);
     this.terminalOnlyRuns.delete(runId);
     this.#liveInputs.delete(runId);
+    this.#lastProgress.delete(runId);
     this.#progress.forget(runId);
     // Drop this run's request-id mappings. When no run remains in memory
     // clear the whole map, so negative entries for unrelated turns cannot
@@ -1006,6 +1017,18 @@ export class AgentToolRuns {
           // slips past it.
           draining = false;
           for (const chunk of pending) emit(chunk);
+          // Progress reported before this tail attached, unless it came
+          // while the backlog was read (then it is among `pending`).
+          const progress = this.#lastProgress.get(runId);
+          if (progress && !pending.some((c) => c.body === progress.body)) {
+            // It carries the next position now, as a live progress frame
+            // does, not the one it was reported at: a parent numbers the
+            // chunks that follow from it.
+            emit({
+              ...progress,
+              sequence: this.liveSequences.get(runId) ?? lastEmitted + 1
+            });
+          }
 
           // Also closes the tail of a run that ended while the backlog was
           // read. Settling a run drops a counter seeded above.

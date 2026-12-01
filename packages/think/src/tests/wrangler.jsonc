@@ -44,6 +44,10 @@
         "name": "OverflowRecoveryTestAgent"
       },
       {
+        "class_name": "OverflowReminderTestAgent",
+        "name": "OverflowReminderTestAgent"
+      },
+      {
         "class_name": "ThinkTestAgent",
         "name": "ThinkTestAgent"
       },
@@ -144,6 +148,10 @@
         "name": "ThinkRecoveryTestAgent"
       },
       {
+        "class_name": "ThinkStableToolsTestAgent",
+        "name": "ThinkStableToolsTestAgent"
+      },
+      {
         "class_name": "ThinkAdmissionTestAgent",
         "name": "ThinkAdmissionTestAgent"
       },
@@ -172,6 +180,14 @@
         "name": "ThinkExtensionHookAgent"
       },
       {
+        "class_name": "ThinkExtensionRuntimeAgent",
+        "name": "ThinkExtensionRuntimeAgent"
+      },
+      {
+        "class_name": "ThinkExtensionRuntimeParent",
+        "name": "ThinkExtensionRuntimeParent"
+      },
+      {
         "class_name": "ThinkExtensionNetworkAgent",
         "name": "ThinkExtensionNetworkAgent"
       },
@@ -190,6 +206,10 @@
       {
         "class_name": "ThinkHarnessActionsAgent",
         "name": "ThinkHarnessActionsAgent"
+      },
+      {
+        "class_name": "ThinkActionsAgent",
+        "name": "ThinkActionsAgent"
       },
       {
         "class_name": "ThinkExtensionBeforeTurnModelAgent",
@@ -252,6 +272,34 @@
         "name": "ThinkUpgradeCustomStoreTestAgent"
       },
       {
+        "class_name": "ThinkUpgradeResponseHookAgent",
+        "name": "ThinkUpgradeResponseHookAgent"
+      },
+      {
+        "class_name": "ThinkProgressChild",
+        "name": "ThinkProgressChild"
+      },
+      {
+        "class_name": "ThinkProgressParent",
+        "name": "ThinkProgressParent"
+      },
+      {
+        "class_name": "ThinkUpgradeChatTurnAgent",
+        "name": "ThinkUpgradeChatTurnAgent"
+      },
+      {
+        "class_name": "ThinkUpgradeSubmissionsAgent",
+        "name": "ThinkUpgradeSubmissionsAgent"
+      },
+      {
+        "class_name": "ThinkUpgradeFrozenPromptAgent",
+        "name": "ThinkUpgradeFrozenPromptAgent"
+      },
+      {
+        "class_name": "ThinkUpgradeRecoveryIncidentAgent",
+        "name": "ThinkUpgradeRecoveryIncidentAgent"
+      },
+      {
         "class_name": "ThinkMediaEvictionAutoAgent",
         "name": "ThinkMediaEvictionAutoAgent"
       },
@@ -297,6 +345,7 @@
         "LoopTestAgent",
         "LoopToolTestAgent",
         "OverflowRecoveryTestAgent",
+        "OverflowReminderTestAgent",
         "ThinkTestAgent",
         "ThinkContinueOverrideTestAgent",
         "ThinkPropsTestAgent",
@@ -321,6 +370,7 @@
         "ThinkScheduledTasksTestAgent",
         "ThinkAsyncHookTestAgent",
         "ThinkRecoveryTestAgent",
+        "ThinkStableToolsTestAgent",
         "ThinkAdmissionTestAgent",
         "ThinkLatestAdmissionTestAgent",
         "ThinkNonRecoveryTestAgent",
@@ -328,14 +378,18 @@
         "ThinkNestedMiddleAgent",
         "StuckThinkAgentToolChild",
         "ThinkExtensionHookAgent",
+        "ThinkExtensionRuntimeAgent",
+        "ThinkExtensionRuntimeParent",
         "ThinkExtensionNetworkAgent",
         "ThinkExtensionTurnAgent",
         "ThinkExtensionTurnParent",
         "ThinkPrefixChangedAgent",
         "ThinkHarnessActionsAgent",
+        "ThinkActionsAgent",
         "ThinkExtensionBeforeTurnModelAgent",
         "ThinkMessengerDeliveryTestAgent",
         "ThinkMessengerRouteTestAgent",
+        "ThinkThreadWithoutMessengersTestAgent",
         "ThinkMcpToolMaterializationAgent",
         "ThinkExecuteToolAgent",
         "ThinkExecuteHitlAgent",
@@ -348,6 +402,13 @@
         "ThinkPromptCacheTestAgent",
         "ThinkUpgradeTestAgent",
         "ThinkUpgradeCustomStoreTestAgent",
+        "ThinkUpgradeResponseHookAgent",
+        "ThinkProgressChild",
+        "ThinkProgressParent",
+        "ThinkUpgradeChatTurnAgent",
+        "ThinkUpgradeSubmissionsAgent",
+        "ThinkUpgradeFrozenPromptAgent",
+        "ThinkUpgradeRecoveryIncidentAgent",
         "ThinkMediaEvictionAutoAgent",
         "ThinkPointerHydrationAgent",
         "ThinkLegacySessionApiAgent",

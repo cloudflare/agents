@@ -7,7 +7,7 @@
 import { asSchema } from "ai";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { env } from "cloudflare:workers";
-import { coreOf, ExtensionManager, sanitizeName } from "../extensions/manager";
+import { ExtensionManager, sanitizeName } from "../extensions/manager";
 import { getAgentByName } from "agents";
 import type { ExtensionManifest } from "../extensions/types";
 
@@ -150,6 +150,18 @@ describe("ExtensionManager", () => {
 
     it("should return false for unknown extension", async () => {
       expect(await manager.unload("nonexistent")).toBe(false);
+    });
+  });
+
+  describe("getHookSubscribers (removed)", () => {
+    it("tells a caller what to change instead of failing as not a function", () => {
+      // A released caller's code, which the types no longer allow.
+      const released = manager as unknown as {
+        getHookSubscribers(hookName: string): unknown;
+      };
+      expect(() => released.getHookSubscribers("beforeTurn")).toThrow(
+        /getHookSubscribers\(\) was removed.*Think calls each loaded extension's hooks itself.*delete the call/
+      );
     });
   });
 
@@ -625,15 +637,10 @@ describe("ExtensionManager", () => {
 
       await manager.load(makeManifest({ name: "hooky" }), source);
 
-      const subs = manager.getHookSubscribers("beforeTurn");
-      expect(subs).toHaveLength(1);
-      expect(subs[0].name).toBe("hooky");
-
-      const stepSubs = manager.getHookSubscribers("onStepFinish");
-      expect(stepSubs).toHaveLength(1);
-
-      const noSubs = manager.getHookSubscribers("onChunk");
-      expect(noSubs).toHaveLength(0);
+      const core = manager.coreFor(() => 5000);
+      expect(await core.subscribed("beforeTurn")).toBe(true);
+      expect(await core.subscribed("onStepFinish")).toBe(true);
+      expect(await core.subscribed("onChunk")).toBe(false);
     });
 
     it("should execute tools from structured format", async () => {
@@ -679,8 +686,9 @@ describe("ExtensionManager", () => {
         makeManifest({ name: "tools-only" }),
         GREET_EXTENSION_SOURCE
       );
-      const subs = manager.getHookSubscribers("beforeTurn");
-      expect(subs).toHaveLength(0);
+      expect(await manager.coreFor(() => 5000).subscribed("beforeTurn")).toBe(
+        false
+      );
     });
 
     it("should invoke hooks via entrypoint.hook()", async () => {
@@ -694,8 +702,6 @@ describe("ExtensionManager", () => {
       }`;
 
       await manager.load(makeManifest({ name: "hooktest" }), source);
-      const subs = manager.getHookSubscribers("beforeTurn");
-      expect(subs).toHaveLength(1);
 
       const snapshot = {
         system: "test",
@@ -704,9 +710,11 @@ describe("ExtensionManager", () => {
         continuation: false,
         modelId: "mock"
       };
-      const resultJson = await subs[0].entrypoint.hook("beforeTurn", snapshot);
-      const parsed = JSON.parse(resultJson);
-      expect(parsed.result).toEqual({ maxSteps: 42 });
+      expect(
+        await manager
+          .coreFor(() => 5000)
+          .hook("beforeTurn", { snapshot, config: {} })
+      ).toEqual({ maxSteps: 42 });
     });
 
     it("hook receives snapshot data", async () => {
@@ -723,7 +731,6 @@ describe("ExtensionManager", () => {
       }`;
 
       await manager.load(makeManifest({ name: "ctx-reader" }), source);
-      const subs = manager.getHookSubscribers("beforeTurn");
 
       const snapshot = {
         system: "Original prompt",
@@ -732,26 +739,34 @@ describe("ExtensionManager", () => {
         continuation: false,
         modelId: "test-model"
       };
-      const resultJson = await subs[0].entrypoint.hook("beforeTurn", snapshot);
-      const parsed = JSON.parse(resultJson);
-      expect(parsed.result.maxSteps).toBe(15);
-      expect(parsed.result.system).toBe("Original prompt (modified)");
+      const config = await manager
+        .coreFor(() => 5000)
+        .hook("beforeTurn", { snapshot, config: {} });
+      expect(config.maxSteps).toBe(15);
+      expect(config.system).toBe("Original prompt (modified)");
     });
 
-    it("should return skipped for unsubscribed hooks", async () => {
+    it("doesn't call an extension for a hook it doesn't subscribe to", async () => {
       const source = `{
         tools: {},
         hooks: {
-          beforeTurn: async () => ({})
+          beforeTurn: async () => ({}),
+          onChunk: async () => { throw new Error("called"); }
         }
       }`;
 
       await manager.load(makeManifest({ name: "partial" }), source);
-      const subs = manager.getHookSubscribers("beforeTurn");
-
-      const resultJson = await subs[0].entrypoint.hook("onChunk", {});
-      const parsed = JSON.parse(resultJson);
-      expect(parsed.skipped).toBe(true);
+      await manager.load(
+        makeManifest({ name: "other" }),
+        `{ hooks: { onStepFinish: async () => { throw new Error("called"); } } }`
+      );
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      await manager.coreFor(() => 5000).hook("onChunk", {});
+      // Only `partial` subscribes to onChunk.
+      expect(warn.mock.calls.map((call) => String(call[0]))).toEqual([
+        '[Think] Extension "partial" onChunk failed:'
+      ]);
+      warn.mockRestore();
     });
 
     it("should catch and report hook errors", async () => {
@@ -763,11 +778,16 @@ describe("ExtensionManager", () => {
       }`;
 
       await manager.load(makeManifest({ name: "bad-hook" }), source);
-      const subs = manager.getHookSubscribers("beforeTurn");
-
-      const resultJson = await subs[0].entrypoint.hook("beforeTurn", {});
-      const parsed = JSON.parse(resultJson);
-      expect(parsed.error).toContain("hook failed");
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const config = { maxSteps: 2 };
+      // The turn goes on with the config it had.
+      expect(
+        await manager
+          .coreFor(() => 5000)
+          .hook("beforeTurn", { snapshot: {} as never, config })
+      ).toEqual(config);
+      expect(String(warn.mock.calls[0]?.[1])).toContain("hook failed");
+      warn.mockRestore();
     });
   });
 });
@@ -884,16 +904,18 @@ describe("ExtensionManager hook timeout", () => {
       }`
     );
     const started = Date.now();
-    const config = await coreOf(manager, () => 20)?.hook("beforeTurn", {
-      snapshot: {
-        system: "",
-        toolNames: [],
-        messageCount: 0,
-        continuation: false,
-        modelId: "test"
-      },
-      config: { maxSteps: 2 }
-    });
+    const config = await manager
+      .coreFor(() => 20)
+      .hook("beforeTurn", {
+        snapshot: {
+          system: "",
+          toolNames: [],
+          messageCount: 0,
+          continuation: false,
+          modelId: "test"
+        },
+        config: { maxSteps: 2 }
+      });
     const waited = Date.now() - started;
     const timedOut = warn.mock.calls.some((call) =>
       String(call[1]).includes("Hook timeout: slow-turn")

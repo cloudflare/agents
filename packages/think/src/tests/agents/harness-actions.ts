@@ -4,7 +4,8 @@
  * The model calls the action named in the prompt once, then answers with
  * the tool result it got.
  */
-import type { LanguageModel } from "ai";
+import type { LanguageModel, UIMessage } from "ai";
+import { parkDecision } from "../../action-ledger";
 import { z } from "zod";
 import { action, type Action } from "../../actions";
 import { Think } from "../../harness/think";
@@ -20,6 +21,9 @@ const COUNT_KEY = "test:charged";
 const GRANT_KEY = "test:grant";
 const REWRITE_KEY = "test:rewrite";
 const SWEEP_KEY = "test:sweep-settled";
+const GRANT_CONTEXT_KEY = "test:grant-context";
+const MODEL_FAILS_KEY = "test:model-fails";
+const MODEL_HOLD_KEY = "test:model-hold";
 
 function finish(controller: ReadableStreamDefaultController, reason: string) {
   controller.enqueue({
@@ -34,6 +38,11 @@ function finish(controller: ReadableStreamDefaultController, reason: string) {
 }
 
 /** Calls the action the prompt names; after a tool result, says what it got. */
+/** Model calls to fail with a lost connection, and the calls made. */
+let lostConnections = 0;
+let providerUnavailable = 0;
+let modelCalls = 0;
+
 function actionModel(): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -44,6 +53,20 @@ function actionModel(): LanguageModel {
       throw new Error("doGenerate not implemented in mock");
     },
     doStream(options: { prompt: { role: string; content: unknown }[] }) {
+      modelCalls++;
+      if (lostConnections > 0) {
+        lostConnections--;
+        return Promise.reject(new Error("Network connection lost."));
+      }
+      if (providerUnavailable > 0) {
+        providerUnavailable--;
+        return Promise.reject(
+          Object.assign(new Error("Service Unavailable"), {
+            name: "AI_APICallError",
+            statusCode: 503
+          })
+        );
+      }
       const last = options.prompt[options.prompt.length - 1];
       const prompt = JSON.stringify(options.prompt);
       // The reply after the tool result fails when the question asks so.
@@ -91,8 +114,44 @@ const quiet: StreamCallback = {
 };
 
 export class ThinkHarnessActionsAgent extends Think {
-  override getModel(): LanguageModel {
+  override getModel(): LanguageModel | Promise<LanguageModel> {
+    if (this.ctx.storage.kv.get<boolean>(MODEL_FAILS_KEY)) {
+      throw new Error("no model today");
+    }
+    if (this.ctx.storage.kv.get<boolean>(MODEL_HOLD_KEY)) {
+      this.ctx.storage.kv.put(MODEL_HOLD_KEY, false);
+      this.#modelEntered = true;
+      return new Promise((resolve) => {
+        this.#releaseModel = () => resolve(actionModel());
+      });
+    }
     return actionModel();
+  }
+
+  #modelEntered = false;
+  #releaseModel: (() => void) | undefined;
+
+  /** The next `getModel()` waits until released. */
+  holdModelForTest(): void {
+    this.ctx.storage.kv.put(MODEL_HOLD_KEY, true);
+  }
+
+  modelEnteredForTest(): boolean {
+    return this.#modelEntered;
+  }
+
+  releaseModelForTest(): void {
+    this.#releaseModel?.();
+  }
+
+  /** Whether no operation is in flight (the last one has settled). */
+  async idleForTest(): Promise<boolean> {
+    return (await this.harness.session().inFlight()) === undefined;
+  }
+
+  /** From now on, `getModel()` throws. */
+  failModelForTest(): void {
+    this.ctx.storage.kv.put(MODEL_FAILS_KEY, true);
   }
 
   override getActions(): Record<string, Action> {
@@ -132,7 +191,12 @@ export class ThinkHarnessActionsAgent extends Think {
     };
   }
 
-  override authorizeTurn(_ctx: TurnContext): ActionAuthorizationDecision {
+  override authorizeTurn(ctx: TurnContext): ActionAuthorizationDecision {
+    this.ctx.storage.kv.put(GRANT_CONTEXT_KEY, {
+      trigger: ctx.trigger ?? null,
+      hasSignal: ctx.abortSignal instanceof AbortSignal,
+      ...(ctx.abortSignal?.aborted && { aborted: true })
+    });
     const grant = this.ctx.storage.kv.get<string[]>(GRANT_KEY);
     return grant === undefined
       ? true
@@ -184,8 +248,89 @@ export class ThinkHarnessActionsAgent extends Think {
     );
   }
 
+  /** What `authorizeTurn` was last told about its turn. */
+  grantContext():
+    | { trigger: string | null; hasSignal: boolean; aborted?: true }
+    | undefined {
+    return this.ctx.storage.kv.get(GRANT_CONTEXT_KEY);
+  }
+
+  /**
+   * What a released Think left for a durable-pause action it parked: the
+   * decision run (`actpause_…`, parked on the decision definition) and the
+   * reply whose tool call ended with `{ status: "paused", executionId }`.
+   */
+  async seedReleasedPauseForTest(amount: number): Promise<string> {
+    const executionId = `actpause_${crypto.randomUUID()}`;
+    const toolCallId = `call-${crypto.randomUUID()}`;
+    await parkDecision(this.tasks, {
+      id: executionId,
+      input: {
+        kind: "action",
+        action: "pauseCharge",
+        toolCallId,
+        requestId: null,
+        input: { amount }
+      },
+      descriptor: {
+        requestId: "",
+        toolCallId,
+        action: "pauseCharge",
+        summary: "Charge the card after a human approves",
+        input: { amount },
+        permissions: [],
+        kind: "durable-pause"
+      }
+    });
+    await this.addMessages([
+      {
+        id: `user-${toolCallId}`,
+        role: "user",
+        parts: [{ type: "text", text: `pause and charge ${amount}` }]
+      },
+      {
+        id: `reply-${toolCallId}`,
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-pauseCharge",
+            toolCallId,
+            state: "output-available",
+            input: { amount },
+            output: {
+              status: "paused",
+              executionId,
+              action: "pauseCharge",
+              message: "This action is awaiting human approval."
+            }
+          }
+        ]
+      } as UIMessage
+    ]);
+    return executionId;
+  }
+
   async say(text: string): Promise<void> {
     await this.chat(text, quiet);
+  }
+
+  /** The next `count` model calls lose their connection. */
+  loseConnectionsForTest(count: number): void {
+    lostConnections = count;
+  }
+
+  /** The next `count` model calls get the provider's 503. */
+  failWithProvider503ForTest(count: number): void {
+    providerUnavailable = count;
+  }
+
+  modelCallsForTest(): number {
+    return modelCalls;
+  }
+
+  /** From now on, the app's classifyChatError names every error `as`. */
+  classifyErrorsAsForTest(as: "fatal" | "transient" | "rate_limit"): void {
+    this.classifyChatError = () => as;
   }
 
   /** Ends this object, so the next call meets a fresh isolate. */

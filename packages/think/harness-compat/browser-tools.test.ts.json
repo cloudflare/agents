@@ -1,0 +1,12 @@
+{
+  "total": 6,
+  "passed": 6,
+  "passing": [
+    "browser-tools.test.ts > createBrowserTools > accepts cdpUrl instead of browser binding (Quick Actions skipped without a binding)",
+    "browser-tools.test.ts > createBrowserTools > accepts optional timeout and session mode",
+    "browser-tools.test.ts > createBrowserTools > exposes the runtime handle and connector via createBrowserRuntime",
+    "browser-tools.test.ts > createBrowserTools > omits Quick Action tools when quickActions is false",
+    "browser-tools.test.ts > createBrowserTools > requires a browser binding or cdpUrl",
+    "browser-tools.test.ts > createBrowserTools > returns browser_execute plus the default Quick Action tools when a binding is present"
+  ]
+}

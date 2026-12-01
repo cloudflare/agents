@@ -28,6 +28,7 @@ type MediaEvictionStub = {
   getStoredMessageForTest(id: string): Promise<UIMessage | null>;
   seedLargeTextAboveMediaForTest(largeRows: number): Promise<void>;
   lateMediaOnHiddenRowForTest(): Promise<number>;
+  lateMediaOnHiddenRowOnItsOwnForTest(): Promise<void>;
   getContinuationRowCountForTest(): Promise<number>;
   readEvictedFileForTest(path: string): Promise<{
     byteLength: number;
@@ -324,6 +325,27 @@ describe("mediaEviction — aged media leaves the conversation (#1710)", () => {
       async () => {
         const message = await agent.getStoredMessageForTest(lateId);
         expect(JSON.stringify(message)).toContain("[evicted image/png,");
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+  });
+
+  it("evicts media an append ages while a pass it queued is running", async () => {
+    const agent = (await getAgentByName(
+      env.ThinkMediaEvictionAgent,
+      uniqueName("evict-while-running")
+    )) as unknown as MediaEvictionStub & {
+      ageMediaWhileAPassRunsForTest(): Promise<string[]>;
+    };
+    // The running pass read its candidates before the late append, so a
+    // request that append left must run once the pass ends.
+    const ids = await agent.ageMediaWhileAPassRunsForTest();
+    await vi.waitFor(
+      async () => {
+        for (const id of ids) {
+          const message = await agent.getStoredMessageForTest(id);
+          expect(JSON.stringify(message)).toContain("[evicted image/png,");
+        }
       },
       { timeout: 10_000, interval: 100 }
     );
@@ -669,6 +691,24 @@ describe("mediaEviction — a pass that runs on its own", () => {
         ).toContain("[evicted image/png,");
       },
       { timeout: 10_000, interval: 100 }
+    );
+  });
+
+  it("evicts media a late update puts on a row the view does not hold", async () => {
+    const agent = await evictionAgent(uniqueName("auto-late-hidden"));
+    await agent.setMediaEvictionForTest(AGED_POLICY);
+    await agent.lateMediaOnHiddenRowOnItsOwnForTest();
+    // The first pass evicted c4; the late image on c1 is below its cursor.
+    expect(JSON.stringify(await agent.getStoredMessageForTest("c4"))).toContain(
+      "[evicted image/png,"
+    );
+    await vi.waitFor(
+      async () => {
+        expect(
+          JSON.stringify(await agent.getStoredMessageForTest("c1"))
+        ).toContain("[evicted image/png,");
+      },
+      { timeout: 5_000, interval: 50 }
     );
   });
 

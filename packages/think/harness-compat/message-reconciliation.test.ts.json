@@ -1,0 +1,17 @@
+{
+  "total": 11,
+  "passed": 11,
+  "passing": [
+    "message-reconciliation.test.ts > Think — message reconciliation on incoming submits > coerces an array tool input to {} (Anthropic rejects non-object input)",
+    "message-reconciliation.test.ts > Think — message reconciliation on incoming submits > collapses a client's optimistic in-flight assistant into the existing server-owned row",
+    "message-reconciliation.test.ts > Think — message reconciliation on incoming submits > collapses an optimistic copy of a provider-executed tool with a large input",
+    "message-reconciliation.test.ts > Think — message reconciliation on incoming submits > defaults a missing tool input to an empty object so the provider does not 400",
+    "message-reconciliation.test.ts > Think — message reconciliation on incoming submits > does not re-repair an already-errored tool call or clobber its errorText",
+    "message-reconciliation.test.ts > Think — message reconciliation on incoming submits > keeps a later assistant when a toolCallId is reused across turns",
+    "message-reconciliation.test.ts > Think — message reconciliation on incoming submits > keeps a stale copy beside its echoed row out of storage and the prompt",
+    "message-reconciliation.test.ts > Think — message reconciliation on incoming submits > merges server tool outputs into a stale client snapshot when IDs match",
+    "message-reconciliation.test.ts > Think — message reconciliation on incoming submits > persists normalized tool inputs when repair only changes part contents",
+    "message-reconciliation.test.ts > Think — message reconciliation on incoming submits > preserves a denied tool approval (output-denied) instead of flipping it to errored",
+    "message-reconciliation.test.ts > Think — message reconciliation on incoming submits > repairs a persisted orphan tool call before the next Think turn"
+  ]
+}

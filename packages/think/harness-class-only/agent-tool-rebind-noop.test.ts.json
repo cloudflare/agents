@@ -1,0 +1,41 @@
+[
+  {
+    "file": "agent-tool-rebind-noop.test.ts",
+    "test": "agent-tool rebind: no-op safety on non-child recovery > is a no-op when the facet never ran as an agent-tool child (no table)",
+    "reason": "drives the class's child-run request-id rebind (`_agentToolRuns.rebind`, `store`) by hand",
+    "ruledOut": "R3-identity (arch ruling, 27 Nov; CLOSEOUT 1b): a child's turn is one run keyed `agent-tool:<runId>` that keeps its id across attempts, so the child-run request-id rebind is deleted; the class's rebind goes with the class at the flip"
+  },
+  {
+    "file": "agent-tool-rebind-noop.test.ts",
+    "test": "agent-tool rebind: no-op safety on non-child recovery > does not rewrite a SETTLED child-run row during an unrelated recovery",
+    "reason": "drives the class's child-run request-id rebind (`_agentToolRuns.rebind`, `store`) by hand",
+    "ruledOut": "R3-identity (arch ruling, 27 Nov; CLOSEOUT 1b): a child's turn is one run keyed `agent-tool:<runId>` that keeps its id across attempts, so the child-run request-id rebind is deleted; the class's rebind goes with the class at the flip"
+  },
+  {
+    "file": "agent-tool-rebind-noop.test.ts",
+    "test": "agent-tool rebind: no-op safety on non-child recovery > rebinds only the run whose row names the recovered turn",
+    "reason": "drives the class's child-run request-id rebind (`_agentToolRuns.rebind`, `store`) by hand",
+    "ruledOut": "R3-identity (arch ruling, 27 Nov; CLOSEOUT 1b): a child's turn is one run keyed `agent-tool:<runId>` that keeps its id across attempts, so the child-run request-id rebind is deleted; the class's rebind goes with the class at the flip"
+  },
+  {
+    "file": "agent-tool-rebind-noop.test.ts",
+    "test": "agent-tool rebind: no-op safety on non-child recovery > drops a terminal-only run from suppression once its recovered turn settles",
+    "reason": "reads the class's in-memory chunk-suppression set for terminal-only runs (`_agentToolRuns`)",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "agent-tool-rebind-noop.test.ts",
+    "test": "chat-turn recovery evidence > does not treat a settled chat-turn fiber row as recoverable (#2363)",
+    "reason": "asks the class's private `_hasRecoverableChatTurn` about a seeded fiber row",
+    "successor": {
+      "file": "upgrade-chat-turn.test.ts",
+      "test": "Think upgraded over a turn a release had finished but for its response hook, 'at the root' > does not answer it again: the owed hook runs once, marked recovered (kept as a fiber run)"
+    }
+  },
+  {
+    "file": "agent-tool-rebind-noop.test.ts",
+    "test": "agent-tool rebind: no-op safety on non-child recovery > migrates a pre-upgrade child-run table before rebinding (fresh isolate)",
+    "reason": "seeds a child-run row in a table an older release wrote (no `event_delivery` column; `seedLegacyAgentToolChildRunForTest`) and runs the class's rebind of a recovered turn's request id by hand (`rebindAgentToolChildRunRequestIdForTest` -> `_agentToolRuns.rebind`), then reads the row's request id. The release's child-run rows themselves are carried at start and tested on both configs by upgrade-agent-tool-runs.test.ts; what this test adds is the rebind",
+    "ruledOut": "R3-identity (arch ruling, 27 Nov; CLOSEOUT 1b): a child's turn is one run keyed `agent-tool:<runId>` that keeps its id across attempts, so the child-run request-id rebind is deleted; the class's rebind goes with the class at the flip"
+  }
+]

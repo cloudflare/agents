@@ -13,6 +13,9 @@
  */
 
 export { TaskSettlement } from "../tasks/settlement";
+export { SUPERSEDED_BY } from "../tasks/tasks";
+export { TURN_NOT_CONTINUED } from "../harness/think/not-continued";
+export { CONTEXT_REMINDER_MESSAGE_ID } from "../context/context";
 export {
   MAX_FRAMEWORK_METADATA_BYTES,
   MAX_SERIALIZED_BYTES
@@ -84,6 +87,11 @@ export {
 } from "./delivery";
 export { ExtensionManager, toolsOf } from "../harness/think/extensions/manager";
 export {
+  loadInWorker,
+  type WorkerExtension,
+  type WorkerExtensionHandle
+} from "../harness/think/extensions/in-worker";
+export {
   EXTENSION_WORKER_RUNTIME,
   EXTENSION_WORKER_RUNTIME_VERSION
 } from "../harness/think/extensions/worker-runtime.generated";
@@ -111,3 +119,13 @@ export {
 } from "../experimental/channels/chat-sdk";
 export { chunksOfMessage } from "./message-chunks";
 export { REPLAY_PAGE_BYTES, utf8Length } from "./platform-limits";
+
+/**
+ * @internal The Tasks definition a released fiber row is carried onto (its
+ * name in the run's input), for a host that looks for one it still owes.
+ */
+export {
+  FIBER_TASK,
+  legacyFiberOpen,
+  legacyFiberSnapshot
+} from "../fiber-runs";

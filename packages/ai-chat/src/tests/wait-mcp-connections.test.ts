@@ -1,22 +1,20 @@
+import { env } from "cloudflare:workers";
 import { describe, it, expect } from "vitest";
+import { getAgentByName } from "agents";
 import { MessageType } from "../types";
 import { connectChatWS } from "./test-utils";
 import type { UIMessage as ChatMessage } from "ai";
 
 /**
- * Tests for the waitForMcpConnections config on AIChatAgent.
- *
- * These verify that:
- * - waitForMcpConnections = true doesn't break message processing
- * - waitForMcpConnections = { timeout: N } doesn't break message processing
- * - waitForMcpConnections = false (default) doesn't break message processing
- *
- * The actual waiting logic is tested at the MCPClientManager level in
- * client-manager.test.ts. These tests verify the config plumbing in AIChatAgent.
+ * `waitForMcpConnections` on AIChatAgent: a tab's request waits for the MCP
+ * connections before `onChatMessage` is called, with the configured timeout.
+ * The waiting itself is tested with MCPClientManager.
  */
 describe("waitForMcpConnections config", () => {
-  async function sendChatAndWaitForDone(agentPath: string) {
-    const room = crypto.randomUUID();
+  async function sendChatAndWaitForDone(
+    agentPath: string,
+    room: string = crypto.randomUUID()
+  ) {
     const { ws } = await connectChatWS(`/agents/${agentPath}/${room}`);
 
     const messages: unknown[] = [];
@@ -59,18 +57,39 @@ describe("waitForMcpConnections config", () => {
     return { done, messages };
   }
 
-  it("should process messages with waitForMcpConnections = true", async () => {
-    const { done } = await sendChatAndWaitForDone("wait-mcp-true-agent");
+  it("waits for the MCP connections before the turn when it is true", async () => {
+    const room = crypto.randomUUID();
+    const { done } = await sendChatAndWaitForDone("wait-mcp-true-agent", room);
     expect(done).toBe(true);
+    const agent = await getAgentByName(env.WaitMcpTrueAgent, room);
+    expect(await agent.getMcpWaitsForTest()).toEqual({
+      waits: [{ timeout: null }],
+      seenByTurn: 1
+    });
   });
 
-  it("should process messages with waitForMcpConnections = { timeout: 1000 }", async () => {
-    const { done } = await sendChatAndWaitForDone("wait-mcp-timeout-agent");
+  it("waits with the configured timeout", async () => {
+    const room = crypto.randomUUID();
+    const { done } = await sendChatAndWaitForDone(
+      "wait-mcp-timeout-agent",
+      room
+    );
     expect(done).toBe(true);
+    const agent = await getAgentByName(env.WaitMcpTimeoutAgent, room);
+    expect(await agent.getMcpWaitsForTest()).toEqual({
+      waits: [{ timeout: 1000 }],
+      seenByTurn: 1
+    });
   });
 
-  it("should process messages with waitForMcpConnections = false (default)", async () => {
-    const { done } = await sendChatAndWaitForDone("wait-mcp-false-agent");
+  it("does not wait when it is false", async () => {
+    const room = crypto.randomUUID();
+    const { done } = await sendChatAndWaitForDone("wait-mcp-false-agent", room);
     expect(done).toBe(true);
+    const agent = await getAgentByName(env.WaitMcpFalseAgent, room);
+    expect(await agent.getMcpWaitsForTest()).toEqual({
+      waits: [],
+      seenByTurn: 0
+    });
   });
 });

@@ -1,0 +1,17 @@
+{
+  "total": 12,
+  "passed": 11,
+  "passing": [
+    "actions-attach-reply.test.ts > action reply attachments > caps attachments per turn",
+    "actions-attach-reply.test.ts > action reply attachments > discards attachments from failed actions",
+    "actions-attach-reply.test.ts > action reply attachments > does not re-fire attachments on action ledger replay",
+    "actions-attach-reply.test.ts > action reply attachments > does not record attachments from function-valued idempotency keys",
+    "actions-attach-reply.test.ts > action reply attachments > ignores invalid attachments",
+    "actions-attach-reply.test.ts > action reply attachments > normalizes non-json-safe attachment payloads",
+    "actions-attach-reply.test.ts > action reply attachments > records attachments on ChatResponseResult without changing tool output",
+    "actions-attach-reply.test.ts > action reply attachments > resets across turns and keeps post-turn getter scoped by request id",
+    "actions-attach-reply.test.ts > action reply attachments > supports attachReply after an approval-gated action is approved",
+    "actions-attach-reply.test.ts > action reply attachments > treats attachReply in approval predicates as a no-op",
+    "actions-attach-reply.test.ts > action reply attachments > treats attachReply in permission policies as a no-op"
+  ]
+}

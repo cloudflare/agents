@@ -1,0 +1,485 @@
+import type { AgentToolEventMessage, AgentToolRunInspection } from "agents";
+import type { LanguageModel, ToolSet, UIMessage } from "ai";
+import { tool } from "ai";
+import { z } from "zod";
+import { Think } from "../../think";
+import {
+  createDelayedMultiChunkMockModel,
+  createMockModel,
+  createToolCallingMockModel
+} from "./think-session";
+
+/** A promise a test waits on, and the call that opens it. */
+function gate(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+/** A model whose reply never comes: it ends when its call is stopped. */
+function modelThatWaitsForItsStop(onStart: () => void): LanguageModel {
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "mock-waits",
+    supportedUrls: {},
+    doGenerate() {
+      throw new Error("doGenerate not implemented");
+    },
+    async doStream(options: { abortSignal?: AbortSignal }) {
+      return {
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "stream-start", warnings: [] });
+            onStart();
+            const stop = () => controller.error(options.abortSignal?.reason);
+            if (options.abortSignal?.aborted) stop();
+            options.abortSignal?.addEventListener("abort", stop, {
+              once: true
+            });
+          }
+        })
+      };
+    }
+  } as unknown as LanguageModel;
+}
+
+/**
+ * A child that reports progress and a milestone from inside its turn, as an
+ * app's agent does with `reportProgress`.
+ */
+export class ThinkProgressChild extends Think {
+  override getModel(): LanguageModel {
+    // Reporting from a tool: the model calls `echo`, then answers.
+    if (this.ctx.storage.kv.get("test:progress-from") === "execute") {
+      return createToolCallingMockModel();
+    }
+    // A reply long enough to still be streaming when a held report is let go.
+    if (this.ctx.storage.kv.get("test:slow-reply")) {
+      return createDelayedMultiChunkMockModel(["one ", "two ", "three "], 50);
+    }
+    return this.ctx.storage.kv.get("test:waits")
+      ? modelThatWaitsForItsStop(() => this.replyStarted.resolve())
+      : createMockModel("the child's answer");
+  }
+
+  /** Gates a test waits on: this agent's reply began, and its turn ended. */
+  private readonly replyStarted = gate();
+  private readonly turnEnded = gate();
+
+  override async onChatResponse(): Promise<void> {
+    this.turnEnded.resolve();
+  }
+
+  /** Resolves once this agent's model has been asked. */
+  async replyStartedForTest(): Promise<void> {
+    await this.replyStarted.promise;
+  }
+
+  /** Resolves once this agent's turn has ended, however it ended. */
+  async turnEndedForTest(): Promise<void> {
+    await this.turnEnded.promise;
+  }
+
+  /** Its next turns wait until they are stopped. */
+  async waitForStopForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:waits", true);
+  }
+
+  private reported = false;
+
+  /**
+   * Leave an agent-tool run think@0.24.0 was still running: its row in
+   * `cf_agent_tool_child_runs` (`running`, with the request of its turn),
+   * its input stored, and its turn's run under the release's definition.
+   * Then the isolate ends, as the upgrade's deploy ends it.
+   */
+  async leaveReleasedOpenRunForTest(
+    runId: string,
+    as: "task" | "fiber" | "legacy-fiber" = "task"
+  ): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_agent_tool_child_runs (
+        run_id TEXT PRIMARY KEY,
+        request_id TEXT,
+        stream_id TEXT,
+        status TEXT NOT NULL,
+        summary TEXT,
+        output_json TEXT,
+        error_message TEXT,
+        started_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        progress_json TEXT,
+        last_signal_at INTEGER,
+        event_delivery TEXT
+      )`);
+    const now = Date.now();
+    sql.exec(
+      `INSERT OR REPLACE INTO cf_agent_tool_child_runs
+         (run_id, request_id, status, started_at)
+       VALUES (?, 'req-live', 'running', ?)`,
+      runId,
+      now - 2_000
+    );
+    await this.session.appendMessage({
+      id: "u-live",
+      role: "user",
+      parts: [{ type: "text", text: "work a release started" }]
+    });
+    if (as === "legacy-fiber") {
+      // As think@0.24.0 left a sub-agent's turn: a row in the fiber table
+      // of that release, which this version's start carries forward. The
+      // host's schema version is put back to that release's, so the carry
+      // runs at the next start as it does after the upgrade.
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS cf_agents_runs (
+          id TEXT PRIMARY KEY NOT NULL,
+          name TEXT NOT NULL,
+          snapshot TEXT,
+          created_at INTEGER NOT NULL,
+          completed_at INTEGER,
+          outcome TEXT,
+          error_message TEXT
+        )`);
+      sql.exec(
+        `INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
+         VALUES ('fiber-live', '__cf_internal_chat_turn:req-live', NULL, ?)`,
+        now - 2_000
+      );
+      const kv = this.ctx.storage.kv;
+      const versions = {
+        ...kv.get<Record<string, number>>("cf_agents:schema_versions")
+      };
+      delete versions[" "];
+      kv.put("cf_agents:schema_versions", versions);
+      kv.put("cf_agents:schema_version", 14);
+      await this.ctx.storage.sync();
+      this.ctx.abort("test: the upgrade");
+      return;
+    }
+    await this.tasks.importRun(
+      as === "fiber"
+        ? {
+            // As the release kept a sub-agent's turn: a fiber, carried
+            // forward as a fiber run named after the request.
+            runId: "fiber_live",
+            definition: "__cf_fiber",
+            status: "running",
+            attempt: 1,
+            input: { name: "__cf_internal_chat_turn:req-live" },
+            retain: false,
+            createdAt: now - 2_000,
+            startedAt: now - 2_000
+          }
+        : {
+            runId: "chat_live",
+            definition: "__cf_internal_chat_turn",
+            status: "running",
+            attempt: 1,
+            input: {
+              requestId: "req-live",
+              continuation: false,
+              nonce: "live"
+            },
+            metadata: { requestId: "req-live" },
+            retain: false,
+            createdAt: now - 2_000,
+            startedAt: now - 2_000
+          }
+    );
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** Once its reply has started streaming, so a parent is following it. */
+  /** Released by the parent once its tail of this run is attached. */
+  private reportGate: { promise: Promise<void>; resolve: () => void } | null =
+    null;
+
+  /** Its next reports wait until {@link releaseReportsForTest}. */
+  async holdReportsForTest(): Promise<void> {
+    this.reportGate = gate();
+    this.ctx.storage.kv.put("test:slow-reply", true);
+  }
+
+  async releaseReportsForTest(): Promise<void> {
+    this.reportGate?.resolve();
+  }
+
+  /** Set once the held reports are published. */
+  private reportsPublished: {
+    promise: Promise<void>;
+    resolve: () => void;
+  } | null = null;
+
+  /**
+   * A parent follows a run: held reports go once its tail is open, and are
+   * published before the tail is handed back. The parent then reads the
+   * stored chunks first and these reports after them: they land in the
+   * tail's replay-to-live handoff.
+   */
+  override async tailAgentToolRun(
+    ...args: Parameters<Think["tailAgentToolRun"]>
+  ): ReturnType<Think["tailAgentToolRun"]> {
+    const tail = await super.tailAgentToolRun(...args);
+    if (this.reportGate) {
+      this.reportsPublished ??= gate();
+      this.reportGate.resolve();
+      await this.reportsPublished.promise;
+    }
+    return tail;
+  }
+
+  private async report(): Promise<void> {
+    await this.reportGate?.promise;
+    await this.reportProgress({ message: "half way", fraction: 0.5 });
+    await this.reportProgress({ milestone: "indexed", data: { files: 3 } });
+    this.reportsPublished ??= gate();
+    this.reportsPublished.resolve();
+  }
+
+  /** Report progress from a tool's `execute` instead of from `onChunk`. */
+  async reportFromExecuteForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:progress-from", "execute");
+  }
+
+  override getTools(): ToolSet {
+    if (this.ctx.storage.kv.get("test:progress-from") !== "execute") return {};
+    return {
+      echo: tool({
+        description: "Do the work, reporting as it goes",
+        inputSchema: z.object({ message: z.string() }),
+        execute: async ({ message }) => {
+          await this.report();
+          return message;
+        }
+      })
+    };
+  }
+
+  override async onChunk(): Promise<void> {
+    if (this.ctx.storage.kv.get("test:progress-from") === "execute") return;
+    if (this.reported) return;
+    this.reported = true;
+    await this.report();
+  }
+}
+
+/** A parent that runs the child as a tool and keeps what it broadcast. */
+export class ThinkProgressParent extends Think {
+  private events: AgentToolEventMessage[] = [];
+  private chatFrames = 0;
+
+  /** The run its `echo` tool starts, while a test wants one. */
+  private childRun: string | undefined;
+
+  override getModel(): LanguageModel {
+    return this.childRun
+      ? createToolCallingMockModel()
+      : createMockModel("the parent's answer");
+  }
+
+  override getTools(): ToolSet {
+    return {
+      // Runs the child as a tool of this agent's turn, under the turn's
+      // own signal, as `agentTool()` does.
+      echo: tool({
+        description: "Run the child",
+        inputSchema: z.object({ message: z.string() }),
+        execute: async (_input, { abortSignal }) => {
+          const runId = this.childRun ?? crypto.randomUUID();
+          const child = await this.subAgent(ThinkProgressChild, runId);
+          if (!this.childFinishes) await child.waitForStopForTest();
+          const result = await this.runAgentTool(ThinkProgressChild, {
+            runId,
+            parentToolCallId: "echo-call",
+            input: "work until stopped",
+            inputPreview: "work until stopped",
+            signal: abortSignal
+          });
+          return result.status;
+        }
+      })
+    };
+  }
+
+  /** Its `echo` tool runs the child to the end of its reply. */
+  private childFinishes = false;
+
+  /**
+   * One turn whose tool runs the child to its end, then the model answers:
+   * the stored messages, and the parts of the reply this agent broadcast.
+   */
+  async runChildToItsEndForTest(): Promise<{
+    stored: UIMessage[];
+    streamedTypes: string[];
+  }> {
+    this.childRun = crypto.randomUUID();
+    this.childFinishes = true;
+    this.streamedTypes = [];
+    try {
+      await this.saveMessages([
+        {
+          id: crypto.randomUUID(),
+          role: "user",
+          parts: [{ type: "text", text: "run the child" }]
+        }
+      ]);
+      return { stored: this.messages, streamedTypes: this.streamedTypes };
+    } finally {
+      this.childRun = undefined;
+      this.childFinishes = false;
+      this.streamedTypes = undefined;
+    }
+  }
+
+  /** The chunk types of this agent's own reply frames, while a test reads them. */
+  private streamedTypes: string[] | undefined;
+
+  /**
+   * Stop this agent's turn while a child it runs as a tool is mid-reply:
+   * what the child reports of the run.
+   */
+  async stopTurnWithChildRunningForTest(): Promise<AgentToolRunInspection | null> {
+    const runId = crypto.randomUUID();
+    this.childRun = runId;
+    try {
+      const turn = this.saveMessages([
+        {
+          id: crypto.randomUUID(),
+          role: "user",
+          parts: [{ type: "text", text: "run the child" }]
+        }
+      ]);
+      const child = await this.subAgent(ThinkProgressChild, runId);
+      // The child's reply is under way: its model has been asked.
+      await child.replyStartedForTest();
+      this.abortAllRequests();
+      await turn;
+      // The child's turn has ended: its run is settled.
+      await child.turnEndedForTest();
+      return child.inspectAgentToolRun(runId);
+    } finally {
+      this.childRun = undefined;
+    }
+  }
+
+  override broadcast(
+    msg: string | ArrayBuffer | ArrayBufferView,
+    without?: string[]
+  ): void {
+    if (typeof msg === "string") {
+      try {
+        const parsed = JSON.parse(msg) as AgentToolEventMessage;
+        if (parsed.type === "agent-tool-event") this.events.push(parsed);
+        if ((parsed.type as string) === "cf_agent_use_chat_response") {
+          this.chatFrames++;
+          const body = (parsed as unknown as { body?: string }).body;
+          if (this.streamedTypes && body) {
+            try {
+              this.streamedTypes.push(
+                (JSON.parse(body) as { type: string }).type
+              );
+            } catch {
+              // An empty body ends the reply.
+            }
+          }
+        }
+      } catch {
+        // Not an agent-tool frame.
+      }
+    }
+    super.broadcast(msg, without);
+  }
+
+  /**
+   * Run a turn of this agent's own with no tab connected: how many of its
+   * reply's frames this agent's `broadcast` override was handed.
+   */
+  async replyFramesBroadcastForTest(): Promise<number> {
+    this.chatFrames = 0;
+    await this.saveMessages([
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        parts: [{ type: "text", text: "say something" }]
+      }
+    ]);
+    return this.chatFrames;
+  }
+
+  /**
+   * Run the child as a tool with `eventDelivery`: the kinds of the events
+   * this agent broadcast, and the types of the chunks among them.
+   */
+  async runChildDeliveringForTest(
+    eventDelivery?: "full" | "terminal",
+    /** Where the child reports from; given, its reports wait until this agent follows the run. */
+    from?: "onChunk" | "execute"
+  ): Promise<{
+    status: string;
+    kinds: string[];
+    chunkTypes: string[];
+    text: string;
+  }> {
+    this.events = [];
+    const runId = crypto.randomUUID();
+    const child = await this.subAgent(ThinkProgressChild, runId);
+    if (from === "execute") await child.reportFromExecuteForTest();
+    // The child reports only once this agent's tail of the run is open.
+    if (from) await child.holdReportsForTest();
+
+    const result = await this.runAgentTool(ThinkProgressChild, {
+      runId,
+      parentToolCallId: "progress-call",
+      input: "do the work",
+      inputPreview: "do the work",
+      ...(eventDelivery && { eventDelivery })
+    });
+    const chunks = this.events.flatMap((event) =>
+      event.event.kind === "chunk"
+        ? [JSON.parse(event.event.body) as { type: string; delta?: string }]
+        : []
+    );
+    return {
+      status: result.status,
+      kinds: this.events.map((event) => event.event.kind),
+      chunkTypes: chunks.map((chunk) => chunk.type),
+      text: chunks
+        .filter((chunk) => chunk.type === "text-delta")
+        .map((chunk) => chunk.delta)
+        .join("")
+    };
+  }
+
+  /**
+   * Run the child as a tool: how it ended, the types of the chunks this
+   * agent forwarded to its clients, and what the child reports of the run.
+   */
+  async runChildForTest(runId: string): Promise<{
+    status: string;
+    chunkTypes: string[];
+    inspection: AgentToolRunInspection | null;
+  }> {
+    this.events = [];
+    const result = await this.runAgentTool(ThinkProgressChild, {
+      runId,
+      parentToolCallId: "progress-call",
+      input: "do the work",
+      inputPreview: "do the work"
+    });
+    const child = await this.subAgent(ThinkProgressChild, runId);
+    return {
+      status: result.status,
+      chunkTypes: this.events.flatMap((event) =>
+        event.event.kind === "chunk"
+          ? [(JSON.parse(event.event.body) as { type: string }).type]
+          : []
+      ),
+      inspection: await child.inspectAgentToolRun(runId)
+    };
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "total": 19,
+  "passed": 19,
+  "passing": [
+    "periphery-inference.test.ts > inference stream helpers > drains a registered stream once, through either result",
+    "periphery-inference.test.ts > inference stream helpers > ignores a result it never registered",
+    "periphery-inference.test.ts > inference stream helpers > registers the wrapped result for draining too",
+    "periphery-inference.test.ts > inference stream helpers > turns any stream error into text",
+    "periphery-inference.test.ts > modelMessagesFromHistory > converts the repaired history",
+    "periphery-inference.test.ts > modelMessagesFromHistory > refuses a history that still waits on a client tool",
+    "periphery-inference.test.ts > modelMessagesFromHistory > reports calls that survived repair",
+    "periphery-inference.test.ts > read-time truncation > keeps the recent window, stepping the cutoff",
+    "periphery-inference.test.ts > read-time truncation > never moves the cutoff with an infinite step",
+    "periphery-inference.test.ts > read-time truncation > puts the eviction cutoff below the truncation cutoff",
+    "periphery-inference.test.ts > read-time truncation > treats an invalid step as one",
+    "periphery-inference.test.ts > request shaping > adds a continue checkpoint after a trailing assistant message",
+    "periphery-inference.test.ts > request shaping > carries the reminder inside the last user message",
+    "periphery-inference.test.ts > request shaping > gives a trailing assistant message the checkpoint with the reminder",
+    "periphery-inference.test.ts > request shaping > shows execution outcome notes to providers as user messages",
+    "periphery-inference.test.ts > structured output > recognises the final-answer tool and its suffixed names",
+    "periphery-inference.test.ts > turn telemetry > builds v7 options with the runtime context included",
+    "periphery-inference.test.ts > turn telemetry > keeps an explicit functionId",
+    "periphery-inference.test.ts > turn telemetry > names the agent and turn, and lets the caller win"
+  ]
+}

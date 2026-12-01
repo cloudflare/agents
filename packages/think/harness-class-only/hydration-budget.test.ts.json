@@ -1,0 +1,74 @@
+[
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > does not re-hydrate a window after appends at its tail",
+    "reason": "a re-hydration count per request, which nothing exposes: the start span reports only the start's hydration",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > re-windows after a batch of short messages outgrows the allowance",
+    "reason": "a re-hydration count per request, which nothing exposes: the start span reports only the start's hydration",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > applies a tool result to a row the hydration window no longer holds",
+    "reason": "the class's private tool update (`_applyToolUpdateToMessages`) and its cache's coverage flag (`_cfTranscript.coversActivePath`)",
+    "successor": {
+      "file": "hydration-budget.test.ts",
+      "test": "hydrationByteBudget — windowed hydration (#1710) > stores a client's tool result for a call older than the hydration window"
+    }
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > charges updates and multibyte appends against the budget in bytes",
+    "reason": "the window's own byte accounting, read from the cache's coverage flag",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > reconciles a client message older than the window by id, without reading the whole path",
+    "reason": "drives the class's private `_reconcileAndPersistIncoming` by hand",
+    "successor": {
+      "file": "hydration-budget.test.ts",
+      "test": "hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > matches a message older than the window by id"
+    }
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > matches an older reply the client holds under another id, storing it once",
+    "reason": "drives the class's private `_reconcileAndPersistIncoming` by hand",
+    "successor": {
+      "file": "hydration-budget.test.ts",
+      "test": "hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > matches an older reply the tab holds under another id, storing it once"
+    }
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > keeps a compacted reply's tool result when the client resends it stale",
+    "reason": "drives the class's private `_reconcileAndPersistIncoming` by hand",
+    "successor": {
+      "file": "hydration-budget.test.ts",
+      "test": "hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > keeps a compacted reply's tool result when the tab resends it stale"
+    }
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > does not let a stale copy take the id of a reply the client also sent",
+    "reason": "drives the class's private `_reconcileAndPersistIncoming` by hand",
+    "successor": {
+      "file": "hydration-budget.test.ts",
+      "test": "hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > does not let a stale copy take the id of a reply the tab also sent"
+    }
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > pairs the oldest reply the lookback reaches",
+    "reason": "drives the class's private `_reconcileAndPersistIncoming` by hand",
+    "successor": {
+      "file": "hydration-budget.test.ts",
+      "test": "hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > pairs the oldest reply the lookback reaches"
+    }
+  }
+]

@@ -146,6 +146,21 @@ describe("Think context upgrade", () => {
     expect(next.at(-1)).toContain("Today is Tuesday.");
     expect(next.join("").split("Today is Tuesday.").length - 1).toBe(1);
   });
+  it("sends a retried attempt as its first; a change since waits for the next message", async () => {
+    const agent = await getAgentByName(
+      env.ThinkUpgradeTestAgent,
+      crypto.randomUUID()
+    );
+    const { first, retry, next } =
+      await agent.transientRetryAcrossAChangeForTest();
+    expect(retry.length).toBeGreaterThan(0);
+    // The retry opens with exactly what the first attempt sent.
+    expect(retry.slice(0, first.length)).toEqual(first);
+    expect(retry.join("")).not.toContain("Today is Tuesday.");
+    // The change goes out once, on the next new message.
+    expect(next.at(-1)).toContain("Today is Tuesday.");
+    expect(next.join("").split("Today is Tuesday.").length - 1).toBe(1);
+  });
   it("stores the prompt only on the session, never in a _system_prompt row", async () => {
     const agent = await getAgentByName(
       env.ThinkUpgradeTestAgent,

@@ -4,8 +4,6 @@
  * ThinkRecoveryE2EAgent: mock slow stream with chatRecovery for kill/restart testing.
  */
 import { createWorkersAI } from "workers-ai-provider";
-import { createOpenAI } from "@ai-sdk/openai";
-import { createAnthropic } from "@ai-sdk/anthropic";
 import { Agent, callable, routeAgentRequest } from "agents";
 import {
   CHAT_RECOVERY_TASK_NAME,
@@ -48,6 +46,7 @@ import type {
   TurnConfig,
   TurnContext
 } from "../think";
+import { TEST_MODEL } from "../../../../scripts/test-model";
 
 /** The agent's parent side of agent tools (an internal module). */
 function agentToolsOf(agent: unknown): unknown {
@@ -97,15 +96,7 @@ type Env = {
   STEP_PROMPT_WORKFLOW: Workflow;
   AI: Ai;
   R2: R2Bucket;
-  // Optional — only set when the corresponding key is exported in the test env.
-  // The OpenAI/Anthropic legs of the structured-output e2e skip when absent.
-  OPENAI_API_KEY?: string;
-  ANTHROPIC_API_KEY?: string;
 };
-
-/** Providers exercised by the cross-provider structured-output e2e (#1685). */
-type StructuredProvider = "workers-ai" | "openai" | "anthropic";
-const STRUCTURED_PROVIDER_KEY = "test:structured-provider";
 
 // AI SDK v3 LanguageModel spec helpers (mirror tests/agents/assistant-agent-loop.ts).
 const v3FinishReason = (unified: "stop" | "tool-calls") => ({
@@ -445,10 +436,9 @@ export class TestAssistant extends Think<Env> {
   override workspace = new Workspace({ storage: this.ctx.storage });
 
   getModel(): LanguageModel {
-    return createWorkersAI({ binding: this.env.AI })(
-      "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
-      { sessionAffinity: this.sessionAffinity }
-    );
+    return createWorkersAI({ binding: this.env.AI })(TEST_MODEL, {
+      sessionAffinity: this.sessionAffinity
+    });
   }
 
   getSystemPrompt(): string {
@@ -1297,48 +1287,22 @@ export class ThinkRecoveryHelperParent extends Agent<Env> {
 }
 
 /**
- * Cross-provider regression fixture for issue #1685: `step.prompt({ output })`
- * must return a schema-shaped object on Workers AI, OpenAI, and Anthropic.
- *
- * The provider is selected per-instance (persisted so it survives the workflow
- * event re-entry / hibernation) and read synchronously in `getModel()`.
+ * Regression fixture for issue #1685: `step.prompt({ output })` must return a
+ * schema-shaped object on Workers AI, which rejects JSON Schema mode with
+ * streaming.
  */
 export class TestStructuredAgent extends Think<Env> {
   static options = { keepAliveIntervalMs: 2_000 };
   override maxSteps = 6;
-  private _provider: StructuredProvider = "workers-ai";
-
-  override async onStart(): Promise<void> {
-    const stored = (await this.ctx.storage.get(STRUCTURED_PROVIDER_KEY)) as
-      | StructuredProvider
-      | undefined;
-    if (stored) this._provider = stored;
-  }
 
   override getModel(): LanguageModel {
-    switch (this._provider) {
-      case "openai":
-        return createOpenAI({ apiKey: this.env.OPENAI_API_KEY })("gpt-4o-mini");
-      case "anthropic":
-        return createAnthropic({ apiKey: this.env.ANTHROPIC_API_KEY })(
-          "claude-haiku-4-5"
-        );
-      default:
-        return createWorkersAI({ binding: this.env.AI })(
-          "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
-          { sessionAffinity: this.sessionAffinity }
-        );
-    }
+    return createWorkersAI({ binding: this.env.AI })(TEST_MODEL, {
+      sessionAffinity: this.sessionAffinity
+    });
   }
 
   override getSystemPrompt(): string {
     return "You are a helpful assistant.";
-  }
-
-  @callable()
-  async setTestProvider(provider: StructuredProvider): Promise<void> {
-    this._provider = provider;
-    await this.ctx.storage.put(STRUCTURED_PROVIDER_KEY, provider);
   }
 
   /**

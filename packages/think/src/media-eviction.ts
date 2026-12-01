@@ -30,10 +30,8 @@
 
 import type { UIMessage } from "ai";
 import { LifecycleCapability } from "agents/lifecycle";
-import {
-  MODEL_RECENT_WINDOW,
-  mediaEvictionCutoff
-} from "./inference/model-messages";
+import { MODEL_RECENT_WINDOW } from "agents/chat";
+import { mediaEvictionCutoff } from "./inference/model-messages";
 
 /** Nested tool-output walks stop here so hostile output cannot recurse forever. */
 const MAX_WALK_DEPTH = 8;
@@ -408,7 +406,8 @@ type EvictionCursor = { id: string; index: number };
 const MEDIA_EVICTION_PAGE_ROWS = 256;
 
 /** One pass at a time: requests coalesce on this job id. */
-const PASS_JOB_ID = "think-media-eviction:pass";
+/** @internal The id of the queued pass job; tests wait on it. */
+export const PASS_JOB_ID = "think-media-eviction:pass";
 
 /**
  * Schedules and runs bounded media-eviction passes for one agent, as a

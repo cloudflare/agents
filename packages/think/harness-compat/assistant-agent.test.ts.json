@@ -1,0 +1,11 @@
+{
+  "total": 5,
+  "passed": 5,
+  "passing": [
+    "assistant-agent.test.ts > Think — cancel > cancel message does not crash the agent",
+    "assistant-agent.test.ts > Think — clear > clears all messages",
+    "assistant-agent.test.ts > Think — message persistence > messages survive across agent instances",
+    "assistant-agent.test.ts > Think — streaming flow > persists assistant message after streaming",
+    "assistant-agent.test.ts > Think — streaming flow > sends a chat request and receives streamed response"
+  ]
+}

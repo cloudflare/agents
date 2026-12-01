@@ -1,0 +1,8 @@
+{
+  "total": 2,
+  "passed": 2,
+  "passing": [
+    "upgrade-frozen-prompt.test.ts > Think upgraded over the prompt a release froze > does not send it once the transcript is cleared after the restart",
+    "upgrade-frozen-prompt.test.ts > Think upgraded over the prompt a release froze > opens the first request after a restart with it, byte for byte"
+  ]
+}

@@ -384,9 +384,14 @@ take multipart form data, which goes straight to Workers AI, so the gateway
 options do not apply to them. Every other model in the catalog takes the full
 set.
 
+Workers AI image models are sized in pixels, with `width` and `height`. pi-ai's own
+`aspectRatio` and `size` options (`"16:9"`, `"2K"`) have no Workers AI equivalent: pi-ai hands
+them to the image service as they are, and Workers AI does not read them. They are dropped and
+listed in the same diagnostic.
+
 ## Requirements
 
-This subpath needs `@earendil-works/pi-ai@~1.6.1`, an optional peer of `agents`. `agents`
+This subpath needs `@earendil-works/pi-ai@~1.7.0`, an optional peer of `agents`. `agents`
 takes no vendor package as a dependency, optional or otherwise. An unlisted `@cf/` id resolves with default metadata (a
 128k context window, 8192 output tokens, zero cost); pass overrides when you know better.
 

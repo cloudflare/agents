@@ -18,6 +18,7 @@ type AgentToolInspection = Awaited<
 >;
 
 type ThinkAgentToolTestStub = {
+  stableWithinForTest(timeout: number): Promise<boolean>;
   agentToolRunWithStallForTest(): Promise<{
     afterCutOff: string | null;
     scheduled: number;
@@ -34,6 +35,15 @@ type ThinkAgentToolTestStub = {
     tailClosed: boolean | null;
     reported: string | null;
     stored: string | null;
+  }>;
+  cancelQueuedRunThroughPublicApiForTest(by: "cancel" | "signal"): Promise<{
+    atCancel: { status: string | undefined; error: string | undefined };
+    status: string | undefined;
+    error: string | undefined;
+    userTexts: string[];
+    steps: number;
+    activeDone: boolean;
+    replies: number;
   }>;
   cancelQueuedAgentToolRunForTest(): Promise<{
     status: string | null;
@@ -121,6 +131,7 @@ type ThinkAgentToolTestStub = {
 type ThinkAgentToolParentStub = DurableObjectStub & {
   runThinkChildThroughStallForTest(): Promise<{
     status: string;
+    summary?: string;
     error?: string;
   }>;
   runSlowThinkChildForTest(): Promise<{
@@ -425,6 +436,55 @@ describe("Think agent tools", () => {
     });
   });
 
+  it("forwards a child's chunks to its parent once each, in order, across a reset and re-attach", async () => {
+    const parent = await getAgentByName(
+      env.ThinkAgentToolParent,
+      crypto.randomUUID()
+    );
+    const out = await (
+      parent as unknown as {
+        followThinkChildThroughResetForTest(): Promise<{
+          status: string;
+          events: Array<{
+            sequence: number;
+            event: { kind: string; body?: string };
+          }>;
+          reply: string;
+        }>;
+      }
+    ).followThinkChildThroughResetForTest();
+    expect(out.status).toBe("completed");
+    // Every event once, in order: no chunk is lost to, or repeated by, the
+    // re-attach after the reset.
+    expect(out.events.map((event) => event.sequence)).toEqual(
+      out.events.map((_event, index) => index)
+    );
+    // The recovered reply the child stored is what the parent forwarded,
+    // delta by delta, after the reply's last start.
+    const bodies = out.events
+      .filter((event) => event.event.kind === "chunk")
+      .map(
+        (event) =>
+          JSON.parse(event.event.body ?? "{}") as {
+            type?: string;
+            delta?: string;
+          }
+      );
+    const lastStart = bodies.map((body) => body.type).lastIndexOf("start");
+    // The attempt the reset cut off reached the parent before it: its start
+    // came first, so the re-attach had something to keep and nothing to lose.
+    expect(bodies.map((body) => body.type).indexOf("start")).toBeLessThan(
+      lastStart
+    );
+    const forwarded = bodies
+      .slice(lastStart)
+      .filter((body) => body.type === "text-delta")
+      .map((body) => body.delta)
+      .join("");
+    expect(out.reply).not.toBe("");
+    expect(forwarded).toBe(out.reply);
+  }, 30_000);
+
   it("waits for a run whose child isolate reset, and returns the status the child's recovery reached", async () => {
     const parent = await getAgentByName(
       env.ThinkAgentToolParent,
@@ -445,6 +505,80 @@ describe("Think agent tools", () => {
     expect(outcome.result.status).toBe("completed");
     expect(outcome.result.error).toBeUndefined();
     expect(outcome.parentRow).toBe("completed");
+  }, 30_000);
+
+  for (const { kind, beforeFirstChunk } of [
+    { kind: "continues", beforeFirstChunk: false },
+    { kind: "retries", beforeFirstChunk: true }
+  ]) {
+    it(`ends a run whose child's own recovery ${kind} its turn after a reset: completed when it answers, error when it declines (#1630)`, async () => {
+      async function through(declined: boolean) {
+        const parent = await getAgentByName(
+          env.ThinkAgentToolParent,
+          crypto.randomUUID()
+        );
+        return (
+          parent as unknown as {
+            runThinkChildThroughResetForTest(options: {
+              beforeFirstChunk: boolean;
+              declined: boolean;
+            }): Promise<{
+              result: { status: string; error?: string };
+              child: { status: string; error?: string } | null;
+            }>;
+          }
+        ).runThinkChildThroughResetForTest({ beforeFirstChunk, declined });
+      }
+      const answered = await through(false);
+      expect(answered.child?.status).toBe("completed");
+      expect(answered.result.status).toBe("completed");
+      // The child's recovery is declined: no recovered turn, and the run's
+      // row is not left running.
+      const declined = await through(true);
+      expect(declined.child?.status).toBe("error");
+      expect(declined.result.status).toBe("error");
+    }, 40_000);
+  }
+
+  it("does not run a finished reply again when its child resets after the run ended", async () => {
+    const parent = await getAgentByName(
+      env.ThinkAgentToolParent,
+      crypto.randomUUID()
+    );
+    const outcome = await (
+      parent as unknown as {
+        runThinkChildThenResetForTest(): Promise<{
+          result: string;
+          child: { status: string; error?: string } | null;
+          assistantMessages: number;
+          modelCallsAfterReset: number;
+        }>;
+      }
+    ).runThinkChildThenResetForTest();
+    expect(outcome.result).toBe("completed");
+    expect(outcome.child).toEqual({ status: "completed", error: undefined });
+    expect(outcome.assistantMessages).toBe(1);
+    expect(outcome.modelCallsAfterReset).toBe(0);
+  }, 30_000);
+
+  it("reads a run whose reply ended in an error as error after its child resets", async () => {
+    const parent = await getAgentByName(
+      env.ThinkAgentToolParent,
+      crypto.randomUUID()
+    );
+    const outcome = await (
+      parent as unknown as {
+        runThinkChildThenResetForTest(errorText: string): Promise<{
+          result: string;
+          child: { status: string; error?: string } | null;
+          assistantMessages: number;
+          modelCallsAfterReset: number;
+        }>;
+      }
+    ).runThinkChildThenResetForTest("model exploded");
+    expect(outcome.result).toBe("error");
+    expect(outcome.child?.status).toBe("error");
+    expect(outcome.modelCallsAfterReset).toBe(0);
   }, 30_000);
 
   it("ends a run whose child reset after its recovered turn ended, before the recovery recorded it", async () => {
@@ -500,15 +634,12 @@ describe("Think agent tools", () => {
     });
 
     // Let the parked turn resume and run its finish path to the end (the
-    // cleanup maps empty only when it has), then re-assert: the finalizer's
-    // guarded UPDATE must NOT clobber the aborted seal.
+    // agent is stable only once it has), then re-assert: the finish must
+    // NOT clobber the aborted seal.
     await agent.releaseBeforeStepForTest();
     await vi.waitFor(
       async () => {
-        expect(await agent.getAgentToolCleanupMapSizesForTest()).toEqual({
-          lastErrors: 0,
-          preTurnAssistantIds: 0
-        });
+        expect(await agent.stableWithinForTest(1000)).toBe(true);
       },
       { timeout: 8000, interval: 25 }
     );
@@ -519,6 +650,28 @@ describe("Think agent tools", () => {
     });
   });
 
+  it.each([
+    ["cancelAgentToolRun", "cancel", "stop"],
+    ["its caller's signal", "signal", "parent stopped"]
+  ] as const)(
+    "a run cancelled by %s while it waits behind a running turn ends aborted before that turn ends, and never runs",
+    async (_name, by, error) => {
+      const agent = await freshAgent();
+      const result = await agent.cancelQueuedRunThroughPublicApiForTest(by);
+      expect(result).toMatchObject({
+        atCancel: { status: "aborted", error },
+        status: "aborted",
+        error
+      });
+      // Only the running turn reached the model.
+      expect(result.userTexts).toEqual(["active turn"]);
+      expect(result.steps).toBe(1);
+      // The turn ahead still answered.
+      expect(result.activeDone).toBe(true);
+      expect(result.replies).toBe(1);
+    }
+  );
+
   it("never starts a run cancelled while its turn waited in the queue", async () => {
     const agent = await freshAgent();
     const result = await agent.cancelQueuedAgentToolRunForTest();
@@ -528,6 +681,72 @@ describe("Think agent tools", () => {
     expect(result.steps).toBe(1);
   });
 
+  it("does not run a cancelled run's turn again when its child resets right after the cancel", async () => {
+    const parent = await getAgentByName(
+      env.ThinkAgentToolParent,
+      crypto.randomUUID()
+    );
+    const outcome = await (
+      parent as unknown as {
+        cancelThinkChildThenResetForTest(): Promise<{
+          result: { status: string; error?: string };
+          child: { status: string; error?: string } | null;
+          modelCallsAfterReset: number;
+        }>;
+      }
+    ).cancelThinkChildThenResetForTest();
+    // It says why: the run's error is the cancel's reason.
+    expect(outcome.child).toEqual({ status: "aborted", error: "stop" });
+    expect(outcome.result.status).toBe("aborted");
+    expect(outcome.modelCallsAfterReset).toBe(0);
+  }, 30_000);
+
+  it("ends a cancelled run aborted when its child cannot be asked right after its reset", async () => {
+    const parent = await getAgentByName(
+      env.ThinkAgentToolParent,
+      crypto.randomUUID()
+    );
+    const outcome = await (
+      parent as unknown as {
+        cancelThinkChildThenResetForTest(options: {
+          inspectionFails: boolean;
+        }): Promise<{
+          result: { status: string; error?: string };
+          child: { status: string; error?: string } | null;
+          modelCallsAfterReset: number;
+        }>;
+      }
+    ).cancelThinkChildThenResetForTest({ inspectionFails: true });
+    // The tail broke under the reset, and the child could not say at once
+    // how its run ended: the parent asks again, and reports the cancel.
+    expect(outcome.child).toEqual({ status: "aborted", error: "stop" });
+    expect(outcome.result).toEqual({ status: "aborted", error: "stop" });
+    expect(outcome.modelCallsAfterReset).toBe(0);
+  }, 30_000);
+
+  it("ends a cancelled run aborted when its child resets as the parent asks how it ended", async () => {
+    const parent = await getAgentByName(
+      env.ThinkAgentToolParent,
+      crypto.randomUUID()
+    );
+    const outcome = await (
+      parent as unknown as {
+        cancelThinkChildThenResetForTest(options: {
+          resetWhenAsked: boolean;
+        }): Promise<{
+          result: { status: string; error?: string };
+          child: { status: string; error?: string } | null;
+          modelCallsAfterReset: number;
+        }>;
+      }
+    ).cancelThinkChildThenResetForTest({ resetWhenAsked: true });
+    // The cancel ended the run and its tail; the child then went away under
+    // the parent's question. The parent asks again, and reports the cancel.
+    expect(outcome.child).toEqual({ status: "aborted", error: "stop" });
+    expect(outcome.result).toEqual({ status: "aborted", error: "stop" });
+    expect(outcome.modelCallsAfterReset).toBe(0);
+  }, 30_000);
+
   it("a cancel of a run being recovered stops the requests on its row and nothing else", async () => {
     const agent = await freshAgent();
     await expect(agent.cancelRecoveredRunForTest()).resolves.toEqual({
@@ -536,6 +755,26 @@ describe("Think agent tools", () => {
       otherTurnAborted: false,
       otherAttemptAborted: false,
       otherSubmissionAborted: false
+    });
+  });
+
+  it("cancels a run while its recovery waits, and answers the message sent behind it", async () => {
+    const agent = await freshAgent();
+    const result = await (
+      agent as unknown as {
+        cancelRecoveringRunBesideAnotherForTest(): Promise<{
+          status: string | undefined;
+          error: string | undefined;
+          otherAnswered: boolean;
+          runModelCallsAfterCancel: number;
+        }>;
+      }
+    ).cancelRecoveringRunBesideAnotherForTest();
+    expect(result).toEqual({
+      status: "aborted",
+      error: "cancelled",
+      otherAnswered: true,
+      runModelCallsAfterCancel: 0
     });
   });
 
@@ -648,6 +887,87 @@ describe("Think agent tools", () => {
     });
   }
 
+  // Successors of the 'left open for recovery' cases above, through the
+  // public API on both configs.
+  for (const how of [
+    "cancelChat",
+    "abortRequest",
+    "abortAllRequests"
+  ] as const) {
+    it(`ends a stalled run aborted when its request is stopped while it recovers (${how}), and asks the model nothing more`, async () => {
+      const agent = await freshAgent();
+      const result = await (
+        agent as unknown as {
+          stopStalledAgentToolRunWhileRecoveringForTest(how: string): Promise<{
+            status: string | undefined;
+            error: string | undefined;
+            modelCallsAfterStop: number;
+          }>;
+        }
+      ).stopStalledAgentToolRunWhileRecoveringForTest(how);
+      expect(result.status).toBe("aborted");
+      expect(result.modelCallsAfterStop).toBe(0);
+      if (how !== "abortAllRequests") expect(result.error).toBe("stopped");
+    });
+  }
+
+  it("cancelAgentToolRun returns at once while the run's recovery waits in onChatRecovery, and the run reads aborted", async () => {
+    const agent = await freshAgent();
+    const held = agent as unknown as {
+      holdStalledAgentToolRunRecoveryForTest(): Promise<{ requestId: string }>;
+      cancelHeldStalledRunForTest(): Promise<{
+        status: string | undefined;
+        error: string | undefined;
+      }>;
+      finishStalledRunAfterTabCancelForTest(): Promise<{
+        status: string | undefined;
+        modelCallsAfterStop: number;
+      }>;
+    };
+    await held.holdStalledAgentToolRunRecoveryForTest();
+    // The recovery hook is still held: the cancel does not wait for it.
+    expect(await held.cancelHeldStalledRunForTest()).toEqual({
+      status: "aborted",
+      error: "stop"
+    });
+    // Let go, the recovery ends the turn without asking the model again.
+    const result = await held.finishStalledRunAfterTabCancelForTest();
+    expect(result.status).toBe("aborted");
+    expect(result.modelCallsAfterStop).toBe(0);
+  }, 15_000);
+
+  it("ends a stalled run aborted when a tab cancels its request while it recovers, and asks the model nothing more", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const ws = (
+      await exports.default.fetch(
+        `http://example.com/agents/think-test-agent/${room}`,
+        { headers: { Upgrade: "websocket" } }
+      )
+    ).webSocket as WebSocket;
+    ws.accept();
+    const held = agent as unknown as {
+      holdStalledAgentToolRunRecoveryForTest(): Promise<{ requestId: string }>;
+      finishStalledRunAfterTabCancelForTest(): Promise<{
+        status: string | undefined;
+        error: string | undefined;
+        modelCallsAfterStop: number;
+      }>;
+    };
+    const { requestId } = await held.holdStalledAgentToolRunRecoveryForTest();
+    // The tab stops the request, as useAgentChat's stop does.
+    ws.send(
+      JSON.stringify({ type: "cf_agent_chat_request_cancel", id: requestId })
+    );
+    await socketBarrier(ws);
+    const result = await held.finishStalledRunAfterTabCancelForTest();
+    ws.close();
+    expect(result.status).toBe("aborted");
+    // A tab's cancel carries no reason, so the run reports no error.
+    expect(result.error).toBeUndefined();
+    expect(result.modelCallsAfterStop).toBe(0);
+  });
+
   it("the parent's signal cancels a queued run at once, and the run never starts", async () => {
     const agent = await freshAgent();
     const result = await agent.signalCancelsQueuedAgentToolRunForTest();
@@ -702,9 +1022,11 @@ describe("Think agent tools", () => {
 
   it("follows a Think child whose reply stalls and is retried, to its result", async () => {
     const parent = await freshParent();
-    expect(await parent.runThinkChildThroughStallForTest()).toEqual({
-      status: "completed"
-    });
+    const result = await parent.runThinkChildThroughStallForTest();
+    expect(result.status).toBe("completed");
+    expect(result.error).toBeUndefined();
+    // The recovered reply reaches the parent, not an empty summary.
+    expect(result.summary).toBeTruthy();
   });
 
   it("forwards a chunk that lands in the tail attach window (#1589)", async () => {
@@ -773,6 +1095,183 @@ describe("Think agent tools", () => {
       .map((event) => (event.event as { kind: "chunk"; body: string }).body);
     expect(chunkBodies).toContain(progressBody);
     expect(chunkBodies).toContain(milestoneBody);
+  });
+
+  describe("a child's reportProgress reaches the parent's clients live (LC-11)", () => {
+    for (const from of ["execute", "onChunk"] as const) {
+      for (const eventDelivery of ["full", "terminal"] as const) {
+        it(`forwards its progress and milestone once each, reported from ${from === "execute" ? "a tool's execute" : "onChunk"} (eventDelivery: ${eventDelivery})`, async () => {
+          const room = crypto.randomUUID();
+          const parent = await getAgentByName(env.ThinkProgressParent, room);
+          const out = await (
+            parent as unknown as {
+              runChildDeliveringForTest(
+                eventDelivery: "full" | "terminal",
+                from: "execute" | "onChunk"
+              ): Promise<{ status: string; chunkTypes: string[] }>;
+            }
+          ).runChildDeliveringForTest(eventDelivery, from);
+          expect(out.status).toBe("completed");
+          const count = (type: string) =>
+            out.chunkTypes.filter((chunkType) => chunkType === type).length;
+          expect(count("data-agent-progress")).toBe(1);
+          expect(count("data-agent-milestone")).toBe(1);
+          // Under terminal delivery the reply's own chunks stay back.
+          if (eventDelivery === "terminal") {
+            expect(count("text-delta")).toBe(0);
+          } else {
+            expect(count("text-delta")).toBeGreaterThan(0);
+          }
+          // A tab that connects afterwards is replayed the same: under
+          // terminal, no chunk of the reply.
+          const res = await exports.default.fetch(
+            `http://example.com/agents/think-progress-parent/${room}`,
+            { headers: { Upgrade: "websocket" } }
+          );
+          const ws = res.webSocket as WebSocket;
+          const replayed: string[] = [];
+          const kinds: string[] = [];
+          ws.addEventListener("message", (e: MessageEvent) => {
+            try {
+              const frame = JSON.parse(e.data as string) as {
+                type?: string;
+                event?: { kind: string; body?: string };
+              };
+              if (frame.type !== "agent-tool-event") return;
+              if (frame.event?.kind !== "chunk") {
+                if (frame.event?.kind) kinds.push(frame.event.kind);
+                return;
+              }
+              replayed.push(
+                (JSON.parse(frame.event.body ?? "{}") as { type: string }).type
+              );
+            } catch {
+              // Not JSON: not an agent-tool event.
+            }
+          });
+          ws.accept();
+          await socketBarrier(ws);
+          ws.close();
+          // The run is replayed from its start to its end, under either.
+          expect(kinds[0]).toBe("started");
+          expect(kinds.at(-1)).toBe("finished");
+          expect(replayed).toContain("data-agent-milestone");
+          if (eventDelivery === "terminal") {
+            // Only the run's own events: no chunk of the reply at all.
+            expect(
+              replayed.filter(
+                (type) =>
+                  type !== "data-agent-progress" &&
+                  type !== "data-agent-milestone"
+              )
+            ).toEqual([]);
+          } else {
+            // The whole reply: its text, and from execute the tool's
+            // result with the answer after it.
+            expect(replayed).toContain("text-delta");
+            if (from === "execute") {
+              expect(replayed.indexOf("tool-output-available")).toBeGreaterThan(
+                -1
+              );
+              expect(replayed.lastIndexOf("text-delta")).toBeGreaterThan(
+                replayed.indexOf("tool-output-available")
+              );
+            }
+          }
+        });
+      }
+    }
+  });
+
+  describe('eventDelivery: "terminal", through a child that reports progress', () => {
+    /** Run the child from a parent, then what a tab connecting afterwards is replayed. */
+    async function deliver(eventDelivery?: "full" | "terminal") {
+      const room = crypto.randomUUID();
+      const parent = await getAgentByName(env.ThinkProgressParent, room);
+      const live = await (
+        parent as unknown as {
+          runChildDeliveringForTest(
+            eventDelivery?: "full" | "terminal"
+          ): Promise<{
+            status: string;
+            kinds: string[];
+            chunkTypes: string[];
+            text: string;
+          }>;
+        }
+      ).runChildDeliveringForTest(eventDelivery);
+      const res = await exports.default.fetch(
+        `http://example.com/agents/think-progress-parent/${room}`,
+        { headers: { Upgrade: "websocket" } }
+      );
+      const ws = res.webSocket as WebSocket;
+      ws.accept();
+      const replayed: Array<{
+        kind: string;
+        type?: string;
+        data?: unknown;
+        delta?: string;
+      }> = [];
+      ws.addEventListener("message", (e: MessageEvent) => {
+        try {
+          const frame = JSON.parse(e.data as string) as {
+            type?: string;
+            event?: { kind: string; body?: string };
+          };
+          if (frame.type !== "agent-tool-event" || !frame.event) return;
+          const body =
+            frame.event.kind === "chunk"
+              ? (JSON.parse(frame.event.body ?? "{}") as {
+                  type?: string;
+                  data?: unknown;
+                  delta?: string;
+                })
+              : undefined;
+          replayed.push({
+            kind: frame.event.kind,
+            ...(body && { type: body.type, data: body.data, delta: body.delta })
+          });
+        } catch {
+          // Not JSON: not an agent-tool event.
+        }
+      });
+      await socketBarrier(ws);
+      ws.close();
+      return { live, replayed };
+    }
+
+    it("replays the child's milestone to a tab that connects afterwards, under terminal delivery", async () => {
+      const { live, replayed } = await deliver("terminal");
+      expect(live.status).toBe("completed");
+      expect(replayed[0]?.kind).toBe("started");
+      // The milestone the child reported, as it reported it.
+      expect(
+        replayed
+          .filter((event) => event.type === "data-agent-milestone")
+          .map((event) => event.data)
+      ).toContainEqual(
+        expect.objectContaining({ name: "indexed", data: { files: 3 } })
+      );
+      // Once: the replay does not repeat it.
+      expect(
+        replayed.filter((event) => event.type === "data-agent-milestone")
+      ).toHaveLength(1);
+      expect(replayed.at(-1)?.kind).toBe("finished");
+    });
+
+    it("forwards every chunk of the reply by default, live and on replay", async () => {
+      // No eventDelivery given: the default.
+      const { live, replayed } = await deliver();
+      expect(live.status).toBe("completed");
+      // Every delta of the child's reply, so its whole text, live and on replay.
+      expect(live.text).toBe("the child's answer");
+      expect(
+        replayed
+          .filter((event) => event.type === "text-delta")
+          .map((event) => event.delta)
+          .join("")
+      ).toBe("the child's answer");
+    });
   });
 
   describe('eventDelivery: "terminal" (#2298)', () => {
@@ -982,6 +1481,58 @@ describe("Think agent tools", () => {
       expect(await chatChunksBroadcast("full")).toBeGreaterThan(0);
       expect(await chatChunksBroadcast("terminal")).toBe(0);
     });
+
+    it("forwards none of a child's reply under terminal delivery across its reset and recovery, and all of it under full", async () => {
+      const follow = async (eventDelivery: "full" | "terminal") => {
+        const parent = await getAgentByName(
+          env.ThinkAgentToolParent,
+          crypto.randomUUID()
+        );
+        return (
+          parent as unknown as {
+            followThinkChildThroughResetForTest(
+              eventDelivery: "full" | "terminal"
+            ): Promise<{
+              status: string;
+              events: Array<{ event: { kind: string; body?: string } }>;
+              reply: string;
+            }>;
+          }
+        ).followThinkChildThroughResetForTest(eventDelivery);
+      };
+      const replyChunks = (
+        events: Array<{ event: { kind: string; body?: string } }>
+      ) =>
+        events.filter(
+          ({ event }) =>
+            event.kind === "chunk" &&
+            (JSON.parse(event.body ?? "{}") as { type?: string }).type ===
+              "text-delta"
+        ).length;
+
+      const terminal = await follow("terminal");
+      expect(terminal.status).toBe("completed");
+      // The child recovered its reply after the reset, and none of it
+      // reached the parent.
+      expect(terminal.reply.length).toBeGreaterThan(0);
+      expect(replyChunks(terminal.events)).toBe(0);
+      expect(terminal.events.map(({ event }) => event.kind)).toContain(
+        "finished"
+      );
+
+      const full = await follow("full");
+      expect(full.status).toBe("completed");
+      // Under full, the recovered reply itself reaches the parent: so the
+      // recovery did stream chunks that terminal delivery held back.
+      const forwarded = full.events
+        .filter(({ event }) => event.kind === "chunk")
+        .map(
+          ({ event }) =>
+            (JSON.parse(event.body ?? "{}") as { delta?: string }).delta ?? ""
+        )
+        .join("");
+      expect(forwarded).toContain(full.reply.slice(-8));
+    }, 30_000);
 
     it("keeps suppressing a recovered child's chunks after a restart", async () => {
       async function recoveredChunksBroadcast(

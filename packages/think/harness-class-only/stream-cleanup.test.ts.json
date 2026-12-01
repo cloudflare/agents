@@ -1,0 +1,35 @@
+[
+  {
+    "file": "stream-cleanup.test.ts",
+    "test": "Think — stream reclaim (no cleanup alarm) > never arms a cleanup alarm when a stream starts or finishes",
+    "reason": "reads the class's own schedule rows for its stream-cleanup callback (`getScheduledChatRecoveryCountForTest`) around its reply-stream store (`startStreamForTest`, `insertAgedStreamForTest`, `completeStreamForTest`): which alarms the class arms, which nothing an app sees exposes",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "stream-cleanup.test.ts",
+    "test": "Think — stream reclaim (no cleanup alarm) > reclaims finished streams of any age and abandoned in-flight rows past the stale window",
+    "reason": "seeds rows in the class's reply-stream store (`insertAgedStreamForTest`) and runs its reclaim by hand (`runStreamCleanupForTest`), reading which rows are left: storage the class keeps or deletes, which nothing an app sees exposes",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "stream-cleanup.test.ts",
+    "test": "Think — stream reclaim (no cleanup alarm) > does not reclaim a long-running stream that is still emitting chunks",
+    "reason": "seeds rows and chunks in the class's reply-stream store (`insertAgedStreamForTest`, `insertStreamChunkForTest`) and runs its reclaim by hand (`runStreamCleanupForTest`), reading which rows are left: storage the class keeps or deletes, which nothing an app sees exposes",
+    "mechanicsOnly": true
+  },
+  {
+    "file": "stream-cleanup.test.ts",
+    "test": "Think — stream reclaim (no cleanup alarm) > keeps an in-flight buffer's chunks reconstructable within the stale window",
+    "reason": "seeds an in-flight stream in the class's reply-stream store, runs its reclaim by hand and reads its snapshot (`getLatestStreamSnapshot`); the successor asserts what an app sees of a cut-off stream's chunks: onChatRecovery is handed the partial a real reset cut off",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > onChatRecovery's context after a reset > tells onChatRecovery the partial a reset cut off mid-reply"
+    }
+  },
+  {
+    "file": "stream-cleanup.test.ts",
+    "test": "Think — stream reclaim (no cleanup alarm) > a real turn leaves no stream rows behind",
+    "reason": "reads the class's reply-stream store (`getLatestStreamSnapshot`) and its cleanup schedule rows after a completed chat(): which rows are kept or deleted, which nothing an app sees exposes; the reply itself is asserted by every chat() test",
+    "mechanicsOnly": true
+  }
+]

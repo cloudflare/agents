@@ -1,0 +1,8 @@
+{
+  "total": 2,
+  "passed": 2,
+  "passing": [
+    "connection-state.test.ts > preserves onConnect state for the first Think root client message",
+    "connection-state.test.ts > preserves onConnect state for the first Think sub-agent client message"
+  ]
+}

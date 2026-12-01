@@ -20,6 +20,7 @@ export {
   LoopTestAgent,
   LoopToolTestAgent,
   OverflowRecoveryTestAgent,
+  OverflowReminderTestAgent,
   ThinkTestAgent,
   ThinkContinueOverrideTestAgent,
   ThinkPropsTestAgent,
@@ -45,6 +46,7 @@ export {
   ThinkScheduledTasksTestAgent,
   ThinkAsyncHookTestAgent,
   ThinkRecoveryTestAgent,
+  ThinkStableToolsTestAgent,
   ThinkAdmissionTestAgent,
   ThinkLatestAdmissionTestAgent,
   ThinkNonRecoveryTestAgent,
@@ -52,11 +54,14 @@ export {
   ThinkNestedMiddleAgent,
   StuckThinkAgentToolChild,
   ThinkExtensionHookAgent,
+  ThinkExtensionRuntimeAgent,
+  ThinkExtensionRuntimeParent,
   ThinkExtensionNetworkAgent,
   ThinkExtensionTurnAgent,
   ThinkExtensionTurnParent,
   ThinkPrefixChangedAgent,
   ThinkHarnessActionsAgent,
+  ThinkActionsAgent,
   ThinkExtensionBeforeTurnModelAgent,
   ThinkExecuteToolAgent,
   ThinkExecuteHitlAgent,
@@ -64,6 +69,7 @@ export {
   ThinkSkillsToolsTestAgent,
   ThinkMessengerDeliveryTestAgent,
   ThinkMessengerRouteTestAgent,
+  ThinkThreadWithoutMessengersTestAgent,
   ThinkMcpToolMaterializationAgent,
   ThinkOnStartReconcileFailureAgent,
   ThinkOnStartHydrationFailureAgent,
@@ -72,6 +78,13 @@ export {
   ThinkPromptCacheTestAgent,
   ThinkUpgradeTestAgent,
   ThinkUpgradeCustomStoreTestAgent,
+  ThinkUpgradeResponseHookAgent,
+  ThinkProgressChild,
+  ThinkProgressParent,
+  ThinkUpgradeChatTurnAgent,
+  ThinkUpgradeSubmissionsAgent,
+  ThinkUpgradeFrozenPromptAgent,
+  ThinkUpgradeRecoveryIncidentAgent,
   ThinkMediaEvictionAutoAgent,
   ThinkPointerHydrationAgent,
   ThinkLegacySessionApiAgent
@@ -86,6 +99,7 @@ import type {
   LoopTestAgent,
   LoopToolTestAgent,
   OverflowRecoveryTestAgent,
+  OverflowReminderTestAgent,
   ThinkTestAgent,
   ThinkContinueOverrideTestAgent,
   ThinkPropsTestAgent,
@@ -111,6 +125,7 @@ import type {
   ThinkScheduledTasksTestAgent,
   ThinkAsyncHookTestAgent,
   ThinkRecoveryTestAgent,
+  ThinkStableToolsTestAgent,
   ThinkAdmissionTestAgent,
   ThinkLatestAdmissionTestAgent,
   ThinkNonRecoveryTestAgent,
@@ -118,11 +133,14 @@ import type {
   ThinkNestedMiddleAgent,
   StuckThinkAgentToolChild,
   ThinkExtensionHookAgent,
+  ThinkExtensionRuntimeAgent,
+  ThinkExtensionRuntimeParent,
   ThinkExtensionNetworkAgent,
   ThinkExtensionTurnAgent,
   ThinkExtensionTurnParent,
   ThinkPrefixChangedAgent,
   ThinkHarnessActionsAgent,
+  ThinkActionsAgent,
   ThinkExtensionBeforeTurnModelAgent,
   ThinkExecuteToolAgent,
   ThinkExecuteHitlAgent,
@@ -138,6 +156,13 @@ import type {
   ThinkPromptCacheTestAgent,
   ThinkUpgradeTestAgent,
   ThinkUpgradeCustomStoreTestAgent,
+  ThinkUpgradeResponseHookAgent,
+  ThinkProgressChild,
+  ThinkProgressParent,
+  ThinkUpgradeChatTurnAgent,
+  ThinkUpgradeSubmissionsAgent,
+  ThinkUpgradeFrozenPromptAgent,
+  ThinkUpgradeRecoveryIncidentAgent,
   ThinkMediaEvictionAutoAgent,
   ThinkPointerHydrationAgent,
   ThinkLegacySessionApiAgent
@@ -254,6 +279,7 @@ export type Env = {
   LoopTestAgent: DurableObjectNamespace<LoopTestAgent>;
   LoopToolTestAgent: DurableObjectNamespace<LoopToolTestAgent>;
   OverflowRecoveryTestAgent: DurableObjectNamespace<OverflowRecoveryTestAgent>;
+  OverflowReminderTestAgent: DurableObjectNamespace<OverflowReminderTestAgent>;
   ThinkTestAgent: DurableObjectNamespace<ThinkTestAgent>;
   ThinkContinueOverrideTestAgent: DurableObjectNamespace<ThinkContinueOverrideTestAgent>;
   ThinkPropsTestAgent: DurableObjectNamespace<ThinkPropsTestAgent>;
@@ -279,6 +305,7 @@ export type Env = {
   ThinkScheduledTasksTestAgent: DurableObjectNamespace<ThinkScheduledTasksTestAgent>;
   ThinkAsyncHookTestAgent: DurableObjectNamespace<ThinkAsyncHookTestAgent>;
   ThinkRecoveryTestAgent: DurableObjectNamespace<ThinkRecoveryTestAgent>;
+  ThinkStableToolsTestAgent: DurableObjectNamespace<ThinkStableToolsTestAgent>;
   ThinkAdmissionTestAgent: DurableObjectNamespace<ThinkAdmissionTestAgent>;
   ThinkLatestAdmissionTestAgent: DurableObjectNamespace<ThinkLatestAdmissionTestAgent>;
   ThinkNonRecoveryTestAgent: DurableObjectNamespace<ThinkNonRecoveryTestAgent>;
@@ -286,11 +313,14 @@ export type Env = {
   ThinkNestedMiddleAgent: DurableObjectNamespace<ThinkNestedMiddleAgent>;
   StuckThinkAgentToolChild: DurableObjectNamespace<StuckThinkAgentToolChild>;
   ThinkExtensionHookAgent: DurableObjectNamespace<ThinkExtensionHookAgent>;
+  ThinkExtensionRuntimeAgent: DurableObjectNamespace<ThinkExtensionRuntimeAgent>;
+  ThinkExtensionRuntimeParent: DurableObjectNamespace<ThinkExtensionRuntimeParent>;
   ThinkExtensionNetworkAgent: DurableObjectNamespace<ThinkExtensionNetworkAgent>;
   ThinkExtensionTurnAgent: DurableObjectNamespace<ThinkExtensionTurnAgent>;
   ThinkExtensionTurnParent: DurableObjectNamespace<ThinkExtensionTurnParent>;
   ThinkPrefixChangedAgent: DurableObjectNamespace<ThinkPrefixChangedAgent>;
   ThinkHarnessActionsAgent: DurableObjectNamespace<ThinkHarnessActionsAgent>;
+  ThinkActionsAgent: DurableObjectNamespace<ThinkActionsAgent>;
   ThinkExtensionBeforeTurnModelAgent: DurableObjectNamespace<ThinkExtensionBeforeTurnModelAgent>;
   ThinkMessengerDeliveryTestAgent: DurableObjectNamespace<ThinkMessengerDeliveryTestAgent>;
   ThinkMessengerRouteTestAgent: DurableObjectNamespace<ThinkMessengerRouteTestAgent>;
@@ -306,6 +336,13 @@ export type Env = {
   ThinkPromptCacheTestAgent: DurableObjectNamespace<ThinkPromptCacheTestAgent>;
   ThinkUpgradeTestAgent: DurableObjectNamespace<ThinkUpgradeTestAgent>;
   ThinkUpgradeCustomStoreTestAgent: DurableObjectNamespace<ThinkUpgradeCustomStoreTestAgent>;
+  ThinkUpgradeResponseHookAgent: DurableObjectNamespace<ThinkUpgradeResponseHookAgent>;
+  ThinkProgressChild: DurableObjectNamespace<ThinkProgressChild>;
+  ThinkProgressParent: DurableObjectNamespace<ThinkProgressParent>;
+  ThinkUpgradeChatTurnAgent: DurableObjectNamespace<ThinkUpgradeChatTurnAgent>;
+  ThinkUpgradeSubmissionsAgent: DurableObjectNamespace<ThinkUpgradeSubmissionsAgent>;
+  ThinkUpgradeFrozenPromptAgent: DurableObjectNamespace<ThinkUpgradeFrozenPromptAgent>;
+  ThinkUpgradeRecoveryIncidentAgent: DurableObjectNamespace<ThinkUpgradeRecoveryIncidentAgent>;
   ThinkMediaEvictionAutoAgent: DurableObjectNamespace<ThinkMediaEvictionAutoAgent>;
   ThinkPointerHydrationAgent: DurableObjectNamespace<ThinkPointerHydrationAgent>;
   ThinkLegacySessionApiAgent: DurableObjectNamespace<ThinkLegacySessionApiAgent>;

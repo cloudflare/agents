@@ -1,0 +1,197 @@
+[
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — host bridge methods > _insideInferenceLoop is false outside a turn",
+    "reason": "reads the class's private `_insideInferenceLoop` flag (`isInsideInferenceLoop`), the seam `addMessages` uses to hold its broadcast mid-turn",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — host bridge methods > sends a client the transcript addMessages changes outside a turn, before and after one"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — host bridge methods > _insideInferenceLoop is false after a completed turn",
+    "reason": "reads the class's private `_insideInferenceLoop` flag (`isInsideInferenceLoop`), the seam `addMessages` uses to hold its broadcast mid-turn",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — host bridge methods > sends a client the transcript addMessages changes outside a turn, before and after one"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "a tool-call id reused across replies > applies an approval to the request its approval id names",
+    "reason": "Answers an older reply's request through the class's private `_applyToolUpdateToMessages`; only the latest reply's requests take an answer from a tab.",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "a tool-call id reused across replies > answers the latest request a tab's decision names, by id or with none, and leaves the older one"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "a tool-call id reused across replies > does not move a repeated id-less decision onto an older request",
+    "reason": "Applies id-less decisions through the class's private `_applyToolUpdateToMessages`.",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "a tool-call id reused across replies > answers the latest request a tab's decision names, by id or with none, and leaves the older one"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — ToolCallDecision honored by wrapped execute > addMessages from inside a tool execute runs mid-turn and persists",
+    "reason": "Reads the class's private `_insideInferenceLoop` flag from inside the tool.",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — ToolCallDecision honored by wrapped execute > stores a message a tool adds with addMessages by the time the call returns"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > records and replays settled action ledger rows",
+    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`)",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > replays a settled action on a later turn without running it again"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > records an action output past the row limit, capped, and replays it",
+    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`)",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > replays a capped output on a later turn as it was first answered"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > returns a programming error for action ledger key/input conflicts",
+    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`)",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > answers a key conflict on a turn whose input differs from the settled row"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > answers a conflict, not the running value, for the same key with another input",
+    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`); the successor makes the same race through a turn: one step calls the keyed action twice at once, with different inputs",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > answers a key conflict to a turn's second call with another input while the first still runs"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > replays a void action as void, not null",
+    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`)",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > replays a void action as void on a later turn"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > reclaims a stale explicit-key pending row and settles it",
+    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`)",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > reclaims a stale pending row on a turn once its lease has passed, and runs it once"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > does not reclaim a stale fallback-key pending row",
+    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`)",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > leaves a stale pending row alone on a turn when the lease is off or the key is a fallback"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > does not reclaim a stale explicit pending row when the lease is disabled",
+    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`)",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > leaves a stale pending row alone on a turn when the lease is off or the key is a fallback"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > releases the row when a reclaimed execution throws",
+    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`)",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > runs a failed action again on a later turn, from a fresh or a reclaimed row"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > releases action ledger keys after execution failure",
+    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`)",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > runs a failed action again on a later turn, from a fresh or a reclaimed row"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > releases action ledger rows when result serialization fails",
+    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`)",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > keeps no row for an action whose result cannot be stored, on a turn"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > executes once when a stale reclaim races itself in one isolate",
+    "reason": "runs the echo action's tool twice at once by hand through the class's private `_compileActionTools` (`executeEchoActionToolParallelForTest`); the successor makes the same race through a turn: one step calls the keyed action twice at once over a stale pending row",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > runs a stale pending row once when a turn's step reclaims it twice at once"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > moves ledger rows an earlier version wrote, so a settled action still replays",
+    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` (`executeEchoActionToolForTest`) after the class's own legacy-table move (`migrateLegacyActionLedgerForTest`)",
+    "successor": {
+      "file": "upgrade-action-ledger.test.ts",
+      "test": "action-ledger rows think@0.24.0 left, after the upgrade > replays an effect it ran, without running it again"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > runs a ledgered action with its caller's connection",
+    "reason": "runs the echo action's tool by hand through the class's private `_compileActionTools` inside a hand-built `agentContext` (`executeEchoActionOnConnectionForTest`)",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > runs a ledgered action with the connection of the tab whose turn called it"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > coalesces same-isolate duplicate action ledger executions",
+    "reason": "runs the echo action's tool twice at once by hand through the class's private `_compileActionTools` (`executeEchoActionToolParallelForTest`)",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > runs a keyed action once when a turn's step calls it twice"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > sweeps expired action ledger rows without deleting fresh rows",
+    "reason": "runs the class's sweep by hand (`sweepActionLedgerForTest`, its private `_sweepApprovals`); the successor keeps `actionLedgerRetention` across a real reset and lets the next start sweep, then asserts what an app sees: the `action:ledger:swept` counts, the fresh row kept, and the swept key's action run again by a turn",
+    "successor": {
+      "file": "hooks.test.ts",
+      "test": "Think — actions compile into guarded tools > sweeps expired ledger rows at start: an expired key runs again, a fresh row stays"
+    }
+  },
+  {
+    "file": "hooks.test.ts",
+    "test": "Think — actions compile into guarded tools > keeps a running action's claim through a sweep, however old",
+    "reason": "Class mechanics: runs the class's sweep by hand (`sweepActionLedgerForTest`, its private `_sweepApprovals`) while running the echo action's tool by hand (`_compileActionTools`). An app cannot reach the case: both hosts sweep the ledger only at start (think.ts onStart, harness/think.ts start), before any action of that isolate can run. The sweep at start has its public test, 'sweeps expired ledger rows at start: an expired key runs again, a fresh row stays'.",
+    "mechanicsOnly": true
+  }
+]

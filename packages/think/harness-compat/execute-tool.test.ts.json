@@ -1,0 +1,12 @@
+{
+  "total": 6,
+  "passed": 6,
+  "passing": [
+    "execute-tool.test.ts > execute tool on the codemode runtime > maps needsApproval AI SDK tools to requiresApproval — the call pauses durably",
+    "execute-tool.test.ts > execute tool on the codemode runtime > one-liner: createExecuteTool(agent) runs without state.* and records on this.codemode",
+    "execute-tool.test.ts > execute tool on the codemode runtime > runs sandbox code against the workspace tools",
+    "execute-tool.test.ts > execute tool on the codemode runtime > runs sandbox code against tools.* (ToolSetConnector)",
+    "execute-tool.test.ts > execute tool on the codemode runtime > shares one durable history across explicit and one-liner runtimes (same name)",
+    "execute-tool.test.ts > execute tool on the codemode runtime > surfaces sandbox errors as error outcomes with an executionId"
+  ]
+}

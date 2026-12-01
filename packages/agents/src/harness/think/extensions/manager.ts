@@ -14,13 +14,15 @@
  */
 import { jsonSchema, type ModelMessage, type Tool, type ToolSet } from "ai";
 import type { ThinkSessionId } from "../types";
+import { RESOLVES_TO_STREAM } from "../tools";
 import type {
   Drafts,
   ExtensionHandle,
   ExtensionHooks,
   HookMap,
   HookRules,
-  ToolEntry
+  ToolEntry,
+  ToolInvoke
 } from "./types";
 
 type Loaded<M extends HookMap> = {
@@ -229,7 +231,9 @@ function toolOf<M extends HookMap>(
           name,
           input,
           call(options),
-          options.abortSignal
+          options.abortSignal,
+          // The harness's, for a tool that calls another (`ToolInvoke`).
+          (options as { invoke?: ToolInvoke }).invoke
         );
         // The AI SDK streams whatever returns an async iterable, so a tool
         // declared as an async generator returns its outputs as they come.
@@ -245,7 +249,9 @@ function toolOf<M extends HookMap>(
           streams ? run.outputs : lastOf(run.outputs)
         );
       }
-    })
+    }),
+    // Its promise resolves to the outputs when they stream.
+    [RESOLVES_TO_STREAM]: true
   } as Tool;
 }
 
@@ -271,7 +277,8 @@ function execute<M extends HookMap>(
     session: ThinkSessionId;
     messages: ModelMessage[];
   },
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
+  invoke: ToolInvoke | undefined
 ): { outputs: AsyncGenerator<unknown>; streams: Promise<boolean> } {
   signal?.throwIfAborted();
   const outputs: unknown[] = [];
@@ -285,12 +292,18 @@ function execute<M extends HookMap>(
   signal?.addEventListener("abort", onAbort, { once: true });
   let settled = false;
   const done = owner
-    .execute(name, input, call, (output) => {
-      streamed = true;
-      knowStreams(true);
-      outputs.push(output);
-      wake?.();
-    })
+    .execute(
+      name,
+      input,
+      call,
+      (output) => {
+        streamed = true;
+        knowStreams(true);
+        outputs.push(output);
+        wake?.();
+      },
+      invoke
+    )
     .finally(() => {
       settled = true;
       knowStreams(streamed);

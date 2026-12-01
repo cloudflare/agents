@@ -1,0 +1,7 @@
+{
+  "total": 1,
+  "passed": 1,
+  "passing": [
+    "agent-tool-child-upgrade.test.ts > agent-tool child rows a released version left > inspect as they did, and the released tables are gone"
+  ]
+}

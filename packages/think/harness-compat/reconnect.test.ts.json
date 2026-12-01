@@ -1,0 +1,22 @@
+{
+  "total": 16,
+  "passed": 16,
+  "passing": [
+    "reconnect.test.ts > Think — a tab that reconnects, 'at the root' > answers a request that resends the stored list with nothing new",
+    "reconnect.test.ts > Think — a tab that reconnects, 'at the root' > answers again a request that resends a stored question exactly as it is stored",
+    "reconnect.test.ts > Think — a tab that reconnects, 'at the root' > answers again a request that resends the whole stored list exactly as it is stored",
+    "reconnect.test.ts > Think — a tab that reconnects, 'at the root' > is offered the turn that streams under the id its tab sent, replays what it missed and gets the rest",
+    "reconnect.test.ts > Think — a tab that reconnects, 'at the root' > is told the end of a request that ended while it was away",
+    "reconnect.test.ts > Think — a tab that reconnects, 'at the root' > is told the end of a request whose turn ended with no tab connected",
+    "reconnect.test.ts > Think — a tab that reconnects, 'at the root' > is told the end of each of two requests that ended while it was away",
+    "reconnect.test.ts > Think — a tab that reconnects, 'at the root' > sees a turn the agent started itself under the request id its result names",
+    "reconnect.test.ts > Think — a tab that reconnects, 'in a sub-agent' > answers a request that resends the stored list with nothing new",
+    "reconnect.test.ts > Think — a tab that reconnects, 'in a sub-agent' > answers again a request that resends a stored question exactly as it is stored",
+    "reconnect.test.ts > Think — a tab that reconnects, 'in a sub-agent' > answers again a request that resends the whole stored list exactly as it is stored",
+    "reconnect.test.ts > Think — a tab that reconnects, 'in a sub-agent' > is offered the turn that streams under the id its tab sent, replays what it missed and gets the rest",
+    "reconnect.test.ts > Think — a tab that reconnects, 'in a sub-agent' > is told the end of a request that ended while it was away",
+    "reconnect.test.ts > Think — a tab that reconnects, 'in a sub-agent' > is told the end of a request whose turn ended with no tab connected",
+    "reconnect.test.ts > Think — a tab that reconnects, 'in a sub-agent' > is told the end of each of two requests that ended while it was away",
+    "reconnect.test.ts > Think — a tab that reconnects, 'in a sub-agent' > sees a turn the agent started itself under the request id its result names"
+  ]
+}
