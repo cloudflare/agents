@@ -406,6 +406,12 @@ export interface LiveTurn {
   readonly requestId: string;
   /** The id of the reply that streams, once it started. */
   replyId(): string | undefined;
+  /**
+   * The stored reply this attempt extends, and the seq of the first chunk
+   * this attempt wrote to the turn's stream (none yet: `undefined`). The
+   * chunks before it are earlier attempts', already in the stored reply.
+   */
+  continues(): { id: string; from: number | undefined } | undefined;
   /** The calls the reply holds with no answer yet, in the order asked. */
   waitingCalls(): string[];
   inject(chunk: UIMessageChunk): void;
@@ -2567,6 +2573,8 @@ export function chatTurnDefinition(
         );
       };
       /** Store `chunk`; its seq goes on the frame the tabs get (#1951). */
+      /** The seq of the first chunk this attempt stored. */
+      let firstSeq: number | undefined;
       const record = (chunk: UIMessageChunk): number => {
         const json = JSON.stringify(chunk);
         const bytes = utf8Length(json);
@@ -2579,6 +2587,7 @@ export function chatTurnDefinition(
           seq = sync.appendJson(streamId, json, bytes, CHUNK_BATCH);
           flushWhenQuiet();
         }
+        firstSeq ??= seq;
         // A tool call's input and its outcome are written at once: a tool
         // runs for as long as it takes, and a reset while it runs must find
         // the call stored (or the tool would run again).
@@ -2665,6 +2674,8 @@ export function chatTurnDefinition(
                 const start = seen.find((chunk) => chunk.type === "start");
                 return (start as { messageId?: string } | undefined)?.messageId;
               },
+              continues: () =>
+                continuing && { id: continuing.id, from: firstSeq },
               waitingCalls,
               snapshot: () =>
                 messageOf(

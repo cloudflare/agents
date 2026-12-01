@@ -972,14 +972,22 @@ export async function replayTurn(
   // What this isolate buffered is written first.
   deps.streams.__DO_NOT_USE_WILL_BREAK__sync().flush(streamId);
   const input = deps.tasks.inputOf<ChatTurnInput>(requestId);
-  const replyId =
-    input?.trigger === "tool-answer" || input?.mode === "continue"
-      ? (liveTurnsOf(deps.streams)
-          .get(deps.session ?? "")
-          ?.replyId() ?? input.replyId)
+  const liveTurn = liveTurnsOf(deps.streams).get(deps.session ?? "");
+  // The attempt that streams extends a stored reply (a tool answer's
+  // continuation, or what an earlier attempt of this turn streamed before
+  // it was cut off): the tab has that reply in its messages, so it is
+  // replayed this attempt's chunks only, marked as the live frames are.
+  // Without the mark a tab rebuilds the reply from its first chunk, and
+  // this attempt's `start` drops everything before it.
+  const extended =
+    liveTurn?.requestId === requestId ? liveTurn.continues() : undefined;
+  const replyId = extended
+    ? extended.id
+    : input?.trigger === "tool-answer" || input?.mode === "continue"
+      ? (liveTurn?.replyId() ?? input.replyId)
       : undefined;
   const continuation: { continuation?: true; messageId?: string } =
-    input?.trigger === "tool-answer" || input?.mode === "continue"
+    extended || input?.trigger === "tool-answer" || input?.mode === "continue"
       ? { continuation: true, ...(replyId && { messageId: replyId }) }
       : {};
   const stop = new AbortController();
@@ -989,12 +997,23 @@ export async function replayTurn(
       onUpToDate: () => stop.abort()
     })) {
       for (const item of batch) {
+        if (
+          extended &&
+          (extended.from === undefined || item.seq < extended.from)
+        ) {
+          continue;
+        }
         // As the live frame was: its seq, and a continuation's flag and
-        // message (#1733, D70).
+        // message (#1733, D70); a continuation's start names no message
+        // (#1229).
+        const chunk =
+          extended && (item.chunk as { type?: unknown }).type === "start"
+            ? { type: "start" }
+            : item.chunk;
         const text = frameText({
           type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
           id: requestId,
-          body: JSON.stringify(item.chunk),
+          body: JSON.stringify(chunk),
           done: false,
           replay: true,
           seq: item.seq,

@@ -2342,6 +2342,84 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("a tab that comes back while a later attempt extends the kept reply is replayed that attempt's chunks only, as a continuation of the stored reply", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    const watched: Array<Record<string, unknown>> = [];
+    const sent: Array<Record<string, unknown>> = [];
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let requestId = "";
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        requestId = await cutOffIntoBackoff(instance);
+        instance.tabs.push(recordingTab("tab-watch", watched));
+        // The next attempt streams some more and stays open.
+        instance.host.respond = async () =>
+          new ReadableStream({
+            async start(controller) {
+              controller.enqueue({ type: "text-start", id: "t2" } as never);
+              controller.enqueue({
+                type: "text-delta",
+                id: "t2",
+                delta: " more"
+              } as never);
+              await released;
+              controller.enqueue({ type: "text-end", id: "t2" } as never);
+              controller.enqueue({ type: "finish" } as never);
+              controller.close();
+            }
+          });
+        backdateTaskWake(state.storage, requestId);
+        await state.storage.setAlarm(Date.now());
+      }
+    );
+    const alarm = runDurableObjectAlarm(stub);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(() =>
+        expect(
+          watched.some((frame) => String(frame.body).includes('" more"'))
+        ).toBe(true)
+      );
+      // What the cut-off attempt streamed is the stored reply by now.
+      expect(
+        await instance.sessions.session("s1").getMessage("a1")
+      ).toMatchObject({ parts: [{ type: "text", text: "Part" }] });
+
+      const back = recordingTab("tab-back", sent);
+      instance.tabs.push(back);
+      await resumeChat(instance.deps, instance.lane, back, "p1", [requestId]);
+      expect(sent.at(-1)).toMatchObject({
+        type: "cf_agent_stream_resuming",
+        id: requestId
+      });
+      await replayTurn(instance.deps, back, requestId);
+      const replayed = sent.filter(
+        (frame) =>
+          frame.type === "cf_agent_use_chat_response" && frame.replay === true
+      );
+      // The tab has the stored reply (its messages): the replay extends
+      // it, as the live frames of this attempt do. Chunks of the cut-off
+      // attempt would be drawn twice, and a replay that is no
+      // continuation rebuilds the reply from its first chunk and loses
+      // the stored part at this attempt's start.
+      expect(replayed.every((frame) => frame.continuation === true)).toBe(true);
+      const chunks = replayed
+        .filter((frame) => frame.body !== "")
+        .map((frame) => JSON.parse(String(frame.body)) as { type: string });
+      expect(replayed[0]).toMatchObject({ messageId: "a1" });
+      expect(chunks).toEqual([
+        { type: "start" },
+        { type: "text-start", id: "t2" },
+        { type: "text-delta", id: "t2", delta: " more" }
+      ]);
+      expect(replayed.at(-1)).toMatchObject({ replayComplete: true });
+      release();
+      await instance.resultFor(requestId);
+    });
+    await alarm;
+  });
+
   it("a stop while a turn waits out its retry backoff ends the turn once: the host hears of it, and its recovery is over", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
