@@ -251,8 +251,9 @@ describe("maxPersistedMessages", () => {
     const agentStub = await getAgentByName(env.TestChatAgent, room);
     await agentStub.setMaxPersistedMessages(4);
 
-    // The tab keeps every message it ever showed and sends them all with
-    // each question, as a tab that was not reloaded does.
+    // The tab keeps every message it ever showed, questions and replies,
+    // and sends them all with each question, as a tab that was not
+    // reloaded does.
     const shown: ChatMessage[] = [];
     const ask = (n: number) =>
       new Promise<void>((resolve) => {
@@ -290,7 +291,24 @@ describe("maxPersistedMessages", () => {
           })
         );
       });
-    for (const n of [1, 2, 3, 4]) await ask(n);
+    for (const n of [1, 2, 3, 4]) {
+      await ask(n);
+      // The tab shows the reply too, and sends it back with the rest.
+      const reply = ((await agentStub.getPersistedMessages()) as ChatMessage[])
+        .filter((m) => m.role === "assistant")
+        .at(-1);
+      if (reply) shown.push(reply);
+    }
+    expect(shown.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant"
+    ]);
 
     // The last two exchanges are kept, in order: the first one, which the
     // tab sent again with every question, is not back in place of them.

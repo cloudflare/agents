@@ -1708,11 +1708,10 @@ export function chatTurnDefinition(
       }
       const max = host.options?.maxPersistedMessages;
       if (max !== undefined && max > 0) {
-        // Counted by the rows' ids: the messages themselves are not read.
-        const kept = await session.getHistoryRowStats();
+        const kept = await session.getHistory();
         if (kept.length > max) {
           await session.deleteMessages(
-            kept.slice(0, kept.length - max).map((row) => row.id)
+            kept.slice(0, kept.length - max).map((m) => m.id)
           );
         }
       }

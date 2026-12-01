@@ -157,10 +157,14 @@ export async function submitTurn(
     held[i] = await session.getMessage(sent[i].id);
     if (held[i]) lastHeld = i;
   }
+  const removed = new Set<string>();
   for (let i = 0; i < sent.length; i++) {
     const message = sent[i];
     const stored = held[i];
-    if (!stored && i < lastHeld) continue;
+    if (!stored && i < lastHeld) {
+      removed.add(message.id);
+      continue;
+    }
     if (!stored || JSON.stringify(stored) !== JSON.stringify(message)) {
       fresh.push(message);
       if (stored) edited.add(message);
@@ -180,7 +184,13 @@ export async function submitTurn(
     const merged = mergeUserMessages(fresh.filter(asked));
     fresh.splice(0, fresh.length, ...fresh.filter((m) => !asked(m)), merged);
   }
-  const { messages: _messages, ...rest } = input;
+  const { messages: _messages, questionId: named, ...unanchored } = input;
+  // The question the request names was removed with the rest: the turn
+  // reads the transcript the chat holds, not from a message it does not.
+  const rest: Omit<ChatTurnInput, "messages"> =
+    named !== undefined && removed.has(named)
+      ? unanchored
+      : { ...unanchored, ...(named !== undefined && { questionId: named }) };
   const given: ChatTurnInput = fresh.length
     ? { ...rest, messages: fresh }
     : rest;
