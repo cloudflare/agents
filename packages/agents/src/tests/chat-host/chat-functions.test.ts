@@ -1464,6 +1464,49 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("a new question that overtakes a tool batch drops the batch's stored request to continue", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" },
+        {
+          type: "tool-input-available",
+          toolCallId: "c1",
+          toolName: "ask",
+          input: {}
+        },
+        {
+          type: "tool-input-available",
+          toolCallId: "c2",
+          toolName: "ask",
+          input: {}
+        }
+      ]);
+      // One answer asks to continue; its sibling is never answered.
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        toolResult("c1", true)
+      );
+      release();
+      await instance.nextResult();
+      expect(instance.deps.kv.get("cf:chat:continue-requests")).toEqual(["a1"]);
+      // The user asks something else: the turn settles the open call.
+      const done = instance.nextResult();
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequest("r2", "Never mind")
+      );
+      expect(await done).toMatchObject({ requestId: "r2" });
+      // Nothing is left to continue, in memory or in storage.
+      expect(instance.deps.kv.get("cf:chat:continue-requests")).toEqual([]);
+    });
+  });
+
   it("a batch asked to continue continues when a server tool's output finishes it", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
