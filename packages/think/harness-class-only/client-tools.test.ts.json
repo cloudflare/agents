@@ -364,5 +364,14 @@
       "file": "client-tools.test.ts",
       "test": "Think — auto-continuation > is not stable while a tool answer's continuation waits to start, and is once it has run (#1650)"
     }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — a tool result while the reply is being stored > is stored with the reply, and the model answers it",
+    "reason": "holds the class's private end-of-turn store open (`holdReplyStoreForTest` wraps `_rememberPendingResponseHook`) and expects the continuation as a second assistant message; the behaviour for an app, an answer that arrives before the reply is stored is kept and the model continues from it, is the successor's, which sends the answer while the reply still streams",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — auto-continuation > applies a client tool result that arrives mid-stream over the WebSocket (#1649)"
+    }
   }
 ]
