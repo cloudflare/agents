@@ -196,6 +196,13 @@ export class DynamicAgentsInternal extends LifecycleCapability {
   /** State writes of a virtual connection still on their way to the root. */
   #pendingStateWrites = new Map<string, number>();
   /**
+   * Sockets addressed to this facet whose state it wrote. Only that facet
+   * writes a socket's user state, so its copy is the newest from then on,
+   * for the same reason as {@link #ownFlags}. A facet a socket only passes
+   * through keeps the root's copy once its own write has landed.
+   */
+  #ownStates = new Set<string>();
+  /**
    * Sockets whose event-log flag this facet wrote. Only the facet a socket
    * is addressed to writes that flag, so its copy is the newest from then
    * on: a frame the root sent before the write reached it carries an older
@@ -971,6 +978,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
   clearVirtualConnections(): void {
     this.#virtualConnections.clear();
     this.#ownFlags.clear();
+    this.#ownStates.clear();
     this.#virtualConnectionsHydrated = false;
   }
 
@@ -1814,6 +1822,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     // A socket that connects follows what the root holds for it: a new
     // socket with an id this facet knew has no subscriptions.
     this.#ownFlags.delete(meta.id);
+    this.#ownStates.delete(meta.id);
     await this.runWithBridge(bridge, meta.id, async () => {
       const connection = this.createBridgeConnection(meta);
       const request = new Request(meta.uri ?? "http://placeholder/", {
@@ -1886,6 +1895,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     );
     this.#virtualConnections.delete(meta.id);
     this.#ownFlags.delete(meta.id);
+    this.#ownStates.delete(meta.id);
   }
 
   async runWithBridge<T>(
@@ -1918,7 +1928,9 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       stored.meta = {
         ...meta,
         state: relayedConnectionState(stored.meta.state, meta.state, {
-          stateWritePending: this.#pendingStateWrites.has(meta.id),
+          stateIsOurs:
+            this.#pendingStateWrites.has(meta.id) ||
+            this.#ownStates.has(meta.id),
           flagIsOurs: this.#ownFlags.has(meta.id)
         })
       };
@@ -1967,6 +1979,9 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         const currentState = getStored().meta.state;
         const state = typeof next === "function" ? next(currentState) : next;
         updateStoredState(state);
+        if (!owner.connectionRoutesToChild(connection)) {
+          owner.#ownStates.add(meta.id);
+        }
         owner.routeConnectionOperation(meta.id, "setState", (bridge) =>
           bridge.setState(state)
         );
@@ -2283,17 +2298,17 @@ export class DynamicAgentsInternal extends LifecycleCapability {
 
 /**
  * @internal The state a facet keeps for a socket when a relayed message
- * brings the root's copy. The user state is its own while its own write of
- * it is in flight, the root's otherwise. The event-log flag is its own once
- * it has written it, the root's until then (a facet the socket only passes
- * through never writes it).
+ * brings the root's copy. Each part is its own once this facet has written
+ * it and the socket is addressed to it; a facet the socket only passes
+ * through keeps its own state while its write is in flight, and never
+ * writes the event-log flag. Until then the part is the root's.
  */
 export function relayedConnectionState(
   ours: unknown,
   root: unknown,
-  pending: { stateWritePending: boolean; flagIsOurs: boolean }
+  pending: { stateIsOurs: boolean; flagIsOurs: boolean }
 ): unknown {
-  const state = pending.stateWritePending ? ours : root;
+  const state = pending.stateIsOurs ? ours : root;
   const flagSource = pending.flagIsOurs ? ours : root;
   const flag = isPlainRecord(flagSource)
     ? flagSource[CF_EVENT_LOGS_KEY]
