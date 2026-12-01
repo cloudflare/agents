@@ -133,7 +133,7 @@ Input submitted with `source: "client"` is untrusted:
 
 - It may only add `user` messages. Any other role ends the operation `unanswered` with reason `client_role`.
 - A message whose id is already stored, on any branch, is dropped rather than rewritten.
-- A client tool never replaces a server tool of the same name.
+- A client tool with the name of a server tool replaces it for that turn, as on Think: the client's tool runs.
 - A tool result answers only a client tool. A result for a server tool call ends `unanswered` with reason `not_client_tool`, so a server tool's result always comes from running it under its approval policy.
 
 ## Recovery

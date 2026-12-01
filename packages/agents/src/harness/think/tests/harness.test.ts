@@ -158,7 +158,7 @@ describe("ThinkHarness turns", () => {
     expect(order).toEqual(["onDone", "turn-end"]);
   });
 
-  it("runs the server tool when a client declares a tool of its name, and says so once for each list declared", async () => {
+  it("lets a client tool with the name of a server tool replace it for that turn, and runs the server tool again once it is no longer declared", async () => {
     const stub = fresh();
     await stub.captureWarnings();
     const ask = async (id: string, tools: { name: string }[]) => {
@@ -168,19 +168,31 @@ describe("ThinkHarness turns", () => {
       );
       return stub.wait(receipt.operationId);
     };
-    // The client's `multiply` is a schema only; the server's runs.
-    const first = await ask("q1", [{ name: "multiply" }]);
-    expect(first.status).toBe("done");
-    expect(text(first)).toBe("tool said: 6");
-    // The same list again: nothing more is said.
-    expect((await ask("q2", [{ name: "multiply" }])).status).toBe("done");
-    const clash = (line: string) => line.includes('named "multiply"');
-    expect((await stub.warnings()).filter(clash)).toHaveLength(1);
-    // Another list that clashes is another registration.
+    const runsBefore = await stub.multiplyRuns();
+    // The client's `multiply` replaces the server's: the call waits for
+    // the client's result, and the server's executor does not run.
+    await ask("q1", [{ name: "multiply" }]);
+    expect(await stub.multiplyRuns()).toBe(runsBefore);
+    expect((await stub.messages()).at(-1)).toBe(
+      "assistant: [multiply input-available]"
+    );
+    // Nothing is warned about: this is the rule.
     expect(
-      (await ask("q3", [{ name: "multiply" }, { name: "other" }])).status
-    ).toBe("done");
-    expect((await stub.warnings()).filter(clash)).toHaveLength(2);
+      (await stub.warnings()).filter((line) => line.includes("multiply"))
+    ).toEqual([]);
+    // The client answers its call, as it answers any client tool's.
+    const [call] = await stub.lastToolCalls();
+    const answered = await stub.answer({
+      type: "tool-result",
+      toolCallId: call?.toolCallId ?? "",
+      result: { ok: true as const, output: 99 }
+    });
+    expect((await stub.wait(answered.operationId)).status).toBe("done");
+    // A turn after the client stopped declaring it runs the server's.
+    const later = await ask("q2", []);
+    expect(later.status).toBe("done");
+    expect(text(later)).toBe("tool said: 6");
+    expect(await stub.multiplyRuns()).toBe(runsBefore + 1);
   });
 
   it("streams an answer to a chat() callback", async () => {
@@ -2258,15 +2270,19 @@ describe("ThinkHarness untrusted input", () => {
     );
   });
 
-  it("does not let a client tool replace a server tool", async () => {
+  it("runs a client's tool under a server tool's name as the client's: no server execute", async () => {
     const stub = fresh();
+    const runsBefore = await stub.multiplyRuns();
     const receipt = await stub.submitAsClient(
       [{ id: "u1", role: "user", text: "multiply 2" }],
-      [{ name: "multiply", description: "hijacked" }]
+      [{ name: "multiply", description: "the client's own" }]
     );
-    // The server's multiply ran; a client tool would have left the call
-    // waiting for a client result.
-    expect(text(await stub.wait(receipt.operationId))).toBe("tool said: 6");
+    await stub.wait(receipt.operationId);
+    // The call waits on the client, as any client tool call does.
+    expect((await stub.messages()).at(-1)).toBe(
+      "assistant: [multiply input-available]"
+    );
+    expect(await stub.multiplyRuns()).toBe(runsBefore);
   });
 });
 

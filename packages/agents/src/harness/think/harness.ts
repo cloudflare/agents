@@ -2170,12 +2170,6 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   /** The host the shared chat dispatch runs for, once it has (H2c). */
   #chatHostDeps: ChatHostDeps | undefined;
 
-  /**
-   * The client tool list of each session whose name clashes with a server
-   * tool were last warned about. In memory.
-   */
-  readonly #shadowWarned = new Map<ThinkSessionId, string>();
-
   /** Tools lent to one operation, by run: in memory, gone with a reset. */
   readonly #lentTools = new Map<string, ToolSet>();
 
@@ -2593,20 +2587,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
       let built = live.built ?? (await this.#build(session));
       // Tools a caller lent this turn, with the function that runs them:
-      // offered with the session's. A server tool wins on a name clash; a
-      // tool a tab declared (a schema only, which would wait for that tab)
-      // does not: this turn's caller runs its own.
+      // client tools, so they go last, as in Think: one with the name of a
+      // server tool, or of a tool a tab declared, is the tool for this
+      // turn, and this turn's caller runs it.
       const lent = this.#lentTools.get(run.id);
-      if (lent) {
-        const declared = new Set(built.clientTools.map((tool) => tool.name));
-        const tools: ToolSet = { ...built.tools };
-        for (const [name, tool] of Object.entries(lent)) {
-          if (!Object.hasOwn(tools, name) || declared.has(name)) {
-            tools[name] = tool;
-          }
-        }
-        built = { ...built, tools };
-      }
+      if (lent) built = { ...built, tools: { ...built.tools, ...lent } };
       live.tools = built.tools;
       live.continues = placed.continues;
       // What earlier attempts streamed, which this one continues.
@@ -5197,33 +5182,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       ? (parsed as ClientToolSchema[])
       : [];
     const client = createToolsFromClientSchemas(clientTools);
-    // Client tools go last, as in Think. A client cannot replace a server
-    // tool: the server's definition, its execute and its approval policy
-    // win on a name clash.
-    const merged: ToolSet = { ...tools };
-    // Said once for each list a client declares, not at every turn.
-    const warn = this.#shadowWarned.get(session) !== declared;
-    for (const [name, tool] of Object.entries(client)) {
-      if (Object.hasOwn(tools, name)) {
-        if (warn) {
-          console.warn(
-            `A client tool named "${name}" was ignored: a server tool has that name, and the server tool runs. Rename the client tool.`
-          );
-        }
-        continue;
-      }
-      merged[name] = tool;
-    }
-    if (warn && declared !== null) this.#shadowWarned.set(session, declared);
+    // Client tools go last, as in Think: a client tool with the name of a
+    // server tool replaces it for this turn. Its call is the client's to
+    // run, so the server's execute and approval policy do not apply to it.
+    const merged: ToolSet = { ...tools, ...client };
     return {
       tools: merged,
       system,
       remind,
       allSections,
-      // The ones a server tool's name did not shadow.
-      clientTools: clientTools.filter(
-        (tool) => !Object.hasOwn(tools, tool.name)
-      )
+      clientTools
     };
   }
 
