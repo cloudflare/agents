@@ -106,6 +106,8 @@ describe("a durable pause approved while its parking reply is not stored yet", (
         -1
       )
     );
+    // The prompt is the one for this question, and carries the outcome.
+    expect(prompt).toContain("what now?");
     expect(prompt).toContain("paused-exec: hello");
     expect(prompt).not.toContain("Once approved");
     expect(await (await agent()).durablePauseRunsKeptForTest()).toBe(1);
