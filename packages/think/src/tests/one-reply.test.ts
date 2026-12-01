@@ -5,7 +5,7 @@
  * stalled model call).
  */
 import { env, exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { getAgentByName } from "agents";
 import type { UIMessage } from "ai";
 import { Think } from "../think";
@@ -226,8 +226,16 @@ describe("one reply is one assistant message, streamed as it is stored", () => {
     await first.next(delta);
     await first.next(delta);
     const before = streamed(first.frames);
+    // The recovery waits until the tab is back, so the reply is still in
+    // flight when the tab asks for it, however fast the model answers.
+    await (await agent()).holdRecoveryOnceForTest();
     await (await agent()).resetIsolateForTest().catch(() => undefined);
     first.ws.close();
+    await vi.waitFor(
+      async () =>
+        expect((await (await agent()).recoveryHoldForTest()).held).toBe(true),
+      { timeout: 15_000, interval: 20 }
+    );
 
     // The tab comes back, is offered the reply, and follows it to its end.
     const back = await tab("think-test-agent", room);
@@ -236,7 +244,10 @@ describe("one reply is one assistant message, streamed as it is stored", () => {
       (frame) => frame.type === "cf_agent_stream_resuming"
     );
     back.send({ type: "cf_agent_stream_resume_ack", id: offer.id });
+    await (await agent()).releaseRecoveryHoldForTest();
     await back.next(ended);
+    // Everything the reply still brings has reached the tab.
+    expect(await (await agent()).stableWithinForTest(8_000)).toBe(true);
     back.ws.close();
 
     const stored = assistants(

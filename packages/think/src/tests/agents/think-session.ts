@@ -18085,8 +18085,16 @@ export class ThinkRecoveryTestAgent extends Think {
   async triggerFiberRecoveryWithTransportForTest(
     callback: string
   ): Promise<{ tasks: number; schedules: number }> {
-    await recoverInterruptedTurnsForTest(this);
-    return recoveryTransportCountsForTest(this, callback);
+    // The attempt the recovery schedules has no backoff: its wake is held
+    // until it is counted, so the agent's own alarm does not run it first
+    // (as in `triggerFiberRecoveryHeldForTest`). The test runs it after.
+    holdRecoveryWakesForTest(this);
+    try {
+      await recoverInterruptedTurnsForTest(this);
+      return recoveryTransportCountsForTest(this, callback);
+    } finally {
+      releaseRecoveryWakeHoldForTest(this);
+    }
   }
 
   /** Leave a chat turn's fiber row, as a version before Tasks did. */
