@@ -433,8 +433,9 @@ describe("chat recovery, through public behaviour", () => {
 
     // The caller is handed the stream's own error, not a note that the
     // recovery was declined.
-    expect(result.first.error).toBeTruthy();
-    expect(result.first.error).not.toContain("declined");
+    expect(result.first.error).toBe(
+      "Chat stream stalled: no activity for 50ms; the turn was aborted by the stall watchdog."
+    );
     expect(result.recoveryCalls).toHaveLength(1);
     expect(result.stable).toBe(true);
     // Nothing continues it: the model is not called again.

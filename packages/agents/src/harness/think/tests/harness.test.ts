@@ -1972,7 +1972,7 @@ describe("ThinkHarness durability", () => {
     expect((await stub.messages())[1]).toMatch(/^assistant: x+ continued$/);
   });
 
-  it("ends a turn interrupted, not declined, when the app declines after a failure the run saw itself", async () => {
+  it("ends a turn with the failure the run saw, not as declined, when the app declines after it", async () => {
     const stub = fresh();
     // The app answers recovery with options that say not to continue.
     await stub.answerRecovery({ continue: false });
@@ -1982,11 +1982,12 @@ describe("ThinkHarness durability", () => {
     const result = await stub.wait(receipt.operationId);
     // No reset came between: the turn was not left by one, so it does not
     // read as a recovery the app declined. (After a reset it does: the
-    // tests of a crash followed by a decline.)
-    expect(result).toMatchObject({
-      status: "unanswered",
-      reason: "interrupted"
-    });
+    // tests of a crash followed by a decline.) Its caller is told what
+    // the attempt failed with.
+    expect(result.status).toBe("unanswered");
+    expect(reason(result)).not.toBe("interrupted");
+    expect(reason(result)).not.toMatch(/declined/);
+    expect(reason(result)).toBeTruthy();
     expect(await stub.gateRuns()).toBe(0);
   });
 

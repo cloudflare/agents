@@ -287,5 +287,11 @@ describe("one reply is one assistant message, streamed as it is stored", () => {
     // What was streamed before the stall and after it names one message:
     // the stored one.
     expect(sent.ids).toEqual([stored[0]?.id]);
+    // And its text is what is stored: nothing dropped, nothing twice.
+    expect(sent.text.length).toBeGreaterThan(0);
+    // (The class Think ends the tab's request at the stall and the stored
+    // reply grows afterwards, so its tab is sent less than is stored: a
+    // known difference that goes with the class.)
+    if (!classThink) expect(textOf(stored[0])).toBe(sent.text);
   });
 });

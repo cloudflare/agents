@@ -15522,6 +15522,34 @@ export class ThinkProgrammaticTestAgent extends Think {
     );
   }
 
+  /**
+   * A retry of a workflow notification as the released version scheduled
+   * it: a persisted schedule that names `_cfDeliverWorkflowNotification`,
+   * with the retry's count and the time of its first failure.
+   */
+  async scheduleReleasedWorkflowRetryForTest(options: {
+    submissionId: string;
+    workflowId: string;
+    eventType: string;
+    attempts: number;
+    firstFailedAt: number;
+  }): Promise<void> {
+    await this.schedule(
+      new Date(Date.now() + 50),
+      "_cfDeliverWorkflowNotification" as keyof this,
+      {
+        workflowName: "TEST_WORKFLOW",
+        workflowId: options.workflowId,
+        event: {
+          type: options.eventType,
+          payload: { submissionId: options.submissionId, status: "completed" }
+        },
+        attempts: options.attempts,
+        firstFailedAt: options.firstFailedAt
+      }
+    );
+  }
+
   async listWorkflowNotificationsForTest(): Promise<
     Array<{
       notificationId: string;

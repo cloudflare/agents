@@ -322,6 +322,13 @@ type ThinkSubmissionTestStub = {
     createdAt: number
   ): Promise<void>;
   drainWorkflowNotificationsForTest(): Promise<void>;
+  scheduleReleasedWorkflowRetryForTest(options: {
+    submissionId: string;
+    workflowId: string;
+    eventType: string;
+    attempts: number;
+    firstFailedAt: number;
+  }): Promise<void>;
   insertWorkflowNotificationForTest(options: {
     notificationId: string;
     submissionId: string;
@@ -3845,6 +3852,39 @@ describe("Think durable submissions", () => {
     );
     expect(partTypes).toContain("text");
     expect(partTypes).not.toContain("tool-think_final_answer");
+  });
+
+  it("delivers a workflow notification retry a release left as a schedule", async () => {
+    const agent = await freshAgent();
+    // The released version scheduled a failed delivery's retry under its
+    // own callback's name; the schedule is still there after the upgrade.
+    await agent.scheduleReleasedWorkflowRetryForTest({
+      submissionId: "sub-scheduled",
+      workflowId: "workflow-scheduled",
+      eventType: "think-prompt-scheduled",
+      attempts: 2,
+      firstFailedAt: Date.now() - 60_000
+    });
+
+    const delivered = await waitForWorkflowEvent(
+      agent,
+      (entry) => entry.event.type === "think-prompt-scheduled"
+    );
+    expect(delivered).toMatchObject({
+      workflowName: "TEST_WORKFLOW",
+      workflowId: "workflow-scheduled",
+      event: {
+        type: "think-prompt-scheduled",
+        payload: { submissionId: "sub-scheduled", status: "completed" }
+      }
+    });
+    // Once: the schedule is gone and nothing sends it again.
+    await agent.drainWorkflowNotificationsForTest();
+    expect(
+      (await agent.getWorkflowEventsForTest()).filter(
+        (entry) => entry.event.type === "think-prompt-scheduled"
+      )
+    ).toHaveLength(1);
   });
 
   it("delivers queued workflow notifications from the alarm loop", async () => {

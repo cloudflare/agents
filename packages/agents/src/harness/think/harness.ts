@@ -76,6 +76,7 @@ import { recordRecentChatTerminal } from "../../chat/recent-terminals";
 import { TaskSettlement } from "../../tasks/settlement";
 import {
   ChatStreamStalledError,
+  chatStreamStalledMessage,
   iterateWithStallWatchdog
 } from "../../chat/stall-watchdog";
 import { continuationWaitsOnClient } from "../../chat/before-turn";
@@ -373,6 +374,12 @@ type LiveRun = {
    * continue: its decline, whatever an earlier attempt failed with.
    */
   declined?: boolean;
+  /**
+   * The app declined to continue after a failure this run saw itself (a
+   * stalled call): the operation ends with that failure, as the tab's
+   * request does.
+   */
+  declinedLive?: boolean;
   readonly operationId: string;
   /** What the turn's stream holds, earlier attempts' chunks included. */
   partial: UIMessageChunk[];
@@ -2834,7 +2841,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           (live.declined || result.error === TURN_NOT_CONTINUED) &&
           !live.abandoned
             ? TURN_NOT_CONTINUED
-            : "interrupted",
+            : live.declinedLive && result.error !== undefined
+              ? // The failure the run saw, as the tab's request reports it.
+                result.error
+              : "interrupted",
         ...(stored && { messageId: stored.id })
       };
     }
@@ -2878,7 +2888,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // recovery then follows a failure the run saw itself (a stalled call),
     // not a reset.
     const liveRetry = this.#attemptedHere.has(run.id);
-    if (this.#attemptedHere.size >= 1024) this.#attemptedHere.clear();
+    // The oldest goes, one at a time: a turn that waits to be tried again
+    // is among the newest, and is not forgotten for another session's run.
+    if (!liveRetry && this.#attemptedHere.size >= 1024) {
+      const oldest = this.#attemptedHere.values().next().value;
+      if (oldest !== undefined) this.#attemptedHere.delete(oldest);
+    }
     this.#attemptedHere.add(run.id);
     return {
       respond: async (call) => {
@@ -2985,6 +3000,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             !liveRetry
           ) {
             live.declined = true;
+          }
+          if (
+            typeof decision === "object" &&
+            decision.continue === false &&
+            liveRetry
+          ) {
+            live.declinedLive = true;
           }
           return typeof decision === "object" ? decision : undefined;
         },
@@ -3476,7 +3498,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           try {
             for await (const made of untilAborted(
               iterateWithStallWatchdog(model.stream, stallTimeoutMs, () =>
-                stall.abort(new ChatStreamStalledError("Model stream stalled"))
+                stall.abort(
+                  new ChatStreamStalledError(
+                    chatStreamStalledMessage(stallTimeoutMs)
+                  )
+                )
               ),
               signal
             )) {
