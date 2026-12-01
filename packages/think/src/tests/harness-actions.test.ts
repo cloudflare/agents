@@ -102,10 +102,12 @@ describe("harness-backed Think: actions that need a human", () => {
     ).toEqual({
       status: "rejected",
       executionId: pending.executionId,
+      action: "pauseCharge",
       reason: "too much"
     });
     expect(await think.charged()).toBe(0);
-    expect(await think.toolStates()).toEqual(["output-denied"]);
+    // As on Think: the rejection is the paused call's output.
+    expect(await think.toolStates()).toEqual(["output-available"]);
     expect(await think.pendingApprovals()).toEqual([]);
   });
 

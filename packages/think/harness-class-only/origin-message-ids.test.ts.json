@@ -28,15 +28,6 @@
   },
   {
     "file": "origin-message-ids.test.ts",
-    "test": "Think terminal frames carry originating message ids (#2280) > reports a turn whose final save fails as an error",
-    "reason": "the save failure is injected by replacing the class's private `_persistAssistantMessageWithCutover` (`failNextAssistantPersistForTest`); a big reply saves on both, so no public input reaches it",
-    "successor": {
-      "file": "origin-message-ids.test.ts",
-      "test": "Think terminal frames carry originating message ids (#2280), through real resets > echoes the ids on the error frames, and on the end a tab that comes back is told"
-    }
-  },
-  {
-    "file": "origin-message-ids.test.ts",
     "test": "Think terminal frames carry originating message ids (#2280) > carries the ids onto a turn recovered before its stream started",
     "reason": "an interrupted turn seeded in the class's shape (`insertInterruptedFiber` with the class's chat-turn snapshot), and the class's recovery scan and scheduled retry run by hand (`triggerFiberRecovery`, `runScheduledRecoveryRetryForTest`); the successor resets a real turn while its model call waits on the provider, and a tab that comes back is told its end",
     "successor": {

@@ -278,7 +278,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         key: "order-3",
         status: "running",
         text: "a running question",
-        // Over what a run's metadata may hold: this row cannot be carried.
+        // Over what a run's metadata may hold: `blob` cannot be carried.
         metadata:
           as === "legacy-fiber-oversized" || alone
             ? JSON.stringify({ kind: "live", blob: "x".repeat(1_950_000) })

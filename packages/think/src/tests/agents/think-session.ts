@@ -10942,7 +10942,11 @@ function hangingCallModelForTest(
 }
 
 function createDurablePauseMockModel(
-  onPrompt?: (prompt: string) => void
+  onPrompt?: (prompt: string) => void,
+  /** Call the action twice in the parking step (`dp1`, `dp2`). */
+  twoCalls = false,
+  /** Awaited before the text written while the call waits is streamed. */
+  beforePendingText?: () => Promise<void>
 ): LanguageModel {
   let callCount = 0;
   return {
@@ -11011,6 +11015,14 @@ function createDurablePauseMockModel(
               toolName: "pauseAction",
               input: JSON.stringify({ message: "hello" })
             });
+            if (twoCalls) {
+              controller.enqueue({
+                type: "tool-call",
+                toolCallId: "dp2",
+                toolName: "pauseAction",
+                input: JSON.stringify({ message: "again" })
+              });
+            }
             controller.enqueue({
               type: "finish",
               finishReason: v3FinishReason("tool-calls"),
@@ -11018,6 +11030,25 @@ function createDurablePauseMockModel(
             });
           } else {
             const id = `dp-text-${callCount}`;
+            if (pausePending && beforePendingText) {
+              // The reply is held mid-stream: nothing of it is stored yet.
+              void beforePendingText().then(() => {
+                controller.enqueue({ type: "text-start", id });
+                controller.enqueue({
+                  type: "text-delta",
+                  id,
+                  delta: "Once approved, the change will be applied."
+                });
+                controller.enqueue({ type: "text-end", id });
+                controller.enqueue({
+                  type: "finish",
+                  finishReason: v3FinishReason("stop"),
+                  usage: v3Usage(20, 10)
+                });
+                controller.close();
+              });
+              return;
+            }
             if (pausePending) {
               const reasoningId = `dp-reasoning-${callCount}`;
               controller.enqueue({ type: "reasoning-start", id: reasoningId });
@@ -11138,6 +11169,7 @@ function createFinalAnswerMockModel(
 }
 
 const KEPT_DURABLE_PAUSE_KEY = "test:kept-durable-pause";
+const KEPT_PENDING_APPROVAL_TTL_KEY = "test:kept-pending-approval-ttl";
 const PAUSE_NEXT_CALL_HANGS_KEY = "test:next-call-hangs";
 const DURABLE_PAUSE_RUNS_KEY = "test:durable-pause-runs";
 
@@ -11196,8 +11228,12 @@ export class ThinkToolsTestAgent extends Think {
     });
     if (this._approveParkedInNextStepForTest && ctx.stepNumber > 0) {
       this._approveParkedInNextStepForTest = false;
-      const [pending] = this._listActionPendingRowsForTest();
-      if (pending) void this.approveExecution(pending.execution_id);
+      const rows = this._listActionPendingRowsForTest();
+      for (const pending of this._approveAllParkedForTest
+        ? rows
+        : rows.slice(0, 1)) {
+        void this.approveExecution(pending.execution_id);
+      }
     }
     if (this._rejectParkedInNextStepForTest && ctx.stepNumber > 0) {
       const options = this._rejectParkedInNextStepForTest;
@@ -11426,8 +11462,15 @@ export class ThinkToolsTestAgent extends Think {
       });
     }
     if (this._useDurablePauseAction) {
-      return createDurablePauseMockModel((prompt) =>
-        this._durablePausePrompts.push(prompt)
+      return createDurablePauseMockModel(
+        (prompt) => this._durablePausePrompts.push(prompt),
+        this._durablePauseTwoCalls,
+        this._pendingReplyHold
+          ? async () => {
+              this._pendingReplyHeld = true;
+              await this._pendingReplyHold?.promise;
+            }
+          : undefined
       );
     }
     if (this._repairToolCalls) {
@@ -11641,6 +11684,7 @@ export class ThinkToolsTestAgent extends Think {
         }),
         execute: async ({ message }, ctx): Promise<unknown> => {
           this._durablePauseExecCount++;
+          this._durablePauseRunRequestId = ctx.requestId;
           this._durablePauseSignalAbortedAtRun = ctx.signal.aborted;
           this.ctx.storage.kv.put(
             DURABLE_PAUSE_RUNS_KEY,
@@ -11842,6 +11886,14 @@ export class ThinkToolsTestAgent extends Think {
     if (this.ctx.storage.kv.get<boolean>(KEPT_DURABLE_PAUSE_KEY)) {
       this._useDurablePauseAction = true;
     }
+    const ttl = this.ctx.storage.kv.get<number>(KEPT_PENDING_APPROVAL_TTL_KEY);
+    if (ttl !== undefined) this.actionPendingApprovalTtlMs = ttl;
+  }
+
+  /** `actionPendingApprovalTtlMs`, kept across resets (read before start). */
+  async keepActionPendingApprovalTtlForTest(ms: number): Promise<void> {
+    this.ctx.storage.kv.put(KEPT_PENDING_APPROVAL_TTL_KEY, ms);
+    this.actionPendingApprovalTtlMs = ms;
   }
 
   /** The durable-pause action, kept across resets. */
@@ -12256,6 +12308,53 @@ export class ThinkToolsTestAgent extends Think {
 
   // ── Durable-pause action test helpers ───────────────────────────
 
+  private _durablePauseTwoCalls = false;
+  private _approveAllParkedForTest = false;
+
+  private _pendingReplyHold: {
+    promise: Promise<void>;
+    resolve: () => void;
+  } | null = null;
+  private _pendingReplyHeld = false;
+
+  /**
+   * The parking reply is held after its paused calls, before the text the
+   * model writes while they wait: nothing of the reply is stored until
+   * released. With `twoCalls`, the parking step calls the action twice.
+   */
+  async holdParkingReplyForTest(options?: {
+    twoCalls?: boolean;
+  }): Promise<void> {
+    let resolve = () => {};
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    this._pendingReplyHold = { promise, resolve };
+    this._pendingReplyHeld = false;
+    this._durablePauseTwoCalls = options?.twoCalls ?? false;
+  }
+
+  /** Whether this is the harness-backed Think. */
+  async harnessBackedForTest(): Promise<boolean> {
+    return isHarnessBackedForTest(this);
+  }
+
+  async parkingReplyHeldForTest(): Promise<boolean> {
+    return this._pendingReplyHeld;
+  }
+
+  async releaseParkingReplyForTest(): Promise<void> {
+    this._pendingReplyHold?.resolve();
+    this._pendingReplyHold = null;
+  }
+
+  /** The parking step calls the action twice; both are approved mid-reply. */
+  async twoPausesApprovedMidReplyForTest(): Promise<void> {
+    this._durablePauseTwoCalls = true;
+    this._approveAllParkedForTest = true;
+    this._approveParkedInNextStepForTest = true;
+  }
+
   async useDurablePauseActionForTest(options?: {
     approval?: boolean | "predicate-hello" | "slow-predicate";
     idempotencyKey?: string;
@@ -12293,6 +12392,13 @@ export class ThinkToolsTestAgent extends Think {
   /** Whether the action's signal was already aborted when it last ran. */
   async durablePauseSignalAbortedAtRunForTest(): Promise<boolean | null> {
     return this._durablePauseSignalAbortedAtRun;
+  }
+
+  private _durablePauseRunRequestId: string | null = null;
+
+  /** The request id the durable-pause action last ran with. */
+  async durablePauseRunRequestIdForTest(): Promise<string | null> {
+    return this._durablePauseRunRequestId;
   }
 
   async getDurablePauseExecCount(): Promise<number> {
@@ -16341,14 +16447,32 @@ export class ThinkRecoveryTestAgent extends Think {
   }
 
   /** Fail the next final assistant-message persist, as a storage error would. */
+  /**
+   * The next write of an assistant message to the transcript fails, once:
+   * the storage refuses it, as a full or failing disk does.
+   */
   async failNextAssistantPersistForTest(): Promise<void> {
-    const self = this as unknown as {
-      _persistAssistantMessageWithCutover(...args: unknown[]): Promise<void>;
+    const sql = this.ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    const restore = () => {
+      (sql as unknown as { exec: unknown }).exec = exec;
     };
-    const original = self._persistAssistantMessageWithCutover;
-    self._persistAssistantMessageWithCutover = async () => {
-      self._persistAssistantMessageWithCutover = original;
-      throw new Error("simulated persist failure");
+    (sql as unknown as { exec: unknown }).exec = (
+      query: string,
+      ...bindings: unknown[]
+    ) => {
+      if (
+        /^\s*(INSERT|UPDATE)\b/i.test(query) &&
+        query.includes("_session_messages") &&
+        bindings.some(
+          (value) =>
+            typeof value === "string" && value.includes('"role":"assistant"')
+        )
+      ) {
+        restore();
+        throw new Error("simulated persist failure");
+      }
+      return exec(query, ...(bindings as never[]));
     };
   }
 

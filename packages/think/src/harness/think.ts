@@ -138,7 +138,9 @@ import { sandboxedExtensions } from "./extensions/sandboxed";
 import { actionsExtension } from "./extensions/actions";
 import {
   actionApprovalInputErrorEnvelope,
+  actionErrorEnvelope,
   compileActionTools,
+  prepareActionOutputForModel,
   normalizeActionAuthorization,
   resolveActionPermissions,
   type ActionToolHost
@@ -149,11 +151,13 @@ import {
   DECISION_TASK,
   decisionRunId,
   isPendingDecision,
+  parkDecision,
   pendingDecisions,
   migrateLegacyActionRecords,
   registerDecisionTask,
   registerEffectTask,
   stableStringify,
+  sweepDecisions,
   sweepEffects,
   type DecisionInput,
   type DecisionVerdict
@@ -227,7 +231,9 @@ import {
 import {
   admittedSubmissionMetadata,
   SKIPPED_BY_RESET,
+  SUBMISSION_MESSAGES_INVALID,
   cancelReason,
+  legacySubmissionAppMetadata,
   isTerminalSubmissionStatus,
   SubmissionStatusQueue,
   TERMINAL_SUBMISSION_STATUSES,
@@ -325,6 +331,69 @@ function toInput(
     ];
   }
   return Array.isArray(input) ? input : [input];
+}
+
+/**
+ * Parts without the `step-start` the dropped waiting text leaves at their
+ * end: the continuation opens its own step in the same message, so the
+ * leftover would be an empty step before it.
+ */
+function withoutTrailingStepStart(
+  parts: UIMessage["parts"]
+): UIMessage["parts"] {
+  let end = parts.length;
+  while (end > 0 && parts[end - 1]?.type === "step-start") end--;
+  // An attempt a reset cut off can leave a step that opened nothing, too:
+  // one `step-start` stands for a run of them.
+  const kept = parts
+    .slice(0, end)
+    .filter(
+      (part, at, all) =>
+        part.type !== "step-start" || all[at + 1]?.type !== "step-start"
+    );
+  return kept.length === parts.length ? parts : kept;
+}
+
+/** The field a written outcome's call keeps: the execution it resolves. */
+const RESOLVED_EXECUTION_FIELD = "resolvedExecutionId";
+
+/** Whether `message` holds the call an execution's outcome was written to. */
+function resolvesExecution(message: UIMessage, executionId: string): boolean {
+  return message.parts.some(
+    (part) =>
+      (part as Record<string, unknown>)[RESOLVED_EXECUTION_FIELD] ===
+      executionId
+  );
+}
+
+/** An approved action whose claim a reset left behind waits for it. */
+const DEFER_DECISION = Symbol("think.deferDecision");
+
+/** As on Think: what approving a call whose action was removed answers. */
+function removedActionError(action: string): string {
+  return (
+    `Action "${action}" is no longer registered, so the ` +
+    `approved call cannot run. The approval was consumed.`
+  );
+}
+
+/** As on Think: tries of an approved durable pause before it gives up. */
+const MAX_DECISION_TRIES = 3;
+
+/**
+ * An action's error envelope, capped as an action output is (an output
+ * already was): the outcome is kept on its decision until written.
+ */
+function capErrorEnvelope(output: unknown): unknown {
+  const error =
+    output !== null && typeof output === "object"
+      ? (output as { error?: unknown }).error
+      : undefined;
+  return error !== null &&
+    typeof error === "object" &&
+    typeof (error as { message?: unknown }).message === "string"
+    ? prepareActionOutputForModel(output)
+    : output;
 }
 
 /** Marks an operation that answers the history with a new reply. */
@@ -821,9 +890,7 @@ export class Think<
     registerEffectTask(this.tasks, this.#effects);
     // Decisions a released Think parked for durable-pause actions
     // (`actpause_…`) are carried forward: listed, and decided here (H11).
-    registerDecisionTask(this.tasks, (runId) =>
-      this.#onReleasedDecisionSettled(runId)
-    );
+    registerDecisionTask(this.tasks, (runId) => this.#decisionReport(runId));
     const self = this;
     this.harness = new ThinkHarness({
       // The Agent's own Tasks, which Think's runs already use.
@@ -982,7 +1049,8 @@ export class Think<
             );
           }
         },
-        storedReply: (message) => {
+        storedReply: (stored) => {
+          const message = this.#withPausedDescriptors(stored);
           const kept = withoutFinalAnswerParts(message);
           return kept === message ||
             kept.parts.some((part) => part.type !== "step-start")
@@ -1161,6 +1229,9 @@ export class Think<
           this.#dispatchChunk(part);
         },
         onTurnEnd: async (end) => {
+          // The decisions that waited for this turn's reply to be stored,
+          // as their runs record it (durable): written one after another.
+          this.#reportAwaitingDecisions(end.operationId);
           // Its messenger context, for its response hook, taken first so it
           // is forgotten whichever way the hook ends. A turn that did not
           // run here (a terminal report replayed after a reset) reads it
@@ -1710,6 +1781,9 @@ export class Think<
         () => this.#writeReleasedResolvedPauses(),
         "Resolved durable pauses an earlier version kept were not written."
       );
+      // Decisions a reset left waiting for their parking reply: that turn
+      // is recovered or gone now, so each is reported again.
+      this.#reportAwaitingDecisions();
       // As in Think: expired action ledger rows are deleted at start.
       try {
         await this.#sweepActionLedger();
@@ -2059,18 +2133,14 @@ export class Think<
           row.status === "running" && row.request_id !== null
             ? turns.get(row.request_id)
             : undefined;
-        const metadata: unknown = row.metadata_json
-          ? JSON.parse(row.metadata_json)
-          : undefined;
+        // What a run cannot hold of the release's metadata is dropped
+        // field by field, as Think's own move of these rows did.
+        const metadata = legacySubmissionAppMetadata(row);
         const submission = {
           ...(row.idempotency_key !== null && {
             idempotencyKey: row.idempotency_key
           }),
-          ...(metadata !== null &&
-            typeof metadata === "object" &&
-            !Array.isArray(metadata) && {
-              metadata: metadata as Record<string, TaskJson>
-            })
+          ...(Object.keys(metadata).length > 0 && { metadata })
         };
         // Its turn is a fiber the release left (a sub-agent's shape), taken
         // up after this start: the submission carries on as that turn, as
@@ -2167,20 +2237,30 @@ export class Think<
               : row.status === "error" || row.status === "running"
                 ? "failed"
                 : "aborted";
-        const messages: unknown = JSON.parse(row.messages_json);
+        // Messages that do not parse: a submission still to run fails, as
+        // it did on Think when its turn came; a settled one keeps its end.
+        let messages: unknown;
+        try {
+          messages = JSON.parse(row.messages_json);
+        } catch {
+          messages = undefined;
+        }
+        const broken = !Array.isArray(messages) && state === "queued";
         await this.harness.importSubmission(session, {
           operationId: row.submission_id,
-          state,
+          state: broken ? "failed" : state,
           messages: Array.isArray(messages) ? (messages as UIMessage[]) : [],
           ...submission,
           createdAt: row.created_at,
           ...(row.started_at !== null && { startedAt: row.started_at }),
           ...(row.completed_at !== null && { settledAt: row.completed_at }),
-          ...(row.status === "running"
-            ? { reason: SUBMISSION_INTERRUPTED }
-            : row.status === "skipped"
-              ? { reason: SKIPPED_BY_RESET }
-              : row.error_message !== null && { reason: row.error_message }),
+          ...(broken
+            ? { reason: SUBMISSION_MESSAGES_INVALID }
+            : row.status === "running"
+              ? { reason: SUBMISSION_INTERRUPTED }
+              : row.status === "skipped"
+                ? { reason: SKIPPED_BY_RESET }
+                : row.error_message !== null && { reason: row.error_message }),
           ...(row.message_id != null && { messageId: row.message_id })
         });
       } catch (error) {
@@ -2442,7 +2522,24 @@ export class Think<
         payload: Record<string, unknown>
       ) => void
     ).call(this, "action:ledger:swept", { ...swept });
+    const ttl = this.actionPendingApprovalTtlMs;
+    const decisions =
+      ttl === false ? 0 : await sweepDecisions(this.tasks, now - ttl, 500);
+    if (decisions > 0) {
+      (
+        this._emit as unknown as (
+          type: string,
+          payload: Record<string, unknown>
+        ) => void
+      ).call(this, "action:pause:swept", { swept: decisions });
+    }
   }
+
+  /**
+   * As on Think: how long a parked durable pause waits for its decision.
+   * Older ones are dropped at start; `false` keeps them.
+   */
+  actionPendingApprovalTtlMs: number | false = 30 * 24 * 60 * 60 * 1000;
 
   /** As on Think: how long a stale claim of a keyed action is held. */
   actionLedgerPendingRetryLeaseMs: number | false = 5 * 60 * 1000;
@@ -2509,6 +2606,58 @@ export class Think<
         action: actionName,
         attachmentType
       });
+    },
+    // As on Think: a durable-pause action parks into a decision run and the
+    // turn goes on with the paused placeholder; approve or reject it later.
+    parkDurablePause: async ({
+      toolName,
+      input,
+      ctx,
+      summary,
+      permissions,
+      risk
+    }) => {
+      const executionId = `actpause_${crypto.randomUUID()}`;
+      const descriptor: ActionApprovalDescriptor = {
+        requestId: ctx.requestId,
+        toolCallId: ctx.toolCallId,
+        action: toolName,
+        summary,
+        input,
+        permissions,
+        ...(risk !== undefined && { risk }),
+        kind: "durable-pause"
+      };
+      this.#pausedDescriptors.set(executionId, descriptor);
+      await parkDecision(this.tasks, {
+        id: executionId,
+        input: {
+          kind: "action",
+          action: toolName,
+          toolCallId: ctx.toolCallId,
+          requestId: ctx.requestId || null,
+          input: input as TaskJson
+        },
+        descriptor: descriptor as unknown as TaskJson
+      });
+      (
+        this._emit as unknown as (
+          type: string,
+          payload: Record<string, unknown>
+        ) => void
+      ).call(this, "action:pause:created", {
+        action: toolName,
+        executionId,
+        toolCallId: ctx.toolCallId
+      });
+      return {
+        status: "paused",
+        executionId,
+        action: toolName,
+        message:
+          "This action is awaiting human approval. Stop and wait for the " +
+          "approval result before proceeding."
+      };
     },
     runLedgered: (args) =>
       runLedgeredAction(
@@ -2681,7 +2830,11 @@ export class Think<
    * build the rejection), write its outcome into the paused tool call the
    * released reply holds, where the caller reads it.
    */
-  async #onReleasedDecisionSettled(runId: string): Promise<void> {
+  async #onReleasedDecisionSettled(
+    runId: string,
+    /** The turn that just ended and so no longer writes its reply. */
+    ended?: string
+  ): Promise<void> {
     const input = this.tasks.inputOf<{
       kind: string;
       action: string;
@@ -2709,20 +2862,54 @@ export class Think<
     }
     if (input.kind !== "action") return;
     const executionId = decisionIdOf(runId);
-    const verdict = (record.result ?? {}) as {
-      approved?: boolean;
-      reason?: string;
-    };
+    const verdict = (record.result ?? {}) as DecisionVerdict;
+    // Counted, and synced, before anything runs, as on Think: a try that
+    // ends the isolate still counts, and the third gives up.
+    const tries = Number(record.metadata?.tries ?? 0) + 1;
+    this.tasks.updateMetadata(runId, (metadata) => ({ ...metadata, tries }));
+    await this.ctx.storage.sync();
+    if (tries > MAX_DECISION_TRIES + 1) {
+      console.error(`[Think] Decision "${runId}" was given up on`);
+      this.tasks.deleteRun(runId);
+      return;
+    }
     let output: unknown;
     const kept = record.metadata?.outcome as { output?: unknown } | undefined;
     if (kept !== undefined) {
       // The action already ran and its outcome was kept: a reset before
       // the transcript write does not run it again, as on Think.
       output = kept.output;
+    } else if (tries > MAX_DECISION_TRIES) {
+      output = {
+        status: "error",
+        executionId,
+        action: input.action,
+        error: `The approved action did not finish in ${MAX_DECISION_TRIES} tries.`
+      };
     } else if (verdict.approved) {
+      // The approved call runs; it does not park again. A claim a reset
+      // left behind defers the decision until the lease lets it run.
+      const host = this.#actionToolHost;
       const tools = compileActionTools(
         await this.getActions(),
-        this.#actionToolHost,
+        {
+          ...host,
+          parkDurablePause: undefined,
+          // As on Think: the approval is the authority now, so the call is
+          // not authorized again, and it runs with the request that parked
+          // it.
+          requestId: () =>
+            (input as { requestId?: string | null }).requestId ?? "",
+          authorizeAction: () => true,
+          // It ran because a human approved it: no reply attachment, as on
+          // Think, whatever turn is current.
+          ranAfterApproval: async () => true,
+          runLedgered: (args) =>
+            host.runLedgered({
+              ...args,
+              onReclaimableInDoubt: () => DEFER_DECISION
+            } as typeof args)
+        },
         new Map()
       );
       const tool = tools[input.action] as
@@ -2737,26 +2924,36 @@ export class Think<
           : {
               status: "error",
               executionId,
-              error: `Action "${input.action}" is no longer available.`
+              action: input.action,
+              error: removedActionError(input.action)
             };
       } catch (error) {
-        output = {
-          status: "error",
-          executionId,
-          error: error instanceof Error ? error.message : String(error)
-        };
+        output = prepareActionOutputForModel(actionErrorEnvelope(error));
       }
+      if (output === DEFER_DECISION) {
+        // Its claim is still held by an attempt a reset cut off: give the
+        // try back and report again later, as on Think.
+        this.tasks.updateMetadata(runId, (metadata) => ({
+          ...metadata,
+          tries: tries - 1
+        }));
+        throw new Error(`Decision "${runId}" waits for its action's claim`);
+      }
+      output = capErrorEnvelope(output);
     } else {
       output = {
         status: "rejected",
         executionId,
+        action: input.action,
         reason: verdict.reason ?? "Rejected by user"
       };
     }
     // For the `approveExecution` / `rejectExecution` call that settled the
     // decision in this isolate: it returns the outcome, as Think does, also
     // when the released reply holds no paused part to write it to.
-    this.#releasedOutcomes.set(runId, output);
+    if (record.metadata?.awaitingParking === undefined) {
+      this.#releasedOutcomes.set(runId, output);
+    }
     if (kept === undefined) {
       // Kept, and synced, before the transcript write. (An action run
       // through the ledger is also claimed there, so a reset while it ran
@@ -2767,23 +2964,56 @@ export class Think<
       }));
       await this.ctx.storage.sync();
     }
-    // The paused tool call in the released reply takes the outcome.
-    const handle = await this.#rootHandle();
-    for (const message of await this.harness.session().messages()) {
-      const index = message.parts.findIndex(
-        (part) => "toolCallId" in part && part.toolCallId === input.toolCallId
+    // The write's record, kept on the run before the transcript write: a
+    // report a reset replays after the write finds it, never another call
+    // that reused the provider's tool-call id.
+    const receipt = {
+      written: record.metadata?.written as
+        | { messageId: string; continues: boolean }
+        | undefined,
+      keep: async (written: { messageId: string; continues: boolean }) => {
+        this.tasks.updateMetadata(runId, (metadata) => ({
+          ...metadata,
+          written: written as unknown as TaskJson
+        }));
+        await this.ctx.storage.sync();
+      }
+    };
+    // The reply that parked it may still be being written (approved during
+    // its turn): the report ends here without blocking (an alarm may be
+    // driving it, and that turn's own wake must not wait behind it). The
+    // parking turn's end reports it again; a reset replays it on start.
+    // A turn still writing the reply that holds (or will hold) the call
+    // would store its own copy of that reply over the outcome: the parking
+    // turn mid-stream, or the turn a reset left recovering it. The report
+    // waits for that turn's end (recorded on the run, synced), unless it is
+    // the turn that just ended.
+    const inFlight = await this.harness.session().inFlight();
+    if (inFlight && inFlight.operationId !== ended) {
+      const stored = await this.harness.session().messages();
+      const latest = stored.at(-1);
+      const pausedThere =
+        latest !== undefined &&
+        executionToolCallIn(latest, executionId, true) !== null;
+      const pausedAnywhere = stored.some(
+        (message) =>
+          executionToolCallIn(message, executionId, true) !== null ||
+          resolvesExecution(message, executionId)
       );
-      if (index === -1) continue;
-      const parts = [...message.parts];
-      parts[index] = {
-        ...parts[index],
-        state: "output-available",
-        output
-      } as UIMessage["parts"][number];
-      await handle.updateMessage({ ...message, parts } as never);
-      break;
+      if (pausedThere || !pausedAnywhere) {
+        this.tasks.updateMetadata(runId, (metadata) => ({
+          ...metadata,
+          tries: tries - 1,
+          awaitingParking: inFlight.operationId
+        }));
+        await this.ctx.storage.sync();
+        return;
+      }
     }
-    await this.#sync();
+    this.#pausedDescriptors.delete(executionId);
+    // Written over the paused output, the reply's waiting text dropped, and
+    // the turn continued unless the verdict or a later message says not to.
+    await this.#applyExecutionOutcome(executionId, output, verdict, receipt);
     this.tasks.deleteRun(runId);
   }
 
@@ -2838,6 +3068,110 @@ export class Think<
     await this.#sync();
   }
 
+  /**
+   * The descriptor of each durable pause this isolate parked, until it is
+   * decided: the stored paused call carries it as `approvalDescriptor`, as
+   * on Think, beside the output the model reads.
+   */
+  readonly #pausedDescriptors = new Map<string, ActionApprovalDescriptor>();
+
+  /** A reply with each paused call this isolate parked described. */
+  #withPausedDescriptors(message: UIMessage): UIMessage {
+    if (
+      !message.parts.some(
+        (part) =>
+          (
+            (part as { output?: unknown }).output as
+              | { status?: unknown }
+              | null
+              | undefined
+          )?.status === "paused"
+      )
+    ) {
+      return message;
+    }
+    let changed = false;
+    const parts = message.parts.map((part) => {
+      const output = (part as { output?: unknown }).output as
+        | { status?: unknown; executionId?: unknown }
+        | null
+        | undefined;
+      const descriptor =
+        output?.status === "paused" && typeof output.executionId === "string"
+          ? (this.#pausedDescriptors.get(output.executionId) ??
+            (this.tasks.peek(decisionRunId(output.executionId))?.metadata
+              ?.descriptor as ActionApprovalDescriptor | undefined))
+          : undefined;
+      if (!descriptor) return part;
+      changed = true;
+      return {
+        ...part,
+        approvalDescriptor: descriptor
+      } as unknown as typeof part;
+    });
+    return changed ? { ...message, parts } : message;
+  }
+
+  /**
+   * Decision reports, one after another: each reads the transcript and
+   * writes its call, so two for one reply never write from stale copies.
+   */
+  #decisions: Promise<void> = Promise.resolve();
+
+  #decisionReport(runId: string): Promise<void> {
+    const next = this.#decisions.then(() =>
+      this.#onReleasedDecisionSettled(runId)
+    );
+    this.#decisions = next.catch(() => {});
+    return next;
+  }
+
+  /**
+   * Report again the decisions that waited for a turn's reply to be stored
+   * (`operationId`), or, with none, those whose parking turn is no longer
+   * in flight (at start, after a reset).
+   */
+  #reportAwaitingDecisions(operationId?: string): void {
+    const runIds = this.tasks
+      .peekList({
+        definition: DECISION_TASK,
+        status: ["completed"],
+        order: "oldest"
+      })
+      .filter((record) => {
+        const awaiting = record.metadata?.awaitingParking;
+        return (
+          typeof awaiting === "string" &&
+          (operationId === undefined || awaiting === operationId)
+        );
+      })
+      .map((record) => record.runId);
+    if (runIds.length === 0) return;
+    // All of them are written before any continues the reply: a
+    // continuation stores its own copy of the reply it extends.
+    const batch = this.#decisions.then(async () => {
+      this.#heldContinuations = [];
+      try {
+        for (const runId of runIds) {
+          try {
+            await this.#onReleasedDecisionSettled(runId, operationId);
+          } catch (error) {
+            console.error(`[Think] Decision "${runId}" was not written`, error);
+          }
+        }
+      } finally {
+        const held = this.#heldContinuations;
+        this.#heldContinuations = undefined;
+        // One continuation: the last decision's, by its stable id.
+        await held.at(-1)?.();
+      }
+    });
+    this.#decisions = batch.catch(() => {});
+  }
+
+  /** While a batch is written, the continuations it owes, in order. */
+  #heldContinuations: Array<() => Promise<unknown>> | undefined;
+
   /** A released decision's outcome, until its decide call reads it. */
   readonly #releasedOutcomes = new Map<string, unknown>();
 
@@ -2845,7 +3179,8 @@ export class Think<
   async #decideReleased(
     executionId: string,
     approved: boolean,
-    reason?: string
+    reason?: string,
+    autoContinue?: boolean
   ): Promise<unknown> {
     const runId = decisionRunId(executionId);
     if (!isPendingDecision(this.tasks.peek(runId))) {
@@ -2860,7 +3195,8 @@ export class Think<
     )?.toolCallId;
     await this.tasks.settle(runId, {
       approved,
-      ...(reason !== undefined && { reason })
+      ...(reason !== undefined && { reason }),
+      ...(autoContinue !== undefined && { autoContinue })
     });
     if (this.#releasedOutcomes.has(runId)) {
       const output = this.#releasedOutcomes.get(runId);
@@ -2873,8 +3209,20 @@ export class Think<
         (candidate) =>
           "toolCallId" in candidate && candidate.toolCallId === toolCallId
       ) as { state?: string; output?: unknown } | undefined;
-      if (part)
-        return part.state === "output-available" ? part.output : undefined;
+      if (!part) continue;
+      if (
+        (part.output as { status?: unknown } | undefined)?.status === "paused"
+      ) {
+        // Recorded, and run once the action can (as on Think).
+        return {
+          status: "error",
+          executionId,
+          error:
+            "The decision was recorded; its outcome is written when the " +
+            "action can run."
+        };
+      }
+      return part.state === "output-available" ? part.output : undefined;
     }
     return undefined;
   }
@@ -2993,26 +3341,62 @@ export class Think<
   /**
    * Write a decided execution's outcome over the paused output of its tool
    * call, drop what the reply said while it waited, and continue the turn
-   * so the model reads the outcome, unless the verdict says not to or the
-   * execution paused again.
+   * so the model reads the outcome, unless the verdict says not to, the
+   * execution paused again, or the conversation has moved on past the
+   * reply that paused.
    */
   async #applyExecutionOutcome(
     executionId: string,
     output: unknown,
-    verdict: DecisionVerdict
+    verdict: DecisionVerdict,
+    /**
+     * A durable record of the write, for a report a reset may replay: it
+     * is kept before the transcript is written, and names the reply and
+     * whether a continuation is owed. A replay that finds no paused call
+     * but this record knows the outcome was written.
+     */
+    receipt?: {
+      readonly written?: { messageId: string; continues: boolean };
+      keep(written: { messageId: string; continues: boolean }): Promise<void>;
+    }
   ): Promise<void> {
     const handle = await this.#rootHandle();
     const messages = await this.harness.session().messages();
+    // A continuation has a stable id per execution, so a replayed report
+    // never starts a second one.
+    const continueOnce = async () => {
+      const go = () =>
+        this.harness
+          .session()
+          .continue({ operationId: `decision-continue:${executionId}` });
+      if (this.#heldContinuations) this.#heldContinuations.push(go);
+      else await go();
+    };
     let written = false;
+    // Whether the conversation moved on past the reply that paused: its
+    // outcome is then recorded in place and nothing is continued, as on
+    // Think (the model reads it with the transcript at its next turn).
+    let movedOn = false;
     for (let at = messages.length - 1; at >= 0 && !written; at--) {
       const message = messages[at];
       const toolCallId = executionToolCallIn(message, executionId, true);
       if (toolCallId === null) continue;
+      movedOn = at !== messages.length - 1;
       const repaused =
         (output as { status?: unknown } | null)?.status === "paused";
+      await receipt?.keep({
+        messageId: message.id,
+        continues: !repaused && verdict.autoContinue !== false && !movedOn
+      });
+      // The call names the execution it resolves: written in the same
+      // update as the outcome, so a replayed report knows it was written.
       const withOutcome = message.parts.map((part) =>
         "toolCallId" in part && part.toolCallId === toolCallId
-          ? ({ ...part, output } as UIMessage["parts"][number])
+          ? ({
+              ...part,
+              output,
+              [RESOLVED_EXECUTION_FIELD]: executionId
+            } as unknown as UIMessage["parts"][number])
           : part
       );
       await handle.updateMessage({
@@ -3020,11 +3404,23 @@ export class Think<
         // One that paused again still waits, as the text after it says.
         parts: repaused
           ? withOutcome
-          : dropGenerationAfterToolCall(withOutcome, toolCallId)
+          : withoutTrailingStepStart(
+              dropGenerationAfterToolCall(withOutcome, toolCallId)
+            )
       } as never);
       written = true;
       await this.#sync();
       if (repaused) return;
+    }
+    // A replay after the write: the call names this execution, and the
+    // receipt says whether a continuation was owed. A receipt alone is no
+    // proof: the write may not have happened.
+    if (
+      !written &&
+      messages.some((message) => resolvesExecution(message, executionId))
+    ) {
+      if (receipt?.written?.continues) await continueOnce();
+      return;
     }
     // Already resolved in place (from another tab): nothing more to do.
     if (
@@ -3058,9 +3454,21 @@ export class Think<
         ]
       } as UIMessage);
     }
-    if (verdict.autoContinue !== false) {
-      await this.harness.session().continue();
+    if (verdict.autoContinue === false) return;
+    if (movedOn) {
+      // As on Think: the continuation the decision would start is dropped.
+      (
+        this._emit as unknown as (
+          type: string,
+          payload: Record<string, unknown>
+        ) => void
+      ).call(this, "chat:continuation:dropped", {
+        requestId: null,
+        reason: "moved_on"
+      });
+      return;
     }
+    await continueOnce();
   }
 
   /**
@@ -3121,7 +3529,12 @@ export class Think<
     options?: RejectExecutionOptions
   ): Promise<unknown> {
     if (executionId.startsWith("actpause_")) {
-      return this.#decideReleased(executionId, false, reason);
+      return this.#decideReleased(
+        executionId,
+        false,
+        reason,
+        options?.autoContinue
+      );
     }
     if ((await this.#pendingActionApprovals(executionId)).length === 0) {
       return this.#decideExecution(executionId, {
@@ -3162,9 +3575,7 @@ export class Think<
       new Map()
     );
     const removed = approved && !Object.hasOwn(offered, action);
-    const removedError =
-      `Action "${action}" is no longer registered, so the ` +
-      `approved call cannot run. The approval was consumed.`;
+    const removedError = removedActionError(action);
     const receipt = await session.submit(
       removed
         ? {
@@ -5152,6 +5563,8 @@ export class Think<
    */
   protected resetTurnState(): void {
     this.#stopEveryTurn("cleared");
+    // The channel a continuation would extend goes with the turns.
+    this.#lastTurnChannel = undefined;
   }
 
   /**
@@ -6872,7 +7285,11 @@ export class Think<
   }
 
   async inspectAgentToolRun(
-    runId: string
+    runId: string,
+    // `reconcile: false` asks for the stored state without sealing a stale
+    // run first. This inspection never seals one (Tasks recovers a run
+    // itself), so both read the same.
+    _options?: { reconcile?: boolean }
   ): Promise<AgentToolRunInspection | null> {
     const inspection = await this.#inspectAgentToolRun(runId);
     // A stop that gave no reason reports none.

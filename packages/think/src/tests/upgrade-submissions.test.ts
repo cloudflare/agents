@@ -250,7 +250,8 @@ describe("Think upgraded over the submissions a release kept", () => {
           status: "completed",
           idempotencyKey: "order-3"
         });
-        expect(carried?.metadata).toBeUndefined();
+        // The field that cannot fit is dropped; the rest is kept.
+        expect(carried?.metadata).toEqual({ kind: "live" });
       }
       // Each answer is one reply of its own: none is extended.
       const answers = (await (await agent()).transcriptForTest()).filter(
@@ -566,7 +567,7 @@ describe("Think upgraded over the submissions a release kept", () => {
   // Row 1's throw in the import's case table. The harness-backed Think's:
   // the class keeps the row in its own table.
   it.skipIf(classThink)(
-    "a settled one whose metadata is too large to keep is carried without it, reads as it ended, and the table goes",
+    "a settled one whose metadata is too large to keep is carried without the field that cannot fit, reads as it ended, and the table goes",
     async () => {
       const name = `submissions-${crypto.randomUUID()}`;
       const agent = async () =>
@@ -600,7 +601,8 @@ describe("Think upgraded over the submissions a release kept", () => {
         idempotencyKey: "order-1",
         messageId: "a-s-done"
       });
-      expect(done?.metadata).toBeUndefined();
+      // The field that cannot fit is dropped; the rest is kept.
+      expect(done?.metadata).toEqual({ kind: "report" });
       // Its key still names it.
       expect(await (await agent()).submitAgainForTest("order-1")).toEqual({
         accepted: false,
