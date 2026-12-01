@@ -2376,17 +2376,29 @@ export function chatTurnDefinition(
       (run.clientTools ?? []).map((tool) => tool.name)
     );
     const before = [...messages];
-    const repaired = repairTranscriptBeforeTurn(before, {
-      continuation: partial !== undefined,
-      clientToolNames,
-      repairPart: (part) => {
-        const own = host.hooks?.repairInterruptedToolPart?.(part as never);
-        // `null` drops the call; no hook, or none of its own, errors it.
-        return own === undefined
-          ? interruptedToolPartAsError(part, { clientToolNames })
-          : (own as UIMessage["parts"][number] | null);
-      }
-    });
+    let repaired: ReturnType<typeof repairTranscriptBeforeTurn>;
+    try {
+      repaired = repairTranscriptBeforeTurn(before, {
+        continuation: partial !== undefined,
+        clientToolNames,
+        repairPart: (part) => {
+          const own = host.hooks?.repairInterruptedToolPart?.(part as never);
+          // `null` drops the call; no hook, or none of its own, errors it.
+          return own === undefined
+            ? interruptedToolPartAsError(part, { clientToolNames })
+            : (own as UIMessage["parts"][number] | null);
+        }
+      });
+    } catch (error) {
+      // The host's repair hook threw: the request ends as an error, which
+      // its tab and the host are told like any reply that failed before
+      // it streamed.
+      return report({
+        requestId,
+        status: "error",
+        error: error instanceof Error ? error.message : String(error)
+      });
+    }
     if (partial !== undefined && repaired.keptToolCallIds.length > 0) {
       // A continuation whose reply still waits on a client: its answer
       // starts the continuation.

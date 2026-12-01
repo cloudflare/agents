@@ -2982,6 +2982,50 @@ describe("chatTurnDefinition", () => {
     });
   });
 
+  it("ends the request as an error when the host's repair hook throws", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      // An earlier reply holds a server tool call nothing answered; a new
+      // question follows it.
+      for (const message of [
+        { id: "u1", role: "user", parts: [{ type: "text", text: "Look" }] },
+        {
+          id: "a1",
+          role: "assistant",
+          parts: [
+            {
+              type: "tool-lookup",
+              toolCallId: "c1",
+              state: "input-available",
+              input: {}
+            }
+          ]
+        },
+        { id: "u2", role: "user", parts: [{ type: "text", text: "And?" }] }
+      ]) {
+        await session.appendMessage(message as never);
+      }
+      const result = await definitionOf(instance, {
+        ...instance.host,
+        hooks: {
+          ...instance.host.hooks,
+          repairInterruptedToolPart: () => {
+            throw new Error("repair failed");
+          }
+        }
+      })({ trigger: "submit-message" }, laterAttempt("rt-1", 1));
+      // Reported like any reply that failed before it streamed: the turn
+      // does not leave its definition with no result.
+      expect(result).toMatchObject({
+        requestId: "rt-1",
+        status: "error",
+        error: "repair failed"
+      });
+    });
+  });
+
   it("marks the first frame of a continuation that sent no start as a continuation", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
