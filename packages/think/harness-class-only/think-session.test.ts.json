@@ -715,15 +715,6 @@
   },
   {
     "file": "think-session.test.ts",
-    "test": "Think — onChatRecovery > still delivers terminal UX when onExhausted throws",
-    "reason": "seeds the class's interrupted chat-turn fiber rows twice (`insertInterruptedFiber`), runs its fiber recovery by hand (`triggerFiberRecovery`), ages and reads its incident record (`ageIncidentForTest`, `getChatRecoveryIncidentsForTest`) and listens for the class's fiber recovery failure event; the successor asserts what an app sees: a throwing onExhausted is called once, the give-up still ends the turn and the agent settles with no further attempt",
-    "successor": {
-      "file": "chat-recovery-public.test.ts",
-      "test": "chat recovery, through public behaviour > the recovery budget > still gives up once, and settles, when onExhausted throws"
-    }
-  },
-  {
-    "file": "think-session.test.ts",
     "test": "Think — onChatRecovery > seals a turn whose replayed attempts keep dying, even when each streams output inside the debounce window (#2613)",
     "reason": "seeds the class's interrupted chat-turn fiber rows death after death (`insertInterruptedFiber`, `simulateDeadAttemptForTest`) and runs its fiber recovery by hand (`triggerFiberRecovery`), reading its incident records; the successor asserts the same bound through real resets that each follow progress: recovered past maxAttempts, given up with interrupted_attempts_exceeded at maxInterruptedAttempts",
     "successor": {
@@ -886,15 +877,6 @@
   },
   {
     "file": "think-session.test.ts",
-    "test": "Think — error handling > routes a transient WebSocket stream error into bounded recovery (#2085)",
-    "reason": "injects the error through the class's private `_transformInferenceResult` (`armTransientErrorForTest`) under a tab's turn, holds the class's recovery attempt (`holdTurnAttemptsForTest`) and reads its scheduled continuation; the successor asserts the same verdict's outcome on a turn (the caller not handed the error, one reply, a second model call), where the classifier's verdict and the retry don't depend on the turn's transport",
-    "successor": {
-      "file": "chat-recovery-public.test.ts",
-      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > tries the turn again after a 'transient' error (inStream: true), and answers it once"
-    }
-  },
-  {
-    "file": "think-session.test.ts",
     "test": "Think — saveMessages with external AbortSignal > does not ask shouldApplyMessages again once the chat was reset",
     "reason": "calls the class's private programmatic turn (`_runProgrammaticMessagesTurn`) with its internal `shouldApplyMessages` option and resets the turn state from inside it; the successor asserts what an app sees of a reset that lands before a submission's messages are stored: it ends skipped and its messages are never stored",
     "successor": {
@@ -1006,15 +988,6 @@
   },
   {
     "file": "think-session.test.ts",
-    "test": "Think — onChatRecovery > persists the settled partial when the recovery budget is exhausted (#1631)",
-    "reason": "seeds the class's interrupted stream and chat-turn fiber rows (`insertInterruptedStream`, `insertInterruptedFiber`) as a stand-in for a reset and runs its fiber recovery by hand (`triggerFiberRecovery`); the released fiber row itself has its upgrade test. The successor cuts the turn with a real reset and asserts what an app sees: once the budget is spent onExhausted is told the partial and the partial is kept",
-    "successor": {
-      "file": "chat-recovery-public.test.ts",
-      "test": "chat recovery, through public behaviour > the recovery budget > tells onExhausted the turn's root request, a terminal message and the partial, and keeps the partial"
-    }
-  },
-  {
-    "file": "think-session.test.ts",
     "test": "Think — error handling > ends a stalled turn as its stream error when onChatRecovery declines to continue",
     "reason": "arms the stall through the class's private `_transformInferenceResult` fixture and reads the class's terminal record (`getPendingChatTerminalForTest`) and its scheduled recovery rows (`_chatRecoveryContinue`/`_chatRecoveryRetry`); the successor asserts what an app sees: the caller gets the stream's error, not a note that recovery was declined, onChatRecovery is asked once and the model is not called again",
     "successor": {
@@ -1029,15 +1002,6 @@
     "successor": {
       "file": "chat-recovery-public.test.ts",
       "test": "chat recovery, through public behaviour > onChatRecovery's context > hands onChatRecovery the data the turn stashed"
-    }
-  },
-  {
-    "file": "think-session.test.ts",
-    "test": "Think — onChatRecovery > routes a stall through the SAME exhaustion path as deploy recovery once the budget is spent — fires onExhausted + delivers terminalMessage, not the raw stall error (#1626)",
-    "reason": "drives the class's recovery engine by hand (`testStallRouteExhaustion`: `_chatRecoveryEngine`, its incident record and the terminal it broadcasts through an override of `broadcast`); the successor stalls a real turn until chatRecovery's attempts are spent and asserts what an app sees: onExhausted once, with max_attempts_exceeded and a terminal message, after both attempts",
-    "successor": {
-      "file": "chat-recovery-public.test.ts",
-      "test": "chat recovery, through public behaviour > the recovery budget > gives up through onExhausted with max_attempts_exceeded once the attempts are spent"
     }
   },
   {
@@ -1281,6 +1245,33 @@
     "successor": {
       "file": "chat-recovery-public.test.ts",
       "test": "chat recovery, through public behaviour > a reply over a socket that stalls > tells the tab the stream's error when onChatRecovery declines to continue a stalled reply"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > still delivers terminal UX when onExhausted throws",
+    "reason": "seeds the class's interrupted chat-turn fiber rows twice (`insertInterruptedFiber`), runs its fiber recovery by hand (`triggerFiberRecovery`), ages and reads its incident record (`ageIncidentForTest`, `getChatRecoveryIncidentsForTest`) and listens for the class's fiber recovery failure event; the successor asserts what an app sees: a throwing onExhausted is called once, the give-up still ends the turn and the agent settles with no further attempt",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > the recovery budget > tells a tab that comes back the terminal message once the attempts are spent, not the stall's error (onExhausted throws: true)"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > routes a transient WebSocket stream error into bounded recovery (#2085)",
+    "reason": "injects the error through the class's private `_transformInferenceResult` (`armTransientErrorForTest`) under a tab's turn, holds the class's recovery attempt (`holdTurnAttemptsForTest`) and reads its scheduled continuation; the successor asserts the same verdict's outcome on a turn (the caller not handed the error, one reply, a second model call), where the classifier's verdict and the retry don't depend on the turn's transport",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > a model error classifyChatError gives a verdict on > tries a tab's turn again after a transient error, once, after the backoff's first step"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > routes a stall through the SAME exhaustion path as deploy recovery once the budget is spent — fires onExhausted + delivers terminalMessage, not the raw stall error (#1626)",
+    "reason": "drives the class's recovery engine by hand (`testStallRouteExhaustion`: `_chatRecoveryEngine`, its incident record and the terminal it broadcasts through an override of `broadcast`); the successor stalls a real turn until chatRecovery's attempts are spent and asserts what an app sees: a tab that comes back is told the configured terminal message, not the stall's error",
+    "successor": {
+      "file": "chat-recovery-public.test.ts",
+      "test": "chat recovery, through public behaviour > the recovery budget > tells a tab that comes back the terminal message once the attempts are spent, not the stall's error (onExhausted throws: false)"
     }
   }
 ]

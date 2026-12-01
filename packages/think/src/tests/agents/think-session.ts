@@ -2581,6 +2581,81 @@ export class ThinkTestAgent extends Think {
     }
   }
 
+  /**
+   * A run stalls and its recovery waits; another message is sent and waits
+   * behind it. The run is cancelled with `cancelAgentToolRun`: how the run
+   * ends, whether the other message was still answered, and the model calls
+   * made for the run after the cancel.
+   */
+  async cancelRecoveringRunBesideAnotherForTest(): Promise<{
+    status: string | undefined;
+    error: string | undefined;
+    otherAnswered: boolean;
+    runModelCallsAfterCancel: number;
+  }> {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const latch = { held: false, released, release };
+    this._recoveryLatchForTest = latch;
+    this._modelStallForTest = { afterParts: 2, calls: 1 };
+    this.chatStreamStallTimeoutMs = 50;
+    const runId = crypto.randomUUID();
+    try {
+      await this.startAgentToolRun("stall, then get cancelled", { runId });
+      const deadline = Date.now() + 10_000;
+      while (!latch.held && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      if (!latch.held) throw new Error("the recovery never asked");
+      const other = this.saveMessages([
+        {
+          id: "other-message",
+          role: "user",
+          parts: [{ type: "text", text: "another question" }]
+        }
+      ]);
+      const callsAtCancel = this._modelPromptsForTest.length;
+      // The cancel is asked while the recovery waits, then the recovery
+      // is let go: whichever way the host orders the two, the run ends.
+      const cancelled = this.cancelAgentToolRun(runId, "cancelled");
+      latch.release();
+      await cancelled;
+      let inspection = await this.inspectAgentToolRun(runId);
+      while (
+        inspection?.status !== "completed" &&
+        inspection?.status !== "error" &&
+        inspection?.status !== "aborted" &&
+        Date.now() < deadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inspection = await this.inspectAgentToolRun(runId);
+      }
+      await other;
+      await this.waitUntilStable({ timeout: 5000 });
+      const asked = this.messages.findIndex(
+        (message) => message.id === "other-message"
+      );
+      const prompts = this._modelPromptsForTest.slice(callsAtCancel);
+      return {
+        status: inspection?.status,
+        error: inspection?.error,
+        otherAnswered:
+          asked !== -1 && this.messages[asked + 1]?.role === "assistant",
+        runModelCallsAfterCancel: prompts.filter(
+          (prompt) =>
+            !prompt.some((line) => String(line).includes("another question"))
+        ).length
+      };
+    } finally {
+      latch.release();
+      this._recoveryLatchForTest = null;
+      this._modelStallForTest = null;
+      this.chatStreamStallTimeoutMs = 0;
+    }
+  }
+
   override onChatError(error: unknown): unknown {
     const msg = error instanceof Error ? error.message : String(error);
     this._chatErrorLog.push(msg);
@@ -3470,8 +3545,17 @@ export class ThinkTestAgent extends Think {
       }
       return;
     }
+    // A test can keep the recovery's turn from starting until it lets go;
+    // a recovery that arrived (from its schedule) while held is counted.
+    if (this._recoveryTurnGateForTest) {
+      this._recoveryContinuesHeldForTest += 1;
+      await this._recoveryTurnGateForTest;
+    }
     return super._chatRecoveryContinue(data);
   }
+
+  private _recoveryTurnGateForTest: Promise<void> | null = null;
+  private _recoveryContinuesHeldForTest = 0;
 
   override beforeTurn(
     ctx: TurnContext
@@ -5856,6 +5940,13 @@ export class ThinkTestAgent extends Think {
     this._stallAfterChunks = 2;
     this._stallAttemptsRemaining = 1;
     this.chatStreamStallTimeoutMs = 50;
+    // The recovery's turn waits until the run's state after the cut-off has
+    // been read: it may otherwise run, from its own alarm, before the read.
+    let openRecoveryTurn = () => {};
+    this._recoveryContinuesHeldForTest = 0;
+    this._recoveryTurnGateForTest = new Promise<void>((resolve) => {
+      openRecoveryTurn = resolve;
+    });
     try {
       await this.startAgentToolRun("stall then recover", { runId });
       const runs = this["_agentToolRuns"];
@@ -5865,8 +5956,13 @@ export class ThinkTestAgent extends Think {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       const afterCutOff = this._readChildRunStatusForTest(runId);
-      const scheduled = recoveryWorkCountForTest(this, "_chatRecoveryContinue");
-      if (scheduled > 0) {
+      // Still waiting on its schedule, or already taken from it by its own
+      // alarm and held at the gate: either way it was scheduled.
+      const pending = recoveryWorkCountForTest(this, "_chatRecoveryContinue");
+      const scheduled = pending + this._recoveryContinuesHeldForTest;
+      this._recoveryTurnGateForTest = null;
+      openRecoveryTurn();
+      if (pending > 0) {
         await runRecoveryWorkForTest(this, "_chatRecoveryContinue");
       }
       // The recovery attempt settles the run after its turn leaves the queue.
@@ -5882,6 +5978,8 @@ export class ThinkTestAgent extends Think {
         summary: inspection?.summary
       };
     } finally {
+      this._recoveryTurnGateForTest = null;
+      openRecoveryTurn();
       this._stallAfterChunks = null;
       this._stallAttemptsRemaining = null;
       this.chatStreamStallTimeoutMs = 0;
@@ -8589,7 +8687,9 @@ export class ThinkAgentToolParent extends Agent {
    * its end, public steps only. Returns the agent-tool events the parent
    * broadcast and the child's stored reply text.
    */
-  async followThinkChildThroughResetForTest(): Promise<{
+  async followThinkChildThroughResetForTest(
+    eventDelivery?: "full" | "terminal"
+  ): Promise<{
     status: string;
     events: AgentToolEventMessage[];
     reply: string;
@@ -8602,7 +8702,8 @@ export class ThinkAgentToolParent extends Agent {
       runId,
       parentToolCallId: "think-tool-call",
       input: "count through a reset",
-      inputPreview: "count through a reset"
+      inputPreview: "count through a reset",
+      ...(eventDelivery && { eventDelivery })
     });
     const streaming = Date.now() + 5000;
     while (

@@ -1,0 +1,119 @@
+[
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > parks for approval without running the side effect",
+    "reason": "parks the call by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending row (`listActionPendingForTest`); the successor parks it from a real turn and asserts what an app sees: nothing runs while it waits, and it is listed for approval",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > parks a durable-pause call from a turn, runs nothing while it waits, and lists it with its descriptor"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > lists the parked action via pendingApprovals with its descriptor",
+    "reason": "parks the call by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending row (`listActionPendingForTest`); the successor parks it from a real turn and asserts what an app sees: pendingApprovals lists it with its action, summary, input and kind",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > parks a durable-pause call from a turn, runs nothing while it waits, and lists it with its descriptor"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > runs the action exactly once on approve and clears the pending row",
+    "reason": "parks the call by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending row (`listActionPendingForTest`); the successor parks it from a real turn and asserts what an app sees: approving runs it once and leaves nothing pending",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > runs a parked durable-pause call once on approve, and a second approve runs nothing"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > errors on a second approve and never double-executes (claim-by-delete)",
+    "reason": "parks the call by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending row (`listActionPendingForTest`); the successor parks it from a real turn and asserts what an app sees: a second approve answers an error and runs nothing",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > runs a parked durable-pause call once on approve, and a second approve runs nothing"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > rejects without running the action and clears the pending row",
+    "reason": "parks the call by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending row (`listActionPendingForTest`); the successor parks it from a real turn and asserts what an app sees: rejecting runs nothing, answers rejected with the reason, and leaves nothing pending",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > runs nothing for a parked durable-pause call that is rejected, and leaves nothing pending"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > errors on approve-after-reject",
+    "reason": "parks the call by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending row (`listActionPendingForTest`); the successor parks it from a real turn and asserts what an app sees: approving after a rejection answers an error and runs nothing",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > runs nothing for a parked durable-pause call that is rejected, and leaves nothing pending"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > picks a single winner under concurrent approves",
+    "reason": "parks the call by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending row (`listActionPendingForTest`); the successor parks it from a real turn and asserts what an app sees: two racing approvals run it once",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > runs a parked durable-pause call once when two approvals race"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > runs inline (no park) when the approval predicate returns false",
+    "reason": "runs the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending rows; the successor calls it from a real turn and asserts what an app sees: the action runs at once and nothing is pending",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > runs a durable-pause call at once when its approval predicate says no"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > parks when the approval predicate returns true",
+    "reason": "runs the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and reads its pending rows; the successor calls it from a real turn and asserts what an app sees: nothing runs and the call is listed for approval",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > parks a durable-pause call when its approval predicate says yes"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > does not double-execute across a duplicate approve when idempotency-keyed",
+    "reason": "parks the call twice by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`) with a test-set key; the successor parks a keyed durable-pause action from two real turns and asserts what an app sees: the second approved call with the same key runs nothing",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > runs a keyed durable-pause action once across two approved calls with the same key"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "paused-output descriptor derivation > returns undefined for non-paused output",
+    "reason": "calls the class's private `_descriptorForPausedOutput` (`descriptorForPausedOutputForTest`) with a hand-made paused output; the successor runs a call that finishes in its turn and asserts nothing is listed for approval",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > lists nothing for a call that ran and finished in its turn"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "a resolved pause continues like any other result > a connection-less continuation queued after a stop of every chat runs",
+    "reason": "queues the continuation by hand through the class's private `_queueConnectionlessContinuation` and runs `_cfRunConnectionlessContinuation`, counting `_turns.runUnscheduledContinuationTurn`; the successor parks a call in a real turn, stops every chat, approves it with no connection, and asserts what an app sees: the model is asked once more, the action runs, the reply answers it",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > continues a parked call approved after every chat was stopped"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions in a facet > parks, approves once, replays a keyed effect and finishes a reset-cut decision",
+    "reason": "a parent drives its sub-agent's durable pause through the class's private `_compileActionTools` (`parkDurablePauseForTest`) and decision seams (`decideWithoutReportForTest`, `restartTasksForTest`); the successor parks from real turns in a Think sub-agent and asserts park, approve once (a second approve refused) and a keyed replay. The reset-after-verdict part is held by the root test 'finishes a decision a reset cut off after its verdict, running the action once' (lead, 30 Nov 19:25, LEAD-QUESTIONS.md item (2))",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, in a sub-agent > parks a durable-pause call, runs it once on approve, and replays a keyed one"
+    }
+  }
+]

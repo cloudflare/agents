@@ -208,6 +208,10 @@
         "name": "ThinkHarnessActionsAgent"
       },
       {
+        "class_name": "ThinkActionsAgent",
+        "name": "ThinkActionsAgent"
+      },
+      {
         "class_name": "ThinkExtensionBeforeTurnModelAgent",
         "name": "ThinkExtensionBeforeTurnModelAgent"
       },
@@ -381,6 +385,7 @@
         "ThinkExtensionTurnParent",
         "ThinkPrefixChangedAgent",
         "ThinkHarnessActionsAgent",
+        "ThinkActionsAgent",
         "ThinkExtensionBeforeTurnModelAgent",
         "ThinkMessengerDeliveryTestAgent",
         "ThinkMessengerRouteTestAgent",

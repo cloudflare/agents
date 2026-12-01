@@ -1,5 +1,5 @@
 import type { AgentToolEventMessage, AgentToolRunInspection } from "agents";
-import type { LanguageModel, ToolSet } from "ai";
+import type { LanguageModel, ToolSet, UIMessage } from "ai";
 import { tool } from "ai";
 import { z } from "zod";
 import { Think } from "../../think";
@@ -292,7 +292,7 @@ export class ThinkProgressParent extends Think {
         execute: async (_input, { abortSignal }) => {
           const runId = this.childRun ?? crypto.randomUUID();
           const child = await this.subAgent(ThinkProgressChild, runId);
-          await child.waitForStopForTest();
+          if (!this.childFinishes) await child.waitForStopForTest();
           const result = await this.runAgentTool(ThinkProgressChild, {
             runId,
             parentToolCallId: "echo-call",
@@ -305,6 +305,39 @@ export class ThinkProgressParent extends Think {
       })
     };
   }
+
+  /** Its `echo` tool runs the child to the end of its reply. */
+  private childFinishes = false;
+
+  /**
+   * One turn whose tool runs the child to its end, then the model answers:
+   * the stored messages, and the parts of the reply this agent broadcast.
+   */
+  async runChildToItsEndForTest(): Promise<{
+    stored: UIMessage[];
+    streamedTypes: string[];
+  }> {
+    this.childRun = crypto.randomUUID();
+    this.childFinishes = true;
+    this.streamedTypes = [];
+    try {
+      await this.saveMessages([
+        {
+          id: crypto.randomUUID(),
+          role: "user",
+          parts: [{ type: "text", text: "run the child" }]
+        }
+      ]);
+      return { stored: this.messages, streamedTypes: this.streamedTypes };
+    } finally {
+      this.childRun = undefined;
+      this.childFinishes = false;
+      this.streamedTypes = undefined;
+    }
+  }
+
+  /** The chunk types of this agent's own reply frames, while a test reads them. */
+  private streamedTypes: string[] | undefined;
 
   /**
    * Stop this agent's turn while a child it runs as a tool is mid-reply:
@@ -344,6 +377,16 @@ export class ThinkProgressParent extends Think {
         if (parsed.type === "agent-tool-event") this.events.push(parsed);
         if ((parsed.type as string) === "cf_agent_use_chat_response") {
           this.chatFrames++;
+          const body = (parsed as unknown as { body?: string }).body;
+          if (this.streamedTypes && body) {
+            try {
+              this.streamedTypes.push(
+                (JSON.parse(body) as { type: string }).type
+              );
+            } catch {
+              // An empty body ends the reply.
+            }
+          }
         }
       } catch {
         // Not an agent-tool frame.

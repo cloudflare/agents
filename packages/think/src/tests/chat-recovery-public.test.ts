@@ -602,6 +602,71 @@ describe("chat recovery, through public behaviour", () => {
       }
     );
 
+    it("tries a tab's turn again after a transient error, once, after the backoff's first step", async () => {
+      const room = `classified-ws-${crypto.randomUUID()}`;
+      const agent = await getAgentByName(env.ThinkTestAgent, room);
+      await agent.armClassifiedErrorForTest({
+        classification: "transient",
+        inStream: true
+      });
+      const res = await exports.default.fetch(
+        `http://example.com/agents/think-test-agent/${room}`,
+        { headers: { Upgrade: "websocket" } }
+      );
+      const ws = res.webSocket;
+      if (!ws) throw new Error("no socket");
+      const ends: Array<{ error?: boolean }> = [];
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as {
+          type?: string;
+          done?: boolean;
+          error?: boolean;
+        };
+        if (frame.type === "cf_agent_use_chat_response" && frame.done) {
+          ends.push(frame);
+        }
+      });
+      ws.accept();
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: crypto.randomUUID(),
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: crypto.randomUUID(),
+                  role: "user",
+                  parts: [{ type: "text", text: "over a socket" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      await vi.waitFor(
+        async () => {
+          const messages =
+            (await agent.getStoredMessages()) as unknown as Stored;
+          expect(messages.map((message) => message.role)).toEqual([
+            "user",
+            "assistant"
+          ]);
+          expect(ends.length).toBeGreaterThan(0);
+        },
+        { timeout: 10_000, interval: 50 }
+      );
+      ws.close();
+      // The tab's request ends without an error: the retry answered it.
+      expect(ends.at(-1)?.error).toBeFalsy();
+      const times = await agent.classifiedErrorModelCallTimesForTest();
+      expect(times).toHaveLength(2);
+      // Bounded recovery: the retry waits the backoff's first step.
+      expect(times[1] - times[0]).toBeGreaterThanOrEqual(500);
+      expect(times[1] - times[0]).toBeLessThan(5_000);
+    });
+
     it("tries a rate-limited turn again at once when its Retry-After is 0, and answers it once", async () => {
       const agent = await freshAgent("classified-retry-after-zero");
       const first = await agent.chatWithClassifiedErrorForTest({
@@ -1074,7 +1139,8 @@ describe("chat recovery, through public behaviour", () => {
         lastAssistantText: string;
       }) => boolean
     ) {
-      const agent = await freshAgent(name);
+      const room = `${name}-${crypto.randomUUID()}`;
+      const agent = await getAgentByName(env.ThinkTestAgent, room);
       await agent.armLastingStallForTest({ ...options, timeoutMs: 50 });
       await agent.testChat("stall, then recover");
       let progress = await agent.recoveryProgressForTest();
@@ -1099,7 +1165,7 @@ describe("chat recovery, through public behaviour", () => {
         );
         progress = await agent.recoveryProgressForTest();
       }
-      return progress;
+      return { ...progress, room };
     }
 
     it("gives up through onExhausted with max_attempts_exceeded once the attempts are spent", async () => {
@@ -1236,6 +1302,59 @@ describe("chat recovery, through public behaviour", () => {
       ]);
       expect(progress.recoveryCalls).toHaveLength(2);
     }, 30_000);
+
+    /** The error bodies a tab that comes back to `room` is told. */
+    async function tabErrors(room: string): Promise<string[]> {
+      const res = await exports.default.fetch(
+        `http://example.com/agents/think-test-agent/${room}`,
+        { headers: { Upgrade: "websocket" } }
+      );
+      const ws = res.webSocket;
+      if (!ws) throw new Error("no socket");
+      const errors: string[] = [];
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as {
+          type?: string;
+          error?: boolean;
+          body?: string;
+          id?: string;
+        };
+        if (frame.type === "cf_agent_stream_resuming") {
+          ws.send(
+            JSON.stringify({ type: "cf_agent_stream_resume_ack", id: frame.id })
+          );
+        }
+        if (frame.type === "cf_agent_use_chat_response" && frame.error) {
+          errors.push(frame.body ?? "");
+        }
+      });
+      ws.accept();
+      ws.send(JSON.stringify({ type: "cf_agent_stream_resume_request" }));
+      await vi.waitFor(() => expect(errors.length).toBeGreaterThan(0), {
+        timeout: 10_000,
+        interval: 20
+      });
+      ws.close();
+      return errors;
+    }
+
+    it.each([false, true])(
+      "tells a tab that comes back the terminal message once the attempts are spent, not the stall's error (onExhausted throws: %s)",
+      async (exhaustedThrows) => {
+        const progress = await recoverUntil(
+          `budget-spent-tab-${exhaustedThrows}`,
+          { afterParts: 0, stalledCalls: 10, maxAttempts: 2, exhaustedThrows },
+          (p) => p.exhausted.length > 0
+        );
+        const [given] = progress.exhausted;
+        expect(given?.terminalMessage.length).toBeGreaterThan(0);
+
+        const errors = await tabErrors(progress.room);
+        expect(errors).toEqual([given?.terminalMessage]);
+        expect(errors[0]).not.toContain("stalled");
+      },
+      30_000
+    );
 
     it("ends recovery with recovery_aborted when shouldKeepRecovering says no", async () => {
       const progress = await recoverUntil(

@@ -1,0 +1,336 @@
+import { env } from "cloudflare:workers";
+import { getAgentByName, getSubAgentByName } from "agents";
+import { describe, expect, it, vi } from "vitest";
+import type { PendingApproval } from "../think";
+import { ThinkActionsAgent } from "./agents/actions-public";
+
+type ActionsStub = {
+  say(text: string): Promise<void>;
+  loseConnectionsForTest(count: number): Promise<void>;
+  failWithProvider503ForTest(count: number): Promise<void>;
+  modelCallsForTest(): Promise<number>;
+  classifyErrorsAsForTest(
+    as: "fatal" | "transient" | "rate_limit"
+  ): Promise<void>;
+  seedReleasedPauseForTest(amount: number): Promise<string>;
+  charged(): Promise<number>;
+  toolStates(): Promise<string[]>;
+  lastText(): Promise<string>;
+  resetForTest(): Promise<void>;
+  grantForTest(permissions: string[] | undefined): Promise<void>;
+  toolOutputs(): Promise<unknown[]>;
+  rewriteForTest(amount: number): Promise<void>;
+  sweepSettledForTest(): Promise<void>;
+  ledgerRowsForTest(): Promise<number>;
+  attachmentsForTest(requestId?: string): Promise<unknown[]>;
+  pendingApprovals(executionId?: string): Promise<PendingApproval[]>;
+  approveExecution(executionId: string): Promise<unknown>;
+  grantContext(): Promise<
+    { trigger: string | null; hasSignal: boolean } | undefined
+  >;
+  failModelForTest(): Promise<void>;
+  holdModelForTest(): Promise<void>;
+  modelEnteredForTest(): Promise<boolean>;
+  releaseModelForTest(): Promise<void>;
+  idleForTest(): Promise<boolean>;
+  cancelAllChats(): Promise<void>;
+  abortAllRequests(): Promise<void>;
+  rejectExecution(
+    executionId: string,
+    reason?: string,
+    options?: { autoContinue?: boolean }
+  ): Promise<unknown>;
+};
+
+async function agent(name = crypto.randomUUID()): Promise<ActionsStub> {
+  return (await getAgentByName(
+    env.ThinkActionsAgent,
+    name
+  )) as unknown as ActionsStub;
+}
+
+describe("Think: actions that need a human, through its turns", () => {
+  it("parks a durable-pause call from a turn, runs nothing while it waits, and lists it with its descriptor", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    expect(await think.charged()).toBe(0);
+    const pending = await think.pendingApprovals();
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({
+      executionId: expect.any(String),
+      descriptor: {
+        action: "pauseCharge",
+        summary: "Charge the card after a human approves",
+        input: { amount: 5 },
+        kind: "durable-pause"
+      }
+    });
+  });
+
+  it("runs a parked durable-pause call once on approve, and a second approve runs nothing", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+
+    await think.approveExecution(pending.executionId);
+    expect(await think.charged()).toBe(1);
+    expect(await think.pendingApprovals()).toEqual([]);
+
+    expect(await think.approveExecution(pending.executionId)).toMatchObject({
+      status: "error"
+    });
+    expect(await think.charged()).toBe(1);
+  });
+
+  it("runs nothing for a parked durable-pause call that is rejected, and leaves nothing pending", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+
+    expect(
+      await think.rejectExecution(pending.executionId, "too much")
+    ).toMatchObject({
+      status: "rejected",
+      executionId: pending.executionId,
+      reason: "too much"
+    });
+    expect(await think.charged()).toBe(0);
+    expect(await think.pendingApprovals()).toEqual([]);
+    // Approving after the rejection runs nothing either.
+    expect(await think.approveExecution(pending.executionId)).toMatchObject({
+      status: "error"
+    });
+    expect(await think.charged()).toBe(0);
+  });
+
+  it("runs a parked durable-pause call once when two approvals race", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+
+    const results = await Promise.all([
+      think.approveExecution(pending.executionId),
+      think.approveExecution(pending.executionId)
+    ]);
+    // One approval runs it and gets its result; the other is refused.
+    expect(results).toContainEqual({ charged: 5 });
+    expect(results).toContainEqual(
+      expect.objectContaining({
+        executionId: pending.executionId,
+        error: expect.stringContaining("no longer pending")
+      })
+    );
+    expect(await think.charged()).toBe(1);
+    expect(await think.pendingApprovals()).toEqual([]);
+  });
+
+  it("runs a durable-pause call at once when its approval predicate says no", async () => {
+    const think = await agent();
+    await think.say("maybe charge 5");
+    expect(await think.charged()).toBe(1);
+    expect(await think.pendingApprovals()).toEqual([]);
+  });
+
+  it("parks a durable-pause call when its approval predicate says yes", async () => {
+    const think = await agent();
+    await think.say("maybe charge big");
+    expect(await think.charged()).toBe(0);
+    const [pending] = await think.pendingApprovals();
+    expect(pending.descriptor).toMatchObject({
+      action: "maybePauseCharge",
+      input: { amount: 50 },
+      kind: "durable-pause"
+    });
+  });
+
+  it("runs a keyed durable-pause action once across two approved calls with the same key", async () => {
+    const think = await agent();
+    await think.say("keyed charge 5");
+    const [first] = await think.pendingApprovals();
+    await think.approveExecution(first.executionId);
+    expect(await think.charged()).toBe(1);
+
+    await think.say("keyed charge 5 again");
+    const [second] = await think.pendingApprovals();
+    expect(second.executionId).not.toBe(first.executionId);
+    // The second approval gets the first run's result back, not a refusal.
+    expect(await think.approveExecution(second.executionId)).toEqual({
+      charged: 5
+    });
+    expect(await think.charged()).toBe(1);
+  });
+
+  it("lists nothing for a call that ran and finished in its turn", async () => {
+    const think = await agent();
+    await think.say("send a receipt");
+    expect(await think.toolStates()).toEqual(["output-available"]);
+    expect(await think.pendingApprovals()).toEqual([]);
+  });
+
+  it("continues a parked call approved after every chat was stopped", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    const before = await think.modelCallsForTest();
+
+    await think.cancelAllChats();
+    await think.approveExecution(pending.executionId);
+    await vi.waitFor(
+      async () => expect(await think.modelCallsForTest()).toBe(before + 1),
+      { timeout: 5_000, interval: 20 }
+    );
+    expect(await think.idleForTest()).toBe(true);
+    expect(await think.charged()).toBe(1);
+    // The reply after the outcome answers the action's result (the
+    // waiting reply answered the paused one).
+    expect(await think.lastText()).toContain('{"charged":5}');
+  });
+
+  it("gives two racing rejections the reason of the one that was applied", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+
+    const answers = (await Promise.all([
+      think.rejectExecution(pending.executionId, "first reason"),
+      think.rejectExecution(pending.executionId, "second reason")
+    ])) as Array<{ status?: string; reason?: string }>;
+
+    const rejected = answers.filter((answer) => answer.status === "rejected");
+    expect(rejected.length).toBeGreaterThanOrEqual(1);
+    const applied = rejected[0].reason;
+    expect(["first reason", "second reason"]).toContain(applied);
+    for (const answer of rejected) expect(answer.reason).toBe(applied);
+  });
+
+  it("reports the reason of the rejection that was applied", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+
+    const answer = await think.rejectExecution(pending.executionId, "too much");
+    expect(answer).toMatchObject({ status: "rejected", reason: "too much" });
+  });
+
+  it("tells authorizeTurn what started the turn, and gives it the turn's signal", async () => {
+    const think = await agent();
+    await think.say("charge 5");
+    expect(await think.grantContext()).toEqual({
+      trigger: "rpc",
+      hasSignal: true
+    });
+  });
+
+  it("refuses an action whose permission the turn was not granted, without asking", async () => {
+    const think = await agent();
+    await think.grantForTest([]);
+    await think.say("charge 5");
+    expect(await think.pendingApprovals()).toEqual([]);
+    expect(await think.charged()).toBe(0);
+    expect(await think.toolOutputs()).toEqual([
+      expect.objectContaining({
+        error: expect.objectContaining({
+          name: "ActionAuthorizationError",
+          permissions: ["billing:charge"]
+        })
+      })
+    ]);
+  });
+
+  it("carries a released durable-pause forward: listed, and run once on approve", async () => {
+    const think = await agent();
+    const executionId = await think.seedReleasedPauseForTest(7);
+
+    const [pending] = await think.pendingApprovals();
+    expect(pending).toMatchObject({
+      executionId,
+      descriptor: { action: "pauseCharge", kind: "durable-pause" }
+    });
+    expect(await think.approveExecution(executionId)).toEqual({ charged: 7 });
+    expect(await think.charged()).toBe(1);
+    expect(await think.pendingApprovals()).toEqual([]);
+  });
+
+  it("carries a released durable-pause forward: a rejection runs nothing", async () => {
+    const think = await agent();
+    const executionId = await think.seedReleasedPauseForTest(7);
+
+    expect(await think.rejectExecution(executionId, "no")).toMatchObject({
+      status: "rejected",
+      executionId
+    });
+    expect(await think.charged()).toBe(0);
+    expect(await think.pendingApprovals()).toEqual([]);
+  });
+
+  it("lists permissions computed from the input, also after a restart", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.say("pause and charge 5");
+    const [before] = await think.pendingApprovals();
+    expect(before.descriptor.permissions).toEqual(["billing:charge:5"]);
+    await think.resetForTest().catch(() => {});
+    const [after] = await (await agent(name)).pendingApprovals();
+    expect(after.descriptor.permissions).toEqual(["billing:charge:5"]);
+  });
+
+  it("keeps the reply attachments an action recorded in its turn", async () => {
+    const think = await agent();
+    await think.say("send a receipt for 5");
+    expect(await think.attachmentsForTest()).toEqual([
+      { type: "receipt", amount: 5 }
+    ]);
+    expect(await think.attachmentsForTest("another-turn")).toEqual([]);
+  });
+});
+
+describe("Think: a lost connection to the model, through its turns", () => {
+  it("ends the turn when classifyChatError says fatal", async () => {
+    const stub = await agent();
+    await stub.classifyErrorsAsForTest("fatal");
+    await stub.loseConnectionsForTest(1);
+    const before = await stub.modelCallsForTest();
+    await stub.say("send a receipt");
+    expect((await stub.modelCallsForTest()) - before).toBe(1);
+    expect(await stub.toolStates()).toEqual([]);
+  });
+});
+
+describe("Think: actions that need a human, in a sub-agent", () => {
+  /** A Think that runs as a sub-agent of another. */
+  async function facet(): Promise<ActionsStub> {
+    const parent = await getAgentByName(
+      env.ThinkActionsAgent,
+      crypto.randomUUID()
+    );
+    return (await getSubAgentByName(
+      parent,
+      ThinkActionsAgent,
+      crypto.randomUUID()
+    )) as unknown as ActionsStub;
+  }
+
+  it("parks a durable-pause call, runs it once on approve, and replays a keyed one", async () => {
+    const think = await facet();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    await think.approveExecution(pending.executionId);
+    expect(await think.charged()).toBe(1);
+    expect(await think.approveExecution(pending.executionId)).toMatchObject({
+      status: "error"
+    });
+    expect(await think.charged()).toBe(1);
+
+    // Two approved calls with the same key: the second replays the first.
+    await think.say("keyed charge 5");
+    const [first] = await think.pendingApprovals();
+    await think.approveExecution(first.executionId);
+    expect(await think.charged()).toBe(2);
+    await think.say("keyed charge 5 again");
+    const [second] = await think.pendingApprovals();
+    expect(await think.approveExecution(second.executionId)).toEqual({
+      charged: 5
+    });
+    expect(await think.charged()).toBe(2);
+  });
+});

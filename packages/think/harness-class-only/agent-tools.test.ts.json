@@ -49,6 +49,24 @@
   },
   {
     "file": "agent-tools.test.ts",
+    "test": "Think agent tools > a run left open for recovery is settled aborted when its request is stopped (cancelChat)",
+    "reason": "reads the class's agent-tool run store (`_agentToolRuns.isLive`, `store.read`) and runs its detached chat recovery by hand (`runRecoveryWorkForTest`); the successor stalls the run's model, stops its request with `cancelChat` while its recovery waits in onChatRecovery, and asserts what an app sees: the run ends aborted with the error 'stopped', and the model is asked nothing more",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > ends a stalled run aborted when its request is stopped while it recovers (cancelChat), and asks the model nothing more"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > a run left open for recovery is settled aborted when its request is stopped (abortRequest)",
+    "reason": "reads the class's agent-tool run store (`_agentToolRuns.isLive`, `store.read`) and runs its detached chat recovery by hand (`runRecoveryWorkForTest`); the successor stalls the run's model, stops its request with `abortRequest` while its recovery waits in onChatRecovery, and asserts what an app sees: the run ends aborted with the error 'stopped', and the model is asked nothing more",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > ends a stalled run aborted when its request is stopped while it recovers (abortRequest), and asks the model nothing more"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
     "test": "Think agent tools > a run left open for recovery is settled aborted when its request is stopped (abortAllRequests)",
     "reason": "reads the class's agent-tool run store (`_agentToolRuns.isLive`, `store.read`) and runs its detached chat recovery by hand (`runRecoveryWorkForTest`); the successor stalls the run's model, stops every request while its recovery waits in onChatRecovery, and asserts what an app sees: the run ends aborted and the model is asked nothing more",
     "successor": {
@@ -225,6 +243,15 @@
     "successor": {
       "file": "upgrade-agent-tool-runs.test.ts",
       "test": "Think upgraded over an agent-tool run a release kept > settles a run the release was still running, for the parent that asks again (its turn kept as a task run)"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > a cancel of a run being recovered stops the requests on its row and nothing else",
+    "reason": "seeds a recovering row in the class's child stream store and a second turn, attempt and submission by hand, then reads their abort controllers; the successor stalls a real run so its recovery waits in onChatRecovery, sends another message that waits behind it, cancels the run with `cancelAgentToolRun`, and asserts what an app sees: the run ends aborted with its reason, the model is asked nothing more for it, and the other message is still answered",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > cancels a run while its recovery waits, and answers the message sent behind it"
     }
   }
 ]

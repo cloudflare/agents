@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { forgetSchemaVersion } from "../../lifecycle/durable-object-lifecycle";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { seedTaskRun, type TaskHarnessObject } from "../capabilities/tasks";
 
 const checkpointRows = (storage: DurableObjectStorage, runId: string) =>
@@ -488,8 +488,15 @@ describe("Tasks schema 4, started again", () => {
 describe("Tasks wake while an attempt runs past its dispatch", () => {
   it("keeps the alarm within 5 s while the attempt executes, so a reset is noticed (#2847)", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    // The attempt is held for the whole test, then let go, so nothing is
+    // left running when the file ends (a request still hung at teardown is
+    // cancelled by the runtime, whose log then outlives the test run).
+    let release!: () => void;
+    onTestFinished(() => release());
     await runInDurableObject(stub, async (instance: TaskHarnessObject) => {
-      instance.rememberingGate = new Promise(() => {});
+      instance.rememberingGate = new Promise((resolve) => {
+        release = () => resolve(undefined);
+      });
       await instance.tasks.run("remembering", undefined, {
         runId: "long",
         start: "alarm"
