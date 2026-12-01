@@ -11642,6 +11642,7 @@ export class ThinkToolsTestAgent extends Think {
         }),
         execute: async ({ message }, ctx): Promise<unknown> => {
           this._durablePauseExecCount++;
+          this._durablePauseRunRequestId = ctx.requestId;
           this._durablePauseSignalAbortedAtRun = ctx.signal.aborted;
           this.ctx.storage.kv.put(
             DURABLE_PAUSE_RUNS_KEY,
@@ -12302,6 +12303,13 @@ export class ThinkToolsTestAgent extends Think {
   /** Whether the action's signal was already aborted when it last ran. */
   async durablePauseSignalAbortedAtRunForTest(): Promise<boolean | null> {
     return this._durablePauseSignalAbortedAtRun;
+  }
+
+  private _durablePauseRunRequestId: string | null = null;
+
+  /** The request id the durable-pause action last ran with. */
+  async durablePauseRunRequestIdForTest(): Promise<string | null> {
+    return this._durablePauseRunRequestId;
   }
 
   async getDurablePauseExecCount(): Promise<number> {

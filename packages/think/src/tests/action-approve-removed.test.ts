@@ -98,4 +98,24 @@ describe("approving a durable pause whose action was removed", () => {
     expect(await agent.getDurablePauseExecCount()).toBe(1);
     expect(JSON.parse(await agent.replyAttachmentsJsonForTest())).toEqual([]);
   });
+
+  it("runs an approved pause with the request that parked it", async () => {
+    const agent = await getAgentByName(
+      env.ThinkToolsTestAgent,
+      `approve-request-${crypto.randomUUID()}`
+    );
+    await agent.useDurablePauseActionForTest();
+    await agent.testChat("call pauseAction");
+    const [pending] = (await agent.pendingApprovals()) as Array<{
+      executionId: string;
+      descriptor: { requestId: string };
+    }>;
+    expect(pending.descriptor.requestId).not.toBe("");
+
+    await agent.approveExecution(pending.executionId);
+    // As on Think: the action sees the parked request's id.
+    expect(await agent.durablePauseRunRequestIdForTest()).toBe(
+      pending.descriptor.requestId
+    );
+  });
 });

@@ -1031,7 +1031,8 @@ export class Think<
             );
           }
         },
-        storedReply: (message) => {
+        storedReply: (stored) => {
+          const message = this.#withPausedDescriptors(stored);
           const kept = withoutFinalAnswerParts(message);
           return kept === message ||
             kept.parts.some((part) => part.type !== "step-start")
@@ -2603,6 +2604,7 @@ export class Think<
         ...(risk !== undefined && { risk }),
         kind: "durable-pause"
       };
+      this.#pausedDescriptors.set(executionId, descriptor);
       await parkDecision(this.tasks, {
         id: executionId,
         input: {
@@ -2865,6 +2867,12 @@ export class Think<
         {
           ...host,
           parkDurablePause: undefined,
+          // As on Think: the approval is the authority now, so the call is
+          // not authorized again, and it runs with the request that parked
+          // it.
+          requestId: () =>
+            (input as { requestId?: string | null }).requestId ?? "",
+          authorizeAction: () => true,
           runLedgered: (args) =>
             host.runLedgered({
               ...args,
@@ -2923,6 +2931,45 @@ export class Think<
       }));
       await this.ctx.storage.sync();
     }
+    // No paused call names this execution in the stored transcript. Either
+    // an earlier report already wrote the outcome (a reset came before the
+    // run was deleted: the call now holds exactly this outcome), or the
+    // reply that parked it is still being written: the report waits for it.
+    // Only then is the call taken as gone (compacted) and noted.
+    const stored = await this.harness.session().messages();
+    if (
+      !stored.some(
+        (message) => executionToolCallIn(message, executionId, true) !== null
+      )
+    ) {
+      const written = stored.some((message) =>
+        message.parts.some((part) => {
+          const call = part as {
+            toolCallId?: unknown;
+            state?: unknown;
+            output?: unknown;
+          };
+          return (
+            call.toolCallId === input.toolCallId &&
+            call.state === "output-available" &&
+            stableStringify(call.output) === stableStringify(output)
+          );
+        })
+      );
+      if (written) {
+        this.#pausedDescriptors.delete(executionId);
+        this.tasks.deleteRun(runId);
+        return;
+      }
+      if (await this.harness.session().inFlight()) {
+        this.tasks.updateMetadata(runId, (metadata) => ({
+          ...metadata,
+          tries: tries - 1
+        }));
+        throw new Error(`Decision "${runId}" waits for its reply to be stored`);
+      }
+    }
+    this.#pausedDescriptors.delete(executionId);
     // Written over the paused output, the reply's waiting text dropped, and
     // the turn continued unless the verdict or a later message says not to.
     await this.#applyExecutionOutcome(executionId, output, verdict);
@@ -2978,6 +3025,36 @@ export class Think<
       this.tasks.deleteRun(record.runId);
     }
     await this.#sync();
+  }
+
+  /**
+   * The descriptor of each durable pause this isolate parked, until it is
+   * decided: the stored paused call carries it as `approvalDescriptor`, as
+   * on Think, beside the output the model reads.
+   */
+  readonly #pausedDescriptors = new Map<string, ActionApprovalDescriptor>();
+
+  /** A reply with each paused call this isolate parked described. */
+  #withPausedDescriptors(message: UIMessage): UIMessage {
+    if (this.#pausedDescriptors.size === 0) return message;
+    let changed = false;
+    const parts = message.parts.map((part) => {
+      const output = (part as { output?: unknown }).output as
+        | { status?: unknown; executionId?: unknown }
+        | null
+        | undefined;
+      const descriptor =
+        output?.status === "paused" && typeof output.executionId === "string"
+          ? this.#pausedDescriptors.get(output.executionId)
+          : undefined;
+      if (!descriptor) return part;
+      changed = true;
+      return {
+        ...part,
+        approvalDescriptor: descriptor
+      } as unknown as typeof part;
+    });
+    return changed ? { ...message, parts } : message;
   }
 
   /** A released decision's outcome, until its decide call reads it. */
