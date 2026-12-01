@@ -394,6 +394,69 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it.each([
+    ["starts", "cf_agent_stream_resuming"],
+    ["fails before it starts", "cf_agent_stream_resume_none"]
+  ] as const)(
+    "a resume while the host's reply stream is open and has sent nothing keeps the tab waiting until the reply %s",
+    async (how, then) => {
+      const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+      await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => (release = resolve));
+        let pulled!: () => void;
+        const reading = new Promise<void>((resolve) => (pulled = resolve));
+        // The turn's stream is open before the reply begins and holds
+        // nothing, as the harness-backed Think's is while its
+        // `beforeTurn` runs.
+        instance.host.respond = async (call) => {
+          await instance.streams.open(chatTurnStreamId(call.requestId), {
+            tag: call.requestId
+          });
+          return new ReadableStream({
+            async pull(controller) {
+              pulled();
+              await released;
+              if (how === "starts") {
+                controller.enqueue({ type: "text-start", id: "t1" } as never);
+                controller.enqueue({
+                  type: "text-delta",
+                  id: "t1",
+                  delta: "Hello"
+                } as never);
+                controller.enqueue({ type: "text-end", id: "t1" } as never);
+                controller.close();
+              } else {
+                controller.error(new Error("before the first chunk"));
+              }
+            }
+          });
+        };
+        const sent: Array<Record<string, unknown>> = [];
+        const waiting = recordingTab("tab-w", sent);
+        const done = instance.nextResult();
+        await chatDispatch(
+          instance.deps,
+          instance.lane,
+          tab,
+          chatRequest("r1", "Hi")
+        );
+        await reading;
+        await chatDispatch(
+          instance.deps,
+          instance.lane,
+          waiting,
+          JSON.stringify({ type: "cf_agent_stream_resume_request" })
+        );
+        expect(sent).toEqual([{ type: "cf_agent_stream_pending", id: "r1" }]);
+        release();
+        await done;
+        expect(sent[1]).toMatchObject({ type: then });
+      });
+    }
+  );
+
   it("a chat request without messages ends at once with the reason", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

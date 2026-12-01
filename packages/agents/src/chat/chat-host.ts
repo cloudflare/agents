@@ -2590,11 +2590,11 @@ export function chatTurnDefinition(
           Math.max(0, lastPauseFlush + PAUSE_FLUSH_MS - Date.now())
         );
       };
-      /** Store `chunk`; its seq goes on the frame the tabs get (#1951). */
       /** The seq of the first chunk this attempt stored. */
       let firstSeq: number | undefined;
       /** The seq of the last chunk this attempt stored. */
       let lastSeq: number | undefined;
+      /** Store `chunk`; its seq goes on the frame the tabs get (#1951). */
       const record = (chunk: UIMessageChunk): number => {
         const json = JSON.stringify(chunk);
         const bytes = utf8Length(json);

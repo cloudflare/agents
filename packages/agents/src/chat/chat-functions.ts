@@ -786,7 +786,7 @@ function waitsOnAnswer(message: UIMessage): boolean {
   });
 }
 
-/** The turn of `lane` that is running now, and whose stream is open, if any. */
+/** The turn of `lane` that is running now and has begun its reply, if any. */
 async function streamingTurn(
   deps: ChatDeps,
   lane: ChatLane
@@ -799,7 +799,15 @@ async function streamingTurn(
   });
   if (!running) return null;
   const status = await deps.streams.status(chatTurnStreamId(running.runId));
-  return status?.state === "streaming" ? running.runId : null;
+  if (status?.state !== "streaming") return null;
+  // Its stream is open from before the host is asked for the reply. Until
+  // the reply starts there is nothing to offer: the tab waits, and is
+  // offered the stream at its first chunk or told there is none (#1784).
+  const live = liveTurnsOf(deps.streams).get(deps.session ?? "");
+  return status.cursor > 0 ||
+    (live?.requestId === running.runId && live.replyId() !== undefined)
+    ? running.runId
+    : null;
 }
 
 /**
