@@ -2933,6 +2933,55 @@ describe("chatTurnDefinition", () => {
     });
   });
 
+  it("drops a cut-off tool call from the kept reply when the host's repair hook returns null", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Look it up" }]
+      } as never);
+      // The reply had some text, and a tool call whose input was still
+      // streaming when it was cut off.
+      const cut = await instance.streams.open(chatTurnStreamId("dp-1"), {
+        tag: "dp-1"
+      });
+      for (const chunk of [
+        { type: "start", messageId: "a1" },
+        { type: "text-start", id: "t" },
+        { type: "text-delta", id: "t", delta: "Looking." },
+        { type: "text-end", id: "t" },
+        { type: "tool-input-start", toolCallId: "s1", toolName: "lookup" },
+        { type: "tool-input-delta", toolCallId: "s1", inputTextDelta: '{"q' }
+      ]) {
+        cut.append(chunk as never);
+      }
+      const seen: string[] = [];
+      await definitionOf(instance, {
+        ...instance.host,
+        hooks: {
+          ...instance.host.hooks,
+          // A host that drops a call the model never finished writing.
+          repairInterruptedToolPart: (part) => {
+            seen.push(String((part as { state?: unknown }).state));
+            return (part as { state?: unknown }).state === "input-streaming"
+              ? null
+              : part;
+          }
+        }
+      })({ trigger: "submit-message" }, laterAttempt("dp-1", 2));
+      expect(seen).toContain("input-streaming");
+      const reply = (await session.getMessage("a1")) as unknown as {
+        parts: Array<{ type: string; toolCallId?: string }>;
+      };
+      // The text is kept; the call is gone, not stored as an error.
+      expect(reply.parts.some((p) => p.type === "text")).toBe(true);
+      expect(reply.parts.find((p) => p.toolCallId === "s1")).toBeUndefined();
+    });
+  });
+
   it("marks the first frame of a continuation that sent no start as a continuation", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

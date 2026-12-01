@@ -217,11 +217,13 @@ export interface ChatHooks {
    * Settle a tool part an interruption cut off. `tool.recovery` is the
    * tool's own setting when the host knows it: `"report"` (the default)
    * reports the call to the model as interrupted, `"rerun"` runs it again.
+   * `null` drops the part from the reply: a call the model had not finished
+   * writing, say, which a host does not keep.
    */
   repairInterruptedToolPart?(
     part: InterruptedToolPart,
     tool?: { recovery?: "report" | "rerun" }
-  ): InterruptedToolPart;
+  ): InterruptedToolPart | null;
 }
 
 /** The options a host gives the chat-turn definition. */
@@ -885,7 +887,7 @@ function repairCutOffTools(
   const answeredByClient = new Set(clientTools.map((tool) => tool.name));
   return {
     ...message,
-    parts: message.parts.map((part) => {
+    parts: message.parts.flatMap((part) => {
       // Text or reasoning the cut left mid-stream is finished as it is.
       if (
         (part.type === "text" || part.type === "reasoning") &&
@@ -907,8 +909,11 @@ function repairCutOffTools(
         return part;
       }
       const toolPart = part as InterruptedToolPart;
+      const own = hooks?.repairInterruptedToolPart?.(toolPart);
+      // The host drops the call: it is not part of the reply kept.
+      if (own === null) return [];
       return (
-        hooks?.repairInterruptedToolPart?.(toolPart) ??
+        own ??
         ({
           ...toolPart,
           state: "output-error",
@@ -2374,11 +2379,13 @@ export function chatTurnDefinition(
     const repaired = repairTranscriptBeforeTurn(before, {
       continuation: partial !== undefined,
       clientToolNames,
-      repairPart: (part) =>
-        (host.hooks?.repairInterruptedToolPart?.(
-          part as never
-        ) as UIMessage["parts"][number]) ??
-        interruptedToolPartAsError(part, { clientToolNames })
+      repairPart: (part) => {
+        const own = host.hooks?.repairInterruptedToolPart?.(part as never);
+        // `null` drops the call; no hook, or none of its own, errors it.
+        return own === undefined
+          ? interruptedToolPartAsError(part, { clientToolNames })
+          : (own as UIMessage["parts"][number] | null);
+      }
     });
     if (partial !== undefined && repaired.keptToolCallIds.length > 0) {
       // A continuation whose reply still waits on a client: its answer
