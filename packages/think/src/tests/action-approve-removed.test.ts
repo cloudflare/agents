@@ -79,4 +79,23 @@ describe("approving a durable pause whose action was removed", () => {
     expect(result.error ?? "").not.toMatch(/no longer registered/);
     expect(await agent.getDurablePauseExecCount()).toBe(1);
   });
+
+  it("keeps no attachment from a paused call approved after its action lost its gate", async () => {
+    const agent = await getAgentByName(
+      env.ThinkToolsTestAgent,
+      `approve-ungated-attach-${crypto.randomUUID()}`
+    );
+    await agent.useDurablePauseActionForTest({ attachReply: true });
+    await agent.testChat("call pauseAction");
+    const [pending] = (await agent.pendingApprovals()) as Array<{
+      executionId: string;
+    }>;
+    await agent.useDurablePauseActionForTest({
+      attachReply: true,
+      ungated: true
+    });
+    await agent.approveExecution(pending.executionId);
+    expect(await agent.getDurablePauseExecCount()).toBe(1);
+    expect(JSON.parse(await agent.replyAttachmentsJsonForTest())).toEqual([]);
+  });
 });

@@ -49,6 +49,11 @@ export interface ActionToolHost {
     attachment: unknown,
     actionName: string
   ): void;
+  /**
+   * Whether this call runs because a human approved it, after the turn that
+   * asked ended (a host without `parkDurablePause`).
+   */
+  ranAfterApproval?(toolCallId: string): Promise<boolean>;
   /** Run the action through the action ledger (claim, run once, record). */
   runLedgered(args: {
     toolName: string;
@@ -438,34 +443,14 @@ function actionToTool(
       }
     ): Promise<unknown> => {
       const requestId = host.requestId();
-      // A durable pause the host approves as a tool approval (ThinkHarness)
-      // runs here once approved. As on Think, a run that waited for its
-      // approval keeps no reply attachment: the turn that asked has ended.
-      // The approval predicate, pure by contract, says whether it waited;
-      // it is asked before the action's timeout starts, as Think runs an
-      // approved action with its whole timeout.
-      let waited: boolean;
-      try {
-        waited =
-          kind === "durable-pause" &&
-          !host.parkDurablePause &&
-          (typeof approval === "function"
-            ? await approval({
-                input,
-                ctx: {
-                  agent: host.agent,
-                  env: host.env(),
-                  requestId,
-                  toolCallId: options.toolCallId ?? "",
-                  messages: options.messages ?? [],
-                  signal: new AbortController().signal,
-                  attachReply: () => {}
-                }
-              })
-            : (approval ?? true));
-      } catch (error) {
-        return actionErrorEnvelope(error);
-      }
+      // A call the host ran only once a human approved it (ThinkHarness's
+      // durable pause): as on Think, it keeps no reply attachment, since the
+      // turn that asked has ended. The host says so from the call itself,
+      // whatever the action's configuration is now.
+      const waited =
+        !host.parkDurablePause && options.toolCallId !== undefined
+          ? ((await host.ranAfterApproval?.(options.toolCallId)) ?? false)
+          : false;
       const { signal, cleanup } = createActionAbortSignal(
         options.abortSignal,
         config.timeoutMs ?? DEFAULT_ACTION_TIMEOUT_MS
@@ -508,6 +493,9 @@ function actionToTool(
           onAbort = () => reject(abortError());
           signal.addEventListener("abort", onAbort, { once: true });
         });
+        // Raced only when the action runs: a call that parks, or fails its
+        // approval predicate, past its timeout leaves the rejection unread.
+        abortPromise.catch(() => {});
         const runAction = async () => {
           const output = await Promise.race([
             host.insideTurn

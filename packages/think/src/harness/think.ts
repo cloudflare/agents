@@ -2461,6 +2461,31 @@ export class Think<
     authorizeAction: (ctx) => this.authorizeAction(ctx),
     recordApprovalDescriptor: (toolCallId, descriptor) =>
       this.#actionDescriptors.set(toolCallId, descriptor),
+    // The stored call was a durable pause, approved before this run: the
+    // kind it was asked as (its stored tool metadata: an action whose
+    // approval is not an AI SDK approval gate), not what the action is now.
+    ranAfterApproval: async (toolCallId) => {
+      const messages = await this.harness.session().messages();
+      for (let at = messages.length - 1; at >= 0; at--) {
+        for (const part of messages[at].parts) {
+          const record = part as {
+            toolCallId?: unknown;
+            toolMetadata?: {
+              cfThinkAction?: unknown;
+              cfThinkActionApprovalConfigured?: unknown;
+            };
+            approval?: { approved?: unknown };
+          };
+          if (record.toolCallId !== toolCallId) continue;
+          return (
+            record.approval?.approved === true &&
+            record.toolMetadata?.cfThinkAction === true &&
+            record.toolMetadata.cfThinkActionApprovalConfigured === false
+          );
+        }
+      }
+      return false;
+    },
     recordReplyAttachment: (requestId, attachment, actionName) => {
       const attachmentType = this.#replyAttachments.record(
         requestId,
@@ -2545,7 +2570,7 @@ export class Think<
         // fresh isolate never compiled it): the stored call still names
         // its action through the descriptor it was asked with, so it stays
         // listed and its approval is answered, as on Think.
-        const stored = await this.#storedActionDescriptor(call.toolCallId);
+        const stored = await this.#storedActionDescriptor(call.approvalId);
         if (stored) {
           out.push({
             executionId: call.approvalId,
@@ -3030,20 +3055,25 @@ export class Think<
     }
   }
 
-  /** The descriptor a stored action call was asked with, newest first. */
+  /**
+   * The descriptor the waiting call with this approval id was asked with:
+   * only that call, still waiting, so an earlier call that reused the id is
+   * never read.
+   */
   async #storedActionDescriptor(
-    toolCallId: string
+    approvalId: string
   ): Promise<PendingApproval["descriptor"] | undefined> {
     const messages = await this.harness.session().messages();
     for (let at = messages.length - 1; at >= 0; at--) {
       for (const part of messages[at].parts) {
         const record = part as {
-          toolCallId?: unknown;
-          approval?: { descriptor?: { action?: unknown } };
+          state?: unknown;
+          approval?: { id?: unknown; descriptor?: { action?: unknown } };
         };
         if (
-          record.toolCallId === toolCallId &&
-          typeof record.approval?.descriptor?.action === "string"
+          record.state === "approval-requested" &&
+          record.approval?.id === approvalId &&
+          typeof record.approval.descriptor?.action === "string"
         ) {
           return record.approval
             .descriptor as unknown as PendingApproval["descriptor"];
