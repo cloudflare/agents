@@ -394,6 +394,39 @@ describe("Think: actions that need a human, through its turns", () => {
     }
   });
 
+  it("answers with both outcomes once two calls parked by one reply are approved", async () => {
+    const think = await agent();
+    await think.say("pause twice");
+    // Model calls are counted per isolate: count from here.
+    const before = await think.modelCallsForTest();
+    const pending = await think.pendingApprovals();
+    expect(pending).toHaveLength(2);
+    for (const approval of pending) {
+      await think.approveExecution(approval.executionId);
+    }
+    // The reply goes on to an answer the model wrote with both outcomes.
+    await vi.waitFor(
+      async () => {
+        const text = await think.lastText();
+        expect(text).toContain('{"charged":5}');
+        expect(text).toContain('{"charged":7}');
+        expect(await think.idleForTest()).toBe(true);
+      },
+      { timeout: 5000, interval: 20 }
+    );
+    expect(await think.pendingApprovals()).toEqual([]);
+    expect(await think.charged()).toBe(2);
+    expect(await think.toolStates()).toEqual([
+      "output-available",
+      "output-available"
+    ]);
+    // One call when the second approval joins the first's continuation,
+    // two when it arrives after that continuation began.
+    const calls = (await think.modelCallsForTest()) - before;
+    expect(calls).toBeGreaterThanOrEqual(1);
+    expect(calls).toBeLessThanOrEqual(2);
+  });
+
   it("writes nothing from an approval's continuation once every chat was stopped", async () => {
     const think = await agent();
     await think.say("pause and charge 5");

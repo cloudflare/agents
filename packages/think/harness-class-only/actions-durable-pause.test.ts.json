@@ -235,5 +235,14 @@
       "file": "actions-public.test.ts",
       "test": "Think: actions that need a human, through its turns > writes nothing from an approval's continuation once every chat was stopped"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "a resolved pause continues like any other result > records the message each coalesced approval answers on the queued continuation",
+    "reason": "feeds message ids to the class's connection-less continuation queue by hand (`queueConnectionlessContinuationsForTest`) and reads the ids it kept; the successor parks two calls in one reply through a real turn, approves both through the public method, and asserts what an app sees: both actions ran once, both calls hold their outcomes, and the reply goes on to an answer written with both. How many model calls that takes is one or two by the lead's ruling (01 Dec 19:50: the reply continues after each approval, and an approval that arrives while that continuation is pending joins it), so the test bounds it and does not pin the class's queue; not covered: approvals that answer two different messages",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > answers with both outcomes once two calls parked by one reply are approved"
+    }
   }
 ]

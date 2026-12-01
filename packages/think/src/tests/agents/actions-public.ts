@@ -154,6 +154,25 @@ function actionModel(): LanguageModel {
                   : prompt.includes("pause")
                     ? "pauseCharge"
                     : "charge";
+          // "pause twice": one step parks two calls.
+          if (
+            last.role === "user" &&
+            JSON.stringify(last).includes("pause twice")
+          ) {
+            for (const [id, amount] of [
+              ["twice-a", 5],
+              ["twice-b", 7]
+            ] as const) {
+              controller.enqueue({
+                type: "tool-call",
+                toolCallId: id,
+                toolName: "pauseCharge",
+                input: JSON.stringify({ amount })
+              });
+            }
+            finish(controller, "tool-calls");
+            return;
+          }
           // "ask the tab": the step also calls the tab's own tool.
           if (
             last.role === "user" &&
