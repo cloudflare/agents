@@ -293,7 +293,7 @@ describe("pi-ai: the endpoint follows the vendor's own base URL", () => {
     );
     const ai = createAI({ binding: asAi(binding) });
     await collectEvents(
-      ai.stream(ai(anthropicModel("claude-sonnet-4-5")), userContext("hi"))
+      ai.stream(ai(anthropicModel("claude-haiku-4-5")), userContext("hi"))
     );
     await collectEvents(
       ai.stream(ai(openaiModel("gpt-5-mini")), userContext("hi"))
@@ -399,7 +399,7 @@ describe("pi-ai: string legs and Workers AI knobs on vendor models", () => {
 
 describe("pi-ai: onResponse sees every response, failures included", () => {
   const wires = [
-    ["Anthropic Messages", anthropicModel("claude-sonnet-4-5")],
+    ["Anthropic Messages", anthropicModel("claude-haiku-4-5")],
     ["chat completions", groqModel("openai/gpt-oss-20b")],
     ["Responses", openaiModel("gpt-5-mini")]
   ] as const;
@@ -549,7 +549,7 @@ describe("pi-ai: onResponse sees every response, failures included", () => {
       )
     );
     const ai = createAI({ binding: asAi(binding) });
-    const model = ai(anthropicModel("claude-sonnet-4-5"), {
+    const model = ai(anthropicModel("claude-haiku-4-5"), {
       fallback: ["@cf/deepseek-ai/deepseek-v4.1-flash-1017"]
     });
     const { message } = await collectEvents(
