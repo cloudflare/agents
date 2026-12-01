@@ -2414,6 +2414,16 @@ describe("chat functions over a minimal host", () => {
         { type: "text-delta", id: "t2", delta: " more" }
       ]);
       expect(replayed.at(-1)).toMatchObject({ replayComplete: true });
+      // The stored reply itself comes first: a tab that loaded its
+      // messages before the kept part was stored has nothing to extend.
+      const list = sent.findIndex(
+        (frame) => frame.type === "cf_agent_chat_messages"
+      );
+      expect(list).toBeGreaterThanOrEqual(0);
+      expect(list).toBeLessThan(sent.indexOf(replayed[0]));
+      expect(sent[list].messages).toEqual(
+        await instance.sessions.session("s1").getHistory()
+      );
       release();
       await instance.resultFor(requestId);
     });
@@ -2648,6 +2658,52 @@ describe("chat functions over a minimal host", () => {
         replay: true,
         outcome: "completed"
       });
+    });
+  });
+
+  it("a new reader on a socket that already had a request's end replayed is offered it again and gets the end once more", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequest("r1", "Hi")
+      );
+      await instance.resultFor("r1");
+      const sent: Array<Record<string, unknown>> = [];
+      const back = recordingTab("tab-b", sent);
+      const ack = () =>
+        chatDispatch(
+          instance.deps,
+          instance.lane,
+          back,
+          JSON.stringify({ type: "cf_agent_stream_resume_ack", id: "r1" })
+        );
+      const ends = () =>
+        sent.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" && frame.done === true
+        );
+      await resumeChat(instance.deps, instance.lane, back, "p1", ["r1"]);
+      await ack();
+      expect(ends()).toHaveLength(1);
+      // A second acknowledgement of the same offer replays nothing.
+      await ack();
+      expect(ends()).toHaveLength(1);
+
+      // The chat mounts again on the same socket: a new probe. It is
+      // offered the request and acknowledges: the end must reach it, or
+      // its stream stays open for good.
+      await resumeChat(instance.deps, instance.lane, back, "p2", ["r1"]);
+      expect(sent.at(-1)).toEqual({
+        type: "cf_agent_stream_resuming",
+        id: "r1",
+        probeId: "p2"
+      });
+      await ack();
+      expect(ends()).toHaveLength(2);
     });
   });
 

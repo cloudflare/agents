@@ -2982,6 +2982,59 @@ describe("chatTurnDefinition", () => {
     });
   });
 
+  it("keeps no reply when the call the host's repair hook drops was all it held: the question is answered again", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Look it up" }]
+      } as never);
+      // The reply was cut off inside its first tool call's input.
+      const cut = await instance.streams.open(chatTurnStreamId("dp-2"), {
+        tag: "dp-2"
+      });
+      for (const chunk of [
+        { type: "start", messageId: "a1" },
+        { type: "tool-input-start", toolCallId: "s1", toolName: "lookup" },
+        { type: "tool-input-delta", toolCallId: "s1", inputTextDelta: '{"q' }
+      ]) {
+        cut.append(chunk as never);
+      }
+      const stored: number[] = [];
+      const upsert = session.upsertMessage.bind(session);
+      (session as { upsertMessage: typeof upsert }).upsertMessage = async (
+        message,
+        ...rest
+      ) => {
+        stored.push((message as { parts: unknown[] }).parts.length);
+        return upsert(message, ...rest);
+      };
+      await definitionOf(instance, {
+        ...instance.host,
+        hooks: {
+          ...instance.host.hooks,
+          repairInterruptedToolPart: (part) =>
+            (part as { state?: unknown }).state === "input-streaming"
+              ? null
+              : part
+        }
+      })(
+        { trigger: "submit-message", questionId: "u1" },
+        laterAttempt("dp-2", 2)
+      );
+      // No reply with nothing in it was stored on the way, and the model
+      // was asked the question, not to continue an empty reply.
+      expect(stored).not.toContain(0);
+      const call = instance.calls.at(-1);
+      expect(
+        (call?.messages ?? []).filter((m) => m.role === "assistant")
+      ).toEqual([]);
+    });
+  });
+
   it("ends the request as an error when the host's repair hook throws", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

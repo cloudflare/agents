@@ -891,6 +891,15 @@ export async function resumeChat(
       : lastChatTerminalError(deps.kv);
   if (ended && ended.outcome !== "recovering") {
     endOthers(ended.requestId);
+    // A probe is a new reader on the same socket (a chat that mounted
+    // again): its acknowledgement gets the end replayed, though the socket
+    // had it before. Without a probe the tab asked again itself, and one
+    // that already had the end is not offered it a second time.
+    const replayed = replayedIn(deps.streams);
+    if (replayed.get(connection.id) === ended.requestId) {
+      if (!probeId) return;
+      replayed.delete(connection.id);
+    }
     sendIfOpen(
       connection,
       JSON.stringify({
@@ -990,6 +999,16 @@ export async function replayTurn(
     extended || input?.trigger === "tool-answer" || input?.mode === "continue"
       ? { continuation: true, ...(replyId && { messageId: replyId }) }
       : {};
+  // Chunks of earlier attempts are left out: the tab gets the stored reply
+  // they became first, as a tab back after the turn ended does. One that
+  // loaded its messages before that reply was stored has nothing to extend.
+  if (extended && extended.from !== 0) {
+    const text = frameText({
+      type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
+      messages: await deps.sessions.session(deps.session ?? "").getHistory()
+    } as { type: string });
+    if (text !== undefined) sendIfOpen(connection, text);
+  }
   const stop = new AbortController();
   try {
     for await (const batch of deps.streams.readBatches(streamId, {

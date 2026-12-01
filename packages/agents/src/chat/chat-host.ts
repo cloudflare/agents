@@ -1963,10 +1963,16 @@ export function chatTurnDefinition(
         sanitized && settled
           ? sanitized.parts.length - settled.parts.length
           : 0;
-      if (settled && !replyIsRemovedAsEmpty(settled)) {
-        partial = repairCutOffTools(settled, host.hooks, run.clientTools ?? []);
+      // A call the host's repair hook drops may be all the reply held:
+      // then nothing is kept either, and its question is answered again.
+      const repaired =
+        settled && !replyIsRemovedAsEmpty(settled)
+          ? repairCutOffTools(settled, host.hooks, run.clientTools ?? [])
+          : undefined;
+      if (repaired && !replyIsRemovedAsEmpty(repaired)) {
+        partial = repaired;
         await session.upsertMessage(partial as never, placement);
-      } else if (removedReasoning > 0) {
+      } else if (removedReasoning > 0 || repaired) {
         // What it streamed is not part of the reply the next attempt writes.
         step.checkpoint.set(DISCARDED_CHECKPOINT, streamedCount);
       }
