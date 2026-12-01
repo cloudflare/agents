@@ -48,7 +48,10 @@ import {
   createToolsFromClientSchemas,
   type ClientToolSchema
 } from "../../chat/client-tools";
-import type { StreamChunkData } from "../../chat/message-builder";
+import {
+  isReplayChunk,
+  type StreamChunkData
+} from "../../chat/message-builder";
 import {
   chatRecoveryGaveUp,
   chatTurnDefinition,
@@ -231,6 +234,7 @@ const CHAT_STASH_CHECKPOINT = "chat:stash";
  * metadata.
  */
 const KEPT_REPLY_KEY = "think:kept-reply";
+
 /**
  * The session value (Sessions config) that records a session the harness
  * knows of: `{ parent?, createdAt }`. Not a `transcript:` key, so a reset
@@ -3514,6 +3518,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             }
             throw error;
           });
+          // The reply's parts as they stand before this call's chunks.
+          const held = [...(reply?.parts ?? [])];
           // An error the model streamed in band, if it sent one.
           let inBand: Error | undefined;
           const stallTimeoutMs =
@@ -3546,6 +3552,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 if (chunk.type === "error") inBand = new Error(chunk.errorText);
                 break;
               }
+              // A call the reply already held before this model call,
+              // sent again under its id (a provider replaying an earlier
+              // round trip, #1404), is not a new call: it is dropped, so
+              // the call it repeats keeps its state and its outcome.
+              if (isReplayChunk(held, chunk as StreamChunkData)) continue;
               chunks.push(chunk);
               live.hideReasoning = model.hideReasoning;
               if (model.hideReasoning && chunk.type.startsWith("reasoning")) {

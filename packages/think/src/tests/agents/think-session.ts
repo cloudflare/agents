@@ -11070,7 +11070,9 @@ function createDurablePauseMockModel(
   /** Call the action twice in the parking step (`dp1`, `dp2`). */
   twoCalls = false,
   /** Awaited before the text written while the call waits is streamed. */
-  beforePendingText?: () => Promise<void>
+  beforePendingText?: () => Promise<void>,
+  /** The continuation after an outcome calls the action again as `dp1`. */
+  reuseIdInContinuation = false
 ): LanguageModel {
   let callCount = 0;
   return {
@@ -11121,6 +11123,27 @@ function createDurablePauseMockModel(
       const stream = new ReadableStream({
         start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
+          const continuingOutcome =
+            reuseIdInContinuation &&
+            hasToolResult &&
+            !pausePending &&
+            toolMessages.length === 1;
+          if (continuingOutcome) {
+            // The model calls the action again, reusing the call id.
+            controller.enqueue({
+              type: "tool-call",
+              toolCallId: "dp1",
+              toolName: "pauseAction",
+              input: JSON.stringify({ message: "again" })
+            });
+            controller.enqueue({
+              type: "finish",
+              finishReason: v3FinishReason("tool-calls"),
+              usage: v3Usage(10, 5)
+            });
+            controller.close();
+            return;
+          }
           if (!hasToolResult && callCount === 1 && userAskedToPause) {
             controller.enqueue({
               type: "tool-input-start",
@@ -11594,7 +11617,8 @@ export class ThinkToolsTestAgent extends Think {
               this._pendingReplyHeld = true;
               await this._pendingReplyHold?.promise;
             }
-          : undefined
+          : undefined,
+        this._durablePauseReuseId
       );
     }
     if (this._repairToolCalls) {
@@ -12487,8 +12511,11 @@ export class ThinkToolsTestAgent extends Think {
     attachReply?: boolean;
     /** The same name, as an action that asks no one (`kind: "server"`). */
     ungated?: boolean;
+    /** The outcome's continuation calls the action again under `dp1`. */
+    reuseIdInContinuation?: boolean;
   }): Promise<void> {
     this._useDurablePauseAction = true;
+    this._durablePauseReuseId = options?.reuseIdInContinuation ?? false;
     this._durablePauseUngated = options?.ungated ?? false;
     this._durablePauseApproval = options?.approval;
     this._durablePauseIdempotencyKey = options?.idempotencyKey ?? null;
@@ -12512,6 +12539,7 @@ export class ThinkToolsTestAgent extends Think {
 
   private _durablePauseSignalAbortedAtRun: boolean | null = null;
   private _durablePauseUngated = false;
+  private _durablePauseReuseId = false;
 
   /** Whether the action's signal was already aborted when it last ran. */
   async durablePauseSignalAbortedAtRunForTest(): Promise<boolean | null> {
