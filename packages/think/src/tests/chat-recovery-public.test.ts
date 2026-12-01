@@ -304,6 +304,52 @@ describe("chat recovery, through public behaviour", () => {
       }
     });
 
+    it("tells the tab the configured terminalMessage, not the stall's own error, once its attempts are spent", async () => {
+      const room = `recover-stall-exhausted-ws-${crypto.randomUUID()}`;
+      const agent = await getAgentByName(env.ThinkTestAgent, room);
+      await agent.armStallUntilGivenUpForTest(
+        2,
+        "We could not finish this reply. Please try again."
+      );
+      const { ws, ask } = await tab(room);
+      // The frame that tells the tab the turn was given up: an error end.
+      // (The class ends the stalled request cleanly first, and sends this
+      // when its recovery gives up.)
+      const givenUp = new Promise<{ body?: string }>((resolve) => {
+        ws.addEventListener("message", (event) => {
+          const frame = JSON.parse(String(event.data)) as {
+            type?: string;
+            done?: boolean;
+            error?: boolean;
+            body?: string;
+          };
+          if (
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.done &&
+            frame.error
+          ) {
+            resolve(frame);
+          }
+        });
+      });
+      try {
+        void ask({
+          messages: [
+            {
+              id: crypto.randomUUID(),
+              role: "user",
+              parts: [{ type: "text", text: "hello" }]
+            }
+          ]
+        });
+        expect((await givenUp).body).toBe(
+          "We could not finish this reply. Please try again."
+        );
+      } finally {
+        ws.close();
+      }
+    }, 30_000);
+
     it("tells the tab the stream's error when onChatRecovery declines to continue a stalled reply", async () => {
       const room = `recover-stall-decline-ws-${crypto.randomUUID()}`;
       const agent = await getAgentByName(env.ThinkTestAgent, room);
