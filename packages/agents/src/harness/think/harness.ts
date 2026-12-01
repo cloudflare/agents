@@ -80,6 +80,7 @@ import {
   iterateWithStallWatchdog
 } from "../../chat/stall-watchdog";
 import { continuationWaitsOnClient } from "../../chat/before-turn";
+import { replyIsRemovedAsEmpty } from "../../chat/repair-transcript";
 import { StreamAccumulator } from "../../chat/stream-accumulator";
 import {
   truncateOlderMessages,
@@ -3252,7 +3253,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       case "reply": {
         // A new reply after the latest message, whoever wrote it: Think's
         // continueLastTurn() writes a new assistant message, not an append.
-        const latest = await handle.getLatestLeaf();
+        let latest = await handle.getLatestLeaf();
+        // As on Think: a stored reply that holds nothing (an older release
+        // stored one when a cut fell in the reasoning) is removed, and its
+        // question is answered in a new reply.
+        if (input.continuation && latest && replyIsRemovedAsEmpty(latest)) {
+          await handle.deleteMessages([latest.id]);
+          latest = await handle.getLatestLeaf();
+        }
         if (!latest) {
           unanswered = "not_found";
           break;
