@@ -463,5 +463,41 @@
     "test": "Think durable submissions > records a turn's result without an output its metadata has no room for",
     "reason": "calls the class's private `_recordSubmissionTurnResult` on a seeded `running` row (`recordLargeTurnOutputForTest`) and reads back the progress record it keeps in its Tasks metadata (`tasks.peek(...).metadata[PROGRESS_KEY]`): how the class keeps room for its own progress bookkeeping, which no app reads",
     "mechanicsOnly": true
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > moves a legacy submission whose metadata or output a run cannot hold, dropping only what does not fit",
+    "reason": "seeds the retired table (think@0.24.0's `cf_think_submissions`) and runs the class's start-up step by hand (`recoverSubmissionsForTest` -> `_recoverSubmissionsOnStart`); it also reads an output from the class's Tasks record (`submissionResultForTest` -> `tasks.peek`), which no public API reads. The successor seeds the same rows and carries them by a real restart",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > the retired table's rows, carried by a real restart > drops only the metadata field a run cannot hold"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > moves an open legacy submission with metadata near the limit, and it still runs",
+    "reason": "seeds the retired table (think@0.24.0's `cf_think_submissions`) and runs the class's start-up step by hand (`recoverSubmissionsForTest` -> `_recoverSubmissionsOnStart`); it drains the class's inbox by hand (`drainSubmissionsForTest`). The successor seeds the same rows and carries them by a real restart",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > the retired table's rows, carried by a real restart > runs an open row with metadata near the limit"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > moves legacy metadata that used Think's progress key, and keeps a finished one's fields whole",
+    "reason": "seeds the retired table (think@0.24.0's `cf_think_submissions`) and runs the class's start-up step by hand (`recoverSubmissionsForTest` -> `_recoverSubmissionsOnStart`). The successor seeds the same rows and carries them by a real restart",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > the retired table's rows, carried by a real restart > drops metadata under Think's progress key, and keeps a finished row's fields whole"
+    }
+  },
+  {
+    "file": "submissions.test.ts",
+    "test": "Think durable submissions > moves submissions from the retired table into the inbox, and runs the open ones",
+    "reason": "seeds the retired table (think@0.24.0's `cf_think_submissions`) and runs the class's start-up step by hand (`recoverSubmissionsForTest` -> `_recoverSubmissionsOnStart`); it drains the class's inbox by hand and runs the start-up step twice. The successor seeds the same rows and carries them by a real restart",
+    "successor": {
+      "file": "submissions.test.ts",
+      "test": "Think durable submissions > the retired table's rows, carried by a real restart > keeps the settled rows, runs the open ones, fails a broken one, and moves nothing twice"
+    }
   }
 ]
