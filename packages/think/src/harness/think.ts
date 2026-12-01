@@ -2465,26 +2465,34 @@ export class Think<
     // kind it was asked as (its stored tool metadata: an action whose
     // approval is not an AI SDK approval gate), not what the action is now.
     ranAfterApproval: async (toolCallId) => {
-      const messages = await this.harness.session().messages();
-      for (let at = messages.length - 1; at >= 0; at--) {
-        for (const part of messages[at].parts) {
-          const record = part as {
-            toolCallId?: unknown;
-            toolMetadata?: {
-              cfThinkAction?: unknown;
-              cfThinkActionApprovalConfigured?: unknown;
-            };
-            approval?: { approved?: unknown };
+      // Only the latest stored reply can hold the call this run answers: the
+      // run continues it. One message is read, not the transcript, and a
+      // call there counts only while it waits for this run (approved, no
+      // output yet): a new call that reused an older call's id is not
+      // stored yet, and the older call already has its output.
+      const leaf = (await (await this.#rootHandle()).getLatestLeaf()) as
+        | { role?: string; parts?: unknown[] }
+        | null
+        | undefined;
+      if (leaf?.role !== "assistant") return false;
+      return (leaf.parts ?? []).some((part) => {
+        const record = part as {
+          toolCallId?: unknown;
+          state?: unknown;
+          toolMetadata?: {
+            cfThinkAction?: unknown;
+            cfThinkActionApprovalConfigured?: unknown;
           };
-          if (record.toolCallId !== toolCallId) continue;
-          return (
-            record.approval?.approved === true &&
-            record.toolMetadata?.cfThinkAction === true &&
-            record.toolMetadata.cfThinkActionApprovalConfigured === false
-          );
-        }
-      }
-      return false;
+          approval?: { approved?: unknown };
+        };
+        return (
+          record.toolCallId === toolCallId &&
+          record.state === "approval-responded" &&
+          record.approval?.approved === true &&
+          record.toolMetadata?.cfThinkAction === true &&
+          record.toolMetadata.cfThinkActionApprovalConfigured === false
+        );
+      });
     },
     recordReplyAttachment: (requestId, attachment, actionName) => {
       const attachmentType = this.#replyAttachments.record(
