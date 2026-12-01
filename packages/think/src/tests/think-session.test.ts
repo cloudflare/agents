@@ -5628,6 +5628,146 @@ describe("Think — onChatRecovery", () => {
     expect(await agent.getPendingChatTerminalForTest()).toBeNull();
   });
 
+  // The recovering status is for a recovery that waits. A restart during
+  // the wait leaves the stored status; once the retry streams in the new
+  // isolate, a tab that connects is offered the stream and not told it is
+  // recovering, as on Think.
+  it("stops telling a connecting tab the turn is recovering once a retry that waited through a restart streams (#1620)", async () => {
+    const room = `recovering-through-restart-${crypto.randomUUID()}`;
+    type Agent = {
+      keepAcrossResetsForTest(options: {
+        chunks: string[];
+        delayMs: number;
+        config: { maxAttempts?: number };
+      }): Promise<void>;
+      armClassifiedErrorForTest(options: {
+        classification: "rate_limit";
+        inStream: boolean;
+        providerError: {
+          statusCode: number;
+          responseHeaders: Record<string, string>;
+        };
+      }): Promise<void>;
+      resetIsolateForTest(): Promise<void>;
+    };
+    const agent = async () =>
+      (await getAgentByName(env.ThinkTestAgent, room)) as unknown as Agent;
+    // After the restart every model call streams slowly; before it, the
+    // first call is rate limited and asked to wait 2 s.
+    await (
+      await agent()
+    ).keepAcrossResetsForTest({
+      chunks: Array.from({ length: 30 }, (_, k) => `r${k} `),
+      delayMs: 150,
+      config: { maxAttempts: 5 }
+    });
+    await (
+      await agent()
+    ).armClassifiedErrorForTest({
+      classification: "rate_limit",
+      inStream: false,
+      providerError: {
+        statusCode: 429,
+        responseHeaders: { "retry-after": "2" }
+      }
+    });
+    const scheduled: string[] = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.name === room && event.type === "chat:recovery:scheduled") {
+        scheduled.push(event.type);
+      }
+    });
+    type Frame = {
+      type?: string;
+      id?: string;
+      body?: string;
+      replay?: boolean;
+      recovering?: boolean;
+    };
+    /** A tab that takes an offered stream; its frames, and live deltas. */
+    async function openTab() {
+      const ws = await connectThinkTestAgentWS(room);
+      const tab = { ws, frames: [] as Frame[], live: 0 };
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as Frame;
+        tab.frames.push(frame);
+        if (frame.type === "cf_agent_stream_resuming") {
+          ws.send(
+            JSON.stringify({ type: "cf_agent_stream_resume_ack", id: frame.id })
+          );
+        }
+        if (frame.body?.includes('"text-delta"') && frame.replay !== true) {
+          tab.live++;
+        }
+      });
+      return tab;
+    }
+    try {
+      const first = await openTab();
+      first.ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: crypto.randomUUID(),
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: crypto.randomUUID(),
+                  role: "user",
+                  parts: [{ type: "text", text: "count" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      // The retry waits: the status is stored. The isolate restarts.
+      await vi.waitFor(() => expect(scheduled).toHaveLength(1), {
+        timeout: 10_000,
+        interval: 10
+      });
+      await (await agent()).resetIsolateForTest().catch(() => undefined);
+      first.ws.close();
+
+      // A returning tab follows the retry once it streams, live.
+      const back = await openTab();
+      back.ws.send(JSON.stringify({ type: "cf_agent_stream_resume_request" }));
+      await vi.waitFor(() => expect(back.live).toBeGreaterThanOrEqual(1), {
+        timeout: 30_000,
+        interval: 20
+      });
+
+      // A tab that connects now: every frame up to its resume answer.
+      const late = await openTab();
+      late.ws.send(JSON.stringify({ type: "cf_agent_stream_resume_request" }));
+      await vi.waitFor(
+        () =>
+          expect(
+            late.frames.some(
+              (frame) =>
+                frame.type === "cf_agent_stream_resuming" ||
+                frame.type === "cf_agent_stream_resume_none"
+            )
+          ).toBe(true),
+        { timeout: 10_000, interval: 20 }
+      );
+      expect(late.frames.map((frame) => frame.type)).toContain(
+        "cf_agent_stream_resuming"
+      );
+      expect(late.frames).not.toContainEqual(
+        expect.objectContaining({
+          type: "cf_agent_chat_recovering",
+          recovering: true
+        })
+      );
+      back.ws.close();
+      late.ws.close();
+    } finally {
+      unsubscribe();
+    }
+  }, 60_000);
+
   it("tells a tab that connects while a retry waits that the turn is recovering, and a later tab nothing once it ended (#1620)", async () => {
     const room = `recovering-public-${crypto.randomUUID()}`;
     const agent = await getAgentByName(env.ThinkTestAgent, room);

@@ -1246,6 +1246,9 @@ export class Think<
         },
         onChunk: ({ chunk, operationId }) => {
           this.#streamed.add(operationId);
+          // It sends: a tab that connects now is offered the stream, not
+          // told it is recovering.
+          this.#recoveryAttempts.add(operationId);
           this.#noteLiveCall(operationId, chunk);
           // The AI SDK's stream part, which Think gives its extensions and
           // `onChunk` alike.
@@ -3494,6 +3497,11 @@ export class Think<
     // outcome is then recorded in place and nothing is continued, as on
     // Think (the model reads it with the transcript at its next turn).
     let movedOn = false;
+    // Whether the reply, with the outcome in place, already ends in the
+    // model's answer: as on Think, it is then not continued (a later step
+    // answered other tools and wrote the answer); the next turn reads the
+    // outcome.
+    let answered = false;
     for (let at = messages.length - 1; at >= 0 && !written; at--) {
       const message = messages[at];
       const toolCallId = executionToolCallIn(message, executionId, true);
@@ -3501,10 +3509,6 @@ export class Think<
       movedOn = at !== messages.length - 1;
       const repaused =
         (output as { status?: unknown } | null)?.status === "paused";
-      await receipt?.keep({
-        messageId: message.id,
-        continues: !repaused && verdict.autoContinue !== false && !movedOn
-      });
       // The call names the execution it resolves: written in the same
       // update as the outcome, so a replayed report knows it was written.
       const withOutcome = message.parts.map((part) =>
@@ -3516,15 +3520,24 @@ export class Think<
             } as unknown as UIMessage["parts"][number])
           : part
       );
-      await handle.updateMessage({
-        ...message,
-        // One that paused again still waits, as the text after it says.
-        parts: repaused
-          ? withOutcome
-          : withoutTrailingStepStart(
-              dropGenerationAfterToolCall(withOutcome, toolCallId)
-            )
-      } as never);
+      // One that paused again still waits, as the text after it says.
+      const parts = repaused
+        ? withOutcome
+        : withoutTrailingStepStart(
+            dropGenerationAfterToolCall(withOutcome, toolCallId)
+          );
+      // Decided on the reply as it will be stored, and before the receipt:
+      // a report a reset replays after the write makes the same choice.
+      answered =
+        !repaused &&
+        !movedOn &&
+        transcriptEndsInAnswer([{ role: message.role, parts }]);
+      await receipt?.keep({
+        messageId: message.id,
+        continues:
+          !repaused && verdict.autoContinue !== false && !movedOn && !answered
+      });
+      await handle.updateMessage({ ...message, parts } as never);
       written = true;
       await this.#sync();
       if (repaused) return;
@@ -3586,13 +3599,7 @@ export class Think<
       });
       return;
     }
-    // As on Think: a reply that already went on to the model's answer after
-    // the paused call (its later steps answered other tools, then it wrote
-    // its answer) is not continued; the next turn reads the outcome.
-    if (
-      written &&
-      transcriptEndsInAnswer(await this.harness.session().messages())
-    ) {
+    if (answered) {
       (
         this._emit as unknown as (
           type: string,
@@ -5833,7 +5840,13 @@ export class Think<
 
   /** The operations this isolate marked recovering, until their terminal. */
   readonly #recovering = new Set<string>();
-  /** Of those, the ones whose recovered attempt runs (and so sends). */
+  /**
+   * The turns that have sent a chunk since their recovery was last
+   * scheduled (or since they started): while one sends, the recovering
+   * status is not replayed to a tab that connects. Kept by what the turn
+   * sends, not by recovery events, so it holds in an isolate that did not
+   * schedule the recovery itself.
+   */
   readonly #recoveryAttempts = new Set<string>();
 
   /** Clear the recovering status of an operation that ended (#1620). */
@@ -6906,12 +6919,6 @@ export class Think<
           }).catch((error) =>
             console.error("[Think] The recovering status was not set", error)
           );
-        } else if (
-          type === "chat:recovery:attempt" &&
-          this.#recovering.has(String(payload.requestId))
-        ) {
-          // The scheduled recovery's attempt runs now: it sends.
-          this.#recoveryAttempts.add(String(payload.requestId));
         } else if (
           type === "chat:recovery:completed" ||
           type === "chat:recovery:skipped" ||

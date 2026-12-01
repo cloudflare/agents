@@ -8342,8 +8342,24 @@ export class ThinkTestAgent extends Think {
     const slow = this.ctx.storage.kv.get<{ chunks: string[]; delayMs: number }>(
       SLOW_MODEL_KEY
     );
-    if (slow)
-      return createDelayedMultiChunkMockModel(slow.chunks, slow.delayMs);
+    if (slow) {
+      const slowModel = createDelayedMultiChunkMockModel(
+        slow.chunks,
+        slow.delayMs
+      );
+      // An armed classified error (in memory) fails this isolate's first
+      // call; after a reset the slow model answers.
+      const armed = this._classifiedErrorForTest;
+      return armed
+        ? failingModelForTest(slowModel, armed, () => {
+            armed.calls++;
+            armed.times?.push(Date.now());
+            if (armed.failures <= 0) return false;
+            armed.failures--;
+            return true;
+          })
+        : slowModel;
+    }
     // A lasting stall that makes progress: each call writes new text, in
     // enough chunks that some land in the stream log before the stall.
     if (this._progressingForTest) this._progressCallsForTest++;
