@@ -8680,6 +8680,123 @@ describe("Think — onChatRecovery", () => {
     expect(await agent.getTurnCallCount()).toBe(0);
   });
 
+  // Public successor of the test below: a server tool settles, the text
+  // streams, a reset; then no attempt makes progress until the turn is
+  // given up. Run on the harness-backed Think only: in this in-process
+  // runner the Think class neither gives the turn up nor keeps the text
+  // through these resets, though on a deployment it does both (verify,
+  // RUNTIME-FACTS.md: main's class gives up after 2 resets, the tool's
+  // result once, the streamed text kept; root and sub-agent).
+  it.skipIf(classThink)(
+    "keeps a server tool's settled result and the streamed text when the turn is given up after a reset (#1631)",
+    async () => {
+      const room = `exhaust-settled-${crypto.randomUUID()}`;
+      type Agent = {
+        runServerToolThenAnswerSlowlyForTest(): Promise<void>;
+        hangFromNowForTest(config: {
+          maxAttempts?: number;
+          maxInterruptedAttempts?: number;
+          noProgressTimeoutMs?: number;
+        }): Promise<void>;
+        modelConnectingForTest(): Promise<boolean>;
+        resetIsolateForTest(): Promise<void>;
+        getMessages(): Promise<UIMessage[]>;
+      };
+      const agent = async () =>
+        (await getAgentByName(env.ThinkTestAgent, room)) as unknown as Agent;
+      await (await agent()).runServerToolThenAnswerSlowlyForTest();
+      const exhausted: string[] = [];
+      const unsubscribe = subscribe("chat", (event) => {
+        if (event.name === room && event.type === "chat:recovery:exhausted") {
+          exhausted.push(event.type);
+        }
+      });
+      try {
+        const ws = await connectThinkTestAgentWS(room);
+        let deltas = 0;
+        ws.addEventListener("message", (event) => {
+          const frame = JSON.parse(String(event.data)) as { body?: string };
+          if (frame.body?.includes('"text-delta"')) deltas++;
+        });
+        ws.send(
+          JSON.stringify({
+            type: "cf_agent_use_chat_request",
+            id: crypto.randomUUID(),
+            init: {
+              method: "POST",
+              body: JSON.stringify({
+                messages: [
+                  {
+                    id: crypto.randomUUID(),
+                    role: "user",
+                    parts: [{ type: "text", text: "calculate, then explain" }]
+                  }
+                ]
+              })
+            }
+          })
+        );
+        // The tool ran and its result is in; the answer streams; a reset.
+        await vi.waitFor(() => expect(deltas).toBeGreaterThanOrEqual(2), {
+          timeout: 10_000,
+          interval: 20
+        });
+        await (
+          await agent()
+        ).hangFromNowForTest({
+          maxAttempts: 50,
+          maxInterruptedAttempts: 50,
+          noProgressTimeoutMs: 300
+        });
+        await (await agent()).resetIsolateForTest().catch(() => undefined);
+        ws.close();
+
+        // Each attempt waits on the provider, with no progress, and is cut
+        // off again, until the no-progress window gives the turn up.
+        const deadline = Date.now() + 15_000;
+        while (exhausted.length === 0 && Date.now() < deadline) {
+          await vi.waitFor(
+            async () =>
+              expect(
+                exhausted.length > 0 ||
+                  (await (await agent()).modelConnectingForTest())
+              ).toBe(true),
+            { timeout: 15_000, interval: 20 }
+          );
+          if (exhausted.length > 0) break;
+          await (await agent()).resetIsolateForTest().catch(() => undefined);
+        }
+        expect(exhausted.length).toBeGreaterThan(0);
+
+        const parts = (await (await agent()).getMessages())
+          .filter((message) => message.role === "assistant")
+          .flatMap((message) => message.parts) as Array<{
+          type: string;
+          state?: string;
+          output?: unknown;
+          text?: string;
+        }>;
+        // The settled call and its result stay, once, with the text that
+        // had streamed: nothing is left for the model to run again.
+        expect(parts.filter((part) => part.type === "tool-calc")).toEqual([
+          expect.objectContaining({
+            state: "output-available",
+            output: { result: 42 }
+          })
+        ]);
+        expect(
+          parts
+            .filter((part) => part.type === "text")
+            .map((part) => part.text ?? "")
+            .join("").length
+        ).toBeGreaterThan(0);
+      } finally {
+        unsubscribe();
+      }
+    },
+    60_000
+  );
+
   it("persists the settled partial when the recovery budget is exhausted (#1631)", async () => {
     const agent = await freshRecoveryAgent("exhaust-preserves-partial");
     // maxAttempts: 1 so a seeded attempt at the cap exhausts on the next wake.

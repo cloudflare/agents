@@ -5430,6 +5430,19 @@ export class ThinkTestAgent extends Think {
     this.chatRecovery = config;
   }
 
+  /**
+   * From now on, across resets: no model call answers (the server-tool
+   * model set before is dropped), and `chatRecovery` is `config`.
+   */
+  async hangFromNowForTest(config: {
+    maxAttempts?: number;
+    maxInterruptedAttempts?: number;
+    noProgressTimeoutMs?: number;
+  }): Promise<void> {
+    this.ctx.storage.kv.delete(SERVER_TOOL_THEN_SLOW_KEY);
+    await this.hangAcrossResetsForTest(config);
+  }
+
   /** From now on, across resets: no model call answers, and `config`. */
   async hangAcrossResetsForTest(config: {
     maxAttempts?: number;

@@ -1534,5 +1534,14 @@
       "file": "think-session.test.ts",
       "test": "Think — chatRecovery > ends a submission whose reply was stored before a reset completed, and does not answer it again"
     }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > persists the settled partial when the recovery budget is exhausted (#1631)",
+    "reason": "seeds the class's stream table with a partial (text and a completed tool call) and an incident at its cap, and runs the class's fiber recovery by hand (`insertInterruptedStream`, `triggerFiberRecovery`). Its public form is the successor: a server tool settles, the text streams, a real reset, then resets while no attempt makes progress until the turn is given up; the stored reply keeps the tool's result once and the streamed text. The successor runs on the harness-backed Think only (`it.skipIf(classThink)`): in the in-process runner the Think class neither gives the turn up nor keeps the text through those resets, while on a deployment main's class does both (verify, RUNTIME-FACTS.md: given up after 2 resets, the tool once, the text kept, root and sub-agent), so the two Thinks agree where it counts",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatRecovery > keeps a server tool's settled result and the streamed text when the turn is given up after a reset (#1631)"
+    }
   }
 ]
