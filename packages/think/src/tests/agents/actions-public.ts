@@ -121,6 +121,14 @@ function actionModel(): LanguageModel {
                 delta: "The receipt went out."
               });
               controller.enqueue({ type: "text-end", id: "r" });
+              // "check first": the answer also carries a file.
+              if (prompt.includes("check first")) {
+                controller.enqueue({
+                  type: "file",
+                  mediaType: "text/plain",
+                  data: { type: "data", data: "NDI=" }
+                });
+              }
               finish(controller, "stop");
               return;
             }
@@ -146,6 +154,19 @@ function actionModel(): LanguageModel {
                   : prompt.includes("pause")
                     ? "pauseCharge"
                     : "charge";
+          // "check first": the step says something before its call.
+          if (
+            last.role === "user" &&
+            JSON.stringify(last).includes("check first")
+          ) {
+            controller.enqueue({ type: "text-start", id: "c" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "c",
+              delta: "Checking first."
+            });
+            controller.enqueue({ type: "text-end", id: "c" });
+          }
           // "big" asks for an amount the approval predicate parks.
           controller.enqueue({
             type: "tool-call",

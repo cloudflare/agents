@@ -592,6 +592,46 @@ describe("Think: what the model wrote while a durable pause waited (#2054)", () 
     expect(await think.charged()).toBe(0);
   });
 
+  it("keeps what the model wrote before the call and the later step's tool and file, and drops only what it wrote while the call waited", async () => {
+    const think = await agent();
+    await think.say("check first, then pause and charge 5 with a receipt");
+    const [pending] = await think.pendingApprovals();
+    await think.approveExecution(pending.executionId);
+    await vi.waitFor(
+      async () =>
+        expect(await think.textAfterCallForTest("call-1")).not.toContain(
+          "Once approved, it runs."
+        ),
+      { timeout: 5000, interval: 20 }
+    );
+    const owner = (await think.messagesForTest()).find((message) =>
+      message.parts.some(
+        (part) => "toolCallId" in part && part.toolCallId === "call-1"
+      )
+    );
+    const parts = owner?.parts ?? [];
+    const callAt = parts.findIndex(
+      (part) => "toolCallId" in part && part.toolCallId === "call-1"
+    );
+    expect(
+      parts
+        .slice(0, callAt)
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+    ).toEqual(["Checking first."]);
+    expect(
+      parts
+        .slice(callAt + 1)
+        .some((part) => "toolCallId" in part && part.toolCallId === "receipt-1")
+    ).toBe(true);
+    expect(parts.slice(callAt + 1).some((part) => part.type === "file")).toBe(
+      true
+    );
+    expect(await think.textAfterCallForTest("call-1")).toContain(
+      "The receipt went out."
+    );
+    expect(await think.toolOutputs()).toContainEqual({ charged: 5 });
+  });
+
   it("drops what the model wrote while the call waited, and keeps a later step that answered another tool", async () => {
     const think = await agent();
     await think.say("pause and charge 5 with a receipt");
