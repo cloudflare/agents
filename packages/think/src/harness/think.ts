@@ -234,6 +234,7 @@ import {
   admittedSubmissionMetadata,
   SKIPPED_BY_RESET,
   SUBMISSION_MESSAGES_INVALID,
+  SUBMISSION_PROGRESS_KEY,
   cancelReason,
   legacySubmissionAppMetadata,
   isTerminalSubmissionStatus,
@@ -467,6 +468,10 @@ type ThinkOperationInspection = NonNullable<
 function submissionInspection(
   status: ThinkOperationInspection
 ): ThinkSubmissionInspection {
+  // The metadata the app gave, without what Think keeps beside it.
+  const { [SUBMISSION_PROGRESS_KEY]: _progress, ...app } =
+    status.metadata ?? {};
+  const metadata = Object.keys(app).length > 0 ? app : undefined;
   return {
     submissionId: status.operationId,
     requestId: status.operationId,
@@ -477,7 +482,7 @@ function submissionInspection(
     ...(status.idempotencyKey !== undefined && {
       idempotencyKey: status.idempotencyKey
     }),
-    ...(status.metadata !== undefined && { metadata: status.metadata }),
+    ...(metadata !== undefined && { metadata }),
     // A cancel's own reason, as on Think; else how the operation ended. A
     // turn that was interrupted and not recovered is reported in Think's
     // words.
@@ -5255,15 +5260,28 @@ export class Think<
         idempotencyKey: inspection.idempotencyKey
       });
     }
-    // The workflow that submitted it is told first, as on Think. A repeated
-    // terminal report joins the delivery while it is open.
+    // The workflow that submitted it is told first, as on Think, and once
+    // per submission: a repeated terminal report (a reset cut the app's
+    // hook below short) must not queue an event the workflow already got.
     if (isTerminalSubmissionStatus(inspection.status)) {
       const final =
         this.#finalAnswer?.operationId === status.operationId
           ? this.#finalAnswer
           : undefined;
       if (final) this.#finalAnswer = undefined;
-      sendWorkflowNotification(this.tasks, inspection, final?.output?.value);
+      const told = (
+        status.metadata?.[SUBMISSION_PROGRESS_KEY] as
+          | { workflowNotified?: boolean }
+          | undefined
+      )?.workflowNotified;
+      if (
+        told !== true &&
+        sendWorkflowNotification(this.tasks, inspection, final?.output?.value)
+      ) {
+        this.tasks.patchMetadata(submissionId, SUBMISSION_PROGRESS_KEY, {
+          workflowNotified: true
+        });
+      }
     }
     this._emit("submission:status", {
       submissionId,
