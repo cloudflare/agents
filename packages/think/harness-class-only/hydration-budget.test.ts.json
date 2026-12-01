@@ -7,12 +7,6 @@
   },
   {
     "file": "hydration-budget.test.ts",
-    "test": "hydrationByteBudget — windowed hydration (#1710) > re-windows after a batch of short messages outgrows the allowance",
-    "reason": "a re-hydration count per request, which nothing exposes: the start span reports only the start's hydration",
-    "mechanicsOnly": true
-  },
-  {
-    "file": "hydration-budget.test.ts",
     "test": "hydrationByteBudget — windowed hydration (#1710) > applies a tool result to a row the hydration window no longer holds",
     "reason": "the class's private tool update (`_applyToolUpdateToMessages`) and its cache's coverage flag (`_cfTranscript.coversActivePath`)",
     "successor": {

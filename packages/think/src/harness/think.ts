@@ -3230,7 +3230,7 @@ export class Think<
       }
       this.tasks.deleteRun(record.runId);
     }
-    await this.#sync();
+    await this.#refresh();
   }
 
   /**
@@ -3584,7 +3584,7 @@ export class Think<
       });
       await handle.updateMessage({ ...message, parts } as never);
       written = true;
-      await this.#sync();
+      await this.#refresh();
       if (repaused) return;
     }
     // A replay after the write: the call names this execution, and the
@@ -3788,7 +3788,7 @@ export class Think<
     // before this point leaves the call pending with its descriptor.
     this.#actionDescriptors.delete(pending.descriptor.toolCallId);
     const result = await session.wait(receipt.operationId);
-    await this.#sync();
+    await this.#refresh();
     // A decision the harness did not apply leaves the call waiting: that
     // alone is an error. A follow-up reply that failed after the action
     // ran is not.
@@ -4461,7 +4461,7 @@ export class Think<
     // As on Think: a turn stopped before it starts builds and stores nothing.
     const cut = await this.#cutOffByStop(options?.signal);
     if (cut) return cutOffBeforeStart(cut);
-    await this.#sync();
+    await this.#refresh();
     const resolved =
       typeof messages === "function" ? await messages(this.messages) : messages;
     const known = new Set(this.messages.map((message) => message.id));
@@ -4493,7 +4493,7 @@ export class Think<
     } finally {
       this.#clearing--;
     }
-    await this.#sync();
+    await this.#refresh();
   }
 
   /** Clears so far, and the count each running operation started under. */
@@ -4513,7 +4513,7 @@ export class Think<
   ): Promise<SaveMessagesResult> {
     this.#assertNotInsideTurn("programmatic");
     // As on Think: with no assistant message to continue, nothing runs.
-    await this.#sync();
+    await this.#refresh();
     if (this.#transcript.messages.at(-1)?.role !== "assistant") {
       return {
         requestId: "",
@@ -4549,7 +4549,7 @@ export class Think<
     try {
       if (signal?.aborted) stop();
       const result = await session.wait(operationId);
-      await this.#sync();
+      await this.#refresh();
       return saveResult(result);
     } finally {
       signal?.removeEventListener("abort", stop);
@@ -4563,7 +4563,7 @@ export class Think<
       | ((current: UIMessage[]) => UIMessage[] | Promise<UIMessage[]>),
     options?: AddMessagesOptions
   ): Promise<void> {
-    await this.#sync();
+    await this.#refresh();
     const resolved =
       typeof messages === "function" ? await messages(this.messages) : messages;
     const handle = await this.#rootHandle();
@@ -4587,7 +4587,7 @@ export class Think<
       }
       parentId = message.id;
     }
-    await this.#sync();
+    await this.#refresh();
   }
 
   /**
@@ -4791,7 +4791,7 @@ export class Think<
     ).appendMessage(message as unknown as SessionMessage, {
       parentId
     });
-    await this.#sync();
+    await this.#refresh();
     return message;
   }
 
@@ -4802,7 +4802,7 @@ export class Think<
     await (
       await this.#rootHandle()
     ).updateMessage(message as unknown as SessionMessage);
-    await this.#sync();
+    await this.#refresh();
     return message;
   }
 
@@ -4862,7 +4862,7 @@ export class Think<
       }
       if (stored) return undefined;
     }
-    await this.#sync();
+    await this.#refresh();
     const user = [...this.#transcript.messages]
       .reverse()
       .find((message) => message.role === "user");
@@ -5045,7 +5045,7 @@ export class Think<
       });
       try {
         if ((await session.pending()).length === 0) {
-          await this.#sync();
+          await this.#refresh();
           if (!this.hasPendingInteraction()) return true;
         }
         if (deadline === null) {
@@ -5163,7 +5163,7 @@ export class Think<
       const settled = result.requestId
         ? await this.harness.session().wait(result.requestId)
         : undefined;
-      await this.#sync();
+      await this.#refresh();
       // As in Think: the reply only for a turn the override says completed;
       // the structured output whatever it says.
       const message =
@@ -5218,7 +5218,7 @@ export class Think<
       { once: true }
     );
     const result = await session.wait(receipt.operationId);
-    await this.#sync();
+    await this.#refresh();
     const message =
       result.status === "done" && result.messageId !== undefined
         ? this.#transcript.messages.find((m) => m.id === result.messageId)
@@ -5671,7 +5671,7 @@ export class Think<
       this.#overflowed.delete(operationId);
       this.harness.lendTools(session, operationId, undefined);
     }
-    await this.#sync();
+    await this.#refresh();
   }
 
   async cancelSubmission(
@@ -6939,6 +6939,16 @@ export class Think<
     await this.#transcript.sync();
   }
 
+  /**
+   * Bring the view up to date at a boundary, as Think does: the session's
+   * change feed patches it after every write, so storage is read again
+   * only when the view cannot answer (not hydrated, marked stale, or a
+   * window that has grown past its allowance).
+   */
+  async #refresh(): Promise<void> {
+    await this.#transcript.refreshIfNeeded();
+  }
+
   /** The host side of the shared chat dispatch: storage, sockets, events. */
   #chatHostDeps() {
     return {
@@ -7501,7 +7511,7 @@ export class Think<
           error: abortText(options.signal.reason) ?? "cancelled"
         };
       }
-      await this.#sync();
+      await this.#refresh();
       this.#turns.set(turnId, { trigger: "agent-tool" });
       // The run is a server turn on the chat's lane under its own id.
       await startAgentToolTurn(
