@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import type { UIMessage } from "ai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Think } from "../think";
 
 /** Whether this run is the class Think (not the harness-backed one). */
@@ -32,6 +32,13 @@ describe("an approved durable pause whose continuation reuses its call id", () =
 
     expect(await agent.approveExecution(pending.executionId)).toBe(
       "paused-exec: hello"
+    );
+    // The outcome's continuation starts after approveExecution returns.
+    // Wait for its model calls (the reused call's step and the answer after
+    // it; two were made before the approval), then for the writes after.
+    await vi.waitFor(
+      async () => expect(await agent.getDurablePauseModelCallCount()).toBe(4),
+      { timeout: 10_000, interval: 20 }
     );
     expect(await agent.waitUntilStableForTest()).toBe(true);
 
