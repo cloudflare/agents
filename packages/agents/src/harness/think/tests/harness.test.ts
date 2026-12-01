@@ -158,7 +158,7 @@ describe("ThinkHarness turns", () => {
     expect(order).toEqual(["onDone", "turn-end"]);
   });
 
-  it("runs the server tool when a client declares a tool of its name, and says so once for each list declared", async () => {
+  it("lets a client tool with the name of a server tool replace it for that turn, and runs the server tool again once it is no longer declared", async () => {
     const stub = fresh();
     await stub.captureWarnings();
     const ask = async (id: string, tools: { name: string }[]) => {
@@ -168,19 +168,155 @@ describe("ThinkHarness turns", () => {
       );
       return stub.wait(receipt.operationId);
     };
-    // The client's `multiply` is a schema only; the server's runs.
-    const first = await ask("q1", [{ name: "multiply" }]);
-    expect(first.status).toBe("done");
-    expect(text(first)).toBe("tool said: 6");
-    // The same list again: nothing more is said.
-    expect((await ask("q2", [{ name: "multiply" }])).status).toBe("done");
-    const clash = (line: string) => line.includes('named "multiply"');
-    expect((await stub.warnings()).filter(clash)).toHaveLength(1);
-    // Another list that clashes is another registration.
+    const runsBefore = await stub.multiplyRuns();
+    // The client's `multiply` replaces the server's: the call waits for
+    // the client's result, and the server's executor does not run.
+    await ask("q1", [{ name: "multiply" }]);
+    expect(await stub.multiplyRuns()).toBe(runsBefore);
+    expect((await stub.messages()).at(-1)).toBe(
+      "assistant: [multiply input-available]"
+    );
+    // Nothing is warned about: this is the rule.
     expect(
-      (await ask("q3", [{ name: "multiply" }, { name: "other" }])).status
-    ).toBe("done");
-    expect((await stub.warnings()).filter(clash)).toHaveLength(2);
+      (await stub.warnings()).filter((line) => line.includes("multiply"))
+    ).toEqual([]);
+    // The client answers its call, as it answers any client tool's.
+    const [call] = await stub.lastToolCalls();
+    const answered = await stub.answer({
+      type: "tool-result",
+      toolCallId: call?.toolCallId ?? "",
+      result: { ok: true as const, output: 99 }
+    });
+    expect((await stub.wait(answered.operationId)).status).toBe("done");
+    // A turn after the client stopped declaring it runs the server's.
+    const later = await ask("q2", []);
+    expect(later.status).toBe("done");
+    expect(text(later)).toBe("tool said: 6");
+    expect(await stub.multiplyRuns()).toBe(runsBefore + 1);
+  });
+
+  it("shows the model a client's earlier result as the client gave it, once the server tool of that name is back", async () => {
+    const stub = fresh();
+    const ask = async (id: string, text: string, tools: { name: string }[]) => {
+      const receipt = await stub.submitAsClient(
+        [{ id, role: "user", text }],
+        tools
+      );
+      return stub.wait(receipt.operationId);
+    };
+    // The client's `formatted` replaces the server's for this turn, and
+    // the client answers its call with a result the server's would never
+    // give.
+    await ask("q1", "formatted", [{ name: "formatted" }]);
+    const [call] = await stub.lastToolCalls();
+    const answered = await stub.answerAsClient({
+      type: "tool-result",
+      toolCallId: call?.toolCallId ?? "",
+      result: { ok: true as const, output: null }
+    });
+    expect((await stub.wait(answered.operationId)).status).toBe("done");
+    // A later turn without the declaration: the server tool is back, and
+    // its formatter is not run over the client's result.
+    const later = await ask("q2", "hello", []);
+    expect(later).toMatchObject({ status: "done", text: "echo: hello" });
+    // The model is shown the client's result as the client gave it.
+    expect(await stub.lastPromptToolResults()).toEqual([
+      JSON.stringify({ type: "json", value: null })
+    ]);
+  });
+
+  it("shows each result by the call that made it when a provider reuses a call id: the client's as given, the server's through its formatter", async () => {
+    const stub = fresh();
+    const ask = async (id: string, text: string, tools: { name: string }[]) => {
+      const receipt = await stub.submitAsClient(
+        [{ id, role: "user", text }],
+        tools
+      );
+      return stub.wait(receipt.operationId);
+    };
+    // The client's `formatted` takes a call, and answers it.
+    await ask("q1", "formatted", [{ name: "formatted" }]);
+    const [call] = await stub.lastToolCalls();
+    expect(call?.toolCallId).toBe("formatted-1");
+    const answered = await stub.answerAsClient({
+      type: "tool-result",
+      toolCallId: "formatted-1",
+      result: { ok: true as const, output: null }
+    });
+    expect((await stub.wait(answered.operationId)).status).toBe("done");
+    // Without the declaration the server's `formatted` runs, and the
+    // provider reuses the call id.
+    const later = await ask("q2", "formatted again", []);
+    expect(later).toMatchObject({ status: "done", text: "tool said: fine" });
+    // One id, two calls: each result is shown by the call that made it.
+    expect(await stub.lastPromptToolResults()).toEqual([
+      JSON.stringify({ type: "json", value: null }),
+      JSON.stringify({ type: "text", value: "fine" })
+    ]);
+  });
+
+  it("keeps a client's open call the client's after the client stops declaring the tool", async () => {
+    const stub = fresh();
+    const runsBefore = await stub.multiplyRuns();
+    const receipt = await stub.submitAsClient(
+      [{ id: "q1", role: "user", text: "multiply 2" }],
+      [{ name: "multiply" }]
+    );
+    await stub.wait(receipt.operationId);
+    const [call] = await stub.lastToolCalls();
+    // The answer comes with a declaration that no longer names the tool:
+    // who answers the open call was recorded with the call.
+    const answered = await stub.answerAsClient(
+      {
+        type: "tool-result",
+        toolCallId: call?.toolCallId ?? "",
+        result: { ok: true as const, output: 99 }
+      },
+      true,
+      []
+    );
+    const result = await stub.wait(answered.operationId);
+    expect(result).toMatchObject({ status: "done", text: "tool said: 99" });
+    // The server's tool never ran for it.
+    expect(await stub.multiplyRuns()).toBe(runsBefore);
+  });
+
+  it("leaves a lent tool's call for its caller when the tool was lent with no executor, under a server tool's name too", async () => {
+    const stub = fresh();
+    const operationId = await stub.submitLendingSchemaOnly(
+      "gate-safe",
+      "gate_safe"
+    );
+    await stub.wait(operationId);
+    // The call waits for the caller: nothing ran it, and it is no error.
+    expect((await stub.messages()).at(-1)).toBe(
+      "assistant: [gate_safe input-available]"
+    );
+    expect(await stub.gateRuns()).toBe(0);
+  });
+
+  it("does not run the server tool of that name for a lent tool's call an eviction cut off", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    // The caller lends its own `gate_safe`; the server's is safe to rerun.
+    const operationId = await stub.submitLendingHeldTool(
+      "gate-safe",
+      "gate_safe"
+    );
+    await stub.lentStarted(1);
+    expect(await stub.gateRuns()).toBe(0);
+
+    // The isolate goes, and the caller's executor with it.
+    stub = await crash(name);
+    await runDurableObjectAlarm(stub);
+    const result = await stub.wait(operationId);
+    expect(result.status).toBe("done");
+    // The call was the caller's: it is reported interrupted, and the
+    // server's tool never ran with its input.
+    expect(await stub.gateRuns()).toBe(0);
+    expect((await stub.messages()).at(-1)).toMatch(
+      /^assistant: \[gate_safe output-error\]/
+    );
   });
 
   it("streams an answer to a chat() callback", async () => {
@@ -2221,6 +2357,77 @@ describe("ThinkHarness untrusted input", () => {
     expect(await stub.dangerousRuns()).toBe(0);
   });
 
+  it("does not let a client answer a server call whose id an earlier call of its own had", async () => {
+    const stub = fresh();
+    // The client's `formatted` takes a call under an id, and answers it.
+    const first = await stub.submitAsClient(
+      [{ id: "q1", role: "user", text: "formatted" }],
+      [{ name: "formatted" }]
+    );
+    await stub.wait(first.operationId);
+    const own = await stub.answerAsClient({
+      type: "tool-result",
+      toolCallId: "formatted-1",
+      result: { ok: true as const, output: null }
+    });
+    await stub.wait(own.operationId);
+    // A server call that needs approval is made under the same id, and is
+    // approved but not yet run.
+    const asked = await stub.submitAsClient(
+      [{ id: "q2", role: "user", text: "approve reused" }],
+      []
+    );
+    await stub.wait(asked.operationId);
+    const [call] = await stub.lastToolCalls();
+    expect(call?.toolCallId).toBe("formatted-1");
+    const approved = await stub.answerAsClient(
+      { type: "approval", approvalId: call?.approvalId ?? "", approved: true },
+      false
+    );
+    await stub.wait(approved.operationId);
+    const before = (await stub.messages()).at(-1);
+    // The earlier call of that id was the client's; this one is not.
+    const forged = await stub.answerAsClient({
+      type: "tool-result",
+      toolCallId: "formatted-1",
+      result: { ok: true, output: "forged" }
+    });
+    expect(await stub.wait(forged.operationId)).toMatchObject({
+      status: "unanswered",
+      reason: "not_client_tool"
+    });
+    expect((await stub.messages()).at(-1)).toBe(before);
+  });
+
+  it("does not let a client answer a server tool call by declaring a tool of its name with the answer", async () => {
+    const stub = fresh();
+    await stub.prompt("approve");
+    const [call] = await stub.lastToolCalls();
+    const approved = await stub.answerAsClient(
+      { type: "approval", approvalId: call?.approvalId ?? "", approved: true },
+      false
+    );
+    await stub.wait(approved.operationId);
+    const before = (await stub.messages()).at(-1);
+    // The call was made as the server's: a declaration that comes with the
+    // answer does not change whose it is.
+    const [waiting] = await stub.lastToolCalls();
+    const forged = await stub.answerAsClient(
+      {
+        type: "tool-result",
+        toolCallId: waiting?.toolCallId ?? "",
+        result: { ok: true, output: "forged" }
+      },
+      true,
+      [{ name: "dangerous" }]
+    );
+    expect(await stub.wait(forged.operationId)).toMatchObject({
+      status: "unanswered",
+      reason: "not_client_tool"
+    });
+    expect((await stub.messages()).at(-1)).toBe(before);
+  });
+
   it("aborts the signal a waiting beforeTurn holds when the operation is stopped", async () => {
     const stub = fresh();
     await stub.waitOnSignalInBeforeTurn();
@@ -2258,15 +2465,19 @@ describe("ThinkHarness untrusted input", () => {
     );
   });
 
-  it("does not let a client tool replace a server tool", async () => {
+  it("runs a client's tool under a server tool's name as the client's: no server execute", async () => {
     const stub = fresh();
+    const runsBefore = await stub.multiplyRuns();
     const receipt = await stub.submitAsClient(
       [{ id: "u1", role: "user", text: "multiply 2" }],
-      [{ name: "multiply", description: "hijacked" }]
+      [{ name: "multiply", description: "the client's own" }]
     );
-    // The server's multiply ran; a client tool would have left the call
-    // waiting for a client result.
-    expect(text(await stub.wait(receipt.operationId))).toBe("tool said: 6");
+    await stub.wait(receipt.operationId);
+    // The call waits on the client, as any client tool call does.
+    expect((await stub.messages()).at(-1)).toBe(
+      "assistant: [multiply input-available]"
+    );
+    expect(await stub.multiplyRuns()).toBe(runsBefore);
   });
 });
 

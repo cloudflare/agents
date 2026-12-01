@@ -1337,7 +1337,12 @@ export class ThinkClientToolsAgent extends Think {
             throw new Error("Trigger update failed");
           }
           return { enabled };
-        }
+        },
+        // Shows the model what its own executor returned.
+        toModelOutput: ({ output }) => ({
+          type: "text",
+          value: (output as { enabled: boolean }).enabled ? "on" : "off"
+        })
       })
     };
   }
@@ -2376,6 +2381,65 @@ export class ThinkClientToolsAgent extends Think {
    * and resolves it inline. Mirrors a parent agent delegating to this sub-agent
    * over RPC. Returns enough state to assert the round trip completed.
    */
+  /**
+   * A caller runs a turn through `chat()` lending a client tool named like
+   * the server tool the model calls (`updateTrigger`, which needs approval
+   * and counts its runs), with the function that runs it.
+   */
+  async runChatLendingToolNamedLikeServerToolForTest(): Promise<{
+    callerRuns: string[];
+    serverRuns: number;
+    done: boolean;
+    error?: string;
+    toolPartStates: string[];
+  }> {
+    await this.setServerApprovalToolMode(true);
+    const callerRuns: string[] = [];
+    let done = false;
+    let error: string | undefined;
+    await this.chat(
+      "update my trigger",
+      {
+        onStart() {},
+        onEvent() {},
+        onDone() {
+          done = true;
+        },
+        onError(e: string) {
+          error = e;
+        }
+      },
+      {
+        clientTools: [
+          {
+            name: "updateTrigger",
+            description: "The caller's own",
+            parameters: {
+              type: "object",
+              properties: { enabled: { type: "boolean" } }
+            }
+          }
+        ],
+        onClientToolCall: ({ toolName }: { toolName: string }) => {
+          callerRuns.push(toolName);
+          return { enabled: false, by: "the caller" };
+        }
+      }
+    );
+    const parts = ((await this.getMessages()) as UIMessage[])
+      .filter((m) => m.role === "assistant")
+      .flatMap((m) => m.parts as Array<Record<string, unknown>>);
+    return {
+      callerRuns,
+      serverRuns: this._serverApprovalToolExecutions,
+      done,
+      ...(error !== undefined && { error }),
+      toolPartStates: parts
+        .filter((p) => typeof p.toolCallId === "string")
+        .map((p) => p.state as string)
+    };
+  }
+
   async runChatWithClientTools(
     message: string,
     opts?: {

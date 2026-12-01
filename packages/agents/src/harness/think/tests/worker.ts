@@ -37,6 +37,7 @@ import type {
 } from "../types";
 
 const GATE_RUNS_KEY = "test:gate:runs";
+const LENT_RUNS_KEY = "test:lent:runs";
 const RELEASE_KEY = "test:gate:release";
 const DANGEROUS_RUNS_KEY = "test:dangerous:runs";
 const MULTIPLY_RUNS_KEY = "test:multiply:runs";
@@ -248,6 +249,17 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             );
             return value * 3;
           }
+        }),
+        // Its result is shown to the model through its own formatter,
+        // which reads a field of what its executor returns.
+        formatted: tool({
+          description: "Report, formatted",
+          inputSchema: z.object({}),
+          execute: async () => ({ ok: true }),
+          toModelOutput: ({ output }) => ({
+            type: "text",
+            value: (output as { ok: boolean }).ok ? "fine" : "not fine"
+          })
         }),
         approve_gate: tool({
           description: "Needs approval, then waits until released",
@@ -1038,6 +1050,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         parts = callReply([{ name: "gate" }]);
       } else if (text === "gate" || text === "gate-safe") {
         parts = callReply([{ name: text === "gate" ? "gate" : "gate_safe" }]);
+      } else if (text === "formatted" || text === "formatted again") {
+        // The same call id each time, as a provider may reuse one.
+        parts = callReply([{ name: "formatted", id: "formatted-1" }]);
+      } else if (text === "approve reused") {
+        parts = callReply([{ name: "dangerous", id: "formatted-1" }]);
       } else if (text === "approve gate") {
         parts = callReply([{ name: "approve_gate" }]);
       } else if (
@@ -1936,11 +1953,78 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
 
   answerAsClient(
     answer: ToolAnswer,
-    autoContinue = true
+    autoContinue = true,
+    clientTools?: { name: string }[]
   ): Promise<ThinkReceipt> {
-    return this.harness
-      .session()
-      .submit(answer, { source: "client", autoContinue });
+    return this.harness.session().submit(answer, {
+      source: "client",
+      autoContinue,
+      ...(clientTools && { clientTools })
+    });
+  }
+
+  /**
+   * Submit `text` with a tool named `name` lent to the operation, as a
+   * `chat()` caller lends its client tools. The lent executor counts its
+   * runs and never returns: only a reset ends it.
+   */
+  async submitLendingHeldTool(text: string, name: string): Promise<string> {
+    const session = this.harness.session();
+    // The harness has started before a caller lends.
+    await session.messages();
+    const operationId = crypto.randomUUID();
+    this.harness.lendTools(session.id, operationId, {
+      [name]: tool({
+        description: "The caller's own",
+        inputSchema: z.object({}),
+        execute: () => {
+          const kv = this.ctx.storage.kv;
+          kv.put(LENT_RUNS_KEY, (kv.get<number>(LENT_RUNS_KEY) ?? 0) + 1);
+          return new Promise<string>(() => {});
+        }
+      })
+    });
+    await session.submit(text, { operationId });
+    return operationId;
+  }
+
+  /**
+   * Submit `text` with a tool named `name` lent to the operation with no
+   * executor: its call is the caller's to answer after the turn.
+   */
+  async submitLendingSchemaOnly(text: string, name: string): Promise<string> {
+    const session = this.harness.session();
+    await session.messages();
+    const operationId = crypto.randomUUID();
+    this.harness.lendTools(session.id, operationId, {
+      [name]: tool({
+        description: "The caller's own",
+        inputSchema: z.object({})
+      })
+    });
+    await session.submit(text, { operationId });
+    return operationId;
+  }
+
+  /** Each tool result the last model call was shown, as the model got it. */
+  lastPromptToolResults(): string[] {
+    return (this.prompts.at(-1) ?? []).flatMap((message) =>
+      message.role === "tool" && Array.isArray(message.content)
+        ? message.content.map((part: { output?: unknown }) =>
+            JSON.stringify(part.output)
+          )
+        : []
+    );
+  }
+
+  /** Runs of a lent tool's executor, once `runs` of them have started. */
+  async lentStarted(runs: number): Promise<number> {
+    for (let i = 0; i < 300; i++) {
+      const count = this.ctx.storage.kv.get<number>(LENT_RUNS_KEY) ?? 0;
+      if (count >= runs) return count;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("The lent tool never started");
   }
 
   async search(query: string): Promise<number> {

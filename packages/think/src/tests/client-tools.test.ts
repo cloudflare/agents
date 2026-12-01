@@ -3,7 +3,12 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getAgentByName } from "agents";
 import { subscribe } from "agents/observability";
 import type { UIMessage } from "ai";
-import type { ChatResponseResult } from "../think";
+import { Think, type ChatResponseResult } from "../think";
+
+/** Whether this run is the class Think (not the harness-backed one). */
+const classThink = !String(
+  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
+).includes("not supported by the harness-backed Think");
 
 const MSG_CHAT_REQUEST = "cf_agent_use_chat_request";
 const MSG_CHAT_RESPONSE = "cf_agent_use_chat_response";
@@ -522,6 +527,112 @@ describe("Think — tool result application", () => {
 
     await closeWS(ws);
   });
+
+  it("lets a tab's tool with the name of a server tool replace it for that turn: the tab's tool is called, the server's is not, and its approval policy does not apply", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    // The model calls `updateTrigger`: a server tool that needs approval
+    // and counts its runs.
+    await agent.setServerApprovalToolMode(true);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+
+    const callOf = async () =>
+      ((await agent.getMessages()) as UIMessage[])
+        .flatMap((message) => message.parts)
+        .filter(
+          (part) =>
+            "toolCallId" in part &&
+            (part as { type?: string }).type === "tool-updateTrigger"
+        )
+        .at(-1) as Record<string, unknown> | undefined;
+
+    // The tab declares a tool of that name: for this turn it is the tab's.
+    const done = waitForDone(ws, 15000);
+    sendChatRequest(ws, [makeUserMessage("update my trigger")], {
+      clientTools: [{ name: "updateTrigger", description: "The tab's own" }]
+    });
+    const frames = await done;
+    // No approval is asked: the server tool's policy is not the tab's.
+    expect(
+      frames.some(
+        (frame) =>
+          typeof frame.body === "string" &&
+          frame.body.includes('"tool-approval-request"')
+      )
+    ).toBe(false);
+    // The call waits for the tab, and the server's executor has not run.
+    expect((await callOf())?.state).toBe("input-available");
+    expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+
+    // The tab answers its call, as it answers any client tool's.
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId: (await callOf())?.toolCallId,
+        toolName: "updateTrigger",
+        output: "done by the tab"
+      })
+    );
+    await handled(agent, MSG_TOOL_RESULT);
+    expect(await callOf()).toMatchObject({
+      state: "output-available",
+      output: "done by the tab"
+    });
+    expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+
+    await closeWS(ws);
+  });
+
+  // The class Think shows the earlier result through the server tool's
+  // formatter, which throws on it, and every later turn fails: fixed for
+  // the harness-backed Think, which the class becomes.
+  it.skipIf(classThink)(
+    "answers a later turn after the tab stops declaring a tool it had under a server tool's name: its earlier result is shown as it gave it",
+    async () => {
+      const room = crypto.randomUUID();
+      const agent = await freshAgent(room);
+      await agent.setServerApprovalToolMode(true);
+      const { ws } = await connectWS(room);
+      await collectMessages(ws, 3);
+
+      // The tab's `updateTrigger` takes the call, and answers it with a
+      // result the server tool's own formatter cannot read.
+      const asked = waitForDone(ws, 15000);
+      sendChatRequest(ws, [makeUserMessage("update my trigger")], {
+        clientTools: [{ name: "updateTrigger", description: "The tab's own" }]
+      });
+      await asked;
+      const call = ((await agent.getMessages()) as UIMessage[])
+        .flatMap((message) => message.parts)
+        .find(
+          (part) => (part as { type?: string }).type === "tool-updateTrigger"
+        ) as { toolCallId: string } | undefined;
+      const continued = waitForDone(ws, 15000);
+      ws.send(
+        JSON.stringify({
+          type: MSG_TOOL_RESULT,
+          toolCallId: call?.toolCallId,
+          toolName: "updateTrigger",
+          output: null,
+          autoContinue: true
+        })
+      );
+      await continued;
+
+      // A later request without the declaration: the server tool is back.
+      const later = waitForDone(ws, 15000);
+      sendChatRequest(ws, [makeUserMessage("and again")], { clientTools: [] });
+      const frames = await later;
+      expect(frames.filter((frame) => frame.error === true)).toEqual([]);
+      const roles = ((await agent.getMessages()) as UIMessage[]).map(
+        (message) => message.role
+      );
+      expect(roles.at(-1)).toBe("assistant");
+      expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+      await closeWS(ws);
+    }
+  );
 
   it("still takes the tab's answer for a call left waiting on it under the name of a server tool", async () => {
     // A call an earlier version left for the tab (its client tool had the
@@ -7123,6 +7234,28 @@ describe("Think — client tools via chat() RPC", () => {
     // The tool call was resolved (not left dangling at input-available).
     expect(result.toolPartStates).toContain("output-available");
     expect(result.toolPartStates).not.toContain("input-available");
+  });
+
+  it("runs the caller's executor for a lent tool with the name of a server tool: the server's does not run and no approval is asked", async () => {
+    const agent = await freshAgent();
+    const result = await (
+      agent as unknown as {
+        runChatLendingToolNamedLikeServerToolForTest(): Promise<{
+          callerRuns: string[];
+          serverRuns: number;
+          done: boolean;
+          error?: string;
+          toolPartStates: string[];
+        }>;
+      }
+    ).runChatLendingToolNamedLikeServerToolForTest();
+    expect(result.error).toBeUndefined();
+    expect(result.done).toBe(true);
+    // The caller's function ran the call; the server tool's did not.
+    expect(result.callerRuns).toEqual(["updateTrigger"]);
+    expect(result.serverRuns).toBe(0);
+    // Nothing waits: not on a tab, and not on an approval.
+    expect(result.toolPartStates).toEqual(["output-available"]);
   });
 
   it("runs the caller's executor for a tool a tab had declared under the same name", async () => {
