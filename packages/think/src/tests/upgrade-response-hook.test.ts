@@ -23,6 +23,8 @@ describe("Think upgraded over the response hook a release owed", () => {
       { timeout: 5_000, interval: 50 }
     );
     expect(await (await agent()).owedHookLeftForTest()).toBe(false);
+    // Its result carries the reply's attachments: none after a restart.
+    expect(await (await agent()).attachmentCountsForTest()).toEqual([0]);
 
     // Another restart fires only what is owed then. A second owed hook is
     // the barrier: once it has fired, the start's replay has run.
@@ -39,4 +41,28 @@ describe("Think upgraded over the response hook a release owed", () => {
       { requestId: "r-later", messageId: "a-later", status: "completed" }
     ]);
   });
+
+  it("leaves the hook of a turn still running under that request to the turn's own end: it fires once", async () => {
+    const name = `owed-running-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkUpgradeResponseHookAgent, name);
+    const requestId = await (await agent()).startHeldTurnForTest();
+    await (await agent()).leaveReleasedOwedHookForRequestForTest(requestId);
+    await (await agent()).resetIsolateForTest().catch(() => {});
+
+    // The turn is recovered and ends; its end fires the hook.
+    await vi.waitFor(
+      async () => {
+        const responses = await (await agent()).responsesForTest();
+        expect(responses.map((response) => response.requestId)).toContain(
+          requestId
+        );
+      },
+      { timeout: 15_000, interval: 50 }
+    );
+    expect(await (await agent()).stableWithinForTest(5_000)).toBe(true);
+    const responses = await (await agent()).responsesForTest();
+    expect(
+      responses.filter((response) => response.requestId === requestId)
+    ).toHaveLength(1);
+  }, 30_000);
 });

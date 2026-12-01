@@ -1212,8 +1212,8 @@ describe("Sessions capability", () => {
       const perRow = stats[0].bytes;
       expect(stats[0].tokenEstimate).toBeGreaterThan(0);
 
-      // Each message is charged its stored bytes plus 1 KiB.
-      const recent = await session.getRecentHistory((perRow + 1024) * 2 + 10);
+      // The budget counts each message's stored bytes.
+      const recent = await session.getRecentHistory(perRow * 2 + 10);
       expect(recent.messages).toHaveLength(2);
       expect(recent.truncated).toBe(true);
       expect(recent.totalContentBytes).toBe(
@@ -1230,7 +1230,38 @@ describe("Sessions capability", () => {
     });
   });
 
-  it("reads every row of a path past 10,001 rows; only a budget truncates", async () => {
+  it("a byte budget admits as many small messages as their stored bytes fit, as the release's did", async () => {
+    const stub = env.SessionHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: SessionHarnessObject) => {
+      const session = instance.sessions.session();
+      // 300 messages of about 200 stored bytes, and a 20,000-byte budget:
+      // the fixture of a small hydration window.
+      for (let i = 0; i < 300; i++) {
+        await session.importMessage(text(`w${i}`, "z".repeat(150)), {
+          parentId: i === 0 ? null : `w${i - 1}`,
+          createdAt: i
+        });
+      }
+      const stats = await session.getHistoryRowStats();
+      const perRow = stats[0].bytes;
+      // What fits by stored bytes alone: the longest suffix within 20,000.
+      let fits = 0;
+      for (let used = 0, i = stats.length - 1; i >= 0; i--) {
+        used += stats[i].bytes;
+        if (used > 20_000) break;
+        fits++;
+      }
+      expect(perRow).toBeGreaterThan(150);
+      expect(fits).toBeGreaterThan(50);
+
+      const recent = await session.getRecentHistory(20_000);
+      expect(recent.messages).toHaveLength(fits);
+      expect(recent.messages.at(-1)?.id).toBe("w299");
+      expect(recent.truncated).toBe(true);
+    });
+  });
+
+  it("reads every row of a path past 10,001 rows; a budgeted read returns its newest 10,001, truncated", async () => {
     const stub = env.SessionHarnessObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: SessionHarnessObject) => {
       const session = instance.sessions.session();
@@ -1243,17 +1274,20 @@ describe("Sessions capability", () => {
         });
         parentId = `cap-${i}`;
       }
+      // The budgeted read stops at 10,001 messages whatever the budget, as
+      // the released read did; `getHistory()` reads them all.
       const all = await session.getRecentHistory(Number.MAX_SAFE_INTEGER);
-      expect(all.messages).toHaveLength(10_002);
-      expect(all.messages[0].id).toBe("cap-0");
-      expect(all.truncated).toBe(false);
+      expect(all.messages).toHaveLength(10_001);
+      expect(all.messages[0].id).toBe("cap-1");
+      expect(all.messages.at(-1)?.id).toBe("cap-10001");
+      expect(all.truncated).toBe(true);
       expect(await session.getHistory()).toHaveLength(10_002);
       expect(await session.getHistoryRowStats()).toHaveLength(10_002);
 
       const lastFive = (await session.getHistoryRowStats())
         .slice(-5)
         .reduce((sum, row) => sum + row.bytes, 0);
-      const budgeted = await session.getRecentHistory(lastFive + 5 * 1024);
+      const budgeted = await session.getRecentHistory(lastFive + 1);
       expect(budgeted.messages.map((m) => m.id)).toEqual([
         "cap-9997",
         "cap-9998",
@@ -1574,7 +1608,7 @@ describe("Sessions capability", () => {
 
         // A budget that covers the big row's FULL size reaches it.
         const generous = await session.getRecentHistory(
-          bigRow.bytes + leafRow.bytes + 2 * 1024 + 64
+          bigRow.bytes + leafRow.bytes + 64
         );
         expect(generous.messages.map((m) => m.id)).toEqual(["h1", "h2"]);
 

@@ -7,7 +7,7 @@
  * the tool result it got.
  */
 import type { LanguageModel, UIMessage } from "ai";
-import { parkDecision } from "../../action-ledger";
+import { DECISION_TASK, parkDecision } from "../../action-ledger";
 import { z } from "zod";
 import { action, type Action } from "../../actions";
 import { Think } from "../../think";
@@ -22,6 +22,7 @@ import type {
 const COUNT_KEY = "test:charged";
 const HOLD_ALWAYS_KEY = "test:hold-every-run";
 const LEASE_KEY = "test:retry-lease-ms";
+const HYDRATION_KEY = "test:hydration-budget";
 const GRANT_KEY = "test:grant";
 const REWRITE_KEY = "test:rewrite";
 const SWEEP_KEY = "test:sweep-settled";
@@ -80,6 +81,50 @@ function actionModel(): LanguageModel {
       const stream = new ReadableStream({
         start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
+          // "just talk": a plain answer, no tool.
+          if (
+            last.role === "user" &&
+            JSON.stringify(last).includes("just talk")
+          ) {
+            controller.enqueue({ type: "text-start", id: "t" });
+            controller.enqueue({ type: "text-delta", id: "t", delta: "ok" });
+            controller.enqueue({ type: "text-end", id: "t" });
+            finish(controller, "stop");
+            return;
+          }
+          // "with a receipt": after the paused call, the next step says it
+          // waits and sends a receipt; the step after the receipt answers it.
+          if (last.role === "tool" && prompt.includes("with a receipt")) {
+            const answered = JSON.stringify(last.content);
+            if (answered.includes('"paused"')) {
+              controller.enqueue({ type: "text-start", id: "w" });
+              controller.enqueue({
+                type: "text-delta",
+                id: "w",
+                delta: "Once approved, it runs."
+              });
+              controller.enqueue({ type: "text-end", id: "w" });
+              controller.enqueue({
+                type: "tool-call",
+                toolCallId: "receipt-1",
+                toolName: "receipt",
+                input: JSON.stringify({ amount: 5 })
+              });
+              finish(controller, "tool-calls");
+              return;
+            }
+            if (answered.includes('"sent"')) {
+              controller.enqueue({ type: "text-start", id: "r" });
+              controller.enqueue({
+                type: "text-delta",
+                id: "r",
+                delta: "The receipt went out."
+              });
+              controller.enqueue({ type: "text-end", id: "r" });
+              finish(controller, "stop");
+              return;
+            }
+          }
           if (last.role === "tool") {
             controller.enqueue({ type: "text-start", id: "t" });
             controller.enqueue({
@@ -91,20 +136,25 @@ function actionModel(): LanguageModel {
             finish(controller, "stop");
             return;
           }
-          const toolName = prompt.includes("receipt")
-            ? "receipt"
-            : prompt.includes("maybe")
-              ? "maybePauseCharge"
-              : prompt.includes("keyed")
-                ? "keyedPauseCharge"
-                : prompt.includes("pause")
-                  ? "pauseCharge"
-                  : "charge";
+          const toolName =
+            prompt.includes("receipt") && !prompt.includes("with a receipt")
+              ? "receipt"
+              : prompt.includes("maybe")
+                ? "maybePauseCharge"
+                : prompt.includes("keyed")
+                  ? "keyedPauseCharge"
+                  : prompt.includes("pause")
+                    ? "pauseCharge"
+                    : "charge";
           // "big" asks for an amount the approval predicate parks.
           controller.enqueue({
             type: "tool-call",
             // One id per user turn: call-1 for the first.
-            toolCallId: `call-${options.prompt.filter((m) => m.role === "user").length}`,
+            // "reuse ids": a provider that reuses tool call ids across turns.
+            toolCallId:
+              last.role === "user" && JSON.stringify(last).includes("reuse ids")
+                ? "call-1"
+                : `call-${options.prompt.filter((m) => m.role === "user").length}`,
             toolName,
             input: JSON.stringify({ amount: prompt.includes("big") ? 50 : 5 })
           });
@@ -410,6 +460,49 @@ export class ThinkActionsAgent extends Think {
     this.classifyChatError = () => as;
   }
 
+  /**
+   * Once: the report of the next approved outcome fails as its
+   * continuation is dropped because the reply already answered. That is
+   * after the outcome is written and before the decision is cleaned up:
+   * what a reset at that point leaves behind, so the report is replayed.
+   */
+  failReportAsAnsweredOutcomeIsWrittenForTest(): void {
+    this.ctx.storage.kv.put("test:fail-on-answered", true);
+  }
+
+  protected override _emit(
+    ...args: Parameters<Think["_emit"]>
+  ): ReturnType<Think["_emit"]> {
+    const [type, payload] = args as unknown as [
+      string,
+      { reason?: unknown } | undefined
+    ];
+    if (
+      type === "chat:continuation:dropped" &&
+      payload?.reason === "answered" &&
+      this.ctx.storage.kv.get<boolean>("test:fail-on-answered") === true
+    ) {
+      this.ctx.storage.kv.delete("test:fail-on-answered");
+      throw new Error("test: the report was cut off after the write");
+    }
+    return super._emit(...args);
+  }
+
+  /**
+   * The decision runs still kept. The harness-backed Think keeps a
+   * decision's run until its report has run to the end; Think keeps none
+   * past the approval.
+   */
+  decisionRunsKeptForTest(): number {
+    return this.tasks.peekList({ definition: DECISION_TASK }).length;
+  }
+
+  /** Ends this object once its writes are stored. */
+  async resetStoredForTest(): Promise<void> {
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: reset");
+  }
+
   /** Ends this object, so the next call meets a fresh isolate. */
   resetForTest(): void {
     this.ctx.abort("test: reset");
@@ -446,6 +539,33 @@ export class ThinkActionsAgent extends Think {
         .flatMap((part) => (part.type === "text" ? [part.text] : []));
     }
     return [];
+  }
+
+  // Read when the object is built, before the transcript is hydrated.
+  override hydrationByteBudget: number =
+    this.ctx.storage.kv.get<number>(HYDRATION_KEY) ?? 32 * 1024 * 1024;
+
+  /** `hydrationByteBudget` from the next start. */
+  hydrationBudgetForTest(bytes: number): void {
+    this.ctx.storage.kv.put(HYDRATION_KEY, bytes);
+  }
+
+  /** The output of a call as stored, read from the whole history. */
+  async storedOutputForTest(toolCallId: string): Promise<unknown> {
+    const history = (await this.session.getHistory()) as UIMessage[];
+    for (const message of history) {
+      for (const part of message.parts) {
+        if ("toolCallId" in part && part.toolCallId === toolCallId) {
+          return (part as { output?: unknown }).output;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** The stored transcript, as a tab holds it. */
+  messagesForTest(): UIMessage[] {
+    return this.messages;
   }
 
   async lastText(): Promise<string> {

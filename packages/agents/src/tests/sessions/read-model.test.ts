@@ -467,18 +467,17 @@ describe("Sessions reads past the root-first bound", () => {
 });
 
 describe("Sessions budgeted reads bound the message count", () => {
-  it("charges each message 1 KiB beyond its stored bytes", async () => {
+  it("returns at most 10,001 messages for a budget their stored bytes fit, as the released read did", async () => {
     const stub = await started();
     await runInDurableObject(stub, async (instance: SessionHarnessObject) => {
-      // 10,000 messages of a few dozen stored bytes.
-      seed(sqlOf(instance), 1, 10_000);
+      // 12,000 messages of a few dozen stored bytes: 1 MiB holds them all.
+      seed(sqlOf(instance), 1, 12_000);
       const session = instance.sessions.session();
       const recent = await session.getRecentHistory(1024 * 1024);
-      // Stored bytes alone would admit all 10,000.
-      expect(recent.messages.length).toBeLessThanOrEqual(1024);
-      expect(recent.messages.length).toBeGreaterThan(900);
+      // The budget counts stored bytes; the count is bounded apart from it.
+      expect(recent.messages).toHaveLength(10_001);
+      expect(recent.messages.at(-1)?.id).toBe("m12000");
       expect(recent.truncated).toBe(true);
-      expect(recent.messages.at(-1)?.id).toBe("m10000");
     });
   }, 120_000);
 });

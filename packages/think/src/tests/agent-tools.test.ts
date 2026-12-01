@@ -5,6 +5,7 @@ import {
   getAgentByName
 } from "agents";
 import { describe, expect, it, vi } from "vitest";
+import { Think } from "../think";
 import type { ThinkAgentToolParent, ThinkTestAgent } from "./agents";
 import type {
   AgentToolEventMessage,
@@ -12,6 +13,11 @@ import type {
   AgentToolRunInfo,
   RunAgentToolResult
 } from "agents";
+
+/** The released Think class is the one under test (not the harness-backed). */
+const classThink = !String(
+  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
+).includes("not supported by the harness-backed Think");
 
 type AgentToolInspection = Awaited<
   ReturnType<ThinkTestAgent["inspectAgentToolRun"]>
@@ -1097,6 +1103,131 @@ describe("Think agent tools", () => {
     expect(chunkBodies).toContain(milestoneBody);
   });
 
+  // Think's tools gain `recovery: "rerun"` at the flip (V1's migration
+  // note); until then only the harness-backed Think can await a child across
+  // the parent's resets, so these run there (V20's pattern).
+  describe("a parent reset again and again while it awaits a child (N9)", () => {
+    /**
+     * A parent's turn runs the child through a tool marked to run again after
+     * a reset; the parent is reset each time the tool has run the child
+     * again, up to four times, while the child works (or stays silent).
+     */
+    async function resetWhileAwaiting(child: "streams" | "silent") {
+      const room = crypto.randomUUID();
+      type Message = {
+        role: string;
+        parts: Array<{ type: string; state?: string }>;
+      };
+      type Parent = {
+        runChildThroughResetsForTest(options: {
+          child: "streams" | "silent";
+          maxAttempts: number;
+        }): Promise<string>;
+        childReplyStartedForTest(runId: string): Promise<void>;
+        childRunsForTest(): Promise<number>;
+        resetIsolateForTest(): Promise<void>;
+        getMessages(): Promise<Message[]>;
+      };
+      // A fresh stub each time: a reset ends the old one.
+      const parent = async () =>
+        (await getAgentByName(
+          env.ThinkProgressParent,
+          room
+        )) as unknown as Parent;
+      const answered = async () => {
+        const last = (await (await parent()).getMessages()).at(-1);
+        return (
+          last?.role === "assistant" &&
+          last.parts.some((part) => part.type === "text")
+        );
+      };
+      const runId = await (
+        await parent()
+      ).runChildThroughResetsForTest({ child, maxAttempts: 2 });
+      const res = await exports.default.fetch(
+        `http://example.com/agents/think-progress-parent/${room}`,
+        { headers: { Upgrade: "websocket" } }
+      );
+      const ws = res.webSocket as WebSocket;
+      ws.accept();
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: crypto.randomUUID(),
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: crypto.randomUUID(),
+                  role: "user",
+                  parts: [{ type: "text", text: "run the child" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      try {
+        await (await parent()).childReplyStartedForTest(runId);
+        // Reset the parent each time its tool has run the child again
+        // (or until its turn has answered), four times at most.
+        for (let resets = 0; resets < 4; resets++) {
+          await vi.waitFor(
+            async () =>
+              expect(
+                (await (await parent()).childRunsForTest()) > resets ||
+                  (await answered())
+              ).toBe(true),
+            { timeout: 15_000, interval: 20 }
+          );
+          if (await answered()) break;
+          await (await parent()).resetIsolateForTest().catch(() => undefined);
+        }
+        await vi.waitFor(async () => expect(await answered()).toBe(true), {
+          timeout: 30_000,
+          interval: 100
+        });
+        const reply = (await (await parent()).getMessages()).at(-1);
+        return {
+          // Given up: the call is reported interrupted to the model.
+          givenUp:
+            reply?.parts.find((part) => part.type === "tool-echo")?.state ===
+            "output-error",
+          runs: await (await parent()).childRunsForTest()
+        };
+      } finally {
+        ws.close();
+      }
+    }
+
+    it.skipIf(classThink)(
+      "is not given up while the child streams: its forwarded chunks are progress",
+      async () => {
+        // The harness-backed Think gives the turn up after its budget even
+        // while the child streams: measured { givenUp: true, runs: 2 }. This
+        // fails there until harness's fix (N9-1, owed); it is that fix's
+        // failing-first test.
+        // Four resets, past the budget of 2: the child's chunks keep the
+        // turn going, and the tool gets the child's result.
+        const { givenUp, runs } = await resetWhileAwaiting("streams");
+        expect({ givenUp, runs }).toEqual({ givenUp: false, runs: 5 });
+      },
+      120_000
+    );
+
+    it.skipIf(classThink)(
+      "is given up within its budget when the child is silent",
+      async () => {
+        // A budget of 2: the tool runs the child, and again after a reset;
+        // the next reset leaves it reported interrupted to the model.
+        const { givenUp, runs } = await resetWhileAwaiting("silent");
+        expect({ givenUp, runs }).toEqual({ givenUp: true, runs: 2 });
+      },
+      120_000
+    );
+  });
+
   describe("a child's reportProgress reaches the parent's clients live (LC-11)", () => {
     for (const from of ["execute", "onChunk"] as const) {
       for (const eventDelivery of ["full", "terminal"] as const) {
@@ -1258,6 +1389,22 @@ describe("Think agent tools", () => {
       ).toHaveLength(1);
       expect(replayed.at(-1)?.kind).toBe("finished");
     });
+
+    it.each(["terminal", "full"] as const)(
+      "does not replay the child's transient progress to a tab that connects afterwards (%s delivery)",
+      async (eventDelivery) => {
+        const { live, replayed } = await deliver(eventDelivery);
+        expect(live.status).toBe("completed");
+        // Progress is transient: it reached the tabs that were there, and
+        // only the milestone is kept for one that comes later.
+        expect(
+          replayed.filter((event) => event.type === "data-agent-progress")
+        ).toEqual([]);
+        expect(
+          replayed.filter((event) => event.type === "data-agent-milestone")
+        ).toHaveLength(1);
+      }
+    );
 
     it("forwards every chunk of the reply by default, live and on replay", async () => {
       // No eventDelivery given: the default.

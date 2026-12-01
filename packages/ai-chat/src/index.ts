@@ -651,7 +651,8 @@ export class AIChatAgent<
     return {
       definition: CHAT_TURN_DEFINITION,
       lane: "chat",
-      arrival
+      arrival,
+      ...(this.maxPersistedMessages !== undefined && { trims: true })
     };
   }
 

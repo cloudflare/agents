@@ -1,11 +1,15 @@
 import type { LanguageModel, UIMessage } from "ai";
 import { Think } from "../../think";
-import type { ChatResponseResult } from "../../think";
+import type { ChatResponseResult, TurnContext } from "../../think";
 import { createMockModel } from "./think-session";
 
 /** The key think@0.24.0 kept an owed `onChatResponse` under. */
 const RELEASED_PENDING_RESPONSE_HOOK_PREFIX = "cf_think_pending_response_hook:";
 const RESPONSES_KEY = "test:responses";
+const ATTACHMENTS_KEY = "test:attachments";
+const HOLD_FIRST_CALL_KEY = "test:hold-first-call";
+const FIRST_CALL_SEEN_KEY = "test:first-call-seen";
+const TURN_REQUEST_KEY = "test:turn-request";
 
 /**
  * An agent upgraded over the owed response hook a release kept: a reply it
@@ -14,7 +18,70 @@ const RESPONSES_KEY = "test:responses";
  */
 export class ThinkUpgradeResponseHookAgent extends Think {
   override getModel(): LanguageModel {
-    return createMockModel("upgrade response hook agent");
+    if (!this.ctx.storage.kv.get<boolean>(HOLD_FIRST_CALL_KEY)) {
+      return createMockModel("upgrade response hook agent");
+    }
+    // Held: the first call never ends (a reset cuts it); later calls answer.
+    const kv = this.ctx.storage.kv;
+    return {
+      specificationVersion: "v3",
+      provider: "test",
+      modelId: "upgrade-response-hook-held",
+      supportedUrls: {},
+      doGenerate() {
+        throw new Error("doGenerate not implemented");
+      },
+      doStream() {
+        const first = !kv.get<boolean>(FIRST_CALL_SEEN_KEY);
+        if (first) kv.put(FIRST_CALL_SEEN_KEY, true);
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "stream-start", warnings: [] });
+            controller.enqueue({ type: "text-start", id: "t" });
+            controller.enqueue({ type: "text-delta", id: "t", delta: "Part" });
+            if (first) return;
+            controller.enqueue({ type: "text-delta", id: "t", delta: " done" });
+            controller.enqueue({ type: "text-end", id: "t" });
+            controller.enqueue({
+              type: "finish",
+              finishReason: "stop",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }
+            });
+            controller.close();
+          }
+        });
+        return Promise.resolve({ stream });
+      }
+    } as LanguageModel;
+  }
+
+  override beforeTurn(ctx: TurnContext): void {
+    this.ctx.storage.kv.put(TURN_REQUEST_KEY, ctx.requestId);
+  }
+
+  /**
+   * Start a turn whose first model call never ends, and resolve once it is
+   * running, with its request id.
+   */
+  async startHeldTurnForTest(): Promise<string> {
+    this.ctx.storage.kv.put(HOLD_FIRST_CALL_KEY, true);
+    void this.saveMessages([
+      {
+        id: "u-held",
+        role: "user",
+        parts: [{ type: "text", text: "held" }]
+      } as UIMessage
+    ]).catch(() => {});
+    const deadline = Date.now() + 10_000;
+    while (
+      !this.ctx.storage.kv.get<boolean>(FIRST_CALL_SEEN_KEY) &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const requestId = this.ctx.storage.kv.get<string>(TURN_REQUEST_KEY);
+    if (!requestId) throw new Error("the held turn never started");
+    return requestId;
   }
 
   override onChatResponse(result: ChatResponseResult): void {
@@ -29,6 +96,15 @@ export class ThinkUpgradeResponseHookAgent extends Think {
       status: result.status
     });
     kv.put(RESPONSES_KEY, seen);
+    kv.put(ATTACHMENTS_KEY, [
+      ...(kv.get<Array<number | null>>(ATTACHMENTS_KEY) ?? []),
+      Array.isArray(result.attachments) ? result.attachments.length : null
+    ]);
+  }
+
+  /** Each hook's `attachments` length, or null when it had none. */
+  async attachmentCountsForTest(): Promise<Array<number | null>> {
+    return this.ctx.storage.kv.get(ATTACHMENTS_KEY) ?? [];
   }
 
   /**
@@ -37,6 +113,25 @@ export class ThinkUpgradeResponseHookAgent extends Think {
    * its key, shaped as `_rememberPendingResponseHook` wrote it. `tag` names
    * the turn: `u-<tag>`, `a-<tag>` and `r-<tag>`.
    */
+  /**
+   * Leave an owed hook as think@0.24.0 kept it for `requestId`, the request
+   * of a turn that is still running, over a stored reply.
+   */
+  async leaveReleasedOwedHookForRequestForTest(
+    requestId: string
+  ): Promise<void> {
+    await this.ctx.storage.put(
+      `${RELEASED_PENDING_RESPONSE_HOOK_PREFIX}${requestId}`,
+      {
+        requestId,
+        messageId: "u-held",
+        continuation: false,
+        status: "completed"
+      }
+    );
+    await this.ctx.storage.sync();
+  }
+
   async leaveReleasedOwedHookForTest(tag = "owed"): Promise<void> {
     await this.session.appendMessage({
       id: `u-${tag}`,
@@ -68,6 +163,10 @@ export class ThinkUpgradeResponseHookAgent extends Think {
     { requestId: string; messageId: string; status: string }[]
   > {
     return this.ctx.storage.kv.get(RESPONSES_KEY) ?? [];
+  }
+
+  async stableWithinForTest(timeout: number): Promise<boolean> {
+    return this.waitUntilStable({ timeout });
   }
 
   async owedHookLeftForTest(): Promise<boolean> {

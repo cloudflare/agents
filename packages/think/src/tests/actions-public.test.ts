@@ -1,6 +1,7 @@
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { getAgentByName, getSubAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
+import type { UIMessage } from "ai";
 import type { PendingApproval } from "../think";
 import { ThinkActionsAgent } from "./agents/actions-public";
 
@@ -17,6 +18,9 @@ type ActionsStub = {
   toolStates(): Promise<string[]>;
   lastText(): Promise<string>;
   textAfterCallForTest(toolCallId: string): Promise<string[]>;
+  messagesForTest(): Promise<UIMessage[]>;
+  hydrationBudgetForTest(bytes: number): Promise<void>;
+  storedOutputForTest(toolCallId: string): Promise<unknown>;
   resetForTest(): Promise<void>;
   grantForTest(permissions: string[] | undefined): Promise<void>;
   toolOutputs(): Promise<unknown[]>;
@@ -398,5 +402,214 @@ describe("Think: what the model wrote while a durable pause waited (#2054)", () 
     const after = await restarted.textAfterCallForTest("call-1");
     for (const text of waiting) expect(after).not.toContain(text);
     expect(await restarted.toolOutputs()).toContainEqual({ charged: 5 });
+  });
+
+  it("keeps the outcome when a tab that missed it resends the transcript from before the approval", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.say("pause and charge 5");
+    const waiting = await think.textAfterCallForTest("call-1");
+    const stale = await think.messagesForTest();
+    const [pending] = await think.pendingApprovals();
+    await think.approveExecution(pending.executionId);
+    await vi.waitFor(
+      async () =>
+        expect(await think.toolOutputs()).toContainEqual({ charged: 5 }),
+      { timeout: 5000, interval: 20 }
+    );
+
+    // A tab that still holds the paused call sends its next question.
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-actions-agent/${name}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    let done = false;
+    ws.addEventListener("message", (event: MessageEvent) => {
+      const frame = JSON.parse(String(event.data)) as {
+        type?: string;
+        id?: string;
+        done?: boolean;
+      };
+      if (
+        frame.type === "cf_agent_use_chat_response" &&
+        frame.id === "req-stale" &&
+        frame.done
+      ) {
+        done = true;
+      }
+    });
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: "req-stale",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              ...stale,
+              {
+                id: "u-stale",
+                role: "user",
+                parts: [{ type: "text", text: "is it done?" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    await vi.waitFor(() => expect(done).toBe(true), {
+      timeout: 5000,
+      interval: 20
+    });
+    ws.close();
+
+    // The first call keeps its outcome; the stale paused output is not
+    // brought back (the mock model may park a new call for the new question).
+    expect((await think.toolOutputs())[0]).toEqual({ charged: 5 });
+    const after = await think.textAfterCallForTest("call-1");
+    for (const text of waiting) expect(after).not.toContain(text);
+    expect(await think.charged()).toBe(1);
+  });
+
+  it("does not resolve a later paused call that reuses the call id of one already decided (#1992)", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [first] = await think.pendingApprovals();
+    await think.approveExecution(first.executionId);
+    await vi.waitFor(
+      async () =>
+        expect(await think.toolOutputs()).toContainEqual({ charged: 5 }),
+      { timeout: 5000, interval: 20 }
+    );
+
+    // The provider gives the next call the same id.
+    await think.say("pause and charge 5 again, reuse ids");
+    const pending = await think.pendingApprovals();
+    expect(pending).toHaveLength(1);
+    expect(pending[0].executionId).not.toBe(first.executionId);
+    const outputs = await think.toolOutputs();
+    expect(outputs[0]).toEqual({ charged: 5 });
+    expect(outputs.at(-1)).toMatchObject({ status: "paused" });
+    expect(await think.charged()).toBe(1);
+  });
+
+  it("writes the outcome in place when the paused call is older than the hydrated window", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    // Later turns push the paused call out of the recent window, and the
+    // next start hydrates only that window.
+    for (const turn of ["one", "two", "three", "four"]) {
+      await think.say(`just talk, ${turn}`);
+    }
+    await think.hydrationBudgetForTest(1);
+    await think.resetForTest().catch(() => {});
+    const restarted = await agent(name);
+    // The hydrated transcript no longer holds the paused call.
+    expect(
+      JSON.stringify(await restarted.messagesForTest()).includes('"call-1"')
+    ).toBe(false);
+
+    await restarted.approveExecution(pending.executionId);
+    await vi.waitFor(
+      async () =>
+        expect(await restarted.storedOutputForTest("call-1")).toEqual({
+          charged: 5
+        }),
+      { timeout: 5000, interval: 20 }
+    );
+    expect(await restarted.charged()).toBe(1);
+    expect(await restarted.pendingApprovals()).toEqual([]);
+  });
+
+  it("keeps a parked call parked when another turn settled a call under the same id and a tab resends a transcript without it (#1992)", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.say("pause and charge 5");
+    const stale = await think.messagesForTest();
+    const [pending] = await think.pendingApprovals();
+    // Another turn's call, under the same id, runs and settles.
+    await think.say("send a held-free receipt, reuse ids");
+
+    // A tab that never saw that turn sends its next question.
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-actions-agent/${name}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    let done = false;
+    ws.addEventListener("message", (event: MessageEvent) => {
+      const frame = JSON.parse(String(event.data)) as {
+        type?: string;
+        id?: string;
+        done?: boolean;
+      };
+      if (
+        frame.type === "cf_agent_use_chat_response" &&
+        frame.id === "req-own-row" &&
+        frame.done
+      ) {
+        done = true;
+      }
+    });
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: "req-own-row",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              ...stale,
+              {
+                id: "u-own-row",
+                role: "user",
+                parts: [{ type: "text", text: "just talk: still waiting?" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    await vi.waitFor(() => expect(done).toBe(true), {
+      timeout: 5000,
+      interval: 20
+    });
+    ws.close();
+
+    // The parked call is still parked (listed, its stored output paused):
+    // the other turn's settled row did not settle it.
+    expect(
+      (await think.pendingApprovals()).map((entry) => entry.executionId)
+    ).toEqual([pending.executionId]);
+    expect(await think.storedOutputForTest("call-1")).toMatchObject({
+      status: "paused"
+    });
+    expect(await think.charged()).toBe(0);
+  });
+
+  it("drops what the model wrote while the call waited, and keeps a later step that answered another tool", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5 with a receipt");
+    expect(await think.textAfterCallForTest("call-1")).toEqual([
+      "Once approved, it runs.",
+      "The receipt went out."
+    ]);
+    const [pending] = await think.pendingApprovals();
+    await think.approveExecution(pending.executionId);
+    await vi.waitFor(
+      async () => {
+        const after = await think.textAfterCallForTest("call-1");
+        expect(after).not.toContain("Once approved, it runs.");
+        expect(after).toContain("The receipt went out.");
+      },
+      { timeout: 5000, interval: 20 }
+    );
+    expect(await think.toolOutputs()).toContainEqual({ charged: 5 });
+    expect(await think.toolOutputs()).toContainEqual({ sent: true });
   });
 });

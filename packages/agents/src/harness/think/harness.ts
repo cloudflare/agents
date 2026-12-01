@@ -48,7 +48,10 @@ import {
   createToolsFromClientSchemas,
   type ClientToolSchema
 } from "../../chat/client-tools";
-import type { StreamChunkData } from "../../chat/message-builder";
+import {
+  isReplayChunk,
+  type StreamChunkData
+} from "../../chat/message-builder";
 import {
   chatRecoveryGaveUp,
   chatTurnDefinition,
@@ -80,6 +83,7 @@ import {
   iterateWithStallWatchdog
 } from "../../chat/stall-watchdog";
 import { continuationWaitsOnClient } from "../../chat/before-turn";
+import { replyIsRemovedAsEmpty } from "../../chat/repair-transcript";
 import { StreamAccumulator } from "../../chat/stream-accumulator";
 import {
   truncateOlderMessages,
@@ -230,6 +234,13 @@ const CHAT_STASH_CHECKPOINT = "chat:stash";
  * metadata.
  */
 const KEPT_REPLY_KEY = "think:kept-reply";
+
+/**
+ * How many of the newest messages a tab's resent list is matched against
+ * for a reply it holds under another id, as Think's reconcile reads.
+ */
+const RECONCILE_LOOKBACK = 10_001;
+
 /**
  * The session value (Sessions config) that records a session the harness
  * knows of: `{ parent?, createdAt }`. Not a `transcript:` key, so a reset
@@ -1213,9 +1224,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // Think's and AIChatAgent's are: a reply it holds under another id
           // (an optimistic copy) or a stale copy beside its echoed row is
           // the stored one, and only what the session lacks is placed.
-          const history = asUIMessages(
-            await this.#handle(session).getHistory()
-          );
+          const handle = this.#handle(session);
           // The request holds only what differed from the transcript when
           // it arrived. The replies the tab sent as stored are put back for
           // the matching, so each stored row is matched by its own copy
@@ -1224,16 +1233,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             this.#operationOf(run.id)[1]
           );
           const given = new Set(stored.input.messages.map((m) => m.id));
-          const echoed = sent
-            ? history.filter(
-                (message) =>
-                  message.role === "assistant" &&
-                  sent.has(message.id) &&
-                  !given.has(message.id)
-              )
-            : [];
+          const echoed: UIMessage[] = [];
+          for (const id of sent ?? []) {
+            if (given.has(id)) continue;
+            const row = await handle.getMessage(id);
+            if (row?.role === "assistant") echoed.push(asUIMessage(row));
+          }
+          const incoming = [...echoed, ...stored.input.messages];
+          const history = await this.#storedForReconcile(
+            session,
+            incoming,
+            echoed
+          );
           const reconciled = keepStoredReplies(
-            reconcileMessages([...echoed, ...stored.input.messages], history),
+            reconcileMessages(incoming, history),
             history
           );
           const known = await this.storedIds(
@@ -1244,7 +1257,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // A list that brings nothing new and ends in a question asks it
           // again, as Think does: the reply follows what the transcript
           // already holds.
-          const leaf = history.at(-1);
+          const leaf = (await handle.getLatestLeaf()) ?? undefined;
           // The dispatch drops from the request what the transcript holds
           // word for word, so a question resent as stored arrives as an
           // empty list: the question the dispatch named says it was there.
@@ -1253,10 +1266,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             stored.input.messages.length > 0
               ? stored.input.messages.at(-1)?.role === "user"
               : typeof question === "string" &&
-                history.some(
-                  (message) =>
-                    message.id === question && message.role === "user"
-                );
+                (await handle.getMessage(question))?.role === "user";
           return this.#operate(
             {
               ...stored,
@@ -2278,6 +2288,59 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
+   * The stored rows a tab's list is reconciled against, without reading
+   * the whole transcript: each incoming message's own row, read by id, and
+   * for a reply the transcript does not hold under its id (an optimistic
+   * copy) the stored replies it could be, looked for newest-first within
+   * `RECONCILE_LOOKBACK` messages of the latest. A list with no such reply
+   * costs its point reads only.
+   */
+  async #storedForReconcile(
+    session: ThinkSessionId,
+    incoming: readonly UIMessage[],
+    read: readonly UIMessage[]
+  ): Promise<UIMessage[]> {
+    const handle = this.#handle(session);
+    const byId = new Map(read.map((message) => [message.id, message]));
+    const unmatched: UIMessage[] = [];
+    for (const message of incoming) {
+      if (byId.has(message.id)) continue;
+      const row = await handle.getMessage(message.id);
+      if (row) byId.set(message.id, asUIMessage(row));
+      else if (message.role === "assistant") unmatched.push(message);
+    }
+    const older = [...byId.values()];
+    if (unmatched.length === 0) return older;
+    // Each such reply keeps its `k` oldest candidates (`k` = how many
+    // replies are unmatched): the reconciler then picks the oldest
+    // unclaimed row as it would over the whole range, holding at most k²
+    // messages. A row found by id is not a candidate again.
+    const found = unmatched.map(
+      () => [] as Array<{ at: number; message: UIMessage }>
+    );
+    let at = 0;
+    for await (const row of handle.history({ newestFirst: true })) {
+      if (++at > RECONCILE_LOOKBACK) break;
+      if (byId.has(row.id) || row.role !== "assistant") continue;
+      const candidate = asUIMessage(row);
+      unmatched.forEach((reply, index) => {
+        const [paired] = reconcileMessages([reply], [candidate]);
+        if (paired?.id !== candidate.id) return;
+        found[index].push({ at, message: candidate });
+        if (found[index].length > unmatched.length) found[index].shift();
+      });
+    }
+    const candidates = new Map<string, { at: number; message: UIMessage }>();
+    for (const entry of found.flat()) candidates.set(entry.message.id, entry);
+    return [
+      ...[...candidates.values()]
+        .sort((a, b) => b.at - a.at)
+        .map((entry) => entry.message),
+      ...older
+    ];
+  }
+
+  /**
    * @internal The tool calls of a session's latest reply that wait for
    * approval: only the latest reply can, since a turn after it settled
    * them.
@@ -2978,13 +3041,28 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   parts: context.partialParts
                 } as UIMessage)
               : undefined;
-          const decision = await this.#extensions.hook("onRecovery", {
+          // A stop while the host decides is not held up by the decision:
+          // a hook does not watch the turn's signal, and the stopped turn
+          // asks the model nothing whatever it would have answered.
+          let stopped!: () => void;
+          const stop = new Promise<undefined>((resolve) => {
+            stopped = () => resolve(undefined);
+          });
+          if (run.signal.aborted) stopped();
+          else run.signal.addEventListener("abort", stopped, { once: true });
+          const asked = this.#extensions.hook("onRecovery", {
             session,
             operationId,
             attempt: context.attempt,
             partial,
             recoveryData: context.recoveryData
           });
+          // What a hook let go of throws later is its own.
+          void asked.catch(() => undefined);
+          const decision = await Promise.race([asked, stop]).finally(() =>
+            run.signal.removeEventListener("abort", stopped)
+          );
+          if (run.signal.aborted) return undefined;
           // What was streamed is dropped: the reply is not rebuilt from it.
           // An options object is the definition's own answer, as given.
           if (decision === "abandon") {
@@ -3237,7 +3315,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       case "reply": {
         // A new reply after the latest message, whoever wrote it: Think's
         // continueLastTurn() writes a new assistant message, not an append.
-        const latest = await handle.getLatestLeaf();
+        let latest = await handle.getLatestLeaf();
+        // As on Think: a stored reply that holds nothing (an older release
+        // stored one when a cut fell in the reasoning) is removed, and its
+        // question is answered in a new reply.
+        if (input.continuation && latest && replyIsRemovedAsEmpty(latest)) {
+          await handle.deleteMessages([latest.id]);
+          latest = await handle.getLatestLeaf();
+        }
         if (!latest) {
           unanswered = "not_found";
           break;
@@ -3491,6 +3576,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             }
             throw error;
           });
+          // The reply's parts as they stand before this call's chunks.
+          const held = [...(reply?.parts ?? [])];
           // An error the model streamed in band, if it sent one.
           let inBand: Error | undefined;
           const stallTimeoutMs =
@@ -3523,6 +3610,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 if (chunk.type === "error") inBand = new Error(chunk.errorText);
                 break;
               }
+              // A call the reply already held before this model call,
+              // sent again under its id (a provider replaying an earlier
+              // round trip, #1404), is not a new call: it is dropped, so
+              // the call it repeats keeps its state and its outcome.
+              if (isReplayChunk(held, chunk as StreamChunkData)) continue;
               chunks.push(chunk);
               live.hideReasoning = model.hideReasoning;
               if (model.hideReasoning && chunk.type.startsWith("reasoning")) {

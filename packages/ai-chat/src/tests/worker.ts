@@ -5895,10 +5895,11 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
     const bodyText = `AIChat child handled: ${prompt}`;
     await delayWithAbort(Number(input?.delayMs ?? 0), options?.abortSignal);
     if (input?.milestoneAfterMs !== undefined) {
-      setTimeout(
-        () => void this.reportProgress({ milestone: "found", data: { n: 1 } }),
-        input.milestoneAfterMs
-      );
+      setTimeout(() => {
+        // Progress (transient), then a milestone (kept).
+        void this.reportProgress({ message: "looking" });
+        void this.reportProgress({ milestone: "found", data: { n: 1 } });
+      }, input.milestoneAfterMs);
     }
     if (input?.toolThenText) {
       return makeDelayedSSEChunkResponse(
@@ -7088,6 +7089,14 @@ export class AIChatAgentToolParent extends Agent<Env> {
    * live-forwarding handoff (they have no stored chunk_index, so the in-memory
    * live sequence counter is load-bearing for forwarding them).
    */
+  /** The types of the chunks a child's finished run hands a later reader. */
+  async childStoredChunkTypesForTest(runId: string): Promise<string[]> {
+    const child = await this.subAgent(AIChatAgentToolChild, runId);
+    return (await child.getAgentToolChunks(runId)).map(
+      (chunk) => (JSON.parse(chunk.body) as { type: string }).type
+    );
+  }
+
   async runChildWithProgressInjectionForTest(
     input: AgentToolInput,
     progressBody: string,

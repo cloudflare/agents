@@ -204,7 +204,9 @@ describe("event log in a facet", () => {
     old.subscribe({ epoch, seq: 0 });
     await old.until(EVENT_LOG_RESYNC);
     for (const tab of [writer, late, old]) tab.ws.close();
-  });
+    // Three followers and a dozen calls through the root: on a loaded
+    // machine this ordered test runs past the 10 s default.
+  }, 30_000);
 
   it("sends a facet socket's log frames to the facet's log, not a root log of the same name", async () => {
     const parentName = unique();

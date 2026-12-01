@@ -56,6 +56,13 @@ export class ThinkProgressChild extends Think {
     if (this.ctx.storage.kv.get("test:progress-from") === "execute") {
       return createToolCallingMockModel();
     }
+    if (this.ctx.storage.kv.get("test:long-reply")) {
+      this.replyStarted.resolve();
+      return createDelayedMultiChunkMockModel(
+        Array.from({ length: 20 }, (_, k) => `w${k} `),
+        250
+      );
+    }
     // A reply long enough to still be streaming when a held report is let go.
     if (this.ctx.storage.kv.get("test:slow-reply")) {
       return createDelayedMultiChunkMockModel(["one ", "two ", "three "], 50);
@@ -225,6 +232,7 @@ export class ThinkProgressChild extends Think {
     ...args: Parameters<Think["tailAgentToolRun"]>
   ): ReturnType<Think["tailAgentToolRun"]> {
     const tail = await super.tailAgentToolRun(...args);
+    this.tailOpens++;
     if (this.reportGate) {
       this.reportsPublished ??= gate();
       this.reportGate.resolve();
@@ -239,6 +247,18 @@ export class ThinkProgressChild extends Think {
     await this.reportProgress({ milestone: "indexed", data: { files: 3 } });
     this.reportsPublished ??= gate();
     this.reportsPublished.resolve();
+  }
+
+  /** Its replies stream for long (20 chunks, 250 ms apart), across resets. */
+  async streamForLongForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:long-reply", true);
+  }
+
+  /** How many times a parent opened its tail of a run here (memory). */
+  private tailOpens = 0;
+
+  async tailOpensForTest(): Promise<number> {
+    return this.tailOpens;
   }
 
   /** Report progress from a tool's `execute` instead of from `onChunk`. */
@@ -276,33 +296,100 @@ export class ThinkProgressParent extends Think {
   /** The run its `echo` tool starts, while a test wants one. */
   private childRun: string | undefined;
 
+  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
+    super(ctx, env);
+    // A test's recovery budget, kept across resets (N9).
+    const kept = ctx.storage.kv.get<{ maxAttempts: number }>("test:n9");
+    if (kept) this.chatRecovery = { maxAttempts: kept.maxAttempts };
+  }
+
   override getModel(): LanguageModel {
-    return this.childRun
+    return this.childRun || this.ctx.storage.kv.get("test:n9")
       ? createToolCallingMockModel()
       : createMockModel("the parent's answer");
+  }
+
+  /**
+   * From now on, across resets: each turn runs the child under one run id
+   * through a tool that runs again after a reset (`recovery: "rerun"`), with
+   * `chatRecovery.maxAttempts` as given. The child streams slowly, or never.
+   */
+  async runChildThroughResetsForTest(options: {
+    child: "streams" | "silent";
+    maxAttempts: number;
+  }): Promise<string> {
+    const runId = crypto.randomUUID();
+    this.ctx.storage.kv.put("test:n9", { maxAttempts: options.maxAttempts });
+    this.ctx.storage.kv.put("test:n9-run", runId);
+    this.chatRecovery = { maxAttempts: options.maxAttempts };
+    const child = await this.subAgent(ThinkProgressChild, runId);
+    if (options.child === "silent") await child.waitForStopForTest();
+    else await child.streamForLongForTest();
+    return runId;
+  }
+
+  async resetIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: forced reset");
+  }
+
+  /** Resolves once the child's reply for the run has started streaming. */
+  async childReplyStartedForTest(runId: string): Promise<void> {
+    await (
+      await this.subAgent(ThinkProgressChild, runId)
+    ).replyStartedForTest();
+  }
+
+  /** How many times this agent's tool has run the child's run (durable). */
+  async childRunsForTest(): Promise<number> {
+    return this.ctx.storage.kv.get<number>("test:n9-runs") ?? 0;
+  }
+
+  /** How many times this agent has opened its tail of the child's run. */
+  async childTailOpensForTest(runId: string): Promise<number> {
+    return (await this.subAgent(ThinkProgressChild, runId)).tailOpensForTest();
   }
 
   override getTools(): ToolSet {
     return {
       // Runs the child as a tool of this agent's turn, under the turn's
       // own signal, as `agentTool()` does.
-      echo: tool({
-        description: "Run the child",
-        inputSchema: z.object({ message: z.string() }),
-        execute: async (_input, { abortSignal }) => {
-          const runId = this.childRun ?? crypto.randomUUID();
-          const child = await this.subAgent(ThinkProgressChild, runId);
-          if (!this.childFinishes) await child.waitForStopForTest();
-          const result = await this.runAgentTool(ThinkProgressChild, {
-            runId,
-            parentToolCallId: "echo-call",
-            input: "work until stopped",
-            inputPreview: "work until stopped",
-            signal: abortSignal
-          });
-          return result.status;
-        }
-      })
+      echo: Object.assign(
+        tool({
+          description: "Run the child",
+          inputSchema: z.object({ message: z.string() }),
+          execute: async (_input, { abortSignal }) => {
+            const kept = this.ctx.storage.kv.get<string>("test:n9-run");
+            if (kept) {
+              // Counted durably: a test waits for the rerun after a reset.
+              this.ctx.storage.kv.put(
+                "test:n9-runs",
+                (this.ctx.storage.kv.get<number>("test:n9-runs") ?? 0) + 1
+              );
+              const result = await this.runAgentTool(ThinkProgressChild, {
+                runId: kept,
+                parentToolCallId: "echo-call",
+                input: "work through the parent's resets",
+                inputPreview: "work through the parent's resets",
+                signal: abortSignal
+              });
+              return result.status;
+            }
+            const runId = this.childRun ?? crypto.randomUUID();
+            const child = await this.subAgent(ThinkProgressChild, runId);
+            if (!this.childFinishes) await child.waitForStopForTest();
+            const result = await this.runAgentTool(ThinkProgressChild, {
+              runId,
+              parentToolCallId: "echo-call",
+              input: "work until stopped",
+              inputPreview: "work until stopped",
+              signal: abortSignal
+            });
+            return result.status;
+          }
+        }),
+        // Run again after a reset, not reported interrupted (N9's path).
+        { recovery: "rerun" as const }
+      )
     };
   }
 
