@@ -9,4 +9,4 @@ Clients.
 - A tab joining a running reply gets live chunks, and each request's end once, also after a stop or reconnect (#2703, #3068, #3074, #3135, #3064).
 - After a reconnect, `useAgentChat` shows an accepted turn as busy, and Stop cancels it (#2741).
 - A client reconnecting to a sub-agent before its old socket closed gets frames (#2709).
-- After a reply is recovered from an interruption, the chat shown in a tab that stayed connected matches the stored reply without a reload.
+- After a sub-agent's reply is recovered from an interruption, the chat shown in a tab that stayed connected to it matches the stored reply without a reload.
