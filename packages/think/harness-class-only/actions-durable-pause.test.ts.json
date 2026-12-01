@@ -115,5 +115,26 @@
       "file": "actions-public.test.ts",
       "test": "Think: actions that need a human, in a sub-agent > parks a durable-pause call, runs it once on approve, and replays a keyed one"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > hands an outcome off again when writing it throws, and the approval still returns it",
+    "reason": "a failing write of the outcome into the transcript (`failNextToolUpdateForTest`) after the action returned: no public call makes that write fail",
+    "ruledOut": "the documented outcome of an approved action a reset cuts off is held by actions-durable-pause 'an approved durable pause whose action a reset cuts off > ends the call in a pending error, and does not run it again, when the reset came before the side effect' (docs/think/actions.md, 'Pending rows and the retry lease': \"If the isolate dies mid-execute, the row is left pending … returns an ActionPendingError result so the model does not blindly retry an unknown state\"); this test's window is reachable only through the class's decision seams, no public call sequence reaches it (lead, 30 Nov: the six, YES to both)"
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > does not run a failed approved action again when writing its outcome is retried",
+    "reason": "an action that throws and then a failing write of its outcome (`failNextToolUpdateForTest`, `decisionOutputCountForTest`): no public call makes that write fail",
+    "ruledOut": "the documented outcome of an approved action a reset cuts off is held by actions-durable-pause 'an approved durable pause whose action a reset cuts off > ends the call in a pending error, and does not run it again, when the reset came before the side effect' (docs/think/actions.md, 'Pending rows and the retry lease': \"If the isolate dies mid-execute, the row is left pending … returns an ActionPendingError result so the model does not blindly retry an unknown state\"); this test's window is reachable only through the class's decision seams, no public call sequence reaches it (lead, 30 Nov: the six, YES to both)"
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > lists and finds every parked approval, past the first hundred",
+    "reason": "parks 101 calls by running the action's tool by hand through the class's private `_compileActionTools` (`parkDurablePauseForTest`); the successor parks one per real turn (101 turns) and asserts what an app sees: pendingApprovals lists all 101 and finds the newest by its id",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > lists every call parked across turns past the first hundred, and finds one by its id"
+    }
   }
 ]
