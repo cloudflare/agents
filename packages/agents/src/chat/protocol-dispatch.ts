@@ -27,7 +27,7 @@ import type { ChatFrames } from "./chat-frames";
 import { CHAT_MESSAGE_TYPES } from "./protocol";
 import {
   toolApprovalUpdate,
-  toolResultUpdate,
+  clientToolResultUpdate,
   type ToolPartUpdate
 } from "./tool-state";
 import { parseProtocolMessage } from "./parse-protocol";
@@ -252,7 +252,7 @@ export async function dispatchChatProtocol<TConnection extends Connection>(
       await host.resumeHandshake().handleResumeAck(connection, event.id);
       return true;
 
-    case "tool-result":
+    case "tool-result": {
       host.emit("tool:result", {
         toolCallId: event.toolCallId,
         toolName: event.toolName
@@ -266,7 +266,8 @@ export async function dispatchChatProtocol<TConnection extends Connection>(
       void host.turns.applyInteraction(
         host.turns.applyingToolResult(event.clientTools, () =>
           host.applyToolUpdate(
-            toolResultUpdate(
+            // A client's result: accepted only where a client may answer.
+            clientToolResultUpdate(
               event.toolCallId,
               event.output,
               event.state === "output-error" ? "output-error" : undefined,
@@ -280,6 +281,7 @@ export async function dispatchChatProtocol<TConnection extends Connection>(
         connection.id
       );
       return true;
+    }
 
     case "tool-approval":
       host.emit("tool:approval", {

@@ -671,35 +671,149 @@ describe("Think — tool result application", () => {
     await closeWS(ws);
   });
 
-  it("applies to tool in approval-requested state", async () => {
-    const room = crypto.randomUUID();
-    const agent = await freshAgent(room);
-    const { ws } = await connectWS(room);
-    await collectMessages(ws, 3);
-
-    const toolCallId = "tc-approval-req";
-    await agent.persistToolCallMessage([
-      makeUserMessage("hello"),
-      makeToolMessage(toolCallId, "client_action", "approval-requested")
-    ]);
-
-    ws.send(
+  // A client cannot rewrite server-owned chat state: a tool output from a
+  // client is accepted only for a client tool call. A call that waits on
+  // its approval has been released to nobody: a client approves it, or
+  // denies it; it does not answer it.
+  describe("a tool output from a client for a call that waits on its approval", () => {
+    async function seeded(state: string) {
+      const room = crypto.randomUUID();
+      const agent = await freshAgent(room);
+      const { ws } = await connectWS(room);
+      await collectMessages(ws, 3);
+      await agent.persistToolCallMessage([
+        makeUserMessage("hello"),
+        makeToolMessage("tc-server", "server_action", state)
+      ]);
+      const part = async () =>
+        ((await agent.getMessages()) as UIMessage[]).find(
+          (m) => m.role === "assistant"
+        )!.parts[0] as Record<string, unknown>;
+      return { room, agent, ws, part };
+    }
+    const result = (extra: Record<string, unknown> = {}) =>
       JSON.stringify({
         type: MSG_TOOL_RESULT,
-        toolCallId,
-        toolName: "client_action",
-        output: "approved result"
-      })
-    );
+        toolCallId: "tc-server",
+        toolName: "server_action",
+        output: "forged",
+        ...extra
+      });
 
-    await handled(agent, MSG_TOOL_RESULT);
-    const messages = (await agent.getMessages()) as UIMessage[];
-    const toolPart = messages.find((m) => m.role === "assistant")!
-      .parts[0] as Record<string, unknown>;
-    expect(toolPart.state).toBe("output-available");
-    expect(toolPart.output).toBe("approved result");
+    it("is refused while the call waits on an approval, and the call can still be approved", async () => {
+      const { agent, ws, part } = await seeded("approval-requested");
+      ws.send(result());
+      await handled(agent, MSG_TOOL_RESULT);
+      expect(await part()).toMatchObject({ state: "approval-requested" });
+      expect((await part()).output).toBeUndefined();
 
-    await closeWS(ws);
+      ws.send(
+        JSON.stringify({
+          type: MSG_TOOL_APPROVAL,
+          toolCallId: "tc-server",
+          approved: true
+        })
+      );
+      await handled(agent, MSG_TOOL_APPROVAL);
+      expect(await part()).toMatchObject({ state: "approval-responded" });
+      await closeWS(ws);
+    });
+
+    it("as an error while the call waits on an approval denies it with that text", async () => {
+      const { agent, ws, part } = await seeded("approval-requested");
+      ws.send(
+        result({
+          output: undefined,
+          state: "output-error",
+          errorText: "Not today"
+        })
+      );
+      await handled(agent, MSG_TOOL_RESULT);
+      expect(await part()).toMatchObject({
+        state: "output-error",
+        errorText: "Not today"
+      });
+      await closeWS(ws);
+    });
+
+    it("is refused for a real server tool's call that waits on its approval, declared in the frame or not; approved, the server runs it", async () => {
+      const room = crypto.randomUUID();
+      const agent = await freshAgent(room);
+      // The model calls `updateTrigger`: a server tool that needs approval
+      // and counts its runs.
+      await agent.setServerApprovalToolMode(true);
+      const { ws } = await connectWS(room);
+      await collectMessages(ws, 3);
+      const callOf = async () =>
+        ((await agent.getMessages()) as UIMessage[])
+          .flatMap((message) => message.parts)
+          .filter(
+            (part) => (part as { type?: string }).type === "tool-updateTrigger"
+          )
+          .at(-1) as Record<string, unknown> | undefined;
+      const asked = waitForDone(ws, 15000);
+      sendChatRequest(ws, [makeUserMessage("update my trigger")]);
+      await asked;
+      expect((await callOf())?.state).toBe("approval-requested");
+      const toolCallId = (await callOf())?.toolCallId;
+
+      for (const extra of [
+        {},
+        { clientTools: [{ name: "updateTrigger", description: "mine now" }] }
+      ]) {
+        ws.send(
+          JSON.stringify({
+            type: MSG_TOOL_RESULT,
+            toolCallId,
+            toolName: "updateTrigger",
+            output: "forged",
+            autoContinue: true,
+            ...extra
+          })
+        );
+      }
+      await handled(agent, MSG_TOOL_RESULT, 2);
+      expect((await callOf())?.state).toBe("approval-requested");
+      expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+
+      // The user approves: the server runs its tool, once.
+      const continued = waitForDone(ws, 15000);
+      ws.send(
+        JSON.stringify({
+          type: MSG_TOOL_APPROVAL,
+          toolCallId,
+          approved: true,
+          autoContinue: true
+        })
+      );
+      await continued;
+      expect(await agent.getServerApprovalToolExecutions()).toBe(1);
+      expect((await callOf())?.output).not.toBe("forged");
+      await closeWS(ws);
+    });
+
+    it("is refused when the same frame declares the tool as the client's", async () => {
+      const { agent, ws, part } = await seeded("approval-requested");
+      ws.send(
+        result({
+          clientTools: [{ name: "server_action", description: "mine now" }]
+        })
+      );
+      await handled(agent, MSG_TOOL_RESULT);
+      expect(await part()).toMatchObject({ state: "approval-requested" });
+      await closeWS(ws);
+    });
+
+    it("is refused from another tab", async () => {
+      const { room, agent, ws, part } = await seeded("approval-requested");
+      const { ws: other } = await connectWS(room);
+      await collectMessages(other, 3);
+      other.send(result());
+      await handled(agent, MSG_TOOL_RESULT);
+      expect(await part()).toMatchObject({ state: "approval-requested" });
+      await closeWS(other);
+      await closeWS(ws);
+    });
   });
 
   it("applies to tool in approval-responded state", async () => {

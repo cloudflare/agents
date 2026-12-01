@@ -2159,7 +2159,7 @@ describe("Tool approval denial produces tool_result via convertToModelMessages",
 });
 
 describe("CF_AGENT_TOOL_RESULT with approval states and output-error", () => {
-  it("applies tool result to a tool in approval-requested state", async () => {
+  it("refuses a tool output for a call that still waits on its approval: the call is unchanged and can still be approved", async () => {
     const room = crypto.randomUUID();
     const res = await exports.default.fetch(
       `http://example.com/agents/test-chat-agent/${room}`,
@@ -2214,8 +2214,28 @@ describe("CF_AGENT_TOOL_RESULT with approval states and output-error", () => {
       state: string;
       output?: unknown;
     };
-    expect(toolPart.state).toBe("output-available");
-    expect(toolPart.output).toEqual({ result: "done" });
+    // A client cannot settle a call nobody approved: it approves it, or
+    // denies it (an `output-error`, the test below).
+    expect(toolPart.state).toBe("approval-requested");
+    expect(toolPart.output).toBeUndefined();
+
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_tool_approval",
+        toolCallId,
+        approved: true
+      })
+    );
+    await waitUntilHandled(agentStub, "cf_agent_tool_approval", 1);
+    await agentStub.waitForIdleForTest();
+    const after = (await agentStub.getPersistedMessages()) as ChatMessage[];
+    expect(
+      (
+        after.filter((m) => m.role === "assistant")[0].parts[0] as {
+          state: string;
+        }
+      ).state
+    ).toBe("approval-responded");
 
     ws.close(1000);
   });

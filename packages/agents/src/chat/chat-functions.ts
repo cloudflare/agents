@@ -47,8 +47,10 @@ import {
 import { parseProtocolMessage } from "./parse-protocol";
 import {
   applyToolUpdate,
+  logRefusedClientResult,
+  refusesClientResult,
   toolApprovalUpdate,
-  toolResultUpdate,
+  clientToolResultUpdate,
   type ToolPartUpdate
 } from "./tool-state";
 
@@ -579,23 +581,28 @@ async function applyAnswer(
       )
     );
   };
-  const update: ToolPartUpdate =
-    answer.kind === "result"
-      ? toolResultUpdate(
-          answer.toolCallId,
-          answer.output,
-          answer.state === "output-error" ? "output-error" : undefined,
-          answer.errorText
-        )
-      : toolApprovalUpdate(
-          answer.toolCallId,
-          answer.approved,
-          answer.approvalId
-        );
+  /**
+   * Whether a client's result is refused for the call `part` holds: a tool
+   * result from a client is accepted only for a client tool call.
+   */
+  const refused = (part: Record<string, unknown> | undefined): boolean =>
+    part !== undefined &&
+    refusesClientResult(part, {
+      error: answer.kind === "result" && answer.state === "output-error"
+    });
+  const partOf = (message: UIMessage | null | undefined) =>
+    message?.parts.find(
+      (part) =>
+        (part as { toolCallId?: unknown }).toolCallId === answer.toolCallId
+    ) as Record<string, unknown> | undefined;
   // The call is in the reply streaming now: the answer joins that stream.
   const live = liveTurnsOf(deps.streams).get(deps.session ?? "");
   if (live && answer.kind === "result") {
     if (live.waitingCalls().includes(answer.toolCallId)) {
+      if (refused(partOf(await live.snapshot()))) {
+        logRefusedClientResult(answer.toolCallId);
+        return false;
+      }
       live.inject(
         (answer.state === "output-error"
           ? {
@@ -653,6 +660,19 @@ async function applyAnswer(
   // The call is almost always in the latest reply: read the whole path only
   // when it is not there.
   const leaf = (await session.getLatestLeaf()) as unknown as UIMessage | null;
+  const update: ToolPartUpdate =
+    answer.kind === "result"
+      ? clientToolResultUpdate(
+          answer.toolCallId,
+          answer.output,
+          answer.state === "output-error" ? "output-error" : undefined,
+          answer.errorText
+        )
+      : toolApprovalUpdate(
+          answer.toolCallId,
+          answer.approved,
+          answer.approvalId
+        );
   const history =
     leaf &&
     applyToolUpdate(

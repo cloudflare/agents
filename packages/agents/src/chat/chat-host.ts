@@ -53,6 +53,7 @@ import { settleInterruptedPart } from "./message-builder";
 import { transcriptEndsInAnswer } from "./continuation-turn";
 import { TaskCancellation } from "../tasks/replay";
 import { frameText } from "./chat-frames";
+import { TOOL_EXECUTOR_METADATA } from "./tool-state";
 import { ChatStreamStalledError } from "./stall-watchdog";
 import { chunkCarriesContent } from "./recovery-codec";
 import { sendIfOpen } from "./connection";
@@ -2783,13 +2784,28 @@ export function chatTurnDefinition(
               controller.enqueue(start);
             }
             started = true;
-            const own =
+            const named =
               chunk.type === "start" && (continuing || !chunk.messageId)
                 ? ({
                     ...chunk,
                     messageId: continuing?.id ?? fallbackId
                   } as UIMessageChunk)
                 : chunk;
+            // Who runs a call is fixed when it is made, and recorded with
+            // it: a call of a tool the tab declared for this turn is the
+            // client's, whatever a later frame declares.
+            const own =
+              (named.type === "tool-input-start" ||
+                named.type === "tool-input-available") &&
+              clientToolNames.has(named.toolName)
+                ? ({
+                    ...named,
+                    providerMetadata: {
+                      ...named.providerMetadata,
+                      [TOOL_EXECUTOR_METADATA]: { executor: "client" }
+                    }
+                  } as UIMessageChunk)
+                : named;
             // In the turn's context, as the reply's other hooks run: a
             // chunk hook may stash.
             const next =

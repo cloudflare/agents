@@ -62,6 +62,71 @@ export function applyToolUpdate(
   return next ? { parts: next, changed: true } : { parts, changed: false };
 }
 
+/** Where a tool call's chunk, and so its stored part, records who runs it. */
+export const TOOL_EXECUTOR_METADATA = "cloudflareAgents";
+
+/**
+ * Who runs a tool call, when that was recorded with the call as it was
+ * made: `"client"` for a call made as a client tool call.
+ */
+export function toolCallExecutor(
+  part: Record<string, unknown>
+): string | undefined {
+  const recorded = (
+    part.callProviderMetadata as
+      | Record<string, { executor?: unknown } | undefined>
+      | undefined
+  )?.[TOOL_EXECUTOR_METADATA]?.executor;
+  return typeof recorded === "string" ? recorded : undefined;
+}
+
+/**
+ * Whether a tool result from a client is refused for the call `part`
+ * holds. The rule: a client cannot rewrite server-owned chat state. From a
+ * client the server accepts an output only for a call made as a client
+ * tool call, and, for a call that waits on its approval, a denial: an
+ * error, which settles it with that text (the tool does not run).
+ *
+ * Who runs a call is fixed when it is made:
+ * - a call recorded as the client's (a tool the tab declared for that
+ *   turn, a same-named one included) is the client's, whatever its tool's
+ *   name is now;
+ * - a call with another executor recorded is the server's;
+ * - of a call with none recorded one thing is still known: while it waits
+ *   on an approval it has been released to nobody. An output for it is
+ *   refused; once it is approved the client's output is taken, since the
+ *   tool may be one the client runs after the approval.
+ *
+ * @internal
+ */
+export function refusesClientResult(
+  part: Record<string, unknown>,
+  result: { error: boolean }
+): boolean {
+  const executor = toolCallExecutor(part);
+  if (executor === "client") return false;
+  const waitsOnApproval = part.state === "approval-requested";
+  // The denial: allowed for any call that waits on its approval.
+  if (result.error && waitsOnApproval) return false;
+  return executor !== undefined || waitsOnApproval;
+}
+
+/** The calls a refused client result was logged for (the newest few). */
+const refusedLogged = new Set<string>();
+
+/** Say once that a client's result for `toolCallId` was refused. */
+export function logRefusedClientResult(toolCallId: string): void {
+  if (refusedLogged.has(toolCallId)) return;
+  refusedLogged.add(toolCallId);
+  if (refusedLogged.size > 256) {
+    const oldest = refusedLogged.values().next().value;
+    if (oldest !== undefined) refusedLogged.delete(oldest);
+  }
+  console.warn(
+    `[agents/chat] Refused a tool result from a client for call "${toolCallId}": a tool result from a client is accepted only for a client tool call.`
+  );
+}
+
 /**
  * Build an update descriptor for applying a tool result.
  *
@@ -99,6 +164,35 @@ export function toolResultUpdate(
             }
           : { state: "output-available", output, preliminary: false })
       };
+    }
+  };
+}
+
+/**
+ * {@link toolResultUpdate} for a result that comes from a client: refused
+ * for a call the client may not answer ({@link refusesClientResult}); the
+ * part is then left as it is, and the refusal is logged once per call.
+ *
+ * @internal
+ */
+export function clientToolResultUpdate(
+  toolCallId: string,
+  output: unknown,
+  overrideState?: "output-error",
+  errorText?: string
+): ToolPartUpdate {
+  const update = toolResultUpdate(toolCallId, output, overrideState, errorText);
+  return {
+    ...update,
+    apply: (part) => {
+      if (isTerminalToolState(part.state)) return part;
+      if (
+        refusesClientResult(part, { error: overrideState === "output-error" })
+      ) {
+        logRefusedClientResult(toolCallId);
+        return part;
+      }
+      return update.apply(part);
     }
   };
 }
