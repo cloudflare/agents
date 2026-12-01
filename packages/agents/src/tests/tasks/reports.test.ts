@@ -501,13 +501,23 @@ describe("Tasks terminal reports across a reset", () => {
       }
     );
     await runDurableObjectAlarm(stub);
-    await runDurableObjectAlarm(stub);
-    await runInDurableObject(stub, async (instance: TaskHarnessObject) => {
-      expect(
-        instance.reports.filter((entry) => entry.endsWith(":skipped"))
-      ).toHaveLength(120);
-      expect(instance.reports).toContain("first:completed");
-    });
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        // The next batch runs off the first one's dispatch, not off an
+        // alarm: the replay is over when its job is gone.
+        await until(
+          () =>
+            state.storage.sql
+              .exec("SELECT id FROM cf_agents_jobs WHERE id = 'tasks:reports'")
+              .toArray().length === 0
+        );
+        expect(
+          instance.reports.filter((entry) => entry.endsWith(":skipped"))
+        ).toHaveLength(120);
+        expect(instance.reports).toContain("first:completed");
+      }
+    );
   });
 });
 
