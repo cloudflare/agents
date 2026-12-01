@@ -801,6 +801,43 @@ describe("Think agent tools", () => {
     await expect(agent.chunksOfRunningRunForTest()).resolves.toBe(3);
   });
 
+  // Public successor of the test below. A stale run in its real form: a
+  // run think@0.24.0 left `running`, met again after a restart.
+  it("closes a parent's tail of a run a release left running, and the run has ended", async () => {
+    const name = `agent-tool-stale-tail-${crypto.randomUUID()}`;
+    type Child = {
+      leaveReleasedOpenRunForTest(runId: string, as: "task"): Promise<void>;
+      tailAgentToolRun(
+        runId: string,
+        options?: { afterSequence?: number }
+      ): Promise<ReadableStream<Uint8Array>>;
+      inspectAgentToolRun(runId: string): Promise<{ status?: string } | null>;
+    };
+    // A reset stub stays broken: each call takes a new one.
+    const child = async () =>
+      (await getAgentByName(env.ThinkProgressChild, name)) as unknown as Child;
+    // Ends the isolate itself, as the deploy does.
+    await (
+      await child()
+    )
+      .leaveReleasedOpenRunForTest("run-tail", "task")
+      .catch(() => {});
+
+    // The parent's tail is not left open: it ends.
+    const reader = (
+      await (await child()).tailAgentToolRun("run-tail", { afterSequence: -1 })
+    ).getReader();
+    for (;;) {
+      const { done } = await reader.read();
+      if (done) break;
+    }
+    // And the run has ended: carried on and finished by the harness-backed
+    // Think; an error on the class, whose seed leaves no stream behind.
+    const ended = await (await child()).inspectAgentToolRun("run-tail");
+    expect(["completed", "error"]).toContain(ended?.status);
+    if (!classThink) expect(ended?.status).toBe("completed");
+  }, 20_000);
+
   it("settles and closes the tail of a stale run nothing is recovering", async () => {
     const agent = await freshAgent();
     await expect(agent.staleRunForTest("tail")).resolves.toEqual({
@@ -1849,6 +1886,51 @@ describe("Think agent tools", () => {
     expect(resolved.running).toBe(runId);
     expect(resolved.unknown).toBeNull();
   });
+
+  // Public form of the test below. On Think, `reconcile: false` reads a
+  // run without sealing a stale one first. The harness-backed Think never
+  // seals a run in an inspection (the run's own turn is recovered), so the
+  // option and the default read the same there: what both must do is read
+  // a run that is still running as running, and leave it running.
+  it("reads a running run as running with reconcile: false, and leaves it running", async () => {
+    const name = `agent-tool-read-only-${crypto.randomUUID()}`;
+    type Child = {
+      waitForStopForTest(): Promise<void>;
+      replyStartedForTest(): Promise<void>;
+      startAgentToolRun(
+        input: string,
+        options: { runId: string }
+      ): Promise<{ status?: string }>;
+      inspectAgentToolRun(
+        runId: string,
+        options?: { reconcile?: boolean }
+      ): Promise<{ status?: string } | null>;
+      cancelAgentToolRun(runId: string, reason?: string): Promise<void>;
+    };
+    const child = (await getAgentByName(
+      env.ThinkProgressChild,
+      name
+    )) as unknown as Child;
+    // Its reply waits until it is stopped: the run stays running.
+    await child.waitForStopForTest();
+    await child.startAgentToolRun("work until stopped", { runId: "run-ro" });
+    await child.replyStartedForTest();
+
+    expect(
+      (await child.inspectAgentToolRun("run-ro", { reconcile: false }))?.status
+    ).toBe("running");
+    // Read-only: a plain inspection after it still finds the run running.
+    expect((await child.inspectAgentToolRun("run-ro"))?.status).toBe("running");
+    await child.cancelAgentToolRun("run-ro", "test over");
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await child.inspectAgentToolRun("run-ro", { reconcile: false }))
+            ?.status
+        ).toBe("aborted"),
+      { timeout: 10_000, interval: 50 }
+    );
+  }, 20_000);
 
   it("inspects a stale run read-only when asked not to reconcile", async () => {
     const agent = await freshAgent();
