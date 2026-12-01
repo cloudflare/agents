@@ -1681,6 +1681,77 @@ describe("Think agent tools", () => {
       expect(forwarded).toContain(full.reply.slice(-8));
     }, 30_000);
 
+    // Public successor of the test below: a tab on the CHILD, connected
+    // after the child's reset and before its recovered reply streams.
+    it("streams a child's recovered reply to the child's own tab under full delivery, and not under terminal", async () => {
+      async function recoveredDeltasOnChildTab(
+        eventDelivery: "full" | "terminal"
+      ): Promise<{ status: string; deltas: number }> {
+        const room = crypto.randomUUID();
+        const runId = crypto.randomUUID();
+        const parent = (await freshParent(room)) as unknown as {
+          followThinkChildThroughResetForTest(
+            eventDelivery: "full" | "terminal",
+            heldRun: string
+          ): Promise<{ status: string }>;
+          childResetForTest(): Promise<void>;
+          releaseChildRecoveredTurnForTest(runId: string): Promise<void>;
+        };
+        const following = parent.followThinkChildThroughResetForTest(
+          eventDelivery,
+          runId
+        );
+        await parent.childResetForTest();
+        // The child's new isolate: its recovered turn is held for this tab.
+        const res = await exports.default.fetch(
+          `http://example.com/agents/think-agent-tool-parent/${room}/sub/think-test-agent/${runId}`,
+          { headers: { Upgrade: "websocket" } }
+        );
+        const ws = res.webSocket as WebSocket;
+        let deltas = 0;
+        const connected = new Promise<void>((resolve) => {
+          ws.addEventListener("message", (e: MessageEvent) => {
+            const frame = JSON.parse(e.data as string) as {
+              type?: string;
+              id?: string;
+              body?: string;
+            };
+            // As useAgentChat does: take the stream the child offers.
+            if (frame.type === "cf_agent_stream_resuming") {
+              ws.send(
+                JSON.stringify({
+                  type: "cf_agent_stream_resume_ack",
+                  id: frame.id
+                })
+              );
+            }
+            if (frame.type === "cf_agent_identity") resolve();
+            if (
+              frame.type === "cf_agent_use_chat_response" &&
+              frame.body?.includes('"text-delta"')
+            ) {
+              deltas++;
+            }
+          });
+        });
+        ws.accept();
+        await connected;
+        await parent.releaseChildRecoveredTurnForTest(runId);
+        const { status } = await following;
+        // Everything sent before this answer has arrived.
+        await socketBarrier(ws);
+        ws.close();
+        return { status, deltas };
+      }
+
+      const full = await recoveredDeltasOnChildTab("full");
+      expect(full.status).toBe("completed");
+      expect(full.deltas).toBeGreaterThan(0);
+      const terminal = await recoveredDeltasOnChildTab("terminal");
+      expect(terminal.status).toBe("completed");
+      expect(terminal.deltas).toBe(0);
+    }, 60_000);
+
     it("keeps suppressing a recovered child's chunks after a restart", async () => {
       async function recoveredChunksBroadcast(
         eventDelivery: "full" | "terminal"

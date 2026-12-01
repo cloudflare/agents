@@ -2055,6 +2055,106 @@ describe("Think — error handling", () => {
     expect(errResult.interruptedCalls).toBe(0);
   });
 
+  // Public successor of the test below: a client tool's answer asks for a
+  // continuation while the reply that called it is still open; the reply
+  // then stalls and is recovered. One continuation answers, not two.
+  it("answers a client tool's result once when the reply that asked for it stalls and is recovered", async () => {
+    const room = `stall-held-continuation-${crypto.randomUUID()}`;
+    type Agent = {
+      stallSlowClientToolStreamOnceForTest(timeoutMs?: number): Promise<void>;
+      getSlowClientToolPromptTailsForTest(): Promise<string[]>;
+      isChatTurnActiveForTest(): Promise<boolean>;
+      pendingContinuationRequestIdForTest(): Promise<string | null>;
+      hasPendingInteractionForTest(): Promise<boolean>;
+      getMessages(): Promise<UIMessage[]>;
+    };
+    const agent = (await getAgentByName(
+      env.ThinkClientToolsAgent,
+      room
+    )) as unknown as Agent;
+    await agent.stallSlowClientToolStreamOnceForTest(50);
+    const recovery: string[] = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.name === room && event.type.startsWith("chat:recovery:")) {
+        recovery.push(event.type);
+      }
+    });
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-client-tools-agent/${room}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    // The reply's call to the client tool reaches the tab.
+    const called = new Promise<void>((resolve) => {
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as { body?: string };
+        if (
+          frame.body?.includes('"tool-input-available"') &&
+          frame.body.includes("tc-client-1")
+        ) {
+          resolve();
+        }
+      });
+    });
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: crypto.randomUUID(),
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: crypto.randomUUID(),
+                role: "user",
+                parts: [{ type: "text", text: "do the thing" }]
+              }
+            ],
+            clientTools: [
+              { name: "client_action", description: "A client tool" }
+            ]
+          })
+        }
+      })
+    );
+    await called;
+    // Answered while the reply is still open: its continuation is held
+    // for the reply's end. The reply then stalls, and is recovered.
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_tool_result",
+        toolCallId: "tc-client-1",
+        toolName: "client_action",
+        output: "mid-stream output",
+        autoContinue: true
+      })
+    );
+
+    // It comes to rest with the answer written after the tool's result.
+    await vi.waitFor(
+      async () => {
+        expect(await agent.hasPendingInteractionForTest()).toBe(false);
+        expect(await agent.isChatTurnActiveForTest()).toBe(false);
+        expect(await agent.pendingContinuationRequestIdForTest()).toBeNull();
+        expect(assistantText(await agent.getMessages()).length).toBeGreaterThan(
+          0
+        );
+      },
+      { timeout: 15_000, interval: 50 }
+    );
+    ws.close();
+    unsubscribe();
+    // The reply did stall, and was recovered.
+    expect(recovery).toContain("chat:recovery:attempt");
+    // The model was asked twice: the reply that stalled, and ONE call that
+    // read the tool's result. A re-armed continuation would be a third.
+    expect(await agent.getSlowClientToolPromptTailsForTest()).toEqual([
+      "user",
+      "tool"
+    ]);
+  }, 30_000);
+
   it("does not re-arm a held auto-continuation when an RPC stall routes into bounded recovery", async () => {
     const agent = await freshAgent(`stall-rearm-${crypto.randomUUID()}`);
     // A pending auto-continuation is already armed when the stream stalls and
@@ -9589,9 +9689,13 @@ describe("Think request context from an earlier release", () => {
     expect(state.legacyLeft).toBe(false);
   });
 
-  // Public successor of the test below: the release's keys, over the row
-  // budget together, through real restarts.
-  it("runs a server turn with the release's client tools though its body is over the row budget, and the old keys never come back", async () => {
+  /**
+   * think@0.24.0's `lastClientTools` and an 8 MB `lastBody` in
+   * `think_config` (over the row budget together), then a real restart
+   * and a turn the server starts. What that turn was offered, what is
+   * left of the old keys, and the same after one more restart.
+   */
+  async function upgradeOverBudgetRequestContext() {
     const name = `request-context-big-${crypto.randomUUID()}`;
     const stub = () =>
       env.ThinkClientToolsAgent.get(env.ThinkClientToolsAgent.idFromName(name));
@@ -9622,6 +9726,14 @@ describe("Think request context from an earlier release", () => {
           )
           .toArray()
       );
+    const serverTurn = async (text: string) => {
+      await (await agent()).setTextOnlyMode(true);
+      await (await agent()).saveMessagesForTest(text);
+      return {
+        tools: await (await agent()).getLastTurnToolNames(),
+        oldKeys: await oldKeys()
+      };
+    };
     // Start it once, so the release's table is there to write into.
     await (await agent()).setTextOnlyMode(true);
     await runInDurableObject(stub(), (_instance, state) => {
@@ -9638,19 +9750,27 @@ describe("Think request context from an earlier release", () => {
       put("lastBody", JSON.stringify({ big: "x".repeat(8_000_000) }));
     });
     await restart();
-
-    // Carried for this isolate's turns, and the old keys deleted.
-    await (await agent()).setTextOnlyMode(true);
-    await (await agent()).saveMessagesForTest("a turn the server starts");
-    expect(await (await agent()).getLastTurnToolNames()).toContain("pick");
-    expect(await oldKeys()).toEqual([]);
-
-    // Too big to keep, so after the next restart nothing brings them back.
+    const first = await serverTurn("a turn the server starts");
     await restart();
-    await (await agent()).setTextOnlyMode(true);
-    await (await agent()).saveMessagesForTest("another turn the server starts");
-    expect(await (await agent()).getLastTurnToolNames()).not.toContain("pick");
-    expect(await oldKeys()).toEqual([]);
+    const later = await serverTurn("another turn the server starts");
+    return { first, later };
+  }
+
+  // Public successor of the test below, through real restarts.
+  it("deletes the release's request context when it is over the row budget, and nothing brings it back", async () => {
+    const { first, later } = await upgradeOverBudgetRequestContext();
+    expect(first.oldKeys).toEqual([]);
+    // Too big to keep: after the next restart no turn is offered it.
+    expect(later.tools).not.toContain("pick");
+    expect(later.oldKeys).toEqual([]);
+  }, 60_000);
+
+  // The isolate that read the release's keys still runs with them, as on
+  // Think (kept in memory only). Fails on the harness-backed Think until
+  // harness's fix (G18-2): it offers that turn no client tool.
+  it("offers the release's client tools to a server turn in the isolate that read them, though they are over the row budget", async () => {
+    const { first } = await upgradeOverBudgetRequestContext();
+    expect(first.tools).toContain("pick");
   }, 60_000);
 
   it("deletes the old keys even when they are over the row budget together, so they cannot come back", async () => {

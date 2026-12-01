@@ -253,5 +253,14 @@
       "file": "agent-tools.test.ts",
       "test": "Think agent tools > cancels a run while its recovery waits, and answers the message sent behind it"
     }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > keeps suppressing a recovered child's chunks after a restart",
+    "reason": "seeds a row in the class's `cf_agent_tool_child_runs` table, rebinds the class's in-memory run map by hand (`broadcastRecoveredAgentToolChunkForTest`: `_agentToolRuns`) and broadcasts a hand-made chunk; the successor runs a child through a real reset, connects a tab to the child's new isolate before its recovered reply streams (the recovered turn is held for it), takes the offered stream as useAgentChat does, and asserts the tab is streamed the reply's text under `full` delivery and none of it under `terminal`",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > streams a child's recovered reply to the child's own tab under full delivery, and not under terminal"
+    }
   }
 ]

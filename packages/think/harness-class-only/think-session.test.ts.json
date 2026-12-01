@@ -1501,5 +1501,38 @@
       "file": "think-session.test.ts",
       "test": "Think — onChatRecovery > ends a submission in an error when onChatRecovery throws an application error after a reset"
     }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > does not re-arm a held auto-continuation when an RPC stall routes into bounded recovery",
+    "reason": "reads the class's coalesce timer and streaming accumulator after a stall it drives by hand (`testStallRecoveryDoesNotRearmPendingContinuation`); the successor answers a real client tool's call while its reply is still open, lets that reply stall into bounded recovery, and asserts the model is asked exactly twice: the reply that stalled, and one call that read the tool's result",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — error handling > answers a client tool's result once when the reply that asked for it stalls and is recovered"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — continueLastTurn > stores the continuation flag on the resumable stream it replays from (#1951)",
+    "reason": "reads the continuation flag the class stores on its resumable stream rows (`getStreamStartContinuationsForTest`). Measured through a tab that joins a direct `continueLastTurn()` as it streams: the class marks every chunk `continuation: true`, so the tab appends it to the reply before; the harness-backed Think streams it as the new message it is stored as",
+    "ruledOut": "O6 (Matt, 1 Dec): a direct `continueLastTurn()` is a new server-started turn and stays a separate message, and what a tab is streamed is what is stored (one reply, one message); harness's answer, 1 Dec: #1951's flag has nothing to mark there"
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think request context from an earlier release > deletes the old keys even when they are over the row budget together, so they cannot come back",
+    "reason": "seeds the release's keys through the class's own config table helper (`seedLegacyRequestContextForTest`) and reads the class's session value (`requestContextStateForTest`); the successor writes think@0.24.0's `lastClientTools` and an 8 MB `lastBody` into `think_config`, restarts for real, and asserts the old keys are gone after a server turn and that no turn is offered the tools after one more restart. That the isolate which read them still runs with them is its own test beside it, which fails on the harness-backed Think until G18-2 (harness's)",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think request context from an earlier release > deletes the release's request context when it is over the row budget, and nothing brings it back"
+    }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — chatRecovery > settles an exact terminal stream even beyond the active-evidence stale window",
+    "reason": "seeds a running submission and an aged, completed row in the class's stream table (`seedRunningSubmissionForTest`, `insertAgedStreamForTest`) and runs the class's start recovery by hand (`recoverSubmissionsOnStartForTest`). Its public form is the successor: a submission the release left running whose reply was already stored ends `completed` after the upgrade and is not answered again. think@0.24.0 itself ends that state `completed` (verify, deployed: root and sub-agent, 3 of 3 each; RUNTIME-FACTS.md), so the harness-backed Think matches the release. The successor runs on the harness-backed Think only (`it.skipIf(classThink)`) because its hand-made seed, a task row without the turn's run, is a state the class does not end `completed` (the comment at upgrade-submissions.test.ts:502)",
+    "successor": {
+      "file": "upgrade-submissions.test.ts",
+      "test": "Think upgraded over the submissions a release kept > a running one whose reply was stored and only its response hook was owed is not answered again (task-finished)"
+    }
   }
 ]
