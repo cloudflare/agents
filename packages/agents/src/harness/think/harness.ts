@@ -487,6 +487,12 @@ type OperationRunInput = {
    */
   readonly reconciled?: true;
   /**
+   * Stored messages a tab's reconciled list holds in another form (a reply
+   * it resent with a tool's output the transcript lacks): written over
+   * the stored rows, as Think writes a posted message that differs.
+   */
+  readonly rewrites?: readonly UIMessage[];
+  /**
    * For a turn carried from older code behind other work: the transcript's
    * latest message when it was carried (`""` for none). When the
    * conversation has moved on by the time the turn runs, the turn is not
@@ -1254,6 +1260,26 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             reconciled.map((message) => message.id)
           );
           const fresh = reconciled.filter((message) => !known.has(message.id));
+          // A message the transcript holds that the tab sent in another
+          // form is written as the tab sent it, as on Think (the stored
+          // copy already won where it covers the tab's). Its metadata stays
+          // the stored row's: that is the server's.
+          const storedById = new Map(history.map((row) => [row.id, row]));
+          const rewrites = reconciled.flatMap((message) => {
+            const row = storedById.get(message.id);
+            return row !== undefined &&
+              row !== message &&
+              JSON.stringify(row.parts) !== JSON.stringify(message.parts)
+              ? [
+                  {
+                    ...message,
+                    ...(row.metadata !== undefined
+                      ? { metadata: row.metadata }
+                      : { metadata: undefined })
+                  } as UIMessage
+                ]
+              : [];
+          });
           // A list that brings nothing new and ends in a question asks it
           // again, as Think does: the reply follows what the transcript
           // already holds.
@@ -1272,6 +1298,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               ...stored,
               input: { ...stored.input, messages: fresh },
               reconciled: true,
+              ...(rewrites.length > 0 && { rewrites }),
               ...(fresh.length === 0 &&
                 leaf !== undefined &&
                 endsInQuestion && { asksAgain: leaf.id })
@@ -3195,6 +3222,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             if (!(await handle.getMessage(message.id))) fresh.push(message);
           }
           messages = fresh;
+        }
+        // What a tab's reconciled list holds in another form than the
+        // transcript's goes over the stored rows, in place.
+        if (stored.rewrites && stored.rewrites.length > 0) {
+          const rewrites = stored.rewrites;
+          await this.#commit(run, session, undefined, (put) => {
+            for (const message of rewrites) put(message, { source });
+          });
         }
         const last = messages.at(-1);
         if (!last) {
