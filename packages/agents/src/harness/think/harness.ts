@@ -5077,9 +5077,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       await this.#chatDeliveries.get(runIdOf(session, operationId))?.();
     }
     try {
+      // The tab the operation ran for, from the record this report holds.
+      const origin = (record.metadata?.chat as { origin?: unknown } | undefined)
+        ?.origin;
       await this.#extensions.hook("onTurnEnd", {
         ...result,
-        ...(message && { message })
+        ...(message && { message }),
+        ...(typeof origin === "string" && { origin })
       });
     } catch (error) {
       console.error("ThinkHarness onTurnEnd hook failed", error);

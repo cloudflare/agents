@@ -1431,32 +1431,53 @@ export class Think<
               })
           );
           this.#respondingContext = responding;
+          // As on Think, the response hook runs inside the connection of
+          // the tab the turn ran for (its request, or the tool answer that
+          // continued it), when that tab is still there.
+          const tab =
+            end.origin === undefined
+              ? undefined
+              : this.getConnection(end.origin);
+          const respond = (run: () => Promise<void>) =>
+            tab
+              ? agentContext.run(
+                  {
+                    agent: this,
+                    connection: tab,
+                    request: undefined,
+                    email: undefined
+                  },
+                  run
+                )
+              : run();
           try {
-            await this.onChatResponse({
-              attachments,
-              // As on Think, a turn that ended before it wrote anything still
-              // reports, with an empty assistant message.
-              message: end.message ?? {
-                id: end.messageId ?? crypto.randomUUID(),
-                role: "assistant",
-                parts: []
-              },
-              requestId: end.operationId,
-              // As `beforeTurn` saw it, if the turn got that far.
-              continuation: continued ?? false,
-              status:
-                end.status === "done"
-                  ? "completed"
-                  : end.reason === "aborted"
-                    ? "aborted"
-                    : "error",
-              ...(end.status === "unanswered" &&
-                end.reason !== undefined && { error: end.reason }),
-              // As on Think: a hook delivered after a restart for a turn
-              // whose reply was stored before it (no model call here).
-              ...(continued === undefined &&
-                end.message !== undefined && { recovered: true })
-            });
+            await respond(async () =>
+              this.onChatResponse({
+                attachments,
+                // As on Think, a turn that ended before it wrote anything still
+                // reports, with an empty assistant message.
+                message: end.message ?? {
+                  id: end.messageId ?? crypto.randomUUID(),
+                  role: "assistant",
+                  parts: []
+                },
+                requestId: end.operationId,
+                // As `beforeTurn` saw it, if the turn got that far.
+                continuation: continued ?? false,
+                status:
+                  end.status === "done"
+                    ? "completed"
+                    : end.reason === "aborted"
+                      ? "aborted"
+                      : "error",
+                ...(end.status === "unanswered" &&
+                  end.reason !== undefined && { error: end.reason }),
+                // As on Think: a hook delivered after a restart for a turn
+                // whose reply was stored before it (no model call here).
+                ...(continued === undefined &&
+                  end.message !== undefined && { recovered: true })
+              })
+            );
           } finally {
             this.#respondingContext = undefined;
           }
