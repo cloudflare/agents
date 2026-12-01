@@ -248,6 +248,31 @@ describe("Think errored stream replay (#1575), through a real turn", () => {
         frame.id === "req-boom" &&
         frame.error === true
     );
+    // The tab stays on its socket until the agent has ended one more
+    // request of its own, so a second error end for the first request, sent
+    // after the first, would have reached it by then.
+    back.send({
+      type: "cf_agent_use_chat_request",
+      id: "req-after",
+      init: {
+        method: "POST",
+        body: JSON.stringify({
+          messages: [
+            {
+              id: "user-after",
+              role: "user",
+              parts: [{ type: "text", text: "and again" }]
+            }
+          ]
+        })
+      }
+    });
+    await back.next(
+      (frame) =>
+        frame.type === CHAT_RESPONSE &&
+        frame.id === "req-after" &&
+        (frame.done === true || frame.error === true)
+    );
     back.close();
     return { frames: back.frames, offer, terminal };
   }
@@ -292,7 +317,12 @@ describe("Think errored stream replay (#1575), through a real turn", () => {
     async () => {
       const { frames, offer, terminal } = await backAfterTheError();
 
-      const afterOffer = frames.slice(frames.indexOf(offer) + 1);
+      // Up to the error end; what the tab's second ask is answered with
+      // comes after it.
+      const afterOffer = frames.slice(
+        frames.indexOf(offer) + 1,
+        frames.indexOf(terminal) + 1
+      );
       expect(afterOffer.map((frame) => frame.type)).toEqual([
         "cf_agent_chat_messages",
         CHAT_RESPONSE
