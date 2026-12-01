@@ -5056,6 +5056,70 @@ describe("Think — chatRecovery", () => {
     ).resolves.toBe("error");
   });
 
+  // Public successor of the test below, made as verify made it on the
+  // release: a submission's reply is stored, and the isolate resets inside
+  // its response hook.
+  it("ends a submission whose reply was stored before a reset completed, and does not answer it again", async () => {
+    const room = `submission-stored-reset-${crypto.randomUUID()}`;
+    type Agent = {
+      holdResponseHookOnceForTest(): Promise<void>;
+      responseHookCallsForTest(): Promise<string[]>;
+      submitMessages(
+        messages: UIMessage[],
+        options?: { submissionId?: string }
+      ): Promise<{ submissionId: string }>;
+      inspectSubmission(
+        submissionId: string
+      ): Promise<{ status: string } | null>;
+      resetIsolateForTest(): Promise<void>;
+      getMessages(): Promise<UIMessage[]>;
+    };
+    const agent = async () =>
+      (await getAgentByName(env.ThinkTestAgent, room)) as unknown as Agent;
+    await (await agent()).holdResponseHookOnceForTest();
+    await (
+      await agent()
+    ).submitMessages(
+      [
+        {
+          id: "u-stored-reset",
+          role: "user",
+          parts: [{ type: "text", text: "hello" }]
+        }
+      ],
+      { submissionId: "sub-stored-reset" }
+    );
+    // The reply is stored: the hook after it has been called, and holds.
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).responseHookCallsForTest()).toEqual([
+          "completed"
+        ]),
+      { timeout: 10_000, interval: 20 }
+    );
+    const stored = await (await agent()).getMessages();
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+
+    // After the restart it reads completed, the owed hook runs once more,
+    // and the reply is the one that was stored: not answered again.
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await (await agent()).inspectSubmission("sub-stored-reset"))?.status
+        ).toBe("completed"),
+      { timeout: 15_000, interval: 50 }
+    );
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).responseHookCallsForTest()).toEqual([
+          "completed",
+          "completed"
+        ]),
+      { timeout: 15_000, interval: 50 }
+    );
+    expect(await (await agent()).getMessages()).toEqual(stored);
+  }, 40_000);
+
   it("settles an exact terminal stream even beyond the active-evidence stale window", async () => {
     const agent = await freshRecoveryAgent(
       `terminal-old-${crypto.randomUUID()}`
@@ -9222,75 +9286,78 @@ describe("Think — onChatRecovery", () => {
   // harness-backed Think only: the Think class, and think@0.24.0, leave
   // the submission `running` for good here (the lead's ruling, 1 Dec: a
   // Think bug by its docs, which promise an interrupted submission an end).
-  it.skipIf(classThink)(
-    "ends a submission in an error when onChatRecovery throws an application error after a reset",
-    async () => {
-      const room = `submission-recovery-throws-${crypto.randomUUID()}`;
-      type Agent = {
-        keepAcrossResetsForTest(options: {
-          chunks: string[];
-          delayMs: number;
-          config: { maxAttempts?: number };
-        }): Promise<void>;
-        throwInRecoveryAcrossResetsForTest(): Promise<void>;
-        submitMessages(
-          messages: UIMessage[],
-          options?: { submissionId?: string }
-        ): Promise<{ submissionId: string }>;
-        inspectSubmission(
-          submissionId: string
-        ): Promise<{ status: string } | null>;
-        resetIsolateForTest(): Promise<void>;
-        stableWithinForTest(timeout: number): Promise<boolean>;
-      };
-      const agent = async () =>
-        (await getAgentByName(env.ThinkTestAgent, room)) as unknown as Agent;
-      await (
-        await agent()
-      ).keepAcrossResetsForTest({
-        chunks: Array.from({ length: 12 }, (_, k) => `s${k} `),
-        delayMs: 150,
-        config: { maxAttempts: 5 }
-      });
-      await (await agent()).throwInRecoveryAcrossResetsForTest();
-      const ws = await connectThinkTestAgentWS(room);
-      let deltas = 0;
-      ws.addEventListener("message", (event) => {
-        const frame = JSON.parse(String(event.data)) as { body?: string };
-        if (frame.body?.includes('"text-delta"')) deltas++;
-      });
-      await (
-        await agent()
-      ).submitMessages(
-        [
-          {
-            id: "u-recovery-throws",
-            role: "user",
-            parts: [{ type: "text", text: "count" }]
-          }
-        ],
-        { submissionId: "sub-recovery-throws" }
+  it("ends a submission in an error when onChatRecovery throws an application error after a reset", async (ctx) => {
+    // Skipped here, not at collection, so the test is listed on both
+    // configs (a class-only row names it as its successor).
+    if (classThink) {
+      ctx.skip(
+        "Think and think@0.24.0 leave it running (the lead's ruling, 1 Dec)"
       );
-      await vi.waitFor(() => expect(deltas).toBeGreaterThanOrEqual(2), {
-        timeout: 10_000,
-        interval: 20
-      });
-      await (await agent()).resetIsolateForTest().catch(() => undefined);
-      ws.close();
+    }
+    const room = `submission-recovery-throws-${crypto.randomUUID()}`;
+    type Agent = {
+      keepAcrossResetsForTest(options: {
+        chunks: string[];
+        delayMs: number;
+        config: { maxAttempts?: number };
+      }): Promise<void>;
+      throwInRecoveryAcrossResetsForTest(): Promise<void>;
+      submitMessages(
+        messages: UIMessage[],
+        options?: { submissionId?: string }
+      ): Promise<{ submissionId: string }>;
+      inspectSubmission(
+        submissionId: string
+      ): Promise<{ status: string } | null>;
+      resetIsolateForTest(): Promise<void>;
+      stableWithinForTest(timeout: number): Promise<boolean>;
+    };
+    const agent = async () =>
+      (await getAgentByName(env.ThinkTestAgent, room)) as unknown as Agent;
+    await (
+      await agent()
+    ).keepAcrossResetsForTest({
+      chunks: Array.from({ length: 12 }, (_, k) => `s${k} `),
+      delayMs: 150,
+      config: { maxAttempts: 5 }
+    });
+    await (await agent()).throwInRecoveryAcrossResetsForTest();
+    const ws = await connectThinkTestAgentWS(room);
+    let deltas = 0;
+    ws.addEventListener("message", (event) => {
+      const frame = JSON.parse(String(event.data)) as { body?: string };
+      if (frame.body?.includes('"text-delta"')) deltas++;
+    });
+    await (
+      await agent()
+    ).submitMessages(
+      [
+        {
+          id: "u-recovery-throws",
+          role: "user",
+          parts: [{ type: "text", text: "count" }]
+        }
+      ],
+      { submissionId: "sub-recovery-throws" }
+    );
+    await vi.waitFor(() => expect(deltas).toBeGreaterThanOrEqual(2), {
+      timeout: 10_000,
+      interval: 20
+    });
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+    ws.close();
 
-      // The recovery ends with the app's error: so does the submission.
-      await vi.waitFor(
-        async () =>
-          expect(
-            (await (await agent()).inspectSubmission("sub-recovery-throws"))
-              ?.status
-          ).toBe("error"),
-        { timeout: 20_000, interval: 100 }
-      );
-      expect(await (await agent()).stableWithinForTest(5_000)).toBe(true);
-    },
-    40_000
-  );
+    // The recovery ends with the app's error: so does the submission.
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await (await agent()).inspectSubmission("sub-recovery-throws"))
+            ?.status
+        ).toBe("error"),
+      { timeout: 20_000, interval: 100 }
+    );
+    expect(await (await agent()).stableWithinForTest(5_000)).toBe(true);
+  }, 40_000);
 
   it("still marks the recovered submission terminal when an application error terminalizes the turn", async () => {
     const agent = await freshRecoveryAgent("recovery-app-error-submission");

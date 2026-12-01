@@ -1400,7 +1400,7 @@
     "reason": "writes the class's stream table and an older version's fiber row by hand (`insertInterruptedStream`, `insertLegacyChatFiberForTest`) and runs the class's fiber recovery (`triggerFiberRecovery`). think@0.24.0 still reads those rows (`_hasRecoverableChatTurn` on `cf_agents_runs`); the successor leaves a chat turn as the release left it, kept as a fiber run, ends the isolate, and asserts the question is answered once, onChatRecovery is handed the stash, and the request its tab names ends",
     "successor": {
       "file": "upgrade-chat-turn.test.ts",
-      "test": "Think upgraded over a chat turn a release left running, at the root > answers the question once, hands onChatRecovery the stash, and ends the request its tab names (kept as a fiber run)"
+      "test": "Think upgraded over a chat turn a release left running, 'at the root' > answers the question once, hands onChatRecovery the stash, and ends the request its tab names (kept as a fiber run)"
     }
   },
   {
@@ -1529,10 +1529,10 @@
   {
     "file": "think-session.test.ts",
     "test": "Think — chatRecovery > settles an exact terminal stream even beyond the active-evidence stale window",
-    "reason": "seeds a running submission and an aged, completed row in the class's stream table (`seedRunningSubmissionForTest`, `insertAgedStreamForTest`) and runs the class's start recovery by hand (`recoverSubmissionsOnStartForTest`). Its public form is the successor: a submission the release left running whose reply was already stored ends `completed` after the upgrade and is not answered again. think@0.24.0 itself ends that state `completed` (verify, deployed: root and sub-agent, 3 of 3 each; RUNTIME-FACTS.md), so the harness-backed Think matches the release. The successor runs on the harness-backed Think only (`it.skipIf(classThink)`) because its hand-made seed, a task row without the turn's run, is a state the class does not end `completed` (the comment at upgrade-submissions.test.ts:502)",
+    "reason": "seeds a running submission and an aged, completed row in the class's stream table (`seedRunningSubmissionForTest`, `insertAgedStreamForTest`) and runs the class's start recovery by hand (`recoverSubmissionsOnStartForTest`). The successor makes that state as the release does: a submission's reply is stored and the isolate resets inside its response hook; after the restart the submission reads `completed`, the owed hook runs once more, and the reply is not answered again. think@0.24.0 does the same on a deployment (verify, RUNTIME-FACTS.md 'Row 7': root and sub-agent, 3 of 3)",
     "successor": {
-      "file": "upgrade-submissions.test.ts",
-      "test": "Think upgraded over the submissions a release kept > a running one whose reply was stored and only its response hook was owed is not answered again (task-finished)"
+      "file": "think-session.test.ts",
+      "test": "Think — chatRecovery > ends a submission whose reply was stored before a reset completed, and does not answer it again"
     }
   }
 ]
