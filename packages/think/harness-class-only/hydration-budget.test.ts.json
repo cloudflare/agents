@@ -13,12 +13,6 @@
   },
   {
     "file": "hydration-budget.test.ts",
-    "test": "hydrationByteBudget — windowed hydration (#1710) > does not re-window for a few short messages",
-    "reason": "a count of budgeted re-reads for one addMessages batch, which nothing exposes; the harness-backed Think re-reads its view around every addMessages until slim/harness-sync-reads, which removes this row",
-    "mechanicsOnly": true
-  },
-  {
-    "file": "hydration-budget.test.ts",
     "test": "hydrationByteBudget — windowed hydration (#1710) > applies a tool result to a row the hydration window no longer holds",
     "reason": "the class's private tool update (`_applyToolUpdateToMessages`) and its cache's coverage flag (`_cfTranscript.coversActivePath`)",
     "successor": {

@@ -23,6 +23,16 @@ const encoder = new TextEncoder();
  * @internal
  */
 
+/**
+ * What the view charges each message it grows by, on top of its stored
+ * bytes, as the released Think's did. The budgeted read counts stored
+ * bytes alone; this charge decides when a view that grew re-windows, and
+ * so what a warm object holds (think@0.24.0 under a 2,000 byte budget:
+ * ten messages after twenty turns).
+ *
+ * @internal
+ */
+export const HYDRATION_MESSAGE_OVERHEAD_BYTES = 1024;
 export function cachedMessageBytes(message: UIMessage): number {
   return encoder.encode(JSON.stringify(message)).byteLength;
 }

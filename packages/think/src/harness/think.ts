@@ -283,6 +283,7 @@ import {
 } from "../inference/model-messages";
 import { WorkspaceFiles } from "../workspace-files";
 import {
+  HYDRATION_MESSAGE_OVERHEAD_BYTES,
   cachedMessageBytes,
   ThinkTranscriptCache,
   type HydrationResult
@@ -1758,9 +1759,11 @@ export class Think<
             }
             return;
           }
-          // A budgeted refresh counts each message's stored bytes, so
-          // growth is charged the same way.
-          this.#transcript.noteGrowth(cachedMessageBytes(message));
+          // A budgeted refresh charges each message an overhead on top of
+          // its bytes, so growth is charged the same way.
+          this.#transcript.noteGrowth(
+            cachedMessageBytes(message) + HYDRATION_MESSAGE_OVERHEAD_BYTES
+          );
           this.#mediaEviction.noteAppend();
         }
       });
