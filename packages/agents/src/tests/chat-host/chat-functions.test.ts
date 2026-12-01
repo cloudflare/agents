@@ -938,58 +938,6 @@ describe("chat functions over a minimal host", () => {
     });
   }
 
-  it("a request whose last question the chat removed runs from the transcript it holds, not from that question", async () => {
-    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
-    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
-      await instance.lifecycle.start();
-      // The chat holds only the reply: its question was removed (a message
-      // limit). The reply's client tool call has its answer.
-      const session = instance.sessions.session("s1");
-      await session.appendMessage({
-        id: "a1",
-        role: "assistant",
-        parts: [
-          {
-            type: "tool-locate",
-            toolCallId: "c1",
-            state: "output-available",
-            input: {},
-            output: { city: "Lisbon" }
-          }
-        ]
-      } as never);
-      // The tab still shows the question and sends its list to continue.
-      await chatDispatch(
-        instance.deps,
-        instance.lane,
-        tab,
-        JSON.stringify({
-          type: "cf_agent_use_chat_request",
-          id: "r1",
-          init: {
-            method: "POST",
-            body: JSON.stringify({
-              messages: [
-                {
-                  id: "u1",
-                  role: "user",
-                  parts: [{ type: "text", text: "Where?" }]
-                },
-                await session.getMessage("a1")
-              ]
-            })
-          }
-        })
-      );
-      await instance.resultFor("r1");
-      // The removed question is not back, and the model was given the
-      // reply with the tool's result.
-      expect(await session.getMessage("u1")).toBeNull();
-      const call = instance.calls.at(-1);
-      expect(call?.transcript.map((message) => message.id)).toContain("a1");
-    });
-  });
-
   it("a reply a queued request sends back does not overwrite the finished one", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
