@@ -2743,7 +2743,15 @@ export class ThinkTestAgent extends Think {
     milestoneBody: string
   ): void {
     this._progressInjection = { runId, progressBody, milestoneBody };
+    // Hold the reply at its first chunk until the frames are sent, so they
+    // land while it is live however slowly the parent attaches.
+    const sent = new Promise<void>((resolve) => {
+      this._progressInjectionSent = resolve;
+    });
+    this._midStreamHookForTest = { afterChunks: 1, run: () => sent };
   }
+
+  private _progressInjectionSent: (() => void) | null = null;
 
   /** Persist a milestone the way `reportProgress({ milestone })` does. */
   persistAgentToolMilestoneForTest(
@@ -2826,6 +2834,8 @@ export class ThinkTestAgent extends Think {
     const progress = this._progressInjection;
     if (progress && progress.runId === runId) {
       this._progressInjection = null;
+      const sent = this._progressInjectionSent;
+      this._progressInjectionSent = null;
       // Land NON-stored progress + milestone frames in the same window. These
       // are broadcast-only (exactly like `reportProgress`): no stored
       // chunk_index, so they depend on the in-memory live sequence to be
@@ -2851,6 +2861,7 @@ export class ThinkTestAgent extends Think {
           })
         );
       }
+      sent?.();
     }
 
     return chunks;
