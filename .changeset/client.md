@@ -1,7 +1,6 @@
 ---
 "agents": patch
 "@cloudflare/ai-chat": patch
-"@cloudflare/think": patch
 ---
 
 Clients.

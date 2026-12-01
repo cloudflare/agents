@@ -15,3 +15,4 @@ Think.
 - `@cloudflare/think/extensions` no longer exports `createBridgeProvider`, `ExtensionContextBridge` or `ExtensionWritableBridge`, and `ExtensionManager.getHookSubscribers()` now throws an error telling the caller to delete the call, because Think runs an extension's hooks itself on every turn.
 - A durable-pause action whose async `approval` predicate takes longer than its `timeoutMs` no longer leaves an unhandled promise rejection behind.
 - A submission whose `onChatRecovery` throws after a restart ends `error` instead of staying `running`.
+- A client that reconnects after a reply ended in an error is sent the stored messages, which hold the partial reply, and then the error; the reply's chunks are not replayed.
