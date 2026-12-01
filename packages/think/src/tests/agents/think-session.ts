@@ -16341,14 +16341,32 @@ export class ThinkRecoveryTestAgent extends Think {
   }
 
   /** Fail the next final assistant-message persist, as a storage error would. */
+  /**
+   * The next write of an assistant message to the transcript fails, once:
+   * the storage refuses it, as a full or failing disk does.
+   */
   async failNextAssistantPersistForTest(): Promise<void> {
-    const self = this as unknown as {
-      _persistAssistantMessageWithCutover(...args: unknown[]): Promise<void>;
+    const sql = this.ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    const restore = () => {
+      (sql as unknown as { exec: unknown }).exec = exec;
     };
-    const original = self._persistAssistantMessageWithCutover;
-    self._persistAssistantMessageWithCutover = async () => {
-      self._persistAssistantMessageWithCutover = original;
-      throw new Error("simulated persist failure");
+    (sql as unknown as { exec: unknown }).exec = (
+      query: string,
+      ...bindings: unknown[]
+    ) => {
+      if (
+        /^\s*(INSERT|UPDATE)\b/i.test(query) &&
+        query.includes("_session_messages") &&
+        bindings.some(
+          (value) =>
+            typeof value === "string" && value.includes('"role":"assistant"')
+        )
+      ) {
+        restore();
+        throw new Error("simulated persist failure");
+      }
+      return exec(query, ...(bindings as never[]));
     };
   }
 
