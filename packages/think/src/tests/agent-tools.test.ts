@@ -1374,7 +1374,7 @@ describe("Think agent tools", () => {
     it("streams a child's recovered reply to the child's own tab under full delivery, and not under terminal", async () => {
       async function recoveredDeltasOnChildTab(
         eventDelivery: "full" | "terminal"
-      ): Promise<{ status: string; deltas: number }> {
+      ): Promise<{ status: string; deltas: number; live: boolean }> {
         const room = crypto.randomUUID();
         const runId = crypto.randomUUID();
         const parent = (await freshParent(room)) as unknown as {
@@ -1397,13 +1397,26 @@ describe("Think agent tools", () => {
         );
         const ws = res.webSocket as WebSocket;
         let deltas = 0;
+        let replayed = () => {};
+        // The tab took the offer up and was replayed what had streamed: it
+        // is on the live stream from here.
+        const onLiveStream = new Promise<boolean>((resolve) => {
+          replayed = () => resolve(true);
+        });
         const connected = new Promise<void>((resolve) => {
           ws.addEventListener("message", (e: MessageEvent) => {
             const frame = JSON.parse(e.data as string) as {
               type?: string;
               id?: string;
               body?: string;
+              replayComplete?: boolean;
             };
+            if (
+              frame.type === "cf_agent_use_chat_response" &&
+              frame.replayComplete === true
+            ) {
+              replayed();
+            }
             // As useAgentChat does: take the stream the child offers.
             if (frame.type === "cf_agent_stream_resuming") {
               ws.send(
@@ -1424,18 +1437,32 @@ describe("Think agent tools", () => {
         });
         ws.accept();
         await connected;
+        // Let the turn go only once the tab is on the live stream. Let go
+        // earlier, the reply can end while the tab's acknowledgement is on
+        // its way, and the tab is then sent the stored messages and the
+        // end: another path, with no chunk to count.
+        const live = await Promise.race([
+          onLiveStream,
+          new Promise<boolean>((resolve) =>
+            setTimeout(() => resolve(false), 5000)
+          )
+        ]);
         await parent.releaseChildRecoveredTurnForTest(runId);
         const { status } = await following;
         // Everything sent before this answer has arrived.
         await socketBarrier(ws);
         ws.close();
-        return { status, deltas };
+        return { status, deltas, live };
       }
 
       const full = await recoveredDeltasOnChildTab("full");
+      expect(full.live).toBe(true);
       expect(full.status).toBe("completed");
       expect(full.deltas).toBeGreaterThan(0);
       const terminal = await recoveredDeltasOnChildTab("terminal");
+      // On the live stream too: a tab still waiting for its replay is sent
+      // no chunk under either delivery, so zero would prove nothing.
+      expect(terminal.live).toBe(true);
       expect(terminal.status).toBe("completed");
       expect(terminal.deltas).toBe(0);
     }, 60_000);
