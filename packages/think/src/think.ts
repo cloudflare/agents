@@ -5037,7 +5037,7 @@ export class Think<
   }
 
   /** Re-read the transcript and return it, as on Think. */
-  async syncMessagesFromStorage(): Promise<UIMessage[]> {
+  protected async syncMessagesFromStorage(): Promise<UIMessage[]> {
     await this.#sync();
     return this.#transcript.messages.slice();
   }
