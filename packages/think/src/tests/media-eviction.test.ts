@@ -227,7 +227,7 @@ describe("mediaEviction — aged media leaves the conversation (#1710)", () => {
 
 // Successors of the tests above that drive a pass through the class's
 // `_evictAgedMediaBestEffort` seam: these let the pass run on its own, as
-// it does for an app, and read what it left. They run on both configs.
+// it does for an app, and read what it left.
 describe("mediaEviction — a pass that runs on its own", () => {
   /** Seed with eviction on, then wait for the pass the appends schedule. */
   async function evictedOnItsOwn(

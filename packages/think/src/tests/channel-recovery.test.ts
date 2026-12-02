@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 /**
  * The same invariant through public behaviour and a real reset, so it runs
- * on Think and on the harness-backed Think alike: a turn on a channel that a
+ * on Think: a turn on a channel that a
  * reset cuts off is recovered with that channel's policy.
  */
 describe("recovery × channels, after a real reset", () => {

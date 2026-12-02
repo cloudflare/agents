@@ -8,8 +8,7 @@ import { describe, expect, it, vi } from "vitest";
  * think@0.24.0 kept in `cf_agent_tool_child_runs`, with its milestones in
  * `cf_agent_tool_milestones`, written as that release wrote them. After a
  * real restart a parent that asks again reads the same run: its result,
- * its last progress and its milestones, in order. Public behaviour only, so
- * it runs on Think and on the harness-backed Think alike.
+ * its last progress and its milestones, in order. Public behaviour only.
  */
 describe("Think upgraded over an agent-tool run a release kept", () => {
   it("still reports the finished run, with its progress and its milestones in order", async () => {

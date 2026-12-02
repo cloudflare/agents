@@ -7,8 +7,7 @@ import { describe, expect, it } from "vitest";
  * Upgrade test for a released row (H11): the last request's client tools
  * and body, which think@0.24.0 kept in `think_config` (`lastClientTools`,
  * `lastBody`). After a real restart a turn the server starts still runs
- * with them, and the old keys are gone. Public behaviour only, so it runs
- * on Think and on the harness-backed Think alike.
+ * with them, and the old keys are gone. Public behaviour only.
  */
 describe("Think upgraded over the request context a release kept", () => {
   it("runs a server turn with the tab's client tools and body, and deletes the old keys", async () => {

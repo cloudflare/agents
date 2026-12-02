@@ -47,7 +47,7 @@ async function agent(name = crypto.randomUUID()): Promise<ActionsStub> {
   )) as unknown as ActionsStub;
 }
 
-describe("harness-backed Think: actions that need a human", () => {
+describe("Think: actions that need a human", () => {
   it("lists an approval-gated call with its descriptor, and runs it once on approve", async () => {
     const think = await agent();
     await think.say("charge 5");
@@ -384,7 +384,7 @@ describe("harness-backed Think: actions that need a human", () => {
   });
 });
 
-describe("harness-backed Think: a lost connection to the model", () => {
+describe("Think: a lost connection to the model", () => {
   it("tries the turn again when classifyChatError says nothing", async () => {
     const stub = await agent();
     await stub.loseConnectionsForTest(1);

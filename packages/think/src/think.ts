@@ -8762,7 +8762,7 @@ function mergedOptions(base: unknown, over: unknown): unknown {
   return merged;
 }
 
-/** The fields of a `StepConfig` the harness-backed Think applies. */
+/** The fields of a `StepConfig` Think applies. */
 type StepFields = {
   readonly providerOptions?: unknown;
   readonly model?: ThinkModel;

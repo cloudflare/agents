@@ -1,6 +1,6 @@
 /**
  * How a paused `createExecuteTool` execution is found in, and settled on,
- * a stored reply. Internal: Think and the harness-backed Think both use it.
+ * a stored reply. Internal: Think uses it.
  */
 import type { UIMessage } from "ai";
 

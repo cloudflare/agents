@@ -1929,7 +1929,7 @@ describe("Think durable submissions", () => {
     ).resolves.toMatchObject({ status: "aborted" });
   });
 
-  // Through public steps, on both Thinks: the submission waits behind a
+  // Through public steps: the submission waits behind a
   // turn parked in `beforeTurn` and is cancelled there. While it waits it
   // is `pending`, as docs/think/programmatic-submissions.md documents
   // ('Accepted and waiting for its turn'). The class reads `running` there,
@@ -4110,7 +4110,7 @@ describe("Think durable submissions", () => {
     });
   });
 
-  // The same through public steps, on both Thinks: a continuation extends a
+  // The same through public steps: a continuation extends a
   // stored reply, the app deletes that reply while the continuation streams,
   // and a real reset cuts the continuation off. The recovery does not bring
   // the deleted reply back.

@@ -2476,7 +2476,7 @@ export class ThinkTestAgent extends Think {
   private _errorAttemptsRemaining: number | null = null;
   private _stripTextResponseForTest = false;
   private _stallAfterChunks: number | null = null;
-  /** A stall in the model itself, on both Thinks: parts sent, then calls left to stall. */
+  /** A stall in the model itself: parts sent, then calls left to stall. */
   private _modelStallForTest: { afterParts: number; calls: number } | null =
     null;
   // #1626 stall-recovery: when set, only the first N inferences stall (then the
@@ -3990,7 +3990,7 @@ export class ThinkTestAgent extends Think {
   }
 
   /**
-   * Recovery as an app sees it, on both Thinks: the model stalls on its
+   * Recovery as an app sees it: the model stalls on its
    * first `stalledCalls` calls after `afterParts` parts, the turn runs, and
    * the agent is waited on until it is stable. Only public API is read.
    */
@@ -5605,7 +5605,7 @@ export class ThinkTestAgent extends Think {
 
   /**
    * A turn whose model writes some text, then reports an in-band error, from
-   * the model `beforeTurn` gives: public on both configs.
+   * the model `beforeTurn` gives: public.
    */
   async testChatWithInBandModelError(
     text: string,
@@ -5857,7 +5857,7 @@ export class ThinkTestAgent extends Think {
   }
 
   /**
-   * As an app sees it, on both Thinks: the first model call fails after
+   * As an app sees it: the first model call fails after
    * `afterChunks` chunks, `classifyChatError` gives `classification`, and a
    * chat() runs. Returns what the caller was told; read the transcript and
    * the model's calls afterwards.

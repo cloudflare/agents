@@ -241,7 +241,7 @@ describe("Think errored stream replay (#1575), through a real turn", () => {
       (frame.type === CHAT_RESPONSE && frame.replay === true)) &&
     JSON.stringify(frame).includes("partial response");
 
-  // What both Thinks promise a tab that comes back after the error (#1575):
+  // What Think promises a tab that comes back after the error (#1575):
   // it is shown what the reply had streamed, and then told the error.
   it("shows a tab that comes back after the error ended the reply what it had streamed, then tells it the error", async () => {
     const { frames, offer, terminal } = await backAfterTheError();

@@ -1,5 +1,5 @@
 /**
- * The harness-backed Think (always, under either test config) with two
+ * A Think with two
  * actions that need a human: an approval-gated one and a durable-pause one.
  * The model calls the action named in the prompt once, then answers with
  * the tool result it got.
