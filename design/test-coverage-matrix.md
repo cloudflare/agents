@@ -124,7 +124,11 @@ session this doc landed in) — listed here so it's visible.
 
 ### Group B — disabled / needs fixing (OPEN)
 
-_None._ The previously-tracked Group B skips were all worked down (see resolved
+| Location                                                                                                                 | State                                                                  | Why                                                                                                                                                                                        | Target layer                                       |
+| ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------- |
+| `nightly/harnesses/opencode.test.ts` (×3: a reset mid-call; a code update mid-call; a real conversation through a reset) | Expected to fail with the memory-limit error (`failsOnTheMemoryLimit`) | On a deployment the OpenCode harness's Durable Object exceeds its memory limit and is reset, since the OpenCode 2.4.3 upgrade ([#3565](https://github.com/cloudflare/agents/issues/3565)). | Nightly, deployed: the mark comes off with the fix |
+
+The previously-tracked Group B skips were all worked down (see resolved
 table below) — most were stale comments masking trivial issues, not real harness
 limitations.
 
