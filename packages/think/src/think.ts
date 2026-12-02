@@ -3254,7 +3254,7 @@ export class Think<
 
   /** What the actions call on this agent. */
   readonly #actionToolHost: ActionToolHost = {
-    agent: this as unknown as Think,
+    agent: this,
     insideTurn: (run) => this.#insideTurn(run),
     env: () => this.env as Cloudflare.Env,
     requestId: () => this.#actionTurn?.operationId ?? "",
@@ -3467,7 +3467,7 @@ export class Think<
                     | undefined,
                   call.input,
                   {
-                    agent: this as unknown as Think,
+                    agent: this,
                     env: this.env as Cloudflare.Env,
                     requestId: "",
                     toolCallId: call.toolCallId,
