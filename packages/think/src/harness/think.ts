@@ -844,6 +844,8 @@ export class Think<
     | {
         readonly operationId: string;
         readonly own: TurnConfig | void;
+        /** When the turn's first model call was prepared (ms). */
+        readonly startedAt: number;
         /** The default model, once a call of the turn resolved it. */
         defaultModel?: LanguageModel;
         /** The messages `beforeTurn` rewrote the turn's prompt to, if any. */
@@ -6482,6 +6484,7 @@ export class Think<
       this.#ownTurn = {
         operationId: turn.operationId,
         own,
+        startedAt: Date.now(),
         ...(resolved && { defaultModel: resolved }),
         ...(leafId !== undefined && { leafId })
       };
@@ -6707,6 +6710,11 @@ export class Think<
         : final && chosenTools
           ? [...chosenTools, final.name]
           : chosenTools;
+    // As in Think: a step's provider options are merged onto the turn's.
+    const providerOptions = mergedOptions(
+      config.providerOptions,
+      step.providerOptions
+    );
     const callSettings = defined({
       topP: config.topP,
       topK: config.topK,
@@ -6715,6 +6723,12 @@ export class Think<
       stopSequences: config.stopSequences,
       seed: config.seed,
       maxRetries: config.maxRetries,
+      // As in Think, where one `streamText` call ran the whole turn: the
+      // turn's total is what is left of it at this model call.
+      timeout: remainingTurnTimeout(
+        config.timeout,
+        Date.now() - (this.#ownTurn?.startedAt ?? Date.now())
+      ),
       headers: config.headers,
       experimental_transform: config.experimental_transform,
       experimental_repairToolCall: config.repairToolCall
@@ -6754,9 +6768,9 @@ export class Think<
         // SAFETY: Think's and the harness's tool choice are the AI SDK's.
         toolChoice: toolChoice as ThinkTurnConfig["toolChoice"]
       }),
-      ...(config.providerOptions !== undefined && {
+      ...(providerOptions !== undefined && {
         // SAFETY: provider options are JSON by the AI SDK's contract.
-        providerOptions: config.providerOptions as NonNullable<
+        providerOptions: providerOptions as NonNullable<
           ThinkTurnConfig["providerOptions"]
         >
       }),
@@ -8178,8 +8192,37 @@ type OpenStep = {
   readonly usage?: LanguageModelUsage;
 };
 
+/**
+ * A turn's `timeout` for one of its model calls: the total is what is left
+ * of it after `elapsedMs`, at least one millisecond so the call still ends
+ * on the timeout; the per-step and per-chunk limits are per call already.
+ */
+function remainingTurnTimeout(
+  timeout: TurnConfig["timeout"],
+  elapsedMs: number
+): TurnConfig["timeout"] {
+  if (timeout === undefined) return undefined;
+  if (typeof timeout === "number") return Math.max(1, timeout - elapsedMs);
+  if (timeout.totalMs === undefined) return timeout;
+  return { ...timeout, totalMs: Math.max(1, timeout.totalMs - elapsedMs) };
+}
+
+/** `over` merged onto `base`, plain objects key by key, as the AI SDK does. */
+function mergedOptions(base: unknown, over: unknown): unknown {
+  const plain = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  if (over === undefined) return base;
+  if (!plain(base) || !plain(over)) return over;
+  const merged: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(over)) {
+    merged[key] = mergedOptions(base[key], value);
+  }
+  return merged;
+}
+
 /** The fields of a `StepConfig` the harness-backed Think applies. */
 type StepFields = {
+  readonly providerOptions?: unknown;
   readonly model?: ThinkModel;
   readonly instructions?: unknown;
   readonly system?: unknown;
