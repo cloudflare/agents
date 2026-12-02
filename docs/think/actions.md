@@ -190,8 +190,9 @@ continues the conversation with it in view.
 If `getActions()` no longer returns the action when the approval is taken,
 `execute` does not run: the approval is consumed and the call is answered with
 an error that says the action is no longer registered. The action is looked up
-once, when the approval is taken. An action you withdraw after that, while the
-approved call is already being run, still runs.
+each time Think tries the approved call: when the approval is taken, and again
+if a restart interrupts the call and it is tried again. An action you withdraw
+while a try is already running still runs to its end.
 
 `pendingApprovals()` merges parked actions and paused Codemode executions, so a
 single approval UI can drive both. (`durable-pause` requires an `approval`
