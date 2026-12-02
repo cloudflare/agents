@@ -38,14 +38,11 @@ type ThinkSubmissionTestStub = {
   failInBandAfterResetForTest(errorText: string): Promise<void>;
   abandonChunkHoldForTest(): Promise<void>;
   releaseChunksForTest(): Promise<void>;
-  clearDelayedChunkResponse(): Promise<void>;
   setInBandStreamErrorResponse(
     errorText: string,
     textChunks?: string[]
   ): Promise<void>;
-  clearInBandStreamErrorResponse(): Promise<void>;
   setThrowingStreamError(message: string | null): Promise<void>;
-  getProgrammaticStreamErrorCountForTest(): Promise<number>;
   notifyDetachedFinishForTest(options?: {
     runId?: string;
     notifySource?: string;
@@ -58,7 +55,6 @@ type ThinkSubmissionTestStub = {
     times?: number;
     mode?: "react" | "narrate";
   }): Promise<void>;
-  serializedDetachedDeliveryOrderingForTest(): Promise<string[]>;
   waitFromWorkATurnLeftRunningForTest(): Promise<string>;
   runNestedAdmissionScenario(
     mode: "detachedNotify" | "submitThenWait"
@@ -76,11 +72,6 @@ type ThinkSubmissionTestStub = {
   getCapturedOptions(): Promise<
     Array<{ continuation?: boolean; channel?: string }>
   >;
-  getSubmissionFinalStatusForTest(
-    resultStatus: "completed" | "error" | "skipped" | "aborted",
-    streamError?: string
-  ): Promise<ThinkSubmissionStatus>;
-  runNonSubmissionStreamFailureForTest(requestId: string): Promise<void>;
   setSubmissionStatusDelayForTest(delayMs: number): Promise<void>;
   holdSubmissionStatusHookForTest(
     status?: ThinkSubmissionInspection["status"]
@@ -119,8 +110,6 @@ type ThinkSubmissionTestStub = {
   getAfterToolNamesForTest(): Promise<string[]>;
   getBeforeToolNamesForTest(): Promise<string[]>;
   setTurnConfigOverride(config: Record<string, unknown> | null): Promise<void>;
-  persistAssistantMessageForTest(msg: UIMessage): Promise<void>;
-  setLastBodyForTest(body: Record<string, unknown>): Promise<void>;
   setSubmissionRecoveryStaleMsForTest(ms: number): Promise<void>;
   keepSubmissionRecoveryStaleMsForTest(ms: number): Promise<void>;
   setWorkflowEventFailuresForTest(count: number): Promise<void>;
@@ -134,11 +123,6 @@ type ThinkSubmissionTestStub = {
       event: { type: string; payload?: unknown };
     }>
   >;
-  probeSubmissionAlarmOwnershipForTest(): Promise<{
-    readonly alarmDrainCalls: number;
-    readonly inlineDrainCalls: number;
-    readonly submission: SubmitMessagesResult;
-  }>;
   cancelSynchronouslyForTest(requestId: string): Promise<boolean>;
   testRunTurnSubmitMessage(
     id: string,
@@ -159,22 +143,6 @@ type ThinkSubmissionTestStub = {
     channel: string,
     options?: { submissionId?: string; metadata?: Record<string, unknown> }
   ): Promise<SubmitMessagesResult>;
-  cancelQueuedRunningSubmissionBeforeSlotForTest(options?: {
-    submissionId?: string;
-    metadata?: Record<string, unknown>;
-    messageTexts?: string[];
-    channel?: string;
-  }): Promise<{
-    submission: ThinkSubmissionInspection | null;
-    messages: Array<{ id: string; role: string; parts?: unknown[] }>;
-    responses: Array<{ status: string; requestId: string }>;
-    submissionLog: ThinkSubmissionInspection[];
-    workflowEvents: Array<{
-      workflowName: string;
-      workflowId: string;
-      event: { type: string; payload?: unknown };
-    }>;
-  }>;
   cancelSubmissionWaitingBehindTurnForTest(options?: {
     submissionId?: string;
     metadata?: Record<string, unknown>;
@@ -208,17 +176,7 @@ type ThinkSubmissionTestStub = {
     status?: ThinkSubmissionStatus | ThinkSubmissionStatus[];
     limit?: number;
   }): Promise<ThinkSubmissionInspection[]>;
-  submissionResultForTest(submissionId: string): Promise<unknown>;
   keepAliveHoldsForTest(): Promise<number>;
-  recordLargeTurnOutputForTest(
-    submissionId: string,
-    outputChars: number,
-    metadataChars?: number
-  ): Promise<{ resultStatus?: string; hasOutput: boolean }>;
-  parkSubmissionForTest(
-    submissionId: string,
-    progress: Record<string, unknown>
-  ): Promise<void>;
   cancelSubmissionForTest(
     submissionId: string,
     reason?: string
@@ -228,11 +186,6 @@ type ThinkSubmissionTestStub = {
     options?: { timeoutMs?: number }
   ): Promise<ThinkSubmissionInspection | null>;
   deleteSubmissionForTest(submissionId: string): Promise<boolean>;
-  markSubmissionRunningHereForTest(submissionId: string): Promise<void>;
-  setSubmissionRowStatusForTest(
-    submissionId: string,
-    status: ThinkSubmissionStatus
-  ): Promise<void>;
   deleteSubmissionsForTest(options?: {
     status?: ThinkSubmissionStatus | ThinkSubmissionStatus[];
     completedBefore?: Date;
@@ -257,49 +210,7 @@ type ThinkSubmissionTestStub = {
   ): Promise<void>;
   getLegacySubmissionAtStartForTest(): Promise<string | null>;
   hasLegacySubmissionTableForTest(): Promise<boolean>;
-  recoverSubmissionsForTest(): Promise<void>;
-  recoverSubmissionSettlementForTest(requestId: string): Promise<void>;
-  useLegacySubmissionSchemaForTest(): Promise<void>;
-  moveSubmissionRequestForTest(
-    submissionId: string,
-    requestId: string
-  ): Promise<void>;
   resetTurnStateForTest(): Promise<void>;
-  recoverChatFiberForTest(requestId: string): Promise<void>;
-  persistOrphanedStreamForTest(
-    requestId: string,
-    messageId: string
-  ): Promise<void>;
-  persistContinuationOrphanForTest(
-    requestId: string,
-    leafId: string,
-    times: number,
-    options?: {
-      startMessageId?: string;
-      leafMetadata?: Record<string, unknown>;
-      startMetadata?: Record<string, unknown>;
-      leafParts?: unknown[];
-      chunks?: Array<Record<string, unknown>>;
-      deleteLeaf?: boolean;
-    }
-  ): Promise<void>;
-  failNextRecoveredContinueForTest(message: string): Promise<void>;
-  scheduleRecoveredContinuationForTest(requestId: string): Promise<void>;
-  scheduleRecoveredRetryForTest(
-    requestId: string,
-    transport: "tasks" | "legacy-schedule"
-  ): Promise<void>;
-  markScheduledRecoveryTaskTerminalForTest(requestId: string): Promise<void>;
-  runScheduledRecoveryRetryForTest(): Promise<void>;
-  runScheduledRecoveryContinueForTest(): Promise<void>;
-  persistTestMessage(msg: UIMessage): Promise<void>;
-  interruptChatTurnForTest(input: {
-    requestId: string;
-    latestMessageId: string;
-    latestMessageRole: "user" | "assistant";
-    latestUserMessageId: string;
-    chunks: Array<Record<string, unknown>>;
-  }): Promise<{ scheduledContinueCount: number; scheduledRetryCount: number }>;
   refuseNextTaskRunForTest(): Promise<void>;
   insertSubmissionForTest(options: {
     submissionId: string;
@@ -312,14 +223,6 @@ type ThinkSubmissionTestStub = {
     createdAt?: number;
     messageIds?: string[];
   }): Promise<void>;
-  insertMalformedSubmissionForTest(options: {
-    submissionId: string;
-    requestId?: string;
-  }): Promise<void>;
-  insertRecoverableFiberForTest(
-    requestId: string,
-    createdAt: number
-  ): Promise<void>;
   drainWorkflowNotificationsForTest(): Promise<void>;
   scheduleReleasedWorkflowRetryForTest(options: {
     submissionId: string;
