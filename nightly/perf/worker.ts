@@ -306,6 +306,9 @@ export class PerfThink extends Think<Env> {
         // object resets, so recovery has a partial reply to take up.
         await untilDeltas(from + 100);
         await this.ctx.storage.sync();
+        // The reset cuts the fake model's stream off before it can count
+        // itself closed.
+        streamed.open = 0;
         this.ctx.abort("perf: reset");
       },
       awaitIdle: async () => {
@@ -430,6 +433,9 @@ export class PerfChat extends AIChatAgent<Env> {
         // object resets, so recovery has a partial reply to take up.
         await untilDeltas(from + 100);
         await this.ctx.storage.sync();
+        // The reset cuts the fake model's stream off before it can count
+        // itself closed.
+        streamed.open = 0;
         this.ctx.abort("perf: reset");
       },
       awaitIdle: async () => {
