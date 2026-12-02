@@ -489,7 +489,7 @@ export class MyAgent extends Think<Env> {
         manifest: {
           name: "math",
           version: "1.0.0",
-          permissions: { network: false }
+          permissions: { network: [] }
         },
         source: `({
           tools: {
@@ -510,6 +510,8 @@ export class MyAgent extends Think<Env> {
 ```
 
 Extension tools are namespaced — `math` extension with `add` tool becomes `math_add` in the model's tool set.
+
+`permissions.network` lists the hosts an extension may fetch: `api.example.com` matches that host only, `*.example.com` its subdomains. An empty list, or none, means no network at all. To enforce the list, re-export `HostBridgeLoopback` from your Worker entry (`export { HostBridgeLoopback } from "@cloudflare/think/extensions";`). Every request the extension makes then goes through it, and a request to an unlisted host or to a private or local address gets a `403`. Without the re-export the list is not enforced: an extension with any host listed can reach every host, and Think logs a warning.
 
 ### LLM-Driven Extensions
 
@@ -551,7 +553,7 @@ getExtensions() {
     manifest: {
       name: "notes",
       version: "1.0.0",
-      permissions: { network: false },
+      permissions: { network: [] },
       context: [
         { label: "scratchpad", description: "Extension scratch space", maxTokens: 500 }
       ]
@@ -561,4 +563,32 @@ getExtensions() {
 }
 ```
 
-The context block is registered as `notes_scratchpad` (namespaced by extension name).
+The context block is registered as `notes_scratchpad` (namespaced by extension name). The extension writes it with `host.setContext()`, which needs the `context.write` permission. A block's `type` is ignored, with a warning.
+
+### Upgrading extensions from Think 0.24
+
+Extensions installed under Think 0.24 load as before; their source, manifest and context blocks don't change. Two kinds of host code do:
+
+- `ExtensionManager.getHookSubscribers()` throws. Think calls each loaded extension's hooks on every turn, so delete the call and the code that called the hooks it returned:
+
+  ```typescript
+  // Before (Think 0.24)
+  for (const { entrypoint } of manager.getHookSubscribers("beforeTurn")) {
+    await entrypoint.hook("beforeTurn", snapshot);
+  }
+
+  // After: nothing. Think runs the extension's beforeTurn hook itself.
+  ```
+
+- `createBridgeProvider`, `ExtensionContextBridge` and `ExtensionWritableBridge` are no longer exported from `@cloudflare/think/extensions`. Think registers an extension's context blocks itself. If your code built a context provider over a Worker with them, write the provider directly:
+
+  ```typescript
+  // Before (Think 0.24)
+  import { createBridgeProvider } from "@cloudflare/think/extensions";
+  const provider = createBridgeProvider("notes", "readonly", entrypoint);
+
+  // After
+  const provider = {
+    get: () => entrypoint.contextGet("notes")
+  };
+  ```
