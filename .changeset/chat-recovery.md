@@ -15,14 +15,14 @@ Chat recovery.
 - A stop during recovery always ends the request `aborted`, and the next message no longer waits out its backoff (#3027).
 - A rebuilt reply no longer repeats parts, and a tool that only reported progress before a reset is reported interrupted (#2979).
 - An agent-tool run on a sub-agent whose chat recovery gave up before running a turn now ends `error`; it stayed `running`.
-- On `AIChatAgent`, `chatRecovery.stableTimeoutMs` is deprecated and has no effect: a recovered turn is the next attempt of the turn's own run, so there is no wait for a stable chat before it continues.
+- `chatRecovery.stableTimeoutMs` is deprecated and has no effect: a recovered turn is the next attempt of the turn's own run, so there is no wait for a stable chat before it continues.
 - An `AIChatAgent` turn that is recovered keeps its request id and ends once, so a tab no longer sees an end with `outcome: "recovering"` followed by a new request.
-- `AIChatAgent`'s `saveMessages` and `continueLastTurn` resolve once recovery has finished the turn, with how it ended, instead of with `reason: "interrupted"`.
-- `AIChatAgent`'s `onError` hears of an `onChatMessage` failure once per turn, where a recovered `continueLastTurn` reported it twice.
-- `AIChatAgent`'s recovery no longer calls an overridden `continueLastTurn` or `waitUntilStable`: an interrupted turn is retried or continued as attempts of its own run, and `AIChatAgent` warns once at start when a subclass overrides `continueLastTurn` (decide recovery in `onChatRecovery`).
+- `saveMessages` and `continueLastTurn` resolve once recovery has finished the turn, with how it ended, instead of with `reason: "interrupted"`.
+- `onError` hears of an `onChatMessage` failure once per turn, where a recovered `continueLastTurn` reported it twice.
+- Recovery no longer calls an overridden `continueLastTurn` or `waitUntilStable`: an interrupted turn is retried or continued as attempts of its own run, and `AIChatAgent` warns once at start when a subclass overrides `continueLastTurn` (decide recovery in `onChatRecovery`).
 - When a recovered `AIChatAgent` reply is waiting on a client tool or approval, its recovery ends at once with `chat:recovery:skipped` and reason `awaiting_client_interaction`, and the client's answer starts an ordinary continuation.
 - In that case tabs are sent `cf_agent_chat_recovering` off before `cf_agent_message_updated`.
 - A stalled `AIChatAgent` stream whose recovery `onChatRecovery` declines sends tabs `cf_agent_chat_recovering` on and then off.
-- An `AIChatAgent` turn cut off before the upgrade is carried onto the new chat module under its request id, with the recovery budget of a new turn.
+- A turn cut off before the upgrade is carried onto the new chat module under its request id, with the recovery budget of a new turn.
 - A stopped reply that was waiting to be retried is stored before the next request's question, and every tab is told the request ended.
 - A `Think` turn that makes no progress for `chatRecovery.noProgressTimeoutMs` during recovery is now given up with `no_progress_timeout`, as documented.
