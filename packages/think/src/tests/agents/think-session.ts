@@ -3682,6 +3682,32 @@ export class ThinkTestAgent extends Think {
     return this._agentToolOutputForTest.get(runId);
   }
 
+  private _appShapesAgentToolRuns = false;
+
+  /** From now on this app shapes an agent-tool run's input message and summary itself. */
+  async shapeAgentToolRunsForTest(): Promise<void> {
+    this._appShapesAgentToolRuns = true;
+  }
+
+  protected override formatAgentToolInput(input: unknown): UIMessage {
+    const message = super.formatAgentToolInput(input);
+    if (!this._appShapesAgentToolRuns) return message;
+    return {
+      ...message,
+      parts: [{ type: "text", text: `APP INPUT: ${JSON.stringify(input)}` }]
+    };
+  }
+
+  protected override getAgentToolSummary(
+    runId: string,
+    output: unknown
+  ): string {
+    if (!this._appShapesAgentToolRuns) {
+      return super.getAgentToolSummary(runId, output);
+    }
+    return `APP SUMMARY of ${runId}`;
+  }
+
   private _agentErrorLog: string[] = [];
 
   override onError(connection: Connection, error: unknown): void;
@@ -14589,6 +14615,33 @@ export class ThinkProgrammaticTestAgent extends Think {
 
   async clearInBandStreamErrorResponse(): Promise<void> {
     this._inBandErrorResponse = null;
+  }
+
+  private _appWordsDetachedMessages = false;
+
+  /** From now on this app words the detached-run messages itself. */
+  async wordDetachedMessagesForTest(): Promise<void> {
+    this._appWordsDetachedMessages = true;
+  }
+
+  protected override formatDetachedCompletion(
+    run: AgentToolRunInfo,
+    result: AgentToolLifecycleResult
+  ): string {
+    if (!this._appWordsDetachedMessages) {
+      return super.formatDetachedCompletion(run, result);
+    }
+    return `APP: ${run.agentType} ${run.runId} ended ${result.status}`;
+  }
+
+  protected override formatDetachedMilestone(
+    run: AgentToolRunInfo,
+    milestone: Parameters<Think["formatDetachedMilestone"]>[1]
+  ): string {
+    if (!this._appWordsDetachedMessages) {
+      return super.formatDetachedMilestone(run, milestone);
+    }
+    return `APP: ${run.runId} reached ${milestone.name}`;
   }
 
   async notifyDetachedFinishForTest(options?: {

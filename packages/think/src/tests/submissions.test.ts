@@ -51,6 +51,7 @@ type ThinkSubmissionTestStub = {
     runId?: string;
     notifySource?: string;
   }): Promise<void>;
+  wordDetachedMessagesForTest(): Promise<void>;
   notifyDetachedMilestoneForTest(options?: {
     runId?: string;
     name?: string;
@@ -1552,6 +1553,39 @@ describe("Think durable submissions", () => {
       'Background task "Researcher" (run notify-run) finished:\n\n' +
         "detached summary",
       "Background follow-up"
+    ]);
+  });
+
+  it("a subclass's formatDetachedCompletion words the message a finished detached run puts into the chat", async () => {
+    const agent = await freshAgent();
+    await agent.setProgrammaticResponseForTest("Background follow-up");
+    await agent.wordDetachedMessagesForTest();
+
+    await agent.notifyDetachedFinishForTest({ runId: "worded-run" });
+    await waitForSubmissionByKey(
+      agent,
+      "detached-finish:worded-run:completed",
+      (submission) => submission.status === "completed"
+    );
+
+    expect(textParts(await agent.getStoredMessages())).toEqual([
+      "APP: Researcher worded-run ended completed",
+      "Background follow-up"
+    ]);
+  });
+
+  it("a subclass's formatDetachedMilestone words the line a narrated milestone puts into the chat", async () => {
+    const agent = await freshAgent();
+    await agent.wordDetachedMessagesForTest();
+
+    await agent.notifyDetachedMilestoneForTest({
+      runId: "worded-ms",
+      name: "sources-gathered",
+      mode: "narrate"
+    });
+
+    expect(textParts(await agent.getStoredMessages())).toEqual([
+      "APP: worded-ms reached sources-gathered"
     ]);
   });
 

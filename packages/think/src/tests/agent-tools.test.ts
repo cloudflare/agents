@@ -4,6 +4,7 @@ import {
   AGENT_TOOL_PROGRESS_PART,
   getAgentByName
 } from "agents";
+import type { UIMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import { Think } from "../think";
 import type { ThinkAgentToolParent, ThinkTestAgent } from "./agents";
@@ -24,6 +25,8 @@ type AgentToolInspection = Awaited<
 >;
 
 type ThinkAgentToolTestStub = {
+  shapeAgentToolRunsForTest(): Promise<void>;
+  getStoredMessages(): Promise<UIMessage[]>;
   stableWithinForTest(timeout: number): Promise<boolean>;
   agentToolRunWithStallForTest(): Promise<{
     afterCutOff: string | null;
@@ -367,6 +370,26 @@ describe("Think agent tools", () => {
       summary: "Hello from the assistant!"
     });
     expect(inspection?.error).toBeUndefined();
+  });
+
+  it("a subclass's formatAgentToolInput and getAgentToolSummary shape a run's first message and its summary", async () => {
+    const agent = await freshAgent();
+    const runId = crypto.randomUUID();
+    await agent.shapeAgentToolRunsForTest();
+
+    await agent.startAgentToolRun("shaped probe", { runId });
+    const inspection = await waitForAgentToolRun(agent, runId);
+
+    expect(inspection).toMatchObject({
+      runId,
+      status: "completed",
+      summary: `APP SUMMARY of ${runId}`
+    });
+    const first = (await agent.getStoredMessages())[0];
+    expect(first?.role).toBe("user");
+    expect(first?.parts).toEqual([
+      { type: "text", text: 'APP INPUT: "shaped probe"' }
+    ]);
   });
 
   it("completes when a non-chat agent-tool run emits no assistant text", async () => {
