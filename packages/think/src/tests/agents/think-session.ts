@@ -1972,7 +1972,13 @@ type ChunkHoldForTest = {
 export function createDelayedMultiChunkMockModel(
   chunks: string[],
   delayMs: number,
-  hold?: ChunkHoldForTest | null
+  hold?: ChunkHoldForTest | null,
+  /**
+   * After `chunks`, keep streaming a chunk every `delayMs` until this says
+   * to end (or 240 more chunks): a reply whose length a test decides, not
+   * a clock.
+   */
+  endWhen?: () => boolean
 ): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -1999,6 +2005,14 @@ export function createDelayedMultiChunkMockModel(
               type: "text-delta",
               id: `t-${callId}`,
               delta: chunk
+            });
+          }
+          for (let more = 0; endWhen && !endWhen() && more < 240; more++) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            controller.enqueue({
+              type: "text-delta",
+              id: `t-${callId}`,
+              delta: `m${more} `
             });
           }
           controller.enqueue({ type: "text-end", id: `t-${callId}` });

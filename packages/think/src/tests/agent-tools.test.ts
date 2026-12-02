@@ -967,6 +967,7 @@ describe("Think agent tools", () => {
           maxAttempts: number;
         }): Promise<string>;
         childReplyStartedForTest(runId: string): Promise<void>;
+        endChildReplyForTest(runId: string): Promise<void>;
         childRunsForTest(): Promise<number>;
         turnCreditForTest(): Promise<number>;
         resetIsolateForTest(): Promise<void>;
@@ -1043,6 +1044,11 @@ describe("Think agent tools", () => {
           }
           await (await parent()).resetIsolateForTest().catch(() => undefined);
         }
+        // The streaming child streams until it is told to end: every reset
+        // above happened while it streamed, whatever the machine's speed.
+        if (child === "streams") {
+          await (await parent()).endChildReplyForTest(runId);
+        }
         await vi.waitFor(async () => expect(await answered()).toBe(true), {
           timeout: 30_000,
           interval: 100
@@ -1063,11 +1069,11 @@ describe("Think agent tools", () => {
     it("is not given up while the child streams: its forwarded chunks are progress", async () => {
       // Resets past the budget of 2, each after the rerun forwarded a
       // chunk of the child: the turn is not given up, and the tool gets
-      // the child's result. (How many resets fit before the child ends
-      // is timing: more than the budget is the point.)
+      // the child's result. The child streams until the resets are done:
+      // four resets, so the tool ran the child five times.
       const { givenUp, runs } = await resetWhileAwaiting("streams");
       expect(givenUp).toBe(false);
-      expect(runs).toBeGreaterThan(2);
+      expect(runs).toBe(5);
     }, 120_000);
 
     it("is given up within its budget when the child is silent", async () => {

@@ -59,8 +59,10 @@ export class ThinkProgressChild extends Think {
     if (this.ctx.storage.kv.get("test:long-reply")) {
       this.replyStarted.resolve();
       return createDelayedMultiChunkMockModel(
-        Array.from({ length: 40 }, (_, k) => `w${k} `),
-        250
+        ["w0 "],
+        250,
+        null,
+        () => this.ctx.storage.kv.get("test:long-reply-end") === true
       );
     }
     // A reply long enough to still be streaming when a held report is let go.
@@ -256,13 +258,17 @@ export class ThinkProgressChild extends Think {
   }
 
   /**
-   * Its replies stream for long (40 chunks, 250 ms apart: 10 s), across
-   * resets. Long enough for a parent to be reset more often than its
-   * recovery budget on a slow machine: a reset, the restart and the rerun
-   * can take seconds each.
+   * Its replies stream a chunk every 250 ms, across resets, until
+   * `endLongReplyForTest()` (a minute at most): the test that resets the
+   * parent decides when the child ends, not a clock.
    */
   async streamForLongForTest(): Promise<void> {
     this.ctx.storage.kv.put("test:long-reply", true);
+  }
+
+  /** Let a reply started by `streamForLongForTest()` end. */
+  async endLongReplyForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:long-reply-end", true);
   }
 
   /** How many times a parent opened its tail of a run here (memory). */
@@ -341,6 +347,13 @@ export class ThinkProgressParent extends Think {
 
   async resetIsolateForTest(): Promise<void> {
     this.ctx.abort("test: forced reset");
+  }
+
+  /** Let the streaming child of `runChildThroughResetsForTest()` end. */
+  async endChildReplyForTest(runId: string): Promise<void> {
+    await (
+      await this.subAgent(ThinkProgressChild, runId)
+    ).endLongReplyForTest();
   }
 
   /** Resolves once the child's reply for the run has started streaming. */
