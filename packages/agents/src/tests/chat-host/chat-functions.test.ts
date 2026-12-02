@@ -14,6 +14,7 @@ import {
   type ChatLane,
   answerTool,
   cancelTurn,
+  chatActivity,
   chatDispatch,
   clearChat,
   endUnstarted,
@@ -2010,6 +2011,68 @@ describe("chat functions over a minimal host", () => {
         expect(
           sent.filter((frame) => frame.type === "cf_agent_stream_resuming")
         ).toHaveLength(1)
+      );
+    });
+  });
+
+  it("chatActivity says what the chat holds: a request to continue, then the continuation that streams next", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const activity = () => chatActivity(instance.deps, instance.lane);
+      expect(activity()).toEqual({
+        continuation: null,
+        continueRequests: 0,
+        answering: 0
+      });
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" },
+        {
+          type: "tool-input-available",
+          toolCallId: "c1",
+          toolName: "ask",
+          input: {}
+        },
+        {
+          type: "tool-input-available",
+          toolCallId: "c2",
+          toolName: "ask",
+          input: {}
+        }
+      ]);
+      // One answer asks to continue; its batch waits on the sibling.
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        toolResult("c1", true)
+      );
+      expect(activity()).toMatchObject({
+        continuation: null,
+        continueRequests: 1
+      });
+      // The sibling's answer completes the batch: a continuation waits
+      // behind the reply that still streams.
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        toolResult("c2", false)
+      );
+      await vi.waitFor(() =>
+        expect(activity().continuation).toEqual(expect.any(String))
+      );
+      expect(activity().continueRequests).toBe(0);
+      release();
+      while (instance.results.length < 2) await instance.nextResult();
+      // The continuation reported its result from inside its run: the run
+      // settles right after.
+      await vi.waitFor(() =>
+        expect(activity()).toEqual({
+          continuation: null,
+          continueRequests: 0,
+          answering: 0
+        })
       );
     });
   });
