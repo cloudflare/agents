@@ -572,14 +572,19 @@ export class AIChatAgent<
               ? false
               : undefined;
         if (recovering !== undefined) {
-          void this.keepAliveWhile(() =>
+          // One at a time, in order: a recovery's first events come
+          // together (detected, its attempt, the retry scheduled), and the
+          // status is sent on a change, not once per event.
+          const set = this._recoveringStatus.then(() =>
             this._setChatRecovering(
               recovering,
               typeof payload.requestId === "string"
                 ? payload.requestId
                 : undefined
             )
-          ).catch((error: unknown) =>
+          );
+          this._recoveringStatus = set.catch(() => undefined);
+          void this.keepAliveWhile(() => set).catch((error: unknown) =>
             console.error("[AIChatAgent] recovering status failed", error)
           );
         }
@@ -1534,6 +1539,9 @@ export class AIChatAgent<
    * client connecting mid-recovery isn't left looking frozen; the terminal
    * outcome is surfaced separately over the resume handshake (#1645).
    */
+  /** The last change of the recovering status asked for, done or under way. */
+  private _recoveringStatus: Promise<void> = Promise.resolve();
+
   private async _setChatRecovering(
     active: boolean,
     requestId?: string
