@@ -25,4 +25,4 @@ Chat recovery.
 - A stalled `AIChatAgent` stream whose recovery `onChatRecovery` declines sends tabs `cf_agent_chat_recovering` on and then off.
 - An `AIChatAgent` turn cut off before the upgrade is carried onto the new chat module under its request id, with the recovery budget of a new turn.
 - A stopped reply that was waiting to be retried is stored before the next request's question, and every tab is told the request ended.
-- A `Think` turn that makes no progress for `chatRecovery.noProgressTimeoutMs` while it is recovered is given up with `no_progress_timeout`, as documented; it could keep recovering past that window.
+- A `Think` turn that makes no progress for `chatRecovery.noProgressTimeoutMs` during recovery is now given up with `no_progress_timeout`, as documented.
