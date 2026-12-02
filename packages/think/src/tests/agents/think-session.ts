@@ -5204,6 +5204,38 @@ export class ThinkTestAgent extends Think {
     };
   }
 
+  private _slowModelHold: ChunkHoldForTest | null = null;
+
+  /**
+   * As {@link useSlowModelForTest}, but the reply stops after its first
+   * `after` chunks until the isolate resets: a reset then always cuts it
+   * off there.
+   */
+  async useSlowModelHeldAfterForTest(
+    chunks: string[],
+    delayMs: number,
+    after: number
+  ): Promise<void> {
+    this._slowModelHold = {
+      after,
+      reached: false,
+      released: new Promise<void>(() => {}),
+      open: () => {}
+    };
+    this._turnConfigOverride = {
+      model: createDelayedMultiChunkMockModel(
+        chunks,
+        delayMs,
+        this._slowModelHold
+      )
+    };
+  }
+
+  /** Whether the {@link useSlowModelHeldAfterForTest} reply has stopped. */
+  async slowModelHeldForTest(): Promise<boolean> {
+    return this._slowModelHold?.reached === true;
+  }
+
   private _modelConnectingForTest = false;
 
   /**

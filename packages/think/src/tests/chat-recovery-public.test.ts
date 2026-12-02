@@ -1763,15 +1763,21 @@ describe("chat recovery, through public behaviour", () => {
       id: string;
     }>;
 
+    // The regeneration stops after "one " and "two ", so the reset below
+    // cuts it off there however slowly it gets to it.
     await (
       await agent()
-    ).useSlowModelForTest(
+    ).useSlowModelHeldAfterForTest(
       ["one ", "two ", "three ", "four ", "five ", "six "],
-      150
+      150,
+      2
     );
     send(first.ws, { messages: [user], trigger: "regenerate-message" });
     await vi.waitFor(
-      () => expect(first.seen.chunks).toBeGreaterThanOrEqual(2),
+      async () => {
+        expect(first.seen.chunks).toBeGreaterThanOrEqual(2);
+        expect(await (await agent()).slowModelHeldForTest()).toBe(true);
+      },
       {
         timeout: 10_000,
         interval: 20
