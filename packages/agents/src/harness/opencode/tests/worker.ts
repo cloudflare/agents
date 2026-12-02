@@ -75,7 +75,7 @@ export class OpenCodeHarnessTestObject extends DurableObject<Cloudflare.Env> {
         config: {
           automations: this.ctx.id.name?.startsWith("automations-on-") ?? false
         },
-        models: { fetch: false },
+        models: { fetch: false, snapshot: false },
         plugins: [this.ai.plugin, shoutPlugin]
       }),
     defaults: { model: this.ai(MODEL) }

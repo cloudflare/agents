@@ -19,6 +19,7 @@ This example is the only documentation for them for now.
       OpenCodeWorkerd.create({
         storage,
         config: { automations: false },
+        models: { fetch: false, snapshot: false },
         plugins: [this.ai.plugin]
       }),
     defaults: { model: this.ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017") }

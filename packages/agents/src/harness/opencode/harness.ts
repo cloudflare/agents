@@ -119,6 +119,9 @@ export type OpenCodeHarnessContext = {
  *     storage,
  *     // OpenCode's automations don't run in a Durable Object yet.
  *     config: { automations: false },
+ *     // Don't fetch or decode models.dev's catalog: `ai.plugin` names the
+ *     // models, and the decoded catalog alone takes ~26 MB of the 128 MB.
+ *     models: { fetch: false, snapshot: false },
  *     plugins: [ai.plugin]
  *   })
  * ```
