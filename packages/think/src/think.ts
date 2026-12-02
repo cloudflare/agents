@@ -6601,6 +6601,10 @@ export class Think<
     readonly attempt: number;
     readonly partial: UIMessage | undefined;
     readonly recoveryData?: unknown;
+    readonly body?: Record<string, unknown>;
+    readonly clientTools?: ReadonlyArray<
+      NonNullable<ChatRecoveryContext["lastClientTools"]>[number]
+    >;
   }): Promise<"continue" | "abandon" | ChatRecoveryOptions> {
     // The recovery incidents a release kept: the ones inactive past their
     // TTL go when a recovery runs, as Think swept them. Nothing writes new
@@ -6652,6 +6656,12 @@ export class Think<
       recoveryKind: parts.length > 0 ? "continue" : "retry",
       streamId: context.operationId,
       requestId: context.operationId,
+      // What the interrupted turn was asked with, as Think keeps it.
+      ...(context.body !== undefined && { lastBody: context.body }),
+      ...(context.clientTools !== undefined &&
+        context.clientTools.length > 0 && {
+          lastClientTools: [...context.clientTools]
+        }),
       partialText: parts
         .flatMap((part) => (part.type === "text" ? [part.text] : []))
         .join(""),

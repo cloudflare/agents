@@ -137,4 +137,43 @@ describe("Think: what admitted the turn", () => {
       { timeout: 15_000, interval: 50 }
     );
   }, 30_000);
+
+  it("onChatRecovery is told the interrupted request's body and client tools", async () => {
+    const room = crypto.randomUUID();
+    const agent = () => getAgentByName(env.ThinkTestAgent, room);
+    await (
+      await agent()
+    ).useSlowModelForTest(["one ", "two ", "three ", "four ", "five "], 150);
+    const client = await tab("think-test-agent", room);
+    client.send(
+      request("req-body", "count", {
+        theme: "dark",
+        clientTools: [{ name: "pick", description: "Pick one" }]
+      })
+    );
+    await vi.waitFor(
+      () =>
+        expect(
+          client.frames.some(
+            (frame) =>
+              typeof frame.body === "string" &&
+              frame.body.includes('"text-delta"')
+          )
+        ).toBe(true),
+      { timeout: 8000, interval: 20 }
+    );
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+    client.ws.close();
+    await vi.waitFor(
+      async () =>
+        expect(
+          await (
+            (await agent()) as unknown as {
+              recoveryRequestForTest(): Promise<unknown>;
+            }
+          ).recoveryRequestForTest()
+        ).toEqual({ lastBody: { theme: "dark" }, lastClientTools: ["pick"] }),
+      { timeout: 15_000, interval: 50 }
+    );
+  }, 30_000);
 });

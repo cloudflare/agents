@@ -2528,6 +2528,14 @@ export class ThinkTestAgent extends Think {
   private _stashInBeforeTurnForTest: string | undefined;
   private _turnIdentityLog: TurnIdentityLogEntry[] = [];
 
+  /** The request the latest `onChatRecovery` was told of, across resets. */
+  async recoveryRequestForTest(): Promise<{
+    lastBody: Record<string, unknown> | null;
+    lastClientTools: string[] | null;
+  } | null> {
+    return this.ctx.storage.kv.get("test:recovery-request") ?? null;
+  }
+
   override async onChatRecovery(
     ctx: ChatRecoveryContext
   ): Promise<ChatRecoveryOptions> {
@@ -2535,6 +2543,10 @@ export class ThinkTestAgent extends Think {
       ...(this.ctx.storage.kv.get<unknown[]>(STORED_RECOVERY_CALLS_IDS) ?? []),
       { incidentId: ctx.incidentId, streamId: ctx.streamId }
     ]);
+    this.ctx.storage.kv.put("test:recovery-request", {
+      lastBody: ctx.lastBody ?? null,
+      lastClientTools: ctx.lastClientTools?.map((tool) => tool.name) ?? null
+    });
     this._recoveryCallsForTest.push({
       recoveryKind: ctx.recoveryKind,
       attempt: ctx.attempt,

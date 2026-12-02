@@ -507,6 +507,12 @@ export type ThinkRecoveryContext = ThinkHookContext & {
    * @internal For Think's `onChatRecovery`.
    */
   readonly recoveryData?: unknown;
+  /**
+   * @internal The interrupted turn's request body and the client tools it
+   * ran with, for the same hook (`lastBody`, `lastClientTools`).
+   */
+  readonly body?: Record<string, unknown>;
+  readonly clientTools?: readonly ClientToolSchema[];
 };
 
 /**

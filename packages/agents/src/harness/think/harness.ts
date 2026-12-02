@@ -3356,7 +3356,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             operationId,
             attempt: context.attempt,
             partial,
-            recoveryData: context.recoveryData
+            recoveryData: context.recoveryData,
+            // What the interrupted turn was asked with.
+            body: await this.#requestBody(session, run.id),
+            clientTools: built.clientTools
           });
           // What a hook let go of throws later is its own.
           void asked.catch(() => undefined);
