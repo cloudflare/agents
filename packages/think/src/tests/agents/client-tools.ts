@@ -1422,16 +1422,6 @@ export class ThinkClientToolsAgent extends Think {
   }
 
   /**
-   * Whether this agent has chat-turn state the readers below can look at:
-   * what Think's harness holds for the chat (`harness.chatActivity`). Where
-   * there is none, each reader throws, so a test cannot take "nothing read"
-   * for "nothing there".
-   */
-  readsClassStateForTest(): boolean {
-    return this.#shellWaits() !== undefined;
-  }
-
-  /**
    * What the harness-backed Think tells a test about work that is still to
    * come: an answer being applied, the continuation that is running or
    * accepted and not yet started, and a batch whose continuation waits on
@@ -1913,13 +1903,9 @@ export class ThinkClientToolsAgent extends Think {
     this.messageConcurrency = concurrency;
   }
 
+  /** Whether a turn is running: Think's public `activeTurn`. */
   isChatTurnActiveForTest(): boolean {
-    const queue = (this as unknown as { _turnQueue?: { isActive: boolean } })
-      ._turnQueue;
-    // The harness-backed Think (`pnpm test:harness`) has no turn queue; its
-    // running turn is the public `activeTurn`.
-    if (!queue) return this.activeTurn !== undefined;
-    return queue.isActive;
+    return this.activeTurn !== undefined;
   }
 
   private _useDeclaredClientTool = false;
@@ -1955,28 +1941,6 @@ export class ThinkClientToolsAgent extends Think {
 
   async releaseChainedStreamForTest(): Promise<void> {
     this._chainedStreamLatch.open();
-  }
-
-  /** Park continuation turns in `beforeTurn`, before their stream starts. */
-  private _releaseHeldTurnQueue: (() => void) | null = null;
-
-  /** Put a turn that does nothing at the front of the queue until released. */
-  async holdTurnQueueForTest(): Promise<void> {
-    const held = new Promise<void>((resolve) => {
-      this._releaseHeldTurnQueue = resolve;
-    });
-    void (
-      this as unknown as {
-        _turnQueue: {
-          enqueue(id: string, fn: () => Promise<void>): Promise<unknown>;
-        };
-      }
-    )._turnQueue.enqueue("held-for-test", () => held);
-  }
-
-  async releaseTurnQueueForTest(): Promise<void> {
-    this._releaseHeldTurnQueue?.();
-    this._releaseHeldTurnQueue = null;
   }
 
   /** The continuation whose stream comes next: running, else scheduled. */
