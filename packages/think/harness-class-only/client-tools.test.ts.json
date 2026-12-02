@@ -322,15 +322,6 @@
   },
   {
     "file": "client-tools.test.ts",
-    "test": "Think — stop means stop for continuations > cancelAllChats also drops the continuation of a result answered while the reply streamed",
-    "reason": "waits on the class's private `pendingContinuationRequestIdForTest` before it stops; the successor waits until the server has handled the answer, and asserts the same: no continuation turn, and the `chat:continuation:dropped` event with reason `stopped`",
-    "successor": {
-      "file": "client-tools.test.ts",
-      "test": "Think — stop means stop for continuations > cancelAllChats drops the continuation of an answer the server took while the reply streamed"
-    }
-  },
-  {
-    "file": "client-tools.test.ts",
     "test": "Think — auto-continuation > waitUntilStable does not report stable while an auto-continuation is armed (#1650)",
     "reason": "arms the class's private `continuation` state by hand and reads it back; the successor reaches the same state through a tab's answers to a parallel batch, and asserts the same: `waitUntilStable()` reports stable only once the continuation the last result armed has run",
     "successor": {
