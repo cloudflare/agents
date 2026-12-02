@@ -457,6 +457,33 @@ describe("chat functions over a minimal host", () => {
       });
     }
   );
+  it("a turn reads its run's record once, not once for each thing it takes from it", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      // Every read of the request's record, from the request's arrival to
+      // its turn's reported end.
+      let reads = 0;
+      const peek = instance.tasks.peek.bind(instance.tasks);
+      (instance.tasks as { peek: typeof peek }).peek = (id) => {
+        if (id === "r1") reads++;
+        return peek(id);
+      };
+      const done = instance.nextResult();
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequest("r1", "Hi")
+      );
+      await done;
+      // One by the turn when it starts: what it takes from the record (was
+      // it stopped before it started, the tab that asked, the request's
+      // messages, whether its stream is kept) does not change while it
+      // runs. It used to read the record again for each: five times.
+      expect(reads).toBe(1);
+    });
+  });
 
   it("a chat request without messages ends at once with the reason", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());

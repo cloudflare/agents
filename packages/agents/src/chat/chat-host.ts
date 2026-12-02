@@ -1354,6 +1354,11 @@ export function chatTurnDefinition(
     const requestId = step.id;
     const sessionId = given.session ?? deps.session ?? "";
     const session = deps.sessions.session(sessionId);
+    // The run's metadata, read once: what the turn takes from it (was it
+    // stopped before it started, the tab that asked, the request's
+    // messages, whether its stream is kept) is set before the turn starts
+    // and does not change while it runs.
+    const metadata = deps.tasks.peek(requestId)?.metadata;
     // Whether this attempt has said how the turn's recovery ended.
     let recoveryOver = false;
     const publish: NonNullable<ChatDeps["emit"]> = (type, payload) => {
@@ -1376,11 +1381,8 @@ export function chatTurnDefinition(
       given.trigger === "regenerate-message" &&
       step.checkpoint.get(CONTEXT_CHECKPOINT) === undefined
     ) {
-      const noted = (
-        deps.tasks.peek(requestId)?.metadata?.chat as
-          | { questions?: unknown }
-          | undefined
-      )?.questions;
+      const noted = (metadata?.chat as { questions?: unknown } | undefined)
+        ?.questions;
       if (Array.isArray(noted)) {
         const known = new Set([
           ...(noted as string[]),
@@ -1396,8 +1398,8 @@ export function chatTurnDefinition(
             body: "",
             done: true,
             outcome: "skipped",
-            ...(messageIdsOf(deps.tasks.peek(requestId)?.metadata) && {
-              messageIds: messageIdsOf(deps.tasks.peek(requestId)?.metadata)
+            ...(messageIdsOf(metadata) && {
+              messageIds: messageIdsOf(metadata)
             })
           };
           const text = frameText(frame);
@@ -1419,9 +1421,7 @@ export function chatTurnDefinition(
     // A turn stopped before it started never ran: it leaves the context.
     const stoppedEarly =
       (
-        deps.tasks.peek(requestId)?.metadata?.[STOPPED_METADATA.key] as
-          | Record<string, unknown>
-          | undefined
+        metadata?.[STOPPED_METADATA.key] as Record<string, unknown> | undefined
       )?.[STOPPED_METADATA.field] === true;
     // A host turn fills what it does not bring from the stored context
     // first (it stores the result when told to); a client's request runs
@@ -1628,17 +1628,14 @@ export function chatTurnDefinition(
       // request's end names the messages it came from.
       const continuation =
         run.trigger === "tool-answer" || run.mode === "continue";
-      const messageIds = messageIdsOf(deps.tasks.peek(requestId)?.metadata);
+      const messageIds = messageIdsOf(metadata);
       // The tabs get the stored transcript with the reply: before the end
       // frame for a reply that finished (the other tabs; the one that asked
       // read it from the stream), after it for a stop, so what the stream
       // showed and the transcript did not keep is dropped, not merged with
       // the stream a tab still reads.
-      const origin = (
-        deps.tasks.peek(requestId)?.metadata?.chat as
-          | { origin?: unknown }
-          | undefined
-      )?.origin;
+      const origin = (metadata?.chat as { origin?: unknown } | undefined)
+        ?.origin;
       const sendTranscript = async (exceptOrigin: boolean) => {
         const sockets = deps.webSockets;
         if (!sockets || !hasConnection(sockets)) return;
@@ -1757,11 +1754,8 @@ export function chatTurnDefinition(
       // A turn whose stream a reader replays after it ended (an agent-tool
       // run's parent, run metadata `chat.keepStream`) keeps it, completed.
       const keepStream =
-        (
-          deps.tasks.peek(requestId)?.metadata?.chat as
-            | { keepStream?: unknown }
-            | undefined
-        )?.keepStream === true;
+        (metadata?.chat as { keepStream?: unknown } | undefined)?.keepStream ===
+        true;
       try {
         out.close({
           discard: !keepStream,
@@ -1897,9 +1891,7 @@ export function chatTurnDefinition(
     const stopped =
       step.attempt === 1 &&
       (
-        deps.tasks.peek(requestId)?.metadata?.[STOPPED_METADATA.key] as
-          | Record<string, unknown>
-          | undefined
+        metadata?.[STOPPED_METADATA.key] as Record<string, unknown> | undefined
       )?.[STOPPED_METADATA.field] === true;
     // A reply a tab sent back is a snapshot from before it finished: the
     // stored one stands.
