@@ -1073,6 +1073,7 @@ export class Think<
       providerMessage: toProviderSafeExecutionOutcomeMessage,
       // The replies a tab's request sent, for the reconciling of its list.
       repliesSentWith: (operationId) => this.#repliesSent.get(operationId),
+      hydrationByteBudget: () => this.hydrationByteBudget,
       approvalDescriptor: (toolCallId) =>
         this.#actionDescriptors.get(toolCallId),
       // An app's `repairInterruptedToolPart` decides, as in Think; its
@@ -1368,13 +1369,6 @@ export class Think<
           this.#toolCalls.delete(end.operationId);
           const clearsAtStart = this.#clearsAtStart.get(end.operationId);
           this.#clearsAtStart.delete(end.operationId);
-          // A turn's end is a safe boundary: a view grown past its budget
-          // re-windows here, as Think's does after a chat request. After the
-          // turn's own bookkeeping, and best-effort: a read that fails leaves
-          // the view as it is, and the turn still reports.
-          await this.#transcript.refreshIfNeeded().catch((error: unknown) => {
-            console.warn("[Think] Could not re-window the transcript", error);
-          });
           // A clear that ran, or runs, while the turn was open.
           const clearedUnder =
             this.#clearing > 0 ||
@@ -1565,6 +1559,16 @@ export class Think<
         return frame && this.#recoveryAttempts.has(String(frame.id))
           ? null
           : frame;
+      },
+      // What a tab is sent is this agent's view of the chat, as on Think:
+      // the messages it holds in memory, bounded by `hydrationByteBudget`.
+      // Re-read first when something other than a turn wrote.
+      transcript: async (reread) => {
+        // As Think sends `this.messages`: the view as it stands, which
+        // holds what this lifetime appended until its next re-window. A
+        // connect does not re-window it; a write outside a turn is read.
+        if (reread) await this.#transcript.sync();
+        return this.#transcript.messages;
       },
       webSockets: {
         getConnections: () => this.getConnections(),
@@ -6290,6 +6294,15 @@ export class Think<
     };
     // The first call of an operation says whether it continues a reply.
     if (!this.#continued.has(turn.operationId)) {
+      // A turn that placed a question re-windows a view grown past its
+      // budget here, where Think does (after it stores the question), so
+      // a warm object holds what Think's holds. Best-effort: a read that
+      // fails leaves the view as it is.
+      if (!continuation) {
+        await this.#transcript.refreshIfNeeded().catch((error: unknown) => {
+          console.warn("[Think] Could not re-window the transcript", error);
+        });
+      }
       this.#recordUnexecutedTools(tools);
       this.#continued.set(turn.operationId, continuation);
       this.#clearsAtStart.set(turn.operationId, this.#clears);

@@ -63,6 +63,15 @@ export type ThinkChatOptions = {
    * @internal The harness-backed Think.
    */
   readonly recovering?: () => Promise<Record<string, unknown> | null>;
+  /**
+   * The session's transcript as the host shows it: the messages it holds
+   * in memory (its window of the chat), read again first when `reread` is
+   * set (something other than a turn wrote). Tabs are sent this, not a
+   * read of the whole stored transcript.
+   *
+   * @internal The harness-backed Think.
+   */
+  readonly transcript?: (reread: boolean) => Promise<readonly UIMessage[]>;
 };
 
 /** Per-operation framing state, in memory. */
@@ -160,6 +169,7 @@ export class ThinkChat extends LifecycleCapability {
   /** Whether this chat frames the turns' replies itself. */
   readonly #turnFrames: boolean;
   readonly #recovering: ThinkChatOptions["recovering"];
+  readonly #transcript: ThinkChatOptions["transcript"];
   readonly #session: ThinkSessionId;
   readonly #framing = new Map<string, Framing>();
   /** Connections told of a stream, left out of live frames until they ACK. */
@@ -183,6 +193,7 @@ export class ThinkChat extends LifecycleCapability {
     this.#session = options.session ?? ROOT_SESSION;
     this.#turnFrames = options.turnFrames !== false;
     this.#recovering = options.recovering;
+    this.#transcript = options.transcript;
     this.#webSockets.use({
       onConnect: (connection) => this.#onConnect(connection),
       onMessage: (connection, message) => this.#onMessage(connection, message),
@@ -203,7 +214,7 @@ export class ThinkChat extends LifecycleCapability {
     if (!new URL(request.url).pathname.endsWith("/get-messages")) {
       return undefined;
     }
-    return Response.json(await this.#harness.session(this.#session).messages());
+    return Response.json(await this.#messages());
   }
 
   /** Stop listening to the harness. */
@@ -234,10 +245,7 @@ export class ThinkChat extends LifecycleCapability {
     ) {
       send(connection, {
         type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
-        ...this.#harness.chatClientView(
-          this.#session,
-          await session.messages()
-        ),
+        ...this.#harness.chatClientView(this.#session, await this.#messages()),
         connect: true
       });
     }
@@ -519,11 +527,22 @@ export class ThinkChat extends LifecycleCapability {
           event.operationId !== undefined &&
           this.#framing.has(event.operationId);
         if (running) return;
+        // The tab that asked holds its own message: it is sent the
+        // transcript once, with its turn's end.
         const requester =
           event.operationId === undefined
             ? undefined
-            : this.#requesters.get(event.operationId);
-        void this.#broadcastTranscript(requester);
+            : (this.#requesters.get(event.operationId) ??
+              this.#harness.originOfOperation(
+                this.#session,
+                event.operationId
+              ));
+        // A message the app wrote outside a turn is read again: the
+        // host's view may not hold it yet.
+        void this.#broadcastTranscript(
+          requester,
+          event.operationId === undefined
+        );
         return;
       }
       case "operation": {
@@ -538,7 +557,7 @@ export class ThinkChat extends LifecycleCapability {
         return;
       }
       case "transcript":
-        void this.#broadcastTranscript();
+        void this.#broadcastTranscript(undefined, true);
         return;
       case "reset":
         for (const connection of this.#webSockets.getConnections()) {
@@ -586,7 +605,7 @@ export class ThinkChat extends LifecycleCapability {
     }
     const view = this.#harness.chatClientView(
       this.#session,
-      await this.#harness.session(this.#session).messages()
+      await this.#messages()
     );
     if (!view.queuedMessageIds) return;
     for (const connection of this.#webSockets.getConnections()) {
@@ -594,13 +613,24 @@ export class ThinkChat extends LifecycleCapability {
     }
   }
 
-  async #broadcastTranscript(except?: string): Promise<void> {
+  /** The session's transcript: the host's view of it when it gives one. */
+  async #messages(reread = false): Promise<UIMessage[]> {
+    return this.#transcript
+      ? [...(await this.#transcript(reread))]
+      : this.#harness.session(this.#session).messages();
+  }
+
+  async #broadcastTranscript(except?: string, reread = false): Promise<void> {
+    // With no tab to send it to, the transcript is not read.
+    const tabs = [...this.#webSockets.getConnections()].filter(
+      (connection) => connection.id !== except
+    );
+    if (tabs.length === 0) return;
     const view = this.#harness.chatClientView(
       this.#session,
-      await this.#harness.session(this.#session).messages()
+      await this.#messages(reread)
     );
-    for (const connection of this.#webSockets.getConnections()) {
-      if (connection.id === except) continue;
+    for (const connection of tabs) {
       send(connection, { type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES, ...view });
     }
   }
@@ -638,7 +668,7 @@ export class ThinkChat extends LifecycleCapability {
     }
     const view = this.#harness.chatClientView(
       this.#session,
-      await this.#harness.session(this.#session).messages()
+      await this.#messages()
     );
     const reason = status.status === "unanswered" ? status.reason : undefined;
     const outcome =

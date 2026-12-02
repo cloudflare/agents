@@ -378,6 +378,8 @@ type SessionBuild = {
 
 /** The operation a session is running in this isolate. */
 type LiveRun = {
+  /** The messages placing this operation stored (its question). */
+  placed?: Set<string>;
   /**
    * Answered calls this attempt did not start, because `beforeTurn` failed
    * ahead of them: kept as they are, not reported as interrupted.
@@ -1965,13 +1967,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   originOf(session: ThinkSessionId): string | undefined {
     if (this.insideOperation(session) === undefined) return undefined;
     const runId = runningChatTurn();
-    if (runId === undefined) return undefined;
-    const origin = (
-      this.#tasks.peek(runId)?.metadata?.chat as
-        | { origin?: unknown }
-        | undefined
-    )?.origin;
-    return typeof origin === "string" ? origin : undefined;
+    return runId === undefined ? undefined : originIn(this.#tasks.peek(runId));
+  }
+
+  /** @internal The tab the shared dispatch started an operation for. */
+  originOfOperation(
+    session: ThinkSessionId,
+    operationId: string
+  ): string | undefined {
+    return originIn(this.#recordFor(session, operationId));
   }
 
   /** @internal Wait for an operation to settle. */
@@ -3161,6 +3165,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // its turn's end, with the others.
         transcriptToOrigin: true,
         notContinuedMessage: TURN_NOT_CONTINUED,
+        // The host's window of the chat, when it has one: the turn reads
+        // and sends its tabs that, not the whole chat.
+        ...(this.#options.hydrationByteBudget && {
+          hydrationByteBudget: this.#options.hydrationByteBudget()
+        }),
         recovery: {
           ...recovery?.chatRecovery,
           // Recoveries without progress, as the turn definition counts
@@ -3592,6 +3601,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
     }
 
+    live.placed = new Set(placed.map((message) => message.id));
     for (const message of placed) {
       this.#events.emit(session, { type: "message", message, operationId });
     }
@@ -5482,6 +5492,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           if (this.#takeOwn(session, change.message.id)) return;
           // A message changed outside a turn: what earlier requests sent.
           if (change.type === "update") this.#rewrote(session, "edit");
+          // The running turn's own question or reply: the chat turn stores
+          // them through the session, and its own lists carry them to the
+          // tabs, once.
+          // Only for a host on the shared chat dispatch: with none, a
+          // listener (a channel) hears of the reply from this event alone.
+          const live = this.#live.get(session);
+          if (
+            this.#chatHostDeps !== undefined &&
+            live &&
+            (live.placed?.has(change.message.id) ||
+              live.reply?.id === change.message.id)
+          ) {
+            return;
+          }
           this.#events.emit(session, {
             type: "message",
             message: asUIMessage(change.message)
@@ -6225,6 +6249,13 @@ const OWN_REASONS: ReadonlySet<string> = new Set([
  */
 function failureReason(message: string): string {
   return OWN_REASONS.has(message) ? `Model call failed: ${message}` : message;
+}
+
+/** The tab the shared dispatch started a run for (`chat.origin`). */
+function originIn(record: TaskRecord | undefined): string | undefined {
+  const origin = (record?.metadata?.chat as { origin?: unknown } | undefined)
+    ?.origin;
+  return typeof origin === "string" ? origin : undefined;
 }
 
 /**

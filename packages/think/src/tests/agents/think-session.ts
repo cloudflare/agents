@@ -19920,6 +19920,26 @@ export class ThinkWindowedHydrationAgent extends Think {
     return (await this.session.getHistory()).map((m) => m.id);
   }
 
+  /** Use `bytes` as the budget from now on (a fresh chat: nothing hydrated). */
+  async setHydrationByteBudgetForTest(bytes: number): Promise<void> {
+    this.hydrationByteBudget = bytes;
+  }
+
+  /** Append `count` ~30 KB messages through the session, with no turn. */
+  async appendThroughSessionForTest(count: number): Promise<string[]> {
+    const ids: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const id = `appended-${i}`;
+      ids.push(id);
+      await this.session.appendMessage({
+        id,
+        role: i % 2 === 0 ? "user" : "assistant",
+        parts: [{ type: "text", text: `appended ${i} ${"y".repeat(30_000)}` }]
+      });
+    }
+    return ids;
+  }
+
   /** Seed a linear path of `count` small messages straight into storage. */
   async seedLongPathForTest(count: number): Promise<void> {
     this.ctx.storage.sql.exec(

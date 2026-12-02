@@ -604,6 +604,12 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
    */
   readonly providerMessage?: (message: UIMessage) => UIMessage;
   /**
+   * @internal The most bytes of transcript a turn reads and its tabs are
+   * sent with it: the newest messages that fit. The harness-backed Think's
+   * `hydrationByteBudget`, read when a turn starts.
+   */
+  readonly hydrationByteBudget?: () => number;
+  /**
    * @internal What the host says of a tool call that is asked for approval:
    * kept on the stored call (`approval.descriptor`) and sent with the
    * approval request (`approvalDescriptor`), for an approval UI to show.
