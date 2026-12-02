@@ -4442,6 +4442,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         toolSet: { ...tools },
         signal: stopSignal,
         begin: (writer) => begin?.(writer),
+        origin: {
+          attempt: call.attempt,
+          mode: call.mode,
+          trigger: call.trigger,
+          web: !isOperationRunInput(this.#tasks.inputOf(turn.run.id))
+        },
         // The request body is read from the run's input, where it is kept
         // once, not copied into the placement.
         ...(body !== undefined && { body })

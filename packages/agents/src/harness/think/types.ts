@@ -319,6 +319,23 @@ export type ThinkTurnContext = ThinkHookContext & {
     messageMetadata?: (options: { readonly part: unknown }) => unknown
   ) => void;
   /**
+   * @internal How the model call came about, for a host that names what
+   * admitted the turn (the harness-backed Think's `trigger`): the attempt
+   * (above 1 after a reset or a stall), whether it answers or continues a
+   * reply a cut-off attempt left, what placed it, and whether it came
+   * through the shared chat dispatch (a tab's request or answer).
+   */
+  readonly origin?: {
+    readonly attempt: number;
+    readonly mode: "answer" | "continue";
+    readonly trigger:
+      | "submit-message"
+      | "regenerate-message"
+      | "tool-answer"
+      | "server";
+    readonly web: boolean;
+  };
+  /**
    * @internal The request body the turn was asked with (a tab's, past its
    * messages), for a host that hands it to its own `beforeTurn`.
    */

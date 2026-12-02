@@ -1433,10 +1433,12 @@ export class Think<
         ...(call !== undefined && {
           turn: {
             requestId: call.operationId,
-            // A tab's request, or one the server started.
-            trigger: this.#webRequests.has(call.operationId)
-              ? "ws-chat"
-              : "programmatic",
+            // What admitted the turn, as its hooks are told.
+            trigger:
+              this.#turns.get(call.operationId)?.trigger ??
+              (this.#webRequests.has(call.operationId)
+                ? "ws-chat"
+                : "programmatic"),
             admission: "queue",
             ...(this.#turnChannel?.operationId === call.operationId &&
               this.#turnChannel.channelId !== undefined && {
@@ -4623,13 +4625,39 @@ export class Think<
     return operationId;
   }
 
-  #turnOf(operationId: string) {
-    let turn = this.#turns.get(operationId);
-    if (!turn) {
-      turn = { trigger: "submission" };
-      this.#turns.set(operationId, turn);
+  /**
+   * What admitted the turn, as Think names it. Decided here, once per
+   * model call, and kept: `beforeTurn`'s context, `activeTurn`, the turn's
+   * events and its trace read the same value.
+   */
+  #turnOf(turn: {
+    readonly operationId: string;
+    readonly origin?: ThinkTurnContext["origin"];
+  }): { readonly trigger: TurnTrigger } {
+    const { operationId, origin } = turn;
+    const known = this.#turns.get(operationId);
+    let trigger: TurnTrigger;
+    if (origin !== undefined && origin.attempt > 1) {
+      // A turn that runs again after a reset or a stall is its recovery:
+      // it continues what the cut-off attempt left, or answers again.
+      trigger =
+        origin.mode === "continue" ? "recovery-continue" : "recovery-retry";
+    } else if (known) {
+      // Named by what started it here: a method call, an agent tool.
+      return known;
+    } else if (
+      origin?.trigger === "tool-answer" ||
+      operationId.startsWith(DECISION_CONTINUE_PREFIX)
+    ) {
+      trigger = "auto-continuation";
+    } else if (origin?.web || this.#webRequests.has(operationId)) {
+      trigger = "ws-chat";
+    } else {
+      trigger = "submission";
     }
-    return turn;
+    const identity = { trigger };
+    this.#turns.set(operationId, identity);
+    return identity;
   }
 
   /** End the operation's open step, if any, from `message`. */
@@ -6694,7 +6722,7 @@ export class Think<
       }
       return resolved;
     };
-    const identity = this.#turnOf(turn.operationId);
+    const identity = this.#turnOf(turn);
     const continuation = this.#isContinuation(turn);
     this.#running = {
       requestId: turn.operationId,
