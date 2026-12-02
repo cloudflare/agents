@@ -328,6 +328,7 @@ describe("Think upgraded over the submissions a release kept", () => {
           inspectForTest(id: string): Promise<Record<string, unknown> | null>;
           transcriptForTest(): Promise<string[]>;
           submitAndWaitForTest(text: string): Promise<string>;
+          statusesForTest(): Promise<string[]>;
         };
       await (await agent()).leaveReleasedSubmissionsForTest(as).catch(() => {});
       await vi.waitFor(
@@ -345,6 +346,10 @@ describe("Think upgraded over the submissions a release kept", () => {
         status,
         ...(error !== undefined && { error })
       });
+      // The app's hook is told how it ended.
+      expect(await (await agent()).statusesForTest()).toContain(
+        `s-running:${status}`
+      );
       // The old answer, the queued one's, the last one's, and the running
       // one's when it ran again.
       const transcript = await (await agent()).transcriptForTest();

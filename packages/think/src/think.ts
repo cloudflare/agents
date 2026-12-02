@@ -2837,6 +2837,16 @@ export class Think<
                 : row.error_message !== null && { reason: row.error_message }),
           ...(row.message_id != null && { messageId: row.message_id })
         });
+        // A submission the upgrade itself ends (its turn is gone, or its
+        // messages do not parse) is reported as Think reports the end it
+        // gives one at start: the events, the workflow, the app's hook.
+        if ((broken || state === "failed") && row.status !== "error") {
+          const ended = await this.harness.inspection(
+            session,
+            row.submission_id
+          );
+          if (ended) await this.#submissionStatus(ended);
+        }
       } catch (error) {
         // Left in the old table for the next start; the rest still move.
         failed++;
