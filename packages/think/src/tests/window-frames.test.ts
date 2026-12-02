@@ -111,6 +111,10 @@ describe("a windowed agent's tabs are sent its window, not the whole chat", () =
     expect(views).toEqual([
       2, 4, 6, 8, 10, 12, 14, 16, 16, 16, 16, 15, 15, 15, 15, 15, 15, 15, 15, 15
     ]);
+    // And the model is asked with that window: the view before the reply.
+    expect(await agent.requestSizesForTest()).toEqual(
+      views.map((held) => held - 1)
+    );
   });
 
   it("sends the window at connect and with a turn's lists", async () => {

@@ -1074,6 +1074,10 @@ export class Think<
       // The replies a tab's request sent, for the reconciling of its list.
       repliesSentWith: (operationId) => this.#repliesSent.get(operationId),
       hydrationByteBudget: () => this.hydrationByteBudget,
+      // As in Think: a browser's new user message is stored with its
+      // channel, which only the server sets.
+      questionMetadata: (operationId) =>
+        this.#webRequests.has(operationId) ? { channel: "web" } : undefined,
       approvalDescriptor: (toolCallId) =>
         this.#actionDescriptors.get(toolCallId),
       // An app's `repairInterruptedToolPart` decides, as in Think; its
@@ -6212,7 +6216,11 @@ export class Think<
       // A browser's new user message is stamped `web` here, as Think stamps
       // it at intake: the client's own write cannot carry the key, and the
       // harness writes the message when its turn starts.
-      if (web && user) await this.#stamp(user.id, "web");
+      // (Stamped when it was placed; one placed before that existed, a
+      // carried turn's, is stamped here.)
+      if (web && user && channelFromMessages([user]) === undefined) {
+        await this.#stamp(user.id, "web");
+      }
       const messenger =
         channel === undefined && user
           ? this.#messengers?.channelOf(user.id)

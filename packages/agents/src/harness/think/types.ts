@@ -604,6 +604,16 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
    */
   readonly providerMessage?: (message: UIMessage) => UIMessage;
   /**
+   * @internal Server-owned metadata the host stamps on the user messages
+   * an operation brings, written with them when they are placed (the
+   * harness-backed Think's channel for a browser's request). Without it a
+   * host that stamps afterwards writes the message twice, and the second
+   * write lands after the turn read its window.
+   */
+  readonly questionMetadata?: (
+    operationId: string
+  ) => Record<string, unknown> | undefined;
+  /**
    * @internal The most bytes of transcript a turn reads and its tabs are
    * sent with it: the newest messages that fit. The harness-backed Think's
    * `hydrationByteBudget`, read when a turn starts.

@@ -19920,6 +19920,17 @@ export class ThinkWindowedHydrationAgent extends Think {
     return (await this.session.getHistory()).map((m) => m.id);
   }
 
+  private _requestSizes: number[] = [];
+
+  /** How many messages each turn's model request held. */
+  async requestSizesForTest(): Promise<number[]> {
+    return this._requestSizes;
+  }
+
+  override async beforeTurn(ctx: TurnContext): Promise<TurnConfig | void> {
+    this._requestSizes.push(ctx.messages.length);
+  }
+
   /** Use `bytes` as the budget from now on (a fresh chat: nothing hydrated). */
   async setHydrationByteBudgetForTest(bytes: number): Promise<void> {
     this.hydrationByteBudget = bytes;

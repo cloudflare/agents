@@ -3391,10 +3391,28 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           });
           break;
         }
+        // What the host stamps on the operation's user messages goes in
+        // with them: one write, before the turn reads its window.
+        const stamp = this.#options.questionMetadata?.(operationId);
+        const reserved = new Set(this.#options.reservedMetadataKeys ?? []);
+        const stamped = (message: UIMessage): UIMessage => {
+          if (stamp === undefined || message.role !== "user") return message;
+          // A client cannot set a reserved key: only the stamp's is kept.
+          const own = Object.fromEntries(
+            Object.entries(
+              (message.metadata as Record<string, unknown> | undefined) ?? {}
+            ).filter(([key]) => !reserved.has(key))
+          );
+          return { ...message, metadata: { ...own, ...stamp } };
+        };
         await this.#commit(run, session, undefined, (put) => {
           let parentId: string | undefined;
-          for (const message of messages) {
-            put(message, { parentId, source });
+          for (const sent of messages) {
+            const message = stamped(sent);
+            put(message, {
+              parentId,
+              source: message === sent ? source : "server"
+            });
             parentId = message.id;
             placed.push(message);
           }
