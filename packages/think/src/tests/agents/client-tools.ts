@@ -1206,8 +1206,20 @@ export class ThinkClientToolsAgent extends Think {
     return this._responseConnections;
   }
 
+  private _slowStoppedResponseMs = 0;
+
+  /** `onChatResponse` takes this long for a turn that was stopped. */
+  async slowStoppedResponseForTest(ms: number): Promise<void> {
+    this._slowStoppedResponseMs = ms;
+  }
+
   override async onChatResponse(result: ChatResponseResult): Promise<void> {
     this._responseLog.push(result);
+    if (this._slowStoppedResponseMs > 0 && result.status === "aborted") {
+      await new Promise((resolve) =>
+        setTimeout(resolve, this._slowStoppedResponseMs)
+      );
+    }
     this._responseConnections.push(getCurrentAgent().connection?.id ?? null);
     if (
       this._saveInFailedContinuationHook &&
