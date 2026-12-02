@@ -62,3 +62,45 @@ it("reports one runtime fatal error and ignores intentional close", async () => 
     errorLog.mockRestore();
   }
 });
+
+it("flushes finalized segments on UtteranceEnd when speech_final never arrives", async () => {
+  const ws = new MockWebSocket();
+  const fetchMock = vi.fn(
+    async () => ({ webSocket: ws }) as unknown as Response
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const utterances: string[] = [];
+
+  const session = new DeepgramSTT({ apiKey: "test-key" }).createSession({
+    onUtterance: (text) => utterances.push(text)
+  });
+  await session.waitUntilReady?.();
+
+  const url = new URL(String((fetchMock.mock.calls[0] as unknown[])[0]));
+  expect(url.searchParams.get("utterance_end_ms")).toBe("1000");
+
+  const send = (data: unknown) =>
+    ws.dispatchEvent(
+      new MessageEvent("message", { data: JSON.stringify(data) })
+    );
+  const result = (transcript: string) => ({
+    type: "Results",
+    is_final: true,
+    speech_final: false,
+    channel: { alternatives: [{ transcript }] }
+  });
+
+  send(result("hello there"));
+  send(result("how are you"));
+  expect(utterances).toEqual([]);
+
+  send({ type: "UtteranceEnd", last_word_end: -1 });
+  expect(utterances).toEqual([]);
+
+  send({ type: "UtteranceEnd", last_word_end: 2.5 });
+  expect(utterances).toEqual(["hello there how are you"]);
+
+  send({ type: "UtteranceEnd", last_word_end: 3 });
+  expect(utterances).toHaveLength(1);
+  session.close();
+});

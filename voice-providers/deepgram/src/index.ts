@@ -25,6 +25,14 @@ export interface DeepgramSTTOptions {
   /** Endpointing silence duration in ms. @default 300 */
   endpointingMs?: number;
   /**
+   * Silence (in ms, minimum 1000) after the last finalized word before
+   * Deepgram sends an `UtteranceEnd` message. Finalized words still buffered
+   * when it arrives are flushed as an utterance, so lines that never receive
+   * `speech_final` are not merged into the next turn.
+   * @default 1000
+   */
+  utteranceEndMs?: number;
+  /**
    * Encoding of the audio being sent.
    * The voice pipeline sends 16-bit PCM at 16kHz mono.
    * @default "linear16"
@@ -70,6 +78,7 @@ export class DeepgramSTT implements Transcriber {
   #punctuate: boolean;
   #fillerWords: boolean;
   #endpointingMs: number;
+  #utteranceEndMs: number;
   #encoding: string;
   #sampleRate: number;
   #channels: number;
@@ -82,6 +91,7 @@ export class DeepgramSTT implements Transcriber {
     this.#punctuate = options.punctuate ?? true;
     this.#fillerWords = options.fillerWords ?? false;
     this.#endpointingMs = options.endpointingMs ?? 300;
+    this.#utteranceEndMs = options.utteranceEndMs ?? 1000;
     this.#encoding = options.encoding ?? "linear16";
     this.#sampleRate = options.sampleRate ?? 16000;
     this.#channels = options.channels ?? 1;
@@ -99,7 +109,8 @@ export class DeepgramSTT implements Transcriber {
       smart_format: String(this.#smartFormat),
       filler_words: String(this.#fillerWords),
       vad_events: "true",
-      endpointing: String(this.#endpointingMs)
+      endpointing: String(this.#endpointingMs),
+      utterance_end_ms: String(this.#utteranceEndMs)
     });
 
     const url = `${DEEPGRAM_WS_URL}?${params}`;
@@ -112,7 +123,8 @@ export class DeepgramSTT implements Transcriber {
  *
  * Uses Deepgram's endpointing and VAD events for utterance detection.
  * When a result arrives with `speech_final: true`, the accumulated
- * finalized segments are emitted as an utterance.
+ * finalized segments are emitted as an utterance. An `UtteranceEnd`
+ * message flushes any finalized segments that never got `speech_final`.
  */
 class DeepgramSession implements TranscriberSession {
   #onInterim: ((text: string) => void) | undefined;
@@ -330,6 +342,16 @@ class DeepgramSession implements TranscriberSession {
               ? this.#finalizedSegments.join(" ") + " " + transcript
               : transcript;
           this.#onInterim?.(display);
+        }
+      }
+
+      if (data.type === "UtteranceEnd") {
+        if (data.last_word_end !== -1) {
+          const fullTranscript = this.#finalizedSegments.join(" ").trim();
+          this.#finalizedSegments = [];
+          if (fullTranscript) {
+            this.#onUtterance?.(fullTranscript);
+          }
         }
       }
 
