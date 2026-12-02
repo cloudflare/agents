@@ -48,6 +48,7 @@ type ActionsStub = {
   cancelAllChats(): Promise<void>;
   abortAllRequests(): Promise<void>;
   approveThenStopForTest(executionId: string): Promise<unknown>;
+  approveWaitThenCancelForTest(executionId: string): Promise<boolean>;
   approveThenClearAndSayForTest(
     executionId: string,
     text: string
@@ -684,6 +685,22 @@ describe("Think: approvals of calls parked in separate steps of one reply", () =
       expect(await think.charged()).toBe(2);
       // One reply, however many continuations.
       expect(await think.assistantMessagesForTest()).toBe(1);
+    }
+  );
+
+  it.skipIf(classThink)(
+    "a wait for a stable chat ends when every chat is cancelled before an approval's continuation starts",
+    async () => {
+      const think = await agent();
+      await think.say("pause and charge 5");
+      const [pending] = await think.pendingApprovals();
+      const before = await think.modelCallsForTest();
+      // The wait saw the queued continuation as work owed; the cancel
+      // removed it, and the wait is told.
+      expect(
+        await think.approveWaitThenCancelForTest(pending.executionId)
+      ).toBe(true);
+      expect(await think.modelCallsForTest()).toBe(before);
     }
   );
 

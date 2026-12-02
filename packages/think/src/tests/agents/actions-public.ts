@@ -319,6 +319,18 @@ export class ThinkActionsAgent extends Think {
   }
 
   /**
+   * Approves a parked call, waits for a stable chat, and cancels every chat
+   * while that wait sees only the queued continuation. Returns what the wait
+   * resolved with.
+   */
+  async approveWaitThenCancelForTest(executionId: string): Promise<boolean> {
+    await this.approveExecution(executionId);
+    const stable = this.waitUntilStable({ timeout: 2000 });
+    await this.cancelAllChats();
+    return stable;
+  }
+
+  /**
    * Approves a parked call, clears the chat and asks a new question, in one
    * event: the approval's continuation is still queued when the chat changes.
    */
