@@ -11,17 +11,6 @@ import { ThinkProgrammaticTestAgent } from "./agents/think-session";
 import { Think } from "../think";
 import type { UIMessage } from "ai";
 
-/**
- * Whether this run is the class Think. In this test pool only, a class
- * Think sub-agent replays what a turn streamed to a tab that connects and
- * then sends that tab none of the chunks that follow, only the end. A
- * deployment sends them (verify's probe O8: main and the release), so the
- * case is marked as an expected failure of the pool, not of Think.
- */
-const classThink = !String(
-  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
-
 const CHAT_REQUEST = "cf_agent_use_chat_request";
 const CHAT_RESPONSE = "cf_agent_use_chat_response";
 const RESUME_REQUEST = "cf_agent_stream_resume_request";
@@ -162,7 +151,7 @@ const places = [
   },
   {
     where: "in a sub-agent",
-    losesLiveChunks: classThink,
+    losesLiveChunks: false,
     async open() {
       const parentRoom = crypto.randomUUID();
       const childRoom = crypto.randomUUID();

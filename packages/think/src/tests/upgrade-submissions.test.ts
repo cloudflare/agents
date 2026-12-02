@@ -4,11 +4,6 @@ import { getAgentByName, getSubAgentByName } from "agents";
 import { Think } from "../think";
 import { ThinkUpgradeSubmissionsAgent } from "./agents/upgrade-submissions";
 
-/** Whether this run is the class Think (not the harness-backed one). */
-const classThink = !String(
-  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
-
 /**
  * Upgrade test for a released row (H11): the submissions think@0.24.0 kept
  * in `cf_think_submissions`, written as that release wrote them, then a real
@@ -98,9 +93,7 @@ describe("Think upgraded over the submissions a release kept", () => {
 
   // The harness-backed Think's: the class marks this submission interrupted
   // though its reply recovers, and drops the table in a sub-agent.
-  it
-    .skipIf(classThink)
-    .each(["legacy-fiber", "legacy-fiber-retried", "carried-fiber"] as const)(
+  it.each(["legacy-fiber", "legacy-fiber-retried", "carried-fiber"] as const)(
     "in a sub-agent, the running one's turn kept as a fiber carries on as that submission, once, with what it stashed, and the table is emptied, not dropped (%s)",
     async (as) => {
       const name = `submissions-${crypto.randomUUID()}`;
@@ -192,7 +185,7 @@ describe("Think upgraded over the submissions a release kept", () => {
   );
 
   // The harness-backed Think's (the class has no such carry).
-  it.skipIf(classThink).each([
+  it.each([
     // A running submission whose metadata is too large to keep: carried
     // without it, as that submission, and recovered with what it stashed.
     ["legacy-fiber-oversized-alone", [{ job: "provider-job-1" }], 3],
@@ -267,54 +260,50 @@ describe("Think upgraded over the submissions a release kept", () => {
 
   // Row A of the import's case table (H11-DIFF.md). The harness-backed
   // Think's: the class ends this submission `skipped` on this seed.
-  it.skipIf(classThink)(
-    "at the root, a running one whose request the release's own recovery renamed is recovered once, as that submission, with what its turn stashed",
-    async () => {
-      const name = `submissions-${crypto.randomUUID()}`;
-      const agent = async () =>
-        (await getAgentByName(
-          env.ThinkUpgradeSubmissionsAgent,
-          name
-        )) as unknown as {
-          leaveReleasedSubmissionsForTest(as: "task-retried"): Promise<void>;
-          inspectForTest(id: string): Promise<Record<string, unknown> | null>;
-          transcriptForTest(): Promise<string[]>;
-          recoveriesForTest(): Promise<unknown[]>;
-          submitAndWaitForTest(text: string): Promise<string>;
-        };
-      await (
-        await agent()
-      )
-        .leaveReleasedSubmissionsForTest("task-retried")
-        .catch(() => {});
-      // The barrier: a submission sent after the upgrade has run, so every
-      // turn carried before it has had its turn.
-      await vi.waitFor(
-        async () => {
-          expect(
-            await (await agent()).inspectForTest("s-pending")
-          ).toMatchObject({ status: "completed" });
-        },
-        { timeout: 10_000, interval: 100 }
-      );
-      expect(await (await agent()).submitAndWaitForTest("and after")).toBe(
-        "completed"
-      );
-      expect(await (await agent()).inspectForTest("s-running")).toMatchObject({
-        status: "completed",
-        idempotencyKey: "order-3"
-      });
-      const transcript = await (await agent()).transcriptForTest();
-      // The old answer, the running one's, the queued one's, the last one's.
-      expect(
-        transcript.filter((line) => line.startsWith("assistant:")).length
-      ).toBe(4);
-      expect(await (await agent()).recoveriesForTest()).toEqual([
-        { job: "provider-job-1" }
-      ]);
-    },
-    30_000
-  );
+  it("at the root, a running one whose request the release's own recovery renamed is recovered once, as that submission, with what its turn stashed", async () => {
+    const name = `submissions-${crypto.randomUUID()}`;
+    const agent = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeSubmissionsAgent,
+        name
+      )) as unknown as {
+        leaveReleasedSubmissionsForTest(as: "task-retried"): Promise<void>;
+        inspectForTest(id: string): Promise<Record<string, unknown> | null>;
+        transcriptForTest(): Promise<string[]>;
+        recoveriesForTest(): Promise<unknown[]>;
+        submitAndWaitForTest(text: string): Promise<string>;
+      };
+    await (
+      await agent()
+    )
+      .leaveReleasedSubmissionsForTest("task-retried")
+      .catch(() => {});
+    // The barrier: a submission sent after the upgrade has run, so every
+    // turn carried before it has had its turn.
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).inspectForTest("s-pending")).toMatchObject(
+          { status: "completed" }
+        );
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    expect(await (await agent()).submitAndWaitForTest("and after")).toBe(
+      "completed"
+    );
+    expect(await (await agent()).inspectForTest("s-running")).toMatchObject({
+      status: "completed",
+      idempotencyKey: "order-3"
+    });
+    const transcript = await (await agent()).transcriptForTest();
+    // The old answer, the running one's, the queued one's, the last one's.
+    expect(
+      transcript.filter((line) => line.startsWith("assistant:")).length
+    ).toBe(4);
+    expect(await (await agent()).recoveriesForTest()).toEqual([
+      { job: "provider-job-1" }
+    ]);
+  }, 30_000);
 
   // Rows 3 and 8 of the import's case table.
   it.each([
@@ -501,7 +490,7 @@ describe("Think upgraded over the submissions a release kept", () => {
 
   // Row 7 of the import's case table. The harness-backed Think's: the
   // class ends this submission `skipped` on the task seed.
-  it.skipIf(classThink).each([
+  it.each([
     ["task-finished", "at the root"],
     ["legacy-fiber-finished", "in a sub-agent"]
   ] as const)(
@@ -566,52 +555,46 @@ describe("Think upgraded over the submissions a release kept", () => {
 
   // Row 1's throw in the import's case table. The harness-backed Think's:
   // the class keeps the row in its own table.
-  it.skipIf(classThink)(
-    "a settled one whose metadata is too large to keep is carried without the field that cannot fit, reads as it ended, and the table goes",
-    async () => {
-      const name = `submissions-${crypto.randomUUID()}`;
-      const agent = async () =>
-        (await getAgentByName(
-          env.ThinkUpgradeSubmissionsAgent,
-          name
-        )) as unknown as {
-          leaveReleasedSubmissionsForTest(
-            as: "settled-oversized"
-          ): Promise<void>;
-          inspectForTest(id: string): Promise<Record<string, unknown> | null>;
-          submitAgainForTest(key: string): Promise<unknown>;
-          tableLeftForTest(): Promise<boolean>;
-        };
-      await (
-        await agent()
-      )
-        .leaveReleasedSubmissionsForTest("settled-oversized")
-        .catch(() => {});
-      await vi.waitFor(
-        async () => {
-          expect(
-            await (await agent()).inspectForTest("s-pending")
-          ).toMatchObject({ status: "completed" });
-        },
-        { timeout: 10_000, interval: 100 }
-      );
-      const done = await (await agent()).inspectForTest("s-done");
-      expect(done).toMatchObject({
-        status: "completed",
-        idempotencyKey: "order-1",
-        messageId: "a-s-done"
-      });
-      // The field that cannot fit is dropped; the rest is kept.
-      expect(done?.metadata).toEqual({ kind: "report" });
-      // Its key still names it.
-      expect(await (await agent()).submitAgainForTest("order-1")).toEqual({
-        accepted: false,
-        submissionId: "s-done"
-      });
-      expect(await (await agent()).tableLeftForTest()).toBe(false);
-    },
-    30_000
-  );
+  it("a settled one whose metadata is too large to keep is carried without the field that cannot fit, reads as it ended, and the table goes", async () => {
+    const name = `submissions-${crypto.randomUUID()}`;
+    const agent = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeSubmissionsAgent,
+        name
+      )) as unknown as {
+        leaveReleasedSubmissionsForTest(as: "settled-oversized"): Promise<void>;
+        inspectForTest(id: string): Promise<Record<string, unknown> | null>;
+        submitAgainForTest(key: string): Promise<unknown>;
+        tableLeftForTest(): Promise<boolean>;
+      };
+    await (
+      await agent()
+    )
+      .leaveReleasedSubmissionsForTest("settled-oversized")
+      .catch(() => {});
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).inspectForTest("s-pending")).toMatchObject(
+          { status: "completed" }
+        );
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    const done = await (await agent()).inspectForTest("s-done");
+    expect(done).toMatchObject({
+      status: "completed",
+      idempotencyKey: "order-1",
+      messageId: "a-s-done"
+    });
+    // The field that cannot fit is dropped; the rest is kept.
+    expect(done?.metadata).toEqual({ kind: "report" });
+    // Its key still names it.
+    expect(await (await agent()).submitAgainForTest("order-1")).toEqual({
+      accepted: false,
+      submissionId: "s-done"
+    });
+    expect(await (await agent()).tableLeftForTest()).toBe(false);
+  }, 30_000);
 
   // Row 9 of the import's case table.
   it("a start cut off after it carried the rows and before it deleted them carries nothing twice", async () => {

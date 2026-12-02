@@ -418,11 +418,6 @@ async function resetWhileReasoning(stage: "reasoning" | "text-open" | "tool") {
   return { agent, messages, userId };
 }
 
-/** Whether this run is the class Think (not the harness-backed one). */
-const classThink = !String(
-  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
-
 const textOf = (message: UIMessage | undefined) =>
   (message?.parts ?? [])
     .map((part) => (part.type === "text" ? part.text : ""))
@@ -509,9 +504,8 @@ describe("Think: a reply that holds nothing, cut off by a real reset", () => {
         state: "output-error",
         // Both say the tool may have run. The harness-backed Think words it
         // as its interrupted-tool result (H11's decided change).
-        errorText: classThink
-          ? "The tool call was interrupted before a result was recorded. The tool may still have run."
-          : "The tool call was interrupted before it finished, because the agent restarted. It may or may not have taken effect."
+        errorText:
+          "The tool call was interrupted before it finished, because the agent restarted. It may or may not have taken effect."
       })
     ]);
     expect(textOf(messages.at(-1))).toContain("Continued response.");

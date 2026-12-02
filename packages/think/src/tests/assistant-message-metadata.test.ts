@@ -20,11 +20,6 @@ import { getAgentByName } from "agents";
 import type { UIMessage } from "ai";
 import { Think } from "../think";
 
-/** Whether this run is the class Think (not the harness-backed one). */
-const classThink = !String(
-  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
-
 const MSG_CHAT_REQUEST = "cf_agent_use_chat_request";
 const MSG_CHAT_RESPONSE = "cf_agent_use_chat_response";
 const MSG_TOOL_APPROVAL = "cf_agent_tool_approval";
@@ -225,13 +220,10 @@ describe("Think — server-authored assistant-message metadata", () => {
   // starts extends the reply that asked. The class Think stores it as a
   // second message (the test above); this is the same turn on the
   // harness-backed Think.
-  // Skipped at run time on the class, not with `skipIf`: the score's list
-  // of tests is the class config's, and must hold this successor.
   it(
     "resolves the writer again for a continuation turn, and its metadata joins the reply's",
     { timeout: 20_000 },
-    async (ctx) => {
-      if (classThink) ctx.skip();
+    async () => {
       const room = crypto.randomUUID();
       const agent = await getAgentByName(env.ThinkClientToolsAgent, room);
       await agent.setMessageMetadataMode(true);

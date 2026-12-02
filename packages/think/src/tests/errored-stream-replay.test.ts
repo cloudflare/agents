@@ -4,11 +4,6 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ThinkTestAgent } from "./agents";
 import { Think } from "../think";
 
-/** Whether this run is the class Think (not the harness-backed one). */
-const classThink = !String(
-  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
-
 /**
  * #1575 parity for Think: a client reconnecting after an in-band stream error
  * must observe the same terminal outcome a live client did — the partial
@@ -342,36 +337,33 @@ describe("Think errored stream replay (#1575), through a real turn", () => {
   // tab takes up the offer it is sent the stored messages, which hold the
   // partial, and then the error end; the reply's chunks are not replayed.
   // The class replays the chunks instead, until the flip.
-  it.skipIf(classThink)(
-    "sends a tab that comes back after the error the stored messages holding the partial, then the error end",
-    async () => {
-      const { frames, offer, terminal } = await backAfterTheError();
+  it("sends a tab that comes back after the error the stored messages holding the partial, then the error end", async () => {
+    const { frames, offer, terminal } = await backAfterTheError();
 
-      // Up to the error end; what the tab's second ask is answered with
-      // comes after it.
-      const afterOffer = frames.slice(
-        frames.indexOf(offer) + 1,
-        frames.indexOf(terminal) + 1
-      );
-      expect(afterOffer.map((frame) => frame.type)).toEqual([
-        "cf_agent_chat_messages",
-        CHAT_RESPONSE
-      ]);
-      expect(JSON.stringify(afterOffer[0])).toContain("partial response");
-      expect(afterOffer[1]).toBe(terminal);
-      // No chunk of the reply is replayed after its error end either: the
-      // error end is the one response frame the tab gets for the request.
-      expect(
-        frames.filter(
-          (frame) => frame.type === CHAT_RESPONSE && frame.id === "req-boom"
-        )
-      ).toEqual([terminal]);
-      expect(terminal).toMatchObject({
-        id: "req-boom",
-        done: true,
-        error: true,
-        body: "boom"
-      });
-    }
-  );
+    // Up to the error end; what the tab's second ask is answered with
+    // comes after it.
+    const afterOffer = frames.slice(
+      frames.indexOf(offer) + 1,
+      frames.indexOf(terminal) + 1
+    );
+    expect(afterOffer.map((frame) => frame.type)).toEqual([
+      "cf_agent_chat_messages",
+      CHAT_RESPONSE
+    ]);
+    expect(JSON.stringify(afterOffer[0])).toContain("partial response");
+    expect(afterOffer[1]).toBe(terminal);
+    // No chunk of the reply is replayed after its error end either: the
+    // error end is the one response frame the tab gets for the request.
+    expect(
+      frames.filter(
+        (frame) => frame.type === CHAT_RESPONSE && frame.id === "req-boom"
+      )
+    ).toEqual([terminal]);
+    expect(terminal).toMatchObject({
+      id: "req-boom",
+      done: true,
+      error: true,
+      body: "boom"
+    });
+  });
 });
