@@ -17124,7 +17124,60 @@ export class ThinkRecoveryTestAgent extends Think {
     };
   }
 
+  /** The next reply writes a little, then stays open until a reset. */
+  async holdNextReplyForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:hold-reply", true);
+  }
+
+  private _replyHeldForTest = false;
+
+  /** Whether that reply is open, with its first words written. */
+  async replyHeldForTest(): Promise<boolean> {
+    return this._replyHeldForTest;
+  }
+
+  /** The reply chat recovery writes next cannot be stored (a storage fault). */
+  async failPersistInRecoveryForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:fail-persist-in-recovery", true);
+  }
+
   override getModel(): LanguageModel {
+    if (this.ctx.storage.kv.get<boolean>("test:hold-reply")) {
+      this.ctx.storage.kv.delete("test:hold-reply");
+      const held = () => {
+        this._replyHeldForTest = true;
+      };
+      return {
+        specificationVersion: "v3",
+        provider: "test",
+        modelId: "mock-held-reply",
+        supportedUrls: {},
+        doGenerate() {
+          throw new Error("doGenerate not implemented in mock");
+        },
+        doStream() {
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+              controller.enqueue({ type: "text-start", id: "t" });
+              controller.enqueue({
+                type: "text-delta",
+                id: "t",
+                delta: "Partial answer"
+              });
+              held();
+              return new Promise<void>(() => {});
+            }
+          });
+          return Promise.resolve({ stream });
+        }
+      } as unknown as LanguageModel;
+    }
+    if (this.ctx.storage.kv.get<boolean>("test:fail-persist-in-recovery")) {
+      // The recovered reply's model is asked for: its store fails.
+      this.ctx.storage.kv.delete("test:fail-persist-in-recovery");
+      void this.failNextAssistantPersistForTest();
+    }
     if (this._rejectPrefill) {
       return createPrefillRejectingModel("Continued response.", {
         onCall: (role) => {
