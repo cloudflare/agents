@@ -266,14 +266,19 @@ async function handled(
   agent: {
     handledMessageCountForTest(type: string): Promise<number>;
     hasPendingInteractionForTest(): Promise<boolean>;
+    readsClassStateForTest(): Promise<boolean>;
   },
   type: string,
   count = 1
 ): Promise<void> {
+  // The class applies an answer after its handler returns, and says when
+  // (its pending interaction). The harness-backed Think has no such state
+  // to read: there this knows only that the handler returned.
+  const classState = await agent.readsClassStateForTest();
   await waitUntil(
     async () =>
       (await agent.handledMessageCountForTest(type)) >= count &&
-      !(await agent.hasPendingInteractionForTest()),
+      !(classState && (await agent.hasPendingInteractionForTest())),
     5000,
     10
   );
@@ -289,20 +294,26 @@ async function settled(agent: {
   isChatTurnActiveForTest(): Promise<boolean>;
   pendingContinuationRequestIdForTest(): Promise<string | null>;
   hasPendingInteractionForTest(): Promise<boolean>;
+  readsClassStateForTest(): Promise<boolean>;
   getMessages(): Promise<unknown>;
   waitUntilStableForTest(options: { timeout: number }): Promise<boolean>;
 }): Promise<void> {
+  // The class's own state, where there is one to read; the running turn is
+  // public on both.
+  const classState = await agent.readsClassStateForTest();
   await waitUntil(
     async () =>
-      !(await agent.hasPendingInteractionForTest()) &&
       !(await agent.isChatTurnActiveForTest()) &&
-      (await agent.pendingContinuationRequestIdForTest()) === null,
+      !(
+        classState &&
+        ((await agent.hasPendingInteractionForTest()) ||
+          (await agent.pendingContinuationRequestIdForTest()) !== null)
+      ),
     8000
   );
-  // The checks above read the class's own state, which the harness-backed
-  // Think does not have: there they pass at once, before a continuation
-  // that is still to start. The public wait covers both. A reply that waits
-  // on a client is never stable, so it is not asked.
+  // A continuation that is still to start, on either Think: the public
+  // wait. A reply that waits on a client is never stable, so it is not
+  // asked.
   const last = ((await agent.getMessages()) as UIMessage[]).at(-1);
   const waitsOnClient = last?.parts.some(
     (part) =>
@@ -316,11 +327,35 @@ async function settled(agent: {
  * Wait until an incomplete parallel batch is parked: its continuation waits
  * for the missing results with no coalesce timer armed, no drain running and
  * no turn active. Nothing can continue from there without a new result.
+ *
+ * On the harness-backed Think this only knows that no turn runs, so a check
+ * right after it can come before a continuation that is still to start.
+ * Every test that uses it also counts the continuations at its end, after
+ * `settled()`: one that started too early shows there as a second one.
  */
 async function batchParked(agent: {
   batchParkedForTest(): Promise<boolean>;
 }): Promise<void> {
   await waitUntil(() => agent.batchParkedForTest(), 8000);
+}
+
+/**
+ * On the class: wait until the batch is parked, then run `check` (nothing
+ * has continued so far). The harness-backed Think has no parked state to
+ * read, so there `check` is not run: each test that uses this also counts
+ * the continuations at its end, after `settled()`, and one that started
+ * too early shows there as a second one.
+ */
+async function whileParked(
+  agent: {
+    batchParkedForTest(): Promise<boolean>;
+    readsClassStateForTest(): Promise<boolean>;
+  },
+  check: () => Promise<void>
+): Promise<void> {
+  if (!(await agent.readsClassStateForTest())) return;
+  await batchParked(agent);
+  await check();
 }
 
 /** Wait until `count` chat turns wait in the agent's queue. */
@@ -1872,10 +1907,11 @@ describe("Think — auto-continuation", () => {
       // continuation here (it saw only the fast result and treated `tc-slow`
       // as an orphan).
       await handled(agent, MSG_TOOL_RESULT);
-      await batchParked(agent);
-
-      let log = (await agent.getResponseLog()) as ChatResponseResult[];
-      expect(log.filter((entry) => entry.continuation).length).toBe(0);
+      await whileParked(agent, async () => {
+        const parked = (await agent.getResponseLog()) as ChatResponseResult[];
+        expect(parked.filter((entry) => entry.continuation).length).toBe(0);
+      });
+      let log: ChatResponseResult[];
 
       // Slow tool resolves later, with autoContinue: this completes the batch
       // and must trigger exactly ONE continuation.
@@ -2497,12 +2533,14 @@ describe("Think — auto-continuation", () => {
       // The barrier is event-driven: once the result is handled and nothing
       // runs, it has held, with no spurious repair.
       await handled(agent, MSG_TOOL_RESULT);
-      await batchParked(agent);
-
-      let log = (await agent.getResponseLog()) as ChatResponseResult[];
-      expect(log.filter((entry) => entry.continuation).length).toBe(0);
-      // The human tool was NOT errored / repaired while the user was answering.
-      expect(repairedToolCallIds.flat()).not.toContain("tc-human");
+      await whileParked(agent, async () => {
+        const parked = (await agent.getResponseLog()) as ChatResponseResult[];
+        expect(parked.filter((entry) => entry.continuation).length).toBe(0);
+        // The human tool was NOT errored / repaired while the user was
+        // answering.
+        expect(repairedToolCallIds.flat()).not.toContain("tc-human");
+      });
+      let log: ChatResponseResult[];
       let messages = (await agent.getMessages()) as UIMessage[];
       let human = (messages
         .find((m) => m.id === "assistant-human")!
@@ -3442,12 +3480,12 @@ describe("Think — auto-continuation", () => {
       await waitUntil(async () => {
         return tools.state("tc-slow") === undefined;
       }, 8000);
-      await batchParked(agent);
-
       // The barrier must still be holding — no continuation, no repair.
-      const midLog = (await agent.getResponseLog()) as ChatResponseResult[];
-      expect(midLog.filter((entry) => entry.continuation).length).toBe(0);
-      expect(repairedToolCallIds.flat()).not.toContain("tc-slow");
+      await whileParked(agent, async () => {
+        const midLog = (await agent.getResponseLog()) as ChatResponseResult[];
+        expect(midLog.filter((entry) => entry.continuation).length).toBe(0);
+        expect(repairedToolCallIds.flat()).not.toContain("tc-slow");
+      });
 
       // The slow RPC resolves well after stream end → exactly one continuation.
       const continuationDone = waitForDone(ws, 15000);
@@ -3540,10 +3578,11 @@ describe("Think — auto-continuation", () => {
       // The approval sibling is still pending: the barrier holds once the
       // result is handled and nothing runs.
       await handled(agent, MSG_TOOL_RESULT);
-      await batchParked(agent);
-      const midLog = (await agent.getResponseLog()) as ChatResponseResult[];
-      expect(midLog.filter((entry) => entry.continuation).length).toBe(0);
-      expect(repairedToolCallIds.flat()).not.toContain("tc-approval");
+      await whileParked(agent, async () => {
+        const midLog = (await agent.getResponseLog()) as ChatResponseResult[];
+        expect(midLog.filter((entry) => entry.continuation).length).toBe(0);
+        expect(repairedToolCallIds.flat()).not.toContain("tc-approval");
+      });
 
       // Approving the sibling (with autoContinue) completes the batch.
       const continuationDone = waitForDone(ws, 15000);
@@ -4854,9 +4893,11 @@ describe("deferred continuation", () => {
     // The batch is still incomplete: once the result is handled and nothing
     // runs, no continuation has started.
     await handled(agent, MSG_TOOL_RESULT);
-    await batchParked(agent);
-    let log = (await agent.getResponseLog()) as ChatResponseResult[];
-    expect(log.filter((entry) => entry.continuation).length).toBe(0);
+    await whileParked(agent, async () => {
+      const parked = (await agent.getResponseLog()) as ChatResponseResult[];
+      expect(parked.filter((entry) => entry.continuation).length).toBe(0);
+    });
+    let log: ChatResponseResult[];
 
     // Second result completes the batch: exactly one continuation runs.
     const continuationDone = waitForDone(ws, 10000);
@@ -5815,7 +5856,11 @@ describe("Think — stop means stop for continuations", () => {
 
     // Stop means stop: no continuation turn starts.
     expect(await agent.continuationTurnCountForTest()).toBe(0);
-    expect(await agent.pendingContinuationRequestIdForTest()).toBeNull();
+    // The class's own record of a queued continuation, where there is one
+    // to read; the count above is the proof on both.
+    if (await agent.readsClassStateForTest()) {
+      expect(await agent.pendingContinuationRequestIdForTest()).toBeNull();
+    }
     // The answer is kept for the next turn.
     const messages = (await agent.getMessages()) as UIMessage[];
     const call = messages
