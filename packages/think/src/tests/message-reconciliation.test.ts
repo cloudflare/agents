@@ -187,7 +187,9 @@ async function settled(agent: {
   }
   // A continuation still to start, on either Think: the public wait (no
   // reply in this file waits on a client when it settles).
-  await agent.waitUntilStableForTest({ timeout: 5000 });
+  if (!(await agent.waitUntilStableForTest({ timeout: 5000 }))) {
+    throw new Error("the agent was not stable within 5 s");
+  }
 }
 
 describe("Think — message reconciliation on incoming submits", () => {

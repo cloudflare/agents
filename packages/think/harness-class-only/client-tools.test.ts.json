@@ -305,7 +305,7 @@
   {
     "file": "client-tools.test.ts",
     "test": "Think — tool results with nothing to continue > a clear while the reply is being stored keeps it out of the cleared chat",
-    "reason": "runs the clear inside the class's private `_rememberPendingResponseHook` (`clearDuringNextReplyStoreForTest`); the successor clears through the public `clearMessages()` while the reply streams and asserts the same outcome: nothing stored, and no response hook",
+    "reason": "runs the clear inside the class's private `_rememberPendingResponseHook` (`clearDuringNextReplyStoreForTest`); the successor clears through the public `clearMessages()` while the reply streams and asserts the same outcome: nothing stored, and no response hook. The successor clears mid-reply, not in the class's own window between its reset check and the write: that window is reachable only through the class's private hook, so it goes with the class",
     "successor": {
       "file": "client-tools.test.ts",
       "test": "Think — tool results with nothing to continue > a clear while the reply streams keeps it out of the cleared chat"

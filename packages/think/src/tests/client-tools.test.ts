@@ -320,7 +320,12 @@ async function settled(agent: {
       "state" in part &&
       (part.state === "input-available" || part.state === "approval-requested")
   );
-  if (!waitsOnClient) await agent.waitUntilStableForTest({ timeout: 5000 });
+  if (
+    !waitsOnClient &&
+    !(await agent.waitUntilStableForTest({ timeout: 5000 }))
+  ) {
+    throw new Error("the agent was not stable within 5 s");
+  }
 }
 
 /**
