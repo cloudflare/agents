@@ -46,6 +46,7 @@ describe("Think: a clear while a request waits out a rate-limit retry", () => {
     )) as unknown as {
       classifyErrorsAsForTest(as: "rate_limit"): Promise<void>;
       failWithProvider503ForTest(count: number): Promise<void>;
+      modelCallsForTest(): Promise<number>;
       idleForTest(): Promise<boolean>;
     };
     await agent.classifyErrorsAsForTest("rate_limit");
@@ -83,6 +84,9 @@ describe("Think: a clear while a request waits out a rate-limit retry", () => {
         timeout: 8000,
         interval: 20
       });
+      // The model has been asked once for each attempt so far; the clear
+      // must not let another attempt through.
+      const calls = await agent.modelCallsForTest();
       other.send({ type: "cf_agent_chat_clear" });
       await vi.waitFor(
         () => {
@@ -99,6 +103,7 @@ describe("Think: a clear while a request waits out a rate-limit retry", () => {
         { timeout: 8000, interval: 20 }
       );
       expect(scheduled).toBe(waits);
+      expect(await agent.modelCallsForTest()).toBe(calls);
       expect(sender.ends("req-limited")).toHaveLength(1);
       expect(other.ends("req-limited")).toHaveLength(1);
     } finally {
