@@ -114,6 +114,24 @@ function waitedAfter(
   return run;
 }
 
+/**
+ * A response frame of the tab's `n`th recovery attempt or a later one, whose
+ * body holds `marker`. Each attempt opens with a `start` chunk, whichever
+ * request id carries it: a recovery may continue under the request's own id
+ * or under a new one, so the id does not tell the attempts apart.
+ */
+function inAttempt(tab: Tab, n: number, marker = "") {
+  return (f: Frame) => {
+    if (!isResp(f) || !(f.body ?? "").includes(marker)) return false;
+    const i = tab.frames.indexOf(f);
+    const seen = i >= 0 ? tab.frames.slice(0, i + 1) : [...tab.frames, f];
+    const starts = seen.filter(
+      (x) => isResp(x) && /"type":"start"[,}]/.test(x.body ?? "")
+    ).length;
+    return starts - 1 >= n;
+  };
+}
+
 /** A response frame of request `id` whose text reached `marker`. */
 function chunkOf(id: string | undefined, marker: string) {
   return (f: Frame) =>
@@ -832,15 +850,14 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     const id = tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    // wait for a text chunk under another request id: the recovered turn
+    // wait for a text chunk of the recovered turn
     const f = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes('"text-delta"'),
+      inAttempt(tab, 1, '"text-delta"'),
       30000,
       "recovered text"
     );
     // Stop mid-reply: once the recovered turn is a few chunks in.
-    await tab.waitFor(chunkOf(f.id, "w5 "), 30000, "recovered w5");
+    await tab.waitFor(inAttempt(tab, 1, "w5 "), 30000, "recovered w5");
     tab.send({ type: MT.CANCEL, id: f.id });
     const run = await finish(cls, room, [tab], {
       reqId: id.slice(0, 14),
@@ -857,12 +874,11 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       clientTools: CLIENT_TOOLS
     });
     const f = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes('"text-delta"'),
+      inAttempt(tab, 1, '"text-delta"'),
       30000,
       "recovered text"
     );
-    await tab.waitFor(chunkOf(f.id, "w5 "), 30000, "recovered w5");
+    await tab.waitFor(inAttempt(tab, 1, "w5 "), 30000, "recovered w5");
     tab.send({ type: MT.CANCEL, id });
     // Stopping the original request stops the recovered turn that carries it.
     const run = await finish(cls, room, [tab], {
@@ -1121,14 +1137,10 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
         TEXT(8)
       ]
     });
-    const id = tab.request(rid("req"), [user("hello")], {
+    tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    await tab.waitFor(
-      (x: Frame) => isResp(x) && x.id !== id && x.body?.includes("w5 "),
-      30000,
-      "recovered text"
-    );
+    await tab.waitFor(inAttempt(tab, 1, "w5 "), 30000, "recovered text");
     await ctl(cls, room, "probeAbort");
     tab.close();
     const tab2 = await openTab(cls, room);
@@ -1198,8 +1210,7 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       clientTools: CLIENT_TOOLS
     });
     const f = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes("tool-input-available"),
+      inAttempt(tab, 1, "tool-input-available"),
       30000,
       "R1 tool"
     );
@@ -1216,25 +1227,16 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       stallMs: 3000,
       script: [STALL(3), STALL(3), { kind: "text", tokens: 60, delayMs: 80 }]
     });
-    const id = tab.request(rid("req"), [user("hello")], {
+    tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    const r1 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes('"text-delta"'),
-      30000,
-      "R1"
-    );
+    await tab.waitFor(inAttempt(tab, 1, '"text-delta"'), 30000, "R1");
     const r2 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) &&
-        x.id !== id &&
-        x.id !== r1.id &&
-        x.body?.includes('"text-delta"'),
+      inAttempt(tab, 2, '"text-delta"'),
       30000,
       "R2"
     );
-    await tab.waitFor(chunkOf(r2.id, "w3 "), 30000, "R2 w3");
+    await tab.waitFor(inAttempt(tab, 2, "w3 "), 30000, "R2 w3");
     tab.send({ type: MT.CANCEL, id: r2.id });
     return endedAs(
       await finish(cls, room, [tab], { r2: r2.id?.slice(0, 14) }),
@@ -1247,25 +1249,16 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       stallMs: 3000,
       script: [STALL(3), STALL(3), { kind: "text", tokens: 60, delayMs: 80 }]
     });
-    const id = tab.request(rid("req"), [user("hello")], {
+    tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
     const r1 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes('"text-delta"'),
+      inAttempt(tab, 1, '"text-delta"'),
       30000,
       "R1"
     );
-    const r2 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) &&
-        x.id !== id &&
-        x.id !== r1.id &&
-        x.body?.includes('"text-delta"'),
-      30000,
-      "R2"
-    );
-    await tab.waitFor(chunkOf(r2.id, "w3 "), 30000, "R2 w3");
+    await tab.waitFor(inAttempt(tab, 2, '"text-delta"'), 30000, "R2");
+    await tab.waitFor(inAttempt(tab, 2, "w3 "), 30000, "R2 w3");
     tab.send({ type: MT.CANCEL, id: r1.id });
     return finish(cls, room, [tab], { r1: r1.id?.slice(0, 14) });
   },
@@ -1277,22 +1270,9 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     const id = tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    const r1 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes('"text-delta"'),
-      30000,
-      "R1"
-    );
-    const r2 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) &&
-        x.id !== id &&
-        x.id !== r1.id &&
-        x.body?.includes('"text-delta"'),
-      30000,
-      "R2"
-    );
-    await tab.waitFor(chunkOf(r2.id, "w3 "), 30000, "R2 w3");
+    await tab.waitFor(inAttempt(tab, 1, '"text-delta"'), 30000, "R1");
+    await tab.waitFor(inAttempt(tab, 2, '"text-delta"'), 30000, "R2");
+    await tab.waitFor(inAttempt(tab, 2, "w3 "), 30000, "R2 w3");
     tab.send({ type: MT.CANCEL, id });
     return finish(cls, room, [tab], { reqId: id.slice(0, 14) });
   },
@@ -1307,14 +1287,10 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
         TEXT(8)
       ]
     });
-    const id = tab.request(rid("req"), [user("hello")], {
+    tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    const f = await tab.waitFor(
-      (x: Frame) => isResp(x) && x.id !== id,
-      30000,
-      "R1 frame"
-    );
+    const f = await tab.waitFor(inAttempt(tab, 1), 30000, "R1 frame");
     // R1's model call got the 429: stop R1 inside its backoff.
     await untilEvent(cls, room, "chat:recovery:scheduled", 2);
     tab.send({ type: MT.CANCEL, id: f.id });
@@ -1483,7 +1459,14 @@ export const THINK_ONLY = new Set(
       k.startsWith("approve") ||
       k === "recStopDuringBackoff" ||
       k === "vStopR1DuringBackoff" ||
-      k.startsWith("rl429Transient")
+      k.startsWith("rl429Transient") ||
+      // These put their fault into `continueLastTurn` or `waitUntilStable`,
+      // which an AIChatAgent recovery attempt does not call: on it the
+      // fault is never made.
+      k === "recThrows" ||
+      k === "vTransientThenStopOrig" ||
+      k === "vStableTransientThenStop" ||
+      k === "vStableTransientThenAnswer"
   )
 );
 export const CHAT_ONLY = new Set(["d21AbortAllNoSignal", "d21AbortAllSignal"]);
