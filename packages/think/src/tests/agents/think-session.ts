@@ -5583,6 +5583,17 @@ export class ThinkTestAgent extends Think {
     this.ctx.storage.kv.put("test:recovery-throws", true);
   }
 
+  /**
+   * After the next reset, the new isolate's first model call fails as
+   * `armClassifiedErrorForTest(options)` makes it fail (with a slow model
+   * kept across resets): the recovery's own attempt is the one that fails.
+   */
+  async armClassifiedErrorAfterResetForTest(
+    options: Parameters<ThinkTestAgent["armClassifiedErrorForTest"]>[0]
+  ): Promise<void> {
+    this.ctx.storage.kv.put("test:classified-after-reset", options);
+  }
+
   /** The next turn stashes `data` in its beforeTurn. */
   async stashInNextTurnForTest(data: string): Promise<void> {
     this.ctx.storage.kv.put("test:stash-next-turn", data);
@@ -8550,6 +8561,15 @@ export class ThinkTestAgent extends Think {
         slow.chunks,
         slow.delayMs
       );
+      // A classified error a test kept for the isolate after a reset is
+      // armed here, once, by that isolate's first model call.
+      const kept = this.ctx.storage.kv.get<
+        Parameters<ThinkTestAgent["armClassifiedErrorForTest"]>[0]
+      >("test:classified-after-reset");
+      if (kept) {
+        this.ctx.storage.kv.delete("test:classified-after-reset");
+        void this.armClassifiedErrorForTest(kept);
+      }
       // An armed classified error (in memory) fails this isolate's first
       // call; after a reset the slow model answers.
       const armed = this._classifiedErrorForTest;
