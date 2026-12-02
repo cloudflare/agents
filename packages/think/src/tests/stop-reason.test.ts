@@ -138,57 +138,6 @@ describe("a stopped turn ends aborted, whatever reason the stop carried", () => 
   }
 });
 
-describe("a stop right after a stall", () => {
-  it("is a stop: the stalled reply is not recovered", async () => {
-    const agent = (await getAgentByName(
-      env.ThinkTestAgent as unknown as DurableObjectNamespace<ThinkTestAgent>,
-      crypto.randomUUID()
-    )) as unknown as {
-      stopRightAfterStallForTest(
-        via?: "chat" | "save" | "submit",
-        inRoute?: boolean
-      ): Promise<{
-        scheduled: number;
-        stepsAfterStop: number;
-        done: boolean;
-        error: string | null;
-        responses: string[];
-        activeIncidents: number;
-        activeStream: boolean;
-        routeOutcomes: string[];
-        stampAtClose?: string | null;
-      }>;
-    };
-    const result = await agent.stopRightAfterStallForTest();
-    // The watchdog had already aborted the turn's signal for the stall, so
-    // the signal alone cannot say a stop followed.
-    expect(result.stepsAfterStop).toBe(0);
-    expect(result.activeIncidents).toBe(0);
-    expect(result).toMatchObject({ done: false, error: null });
-    expect(result.responses.filter((status) => status === "error")).toEqual([]);
-    // The stream it was routing is closed: no tab is offered it later.
-    expect(result.activeStream).toBe(false);
-    const saved = await agent.stopRightAfterStallForTest("save");
-    expect(saved.stepsAfterStop).toBe(0);
-    expect(saved.activeIncidents).toBe(0);
-    expect(saved.activeStream).toBe(false);
-    // A stop that lands while the stall is routed, before the incident is
-    // written: the route ends `stopped`, and that path closes the stream.
-    for (const via of ["chat", "save"] as const) {
-      const routed = await agent.stopRightAfterStallForTest(via, true);
-      expect(routed.routeOutcomes).toEqual(["stopped"]);
-      expect(routed.activeIncidents).toBe(0);
-      expect(routed.activeStream).toBe(false);
-    }
-    // A submission's stop is stamped with its stream's close, so a reset
-    // right after the close cannot read it as completed.
-    const submitted = await agent.stopRightAfterStallForTest("submit", true);
-    expect(submitted.routeOutcomes).toEqual(["stopped"]);
-    expect(submitted.stampAtClose).toBe("aborted");
-    expect(submitted.activeStream).toBe(false);
-  });
-});
-
 describe("a stop right after a stall, as an app sees it", () => {
   it.each(["chat", "save", "submit"] as const)(
     "is a stop: the stalled reply is not recovered (%s)",
