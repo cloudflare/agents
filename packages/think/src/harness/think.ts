@@ -41,7 +41,9 @@ import {
   runningChatTurn,
   truncateOlderMessages,
   truncateOlderToolResults,
-  truncationKeepRecent
+  truncationKeepRecent,
+  AgentToolStreamProgressThrottle,
+  progressCreditOf
 } from "agents/chat";
 import { partialHasSettledToolResults } from "agents/chat";
 import type {
@@ -670,7 +672,7 @@ function isChatClear(message: WSMessage): boolean {
 export class Think<
   Env extends Cloudflare.Env = Cloudflare.Env,
   State = unknown,
-  Props extends Record<string, unknown> = Record<string, unknown>
+  Props extends object = object
 > extends Agent<Env, State, Props> {
   static readonly CHAT_FIBER_NAME = "__cf_internal_chat_turn";
   /**
@@ -3665,7 +3667,7 @@ export class Think<
         // arrives while its continuation runs queues the next.
         await this.queue(
           DECISION_CONTINUATION_CALLBACK,
-          { executionId },
+          { executionId, ...(pausedIn !== undefined && { pausedIn }) },
           { id: DECISION_CONTINUATION_QUEUE_ID }
         );
       };
@@ -3673,15 +3675,13 @@ export class Think<
       else await go();
     };
     let written = false;
-    // Whether the conversation moved on past the reply that paused: its
-    // outcome is then recorded in place and nothing is continued, as on
-    // Think (the model reads it with the transcript at its next turn).
-    let movedOn = false;
+    /** The reply that holds the paused call. */
+    let pausedIn: string | undefined;
     for (let at = messages.length - 1; at >= 0 && !written; at--) {
       const message = messages[at];
       const toolCallId = executionToolCallIn(message, executionId, true);
       if (toolCallId === null) continue;
-      movedOn = at !== messages.length - 1;
+      pausedIn = message.id;
       const repaused =
         (output as { status?: unknown } | null)?.status === "paused";
       // The call names the execution it resolves: written in the same
@@ -3707,7 +3707,7 @@ export class Think<
       // have parked another call and said so).
       await receipt?.keep({
         messageId: message.id,
-        continues: !repaused && verdict.autoContinue !== false && !movedOn
+        continues: !repaused && verdict.autoContinue !== false
       });
       await handle.updateMessage({ ...message, parts } as never);
       written = true;
@@ -3758,19 +3758,8 @@ export class Think<
       } as UIMessage);
     }
     if (verdict.autoContinue === false) return;
-    if (movedOn) {
-      // As on Think: the continuation the decision would start is dropped.
-      (
-        this._emit as unknown as (
-          type: string,
-          payload: Record<string, unknown>
-        ) => void
-      ).call(this, "chat:continuation:dropped", {
-        requestId: null,
-        reason: "moved_on"
-      });
-      return;
-    }
+    // Also when later messages follow the reply that paused: as
+    // think@0.24.0, the model is asked again with the outcome.
     await continueOnce();
   }
 
@@ -4604,6 +4593,8 @@ export class Think<
     const resetting = this.harness.session().reset();
     this.#stopping = resetting.catch(() => {});
     try {
+      // A decision's continuation still queued answers the chat as it was.
+      await this.dequeue(DECISION_CONTINUATION_QUEUE_ID);
       await resetting;
     } finally {
       this.#clearing--;
@@ -5917,7 +5908,9 @@ export class Think<
   #lastStop: "stopped" | "cleared" = "stopped";
   #stopEveryTurn(kind: "stopped" | "cleared"): void {
     // A decision's continuation still queued is stopped with the rest.
-    void this.dequeue(DECISION_CONTINUATION_QUEUE_ID).catch(() => {});
+    void this.dequeue(DECISION_CONTINUATION_QUEUE_ID)
+      .catch(() => {})
+      .then(() => this.#wakeStableWaiters());
     this.#stops++;
     this.#lastStop = kind;
     const stopping =
@@ -5955,6 +5948,8 @@ export class Think<
     // A decision's continuation still queued is stopped with the rest.
     await this.dequeue(DECISION_CONTINUATION_QUEUE_ID);
     await this.harness.session().abort();
+    // The queued continuation counted as work owed: a waiter looks again.
+    this.#wakeStableWaiters();
   }
 
   /**
@@ -5964,6 +5959,8 @@ export class Think<
    */
   async _cfRunConnectionlessContinuation(payload?: {
     executionId?: string;
+    /** The reply that held the paused call when it was decided. */
+    pausedIn?: string;
   }): Promise<void> {
     try {
       // One already waiting to start reads the same outcomes.
@@ -5973,9 +5970,22 @@ export class Think<
           operation.operationId.startsWith(DECISION_CONTINUE_PREFIX)
       );
       if (waiting) return;
-      await this.harness.session().continue({
-        operationId: `${DECISION_CONTINUE_PREFIX}${payload?.executionId ?? crypto.randomUUID()}`
-      });
+      const executionId = payload?.executionId;
+      const operationId = `${DECISION_CONTINUE_PREFIX}${executionId ?? crypto.randomUUID()}`;
+      // A later reply is not the one that paused: it is left as it is, and
+      // the model's answer to the outcome is a message of its own, as on
+      // think@0.24.0.
+      await this.#refresh();
+      const latest = this.#transcript.messages.at(-1);
+      if (
+        payload?.pausedIn !== undefined &&
+        latest?.role === "assistant" &&
+        latest.id !== payload.pausedIn
+      ) {
+        await this.#replyAgain(operationId);
+        return;
+      }
+      await this.harness.session().continue({ operationId });
     } finally {
       this.#wakeStableWaiters();
     }
@@ -6058,6 +6068,36 @@ export class Think<
    * schedule the recovery itself.
    */
   readonly #recoveryAttempts = new Set<string>();
+
+  /** Reset per isolate: the first forwarded chunk after a restart credits. */
+  readonly #childProgress = new AgentToolStreamProgressThrottle();
+
+  /**
+   * As on Think (N9): forwarding a sub-agent's chunks is progress for the
+   * turn that waits on it. The child's output goes to the tabs, not into
+   * this turn's stream, so the turn is credited on its run (the credit the
+   * chat turn's recovery budget reads), at most once per throttle window.
+   * A silent child credits nothing, and its parent is still given up.
+   */
+  protected override async _onAgentToolStreamProgress(): Promise<void> {
+    if (!this.#childProgress.shouldCredit(Date.now())) return;
+    // The turn that runs now: after a reset it reruns its tool before any
+    // model call, so it is read from the harness, not from this object.
+    const session = this.harness.session().id;
+    const operationId = (await this.harness.session().pending()).find(
+      (operation) => operation.status === "running"
+    )?.operationId;
+    if (operationId === undefined) return;
+    // A turn the dispatch started is named by its request; another by its
+    // session too.
+    const runId = this.tasks.peek(operationId)
+      ? operationId
+      : JSON.stringify([session, operationId]);
+    const deps = this.harness.chatDeps(session, this.#chatHostDeps());
+    this.tasks.patchMetadata(runId, "chat", {
+      progressCredit: progressCreditOf(deps, runId) + 1
+    });
+  }
 
   /** Clear the recovering status of an operation that ended (#1620). */
   async #endRecovering(

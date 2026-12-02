@@ -252,6 +252,8 @@ const RECONCILE_LOOKBACK = 10_001;
 const SESSION_KEY = "think-harness:session";
 /** The session value holding the client tools its client last declared. */
 const CLIENT_TOOLS_KEY = "think-harness:client-tools";
+/** A rerun tool call's last look at its turn's progress credit, by call. */
+const CREDIT_SEEN_KEY = "tool-credit:";
 /** Open operations carried forward from the harness store at a time. */
 const CARRY_BATCH = 50;
 /** The checkpoint key a placed operation's progress is kept under. */
@@ -2383,6 +2385,41 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     }
   }
 
+  /**
+   * How many times in a row a rerun tool call was cut off with no progress
+   * credited to its turn in between, counting up to this attempt. A host
+   * credits the turn while a sub-agent the call waits on streams (the
+   * run's `chat.progressCredit`). A credit since the last cut-off starts
+   * the count again, as Think's attempt cap does on forward progress. What
+   * was credited before the first cut-off is where the count starts from,
+   * not progress: as on Think, only growth between recoveries counts.
+   */
+  #cutOffWithoutProgress(
+    run: TaskStep,
+    toolCallId: string,
+    attempt: number
+  ): number {
+    const credit = (
+      this.#tasks.peek(run.id)?.metadata?.chat as
+        | { progressCredit?: unknown }
+        | undefined
+    )?.progressCredit;
+    const now = typeof credit === "number" ? credit : 0;
+    const key = `${CREDIT_SEEN_KEY}${toolCallId}`;
+    const seen = run.checkpoint.get<{ credit: number; attempt: number }>(key);
+    if (!seen) {
+      run.checkpoint.set(key, { credit: now, attempt: 0 });
+      return attempt - 1;
+    }
+    if (now > seen.credit) {
+      // Progress since the last cut-off: the attempts before this one are
+      // not counted against the call.
+      run.checkpoint.set(key, { credit: now, attempt: attempt - 1 });
+      return 0;
+    }
+    return attempt - 1 - seen.attempt;
+  }
+
   /** The host the shared chat dispatch runs for, once it has (H2c). */
   #chatHostDeps: ChatHostDeps | undefined;
 
@@ -2632,6 +2669,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         this.#outputValues.delete(runId);
     }
     const handle = this.#handle(session);
+    // What this isolate kept of a request context too large to store goes
+    // with the transcript.
+    this.#unstoredContexts.delete(session);
+    this.#unstoredTools.delete(session);
     this.#ownClears.set(session, (this.#ownClears.get(session) ?? 0) + 1);
     try {
       await handle.clearMessages();
@@ -2868,6 +2909,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       })
     };
     this.#live.set(session, live);
+    // Whether the chat turn started: from then on it frames its own end.
+    let turned = false;
     try {
       let placed = run.checkpoint.get<Placed>(PLACED_KEY);
       if (!placed) {
@@ -2985,6 +3028,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
         let result: Awaited<ReturnType<typeof turn>>;
         try {
+          turned = true;
           result = await turn(input, run);
         } finally {
           if (pinned) {
@@ -3002,7 +3046,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     } catch (error) {
       if (endsAttempt(error, run)) throw error;
       console.error(`ThinkHarness operation ${operationId} failed`, error);
-      return this.#giveUp(run, session, errorText(error), live);
+      const ended = await this.#giveUp(run, session, errorText(error), live);
+      // A failure before the turn started (building the session's tools
+      // and prompt, say) framed nothing: the tab that asked is told.
+      if (!turned) this.#endUnrunChatTurn(run.id, ended);
+      return ended;
     } finally {
       // A cancelled attempt keeps the reply it streamed; its run has no
       // result to name it, so the inspection reads it from here.
@@ -3599,7 +3647,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // As on Think, from the client tools the session's client declared:
         // no build for it.
         if (input.continuation) {
-          const declared = await handle.internal_config(CLIENT_TOOLS_KEY);
+          // The declaration the turn's tools are built from (`#build`).
+          const declared =
+            this.#unstoredTools.get(session) ??
+            (await handle.internal_config(CLIENT_TOOLS_KEY));
           const parsed: unknown = declared === null ? [] : JSON.parse(declared);
           const clientTools = new Set(
             (Array.isArray(parsed) ? parsed : []).flatMap((tool: unknown) =>
@@ -5002,7 +5053,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               // Started before with no result recorded: a reset cut it off.
               if (
                 attempt > 1 &&
-                (toolRecovery(tool) === "report" || attempt - 1 >= maxAttempts)
+                (toolRecovery(tool) === "report" ||
+                  this.#cutOffWithoutProgress(turn.run, toolCallId, attempt) >=
+                    maxAttempts)
               ) {
                 return {
                   ...keptInput(input, part.input),
