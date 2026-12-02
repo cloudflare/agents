@@ -3498,7 +3498,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // the conversation and every later message would leave the path.
         const held = messages.length > 0;
         const fresh: UIMessage[] = [];
+        // Two messages of one call under one id: the first is kept, as a
+        // stored one would be.
+        const taken = new Set<string>();
         for (const message of messages) {
+          if (taken.has(message.id)) continue;
+          taken.add(message.id);
           if (!(await handle.getMessage(message.id))) fresh.push(message);
         }
         messages = fresh;

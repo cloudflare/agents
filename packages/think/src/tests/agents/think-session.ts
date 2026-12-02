@@ -13528,6 +13528,20 @@ export class ThinkProgrammaticTestAgent extends Think {
     return one === undefined && all === undefined;
   }
 
+  /** `submitMessages` with two new user messages under one id. */
+  async testSubmitTwoUnderOneIdForTest(
+    id: string,
+    submissionId: string
+  ): Promise<SubmitMessagesResult> {
+    return this.submitMessages(
+      [
+        { id, role: "user", parts: [{ type: "text", text: "the first" }] },
+        { id, role: "user", parts: [{ type: "text", text: "the second" }] }
+      ],
+      { submissionId }
+    );
+  }
+
   /** `runTurn({ mode: "submit" })` with one user message under `id`. */
   async testRunTurnSubmitMessage(
     id: string,
