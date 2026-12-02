@@ -1622,9 +1622,15 @@ describe("Think — abort", () => {
     expect(assistantMsg.role).toBe("assistant");
     expect(assistantMsg.parts.length).toBeGreaterThan(0);
     // Nothing will write into the text part again: it is stored closed.
-    expect(
-      (history[1] as UIMessage).parts.find((part) => part.type === "text")
-    ).toMatchObject({ state: "done" });
+    const text = (history[1] as UIMessage).parts.find(
+      (part) => part.type === "text"
+    ) as { state?: string; text: string } | undefined;
+    expect(text).toMatchObject({ state: "done" });
+    // The stop cut the reply: the stored text is the start of what the
+    // model would have said, not all of it. A stop that did nothing would
+    // store the whole reply.
+    expect(text?.text.startsWith("partial1 ")).toBe(true);
+    expect(text?.text).not.toContain("partial4 ");
   });
 
   it("stores no reply for a turn stopped before it has any content", async () => {
