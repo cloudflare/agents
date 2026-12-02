@@ -44,7 +44,7 @@ import { originMessageIds } from "./origin-message-ids";
 import { messageIdsOf } from "./chat-host";
 import { sendIfOpen } from "./connection";
 import { CHAT_MESSAGE_TYPES, STREAM_RESUME_NONE_REASONS } from "./protocol";
-import { parseChatRequest } from "./protocol-dispatch";
+import { parseChatRequest } from "./parse-protocol";
 import {
   CHAT_REQUEST_CONTEXT_KEY as REQUEST_CONTEXT_KEY,
   storableRequestContext

@@ -5,6 +5,8 @@
  * Both AIChatAgent and Think can use this instead of manual JSON.parse + type checking.
  */
 
+import type { UIMessage } from "ai";
+import type { ClientToolSchema } from "./client-tools";
 import { CHAT_MESSAGE_TYPES } from "./protocol";
 
 /**
@@ -160,3 +162,73 @@ export function parseProtocolMessage(raw: string): ChatProtocolEvent | null {
       return null;
   }
 }
+
+/**
+ * Parse a chat request's body. A body that is missing, is not JSON, or has
+ * no `messages` array is rejected.
+ *
+ * @internal
+ */
+export function parseChatRequest(
+  requestId: string,
+  body: unknown
+): ParsedChatRequest | RejectedChatRequest {
+  if (typeof body !== "string" || body === "") {
+    return { requestId, reason: "empty-body" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch (error) {
+    return { requestId, reason: "invalid-json", error };
+  }
+  if (typeof parsed !== "object" || parsed === null) {
+    return { requestId, reason: "invalid-messages" };
+  }
+  const { messages, clientTools, trigger, ...rest } = parsed as Record<
+    string,
+    unknown
+  >;
+  if (!Array.isArray(messages)) {
+    return { requestId, reason: "invalid-messages" };
+  }
+  return {
+    requestId,
+    trigger:
+      trigger === "regenerate-message"
+        ? "regenerate-message"
+        : "submit-message",
+    messages: messages as UIMessage[],
+    clientTools: Array.isArray(clientTools)
+      ? (clientTools as ClientToolSchema[])
+      : undefined,
+    body: rest
+  };
+}
+
+/**
+ * A client's chat request, its body parsed.
+ *
+ * @internal
+ */
+export type ParsedChatRequest = {
+  readonly requestId: string;
+  readonly trigger: "submit-message" | "regenerate-message";
+  /** The messages the tab sent, as sent. */
+  readonly messages: UIMessage[];
+  readonly clientTools: ClientToolSchema[] | undefined;
+  /** Every other field of the body: the app's custom body. */
+  readonly body: Record<string, unknown>;
+};
+
+/**
+ * A chat request whose body could not be used.
+ *
+ * @internal
+ */
+export type RejectedChatRequest = {
+  readonly requestId: string;
+  readonly reason: "empty-body" | "invalid-json" | "invalid-messages";
+  /** The parse error, for `invalid-json`. */
+  readonly error?: unknown;
+};

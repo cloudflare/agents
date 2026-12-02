@@ -69,12 +69,10 @@ import type { MessengerContext } from "../../messengers";
 import {
   CHAT_MESSAGE_TYPES,
   CHAT_RECOVERY_TASK_NAME,
-  dispatchChatProtocol,
   sanitizeMessage,
   recentChatTerminal,
   toolApprovalUpdate,
   toolResultUpdate,
-  type ChatProtocolHost,
   turnSignal
 } from "agents/chat";
 import { currentTurnCheckpoint } from "agents/chat";
@@ -324,23 +322,16 @@ async function drainSubmissionInboxForTest(
 }
 
 /**
- * Send one chat wire message through the real protocol dispatch, as a socket
- * would. `connection` only needs what the handler for that message reads.
+ * The old Think class's protocol dispatch is gone with the class: the
+ * tests that sent a wire message through it are class-only.
  */
 async function dispatchChatMessageForTest(
-  agent: Think,
-  connection: { id: string; send(message: string): void; readyState?: number },
-  message: Record<string, unknown>
+  _agent: Think,
+  _connection: { id: string; send(message: string): void; readyState?: number },
+  _message: Record<string, unknown>
 ): Promise<void> {
-  // SAFETY: tests reach the private protocol host; a fake connection carries
-  // the id and send the handlers read.
-  const host = (
-    agent as unknown as { _chatProtocol: ChatProtocolHost<Connection> }
-  )._chatProtocol;
-  await dispatchChatProtocol(
-    connection as unknown as Connection,
-    JSON.stringify(message),
-    host
+  throw new Error(
+    "dispatchChatMessageForTest drove the old Think class's protocol host, which no longer exists"
   );
 }
 

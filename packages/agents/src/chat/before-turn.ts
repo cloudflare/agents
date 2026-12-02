@@ -194,3 +194,65 @@ export const INTERRUPTED_TOOL_ERROR_TEXT = {
   clientNotAnswered:
     "The conversation moved on before this tool call was answered. The tool may still have run."
 } as const;
+
+/**
+ * Whether the transcript ends in the model's answer: the latest message is
+ * an assistant message whose last step has text (or a file) and no tool
+ * call whose result is sent after it. The model wrote that step after every
+ * tool result it was given, so there is nothing left for a continuation to
+ * answer. Running one would send the provider a request that ends in
+ * assistant text, which current Anthropic models reject as a prefill
+ * (#1618, #2171).
+ *
+ * A step is the run of parts after a `step-start` part, which is how the AI
+ * SDK's `convertToModelMessages` splits an assistant message into model
+ * messages. A last step that holds a tool part ends in that tool's result,
+ * whatever text sits beside it, so it is not an answer. A message with no
+ * `step-start` at all (a plain-text reply, a hand-built message) is one step.
+ *
+ * A provider-executed tool (Anthropic web search, code execution) is the
+ * exception: its call and its result both stay inside the assistant
+ * message, so text after it still ends the request. Such a part is skipped.
+ *
+ * Reasoning is not an answer. A last step that holds only reasoning is
+ * removed from the request before a turn (the core's reasoning-only step
+ * rule in the before-turn repair), because Anthropic rejects an assistant
+ * message whose final block is a signed thinking block. What the request
+ * then ends in is the step before it, which is what this looks at: reasoning
+ * is skipped here the same way.
+ *
+ * This assumes the host turns the transcript into model messages with
+ * `convertToModelMessages`. An app that builds them another way can end a
+ * request in assistant text where this returns `false`.
+ */
+export function transcriptEndsInAnswer(
+  messages: ReadonlyArray<{ role: string; parts: ReadonlyArray<unknown> }>
+): boolean {
+  const last = messages.at(-1);
+  if (last?.role !== "assistant") return false;
+  let hasContent = false;
+  for (let i = last.parts.length - 1; i >= 0; i--) {
+    const part = last.parts[i] as {
+      type?: unknown;
+      text?: unknown;
+      providerExecuted?: unknown;
+    };
+    const type = typeof part.type === "string" ? part.type : "";
+    if (type === "step-start") {
+      // An empty step sends nothing to the model: look at the one before.
+      if (hasContent) return true;
+      continue;
+    }
+    if (type.startsWith("tool-") || type === "dynamic-tool") {
+      if (part.providerExecuted === true) continue;
+      return false;
+    }
+    if (
+      type === "file" ||
+      (type === "text" && typeof part.text === "string" && part.text.length > 0)
+    ) {
+      hasContent = true;
+    }
+  }
+  return hasContent;
+}

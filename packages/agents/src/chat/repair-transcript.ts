@@ -20,7 +20,6 @@
 
 import type { UIMessage } from "ai";
 import { normalizeToolInput, settleInterruptedPart } from "./message-builder";
-import { cutOffReplyToSettle } from "./recovery-attempt";
 import { partAwaitsClientInteraction } from "./tool-state";
 import { replyIsEmpty } from "./reply-empty";
 
@@ -736,4 +735,29 @@ export function streamChunksFinished(
     }
   }
   return false;
+}
+
+/**
+ * The cut-off reply a recovery continue should settle before it waits: the
+ * reply it targets, only while that reply is the latest message, and only
+ * when settling changes it. A reply that finished, or one the conversation
+ * moved past, is left alone.
+ *
+ * @param messages - The transcript.
+ * @param replyId - The reply the recovery continues.
+ * @param settle - Settles a cut-off reply's dead tool calls. Returns its
+ *   argument when there is nothing to settle.
+ * @returns The reply as stored and as settled, or `null`.
+ */
+export function cutOffReplyToSettle<
+  TMessage extends { id: string; role: string }
+>(
+  messages: readonly TMessage[],
+  replyId: string,
+  settle: (reply: TMessage) => TMessage
+): { stored: TMessage; settled: TMessage } | null {
+  const stored = messages.at(-1);
+  if (stored?.id !== replyId || stored.role !== "assistant") return null;
+  const settled = settle(stored);
+  return settled === stored ? null : { stored, settled };
 }

@@ -21,8 +21,6 @@ export {
 
 export { StreamAccumulator } from "./stream-accumulator";
 
-export { TurnLane } from "./turn-lane";
-
 export { originMessageIds } from "./origin-message-ids";
 
 /** @internal How `AIChatAgent` and `Think` send chat frames. Not a public API. */
@@ -48,18 +46,11 @@ export {
  * @internal Durable admission of client requests, for `AIChatAgent` and
  * `Think`. Not a public API. See `admissions.ts`.
  */
-export {
-  chatRecoveryNames,
-  newUserMessageIds,
-  takeReleasedChatAdmissions,
-  type ChatAdmissionRecord
-} from "./admissions";
 
 /**
  * @internal Running one chat turn as a durable fiber, for `AIChatAgent` and
  * `Think`. Not a public API. See `turn-fiber.ts`.
  */
-export { ChatTurnFibers } from "./turn-fiber";
 export {
   CHAT_RECOVERY_TASK_NAME,
   createChatRecoveryTaskDefinition,
@@ -89,8 +80,6 @@ export {
   type AgentToolRunState
 } from "./agent-tools";
 
-export { addContinuationTarget } from "./continuation-state";
-
 /**
  * @internal Shared pre-stream-turn tracker (#1784) — represents the window
  * between a turn being accepted and its resumable stream starting so a
@@ -99,24 +88,17 @@ export { addContinuationTarget } from "./continuation-state";
  * See `pre-stream-turns.ts`.
  */
 
-export type { ToolInteractionOutcome } from "./continuation-state";
-
 /**
  * @internal The auto-continuation turn's lifecycle, from fire to settle.
  * `ChatTurns` exposes each function as a method. Not a public API. See
  * `continuation-turn.ts`.
  */
-export {
-  type ContinuationTurn,
-  transcriptEndsInAnswer
-} from "./continuation-turn";
 
 /**
  * @internal The report of a turn that failed before it streamed, for a
  * client request and a continuation. Not a public API. See
  * `turn-failure.ts`.
  */
-export { type TurnFailureHost } from "./turn-failure";
 
 /**
  * @internal The turn core shared by `@cloudflare/ai-chat` and
@@ -130,21 +112,12 @@ export {
   requestContextFromLegacy,
   storableRequestContext
 } from "./request-context";
-export { ChatTurns, type ClientChatRequest } from "./chat-turns";
 
 /**
  * @internal A turn the server starts itself (`saveMessages`,
  * `continueLastTurn`, a retry), run through `ChatTurns.runServerTurn`. Not a
  * public API. See `server-turn.ts`.
  */
-export {
-  pinnedOr,
-  prepareTurnMessages,
-  toSaveMessagesResult,
-  type PinnedTurnContext,
-  type ServerChatTurn,
-  type ServerTurnStatus
-} from "./server-turn";
 
 /**
  * @internal An agent-tool run as the child's chat turn on the chat module:
@@ -183,8 +156,6 @@ export { progressCreditOf } from "./chat-host";
  * id, cancel, the terminal status, and the reconcile of a run an earlier
  * isolate started. Not a public API. See `agent-tool-runs.ts`.
  */
-export { AgentToolRuns } from "./agent-tool-runs";
-export { createAgentToolRunStore } from "./agent-tool-run-store";
 
 /**
  * @internal Small async control-flow helpers shared by the chat hosts
@@ -205,13 +176,6 @@ export {
 } from "./tool-state";
 
 export { parseProtocolMessage } from "./parse-protocol";
-export {
-  dispatchChatProtocol,
-  rejectionMessage,
-  releaseChatConnection,
-  type ChatProtocolHost,
-  type ParsedChatRequest
-} from "./protocol-dispatch";
 
 export {
   reconcileMessages,
@@ -278,8 +242,6 @@ export {
   partialHasSettledToolResults
 } from "./recovery-codec";
 
-export { ResumeHandshake } from "./resume-handshake";
-
 export {
   resolveChatRecoveryConfig,
   sweepStaleChatRecoveryIncidents,
@@ -298,24 +260,6 @@ export {
   type ChatRecoveryIncident
 } from "./recovery-incident";
 
-export {
-  ChatRecoveryEngine,
-  runChatRecoveryExhaustion,
-  retryAfterSeconds,
-  chatRecoveryProgressReader,
-  chatRecoveryStorageAdapter,
-  type ChatRecoveryAttemptScope,
-  type ChatRecoveryAttemptInput,
-  type ChatRecoveryScheduleCallback,
-  type ChatRecoveryAdapter,
-  type ChatFiberWakeHooks,
-  type ResolvedRecoveryStream
-} from "./recovery-engine";
-
-export { type StreamInterruptionOutcome } from "./recovery-route";
-
-export { type RecoveryLeafCheck } from "./recovery-attempt";
-
 export { ChatStreamStalledError } from "./stall-watchdog";
 
 export { abortReasonText, isTurnStopped, turnSignal } from "./turn-stop";
@@ -329,13 +273,6 @@ export {
   CONTEXT_OVERFLOW_PATTERN
 } from "./provider-errors";
 
-export {
-  LiveReply,
-  pumpReply,
-  TransientChatStreamError,
-  type ReplyPumpHost,
-  type ReplyResult
-} from "./reply-pump";
 export { streamErrorText, uiMessageStreamSource } from "./reply-source";
 export { ReplyStreams, type ReplyFlushState } from "./reply-stream";
 

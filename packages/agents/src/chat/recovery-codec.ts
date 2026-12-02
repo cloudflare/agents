@@ -15,7 +15,6 @@
 
 import { getPartialStreamText } from "./message-builder";
 import type { MessagePart } from "./message-builder";
-import type { RecoveryPartial } from "./recovery-engine";
 
 /**
  * Whether a reconstructed AI SDK `UIMessage` parts array carries any settled
@@ -238,3 +237,21 @@ export function takeAtFirstContent(
 
 /** Shared stateless {@link AISDKRecoveryCodec} instance. */
 export const aiSdkRecoveryCodec = new AISDKRecoveryCodec();
+
+/**
+ * A reconstructed orphaned-stream partial. The engine seam is deliberately
+ * **wire-vocabulary-agnostic**: `text` is the accumulated assistant text and
+ * `parts` is OPAQUE to the engine (`unknown[]`) — each host casts it back to its
+ * own message-part vocabulary (AI SDK `UIMessage` parts, AG-UI tool parts, …).
+ * The single fact the engine needs about parts — does the partial carry settled
+ * (non-idempotent) tool work that must survive a `{ persist: false }` recovery
+ * (#1631)? — is precomputed by the {@link ChatRecoveryCodec} as
+ * `hasSettledToolResults`. So the engine never imports a part vocabulary; the
+ * codec owns it (see `partialHasSettledToolResults` in `recovery-codec.ts` for
+ * the AI SDK codec's implementation of that predicate).
+ */
+export type RecoveryPartial = {
+  text: string;
+  parts: unknown[];
+  hasSettledToolResults: boolean;
+};
