@@ -4294,6 +4294,47 @@ export class ThinkTestAgent extends Think {
     };
   }
 
+  /**
+   * Makes the model reject and sets a per-turn `onError`; returns what the
+   * handler received and how many times `console.error` ran. Regression for #2891.
+   */
+  async runTurnWithOnErrorForTest(): Promise<{
+    handled: number;
+    consoleErrors: number;
+    chatError: string | undefined;
+  }> {
+    let handled = 0;
+    const model = {
+      specificationVersion: "v3" as const,
+      provider: "test",
+      modelId: "failing-model",
+      supportedUrls: {},
+      doGenerate() {
+        throw new Error("doGenerate not implemented in mock");
+      },
+      doStream(): never {
+        throw new Error("SECRET_PROMPT provider failure");
+      }
+    } as unknown as LanguageModel;
+    this._turnConfigOverride = {
+      model,
+      onError: () => {
+        handled++;
+      }
+    };
+    const original = console.error;
+    let consoleErrors = 0;
+    console.error = () => {
+      consoleErrors++;
+    };
+    try {
+      const result = await this.testChat("fail please");
+      return { handled, consoleErrors, chatError: result.error };
+    } finally {
+      console.error = original;
+    }
+  }
+
   override async beforeStep(
     ctx: PrepareStepContext
   ): Promise<StepConfig | void> {

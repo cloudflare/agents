@@ -3061,6 +3061,14 @@ describe("Think — beforeTurn config overrides", () => {
     expect(text).toBe("HELLO FROM THE ASSISTANT");
   });
 
+  it("onError override is forwarded to streamText instead of the SDK default", async () => {
+    // #2891 — the AI SDK default logs the raw error (with the full prompt).
+    const agent = await freshAgent("bt-on-error");
+    const result = await agent.runTurnWithOnErrorForTest();
+    expect(result.handled).toBeGreaterThan(0);
+    expect(result.consoleErrors).toBe(0);
+  });
+
   it("repairToolCall repairs invalid tool input before execution", async () => {
     const agent = await freshToolAgent("bt-tool-call-repair");
     await agent.enableToolCallRepairForTest();
