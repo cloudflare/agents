@@ -233,6 +233,16 @@ describe.each(places)("Think — a tab that reconnects, $where", (place) => {
           .map((frame) => frame.id)
           .filter((id) => id !== "req-mid")
       ).toEqual([]);
+      // The tab is told the end once: none has followed by the time the
+      // agent has answered one more request of its own.
+      const told = second.frames.length;
+      second.send({ type: RESUME_REQUEST });
+      await second.next(
+        (frame) =>
+          second.frames.indexOf(frame) >= told &&
+          frame.type === "cf_agent_stream_resume_none"
+      );
+      expect(second.frames.filter(ended("req-mid"))).toHaveLength(1);
       await first.next(ended("req-mid"));
       await first.close();
       await second.close();
@@ -284,6 +294,8 @@ describe.each(places)("Think — a tab that reconnects, $where", (place) => {
     expect(
       second.frames.slice(told).filter((frame) => frame.type === CHAT_RESPONSE)
     ).toEqual([]);
+    // So the tab was told the end exactly once.
+    expect(second.frames.filter(ended("req-late"))).toHaveLength(1);
     await first.next(ended("req-late"));
     await first.close();
     await second.close();
