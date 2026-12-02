@@ -536,6 +536,28 @@ export function runningTurnsOf(streams: Streams): Map<string, RunningTurn> {
   return turns;
 }
 
+/**
+ * @internal Tell the tabs of `sockets` that `requestId` ended: those that
+ * `among` picks are recorded as told.
+ *
+ * @returns The connection ids told before, which are not sent it again.
+ *   Sockets that share an id (a tab's old socket and the one that replaced
+ *   it) are one tab: told, or not, together.
+ */
+export function toldBefore(
+  streams: Streams,
+  sockets: { getConnections(): Iterable<Connection> },
+  requestId: string,
+  among: (connection: Connection) => boolean = () => true
+): string[] {
+  const first = new Map<string, boolean>();
+  for (const connection of sockets.getConnections()) {
+    if (!among(connection) || first.has(connection.id)) continue;
+    first.set(connection.id, tellEnd(streams, connection.id, requestId));
+  }
+  return [...first].filter(([, isFirst]) => !isFirst).map(([id]) => id);
+}
+
 const recoveryEnds = new WeakMap<Streams, Set<string>>();
 
 /**
@@ -1263,9 +1285,12 @@ export async function giveUpSealedTurn(
   const text = frameText(frame);
   const sockets = deps.webSockets;
   if (text !== undefined && sockets) {
-    for (const connection of sockets.getConnections()) {
-      if (tellEnd(deps.streams, connection.id, requestId)) {
-        sendIfOpen(connection, text);
+    // A request ends once on a socket.
+    const without = toldBefore(deps.streams, sockets, requestId);
+    if (sockets.broadcast) sockets.broadcast(text, without);
+    else {
+      for (const connection of sockets.getConnections()) {
+        if (!without.includes(connection.id)) sendIfOpen(connection, text);
       }
     }
   }
@@ -1501,8 +1526,13 @@ export function chatTurnDefinition(
           };
           const text = frameText(frame);
           if (deps.webSockets && text !== undefined) {
+            const without = toldBefore(
+              deps.streams,
+              deps.webSockets,
+              requestId
+            );
             for (const connection of deps.webSockets.getConnections()) {
-              if (tellEnd(deps.streams, connection.id, requestId)) {
+              if (!without.includes(connection.id)) {
                 sendIfOpen(connection, text);
               }
             }
@@ -1602,12 +1632,14 @@ export function chatTurnDefinition(
         // stop was answered at once, or a replay brought it) is not told
         // again. A turn handed to recovery has not ended.
         if (fields.done === true && fields.outcome !== "recovering") {
-          for (const connection of sockets.getConnections()) {
-            if (without.includes(connection.id)) continue;
-            if (!tellEnd(deps.streams, connection.id, requestId)) {
-              without.push(connection.id);
-            }
-          }
+          without.push(
+            ...toldBefore(
+              deps.streams,
+              sockets,
+              requestId,
+              (connection) => !without.includes(connection.id)
+            )
+          );
         }
         if (sockets.broadcast) sockets.broadcast(text, without);
         else {

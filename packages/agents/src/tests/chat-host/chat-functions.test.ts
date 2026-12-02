@@ -3552,6 +3552,67 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("a request ends once on a socket: a stop answered at once, then a clear that ends what waits", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const sent: Array<Record<string, unknown>> = [];
+      const asker = recordingTab("tab-stop-clear", sent);
+      instance.tabs.push(asker);
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" }
+      ]);
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        asker,
+        chatRequestWith("r2", "u2", "Two")
+      );
+      await cancelTurn(instance.deps, "r2", undefined, asker);
+      // The clear ends every request that waits, on another path: the tab
+      // that was told its stop landed is not told a second end.
+      await clearChat(instance.deps, instance.lane);
+      release();
+      expect(
+        sent.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === "r2" &&
+            frame.done === true
+        )
+      ).toEqual([expect.objectContaining({ outcome: "aborted" })]);
+    });
+  });
+
+  it("two sockets under one connection id are one tab: each is sent a request's end, once", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      // A tab's socket and the one that replaced it before the first
+      // closed: the same id, both open.
+      const old: Array<Record<string, unknown>> = [];
+      const replaced: Array<Record<string, unknown>> = [];
+      instance.tabs.push(recordingTab("tab-same", old));
+      instance.tabs.push(recordingTab("tab-same", replaced));
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequest("r1", "Hi")
+      );
+      await instance.resultFor("r1");
+      const ends = (frames: Array<Record<string, unknown>>) =>
+        frames.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === "r1" &&
+            frame.done === true
+        );
+      expect(ends(old)).toHaveLength(1);
+      expect(ends(replaced)).toHaveLength(1);
+    });
+  });
+
   it("a request ends once on a socket: a stop answered at once, sent twice, and then the turn's own end", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

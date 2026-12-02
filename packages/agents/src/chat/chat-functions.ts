@@ -29,6 +29,7 @@ import {
   recoveryOpen,
   retryingTurn,
   tellEnd,
+  toldBefore,
   toldEndsIn,
   type ChatDeps,
   type ChatTurnInput
@@ -327,16 +328,15 @@ export function endUnstarted(
   recordRecentChatTerminal(deps.kv, frame);
   const text = frameText(frame as { type: string });
   if (text === undefined || !deps.webSockets) return;
+  const reached = (connection: Connection) =>
+    origin === undefined ||
+    connection.id === origin ||
+    connection.id === asker?.id;
+  // A request ends once on a socket.
+  const without = toldBefore(deps.streams, deps.webSockets, requestId, reached);
   for (const connection of deps.webSockets.getConnections()) {
-    if (
-      origin === undefined ||
-      connection.id === origin ||
-      connection.id === asker?.id
-    ) {
-      // A request ends once on a socket.
-      if (tellEnd(deps.streams, connection.id, requestId)) {
-        sendIfOpen(connection, text);
-      }
+    if (reached(connection) && !without.includes(connection.id)) {
+      sendIfOpen(connection, text);
     }
   }
 }
@@ -465,7 +465,14 @@ export async function stopAllTurns(
  * in-memory records of it go).
  */
 export function forgetTab(deps: ChatDeps, connectionId: string): void {
-  toldEndsIn(deps.streams).delete(connectionId);
+  // What the tab was told goes with its last socket: one that replaced
+  // the closing socket under the same id is the same tab, still told.
+  let open = 0;
+  for (const connection of deps.webSockets?.getConnections() ?? []) {
+    const state = (connection as { readyState?: number }).readyState;
+    if (connection.id === connectionId && state === 1) open++;
+  }
+  if (open === 0) toldEndsIn(deps.streams).delete(connectionId);
   parkedIn(deps.streams, deps.session ?? "").delete(connectionId);
   offeredIn(deps.streams).delete(connectionId);
   replayedIn(deps.streams).delete(connectionId);
@@ -1334,6 +1341,8 @@ export async function chatDispatch(
           error: request.reason
         });
         const text = frameText(frame as { type: string });
+        // Its tab is told how it ended, here: once.
+        tellEnd(deps.streams, connection.id, event.id);
         if (text !== undefined) sendIfOpen(connection, text);
         return true;
       }
@@ -1369,6 +1378,7 @@ export async function chatDispatch(
           done: true,
           error: true
         } as { type: string });
+        tellEnd(deps.streams, connection.id, event.id);
         if (text !== undefined) sendIfOpen(connection, text);
       }
       return true;
