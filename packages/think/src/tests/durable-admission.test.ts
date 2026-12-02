@@ -138,18 +138,42 @@ async function streaming(frames: Array<Record<string, unknown>>, id: string) {
   if (!started) throw new Error(`${id} never streamed`);
 }
 
-/** Wait until request `id` has its admission record. */
-async function admitted(binding: Binding, room: string, id: string) {
-  // The harness-backed Think keeps no admission records to wait for.
-  if (!(await (await agent(binding, room)).admissionsRecordedForTest())) return;
-  const records = await waitFor(
-    async () => (await agent(binding, room)).getAdmissionsForTest(),
-    (list) => list.some((r) => r.requestId === id),
+/**
+ * Wait until request `id` waits behind the running turn: a tab is shown its
+ * question `messageId` as queued. Think also keeps an admission record for
+ * it, which is waited for first where there is one; the harness-backed
+ * Think keeps none.
+ *
+ * @throws If the record or the queued question never shows.
+ */
+async function admitted(
+  binding: Binding,
+  room: string,
+  id: string,
+  frames: Array<Record<string, unknown>>,
+  messageId: string
+) {
+  if (await (await agent(binding, room)).admissionsRecordedForTest()) {
+    const records = await waitFor(
+      async () => (await agent(binding, room)).getAdmissionsForTest(),
+      (list) => list.some((r) => r.requestId === id),
+      5000
+    );
+    if (!records.some((r) => r.requestId === id)) {
+      throw new Error(`${id} was never admitted`);
+    }
+  }
+  const queued = await waitFor(
+    async () =>
+      frames.some(
+        (f) =>
+          Array.isArray(f.queuedMessageIds) &&
+          (f.queuedMessageIds as string[]).includes(messageId)
+      ),
+    (ok) => ok,
     5000
   );
-  if (!records.some((r) => r.requestId === id)) {
-    throw new Error(`${id} was never admitted`);
-  }
+  if (!queued) throw new Error(`${id} was never shown as queued`);
 }
 
 async function queueBehindSlowTurn(binding: Binding, room: string) {
@@ -161,19 +185,7 @@ async function queueBehindSlowTurn(binding: Binding, room: string) {
   send(ws, "r1", [user("u1", "one")], SLOW);
   await streaming(frames, "r1");
   send(ws, "r2", [user("u1", "one"), user("u2", "two")], QUICK);
-  await admitted(binding, room, "r2");
-  // And, as the tabs see it: its question is shown as queued.
-  const queued = await waitFor(
-    async () =>
-      observed.some(
-        (f) =>
-          Array.isArray(f.queuedMessageIds) &&
-          (f.queuedMessageIds as string[]).includes("u2")
-      ),
-    (ok) => ok,
-    5000
-  );
-  if (!queued) throw new Error("r2 was never shown as queued");
+  await admitted(binding, room, "r2", observed, "u2");
   observer.close();
   return ws;
 }
@@ -385,17 +397,21 @@ describe("durable admission: a request queued behind a turn a reset cuts off", (
     const room = crypto.randomUUID();
     const ws = await connect(binding, room);
     const sent = record(ws);
+    // Another tab, which is shown the waiting questions.
+    const observer = await connect(binding, room);
+    const observed = record(observer);
     send(ws, "r1", [user("u1", "one")], SLOW);
     await streaming(sent, "r1");
     send(ws, "r2", [user("u1", "one"), user("u2", "two")], QUICK);
-    await admitted(binding, room, "r2");
+    await admitted(binding, room, "r2", observed, "u2");
     send(
       ws,
       "r3",
       [user("u1", "one"), user("u2", "two"), user("u3", "three")],
       { ...QUICK, tag: "t" }
     );
-    await admitted(binding, room, "r3");
+    await admitted(binding, room, "r3", observed, "u3");
+    observer.close();
 
     await reset(binding, room);
     const tab = await connect(binding, room);

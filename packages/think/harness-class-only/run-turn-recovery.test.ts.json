@@ -67,5 +67,14 @@
       "file": "run-turn-recovery.test.ts",
       "test": "recovery × onChatResponse after a reset (#2266) > runs once, as recovered, the response hook think@0.24.0 left owed"
     }
+  },
+  {
+    "file": "run-turn-recovery.test.ts",
+    "test": "recovery × failed final persist (#1997) > does not mark a recovery incident completed when the continuation cannot persist",
+    "reason": "seeds an interrupted stream and a chat fiber by hand (`insertInterruptedStream`, `insertInterruptedFiber`), drives recovery through the class's transport and scheduled-continue seams, and reads the class's incident rows (`getChatRecoveryIncidentsForTest`); the successor cuts a real reply mid-stream with a reset, lets chat recovery continue it while a store of the recovered reply fails (the same storage fault), and asserts what the app sees: its response hook runs once with status error (without the fault it runs as completed), and what the cut reply had written is kept. Not asserted: the incident row's status, which only the class keeps, and whether the continuation's text is stored (the class does not store it, the harness-backed Think does: told to harness)",
+    "successor": {
+      "file": "run-turn-recovery.test.ts",
+      "test": "recovery × failed final persist (#1997) > ends a recovered turn in an error when the reply chat recovery writes cannot be stored"
+    }
   }
 ]

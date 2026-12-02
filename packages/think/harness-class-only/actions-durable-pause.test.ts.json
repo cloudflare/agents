@@ -262,5 +262,26 @@
       "scenario": "HOLD=1 HANGMODE=race ONLY=hang pr16.mjs: a durable pause parks, the step after it writes marked words and never settles, the pause is approved while that step streams, the object is reset once nothing is pending, then a new turn: the paused call holds its outcome, the marked words are nowhere in the transcript, the action ran once and the new turn is answered (verify, 01 Dec 18:17, RUNTIME-FACTS.md; tree 020e5399c; think@0.24.0, the class and the harness-backed Think, root and sub-agent, 3/3 each)",
       "verified": "#3536@020e5399c"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > writes the outcome after a restart when the paused part is outside the hydrated window",
+    "reason": "decides the pause while skipping its transcript write and the drop (`skipNextToolUpdateForTest`, `skipNextResolvedPauseDropForTest`), appends later messages by hand, forgets the deferred work and narrows the cache (`windowCachedMessagesForTest`) before the next turn; the successor parks a call in a real turn, lets later turns push it out of a small hydration window, restarts, approves, and asserts from the stored history that the call holds its outcome and what the model wrote after it while it waited is gone. Its order differs: the approval comes after the restart, not before it with the write held back (a state only the seams produce); verify's deployed cell `ONLY=outside dp.mjs` shows the same end state on think@0.24.0, the class and the harness-backed Think",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: what the model wrote while a durable pause waited (#2054) > writes the outcome in place when the paused call is older than the hydrated window"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > drops the generation after an eviction between the pause resolving and the next turn",
+    "reason": "resolves the pause while the parking turn is held (`holdConnectionlessContinuationForTest`) and forgets the deferred drop by hand (`forgetDeferredResolvedPausesForTest`) to stand for an eviction",
+    "ruledOut": "the outcome an app sees is held by actions-public 'Think: what the model wrote while a durable pause waited (#2054) > drops it after a reset that came between the approval and the next turn' (both Thinks: once the parking turn has ended, the waiting text goes with the approval); this test's window, waiting text already stored and its drop deferred across a reset, is not reachable from public calls: verify's deployed cells (RUNTIME-FACTS.md, 01 Dec: the marker cell `HOLD=1 HANGMODE=race ONLY=hang pr16.mjs` and `held.mjs`; think@0.24.0, the class and the harness-backed Think, 3/3 each) show the waiting text is never stored while the parking turn is open, and after an approval in that turn plus a reset the paused call holds its outcome and the text is not in the reply (conductor on the lead's 12:50 (a) precedent, 01 Dec 23:18)"
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > drops the generation after a restart between writing the outcome and the drop",
+    "reason": "writes the outcome and skips the drop (`skipNextResolvedPauseDropForTest`), then forgets the deferred drop by hand to stand for a restart",
+    "ruledOut": "the outcome an app sees is held by actions-public 'Think: what the model wrote while a durable pause waited (#2054) > drops it after a reset that came between the approval and the next turn' (both Thinks: once the parking turn has ended, the waiting text goes with the approval); this test's window, waiting text already stored and its drop deferred across a reset, is not reachable from public calls: verify's deployed cells (RUNTIME-FACTS.md, 01 Dec: the marker cell `HOLD=1 HANGMODE=race ONLY=hang pr16.mjs` and `held.mjs`; think@0.24.0, the class and the harness-backed Think, 3/3 each) show the waiting text is never stored while the parking turn is open, and after an approval in that turn plus a reset the paused call holds its outcome and the text is not in the reply (conductor on the lead's 12:50 (a) precedent, 01 Dec 23:18)"
   }
 ]

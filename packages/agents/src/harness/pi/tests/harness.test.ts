@@ -885,15 +885,17 @@ describe("PiHarness on pi-durable", () => {
     // The breaker resets the object once it records the strike. The reopened
     // pi reruns the gate tool, which keeps the alarm's work outstanding, so
     // nothing clears the strike while the test reads it.
+    // The reset and pi's reopening take seconds on a loaded machine: the
+    // wait is on the strike, bounded well past that.
     let strikes = 0;
-    for (let i = 0; i < 100 && strikes === 0; i++) {
+    for (let i = 0; i < 1000 && strikes === 0; i++) {
       await new Promise((resolve) => setTimeout(resolve, 20));
       strikes = await fresh(name)
         .memoryLimitStrikes()
         .catch(() => 0);
     }
     expect(strikes).toBe(1);
-  });
+  }, 40_000);
 
   it("leaves one alarm, at the deadline, for a background task sleeping days out", async () => {
     const stub = fresh();
