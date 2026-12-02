@@ -73,6 +73,8 @@ type Step =
       headers?: Record<string, string>;
       body?: string;
     }
+  /** The model call throws a platform transient before it streams. */
+  | { kind: "transient" }
   | { kind: "overflow" }
   | { kind: "auto" };
 
@@ -93,8 +95,8 @@ type ProbeConfig = {
   stallMs?: number;
   maxAttempts?: number;
   stableTimeoutMs?: number;
-  /** Throw from continueLastTurn while a recovery attempt runs it. */
-  throwInRecoveryContinue?: boolean;
+  /** onChatRecovery throws. */
+  throwInOnChatRecovery?: boolean;
   /** AIChatAgent: call abortAllRequests() inside onChatMessage after this delay. */
   abortAllInOnChatMessageMs?: number;
   /** AIChatAgent: pass the abort signal to streamText. */
@@ -103,12 +105,8 @@ type ProbeConfig = {
   overflow?: boolean;
   serverToolDelayMs?: number;
   concurrency?: unknown;
-  /** Throw a platform transient ("Network connection lost.") once from continueLastTurn in an attempt. */
-  transientInRecoveryOnce?: boolean;
   /** onChatRecovery declines from its Nth call on (1-based). */
   declineFromCall?: number;
-  /** Throw a platform transient once from waitUntilStable (the attempt's stable wait). */
-  transientInStableWaitOnce?: boolean;
   /** onChatRecovery stops the request it is asked about (a stop inside the stall route). */
   stopInOnChatRecovery?: boolean;
 };
@@ -479,6 +477,11 @@ function fakeModel(sql: SqlFn): LanguageModel {
         forced = step;
         return http.doStream(options);
       }
+      if (step.kind === "transient") {
+        log("transient", { idx });
+        note(sql, { threwTransient: true });
+        throw new Error("Network connection lost.");
+      }
       log(step.kind === "tool" ? `tool-${step.name}` : "text", { idx });
       const tagMatch = lastUserText(messages).match(/msg (\d+)/g);
       const tag = tagMatch ? tagMatch[tagMatch.length - 1].slice(4) : undefined;
@@ -572,13 +575,6 @@ function readLog(sql: SqlFn) {
   return { events, responses, calls, notes };
 }
 
-function flagOnce(sql: SqlFn, key: string): boolean {
-  tables(sql);
-  const rows = sql`SELECT v FROM probe_cfg WHERE k = ${key}` as { v: string }[];
-  if (rows[0]) return false;
-  sql`INSERT OR REPLACE INTO probe_cfg (k, v) VALUES (${key}, '1')`;
-  return true;
-}
 function bump(sql: SqlFn, key: string): number {
   tables(sql);
   const rows = sql`SELECT v FROM probe_cfg WHERE k = ${key}` as { v: string }[];
@@ -663,6 +659,10 @@ function onRecovery(
   };
   note(sql, { onChatRecovery: true, kind: c.recoveryKind, attempt: c.attempt });
   const n = bump(sql, "recoveryCalls");
+  if (cfg.throwInOnChatRecovery) {
+    note(sql, { threwInOnChatRecovery: true });
+    throw new Error("probe: onChatRecovery threw");
+  }
   if (cfg.stopInOnChatRecovery && c.requestId) {
     note(sql, { stopInRoute: c.requestId.slice(0, 14) });
     stop(c.requestId);
@@ -670,36 +670,6 @@ function onRecovery(
   if (cfg.declineFromCall !== undefined && n >= cfg.declineFromCall)
     return { continue: false };
   return cfg.recoveryContinue === false ? { continue: false } : {};
-}
-
-/** Throws a recovery attempt's continueLastTurn as configured. */
-function beforeContinue(sql: SqlFn, options: SaveMessagesOptions | undefined) {
-  const cfg = readConfig(sql);
-  if (!options?.signal) return;
-  if (cfg.throwInRecoveryContinue) {
-    note(sql, { threwInRecoveryContinue: true });
-    throw new Error("probe: recovery attempt threw");
-  }
-  if (cfg.transientInRecoveryOnce && flagOnce(sql, "transientThrown")) {
-    note(sql, { threwTransient: true });
-    throw new Error("Network connection lost.");
-  }
-}
-
-/** Throws once from a recovery attempt's stable wait as configured. */
-function beforeStableWait(
-  sql: SqlFn,
-  options: { timeout?: number } | undefined
-) {
-  const cfg = readConfig(sql);
-  if (
-    cfg.transientInStableWaitOnce &&
-    options?.timeout !== undefined &&
-    flagOnce(sql, "stableTransientThrown")
-  ) {
-    note(sql, { threwTransientInStableWait: true });
-    throw new Error("Network connection lost.");
-  }
 }
 
 async function save(
@@ -767,20 +737,6 @@ export class ProbeChat extends AIChatAgent<Env> {
     return onRecovery(this.s, ctx, (id) =>
       this.abortRequest(id, "probe stop in route")
     );
-  }
-  protected override async continueLastTurn(
-    body?: Record<string, unknown>,
-    options?: SaveMessagesOptions
-  ) {
-    beforeContinue(this.s, options);
-    return super.continueLastTurn(body, options);
-  }
-  protected override async waitUntilStable(options?: {
-    timeout?: number;
-    pendingInteraction?: () => boolean;
-  }) {
-    beforeStableWait(this.s, options);
-    return super.waitUntilStable(options);
   }
 
   async probeSetConfig(cfg: ProbeConfig) {
@@ -903,20 +859,6 @@ export class ProbeThink extends Think<Env> {
     return onRecovery(this.s, ctx, (id) =>
       this.abortRequest(id, "probe stop in route")
     );
-  }
-  protected override async continueLastTurn(
-    body?: Record<string, unknown>,
-    options?: SaveMessagesOptions
-  ) {
-    beforeContinue(this.s, options);
-    return super.continueLastTurn(body, options);
-  }
-  protected override async waitUntilStable(options?: {
-    timeout?: number;
-    pendingInteraction?: () => boolean;
-  }) {
-    beforeStableWait(this.s, options);
-    return super.waitUntilStable(options);
   }
 
   async probeSetConfig(cfg: ProbeConfig) {
