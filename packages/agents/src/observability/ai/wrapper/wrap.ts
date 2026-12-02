@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { __DO_NOT_USE_WILL_BREAK__agentContext as agentContext } from "../../../internal_context";
 import type {
   AISDKInstrumentationOptions,
@@ -81,6 +82,84 @@ export function createAISDKWrapper<T extends Record<string, unknown>>(
       return original;
     }
   }) as T;
+}
+
+/** One operation span over model calls its host makes one at a time. */
+export type AISDKOperationTrace = {
+  /** Run `work` with the operation span active: what it traces is a child. */
+  run<R>(work: () => R): R;
+  /** `model` with each call traced as a `chat` span. */
+  model<M>(model: M): M;
+  /** End the span with the operation's totals: the AI SDK's result shape. */
+  finish(result?: unknown): void;
+  /** End the span as failed (or cancelled, for an abort). */
+  fail(cause: unknown): void;
+};
+
+/**
+ * @internal For a host that makes an operation's model calls itself, one
+ * `streamText` call a step (a harness that runs its own tool loop): ONE
+ * operation span for all of them, as one multi-step `streamText` call gets
+ * from {@link createAISDKWrapper}. `params` are the first call's: the span
+ * is named and described from them. The caller MUST call `finish` or
+ * `fail`.
+ */
+export function openAISDKOperation(
+  ai: Record<string, unknown>,
+  instrumentation: AISDKWrapperInstrumentation,
+  params: AISDKCallParams
+): AISDKOperationTrace {
+  const operationName: AISDKOperationName = "streamText";
+  const wrapLanguageModel = readWrapLanguageModel(ai);
+  const storeMessages = instrumentation.options?.storeMessages === true;
+  return instrumentation.tracer.openSpan(
+    operationSpanName(agentNameForCall(params)),
+    {},
+    (operationSpan): AISDKOperationTrace => {
+      if (!operationSpan.isTraced) {
+        operationSpan.finish();
+        return {
+          run: (work) => work(),
+          model: (model) => model,
+          finish() {},
+          fail() {}
+        };
+      }
+      const context = semanticContext(params);
+      writeSpanAttributes(
+        operationSpan,
+        operationSpanForCall(
+          operationName,
+          extractModelInfo(params.model),
+          params,
+          instrumentation.options
+        ).attributes
+      );
+      // The span is active here: work run through the snapshot later is
+      // traced under it.
+      const active = AsyncLocalStorage.snapshot();
+      return {
+        run: (work) => active(work),
+        model: <M>(model: M): M =>
+          // SAFETY: `wrapModel` returns the model it was given, wrapped.
+          wrapModel(
+            instrumentation.tracer,
+            wrapLanguageModel,
+            model,
+            operationName,
+            storeMessages,
+            context
+          ) as M,
+        finish: (result) =>
+          operationSpan.finish(
+            result === undefined
+              ? undefined
+              : finishAttributesFromResult(result, { includeResponse: false })
+          ),
+        fail: (cause) => operationSpan.fail(cause)
+      };
+    }
+  );
 }
 
 function readWrapLanguageModel(

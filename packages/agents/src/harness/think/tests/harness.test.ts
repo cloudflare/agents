@@ -3060,6 +3060,8 @@ describe("ThinkHarness sessions", () => {
 
 type TracedSpan = {
   operation?: string;
+  parent?: string;
+  failed?: boolean;
   attributes: Record<string, unknown>;
 };
 
@@ -3070,8 +3072,30 @@ describe("ThinkHarness: tracing", () => {
     const spans = JSON.parse(await stub.spans()) as TracedSpan[];
     const of = (operation: string) =>
       spans.filter((span) => span.operation === operation);
-    expect(of("invoke_agent").length).toBeGreaterThan(0);
-    expect(of("chat").length).toBeGreaterThan(0);
+    // ONE operation span for the turn, however many model calls it makes;
+    // each model call and each tool run is under it.
+    expect(of("invoke_agent")).toHaveLength(1);
+    expect(of("chat")).toHaveLength(2);
+    expect(of("chat").map((span) => span.parent)).toEqual([
+      "invoke_agent",
+      "invoke_agent"
+    ]);
+    // The tool the model called is under the turn; the two it calls
+    // itself are under it.
+    expect(
+      of("execute_tool").map((span) => [
+        span.attributes["gen_ai.tool.name"],
+        span.parent
+      ])
+    ).toEqual([
+      ["compose", "invoke_agent"],
+      ["multiply", "execute_tool"],
+      ["tripled", "execute_tool"]
+    ]);
+    // The turn's totals are on its span.
+    expect(
+      of("invoke_agent")[0].attributes["gen_ai.usage.input_tokens"]
+    ).toEqual(expect.any(Number));
     // One span per tool run, by the tool's name.
     expect(
       of("execute_tool").map((span) => span.attributes["gen_ai.tool.name"])
@@ -3101,6 +3125,51 @@ describe("ThinkHarness: tracing", () => {
         )
       )
     ).toBe(false);
+  });
+
+  it("says on the spans that a turn continues a stored reply", async () => {
+    const stub = fresh();
+    await stub.prompt("compose approve");
+    const [call] = await stub.lastToolCalls();
+    const receipt = await stub.answer({
+      type: "approval",
+      approvalId: call?.approvalId ?? "",
+      approved: true
+    });
+    await stub.wait(receipt.operationId);
+    const turns = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+      (span) => span.operation === "invoke_agent"
+    );
+    // The turn that asked, then the one the approval continued.
+    expect(
+      turns.map(
+        (span) => span.attributes["cloudflare.agents.turn.continuation"]
+      )
+    ).toEqual([false, true]);
+  });
+
+  it("ends the turn's span as failed when its model call fails", async () => {
+    const stub = fresh();
+    await stub.prompt("fail");
+    const [turn] = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+      (span) => span.operation === "invoke_agent"
+    );
+    expect(turn.failed).toBe(true);
+    expect(turn.attributes["error.type"]).toEqual(expect.any(String));
+  });
+
+  it("ends the turn's span as cancelled when the turn is stopped", async () => {
+    const stub = fresh();
+    const receipt = await stub.submit("slow");
+    await stub.streamed();
+    await stub.abort(receipt.operationId);
+    await stub.wait(receipt.operationId);
+    const [turn] = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+      (span) => span.operation === "invoke_agent"
+    );
+    // A stop is not an error: the span says it was cancelled.
+    expect(turn.attributes["cloudflare.agents.canceled"]).toBe(true);
+    expect(turn.attributes["error.type"]).toBeUndefined();
   });
 
   it("stores the payloads on the spans when asked to", async () => {

@@ -13,7 +13,10 @@ import {
   type UIMessage,
   type UIMessageChunk
 } from "ai";
-import { createAISDKWrapper } from "../../observability/ai/wrapper/wrap";
+import {
+  openAISDKOperation,
+  type AISDKOperationTrace
+} from "../../observability/ai/wrapper/wrap";
 import { tracer } from "../../observability/tracing/cloudflare";
 import { wrapTools } from "../../observability/ai/wrapper/tools";
 import * as aiSdk from "ai";
@@ -401,6 +404,17 @@ type LiveRun = {
   origin?: { readonly tab: string | undefined };
   /** Whether the shared chat dispatch submitted the operation. */
   dispatched?: true;
+  /** The attempt's operation span: its model calls and tool runs are under it. */
+  trace?: AISDKOperationTrace;
+  /** What failed the attempt's latest model call, or the attempt itself. */
+  failure?: unknown;
+  /** What the attempt's model calls used, for the span's totals. */
+  traced?: {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    finishReason?: string;
+  };
   /** The messages placing this operation stored (its question). */
   placed?: Set<string>;
   /**
@@ -3083,6 +3097,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         this.#events.emit(session, { type: "run-end", operationId });
       }
     } catch (error) {
+      live.failure ??= error;
       if (endsAttempt(error, run)) throw error;
       console.error(`ThinkHarness operation ${operationId} failed`, error);
       const ended = await this.#giveUp(run, session, errorText(error), live);
@@ -3119,6 +3134,28 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           console.warn("ThinkHarness could not record a kept reply", error);
         }
       }
+      // The attempt's operation span ends with it. A stopped attempt is
+      // cancelled, and one whose last model call (or the attempt itself)
+      // failed is failed, as a wrapped `streamText` call ends its span.
+      if (run.signal.aborted) {
+        live.trace?.fail(
+          new DOMException("The operation was aborted.", "AbortError")
+        );
+      } else if (live.failure !== undefined) {
+        live.trace?.fail(live.failure);
+      }
+      // Otherwise its totals, or nothing when no model call finished.
+      // Ending a span twice is a no-op.
+      live.trace?.finish(
+        live.traced && {
+          totalUsage: {
+            inputTokens: live.traced.inputTokens,
+            outputTokens: live.traced.outputTokens,
+            totalTokens: live.traced.totalTokens
+          },
+          finishReason: live.traced.finishReason
+        }
+      );
       if (this.#live.get(session) === live) this.#live.delete(session);
       finish();
     }
@@ -4670,16 +4707,6 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
       | undefined;
     const given = settings?.telemetry ?? settings?.experimental_telemetry;
-    const tracedStreamText = createAISDKWrapper(
-      { streamText, wrapLanguageModel },
-      {
-        options: {
-          storeMessages: tracing?.storeMessages ?? false,
-          storeTools: tracing?.storeTools ?? false
-        },
-        tracer: tracing?.tracer ?? tracer
-      }
-    ).streamText;
     // The agent, its instance, its conversation and the turn, in the shape
     // the installed AI SDK major reads; what `beforeTurn` set wins.
     const telemetry: Record<string, unknown> = {};
@@ -4706,34 +4733,82 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         telemetry.experimental_telemetry = turnTelemetryV6(base, identity);
       }
     }
-    const result = tracedStreamText({
-      // First, so none of the harness's own arguments below is overridden.
-      ...config.callSettings,
-      ...telemetry,
-      model,
-      ...(effectiveSystem !== undefined && { system: effectiveSystem }),
-      messages,
-      tools: offered,
-      ...(config.toolChoice !== undefined && {
-        toolChoice: config.toolChoice
-      }),
-      ...(config.providerOptions !== undefined && {
-        providerOptions: config.providerOptions
-      }),
-      ...(config.maxOutputTokens !== undefined && {
-        maxOutputTokens: config.maxOutputTokens
-      }),
-      ...(config.temperature !== undefined && {
-        temperature: config.temperature
-      }),
-      // SAFETY: the AI SDK's own output spec, as `beforeTurn` gave it.
-      ...(config.output !== undefined && { output: config.output as never }),
-      stopWhen: stepCountIs(1),
-      abortSignal: signal,
-      onError: ({ error }) => {
-        modelError ??= error;
+    // Traced natively, as one multi-step call is: ONE operation span for
+    // the attempt, opened at its first model call; each model call is a
+    // `chat` span under it, and so is each tool run.
+    const trace = (turn.live.trace ??= openAISDKOperation(
+      { wrapLanguageModel },
+      {
+        options: {
+          storeMessages: tracing?.storeMessages ?? false,
+          storeTools: tracing?.storeTools ?? false
+        },
+        tracer: tracing?.tracer ?? tracer
+      },
+      // SAFETY: the first call's arguments, as the span is described from.
+      {
+        ...config.callSettings,
+        ...telemetry,
+        model,
+        messages,
+        tools: offered,
+        ...(effectiveSystem !== undefined && { system: effectiveSystem })
+      } as never
+    ));
+    const result = trace.run(() =>
+      streamText({
+        // First, so none of the harness's own arguments below is overridden.
+        ...config.callSettings,
+        ...telemetry,
+        model: trace.model(model),
+        ...(effectiveSystem !== undefined && { system: effectiveSystem }),
+        messages,
+        tools: offered,
+        ...(config.toolChoice !== undefined && {
+          toolChoice: config.toolChoice
+        }),
+        ...(config.providerOptions !== undefined && {
+          providerOptions: config.providerOptions
+        }),
+        ...(config.maxOutputTokens !== undefined && {
+          maxOutputTokens: config.maxOutputTokens
+        }),
+        ...(config.temperature !== undefined && {
+          temperature: config.temperature
+        }),
+        // SAFETY: the AI SDK's own output spec, as `beforeTurn` gave it.
+        ...(config.output !== undefined && { output: config.output as never }),
+        stopWhen: stepCountIs(1),
+        abortSignal: signal,
+        onError: ({ error }) => {
+          modelError ??= error;
+        }
+      })
+    );
+    // The attempt's totals, for its span's end: a failed call adds none.
+    const live = turn.live;
+    void Promise.all([
+      Promise.resolve(result.usage),
+      Promise.resolve(result.finishReason)
+    ]).then(
+      ([usage, finishReason]) => {
+        const totals = (live.traced ??= {
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0
+        });
+        totals.inputTokens += usage.inputTokens ?? 0;
+        totals.outputTokens += usage.outputTokens ?? 0;
+        totals.totalTokens += usage.totalTokens ?? 0;
+        totals.finishReason = finishReason;
+        // A call that finished well ends an earlier call's failure (a
+        // retry); one whose stream carried an error is the failure.
+        live.failure = modelError;
+      },
+      (error: unknown) => {
+        live.failure = modelError ?? error;
       }
-    });
+    );
     // The result's own method, which AI SDK 6 and 7 both have.
     const stream = result.toUIMessageStream({
       originalMessages: [] as UIMessage[],
@@ -5373,7 +5448,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 parking.signal
               ]);
               const running = executeTool(
-                this.#tracedTool(toolName, tool),
+                this.#tracedTool(toolName, tool, turn.live.trace),
                 input,
                 {
                   toolCallId,
@@ -6160,14 +6235,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * `tool` with its run traced: an `execute_tool` span, with the input and
    * output when the host asked for them to be stored.
    */
-  #tracedTool<T>(toolName: string, tool: T): T {
+  #tracedTool<T>(toolName: string, tool: T, trace?: AISDKOperationTrace): T {
     const tracing = this.#options.tracing?.();
     const metadata = tracing?.metadata;
     const text = (value: unknown) =>
       typeof value === "string" ? value : undefined;
     // SAFETY: `wrapTools` returns the record it was given, each tool
     // wrapped in place of itself.
-    return (
+    const traced = (
       wrapTools(
         tracing?.tracer ?? tracer,
         { [toolName]: tool },
@@ -6180,6 +6255,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
       ) as Record<string, T>
     )[toolName];
+    // Under the attempt's operation span, when it has one: the tool's span
+    // is its child.
+    const execute = (traced as { execute?: unknown }).execute;
+    if (trace === undefined || typeof execute !== "function") return traced;
+    return {
+      ...traced,
+      execute: (...args: unknown[]) =>
+        trace.run(() =>
+          (execute as (...given: unknown[]) => unknown).apply(traced, args)
+        )
+    };
   }
 
   /** A session's tools, its client's included, and its options' prompt. */
