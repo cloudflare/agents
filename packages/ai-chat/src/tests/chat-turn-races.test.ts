@@ -649,6 +649,10 @@ describe("chat turn races", () => {
     );
     send(ws, { type: MessageType.CF_AGENT_STREAM_RESUME_ACK, id: "req-away" });
     await waitUntil(() => responses(seen, "req-away").some((m) => m.done));
+    // One end for the request, and it is not an error.
+    const ends = responses(seen, "req-away").filter((m) => m.done);
+    expect(ends).toHaveLength(1);
+    expect(ends[0]?.error).toBeUndefined();
     ws.close(1000);
   });
 

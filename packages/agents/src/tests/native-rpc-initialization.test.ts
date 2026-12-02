@@ -142,8 +142,16 @@ describe("native Durable Object RPC initialization", () => {
       if (!String(error).includes("destroyed")) throw error;
     });
 
-    // Reaching destroy() proves startup did not intercept the alarm preamble;
-    // deferred-destroy.test.ts separately verifies that teardown erases storage.
+    // The alarm reached destroy(): what was stored is gone, the key that
+    // would have failed a startup with it. Startup did not run first.
+    const left = await runInDurableObject(stub, async (_instance, ctx) => ({
+      failIfStarted: await ctx.storage.get("fail_if_started"),
+      destroyPending: await ctx.storage.get("cf_agents_destroy_pending")
+    }));
+    expect(left).toEqual({
+      failIfStarted: undefined,
+      destroyPending: undefined
+    });
   });
 
   it("hydrates a migrated legacy name before application RPC", async () => {
