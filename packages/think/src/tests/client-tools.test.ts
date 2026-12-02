@@ -1271,6 +1271,131 @@ describe("Think — auto-continuation", () => {
     await closeWS(ws);
   });
 
+  it("answers an approved call's result when beforeTurn returns the request's messages", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    await agent.setServerApprovalToolMode(true);
+    await agent.returnMessagesFromBeforeTurnForTest();
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+
+    const asked = waitForDone(ws, 15000);
+    sendChatRequest(ws, [makeUserMessage("update my trigger")]);
+    await asked;
+
+    const continued = waitForDone(ws, 15000);
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_APPROVAL,
+        toolCallId: "tc-server-approval-1",
+        approved: true,
+        autoContinue: true
+      })
+    );
+    await continued;
+    await settled(agent);
+
+    // The hook's messages were chosen before the approved call ran: the
+    // model is still asked with the call's result, and answers it.
+    expect(await agent.getServerApprovalToolExecutions()).toBe(1);
+    const parts = ((await agent.getMessages()) as UIMessage[])
+      .filter((message) => message.role === "assistant")
+      .flatMap((message) => message.parts);
+    const states = parts.flatMap((part) =>
+      "toolCallId" in part ? [(part as { state?: string }).state] : []
+    );
+    expect(states).toEqual(["output-available"]);
+    expect(parts.at(-1)?.type).toBe("text");
+    // One call and one result under its id, whether or not the hook's
+    // messages already held the call.
+    expect(await agent.serverApprovalPromptCallsForTest()).toEqual([
+      "tool-call:tc-server-approval-1",
+      "tool-result:tc-server-approval-1"
+    ]);
+    await closeWS(ws);
+  });
+
+  it("saves a user message a tab resends edited, with its channel", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    await agent.setTextOnlyMode(true);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    const question = makeUserMessage("the first wording");
+    const first = waitForDone(ws, 15000);
+    sendChatRequest(ws, [question]);
+    await first;
+    await settled(agent);
+    const before = (await agent.getMessages()) as UIMessage[];
+
+    // The tab edits its question in place and asks on.
+    const second = waitForDone(ws, 15000);
+    sendChatRequest(ws, [
+      { ...question, parts: [{ type: "text", text: "the second wording" }] },
+      ...before.slice(1),
+      makeUserMessage("and then?")
+    ]);
+    await second;
+    await settled(agent);
+
+    const stored = ((await agent.getMessages()) as UIMessage[]).find(
+      (message) => message.id === question.id
+    );
+    expect(stored?.parts).toEqual([
+      { type: "text", text: "the second wording" }
+    ]);
+    // The server's own stamp stays.
+    expect(stored?.metadata).toMatchObject({ channel: "web" });
+    await closeWS(ws);
+  });
+
+  it("keeps a stored reply's reserved metadata when a tab resends it with a tool's output", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    await agent.setTextOnlyMode(true);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    const question = makeUserMessage("use the tool");
+    const call = {
+      type: "tool-client_action",
+      toolCallId: "tc-resent",
+      toolName: "client_action",
+      input: { action: "go" }
+    };
+    await agent.persistToolCallMessage([
+      question,
+      {
+        id: "assistant-resent",
+        role: "assistant",
+        // A reserved key, as only the server writes one.
+        metadata: { channel: "web" },
+        parts: [{ ...call, state: "input-available" }]
+      } as unknown as UIMessage
+    ]);
+
+    // The tab resends the reply with the tool's output, and asks on.
+    const done = waitForDone(ws, 15000);
+    sendChatRequest(ws, [
+      question,
+      {
+        id: "assistant-resent",
+        role: "assistant",
+        parts: [{ ...call, state: "output-available", output: "done" }]
+      } as unknown as UIMessage,
+      makeUserMessage("and then?")
+    ]);
+    await done;
+    await settled(agent);
+
+    const stored = ((await agent.getMessages()) as UIMessage[]).find(
+      (message) => message.id === "assistant-resent"
+    );
+    const answered = stored?.parts[0] as { state?: string } | undefined;
+    expect(answered?.state).toBe("output-available");
+    expect(stored?.metadata).toMatchObject({ channel: "web" });
+    await closeWS(ws);
+  });
+
   it("reports an approval continuation that fails before streaming (#2381)", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
@@ -1324,6 +1449,11 @@ describe("Think — auto-continuation", () => {
       })
     );
     expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+    // The approved call never started: it stays approved, not errored.
+    const call = ((await agent.getMessages()) as UIMessage[])
+      .flatMap((message) => message.parts as Array<Record<string, unknown>>)
+      .find((part) => part.toolCallId === "tc-server-approval-1");
+    expect(call?.state).toBe("approval-responded");
 
     await closeWS(ws);
   });
@@ -5847,6 +5977,107 @@ describe("Think — stop means stop for continuations", () => {
 
     expect(await agent.continuationTurnCountForTest()).toBe(0);
     expect(dropped).toEqual(["stopped"]);
+    await closeWS(ws);
+  }, 25000);
+
+  /**
+   * A reply with two calls a tab answers, and a continuation whose model
+   * waits before its first chunk: the first answer's continuation is
+   * running, and the tab has its request id from its first frame.
+   */
+  async function runningContinuation() {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    const reply: UIMessage = {
+      id: crypto.randomUUID(),
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-client_action",
+          toolCallId: "tc-first",
+          state: "input-available",
+          input: { action: "test" }
+        },
+        {
+          type: "tool-other_action",
+          toolCallId: "tc-second",
+          state: "approval-responded",
+          input: { action: "test" },
+          approval: { id: "approval-second", approved: true }
+        }
+      ] as UIMessage["parts"]
+    };
+    await agent.persistToolCallMessage([makeUserMessage("first"), reply]);
+    await agent.setSlowStreamMode(true, 10, 2);
+    await agent.holdSlowStreamForTest();
+    const started = new Promise<string>((resolve) => {
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(event.data as string) as {
+          type?: string;
+          id?: string;
+        };
+        // Its first frame to the tab that answered: the offer to follow it
+        // (or, on a host that streams to that tab at once, a chunk).
+        if (
+          (frame.type === MSG_STREAM_RESUMING ||
+            frame.type === MSG_CHAT_RESPONSE) &&
+          typeof frame.id === "string"
+        ) {
+          resolve(frame.id);
+        }
+      });
+    });
+    const sendResult = (toolCallId: string) =>
+      ws.send(
+        JSON.stringify({
+          type: MSG_TOOL_RESULT,
+          toolCallId,
+          toolName: "client_action",
+          output: "result",
+          autoContinue: true
+        })
+      );
+    const bothAnswered = () =>
+      waitUntil(async () => {
+        const messages = (await agent.getMessages()) as UIMessage[];
+        return messages[1].parts.every(
+          (part) => "state" in part && part.state === "output-available"
+        );
+      }, 8000);
+    sendResult("tc-first");
+    const continuationId = await started;
+    // The continuation's turn has begun, and its model waits.
+    await waitUntil(
+      async () => (await agent.continuationTurnCountForTest()) === 1,
+      8000
+    );
+    const stop = async () => {
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_chat_request_cancel",
+          id: continuationId
+        })
+      );
+      await handled(agent, "cf_agent_chat_request_cancel");
+    };
+    return { agent, ws, sendResult, bothAnswered, stop };
+  }
+
+  it("a tab's stop of a running continuation drops the answer that arrived while it ran", async () => {
+    const { agent, ws, sendResult, bothAnswered, stop } =
+      await runningContinuation();
+    // A second answer lands while the continuation runs; then the tab
+    // stops the continuation.
+    sendResult("tc-second");
+    await bothAnswered();
+    await stop();
+    await agent.releaseSlowStreamForTest();
+    await settled(agent);
+
+    // Stop means stop: the second answer does not start a continuation.
+    expect(await agent.continuationTurnCountForTest()).toBe(1);
     await closeWS(ws);
   }, 25000);
 

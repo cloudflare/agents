@@ -69,13 +69,17 @@ export function isSettled(part: ToolCallPart): boolean {
  * @param message - The turn's assistant message, once it has one.
  * @param isServerTool - Whether the harness runs a tool of this name.
  * @param maxSteps - Most model calls one operation makes.
+ * @param approvedWaits - Whether an approved call the harness does not run
+ *   holds the turn. Not inside a running turn: the approval was the
+ *   answer, and the model is called with the call left as it is.
  * @returns What to do next.
  */
 export function nextAction(
   progress: TurnProgress,
   message: UIMessage | undefined,
   isServerTool: (name: string, part: ToolCallPart) => boolean,
-  maxSteps: number
+  maxSteps: number,
+  approvedWaits = true
 ): TurnAction {
   if (progress.streamId !== undefined) return { _tag: "recover-model" };
   if (message === undefined) {
@@ -95,7 +99,7 @@ export function nextAction(
         break;
       case "approval-responded":
         if (server && part.approval.approved) runnable.push(part);
-        else awaiting = true;
+        else if (approvedWaits) awaiting = true;
         break;
       case "approval-requested":
         awaiting = true;

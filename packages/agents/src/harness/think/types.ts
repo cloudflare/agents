@@ -430,6 +430,11 @@ export type ThinkChunkContext = ThinkHookContext & {
 export type ThinkTurnEndContext = ThinkOperationResult & {
   /** The assistant message the operation wrote, as persisted. */
   readonly message?: UIMessage;
+  /**
+   * @internal The tab whose request or tool answer the operation ran for
+   * (its run's `chat.origin`), when the shared chat dispatch started it.
+   */
+  readonly origin?: string;
 };
 
 /**

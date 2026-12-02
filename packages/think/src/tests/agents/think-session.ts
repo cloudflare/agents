@@ -6133,6 +6133,85 @@ export class ThinkTestAgent extends Think {
   }
 
   /**
+   * The same stop right after a stall, told by what an app can see: the
+   * hooks that ran, what its caller was told, and whether the chat settles.
+   */
+  async stopRightAfterStallSeenForTest(
+    via: "chat" | "save" | "submit"
+  ): Promise<{
+    stepsAfterStop: number;
+    done: boolean;
+    error: string | null;
+    responses: string[];
+    stable: boolean;
+    /** Stalls the app heard of, each answered with a stop. */
+    stops: number;
+    saved?: string;
+    /** How the submission ended (`submit` only). */
+    submitted?: string;
+  }> {
+    this._stallAfterChunks = 2;
+    this._stallAttemptsRemaining = 1;
+    this.chatStreamStallTimeoutMs = 50;
+    this._responseLog = [];
+    const callback = new TestCollectingCallback();
+    // The stop comes as an app would send it: on hearing of the stall.
+    let stops = 0;
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.type !== "chat:stream:stalled" || event.name !== this.name) {
+        return;
+      }
+      stops++;
+      this.cancelChat(event.payload.requestId, "user stop");
+    });
+    try {
+      let saved: string | undefined;
+      let submitted: string | undefined;
+      if (via === "chat") await this.chat("stall, then stop", callback);
+      else if (via === "submit") {
+        const { submissionId } = await this.submitMessages([
+          {
+            id: crypto.randomUUID(),
+            role: "user",
+            parts: [{ type: "text", text: "stall, then stop" }]
+          }
+        ]);
+        submitted = (
+          await this.waitForSubmission(submissionId, { timeoutMs: 8_000 })
+        )?.status;
+      } else {
+        saved = (
+          await this.saveMessages([
+            {
+              id: crypto.randomUUID(),
+              role: "user",
+              parts: [{ type: "text", text: "stall, then stop" }]
+            }
+          ])
+        ).status;
+      }
+      const steps = this._beforeStepLog.length;
+      // Nothing is left to recover: the chat settles with no further step.
+      const stable = await this.waitUntilStable({ timeout: 8_000 });
+      return {
+        stepsAfterStop: this._beforeStepLog.length - steps,
+        done: callback.doneCalled,
+        error: callback.errorMessage ?? null,
+        responses: this._responseLog.map((response) => response.status),
+        stable,
+        stops,
+        ...(saved !== undefined && { saved }),
+        ...(submitted !== undefined && { submitted })
+      };
+    } finally {
+      unsubscribe();
+      this._stallAfterChunks = null;
+      this._stallAttemptsRemaining = null;
+      this.chatStreamStallTimeoutMs = 0;
+    }
+  }
+
+  /**
    * An agent-tool run's reply stalls, so the run is left open for chat
    * recovery, with a parent tailing it. Then the run's request is stopped
    * on the child, one of the ways an app or a client can stop it.

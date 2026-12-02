@@ -261,6 +261,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             value: (output as { ok: boolean }).ok ? "fine" : "not fine"
           })
         }),
+        measure: tool({
+          description: "The length of a text",
+          inputSchema: z.object({ text: z.string() }),
+          execute: async ({ text }) => text.length
+        }),
         approve_gate: tool({
           description: "Needs approval, then waits until released",
           inputSchema: z.object({}),
@@ -1059,6 +1064,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         parts = callReply([{ name: "formatted", id: "formatted-1" }]);
       } else if (text === "approve reused") {
         parts = callReply([{ name: "dangerous", id: "formatted-1" }]);
+      } else if (text === "measure a large text") {
+        // An input larger than one Tasks step holds.
+        parts = callReply([
+          { name: "measure", input: { text: "m".repeat(1_200_000) } }
+        ]);
       } else if (text === "approve gate") {
         parts = callReply([{ name: "approve_gate" }]);
       } else if (

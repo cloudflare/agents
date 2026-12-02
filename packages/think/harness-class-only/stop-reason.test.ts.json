@@ -1,0 +1,11 @@
+[
+  {
+    "file": "stop-reason.test.ts",
+    "test": "a stop right after a stall > is a stop: the stalled reply is not recovered",
+    "reason": "stops the turn from inside the class's private stall routing (`stopRightAfterStallForTest` wraps `_routeStreamInterruption` and `_completeRow`), and reads the class's recovery incidents, its reply-stream store and, for a submission, the progress stamp at the stream's close. The successors stop the request as an app does, on hearing `chat:stream:stalled`, through `chat()`, `saveMessages()` and a submission: no further model step, no error response, the chat settles, `saveMessages` and the submission end `aborted`. The successor it names is the submission case; the chat and save cases are beside it",
+    "successor": {
+      "file": "stop-reason.test.ts",
+      "test": "a stop right after a stall, as an app sees it > is a stop: the stalled reply is not recovered (submit)"
+    }
+  }
+]

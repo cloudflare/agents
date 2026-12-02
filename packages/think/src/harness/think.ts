@@ -240,6 +240,8 @@ import {
   admittedSubmissionMetadata,
   SKIPPED_BY_RESET,
   SUBMISSION_MESSAGES_INVALID,
+  submissionOutputFits,
+  submissionOutputTooLarge,
   SUBMISSION_PROGRESS_KEY,
   cancelReason,
   legacySubmissionAppMetadata,
@@ -469,9 +471,47 @@ const RELEASED_FIBER_SUBMISSION_PREFIX = "cf_think_released_fiber_turn:";
 /** Where a release kept a response hook its turn still owed. */
 const RELEASED_OWED_RESPONSE_HOOK_PREFIX = "cf_think_pending_response_hook:";
 
+/**
+ * `added` without the tool calls `prompt` already holds (by call id): a
+ * rewritten prompt may keep an approved call, and what is added for it is
+ * then its result alone. One call and one result per id.
+ */
+function withoutRepeatedCalls(
+  prompt: readonly ModelMessage[],
+  added: ModelMessage[]
+): ModelMessage[] {
+  const held = new Set<string>();
+  for (const message of prompt) {
+    if (message.role !== "assistant" || typeof message.content === "string") {
+      continue;
+    }
+    for (const part of message.content) {
+      if (part.type === "tool-call") held.add(part.toolCallId);
+    }
+  }
+  if (held.size === 0) return added;
+  return added.flatMap((message) => {
+    if (message.role !== "assistant" || typeof message.content === "string") {
+      return [message];
+    }
+    const content = message.content.filter(
+      (part) =>
+        !(
+          (part.type === "tool-call" ||
+            part.type === "tool-approval-request") &&
+          held.has(part.toolCallId)
+        )
+    );
+    return content.length === 0 ? [] : [{ ...message, content }];
+  });
+}
+
 /** What Think reports for a submission interrupted and not recovered. */
 const SUBMISSION_INTERRUPTED =
   "Submission was interrupted after messages were applied.";
+/** The same, when only some of its messages had been stored. */
+const SUBMISSION_PARTLY_APPLIED =
+  "Submission was interrupted after messages were partially applied.";
 
 /**
  * Submissions read per page when deleting in bulk, whatever the limit: a
@@ -794,6 +834,8 @@ export class Think<
         messages?: TurnConfig["messages"];
         /** How many parts of a continued reply the rewrite already had. */
         replyParts?: number;
+        /** The calls of that reply that were still open at the rewrite. */
+        openCalls?: Set<string>;
         /** Whether the turn continues a reply (its first call's value). */
         continuation?: boolean;
         /** The message the turn's history ends at. */
@@ -1075,6 +1117,15 @@ export class Think<
               `Model ended the turn without calling the ${final.name} tool`
             );
           }
+          // As in Think: an answer too large for the workflow's event
+          // fails the submission, with the reason.
+          if (
+            final?.operationId === operationId &&
+            final.output &&
+            !submissionOutputFits(final.output.value)
+          ) {
+            throw new Error(submissionOutputTooLarge(final.output.value).error);
+          }
         },
         storedReply: (stored) => {
           const message = this.#withPausedDescriptors(stored);
@@ -1281,13 +1332,13 @@ export class Think<
           // A turn no `chat()` caller waits on: an overflow it could not
           // recover reaches `onChatError` here, classified, as Think reports
           // it for every turn. A stopped turn did not fail.
-          if (
+          const overflowReported =
             !this.#chatClears.has(end.operationId) &&
             this.#overflowed.delete(end.operationId) &&
             end.status === "unanswered" &&
             end.reason !== "aborted" &&
-            end.reason !== "withdrawn"
-          ) {
+            end.reason !== "withdrawn";
+          if (overflowReported) {
             try {
               this.onChatError(end.reason ?? "Context window exceeded.", {
                 requestId: end.operationId,
@@ -1383,11 +1434,30 @@ export class Think<
             // stream once the model streamed (a message error too, as the
             // reply pump reports one), in the turn before that. Its messages
             // were placed once it reached `beforeTurn`.
-            const error = end.reason ?? "unanswered";
+            let error = end.reason ?? "unanswered";
+            const stage = streamed ? "stream" : "turn";
+            // As on Think, the app's `onChatError` hears every failed turn
+            // with the turn it failed in, a continuation's included, and
+            // the event carries what it returned. A `chat()` caller's turn
+            // is reported through its callback, and an overflow above.
+            if (!overflowReported && !this.#chatClears.has(end.operationId)) {
+              try {
+                error = errorText(
+                  this.onChatError(new Error(error), {
+                    requestId: end.operationId,
+                    stage,
+                    messagesPersisted: continued !== undefined,
+                    ...(continued === true && { continuation: true })
+                  })
+                );
+              } catch (hookError) {
+                console.error("[Think] onChatError threw", hookError);
+              }
+            }
             if (streamed) this._emit("message:error", { error });
             this._emit("chat:request:failed", {
               requestId: end.operationId,
-              stage: streamed ? "stream" : "turn",
+              stage,
               messagesPersisted: continued !== undefined,
               error
             });
@@ -1420,32 +1490,53 @@ export class Think<
               })
           );
           this.#respondingContext = responding;
+          // As on Think, the response hook runs inside the connection of
+          // the tab the turn ran for (its request, or the tool answer that
+          // continued it), when that tab is still there.
+          const tab =
+            end.origin === undefined
+              ? undefined
+              : this.getConnection(end.origin);
+          const respond = (run: () => Promise<void>) =>
+            tab
+              ? agentContext.run(
+                  {
+                    agent: this,
+                    connection: tab,
+                    request: undefined,
+                    email: undefined
+                  },
+                  run
+                )
+              : run();
           try {
-            await this.onChatResponse({
-              attachments,
-              // As on Think, a turn that ended before it wrote anything still
-              // reports, with an empty assistant message.
-              message: end.message ?? {
-                id: end.messageId ?? crypto.randomUUID(),
-                role: "assistant",
-                parts: []
-              },
-              requestId: end.operationId,
-              // As `beforeTurn` saw it, if the turn got that far.
-              continuation: continued ?? false,
-              status:
-                end.status === "done"
-                  ? "completed"
-                  : end.reason === "aborted"
-                    ? "aborted"
-                    : "error",
-              ...(end.status === "unanswered" &&
-                end.reason !== undefined && { error: end.reason }),
-              // As on Think: a hook delivered after a restart for a turn
-              // whose reply was stored before it (no model call here).
-              ...(continued === undefined &&
-                end.message !== undefined && { recovered: true })
-            });
+            await respond(async () =>
+              this.onChatResponse({
+                attachments,
+                // As on Think, a turn that ended before it wrote anything still
+                // reports, with an empty assistant message.
+                message: end.message ?? {
+                  id: end.messageId ?? crypto.randomUUID(),
+                  role: "assistant",
+                  parts: []
+                },
+                requestId: end.operationId,
+                // As `beforeTurn` saw it, if the turn got that far.
+                continuation: continued ?? false,
+                status:
+                  end.status === "done"
+                    ? "completed"
+                    : end.reason === "aborted"
+                      ? "aborted"
+                      : "error",
+                ...(end.status === "unanswered" &&
+                  end.reason !== undefined && { error: end.reason }),
+                // As on Think: a hook delivered after a restart for a turn
+                // whose reply was stored before it (no model call here).
+                ...(continued === undefined &&
+                  end.message !== undefined && { recovered: true })
+              })
+            );
           } finally {
             this.#respondingContext = undefined;
           }
@@ -1808,6 +1899,12 @@ export class Think<
       );
       await this.#bestEffortStartStep(
         "durable-work-recovery",
+        () => this.#fireReleasedOwedHooks(),
+        "Response hooks an earlier version left owed were not fired on " +
+          "this wake; the next successful wake will fire them."
+      );
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
         () => this.#carryReleasedAgentToolRuns(),
         "Agent-tool runs an earlier version stored were not carried forward " +
           "on this wake; the next successful wake will carry them."
@@ -2078,6 +2175,37 @@ export class Think<
     return owed.messageId;
   }
 
+  /**
+   * The response hooks a release left owed for turns that have no run
+   * left (the reply was stored and the isolate went before the hook
+   * returned): each is fired once, and its key dropped. A turn that still
+   * has a run or a fiber to recover is settled by that recovery, which
+   * reads the key itself. One prefix read per start, as on Think.
+   */
+  async #fireReleasedOwedHooks(): Promise<void> {
+    const owed = await this.ctx.storage.list({
+      prefix: RELEASED_OWED_RESPONSE_HOOK_PREFIX
+    });
+    if (owed.size === 0) return;
+    for (const key of owed.keys()) {
+      const requestId = key.slice(RELEASED_OWED_RESPONSE_HOOK_PREFIX.length);
+      const recovering = this.tasks.peekList({
+        definition: FIBER_TASK,
+        status: ["pending", "running"],
+        input: { name: `${RELEASED_CHAT_TURN_DEFINITION}:${requestId}` },
+        limit: 1
+      });
+      if (recovering.length > 0) continue;
+      // Carried forward and still open as an operation: its own end
+      // reports it, once.
+      const carried = await this.harness.session().inspect(requestId);
+      if (carried?.status === "queued" || carried?.status === "running") {
+        continue;
+      }
+      await this.#settleReleasedTurn(requestId);
+    }
+  }
+
   /** The chat-turn runs a release left open. */
   #releasedChatTurns() {
     return this.tasks.peekList({
@@ -2286,15 +2414,6 @@ export class Think<
           await this.#dropReleasedSubmission(row.submission_id);
           continue;
         }
-        const applied = row.messages_applied_at !== null;
-        const state =
-          row.status === "completed"
-            ? "done"
-            : row.status === "pending" || (row.status === "running" && !applied)
-              ? "queued"
-              : row.status === "error" || row.status === "running"
-                ? "failed"
-                : "aborted";
         // Messages that do not parse: a submission still to run fails, as
         // it did on Think when its turn came; a settled one keeps its end.
         let messages: unknown;
@@ -2303,6 +2422,27 @@ export class Think<
         } catch {
           messages = undefined;
         }
+        // A running row the release had not marked applied may still have
+        // stored its messages (it stopped between the two writes). As the
+        // release decided it: with any of them in the conversation the
+        // submission is not run again.
+        let stored = 0;
+        const own = Array.isArray(messages) ? (messages as UIMessage[]) : [];
+        if (row.status === "running" && row.messages_applied_at === null) {
+          const handle = await this.#rootHandle();
+          for (const message of own) {
+            if (await handle.getMessage(message.id)) stored++;
+          }
+        }
+        const applied = row.messages_applied_at !== null || stored > 0;
+        const state =
+          row.status === "completed"
+            ? "done"
+            : row.status === "pending" || (row.status === "running" && !applied)
+              ? "queued"
+              : row.status === "error" || row.status === "running"
+                ? "failed"
+                : "aborted";
         const broken = !Array.isArray(messages) && state === "queued";
         await this.harness.importSubmission(session, {
           operationId: row.submission_id,
@@ -2315,7 +2455,12 @@ export class Think<
           ...(broken
             ? { reason: SUBMISSION_MESSAGES_INVALID }
             : row.status === "running"
-              ? { reason: SUBMISSION_INTERRUPTED }
+              ? {
+                  reason:
+                    stored > 0 && stored < own.length
+                      ? SUBMISSION_PARTLY_APPLIED
+                      : SUBMISSION_INTERRUPTED
+                }
               : row.status === "skipped"
                 ? { reason: SKIPPED_BY_RESET }
                 : row.error_message !== null && { reason: row.error_message }),
@@ -3188,7 +3333,7 @@ export class Think<
       }
       this.tasks.deleteRun(record.runId);
     }
-    await this.#sync();
+    await this.#refresh();
   }
 
   /**
@@ -3542,7 +3687,7 @@ export class Think<
       });
       await handle.updateMessage({ ...message, parts } as never);
       written = true;
-      await this.#sync();
+      await this.#refresh();
       if (repaused) return;
     }
     // A replay after the write: the call names this execution, and the
@@ -3746,7 +3891,7 @@ export class Think<
     // before this point leaves the call pending with its descriptor.
     this.#actionDescriptors.delete(pending.descriptor.toolCallId);
     const result = await session.wait(receipt.operationId);
-    await this.#sync();
+    await this.#refresh();
     // A decision the harness did not apply leaves the call waiting: that
     // alone is an error. A follow-up reply that failed after the action
     // ran is not.
@@ -4419,7 +4564,7 @@ export class Think<
     // As on Think: a turn stopped before it starts builds and stores nothing.
     const cut = await this.#cutOffByStop(options?.signal);
     if (cut) return cutOffBeforeStart(cut);
-    await this.#sync();
+    await this.#refresh();
     const resolved =
       typeof messages === "function" ? await messages(this.messages) : messages;
     const known = new Set(this.messages.map((message) => message.id));
@@ -4451,7 +4596,7 @@ export class Think<
     } finally {
       this.#clearing--;
     }
-    await this.#sync();
+    await this.#refresh();
   }
 
   /** Clears so far, and the count each running operation started under. */
@@ -4471,7 +4616,7 @@ export class Think<
   ): Promise<SaveMessagesResult> {
     this.#assertNotInsideTurn("programmatic");
     // As on Think: with no assistant message to continue, nothing runs.
-    await this.#sync();
+    await this.#refresh();
     if (this.#transcript.messages.at(-1)?.role !== "assistant") {
       return {
         requestId: "",
@@ -4507,7 +4652,7 @@ export class Think<
     try {
       if (signal?.aborted) stop();
       const result = await session.wait(operationId);
-      await this.#sync();
+      await this.#refresh();
       return saveResult(result);
     } finally {
       signal?.removeEventListener("abort", stop);
@@ -4521,7 +4666,7 @@ export class Think<
       | ((current: UIMessage[]) => UIMessage[] | Promise<UIMessage[]>),
     options?: AddMessagesOptions
   ): Promise<void> {
-    await this.#sync();
+    await this.#refresh();
     const resolved =
       typeof messages === "function" ? await messages(this.messages) : messages;
     const handle = await this.#rootHandle();
@@ -4545,7 +4690,7 @@ export class Think<
       }
       parentId = message.id;
     }
-    await this.#sync();
+    await this.#refresh();
   }
 
   /**
@@ -4749,7 +4894,7 @@ export class Think<
     ).appendMessage(message as unknown as SessionMessage, {
       parentId
     });
-    await this.#sync();
+    await this.#refresh();
     return message;
   }
 
@@ -4760,7 +4905,7 @@ export class Think<
     await (
       await this.#rootHandle()
     ).updateMessage(message as unknown as SessionMessage);
-    await this.#sync();
+    await this.#refresh();
     return message;
   }
 
@@ -4820,7 +4965,7 @@ export class Think<
       }
       if (stored) return undefined;
     }
-    await this.#sync();
+    await this.#refresh();
     const user = [...this.#transcript.messages]
       .reverse()
       .find((message) => message.role === "user");
@@ -5003,7 +5148,7 @@ export class Think<
       });
       try {
         if ((await session.pending()).length === 0) {
-          await this.#sync();
+          await this.#refresh();
           if (!this.hasPendingInteraction()) return true;
         }
         if (deadline === null) {
@@ -5121,7 +5266,7 @@ export class Think<
       const settled = result.requestId
         ? await this.harness.session().wait(result.requestId)
         : undefined;
-      await this.#sync();
+      await this.#refresh();
       // As in Think: the reply only for a turn the override says completed;
       // the structured output whatever it says.
       const message =
@@ -5176,7 +5321,7 @@ export class Think<
       { once: true }
     );
     const result = await session.wait(receipt.operationId);
-    await this.#sync();
+    await this.#refresh();
     const message =
       result.status === "done" && result.messageId !== undefined
         ? this.#transcript.messages.find((m) => m.id === result.messageId)
@@ -5629,7 +5774,7 @@ export class Think<
       this.#overflowed.delete(operationId);
       this.harness.lendTools(session, operationId, undefined);
     }
-    await this.#sync();
+    await this.#refresh();
   }
 
   async cancelSubmission(
@@ -5644,13 +5789,17 @@ export class Think<
     const session = this.harness.session().id;
     // Read before the cancel: the app's terminal hook may delete the record.
     const ids = await this.harness.submittedMessageIds(session, submissionId);
+    // Whether its own turn wrote them, also read before the cancel.
+    const placed = await this.harness.placed(session, submissionId);
     await this.harness.abort(session, submissionId, cancelReason(reason));
     await this.harness.session().wait(submissionId);
     const after = (await this.inspectSubmission(submissionId)) ?? before;
-    // Only a started submission places its messages; one that never ran
-    // placed nothing, even if a message of the same id was already there.
+    // Only a submission whose turn placed its messages applied them: one
+    // cancelled before that wrote nothing, even if a message of the same
+    // id was already in the conversation.
     const messagesApplied =
       before.status === "running" &&
+      placed &&
       ids.length > 0 &&
       (await this.harness.storedIds(session, ids)).size > 0;
     return {
@@ -6265,6 +6414,19 @@ export class Think<
         .find((m) => m.role === "assistant");
       this.#ownTurn.replyParts =
         turn.continuation && continued ? continued.parts.length : 0;
+      // Calls of that reply still open now (an approved one that runs
+      // after this hook): their outcome is this turn's to add.
+      this.#ownTurn.openCalls = new Set(
+        (turn.continuation && continued ? continued.parts : []).flatMap(
+          (part) =>
+            "toolCallId" in part &&
+            part.state !== "output-available" &&
+            part.state !== "output-error" &&
+            part.state !== "output-denied"
+              ? [part.toolCallId]
+              : []
+        )
+      );
     }
     const compacted = await this.#compactBeforeStep(turn, lastUsage, tools);
     const rewritten = this.#ownTurn?.messages;
@@ -6280,7 +6442,21 @@ export class Think<
         ? [
             {
               ...ownReply,
-              parts: ownReply.parts.slice(this.#ownTurn?.replyParts ?? 0)
+              parts: [
+                // A call that was open when the prompt was rewritten and
+                // has its outcome now.
+                ...ownReply.parts
+                  .slice(0, this.#ownTurn?.replyParts ?? 0)
+                  .filter(
+                    (part) =>
+                      "toolCallId" in part &&
+                      this.#ownTurn?.openCalls?.has(part.toolCallId) === true &&
+                      (part.state === "output-available" ||
+                        part.state === "output-error" ||
+                        part.state === "output-denied")
+                  ),
+                ...ownReply.parts.slice(this.#ownTurn?.replyParts ?? 0)
+              ]
             },
             ...turn.messages.slice(replyAt + 1)
           ].filter((m) => m.parts.length > 0)
@@ -6293,10 +6469,13 @@ export class Think<
           ? rewritten
           : [
               ...rewritten,
-              ...(await convertToModelMessages(added, {
-                tools,
-                ignoreIncompleteToolCalls: true
-              }))
+              ...withoutRepeatedCalls(
+                rewritten,
+                await convertToModelMessages(added, {
+                  tools,
+                  ignoreIncompleteToolCalls: true
+                })
+              )
             ];
     const step: StepFields = isMethodOverridden(this, "beforeStep")
       ? (((await this.beforeStep({
@@ -6893,6 +7072,16 @@ export class Think<
     await this.#transcript.sync();
   }
 
+  /**
+   * Bring the view up to date at a boundary, as Think does: the session's
+   * change feed patches it after every write, so storage is read again
+   * only when the view cannot answer (not hydrated, marked stale, or a
+   * window that has grown past its allowance).
+   */
+  async #refresh(): Promise<void> {
+    await this.#transcript.refreshIfNeeded();
+  }
+
   /** The host side of the shared chat dispatch: storage, sockets, events. */
   #chatHostDeps() {
     return {
@@ -7455,7 +7644,7 @@ export class Think<
           error: abortText(options.signal.reason) ?? "cancelled"
         };
       }
-      await this.#sync();
+      await this.#refresh();
       this.#turns.set(turnId, { trigger: "agent-tool" });
       // The run is a server turn on the chat's lane under its own id.
       await startAgentToolTurn(
