@@ -552,6 +552,31 @@ describe("Think: approvals of calls parked in separate steps of one reply", () =
       expect(await think.assistantMessagesForTest()).toBe(1);
     }
   );
+
+  it.skipIf(classThink)(
+    "joins approvals that arrive before the continuation has started",
+    async () => {
+      const think = await agent();
+      await think.say("pause in two steps");
+      const before = await think.modelCallsForTest();
+      const pending = await think.pendingApprovals();
+      expect(pending).toHaveLength(2);
+      // Both at once: neither waits for the other's continuation.
+      await Promise.all(
+        pending.map((approval) => think.approveExecution(approval.executionId))
+      );
+      await idle(think);
+      // One continuation for both (the model's request held both
+      // outcomes: each call has its result in the reply it continued).
+      expect(await think.modelCallsForTest()).toBe(before + 1);
+      expect(await think.toolOutputs()).toEqual([
+        { charged: 5 },
+        { charged: 7 }
+      ]);
+      expect(await think.charged()).toBe(2);
+      expect(await think.assistantMessagesForTest()).toBe(1);
+    }
+  );
 });
 
 describe("Think: a lost connection to the model, through its turns", () => {

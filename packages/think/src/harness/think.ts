@@ -505,6 +505,13 @@ function withoutRepeatedCalls(
 
 /** The operation a decision's continuation runs as, by its execution. */
 const DECISION_CONTINUE_PREFIX = "decision-continue:";
+/**
+ * The queue item a decision's continuation starts through, and its
+ * callback: the names think@0.24.0 queued its own under, so an item a
+ * release left is run too.
+ */
+const DECISION_CONTINUATION_QUEUE_ID = "connectionless-continuation";
+const DECISION_CONTINUATION_CALLBACK = "_cfRunConnectionlessContinuation";
 
 /** What Think reports for a submission interrupted and not recovered. */
 const SUBMISSION_INTERRUPTED =
@@ -3644,18 +3651,15 @@ export class Think<
     // never starts a second one.
     const continueOnce = async () => {
       const go = async () => {
-        // As on Think: an approval that arrives while another one's
-        // continuation still waits to start joins it (one model call reads
-        // both outcomes); one that arrives while it runs starts its own.
-        const waiting = (await this.harness.session().pending()).some(
-          (operation) =>
-            operation.status === "queued" &&
-            operation.operationId.startsWith(DECISION_CONTINUE_PREFIX)
+        // As on Think: the continuation starts through a queue item with
+        // one id. An approval that arrives before the item has run
+        // replaces it, so one model call reads both outcomes; one that
+        // arrives while its continuation runs queues the next.
+        await this.queue(
+          DECISION_CONTINUATION_CALLBACK,
+          { executionId },
+          { id: DECISION_CONTINUATION_QUEUE_ID }
         );
-        if (waiting) return;
-        await this.harness.session().continue({
-          operationId: `${DECISION_CONTINUE_PREFIX}${executionId}`
-        });
       };
       if (this.#heldContinuations) this.#heldContinuations.push(go);
       else await go();
@@ -5150,10 +5154,14 @@ export class Think<
       const round = new AbortController();
       try {
         const [open] = await session.pending();
-        if (open === undefined) {
+        // A decision's continuation still queued is work to come.
+        const owed =
+          open === undefined &&
+          (await this.getQueue(DECISION_CONTINUATION_QUEUE_ID)) !== undefined;
+        if (open === undefined && !owed) {
           await this.#refresh();
           if (!this.hasPendingInteraction()) return true;
-        } else {
+        } else if (open !== undefined) {
           // A run's end is told before its operation has settled, and
           // nothing is told after: the oldest open operation settling
           // wakes this round too, so it looks again.
@@ -5900,6 +5908,8 @@ export class Think<
   /** What the latest stop does to a turn it cuts off before it starts. */
   #lastStop: "stopped" | "cleared" = "stopped";
   #stopEveryTurn(kind: "stopped" | "cleared"): void {
+    // A decision's continuation still queued is stopped with the rest.
+    void this.dequeue(DECISION_CONTINUATION_QUEUE_ID).catch(() => {});
     this.#stops++;
     this.#lastStop = kind;
     const stopping =
@@ -5934,7 +5944,33 @@ export class Think<
   }
 
   async cancelAllChats(): Promise<void> {
+    // A decision's continuation still queued is stopped with the rest.
+    await this.dequeue(DECISION_CONTINUATION_QUEUE_ID);
     await this.harness.session().abort();
+  }
+
+  /**
+   * Start the continuation a decision asked for: the reply goes on with
+   * the outcomes the transcript holds by now.
+   * @internal Queue callback.
+   */
+  async _cfRunConnectionlessContinuation(payload?: {
+    executionId?: string;
+  }): Promise<void> {
+    try {
+      // One already waiting to start reads the same outcomes.
+      const waiting = (await this.harness.session().pending()).some(
+        (operation) =>
+          operation.status === "queued" &&
+          operation.operationId.startsWith(DECISION_CONTINUE_PREFIX)
+      );
+      if (waiting) return;
+      await this.harness.session().continue({
+        operationId: `${DECISION_CONTINUE_PREFIX}${payload?.executionId ?? crypto.randomUUID()}`
+      });
+    } finally {
+      this.#wakeStableWaiters();
+    }
   }
 
   // ── Left over from Think's previous engine ────────────────────────
