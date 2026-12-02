@@ -3803,9 +3803,7 @@ export class ThinkTestAgent extends Think {
   async setStepProviderOptionsForTest(
     providerOptions: Record<string, Record<string, string | number>>
   ): Promise<void> {
-    // SAFETY: `StepConfig` is typed from the AI SDK's `PrepareStepResult`,
-    // whose `| undefined` on v7 leaves only `model` in the derived type.
-    this._stepConfigOverride = { providerOptions } as StepConfig;
+    this._stepConfigOverride = { providerOptions };
   }
 
   async setStepModelOverride(response: string): Promise<void> {
