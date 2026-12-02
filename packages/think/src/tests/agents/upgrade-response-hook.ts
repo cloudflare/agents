@@ -169,6 +169,29 @@ export class ThinkUpgradeResponseHookAgent extends Think {
     return this.waitUntilStable({ timeout });
   }
 
+  /** A key the release kept for a reply that is not stored. */
+  async leaveReleasedOwedHookWithoutReplyForTest(): Promise<void> {
+    await this.ctx.storage.put(
+      `${RELEASED_PENDING_RESPONSE_HOOK_PREFIX}r-gone`,
+      {
+        requestId: "r-gone",
+        messageId: "a-gone",
+        continuation: false,
+        status: "completed"
+      }
+    );
+    await this.ctx.storage.sync();
+  }
+
+  /** How many owed-hook keys of the release are still stored. */
+  async owedHookKeysForTest(): Promise<number> {
+    return (
+      await this.ctx.storage.list({
+        prefix: RELEASED_PENDING_RESPONSE_HOOK_PREFIX
+      })
+    ).size;
+  }
+
   async owedHookLeftForTest(): Promise<boolean> {
     return (
       (await this.ctx.storage.get(

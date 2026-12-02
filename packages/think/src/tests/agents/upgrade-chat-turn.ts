@@ -88,12 +88,37 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       recovered: result.recovered === true
     });
     kv.put(RESPONSES_KEY, seen);
+    // Asked to: this hook call stays open until the test lets it go, once.
+    if (kv.get("test:hold-hook") === true) {
+      kv.delete("test:hold-hook");
+      await new Promise<void>((release) => {
+        this.#releaseHook = release;
+      });
+    }
     // Asked to: the isolate ends while this hook runs, once.
     if (kv.get("test:die-in-hook") === true) {
       kv.delete("test:die-in-hook");
       await this.ctx.storage.sync();
       this.ctx.abort("test: reset while the response hook runs");
     }
+  }
+
+  #releaseHook: (() => void) | undefined;
+
+  /** The next response hook call stays open until it is let go. */
+  async holdNextHookForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:hold-hook", true);
+  }
+
+  /** Whether a response hook call is being held open in this isolate. */
+  async hookHeldForTest(): Promise<boolean> {
+    return this.#releaseHook !== undefined;
+  }
+
+  /** Let the held response hook call return. */
+  async releaseHookForTest(): Promise<void> {
+    this.#releaseHook?.();
+    this.#releaseHook = undefined;
   }
 
   /** The next response hook call ends the isolate while it runs. */

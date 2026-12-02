@@ -64,5 +64,27 @@ describe("Think upgraded over the response hook a release owed", () => {
     expect(
       responses.filter((response) => response.requestId === requestId)
     ).toHaveLength(1);
+    // The key went with that start: a later start does not run the hook
+    // again for a turn that has ended since.
+    expect(await (await agent()).owedHookKeysForTest()).toBe(0);
+    await (await agent()).resetIsolateForTest().catch(() => {});
+    expect(await (await agent()).stableWithinForTest(5_000)).toBe(true);
+    expect(
+      (await (await agent()).responsesForTest()).filter(
+        (response) => response.requestId === requestId
+      )
+    ).toHaveLength(1);
   }, 30_000);
+
+  it("drops a key whose reply is not stored, and reports nothing for it", async () => {
+    const name = `owed-no-reply-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkUpgradeResponseHookAgent, name);
+    await (await agent()).leaveReleasedOwedHookWithoutReplyForTest();
+    await (await agent()).resetIsolateForTest().catch(() => {});
+    await vi.waitFor(
+      async () => expect(await (await agent()).owedHookKeysForTest()).toBe(0),
+      { timeout: 10_000, interval: 50 }
+    );
+    expect(await (await agent()).responsesForTest()).toEqual([]);
+  });
 });
