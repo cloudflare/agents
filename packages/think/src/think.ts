@@ -5034,19 +5034,14 @@ export class Think<
     const resolved =
       typeof messages === "function" ? await messages(this.messages) : messages;
     const session = this.harness.session();
-    // Asked of storage, as `chat()` does: `this.messages` may be a window
-    // of a long chat, and a stored message outside it is not new.
-    const known = await this.harness.storedIds(
-      session.id,
-      resolved.map((message) => message.id)
-    );
-    const fresh = resolved.filter((message) => !known.has(message.id));
-    // As on Think: nothing new to store still runs a new reply over the
-    // history as it stands.
+    // As on Think: a message the conversation already holds is left as it
+    // is stored (the harness drops it when it places the turn, asking
+    // storage, not the window `this.messages` may be), and nothing new to
+    // store still runs a new reply over the history as it stands.
     const receipt =
-      fresh.length === 0
+      resolved.length === 0
         ? await this.#replyAgain(this.#programmaticTurn())
-        : await session.submit(fresh, {
+        : await session.submit(resolved, {
             operationId: this.#programmaticTurn()
           });
     return this.#waitForTurn(receipt.operationId, options?.signal);
