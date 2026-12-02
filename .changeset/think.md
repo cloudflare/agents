@@ -22,3 +22,4 @@ Think.
 - A recovered turn keeps its request id and ends once: a client is sent one final frame for it, under the id it sent.
 - A submission waiting behind a running turn reads `pending` until its own turn starts, as documented; it read `running`.
 - `cancelSubmission()` reports `messagesApplied: false` for a submission that wrote nothing, also when a message with the same id was already in the conversation.
+- After an upgrade in the middle of a streaming reply, Think keeps the text already streamed and continues the reply under the same request id; the request is no longer ended `aborted` and continued under a new id.
