@@ -5,7 +5,7 @@
 import type { LanguageModel, ToolSet } from "ai";
 import { tool } from "ai";
 import { z } from "zod";
-import { Think } from "../../harness/think";
+import { Think } from "../../think";
 import type { StreamCallback } from "../../think";
 
 const LATE_KEY = "test:late";

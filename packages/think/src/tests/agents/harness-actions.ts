@@ -8,7 +8,7 @@ import type { LanguageModel, UIMessage } from "ai";
 import { parkDecision } from "../../action-ledger";
 import { z } from "zod";
 import { action, type Action } from "../../actions";
-import { Think } from "../../harness/think";
+import { Think } from "../../think";
 import type {
   ActionAuthorizationDecision,
   StreamCallback,
