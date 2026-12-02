@@ -3039,9 +3039,10 @@ export class Think<
 
   // ── Overridable configuration ─────────────────────────────────────
 
-  getModel(): ThinkModel | Promise<ThinkModel> {
+  getModel(): ThinkModel {
     throw new Error(
-      "Override getModel() to return a model id string or a LanguageModel."
+      "Override getModel() to return a model id string (e.g. " +
+        '"@cf/deepseek-ai/deepseek-v4.1-flash-1017" or "openai/gpt-5.5") or a LanguageModel.'
     );
   }
 
@@ -3062,7 +3063,11 @@ export class Think<
     return undefined;
   }
 
-  resolveModel(model: ThinkModel): LanguageModel {
+  /**
+   * Resolve a model value into a concrete AI SDK `LanguageModel`, as on
+   * Think: with no argument, the one `getModel()` returns.
+   */
+  resolveModel(model: ThinkModel = this.getModel()): LanguageModel {
     return this.#models.resolve(model);
   }
 

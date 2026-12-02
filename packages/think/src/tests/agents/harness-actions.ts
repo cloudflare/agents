@@ -114,16 +114,18 @@ const quiet: StreamCallback = {
 };
 
 export class ThinkHarnessActionsAgent extends Think {
-  override getModel(): LanguageModel | Promise<LanguageModel> {
+  override getModel(): LanguageModel {
     if (this.ctx.storage.kv.get<boolean>(MODEL_FAILS_KEY)) {
       throw new Error("no model today");
     }
     if (this.ctx.storage.kv.get<boolean>(MODEL_HOLD_KEY)) {
       this.ctx.storage.kv.put(MODEL_HOLD_KEY, false);
       this.#modelEntered = true;
-      return new Promise((resolve) => {
+      // SAFETY: a test's hold. Think's type is a model; the turn awaits
+      // what it is given, so a promise holds the call's preparation.
+      return new Promise<LanguageModel>((resolve) => {
         this.#releaseModel = () => resolve(actionModel());
-      });
+      }) as unknown as LanguageModel;
     }
     return actionModel();
   }

@@ -245,6 +245,13 @@ describe("Think — beforeTurn hook", () => {
     expect(message).toContain("getAIBinding()");
   });
 
+  it("resolves the model getModel() returns when called with no argument", async () => {
+    const agent = await freshAgent("resolve-default");
+    const [bare, given] = await agent.resolveModelDefaultsToGetModelForTest();
+    expect(bare).toBe(given);
+    expect(bare).toEqual(expect.any(String));
+  });
+
   it("returns a LanguageModel object unchanged", async () => {
     const agent = await freshAgent("resolve-passthrough");
     expect(await agent.resolveModelPassesThroughObjectForTest()).toBe(true);

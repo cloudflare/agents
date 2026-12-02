@@ -3458,6 +3458,16 @@ export class ThinkTestAgent extends Think {
   }
 
   /** Whether `resolveModel` returns a `LanguageModel` object unchanged. */
+  /** The model id a bare `resolveModel()` gives, and `getModel()`'s own. */
+  async resolveModelDefaultsToGetModelForTest(): Promise<[string, string]> {
+    const idOf = (model: LanguageModel) =>
+      typeof model === "string" ? model : model.modelId;
+    return [
+      idOf(this.resolveModel()),
+      idOf(this.resolveModel(this.getModel()))
+    ];
+  }
+
   async resolveModelPassesThroughObjectForTest(): Promise<boolean> {
     const model = createMockModel("pass-through");
     return this.resolveModel(model) === model;
