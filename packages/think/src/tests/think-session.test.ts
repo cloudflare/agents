@@ -1996,6 +1996,21 @@ describe("Think — the system prompt a turn sends", () => {
     }
   });
 
+  it("shows the skill catalog in the app's context from the start, and sends it to the model once", async () => {
+    const agent = await getAgentByName(
+      env.ThinkDefaultSystemPromptSkillsAgent as unknown as DurableObjectNamespace<ThinkDefaultSystemPromptSkillsAgent>,
+      `sys-skills-context-${crypto.randomUUID()}`
+    );
+    // Before any turn: `this.context` already holds the catalog's block.
+    const frozen = await agent.getSystemPromptSnapshot();
+    expect(frozen).toContain("THINK_SKILLS");
+    expect(frozen).toContain("map-reading");
+
+    await agent.testChat("Hello");
+    const system = (await agent.getLastSystemPromptForTest()) ?? "";
+    expect(system.split("THINK_SKILLS").length - 1).toBe(1);
+  });
+
   it("sends an overridden getSystemPrompt above the skill catalog", async () => {
     const agent = await getAgentByName(
       env.ThinkSystemPromptSkillsWarningAgent as unknown as DurableObjectNamespace<ThinkSystemPromptSkillsWarningAgent>,

@@ -2144,7 +2144,9 @@ export class Think<
           this.#context
         );
       }
-      await this.#skills.start(() => this.getSkills());
+      // As think 0.24.0: the catalog is a block of the app's context from
+      // the start, so `this.context` shows it before any turn has run.
+      await this.#skills.initialize(() => this.getSkills(), this.#context);
       this.harness.observe((session, event) => {
         if (session !== this.harness.session().id) return;
         if (event.type === "reset") {
