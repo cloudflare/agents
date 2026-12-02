@@ -2831,3 +2831,24 @@ function fakeThread(id: string) {
     isDM: false
   } as never;
 }
+
+// Think reads getMessengers() and configureChannels() when it starts, never
+// while it is being constructed: both are the subclass's, whose own fields
+// are not set until Think's constructor has returned.
+describe("messengers declared by what the subclass sets up", () => {
+  it("starts when getMessengers() reads a private field of the subclass", async () => {
+    const agent = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      `field-${crypto.randomUUID()}`
+    );
+    await expect(agent.getAdapterCalls()).resolves.toEqual([]);
+  });
+
+  it("starts when an async configureChannels() returns a messenger", async () => {
+    const agent = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      `async-msgr-${crypto.randomUUID()}`
+    );
+    await expect(agent.getAdapterCalls()).resolves.toEqual([]);
+  });
+});

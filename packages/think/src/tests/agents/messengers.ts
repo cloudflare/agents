@@ -444,6 +444,14 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
       })();
     }
     // A `tg-configured-…` agent declares its Telegram messenger here.
+    // An `async-msgr-…` agent declares its messenger in an async
+    // configureChannels(), as think@0.24.0 allowed.
+    if (this.name.startsWith("async-msgr-")) {
+      return (async () => {
+        await Promise.resolve();
+        return { fake: messengerChannel(this._messengers().fake) };
+      })();
+    }
     if (this.name.startsWith("tg-configured-")) {
       return { telegram: messengerChannel(this._messengers().telegram) };
     }
@@ -452,13 +460,17 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
   }
 
   override getMessengers(): ThinkMessengers {
-    return this.name.startsWith("configured-") ||
+    return this.name.startsWith("async-msgr-") ||
+      this.name.startsWith("configured-") ||
       this.name.startsWith("tg-configured-")
       ? {}
       : this._messengers();
   }
 
   private _messengers(): ThinkMessengers {
+    // A `field-…` agent's messengers read a private field of the subclass,
+    // which does not exist yet while Think's constructor runs.
+    if (this.name.startsWith("field-")) void this.#asyncVoice;
     // #2313: an agent named `queue-…` answers each message as it arrives.
     if (this.name.startsWith("queue-")) this.messengerConcurrency = "queue";
     // An agent named `tg-…` talks to the fake Telegram Bot API (the test

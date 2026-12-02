@@ -999,8 +999,48 @@ export class Think<
   /** @internal */
   readonly harness: ThinkHarness;
   readonly #chat: ThinkChat;
-  /** The messengers from `getMessengers()`, as Chat SDK Channels. */
-  readonly #messengers: ThinkMessengerChannels | undefined;
+  /**
+   * The messengers from `getMessengers()` and `configureChannels()`, as
+   * Chat SDK Channels: mounted when startup begins ({@link #mountMessengers}).
+   */
+  #messengers: ThinkMessengerChannels | undefined;
+  /** Whether {@link #mountMessengers} has run to its end. */
+  #messengersMounted = false;
+
+  /**
+   * Read the subclass's messengers and install their Channels. Runs once,
+   * at the beginning of startup; a failed read is tried again at the next.
+   */
+  async #mountMessengers(): Promise<void> {
+    if (this.#messengersMounted) return;
+    const messengers = resolveChannels(
+      await this.configureChannels(),
+      this.getMessengers() as ThinkMessengers
+    ).messengers as ThinkMessengers;
+    this.#messengers = messengerChannels({
+      messengers,
+      harness: this.harness,
+      tasks: this.tasks,
+      root: () => this.parentPath.length === 0,
+      kv: this.ctx.storage.kv,
+      storage: this.ctx.storage,
+      parent: this,
+      concurrency: () => this.messengerConcurrency,
+      // A thread's conversation: a sub-agent of this class unless the
+      // resolver names another, as on Think.
+      subAgent: async (agentClass, name) =>
+        (await this.subAgent(
+          (agentClass ?? this.constructor) as SubAgentClass<Think>,
+          name
+        )) as unknown as Required<MessengerThinkTarget>
+    });
+    if (this.#messengers) {
+      this.lifecycle
+        .use(this.#messengers.channels.streams)
+        .use(this.#messengers.channels);
+    }
+    this.#messengersMounted = true;
+  }
   /** TEMPORARY (the import): the recovered replies think@0.24.0 kept. */
   readonly #releasedReplies: ReleasedReplies;
   readonly #handlers: WebSocketHandlers[] = [];
@@ -1986,46 +2026,15 @@ export class Think<
     this.lifecycle.use(this.harness);
     this.lifecycle.use(this.#config);
     this.lifecycle.use(this.#mediaEviction);
-    // Read here, not at start as Think reads them: Channels mounts its
-    // channels, and their deliveries register on Tasks, at construction. A
-    // sub-agent mounts them too (its path is not known yet) but takes no
-    // webhook.
-    // A messenger declared in `configureChannels()` mounts too, when it
-    // returns its channels at once; one it returns later cannot mount
-    // (checked at start).
-    // One that reads what its subclass sets up later is read at start.
-    let configured: ThinkChannels | Promise<ThinkChannels> | undefined;
-    try {
-      configured = this.configureChannels();
-    } catch {
-      configured = undefined;
-    }
-    if (configured instanceof Promise) {
-      // Not used: it may have read a field its subclass had not set yet.
-      configured.catch(() => {});
-      configured = undefined;
-    }
-    this.#configuredAtConstruction = configured;
-    this.#messengers = messengerChannels({
-      messengers: resolveChannels(
-        this.#configuredAtConstruction ?? {},
-        this.getMessengers() as ThinkMessengers
-      ).messengers as ThinkMessengers,
-      harness: this.harness,
-      tasks: this.tasks,
-      root: () => this.parentPath.length === 0,
-      kv: this.ctx.storage.kv,
-      storage: this.ctx.storage,
-      parent: this,
-      concurrency: () => this.messengerConcurrency,
-      // A thread's conversation: a sub-agent of this class unless the
-      // resolver names another, as on Think.
-      subAgent: async (agentClass, name) =>
-        (await this.subAgent(
-          (agentClass ?? this.constructor) as SubAgentClass<Think>,
-          name
-        )) as unknown as Required<MessengerThinkTarget>
-    });
+    // The messengers are read when startup begins, not here: as on Think,
+    // `getMessengers()` and `configureChannels()` are the subclass's, and
+    // may read what it sets up after `super()` (a field, a private field)
+    // or answer later (an async `configureChannels()`). Channels has to be
+    // installed before startup locks the capabilities, and its deliveries
+    // register on Tasks before Tasks recovers its runs: the beginning of
+    // startup is the one moment that is after the subclass's construction
+    // and before both. A sub-agent mounts them too but takes no webhook.
+    this.lifecycle.internal_beforeStartup(() => this.#mountMessengers());
     // TEMPORARY (the import): the recovered replies think@0.24.0 kept, on
     // the root and in any sub-agent, as Think carries them. A sub-agent
     // posts through the agent that owns the messenger, as on Think.
@@ -2042,12 +2051,6 @@ export class Think<
         return (input) => host._cf_deliverRecoveredMessengerReply(input);
       }
     });
-    if (this.#messengers) {
-      this.lifecycle
-        .use(this.#messengers.channels.streams)
-        .use(this.#messengers.channels);
-    }
-
     const onStart = this.onStart.bind(this);
     this.onStart = async (props?: Props) => {
       if (!this.workspace) {
@@ -2098,7 +2101,7 @@ export class Think<
         );
         if (unmounted.length > 0) {
           throw new Error(
-            `Messenger channels ${unmounted.map((id) => `"${id}"`).join(", ")} come from an async configureChannels(): the harness-backed Think mounts messengers at construction, so declare them in getMessengers() or return them from configureChannels() synchronously`
+            `Messenger channels ${unmounted.map((id) => `"${id}"`).join(", ")} were not declared when the agent began to start: Think mounts its messengers then, so getMessengers() and configureChannels() must name the same messengers each time they are called`
           );
         }
       }
@@ -4707,8 +4710,6 @@ export class Think<
       : undefined;
   }
 
-  /** What `configureChannels()` returned at construction, when not a promise. */
-  #configuredAtConstruction: ThinkChannels | undefined;
   /** The channel the last turn ran on, for a continuation, as on Think. */
   #lastTurnChannel: string | undefined;
   /**

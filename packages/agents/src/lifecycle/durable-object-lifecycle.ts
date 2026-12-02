@@ -1281,6 +1281,24 @@ export class Lifecycle<
     return this.#startup;
   }
 
+  /** What {@link internal_beforeStartup} was given, in order. */
+  readonly #beforeStartup: Array<() => void | Promise<void>> = [];
+
+  /**
+   * @internal Run `prepare` at the beginning of startup, before capabilities
+   * are locked and started. It is the last moment a host can add a
+   * capability, and the first at which its subclass is fully constructed: a
+   * host whose capabilities depend on what a subclass declares (a method
+   * that reads the subclass's own fields) reads it here, not in its
+   * constructor.
+   *
+   * If `prepare` throws, startup fails and the next event starts again,
+   * calling it again: it must be safe to call twice.
+   */
+  internal_beforeStartup(prepare: () => void | Promise<void>): void {
+    this.#beforeStartup.push(prepare);
+  }
+
   async #runStartup(): Promise<void> {
     if (this.#ctx.id.name === undefined && this.#legacyName === undefined) {
       this.#legacyName = await this.#ctx.storage.get<string>(
@@ -1290,6 +1308,7 @@ export class Lifecycle<
     // Fail before host startup if neither native nor migrated identity exists.
     void this.name;
 
+    for (const prepare of this.#beforeStartup) await prepare();
     this.#capabilitiesLocked = true;
     const scope = new Set(lifecycleStartupScope.getStore());
     scope.add(this.#startupToken);
