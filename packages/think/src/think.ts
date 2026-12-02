@@ -1785,6 +1785,12 @@ export class Think<
                 : "error"
           );
           const streamed = this.#streamed.delete(end.operationId);
+          // What the model's call last threw goes with the turn; a `chat()`
+          // caller still waiting drops it itself.
+          const thrown = this.#thrown.get(end.operationId);
+          if (!this.#chatClears.has(end.operationId)) {
+            this.#thrown.delete(end.operationId);
+          }
           this.#liveCalls.delete(end.operationId);
           this.#toolCalls.delete(end.operationId);
           const clearsAtStart = this.#clearsAtStart.get(end.operationId);
@@ -1852,21 +1858,30 @@ export class Think<
             const stage = streamed ? "stream" : "turn";
             // As on Think, the app's `onChatError` hears every failed turn
             // with the turn it failed in, a continuation's included, and
-            // the event carries what it returned. A `chat()` caller's turn
-            // is reported through its callback, and an overflow above.
-            if (!overflowReported && !this.#chatClears.has(end.operationId)) {
-              try {
-                error = errorText(
-                  this.onChatError(new Error(error), {
-                    requestId: end.operationId,
-                    stage,
-                    messagesPersisted: continued !== undefined,
-                    ...(continued === true && { continuation: true })
-                  })
-                );
-              } catch (hookError) {
-                console.error("[Think] onChatError threw", hookError);
-              }
+            // the event carries what it returned: a tab's turn, a
+            // `saveMessages` turn and a `chat()` caller's alike (that
+            // caller's callback is handed the same text). An overflow is
+            // reported above, or by `chat()` with its classification.
+            const forCaller = this.#chatClears.has(end.operationId);
+            if (
+              !overflowReported &&
+              !(forCaller && this.#overflowed.has(end.operationId))
+            ) {
+              error = this.#reportChatError(
+                end.operationId,
+                error,
+                {
+                  requestId: end.operationId,
+                  stage,
+                  messagesPersisted: continued !== undefined,
+                  ...(continued === true && { continuation: true })
+                },
+                thrown
+              );
+              // Kept only for a `chat()` caller that has yet to be told.
+              if (!forCaller) this.#chatErrorTexts.delete(end.operationId);
+            }
+            if (!overflowReported && !forCaller) {
               // As on Think: a turn that failed before the model streamed
               // is reported through `onError` as well (its run failed).
               if (!streamed) {
@@ -6238,15 +6253,28 @@ export class Think<
           // "aborted" is the harness's reason for a stop, and "withdrawn" for
           // a stop that reached the turn while it waited (see `saveResult`).
           if (error === "aborted" || error === "withdrawn") return;
-          const wrapped = this.#overflowed.delete(operationId)
-            ? this.onChatError(new Error(error), {
-                requestId: operationId,
-                stage: "stream",
-                messagesPersisted: true,
-                classification: "context_overflow"
-              })
-            : this.onChatError(new Error(error));
-          return callback.onError(errorText(wrapped));
+          // The same hook call as every other path's, made once: here or
+          // at the turn's end, whichever comes first.
+          const said = this.#reportChatError(
+            operationId,
+            error,
+            this.#overflowed.has(operationId)
+              ? {
+                  requestId: operationId,
+                  stage: "stream",
+                  messagesPersisted: true,
+                  classification: "context_overflow"
+                }
+              : {
+                  requestId: operationId,
+                  stage: this.#streamed.has(operationId) ? "stream" : "turn",
+                  messagesPersisted: this.#continued.has(operationId),
+                  ...(this.#continued.get(operationId) === true && {
+                    continuation: true
+                  })
+                }
+          );
+          return callback.onError(said);
         }
       });
       if (
@@ -6259,6 +6287,8 @@ export class Think<
     } finally {
       this.#chatClears.delete(operationId);
       this.#overflowed.delete(operationId);
+      this.#thrown.delete(operationId);
+      this.#chatErrorTexts.delete(operationId);
       this.harness.lendTools(session, operationId, undefined);
     }
     await this.#refresh();
@@ -7642,6 +7672,9 @@ export class Think<
         return "fail";
       }
     }
+    // The object the model's call threw, for `onChatError`, while this
+    // isolate lives.
+    if (operationId !== undefined) this.#thrown.set(operationId, error);
     const appSaid = classification !== undefined;
     classification ??= classifyProviderError(error);
     const overflow = classification === "context_overflow";
@@ -7680,6 +7713,42 @@ export class Think<
   readonly #overflowed = new Set<string>();
   /** Turns whose `beforeTurn` set `maxRetries: 0`, until they settle. */
   readonly #singleTry = new Set<string>();
+
+  /** The error each open turn's model call last threw, as thrown. */
+  readonly #thrown = new Map<string, unknown>();
+
+  /** What the app's `onChatError` returned for a failed turn, as text. */
+  readonly #chatErrorTexts = new Map<string, string>();
+
+  /**
+   * The app's `onChatError` for a failed turn, once, whichever path the
+   * turn came by, with the request and where it failed, as Think hands
+   * it. The error is the object the model's call threw when the turn
+   * ended with it in this isolate; after a restart only its text is left.
+   * Returns what the hook returned, as text: the caller's callback and the
+   * `chat:request:failed` event both carry it.
+   */
+  #reportChatError(
+    operationId: string,
+    reason: string,
+    context: ChatErrorContext,
+    thrown: unknown = this.#thrown.get(operationId)
+  ): string {
+    const said = this.#chatErrorTexts.get(operationId);
+    if (said !== undefined) return said;
+    const error =
+      thrown !== undefined && errorText(thrown) === reason
+        ? thrown
+        : new Error(reason);
+    let text = reason;
+    try {
+      text = errorText(this.onChatError(error, context));
+    } catch (hookError) {
+      console.error("[Think] onChatError threw", hookError);
+    }
+    this.#chatErrorTexts.set(operationId, text);
+    return text;
+  }
 
   /** The root session's Sessions handle, which the harness hands over on first use. */
   async #rootHandle(): Promise<Session> {

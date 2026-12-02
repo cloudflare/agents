@@ -11,6 +11,18 @@ type ActionsStub = {
   say(text: string): Promise<void>;
   loseConnectionsForTest(count: number): Promise<void>;
   failWithProvider503ForTest(count: number): Promise<void>;
+  rewordErrorsForTest(): Promise<void>;
+  saveForTest(text: string): Promise<void>;
+  chatErrorsForTest(): Promise<
+    Array<{
+      error: string;
+      stage?: string;
+      requestId?: string;
+      messagesPersisted?: boolean;
+      thrown?: boolean;
+      statusCode?: number;
+    }>
+  >;
   modelCallsForTest(): Promise<number>;
   classifyErrorsAsForTest(
     as: "fatal" | "transient" | "rate_limit"
@@ -1227,4 +1239,100 @@ describe("Think: what the model wrote while a durable pause waited (#2054)", () 
     expect(outputOf(echoed)).toMatchObject({ status: "paused" });
     expect(await think.charged()).toBe(1);
   });
+});
+
+describe("Think: what onChatError is handed when the model's call fails", () => {
+  /** The failed requests the agent published, with what each says. */
+  function failures(name: string) {
+    const failed: Array<{
+      requestId?: string;
+      stage?: string;
+      error?: string;
+    }> = [];
+    onTestFinished(
+      subscribe("chat", (event) => {
+        if (event.type === "chat:request:failed" && event.name === name) {
+          failed.push(event.payload);
+        }
+      })
+    );
+    return failed;
+  }
+
+  /** An agent whose next model call gets a 503 the app calls fatal. */
+  async function failing(name: Parameters<typeof agent>[0]) {
+    const think = await agent(name);
+    await think.classifyErrorsAsForTest("fatal");
+    await think.rewordErrorsForTest();
+    await think.failWithProvider503ForTest(1);
+    return think;
+  }
+
+  const drive = {
+    "a chat() call": (think: ActionsStub) => think.say("charge 5"),
+    "a saveMessages() call": (think: ActionsStub) =>
+      think.saveForTest("charge 5"),
+    "a tab's request": async (think: ActionsStub, name: string) => {
+      const res = await exports.default.fetch(
+        `http://example.com/agents/think-actions-agent/${name}`,
+        { headers: { Upgrade: "websocket" } }
+      );
+      const ws = res.webSocket as WebSocket;
+      ws.accept();
+      onTestFinished(() => ws.close());
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: "req-fails",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "u-fails",
+                  role: "user",
+                  parts: [{ type: "text", text: "charge 5" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      await vi.waitFor(
+        async () => expect(await think.chatErrorsForTest()).not.toEqual([]),
+        { timeout: 5000, interval: 20 }
+      );
+    }
+  };
+
+  it.each(Object.keys(drive) as Array<keyof typeof drive>)(
+    "for %s: the error the model threw, the request, where it failed, and the event says what the hook returned",
+    async (path) => {
+      const name = crypto.randomUUID();
+      const failed = failures(name);
+      const think = await failing(name);
+      await drive[path](think, name).catch(() => {});
+      await vi.waitFor(async () => expect(failed).toHaveLength(1), {
+        timeout: 5000,
+        interval: 20
+      });
+      const seen = await think.chatErrorsForTest();
+      expect(seen).toEqual([
+        {
+          error: "Service Unavailable",
+          // The object itself: its class and fields are the app's to read.
+          thrown: true,
+          statusCode: 503,
+          requestId: failed[0].requestId,
+          stage: "turn",
+          messagesPersisted: true
+        }
+      ]);
+      expect(seen[0].requestId).toEqual(expect.any(String));
+      expect(failed[0]).toMatchObject({
+        stage: "turn",
+        error: "the app says: Service Unavailable"
+      });
+    }
+  );
 });
