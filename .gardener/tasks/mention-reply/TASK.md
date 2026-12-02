@@ -140,8 +140,8 @@ push to pull requests from this repository, not forks.
   **before** the commit: that step checks the pull request is still at the checked-out head, which
   fails once your own commit has moved it.
 - If the comment asks you to address review threads, answer each one you dealt with after the
-  commit: reply with `pull_request.review_comment.reply` (its `commentId` is the `databaseId` of a
-  comment in the thread), and resolve with `pull_request.review_thread.resolve` only the threads
+  commit: reply with `pull_request.review_comment.reply` (its `commentId` is the `fullDatabaseId`
+  of a comment in the thread, as the decimal string GitHub returns), and resolve with `pull_request.review_thread.resolve` only the threads
   your commit fixed. Answer at most 10 threads, and say in your reply if more remain.
 - So add the steps in this order: the description, the commit, the thread replies and resolves,
   then your reply.

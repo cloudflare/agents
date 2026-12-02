@@ -58,7 +58,7 @@ Your checkout is the pull request's head commit.
    here, then finish without changing code.
 3. **Read the unresolved review threads** with the provider API's GraphQL transport: the pull
    request's `reviewThreads(first: 100)` with each thread's `id`, `isResolved`, `path`, `line`,
-   its `comments(first: 50)` with `databaseId`, author login and body, and its latest comment as
+   its `comments(first: 50)` with `fullDatabaseId`, author login and body, and its latest comment as
    `latest: comments(last: 1)`. Answer every unresolved thread, not only those from the review that
    started this run: a round can absorb a review whose own run GitHub dropped. Skip a thread whose
    latest comment is by `github-actions[bot]` and contains `<!-- gardener-operation:`: you already
@@ -69,8 +69,10 @@ Your checkout is the pull request's head commit.
    A finding is real only if you can show it. Decline the rest, with a reason. A reviewer's
    suggested fix is one option, not the plan: find the cause, choose the simplest fix that removes
    it, and prefer one that adds no new public API.
-   Decline a finding about a case that already fails the same way on the default branch: it isn't
-   something this pull request broke, and widening the fix to cover it is a maintainer's call. Say
+   Decline a finding about a case that already fails the same way on the default branch and isn't
+   part of what this pull request set out to fix: it isn't something this pull request broke, and
+   widening the fix to cover it is a maintainer's call. A case the pull request's own issue
+   describes but the fix misses is a real finding, even though it fails on the default branch too. Say
    so in the reply. Never copy data out of a dependency (address tables, defaults, constants) into
    this repository to work around one of its versions.
 5. **Fix the real ones** in the checkout using `repository.exec`. Keep changes minimal and focused
@@ -96,8 +98,8 @@ Your checkout is the pull request's head commit.
    listing the fixes. If nothing needs to change, add no commit: that is what ends the review loop.
    If there is also nothing to answer, add no steps at all.
 7. **Answer each thread in place.** Reply to each thread you are answering with one
-   `pull_request.review_comment.reply`, setting `commentId` to the `databaseId` of the thread's
-   first comment.
+   `pull_request.review_comment.reply`, setting `commentId` to the `fullDatabaseId` of the thread's
+   first comment, as the decimal string GitHub returns.
    - **Fixed:** say what changed and which test shows it, and link the commit. Write `{{commit}}`
      in the body and add the reference
      `{"/body": {"placeholders": {"commit": {"step": "fix", "output": "commitUrl"}}}}`.

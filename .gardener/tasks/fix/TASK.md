@@ -83,9 +83,10 @@ the repository root before anything else.
 2. Reproduce the problem on the current default branch with `repository.exec`: write a test that
    fails because of it. Every behavior change you make needs such a test: if the issue describes
    more than one problem, reproduce each one, and drop any change you couldn't reproduce. If the
-   problem only appears with a newer version of a dependency than the lockfile has, raise that dev
-   dependency (staying inside its peer range) and regenerate the lockfile so the test runs against
-   it. If you can't reproduce it, open nothing and comment on the issue with what
+   problem only appears with a newer version of a dependency than the lockfile has, update the
+   locked version (`pnpm update <name>@<version>`, staying inside its peer range) so the test runs
+   against it. If that needs a wider version range in a `package.json`, change the range in every
+   workspace package that lists the dependency, since `pnpm run check` requires them to match. If you can't reproduce it, open nothing and comment on the issue with what
    you tried and found.
 3. Find the cause, weigh the possible fixes, and build the best one: correct, with the least new API
    surface and the least to maintain. Make the choice yourself rather than leaving it to a
@@ -105,7 +106,9 @@ the repository root before anything else.
    3. `open-pr`: `pull_request.open` from that branch into the default branch, with the reference
       `{"/expectedHeadSha": {"step": "commit", "output": "commitSha"}}` so it opens on your commit.
 
-   The pull request's body starts with `Fixes #<number>`, then explains the cause (citing
+   The pull request's body starts with `Fixes #<number>` when it fixes everything the issue
+   describes. If you dropped a problem you couldn't reproduce, start with `Part of #<number>`
+   instead and list what's left. Then it explains the cause (citing
    `path:line`), the change and why it's the best option, the alternatives you considered, and the exact commands you ran with
    whether each passed. It ends by noting that CI on this pull request waits for a maintainer to
    approve it (**Approve and run** on the Checks tab), and that a maintainer can mention
