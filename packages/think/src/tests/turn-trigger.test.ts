@@ -138,6 +138,29 @@ describe("Think: what admitted the turn", () => {
     );
   }, 30_000);
 
+  it("continueLastTurn runs under the trigger its caller names", async () => {
+    const room = crypto.randomUUID();
+    const triggers = turnStarts(room);
+    const agent = (await getAgentByName(
+      env.ThinkTestAgent,
+      room
+    )) as unknown as {
+      testChat(message: string): Promise<unknown>;
+      continueAsForTest(trigger: string): Promise<string>;
+      getTurnIdentityLogForTest(): Promise<
+        Array<{ trigger: string | null; activeTrigger: string | null }>
+      >;
+    };
+    await agent.testChat("Hello");
+    expect(await agent.continueAsForTest("scheduled")).toBe("completed");
+    expect(triggers).toEqual(["rpc", "scheduled"]);
+    // `beforeTurn` and `activeTurn` say the same.
+    expect((await agent.getTurnIdentityLogForTest()).at(-1)).toMatchObject({
+      trigger: "scheduled",
+      activeTrigger: "scheduled"
+    });
+  });
+
   it("onChatRecovery is told the interrupted request's body and client tools", async () => {
     const room = crypto.randomUUID();
     const agent = () => getAgentByName(env.ThinkTestAgent, room);

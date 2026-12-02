@@ -6,7 +6,13 @@ import {
 import type { LanguageModel, ToolSet, UIMessage } from "ai";
 import { SubmissionStatusQueue } from "../../submissions";
 import { APICallError, hasToolCall, Output, tool } from "ai";
-import { action, skills, Think, type ThinkSession } from "../../think";
+import {
+  action,
+  skills,
+  Think,
+  type ThinkSession,
+  type TurnTrigger
+} from "../../think";
 import { createSlowClientToolMockModel } from "./client-tools";
 import {
   Agent,
@@ -2527,6 +2533,11 @@ export class ThinkTestAgent extends Think {
   }> = [];
   private _stashInBeforeTurnForTest: string | undefined;
   private _turnIdentityLog: TurnIdentityLogEntry[] = [];
+
+  /** `continueLastTurn()` under the trigger the caller names. */
+  async continueAsForTest(trigger: TurnTrigger): Promise<string> {
+    return (await this.continueLastTurn(undefined, { trigger })).status;
+  }
 
   /** The request the latest `onChatRecovery` was told of, across resets. */
   async recoveryRequestForTest(): Promise<{

@@ -137,6 +137,7 @@ import {
   turnMetadataFromMessages
 } from "./turn-metadata";
 import {
+  type ActiveTurn,
   type DeliverNoticeOptions,
   type ChatErrorContext,
   type ContextOverflowConfig,
@@ -4886,14 +4887,21 @@ export class Think<
    * Continue the latest reply, as on Think: on `channel` when one is given,
    * otherwise on the channel the last turn ran on.
    */
-  async #continue(channel: string | undefined, body?: Record<string, unknown>) {
+  async #continue(
+    channel: string | undefined,
+    body?: Record<string, unknown>,
+    trigger: TurnTrigger = "programmatic"
+  ) {
     const operationId = this.#programmaticTurn();
+    if (trigger !== "programmatic") this.#turns.set(operationId, { trigger });
     if (channel !== undefined) this.#explicitChannels.set(operationId, channel);
     try {
       // As on Think: a new assistant message, not an append.
       return await this.#replyAgain(operationId, true, body);
     } catch (error) {
       this.#explicitChannels.delete(operationId);
+      // The turn never started: what it was to run under goes with it.
+      this.#turns.delete(operationId);
       throw error;
     }
   }
@@ -4932,14 +4940,7 @@ export class Think<
   }
 
   /** The turn running now, if any. */
-  get activeTurn():
-    | {
-        requestId: string;
-        trigger: string;
-        continuation: boolean;
-        channel?: string;
-      }
-    | undefined {
+  get activeTurn(): ActiveTurn | undefined {
     // As on Think: work a turn started belongs to that turn (the chat
     // module's context around its reply), so work it left running doesn't
     // see a later turn that runs when it does.
@@ -4973,7 +4974,7 @@ export class Think<
   /** Whether each running operation continues a reply; dropped at its end. */
   #continued = new Map<string, boolean>();
   #running:
-    | { requestId: string; trigger: string; continuation: boolean }
+    | { requestId: string; trigger: TurnTrigger; continuation: boolean }
     | undefined;
 
   /**
@@ -5101,9 +5102,11 @@ export class Think<
 
   protected async continueLastTurn(
     body?: Record<string, unknown>,
-    options?: SaveMessagesOptions & { channel?: string }
+    options?: SaveMessagesOptions & { trigger?: TurnTrigger; channel?: string }
   ): Promise<SaveMessagesResult> {
-    this.#assertNotInsideTurn("programmatic");
+    // As on Think: the turn runs under the trigger the caller names.
+    const trigger = options?.trigger ?? "programmatic";
+    this.#assertNotInsideTurn(trigger);
     // As on Think: with no assistant message to continue, nothing runs.
     await this.#refresh();
     if (this.#transcript.messages.at(-1)?.role !== "assistant") {
@@ -5115,7 +5118,7 @@ export class Think<
     }
     const cut = await this.#cutOffByStop(options?.signal);
     if (cut) return cutOffBeforeStart(cut);
-    const receipt = await this.#continue(options?.channel, body);
+    const receipt = await this.#continue(options?.channel, body, trigger);
     const result = await this.#waitForTurn(
       receipt.operationId,
       options?.signal
