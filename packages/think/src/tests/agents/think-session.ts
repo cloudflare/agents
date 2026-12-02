@@ -13717,6 +13717,16 @@ export class ThinkProgrammaticTestAgent extends Think {
     return this.runTurn({ mode: "submit", input: text, ...options });
   }
 
+  /**
+   * Call `cancelChat` and `cancelAllChats` without awaiting, as think@0.24.0's
+   * callers do. True when both returned nothing.
+   */
+  async cancelSynchronouslyForTest(requestId: string): Promise<boolean> {
+    const one: unknown = this.cancelChat(requestId);
+    const all: unknown = this.cancelAllChats();
+    return one === undefined && all === undefined;
+  }
+
   /** `runTurn({ mode: "submit" })` with one user message under `id`. */
   async testRunTurnSubmitMessage(
     id: string,

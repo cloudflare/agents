@@ -6370,9 +6370,11 @@ export class Think<
    * Stop one turn by its request id, as Think does. An agent-tool run
    * whose turn it is reports the reason.
    */
-  async cancelChat(requestId: string, reason?: string): Promise<void> {
+  cancelChat(requestId: string, reason?: string): void {
     this.#noteAgentToolStop(requestId, reason);
-    await this.#stopForCaller(requestId);
+    // As on Think: synchronous. The stop is asked for when this returns
+    // and is kept alive until it lands; a failure is logged there.
+    void this.#stopForCaller(requestId).catch(() => {});
   }
 
   /**
@@ -6465,12 +6467,19 @@ export class Think<
     return signal?.aborted ? "stopped" : undefined;
   }
 
-  async cancelAllChats(): Promise<void> {
-    // A decision's continuation still queued is stopped with the rest.
-    await this.dequeue(DECISION_CONTINUATION_QUEUE_ID);
-    await this.harness.session().abort();
-    // The queued continuation counted as work owed: a waiter looks again.
-    this.#wakeStableWaiters();
+  cancelAllChats(): void {
+    // As on Think: synchronous. The stop is asked for when this returns
+    // and is kept alive until it lands.
+    const stopping = (async () => {
+      // A decision's continuation still queued is stopped with the rest.
+      await this.dequeue(DECISION_CONTINUATION_QUEUE_ID);
+      await this.harness.session().abort();
+      // The queued continuation counted as work owed: a waiter looks again.
+      this.#wakeStableWaiters();
+    })();
+    void this.keepAliveWhile(() => stopping).catch((error: unknown) =>
+      console.error("[Think] Stopping every chat failed", error)
+    );
   }
 
   /**

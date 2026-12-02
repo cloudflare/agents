@@ -139,6 +139,7 @@ type ThinkSubmissionTestStub = {
     readonly inlineDrainCalls: number;
     readonly submission: SubmitMessagesResult;
   }>;
+  cancelSynchronouslyForTest(requestId: string): Promise<boolean>;
   testRunTurnSubmitMessage(
     id: string,
     text: string,
@@ -2748,6 +2749,28 @@ describe("Think durable submissions", () => {
       "assistant"
     ]);
   }, 30_000);
+
+  it("stops a running turn through cancelAllChats called without awaiting, as on think 0.24.0", async () => {
+    const agent = await freshAgent();
+    await agent.setDelayedChunkResponse(["a ", "b ", "c ", "d "], 50);
+    await agent.holdChunksAfterForTest(1);
+    onTestFinished(() => agent.releaseChunksForTest());
+    await agent.testSubmitMessages("stop me", {
+      submissionId: "sub-cancel-sync"
+    });
+    await chunkStreamHeld(agent);
+
+    // Both calls return nothing: there is no promise to await.
+    expect(await agent.cancelSynchronouslyForTest("no-such-request")).toBe(
+      true
+    );
+    await agent.releaseChunksForTest();
+    expect(
+      await agent.waitForSubmissionForTest("sub-cancel-sync", {
+        timeoutMs: 10_000
+      })
+    ).toMatchObject({ status: "aborted" });
+  });
 
   it("reports what cancelSubmission did", async () => {
     const agent = await freshAgent();
