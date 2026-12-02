@@ -6,7 +6,7 @@
  * Checked by the typecheck script, not vitest.
  */
 
-import { Think } from "../harness/think";
+import { Think } from "../think";
 
 declare const agent: Think<Cloudflare.Env>;
 
