@@ -1543,5 +1543,14 @@
       "file": "think-session.test.ts",
       "test": "Think — onChatRecovery > keeps a server tool's settled result and the streamed text when the turn is given up after a reset (#1631)"
     }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — onChatRecovery > does not continue a reply again when the recovery callback is delivered again after a reset cut its turn off",
+    "reason": "seeds the class's recovery incident with its delivery counters (`seedIncidentForTest`: `scheduleCount`, `startedDelivery`), calls the class's continue callback by hand (`runChatRecoveryContinueForTestWith`) and reads the incident back. The successor makes the second delivery as a deployment does: a slow reply is cut by a reset, and its recovery is cut by a second reset while it streams, so the recovery's step runs again; the reply is continued once per reset (two attempts, one completion), one reply is stored, and the final answer is in it once",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — onChatRecovery > continues a reply once per reset when a second reset cuts its recovery off, and stores one reply"
+    }
   }
 ]

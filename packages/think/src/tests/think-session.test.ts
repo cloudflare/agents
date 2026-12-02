@@ -1,7 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { UIMessage } from "ai";
 import { subscribe } from "agents/observability";
 import { Think } from "../think";
@@ -4371,7 +4371,9 @@ describe("Think — saveMessages with external AbortSignal", () => {
     expect(await agent.getCapturedOptions()).toEqual([]);
     expect(await agent.getStoredMessages()).toEqual([]);
     expect(await agent.getResponseLog()).toEqual([]);
-    expect(await agent.getAbortControllerCount()).toBe(0);
+    // The controller registry is the Think class's; the harness-backed
+    // Think has none to leak, and its fixture says so instead of answering.
+    if (classThink) expect(await agent.getAbortControllerCount()).toBe(0);
   });
 
   // Public successors of the two tests below: a real failed turn, then a
@@ -4538,7 +4540,9 @@ describe("Think — saveMessages with external AbortSignal", () => {
     expect(messages.filter((message) => message.role === "user")).toHaveLength(
       1
     );
-    expect(await agent.getAbortControllerCount()).toBe(0);
+    // The controller registry is the Think class's; the harness-backed
+    // Think has none to leak, and its fixture says so instead of answering.
+    if (classThink) expect(await agent.getAbortControllerCount()).toBe(0);
   });
 
   it("a turn whose reply finished is completed when a clear lands while onChatResponse runs", async () => {
@@ -4608,8 +4612,9 @@ describe("Think — saveMessages with external AbortSignal", () => {
     expect(result.status).toBe("completed");
 
     // Registry is empty after a clean completion.
-    const count = await agent.getAbortControllerCount();
-    expect(count).toBe(0);
+    // The controller registry is the Think class's; the harness-backed
+    // Think has none to leak, and its fixture says so instead of answering.
+    if (classThink) expect(await agent.getAbortControllerCount()).toBe(0);
   });
 
   it("public abortAllRequests() cancels a programmatic turn the same way", async () => {
@@ -4633,8 +4638,9 @@ describe("Think — saveMessages with external AbortSignal", () => {
     const mid = await agent.testSaveMessagesAbortMidStream("Mid abort", 1);
     expect(mid.result.status).toBe("aborted");
 
-    const count = await agent.getAbortControllerCount();
-    expect(count).toBe(0);
+    // The controller registry is the Think class's; the harness-backed
+    // Think has none to leak, and its fixture says so instead of answering.
+    if (classThink) expect(await agent.getAbortControllerCount()).toBe(0);
   });
 
   it("subsequent saveMessages calls succeed after an aborted turn", async () => {
@@ -5109,6 +5115,11 @@ describe("Think — chatRecovery", () => {
         // The turn is older than the window by the time the isolate resets:
         // a submission cut off MID-turn would not be recovered any more, but
         // this one's reply is stored.
+        // The window is the class's static: put it back however the test
+        // ends, or it stays 30 ms for the rest of this worker.
+        onTestFinished(async () => {
+          await (await agent()).keepSubmissionStaleWindowForTest(null);
+        });
         await (await agent()).keepSubmissionStaleWindowForTest(staleMs);
         await vi.waitFor(
           () => expect(Date.now() - started).toBeGreaterThan(staleMs * 3),
@@ -5136,9 +5147,6 @@ describe("Think — chatRecovery", () => {
         { timeout: 15_000, interval: 50 }
       );
       expect(await (await agent()).getMessages()).toEqual(stored);
-      if (staleMs !== null) {
-        await (await agent()).keepSubmissionStaleWindowForTest(null);
-      }
     },
     40_000
   );
@@ -5721,6 +5729,118 @@ describe("Think — onChatRecovery", () => {
       status: "exhausted"
     });
   });
+
+  // Public successor of the test below: the recovery of one cut-off turn
+  // is itself cut off, so its step runs again after the second reset.
+  it("continues a reply once per reset when a second reset cuts its recovery off, and stores one reply", async () => {
+    const room = `recovery-cut-again-${crypto.randomUUID()}`;
+    type Agent = {
+      keepAcrossResetsForTest(options: {
+        chunks: string[];
+        delayMs: number;
+        config: { maxAttempts?: number };
+      }): Promise<void>;
+      resetIsolateForTest(): Promise<void>;
+      getMessages(): Promise<UIMessage[]>;
+      stableWithinForTest(timeout: number): Promise<boolean>;
+    };
+    const agent = async () =>
+      (await getAgentByName(env.ThinkTestAgent, room)) as unknown as Agent;
+    await (
+      await agent()
+    ).keepAcrossResetsForTest({
+      chunks: Array.from({ length: 8 }, (_, k) => `c${k} `),
+      delayMs: 150,
+      config: { maxAttempts: 10 }
+    });
+    const events: string[] = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.name === room && event.type.startsWith("chat:recovery:")) {
+        events.push(event.type);
+      }
+    });
+    const count = (type: string) =>
+      events.filter((event) => event === type).length;
+    try {
+      for (let cut = 0; cut < 2; cut++) {
+        const ws = await connectThinkTestAgentWS(room);
+        let deltas = 0;
+        ws.addEventListener("message", (event) => {
+          const frame = JSON.parse(String(event.data)) as {
+            type?: string;
+            id?: string;
+            body?: string;
+            replay?: boolean;
+          };
+          if (frame.type === "cf_agent_stream_resuming") {
+            ws.send(
+              JSON.stringify({
+                type: "cf_agent_stream_resume_ack",
+                id: frame.id
+              })
+            );
+          }
+          if (frame.body?.includes('"text-delta"') && frame.replay !== true) {
+            deltas++;
+          }
+        });
+        if (cut === 0) {
+          ws.send(
+            JSON.stringify({
+              type: "cf_agent_use_chat_request",
+              id: crypto.randomUUID(),
+              init: {
+                method: "POST",
+                body: JSON.stringify({
+                  messages: [
+                    {
+                      id: crypto.randomUUID(),
+                      role: "user",
+                      parts: [{ type: "text", text: "count" }]
+                    }
+                  ]
+                })
+              }
+            })
+          );
+        } else {
+          ws.send(JSON.stringify({ type: "cf_agent_stream_resume_request" }));
+        }
+        // The reply, then its recovery, streams live; a reset cuts each.
+        await vi.waitFor(() => expect(deltas).toBeGreaterThanOrEqual(2), {
+          timeout: 20_000,
+          interval: 20
+        });
+        await (await agent()).resetIsolateForTest().catch(() => undefined);
+        ws.close();
+      }
+
+      await vi.waitFor(() => expect(count("chat:recovery:completed")).toBe(1), {
+        timeout: 30_000,
+        interval: 100
+      });
+      expect(await (await agent()).stableWithinForTest(5_000)).toBe(true);
+      // Two resets, two attempts: the second reset's rerun of the recovery
+      // did not continue the reply a further time, and nothing gave up.
+      expect(count("chat:recovery:attempt")).toBe(2);
+      expect(count("chat:recovery:completed")).toBe(1);
+      expect(count("chat:recovery:exhausted")).toBe(0);
+      // One reply, finished: the last attempt's whole answer ends it.
+      const replies = (await (await agent()).getMessages()).filter(
+        (message) => message.role === "assistant"
+      );
+      expect(replies).toHaveLength(1);
+      const text = replies[0].parts
+        .filter((part) => part.type === "text")
+        .map((part) => (part as { text: string }).text)
+        .join("");
+      expect(text.endsWith("c0 c1 c2 c3 c4 c5 c6 c7 ")).toBe(true);
+      // That answer is there once: no second continuation wrote it again.
+      expect(text.split("c7 ").length - 1).toBe(1);
+    } finally {
+      unsubscribe();
+    }
+  }, 90_000);
 
   it("does not continue a reply again when the recovery callback is delivered again after a reset cut its turn off", async () => {
     const agent = await freshRecoveryAgent("recovery-redelivered");

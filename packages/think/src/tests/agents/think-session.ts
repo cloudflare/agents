@@ -548,8 +548,23 @@ function isHarnessBackedForTest(agent: Think): boolean {
   return !("_turnQueue" in agent);
 }
 
+/**
+ * A fixture that reads or drives state only the Think class keeps says so
+ * on the harness-backed Think (`pnpm test:harness`), where an answer would
+ * be made up: a test that needs it fails there, loudly.
+ *
+ * @throws On the harness-backed Think.
+ */
+function classStateOnlyForTest(agent: Think, helper: string): void {
+  if (!isHarnessBackedForTest(agent)) return;
+  throw new Error(
+    `${helper}: reads state only the Think class keeps; the harness-backed Think has none to read`
+  );
+}
+
 function trackTurnAttemptReasons(agent: Think): void {
-  if (turnAttemptReasons.has(agent) || isHarnessBackedForTest(agent)) return;
+  if (turnAttemptReasons.has(agent)) return;
+  classStateOnlyForTest(agent, "trackTurnAttemptReasons");
   const reasons: string[] = [];
   turnAttemptReasons.set(agent, reasons);
   const engine = (
@@ -603,7 +618,8 @@ const heldAttempts = new WeakMap<
  * can look at it.
  */
 function holdTurnAttemptsForTest(agent: Think): void {
-  if (heldAttempts.has(agent) || isHarnessBackedForTest(agent)) return;
+  if (heldAttempts.has(agent)) return;
+  classStateOnlyForTest(agent, "holdTurnAttemptsForTest");
   const held: Array<{ callback: string; delaySeconds: number }> = [];
   heldAttempts.set(agent, held);
   const engine = (
@@ -16072,6 +16088,8 @@ export class ThinkProgrammaticTestAgent extends Think {
   }
 
   async getStreamStartContinuationsForTest(): Promise<boolean[]> {
+    // Recorded by the constructor's wrap of the class's reply streams.
+    classStateOnlyForTest(this, "getStreamStartContinuationsForTest");
     return this._streamStartContinuations;
   }
 
@@ -16344,12 +16362,10 @@ export class ThinkProgrammaticTestAgent extends Think {
    * non-zero between tests means a controller leaked.
    */
   async getAbortControllerCount(): Promise<number> {
-    const turns = (this as unknown as { _turns?: { aborts: { size: number } } })
-      ._turns;
-    // The harness-backed Think (`pnpm test:harness`) keeps no controller
-    // registry: what would leak is a turn still running.
-    if (!turns) return this.activeTurn === undefined ? 0 : 1;
-    return turns.aborts.size;
+    // The registry is the Think class's: the harness-backed Think has none.
+    classStateOnlyForTest(this, "getAbortControllerCount");
+    return (this as unknown as { _turns: { aborts: { size: number } } })._turns
+      .aborts.size;
   }
 
   async getStoredMessages(): Promise<UIMessage[]> {
@@ -17378,6 +17394,7 @@ export class ThinkRecoveryTestAgent extends Think {
   }
 
   async getChatRecoveryIncidentsForTest(): Promise<unknown[]> {
+    classStateOnlyForTest(this, "getChatRecoveryIncidentsForTest");
     const entries = await this.ctx.storage.list({
       prefix: "cf:chat-recovery:incident:"
     });
@@ -17853,6 +17870,7 @@ export class ThinkRecoveryTestAgent extends Think {
     interruptedAttempts?: number;
     replyRemoved?: boolean;
   }): Promise<void> {
+    classStateOnlyForTest(this, "seedIncidentForTest");
     await this.ctx.storage.put(
       `cf:chat-recovery:incident:${encodeURIComponent(incident.incidentId)}`,
       incident
@@ -19360,6 +19378,7 @@ export class ThinkRecoveryTestAgent extends Think {
   async runChatRecoveryContinueForTestWith(
     data: Record<string, unknown>
   ): Promise<void> {
+    classStateOnlyForTest(this, "runChatRecoveryContinueForTestWith");
     await (
       this as unknown as {
         _chatRecoveryContinue(d: unknown): Promise<void>;
