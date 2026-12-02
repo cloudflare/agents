@@ -234,7 +234,7 @@ export class MyAgent extends Think<Env> {
     /* ... */
   }
 
-  getScheduledTasks() {
+  getScheduledTasks(): ThinkScheduledTasks {
     return {
       dailyReport: {
         schedule: "every day at 09:00",
@@ -394,7 +394,7 @@ Every turn entry path is wrapped in `runFiber`: WebSocket chat, sub-agent `chat(
 When an interrupted chat fiber is detected after DO restart, or when the stream-stall watchdog (`chatStreamStallTimeoutMs`) aborts a live turn, Think calls the `onChatRecovery` hook:
 
 ```typescript
-onChatRecovery(ctx: ChatRecoveryContext): ChatRecoveryOptions | void
+onChatRecovery(ctx: ChatRecoveryContext): Promise<ChatRecoveryOptions | void>
 ```
 
 ### ChatRecoveryContext
@@ -430,7 +430,7 @@ export class MyAgent extends Think<Env> {
     /* ... */
   }
 
-  onChatRecovery(ctx: ChatRecoveryContext) {
+  async onChatRecovery(ctx: ChatRecoveryContext) {
     console.log(
       `Recovering turn ${ctx.requestId}, partial: ${ctx.partialText.length} chars`
     );
@@ -447,7 +447,7 @@ With `persist: true`, the partial message is saved. With `continue: true`, Think
 For pre-stream interruptions, where `ctx.streamId === ""` and `ctx.partialText === ""` but the latest persisted message is still the unanswered user message, Think retries that turn automatically unless `continue` is `false`.
 
 ```typescript
-onChatRecovery(ctx: ChatRecoveryContext): ChatRecoveryOptions {
+async onChatRecovery(ctx: ChatRecoveryContext): Promise<ChatRecoveryOptions> {
   if (!ctx.streamId && !ctx.partialText) {
     console.log("Recovering a pre-stream interruption");
   }
@@ -458,7 +458,7 @@ onChatRecovery(ctx: ChatRecoveryContext): ChatRecoveryOptions {
 To suppress continuation for turns that have been orphaned too long to safely replay, gate on `ctx.createdAt`:
 
 ```typescript
-onChatRecovery(ctx: ChatRecoveryContext): ChatRecoveryOptions {
+async onChatRecovery(ctx: ChatRecoveryContext): Promise<ChatRecoveryOptions> {
   if (Date.now() - ctx.createdAt > 2 * 60 * 1000) {
     return { continue: false };
   }

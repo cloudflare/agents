@@ -75,7 +75,8 @@ sub-agent management, `onBeforeSubAgent`, `addMcpServer()`, `setState()`, and
 
 ```typescript
 import { callable } from "agents";
-import { Think, Workspace } from "@cloudflare/think";
+import { Think } from "@cloudflare/think";
+import { Workspace } from "@cloudflare/computer";
 import { nanoid } from "nanoid";
 import { MyAssistant } from "./agents/my-assistant/agent";
 

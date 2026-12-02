@@ -190,7 +190,7 @@ Use `getScheduledTasks()` for recurring prompt submissions or deterministic
 scheduled handlers:
 
 ```typescript
-getScheduledTasks() {
+getScheduledTasks(): ThinkScheduledTasks {
   return {
     dailySummary: {
       schedule: "every day at 09:00",

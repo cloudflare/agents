@@ -683,7 +683,7 @@ onStepFinish(ctx: StepContext) {
   console.log(
     `Step ${ctx.stepNumber} (${ctx.finishReason}): ` +
     `${ctx.usage.inputTokens}in/${ctx.usage.outputTokens}out, ` +
-    `${ctx.usage.cachedInputTokens ?? 0} cached`
+    `${ctx.usage.inputTokenDetails?.cacheReadTokens ?? 0} cached`
   );
 }
 ```
@@ -696,7 +696,9 @@ onStepFinish(ctx: StepContext) {
     this.env.LOGS.writeDataPoint({ blobs: ["reasoning", ctx.reasoningText] });
   }
   for (const source of ctx.sources) {
-    this.env.LOGS.writeDataPoint({ blobs: ["source", source.url ?? ""] });
+    // A source is a URL or a document; only the first has `url`.
+    if (source.sourceType !== "url") continue;
+    this.env.LOGS.writeDataPoint({ blobs: ["source", source.url] });
   }
 }
 ```
