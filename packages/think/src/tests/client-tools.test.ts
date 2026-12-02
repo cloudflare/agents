@@ -7295,6 +7295,14 @@ describe("Think — messageConcurrency", () => {
     const messages = (await agent.getMessages()) as UIMessage[];
     const userMessages = messages.filter((m: UIMessage) => m.role === "user");
     expect(userMessages.length).toBe(3);
+    // Two turns ran: the first, and the newest of the two that overlapped it.
+    // The superseded one is stored and never answered.
+    expect(
+      ((await agent.getResponseLog()) as ChatResponseResult[]).length
+    ).toBe(2);
+    expect(
+      messages.filter((m: UIMessage) => m.role === "assistant")
+    ).toHaveLength(2);
 
     await closeWS(ws);
   });
@@ -7690,6 +7698,13 @@ describe("Think — messageConcurrency", () => {
     const messages = (await agent.getMessages()) as UIMessage[];
     const userMessages = messages.filter((m: UIMessage) => m.role === "user");
     expect(userMessages.length).toBe(3);
+    // Two turns ran: the first, and ONE for the two that overlapped it.
+    expect(
+      ((await agent.getResponseLog()) as ChatResponseResult[]).length
+    ).toBe(2);
+    expect(
+      messages.filter((m: UIMessage) => m.role === "assistant")
+    ).toHaveLength(2);
 
     await closeWS(ws);
   });
@@ -7713,11 +7728,12 @@ describe("Think — messageConcurrency", () => {
     const done1 = waitForDoneId(ws, request1, 10000);
     await waitForActiveTurn(agent);
     sendChatRequest(ws, [makeUserMessage("Second")]);
+    sendChatRequest(ws, [makeUserMessage("Third")]);
     await waitUntil(
       async () =>
         (await agent.receivedMessageCountForTest(
           "cf_agent_use_chat_request"
-        )) >= 2,
+        )) >= 3,
       5000,
       10
     );
@@ -7729,7 +7745,12 @@ describe("Think — messageConcurrency", () => {
 
     const messages = (await agent.getMessages()) as UIMessage[];
     const userMessages = messages.filter((m: UIMessage) => m.role === "user");
-    expect(userMessages.length).toBe(2);
+    expect(userMessages.length).toBe(3);
+    // Trailing-edge latest: after the quiet window one turn runs for the two
+    // that overlapped the first, so two turns in all.
+    expect(
+      ((await agent.getResponseLog()) as ChatResponseResult[]).length
+    ).toBe(2);
 
     await closeWS(ws);
   });
@@ -7851,6 +7872,8 @@ describe("Think — messageConcurrency", () => {
     await settled(agent);
 
     const log = (await agent.getResponseLog()) as ChatResponseResult[];
+    // The first turn and the newest overlapping one; none for the superseded.
+    expect(log).toHaveLength(2);
     expect(log.every((r: ChatResponseResult) => r.status === "completed")).toBe(
       true
     );
