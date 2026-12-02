@@ -59,7 +59,7 @@ export class ThinkProgressChild extends Think {
     if (this.ctx.storage.kv.get("test:long-reply")) {
       this.replyStarted.resolve();
       return createDelayedMultiChunkMockModel(
-        Array.from({ length: 20 }, (_, k) => `w${k} `),
+        Array.from({ length: 40 }, (_, k) => `w${k} `),
         250
       );
     }
@@ -255,7 +255,12 @@ export class ThinkProgressChild extends Think {
     this.reportsPublished.resolve();
   }
 
-  /** Its replies stream for long (20 chunks, 250 ms apart), across resets. */
+  /**
+   * Its replies stream for long (40 chunks, 250 ms apart: 10 s), across
+   * resets. Long enough for a parent to be reset more often than its
+   * recovery budget on a slow machine: a reset, the restart and the rerun
+   * can take seconds each.
+   */
   async streamForLongForTest(): Promise<void> {
     this.ctx.storage.kv.put("test:long-reply", true);
   }
