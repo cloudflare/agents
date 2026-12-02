@@ -234,14 +234,9 @@ describe.each(places)("Think — a tab that reconnects, $where", (place) => {
           .filter((id) => id !== "req-mid")
       ).toEqual([]);
       // The tab is told the end once: none has followed by the time the
-      // agent has answered one more request of its own.
-      const told = second.frames.length;
-      second.send({ type: RESUME_REQUEST });
-      await second.next(
-        (frame) =>
-          second.frames.indexOf(frame) >= told &&
-          frame.type === "cf_agent_stream_resume_none"
-      );
+      // agent has ended one more request of the tab's own, named by its id.
+      ask(second, "req-after-mid", "and again");
+      await second.next(ended("req-after-mid"));
       expect(second.frames.filter(ended("req-mid"))).toHaveLength(1);
       await first.next(ended("req-mid"));
       await first.close();
@@ -281,18 +276,26 @@ describe.each(places)("Think — a tab that reconnects, $where", (place) => {
       (frame) => frame.type === "cf_agent_chat_messages"
     );
     expect(JSON.stringify(lists.at(-1))).toContain("one two three");
+    // An offered tab is held back from the live stream until it takes the
+    // offer up: none of the reply's chunks reached it after the offer.
+    expect(
+      between.filter(
+        (frame) => frame.type === CHAT_RESPONSE && frame.id === "req-late"
+      )
+    ).toEqual([]);
     // And its late acknowledgement replays nothing: the request has ended
-    // for this tab. One more request of its own is answered after it.
+    // for this tab. One more request of its own, named by its id, has ended
+    // by the time this is read, so the acknowledgement was handled.
     const told = second.frames.length;
     second.send({ type: RESUME_ACK, id: "req-late" });
-    second.send({ type: RESUME_REQUEST });
-    await second.next(
-      (frame) =>
-        second.frames.indexOf(frame) >= told &&
-        frame.type === "cf_agent_stream_resume_none"
-    );
+    ask(second, "req-after-late", "and again");
+    await second.next(ended("req-after-late"));
     expect(
-      second.frames.slice(told).filter((frame) => frame.type === CHAT_RESPONSE)
+      second.frames
+        .slice(told)
+        .filter(
+          (frame) => frame.type === CHAT_RESPONSE && frame.id === "req-late"
+        )
     ).toEqual([]);
     // So the tab was told the end exactly once.
     expect(second.frames.filter(ended("req-late"))).toHaveLength(1);
