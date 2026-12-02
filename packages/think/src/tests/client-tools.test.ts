@@ -3,7 +3,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getAgentByName } from "agents";
 import { subscribe } from "agents/observability";
 import type { UIMessage } from "ai";
-import { Think, type ChatResponseResult } from "../think";
+import type { ChatResponseResult } from "../think";
 
 const MSG_CHAT_REQUEST = "cf_agent_use_chat_request";
 const MSG_CHAT_RESPONSE = "cf_agent_use_chat_response";
@@ -4398,21 +4398,6 @@ describe("Think — chained client tools across continuations (#2443)", () => {
     );
     await waitForIdle(agent);
     return ws;
-  }
-
-  // A fast client tool answers `tc-chain-2` while the continuation that
-  // called it still streams, and the coalesce timer fires only after that
-  // turn has settled: the ordering that stalled the chat.
-  async function answerMidStreamThenSettle(agent: ChainAgent, ws: WebSocket) {
-    await waitUntil(() => agent.isChainedStreamHeldForTest(), 8000);
-    await agent.holdCoalesceTimerForTest();
-    sendToolResult(ws, "tc-chain-2", "step two");
-    await waitUntil(
-      async () => (await agent.getContinuationSlotsForTest()).pending
-    );
-    await agent.releaseChainedStreamForTest();
-    await waitForIdle(agent);
-    await agent.releaseCoalesceTimerForTest();
   }
 
   async function expectOneContinuationPerStep(agent: ChainAgent) {
