@@ -15,6 +15,7 @@
 import { jsonSchema, type ModelMessage, type Tool, type ToolSet } from "ai";
 import type { ThinkSessionId } from "../types";
 import { RESOLVES_TO_STREAM } from "../tools";
+import { thrownOf } from "./thrown";
 import type {
   Drafts,
   ExtensionHandle,
@@ -323,7 +324,11 @@ function execute<M extends HookMap>(
         wake = undefined;
       }
       const outcome = await done;
-      if (!outcome.ok) throw new Error(outcome.errorText);
+      if (!outcome.ok) {
+        // What the tool threw, when the runtime could hand it over.
+        const thrown = thrownOf(outcome);
+        throw thrown instanceof Error ? thrown : new Error(outcome.errorText);
+      }
       // A streaming tool's last output was its result, already yielded.
       if (!streamed) yield outcome.output;
     } finally {

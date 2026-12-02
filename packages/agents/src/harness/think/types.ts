@@ -415,6 +415,12 @@ export type ThinkToolCallContext = ThinkHookContext & {
   readonly input: unknown;
   /** Runs of this call so far, counting this one. */
   readonly attempt: number;
+  /** @internal The model call that made it, counted from the turn's first. */
+  readonly step?: number;
+  /** @internal The messages the tool's `execute` is given. */
+  readonly messages?: readonly ModelMessage[];
+  /** @internal Aborted when the turn is stopped. */
+  readonly signal?: AbortSignal;
 };
 
 /**
@@ -438,7 +444,15 @@ export type ThinkToolCallDecision =
 export type ThinkToolCallResultContext = ThinkToolCallContext &
   (
     | { readonly ok: true; readonly output: unknown }
-    | { readonly ok: false; readonly errorText: string }
+    | {
+        readonly ok: false;
+        readonly errorText: string;
+        /**
+         * @internal What `execute` threw, in the isolate that ran it. The
+         * stored outcome is `errorText`.
+         */
+        readonly error?: unknown;
+      }
   );
 
 /** Context for `onStepFinish`. @experimental */
@@ -449,6 +463,8 @@ export type ThinkStepFinishContext = ThinkHookContext & {
   readonly finishReason: string | undefined;
   /** @internal The model call's token usage, when the provider gave it. */
   readonly usage?: LanguageModelUsage;
+  /** @internal The AI SDK's own record of the model call's one step. */
+  readonly record?: unknown;
 };
 
 /** Context for `onChunk`. @experimental */

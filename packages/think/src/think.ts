@@ -1650,12 +1650,20 @@ export class Think<
           });
           const modelInput = kept ? kept.input : result.input;
           this.#modelInputs.delete(result.toolCallId);
+          // What `execute` threw, in the isolate that ran it; a failure
+          // read back after a restart has its text only.
+          const error = result.ok
+            ? undefined
+            : "error" in result
+              ? result.error
+              : result.errorText;
           return this.afterToolCall({
+            type: "tool-call",
             toolName: result.toolName,
             toolCallId: result.toolCallId,
             input: modelInput,
-            stepNumber: 0,
-            messages: [],
+            stepNumber: result.step,
+            messages: result.messages ?? [],
             requestId: result.operationId,
             toolExecutionMs,
             durationMs: toolExecutionMs,
@@ -1666,9 +1674,9 @@ export class Think<
                   output: result.output
                 }
               : {
-                  toolOutput: { type: "tool-error", error: result.errorText },
+                  toolOutput: { type: "tool-error", error },
                   success: false,
-                  error: result.errorText
+                  error
                 })
           } as unknown as ToolCallResultContext);
         },
@@ -1677,14 +1685,22 @@ export class Think<
           finishReason,
           operationId,
           step,
-          usage
+          usage,
+          record
         }) => {
           await this.#chunkHooks;
           // The step before this one ran its tools since: its results are
           // in this message now.
           await this.#endStep(operationId, message);
           const segment = stepSegments(message);
-          const ended = { operationId, step, finishReason, segment, usage };
+          const ended = {
+            operationId,
+            step,
+            finishReason,
+            segment,
+            usage,
+            record
+          };
           await this.#stepEndedForStop(operationId, step, message, segment, {
             ...(usage && { usage }),
             ...(finishReason !== undefined && { finishReason })
@@ -4736,9 +4752,27 @@ export class Think<
       ...result
       // SAFETY: the fields a step snapshot reads are all here.
     } as unknown as StepContext);
+    const record =
+      typeof step.record === "object" && step.record !== null
+        ? (step.record as {
+            readonly sources?: unknown;
+            readonly files?: unknown;
+            readonly reasoning?: unknown;
+          })
+        : undefined;
     await this.onStepEnd({
-      ...result,
+      // The AI SDK's step record (sources, files, provider metadata, the
+      // response), under what the reply holds for the step: its tool
+      // results are in the reply, since the harness runs the tools.
       response: { messages: [] },
+      ...(typeof step.record === "object" && step.record),
+      // The record's own getters, which a spread does not copy.
+      ...(record && {
+        sources: record.sources,
+        files: record.files,
+        reasoning: record.reasoning
+      }),
+      ...result,
       finishReason: step.finishReason,
       ...(step.usage && { usage: step.usage }),
       message,
@@ -7229,6 +7263,9 @@ export class Think<
     readonly toolCallId: string;
     readonly toolName: string;
     readonly input: unknown;
+    readonly step?: number;
+    readonly messages?: readonly ModelMessage[];
+    readonly signal?: AbortSignal;
   }): Promise<ThinkToolCallDecision | void> {
     // `afterToolCall` sees the input the model gave, as in Think, even when
     // the call runs with one `beforeToolCall` substituted.
@@ -7241,11 +7278,15 @@ export class Think<
     let decision: ToolCallDecision | void;
     try {
       decision = await this.beforeToolCall({
+        type: "tool-call",
         toolName: call.toolName,
         toolCallId: call.toolCallId,
         input: call.input,
-        stepNumber: 0,
-        messages: [],
+        // As the AI SDK's tool-call event in Think: the step the call was
+        // made in, the messages its `execute` gets, the turn's stop.
+        stepNumber: call.step,
+        messages: call.messages ?? [],
+        abortSignal: call.signal,
         requestId: call.operationId
       } as unknown as ToolCallContext);
     } catch (error) {
@@ -8527,6 +8568,8 @@ type OpenStep = {
   readonly segment: number;
   /** The step's token usage, when the provider gave it. */
   readonly usage?: LanguageModelUsage;
+  /** The AI SDK's record of the step's model call. */
+  readonly record?: unknown;
 };
 
 /**

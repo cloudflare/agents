@@ -4149,7 +4149,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             message: reply,
             finishReason:
               finish.type === "finish" ? finish.finishReason : undefined,
-            usage: await model.usage()
+            usage: await model.usage(),
+            record: await model.record()
           });
           if (parsed && "error" in parsed) {
             throw new ModelCallError("fail", parsed.error);
@@ -4532,6 +4533,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     readonly error: () => unknown;
     /** The call's token usage, once its stream ended. */
     readonly usage: () => Promise<LanguageModelUsage | undefined>;
+    /** The AI SDK's record of the call's one step, once its stream ended. */
+    readonly record: () => Promise<unknown>;
     /** The call's parsed structured output, when `output` asked for one. */
     readonly output?: () => Promise<unknown>;
   }> {
@@ -4715,6 +4718,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         Promise.resolve(result.usage).then(
           (usage) => usage,
           () => undefined
+        ),
+      // A failed call may have none either.
+      record: () =>
+        Promise.resolve(result.steps).then(
+          (steps) => steps.at(-1),
+          () => undefined
         )
     };
   }
@@ -4839,13 +4848,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             return { ok: false, errorText: INTERRUPTED_TOOL_ERROR };
           }
           let runInput = input;
+          // What the hooks are told of the call beside its input.
+          const around = {
+            // The reply's steps are counted from 1: the hooks' from 0.
+            step: Math.max(0, stepIndex - 1),
+            messages,
+            signal
+          };
+          const thrown: { error?: unknown } = {};
           const decision = await this.#extensions.hook("beforeToolCall", {
             session,
             operationId,
             toolCallId,
             toolName,
             input,
-            attempt
+            attempt,
+            ...around
           });
           let outcome: ToolOutcome;
           if (decision?.action === "block") {
@@ -4869,6 +4887,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   scope.parking.signal
                 ]),
                 onPreliminary: () => {},
+                onThrown: (error) => {
+                  thrown.error = error;
+                },
                 invoke: this.#invoker(
                   turn,
                   stepIndex,
@@ -4889,7 +4910,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             toolName,
             input: runInput,
             attempt,
-            ...outcome
+            ...around,
+            ...outcome,
+            ...thrown
           });
           // Kept here, in the same turn of the event loop as the check
           // below, so a park's snapshot has it or its edit follows the park.
@@ -5184,6 +5207,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // Each call's result is streamed as it finishes, so a reset after one
     // of several leaves the finished ones in the reply.
     const finished: { toolCallId: string; outcome: ToolOutcome }[] = [];
+    // What the tool hooks are told of a call beside its input, and what a
+    // tool's `execute` threw in this isolate (its outcome keeps the text).
+    const around = {
+      // The reply's steps are counted from 1: the hooks' from 0.
+      step: Math.max(0, stepIndex - 1),
+      messages: modelMessages,
+      signal: stopAsToolsSeeIt(signal)
+    };
+    const thrown = new Map<string, unknown>();
     /** Preliminary outputs the running tools reported, not yet streamed. */
     const interim: UIMessageChunk[] = [];
     // Calls that parked for an approval inside them.
@@ -5250,7 +5282,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 toolCallId,
                 toolName,
                 input,
-                attempt
+                attempt,
+                ...around
               });
               if (decision?.action === "block") {
                 return {
@@ -5302,6 +5335,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   toolCallId,
                   messages: modelMessages,
                   abortSignal: toolSignal,
+                  onThrown: (error) => thrown.set(toolCallId, error),
                   invoke: this.#invoker(
                     turn,
                     stepIndex,
@@ -5407,7 +5441,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // The step kept the input only when a hook changed it.
             input: "input" in recorded ? recorded.input : part.input,
             attempt: recorded.attempt ?? 1,
-            ...recorded.outcome
+            ...around,
+            ...recorded.outcome,
+            ...(thrown.has(toolCallId) && { error: thrown.get(toolCallId) })
           });
           finished.push({ toolCallId, outcome: recorded.outcome });
         } finally {

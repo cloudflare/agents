@@ -352,6 +352,7 @@ export class LoopToolTestAgent extends Think {
         description: "Echo a message back",
         inputSchema: z.object({ message: z.string() }),
         execute: async ({ message }: { message: string }) => {
+          if (this._echoThrows) throw new TypeError("echo broke");
           this._toolCallIdentity.execute.push(
             this.activeTurn?.requestId ?? null
           );
@@ -463,15 +464,61 @@ export class LoopToolTestAgent extends Think {
 
   override maxSteps = 3;
 
+  private _echoThrows = false;
+
+  /** From now on the `echo` tool throws a `TypeError`. */
+  async echoThrowsForTest(): Promise<void> {
+    this._echoThrows = true;
+  }
+
+  /** What the hooks were handed beside the call itself, as plain data. */
+  private _hookShapes: {
+    before: Array<{
+      type: unknown;
+      stepNumber: unknown;
+      messageRoles: string[];
+      abortSignal: boolean;
+    }>;
+    after: Array<{
+      stepNumber: unknown;
+      messageRoles: string[];
+      error: string | null;
+    }>;
+    steps: Array<{
+      sources: boolean;
+      files: boolean;
+      warnings: boolean;
+      providerMetadata: boolean;
+      responseId: boolean;
+    }>;
+  } = { before: [], after: [], steps: [] };
+
+  async hookShapesForTest() {
+    return this._hookShapes;
+  }
+
   override onStepEnd(ctx: StepContext): void {
     this._stepLog.push({
       finishReason: ctx.finishReason,
       toolCallCount: ctx.toolCalls.length,
       toolResultCount: ctx.toolResults.length
     });
+    this._hookShapes.steps.push({
+      sources: Array.isArray(ctx.sources),
+      files: Array.isArray(ctx.files),
+      warnings: "warnings" in ctx,
+      providerMetadata: "providerMetadata" in ctx,
+      responseId: typeof ctx.response?.id === "string"
+    });
   }
 
   override beforeToolCall(ctx: ToolCallContext): ToolCallDecision | void {
+    this._hookShapes.before.push({
+      type: (ctx as { type?: unknown }).type,
+      stepNumber: ctx.stepNumber,
+      messageRoles: ctx.messages.map((message) => message.role),
+      abortSignal: ctx.abortSignal instanceof AbortSignal
+    });
     this._toolCallIdentity.beforeToolCall.push(ctx.requestId ?? null);
     this._beforeToolCallLog.push({
       toolName: ctx.toolName,
@@ -480,6 +527,15 @@ export class LoopToolTestAgent extends Think {
   }
 
   override afterToolCall(ctx: ToolCallResultContext): void {
+    this._hookShapes.after.push({
+      stepNumber: ctx.stepNumber,
+      messageRoles: ctx.messages.map((message) => message.role),
+      error: ctx.success
+        ? null
+        : ctx.error instanceof Error
+          ? `${ctx.error.name}: ${ctx.error.message}`
+          : `${typeof ctx.error}: ${String(ctx.error)}`
+    });
     this._toolCallIdentity.afterToolCall.push(ctx.requestId ?? null);
     this._afterToolCallLog.push({
       toolName: ctx.toolName,

@@ -564,6 +564,77 @@ describe("Think — onStepEnd hook", () => {
   });
 });
 
+// ── What the hooks are handed (docs/think/lifecycle-hooks.md) ───
+
+describe("Think — the hooks' contexts are the AI SDK's records", () => {
+  type Shapes = {
+    hookShapesForTest(): Promise<{
+      before: Array<{
+        type: unknown;
+        stepNumber: unknown;
+        messageRoles: string[];
+        abortSignal: boolean;
+      }>;
+      after: Array<{
+        stepNumber: unknown;
+        messageRoles: string[];
+        error: string | null;
+      }>;
+      steps: Array<{
+        sources: boolean;
+        files: boolean;
+        warnings: boolean;
+        providerMetadata: boolean;
+        responseId: boolean;
+      }>;
+    }>;
+    echoThrowsForTest(): Promise<void>;
+  };
+
+  it("beforeToolCall and afterToolCall get the call's step, the messages at tool execution time and the turn's abort signal", async () => {
+    const agent = await freshLoopToolAgent("hook-shape-tool");
+    await agent.testChat("Use echo");
+    const shapes = await (agent as unknown as Shapes).hookShapesForTest();
+    expect(shapes.before[0]).toEqual({
+      type: "tool-call",
+      stepNumber: 0,
+      // The request of the step that made the call.
+      messageRoles: ["user"],
+      abortSignal: true
+    });
+    expect(shapes.after[0]).toMatchObject({
+      stepNumber: 0,
+      messageRoles: ["user"],
+      error: null
+    });
+  });
+
+  it("afterToolCall's error is what execute threw, not its text", async () => {
+    const agent = await freshLoopToolAgent("hook-shape-error");
+    await (agent as unknown as Shapes).echoThrowsForTest();
+    await agent.testChat("Use echo");
+    const shapes = await (agent as unknown as Shapes).hookShapesForTest();
+    expect(shapes.after[0].error).toBe("TypeError: echo broke");
+  });
+
+  it("onStepEnd gets the whole step record: sources, files, warnings, provider metadata, the response", async () => {
+    const agent = await freshLoopToolAgent("hook-shape-step");
+    await agent.testChat("Use echo");
+    const shapes = await (agent as unknown as Shapes).hookShapesForTest();
+    expect(shapes.steps.length).toBeGreaterThan(0);
+    for (const step of shapes.steps) {
+      // `for (const source of ctx.sources)` is the docs' own example.
+      expect(step).toEqual({
+        sources: true,
+        files: true,
+        warnings: true,
+        providerMetadata: true,
+        responseId: true
+      });
+    }
+  });
+});
+
 // ── beforeToolCall / afterToolCall ──────────────────────────────
 
 describe("Think — tool-call hooks expose typed input/output", () => {
