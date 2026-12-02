@@ -1087,6 +1087,9 @@ describe("Think — auto-continuation", () => {
     const messages = (await agent.getMessages()) as UIMessage[];
     // Should still be 2 messages (user + original assistant)
     expect(messages).toHaveLength(2);
+    // One reply is one message on the harness-backed Think, so the count
+    // alone would not show a continuation: no continuation turn ran.
+    expect(await agent.continuationTurnCountForTest()).toBe(0);
 
     await closeWS(ws);
   });
@@ -2931,9 +2934,12 @@ describe("Think — auto-continuation", () => {
       })
     );
     await handled(agent, MSG_TOOL_RESULT);
+    // A continuation that started wrongly would be running or done by now.
+    await settled(agent);
 
     const log = (await agent.getResponseLog()) as ChatResponseResult[];
     expect(log.filter((entry) => entry.continuation).length).toBe(0);
+    expect(await agent.continuationTurnCountForTest()).toBe(0);
 
     await closeWS(ws);
   });
@@ -5769,7 +5775,10 @@ describe("Think — tool results with nothing to continue", () => {
       })
     );
     await handled(agent, MSG_TOOL_RESULT);
+    // A continuation that started wrongly would be running or done by now.
+    await settled(agent);
 
+    expect(await agent.continuationTurnCountForTest()).toBe(0);
     const messages = (await agent.getMessages()) as UIMessage[];
     expect(messages).toHaveLength(4);
     expect(messages[1].parts[0]).toMatchObject({ state: "output-available" });
@@ -6845,6 +6854,10 @@ describe("Think — custom body via WebSocket", () => {
     await settled(agent);
     const messages = (await agent.getMessages()) as UIMessage[];
     expect(messages.length).toBeGreaterThanOrEqual(2);
+    // The turn ran with the request's custom fields.
+    expect(await agent.getTurnBodiesForTest()).toEqual([
+      { model: "fast-model", temperature: 0.7 }
+    ]);
 
     await closeWS(ws);
   });
