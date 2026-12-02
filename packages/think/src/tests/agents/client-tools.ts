@@ -582,7 +582,8 @@ function createSequentialApprovalMockModel(): LanguageModel {
 function createSlowMockModel(
   delayMs: number,
   chunkCount: number,
-  hold?: () => Promise<void>
+  hold?: () => Promise<void>,
+  onPrompt?: (prompt: unknown[]) => void
 ): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -592,7 +593,8 @@ function createSlowMockModel(
     doGenerate() {
       throw new Error("doGenerate not implemented");
     },
-    doStream() {
+    doStream(options: Record<string, unknown>) {
+      onPrompt?.(options.prompt as unknown[]);
       let chunkIndex = 0;
       const stream = new ReadableStream({
         async start(controller) {
@@ -1237,7 +1239,11 @@ export class ThinkClientToolsAgent extends Think {
       return createSlowMockModel(
         this._slowDelayMs,
         this._slowChunkCount,
-        this._slowStreamHold ? () => this._slowStreamHold!.wait() : undefined
+        this._slowStreamHold ? () => this._slowStreamHold!.wait() : undefined,
+        (prompt) => {
+          this._slowPrompts.push(prompt);
+          this._slowCallTimes.push(Date.now());
+        }
       );
     if (this._useSlowClientToolStream) {
       // The call after the stalled one lets the abandoned stream end.
@@ -1333,6 +1339,19 @@ export class ThinkClientToolsAgent extends Think {
 
   async setTextOnlyMode(value: boolean): Promise<void> {
     this._useTextOnly = value;
+  }
+
+  private _slowPrompts: unknown[][] = [];
+  private _slowCallTimes: number[] = [];
+
+  /** When each slow-stream model call started (ms since the epoch). */
+  async getSlowModelCallTimesForTest(): Promise<number[]> {
+    return this._slowCallTimes;
+  }
+
+  /** Each slow-stream model call's prompt as role/text pairs, oldest first. */
+  async getSlowModelPromptTextsForTest(): Promise<PromptMessageForTest[][]> {
+    return this._slowPrompts.map((prompt) => prompt.map(promptMessageForTest));
   }
 
   /** The prompt of each text-only model call. */
