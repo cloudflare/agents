@@ -3509,6 +3509,20 @@ export class Think<
     return undefined;
   }
 
+  /** Publish a durable pause's decision (`action:pause:approved` / `rejected`). */
+  #emitPauseDecided(
+    type: "action:pause:approved" | "action:pause:rejected",
+    action: string,
+    executionId: string
+  ): void {
+    (
+      this._emit as unknown as (
+        type: string,
+        payload: Record<string, unknown>
+      ) => void
+    ).call(this, type, { action, executionId });
+  }
+
   /**
    * A released decision's verdict arrived: run the approved action (or
    * build the rejection), write its outcome into the paused tool call the
@@ -3624,6 +3638,15 @@ export class Think<
         throw new Error(`Decision "${runId}" waits for its action's claim`);
       }
       output = capErrorEnvelope(output);
+      // As on Think: said once the approved call has run (not for an action
+      // that is no longer registered, whose approval ran nothing).
+      if (tool?.execute) {
+        this.#emitPauseDecided(
+          "action:pause:approved",
+          input.action,
+          executionId
+        );
+      }
     } else {
       output = {
         status: "rejected",
@@ -3631,6 +3654,11 @@ export class Think<
         action: input.action,
         reason: verdict.reason ?? "Rejected by user"
       };
+      this.#emitPauseDecided(
+        "action:pause:rejected",
+        input.action,
+        executionId
+      );
     }
     // For the `approveExecution` / `rejectExecution` call that settled the
     // decision in this isolate: it returns the outcome, as Think does, also
