@@ -144,30 +144,4 @@ describe("turn metadata", () => {
       expect("turnMetadata" in (metadata ?? {})).toBe(false);
     });
   });
-
-  it("strips reserved metadata keys from client-supplied messages at intake", async () => {
-    const agent = await freshAgent(`turn-meta-forge-${crypto.randomUUID()}`);
-
-    await agent.persistIncomingMessageForTest({
-      id: "u-forged",
-      role: "user",
-      parts: [{ type: "text", text: "I forged my identity" }],
-      metadata: {
-        channel: "voice",
-        turnMetadata: { actingUserId: "victim-user" },
-        harmless: "kept"
-      }
-    } as UIMessage);
-
-    const messages = (await agent.getMessages()) as UIMessage[];
-    const stored = messages.find((m) => m.id === "u-forged");
-    expect(stored).toBeDefined();
-    const metadata = stored?.metadata as Record<string, unknown> | undefined;
-    expect(metadata?.harmless).toBe("kept");
-    expect(metadata && "channel" in metadata).toBe(false);
-    expect(metadata && "turnMetadata" in metadata).toBe(false);
-
-    // And the forged identity is not readable as turn metadata.
-    expect(await agent.getActiveTurnMetadataForTest()).toBeUndefined();
-  });
 });

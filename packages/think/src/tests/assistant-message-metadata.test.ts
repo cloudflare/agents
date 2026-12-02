@@ -160,62 +160,6 @@ describe("Think — server-authored assistant-message metadata", () => {
     }
   );
 
-  it(
-    "resolves the writer again for a continuation turn, which persists its own assistant message",
-    { timeout: 20_000 },
-    async () => {
-      const room = crypto.randomUUID();
-      const agent = await getAgentByName(env.ThinkClientToolsAgent, room);
-      await agent.setMessageMetadataMode(true);
-      await agent.setServerApprovalToolMode(true);
-      const ws = await connectWS(room);
-
-      await runTurn(ws, "update my trigger");
-      const first = await waitForAssistant(agent);
-
-      const continuationDone = new Promise<void>((resolve) => {
-        const handler = (e: MessageEvent) => {
-          const msg = JSON.parse(e.data as string) as Record<string, unknown>;
-          if (msg.type === MSG_CHAT_RESPONSE && msg.done === true) {
-            ws.removeEventListener("message", handler);
-            resolve();
-          }
-        };
-        ws.addEventListener("message", handler);
-      });
-      ws.send(
-        JSON.stringify({
-          type: MSG_TOOL_APPROVAL,
-          toolCallId: "tc-server-approval-1",
-          approved: true,
-          autoContinue: true
-        })
-      );
-      await continuationDone;
-
-      await vi.waitFor(
-        async () => {
-          const messages = (await agent.getMessages()) as UIMessage[];
-          const assistants = messages.filter((m) => m.role === "assistant");
-          expect(assistants).toHaveLength(2);
-          expect(assistants[0].id).toBe(first.id);
-          expect(assistants[0].metadata).toEqual({
-            createdAt: 1_700_000_000_000,
-            scope: "turn",
-            source: "server"
-          });
-          expect(assistants[1].metadata).toEqual({
-            continued: true,
-            source: "server"
-          });
-        },
-        { timeout: 8000, interval: 25 }
-      );
-
-      ws.close(1000);
-    }
-  );
-
   // One reply is one assistant message: the continuation an approval
   // starts extends the reply that asked. The class Think stores it as a
   // second message (the test above); this is the same turn on the

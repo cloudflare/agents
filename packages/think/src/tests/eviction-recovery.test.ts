@@ -76,40 +76,6 @@ async function seedInterruptedContinueTurn(
 }
 
 describe("Think chat recovery after forced Durable Object eviction", () => {
-  it("startup schedules and executes one continuation from durable state", async () => {
-    const name = `evict-recovery-${crypto.randomUUID()}`;
-    let agent = await recoveryAgent(name);
-    await seedInterruptedContinueTurn(agent);
-
-    expect(await agent.getUnfinishedChatTurnCountForTest()).toBe(1);
-    expect(
-      await agent.getScheduledChatRecoveryCountForTest("_chatRecoveryContinue")
-    ).toBe(0);
-
-    await evictDurableObject(agent as unknown as DurableObjectStub);
-
-    agent = await recoveryAgent(name);
-
-    // The zero-delay schedule may execute as soon as startup releases the DO,
-    // so observe the real alarm path instead of manually invoking its callback.
-    await waitFor(async () => (await agent.getTurnCallCount()) === 1);
-    await waitFor(
-      async () => (await agent.getUnfinishedChatTurnCountForTest()) === 0
-    );
-
-    // Let any duplicate zero-delay alarm surface before pinning exactly-once.
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(await agent.getTurnCallCount()).toBe(1);
-    expect(
-      await agent.getScheduledChatRecoveryCountForTest("_chatRecoveryContinue")
-    ).toBe(0);
-    const messages = (await agent.getStoredMessages()) as UIMessage[];
-    expect(messages.at(-1)?.role).toBe("assistant");
-    expect(JSON.stringify(messages.at(-1)?.parts)).toContain(
-      "Continued response."
-    );
-  });
-
   it("after the isolate is lost mid-reply, the next start continues the reply once, from what was stored", async () => {
     const room = `evict-public-${crypto.randomUUID()}`;
     const agent = () => getAgentByName(env.ThinkTestAgent, room);

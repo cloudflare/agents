@@ -28,40 +28,6 @@ async function freshAgent(name: string): Promise<ThinkReplayStub> {
   ) as unknown as Promise<ThinkReplayStub>;
 }
 
-describe("Think errored stream replay (#1575)", () => {
-  it("replays pre-error partial content before the terminal error on resume-ACK", async () => {
-    const agent = await freshAgent(`inband-replay-${crypto.randomUUID()}`);
-
-    const { returned, frames } =
-      await agent.replayTerminalOnAckCaptureForTest("boom");
-
-    // The terminal was pending and handled.
-    expect(returned).toBe(true);
-
-    // The partial content is replayed (replay frames carry the buffered
-    // chunk bodies) before any terminal frame.
-    const replayBodies = frames
-      .filter((f) => f.replay === true && typeof f.body === "string")
-      .map((f) => f.body as string)
-      .join("");
-    expect(replayBodies).toContain("partial response");
-
-    // The last frame is the terminal error with the recorded error text.
-    const terminal = frames[frames.length - 1];
-    expect(terminal?.done).toBe(true);
-    expect(terminal?.error).toBe(true);
-    expect(terminal?.body).toBe("boom");
-
-    // No terminal frame appears before the replayed content.
-    const terminalIndex = frames.findIndex(
-      (f) => f.done === true && f.error === true
-    );
-    const firstReplayIndex = frames.findIndex((f) => f.replay === true);
-    expect(firstReplayIndex).toBeGreaterThanOrEqual(0);
-    expect(firstReplayIndex).toBeLessThan(terminalIndex);
-  });
-});
-
 describe("Think errored stream replay (#1575), through a real turn", () => {
   const CHAT_RESPONSE = "cf_agent_use_chat_response";
   type Tab = {

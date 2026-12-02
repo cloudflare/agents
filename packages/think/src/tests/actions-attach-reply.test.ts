@@ -294,20 +294,6 @@ describe("action reply attachments", () => {
     await closeWS(ws);
   });
 
-  it("treats attachReply from durable-pause approved actions as a no-op", async () => {
-    const agent = await freshAttachAgent(`ar-durable-${crypto.randomUUID()}`);
-    await agent.useDurablePauseActionForTest({ attachReply: true });
-    const parked = (await agent.parkDurablePauseForTest("hello")) as {
-      executionId?: string;
-    };
-
-    await agent.approveExecutionForTest(parked.executionId ?? "");
-
-    expect(parseAttachments(await agent.replyAttachmentsJsonForTest())).toEqual(
-      []
-    );
-  });
-
   // The class-only test above, through a real turn: the call is parked by
   // the model, not by running the class's compiled action tool by hand.
   it("keeps no reply attachment from a durable-pause action a turn parked and an approve ran", async () => {

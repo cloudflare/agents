@@ -1583,16 +1583,6 @@ export class ThinkClientToolsAgent extends Think {
     };
   }
 
-  /** The parent message each chat stream recorded when it started. */
-  async getStreamParentsForTest(): Promise<Array<string | null>> {
-    if (this["_replyStreams"] === undefined) {
-      throw new Error(
-        "getStreamParentsForTest reads the class's reply streams, which the harness-backed Think does not have"
-      );
-    }
-    return this._streamParents;
-  }
-
   async setServerApprovalToolMode(value: boolean): Promise<void> {
     this._useServerApprovalTool = value;
   }
@@ -1696,74 +1686,6 @@ export class ThinkClientToolsAgent extends Think {
       this._midStreamParallelGapsBeforeSlow = gapsBeforeSlow;
     if (gapsAfterSlow !== undefined)
       this._midStreamParallelGapsAfterSlow = gapsAfterSlow;
-  }
-
-  /**
-   * The state of a tool part in the in-flight streaming accumulator, or
-   * undefined if no stream is active or the call isn't present yet. Lets a
-   * test deterministically wait until the streaming turn has exposed a tool
-   * call (so it can send the result mid-stream) instead of racing on timing.
-   */
-  async streamingToolCallState(
-    toolCallId: string
-  ): Promise<string | undefined> {
-    const acc = this["_turns"].liveReply?.accumulator as
-      | { parts: Array<Record<string, unknown>> }
-      | undefined;
-    if (!acc) return undefined;
-    const part = acc.parts.find((p) => p.toolCallId === toolCallId);
-    return part?.state as string | undefined;
-  }
-
-  /**
-   * Deterministic reproduction of the #1649 "result arrives before persist"
-   * race without depending on stream timing: a client tool call lives ONLY in
-   * the in-flight accumulator (not yet persisted), a tool result is applied,
-   * then the stream's end-of-stream persist runs. Returns the persisted state
-   * so the test can assert the result survived (`output-available`) rather than
-   * being dropped and later repaired (`input-available` → errored).
-   */
-  async simulateMidStreamClientToolResult(opts: {
-    toolCallId: string;
-    output: string;
-  }): Promise<{ state: string; output: string }> {
-    const internal = this as unknown as {
-      _applyToolUpdateToMessages(update: ToolPartUpdate): Promise<unknown>;
-      _persistAssistantMessage(msg: UIMessage): Promise<void>;
-    };
-
-    const accumulator = new StreamAccumulator({
-      messageId: crypto.randomUUID(),
-      existingParts: [
-        {
-          type: "tool-client_action",
-          toolCallId: opts.toolCallId,
-          toolName: "client_action",
-          state: "input-available",
-          input: { action: "do_thing" }
-        } as unknown as UIMessage["parts"][number]
-      ]
-    });
-
-    // The assistant message exists ONLY in the accumulator — a storage read
-    // would not find it (mirrors a turn mid-stream, before persist).
-    this["_turns"].liveReply = new LiveReply("mid-stream", accumulator);
-    // A client tool result arrives over the WebSocket while the stream is open.
-    await internal._applyToolUpdateToMessages(
-      toolResultUpdate(opts.toolCallId, opts.output)
-    );
-    // The stream ends and persists the accumulated message.
-    await internal._persistAssistantMessage(accumulator.toMessage());
-    this["_turns"].liveReply = null;
-
-    const messages = (await this.getMessages()) as UIMessage[];
-    const part = messages
-      .flatMap((m) => m.parts as Array<Record<string, unknown>>)
-      .find((p) => p.toolCallId === opts.toolCallId);
-    return {
-      state: (part?.state as string) ?? "missing",
-      output: (part?.output as string) ?? ""
-    };
   }
 
   /**
@@ -2350,101 +2272,6 @@ export class ThinkClientToolsAgent extends Think {
       barrierActive: internal.barrierActive,
       timerArmed: internal.coalesceTimer != null
     };
-  }
-
-  /**
-   * Simulate the in-memory auto-continuation state being lost to eviction
-   * WITHOUT touching the persisted transcript (#1650). A real eviction drops
-   * `continuation.pending` and the coalesce timer but leaves messages in
-   * storage; the next tool-result event must re-create the pending state from
-   * the persisted transcript and still fire exactly once when the batch is
-   * complete (self-healing). This nulls the in-memory barrier state to model
-   * that, so a test can assert the continuation survives an eviction mid-batch.
-   */
-  async evictInMemoryContinuationState(): Promise<void> {
-    const internal = this["_turns"] as unknown as {
-      continuation: { pending: unknown };
-      resetContinuationBarrier(): void;
-      pendingInteraction: Promise<boolean> | null;
-      interactionTail: Promise<void>;
-    };
-    // Cancels the coalesce timer and clears the double-fire guard.
-    internal.resetContinuationBarrier();
-    internal.continuation.pending = null;
-    internal.pendingInteraction = null;
-    internal.interactionTail = Promise.resolve();
-  }
-
-  /**
-   * Probe that `waitUntilStable` does NOT report stable while an
-   * auto-continuation is armed (#1650) — the behavior `@cloudflare/think`
-   * converged onto from `@cloudflare/ai-chat`. Holds the barrier active (a drain
-   * in flight against a controlled, not-yet-resolved apply) so the controller
-   * stays armed without firing, then probes `waitUntilStable` with a short
-   * deadline. Returns whether the continuation was armed, whether the
-   * message-level interaction check was clear (proving the armed branch — not a
-   * pending HITL — drove the result), and whether `waitUntilStable` reported
-   * stable (it must NOT: it should wait out the armed window and time out).
-   */
-  async testWaitUntilStableHoldsForArmedContinuation(
-    timeoutMs: number
-  ): Promise<{
-    hasArmedContinuation: boolean;
-    messageInteractionPending: boolean;
-    stable: boolean;
-  }> {
-    const internal = this["_turns"] as unknown as {
-      continuation: {
-        pending: Record<string, unknown> | null;
-        awaitingConnections: Map<string, unknown>;
-      };
-      fireContinuationWhenStable(): void;
-      resetContinuationBarrier(): void;
-      pendingInteraction: Promise<boolean> | null;
-      interactionTail: Promise<void>;
-      hasPendingDecision(): boolean;
-    };
-
-    // Seed an unfired pending continuation (no message-level interaction, so the
-    // waitUntilStable loop reaches the armed-continuation branch rather than the
-    // HITL branch).
-    internal.continuation.pending = {
-      connection: undefined,
-      connectionId: "armed-test",
-      requestId: crypto.randomUUID(),
-      clientTools: undefined,
-      body: undefined,
-      errorPrefix: "[Think] Auto-continuation failed:",
-      prerequisite: null
-    };
-
-    // Drive the controller into an in-flight drain so it stays armed
-    // (`barrierActive`) without firing: a non-null pending-interaction promise
-    // makes fireWhenStable take the drain path, and a not-yet-resolved apply
-    // tail keeps the drain (and thus the barrier) open for the probe.
-    let releaseDrain!: () => void;
-    const drainGate = new Promise<void>((resolve) => {
-      releaseDrain = resolve;
-    });
-    internal.pendingInteraction = new Promise<boolean>(() => {});
-    internal.interactionTail = drainGate;
-    internal.fireContinuationWhenStable();
-
-    try {
-      const hasArmedContinuation = internal.hasPendingDecision();
-      const messageInteractionPending = this.hasPendingInteraction();
-      const stable = await this.waitUntilStable({ timeout: timeoutMs });
-      return { hasArmedContinuation, messageInteractionPending, stable };
-    } finally {
-      // Clear pending first so the drain's post-completion re-check bails
-      // without firing, then release the drain and reset the barrier.
-      internal.continuation.pending = null;
-      internal.continuation.awaitingConnections.clear();
-      internal.pendingInteraction = null;
-      releaseDrain();
-      internal.interactionTail = Promise.resolve();
-      internal.resetContinuationBarrier();
-    }
   }
 
   /**
