@@ -3639,6 +3639,16 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       );
     }
 
+    if (this._emitStreamErrorOnce) {
+      // The model call failed and the app's stream says so in-band, once.
+      const errorText = this._emitStreamErrorOnce;
+      this._emitStreamErrorOnce = null;
+      return makeSSEChunkResponse([
+        { type: "start" },
+        { type: "error", errorText }
+      ]);
+    }
+
     if (this._emitStreamError) {
       // Surface a terminal stream error (the way a provider 500 arrives as an
       // SSE `error` part). The turn resolves with status "error".
@@ -3765,6 +3775,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   }
 
   private _emitStreamError: string | null = null;
+  private _emitStreamErrorOnce: string | null = null;
 
   private _throwFromNextTurn: string | null = null;
   private _saveFromNextResponse = false;
@@ -4618,6 +4629,60 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
         ),
       chatCalls: this.onChatMessageCallCount - callsBefore
     };
+  }
+
+  /**
+   * A turn whose reply is cut off by a dropped connection, and whose
+   * recovery attempt's model call then fails with `message`, which the
+   * app's stream reports in-band (as `streamText` reports a model call that
+   * threw). The call after that answers.
+   */
+  async driveFailingRecoveryAttemptForTest(
+    message: string
+  ): Promise<SaveMessagesResult["status"]> {
+    this._failingTurn = {
+      message: "Network connection lost.",
+      remaining: 1,
+      prelude: "partial"
+    };
+    this._emitStreamErrorOnce = message;
+    try {
+      const result = await this.saveMessages((current) => [
+        ...current,
+        {
+          id: `u-${crypto.randomUUID()}`,
+          role: "user",
+          parts: [{ type: "text", text: "tell me a long story" }]
+        }
+      ]);
+      return result.status;
+    } finally {
+      this._failingTurn = null;
+      this._emitStreamErrorOnce = null;
+    }
+  }
+
+  /**
+   * A turn whose first model call fails with `message`, which the app's
+   * stream reports in-band. The call after that answers.
+   */
+  async driveFailingFirstCallForTest(
+    message: string
+  ): Promise<SaveMessagesResult["status"]> {
+    this._emitStreamErrorOnce = message;
+    try {
+      const result = await this.saveMessages((current) => [
+        ...current,
+        {
+          id: `u-${crypto.randomUUID()}`,
+          role: "user",
+          parts: [{ type: "text", text: "hello" }]
+        }
+      ]);
+      return result.status;
+    } finally {
+      this._emitStreamErrorOnce = null;
+    }
   }
 
   /** Drive a turn that ends in a terminal (non-recovered) stream error — the

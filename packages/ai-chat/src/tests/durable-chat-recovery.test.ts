@@ -213,6 +213,12 @@ interface ChatRecoveryTestStub {
     userTexts: string[];
     chatCalls: number;
   }>;
+  driveFailingRecoveryAttemptForTest(
+    message: string
+  ): Promise<"completed" | "error" | "aborted" | "skipped">;
+  driveFailingFirstCallForTest(
+    message: string
+  ): Promise<"completed" | "error" | "aborted" | "skipped">;
   driveErroredTurnForTest(
     message: string
   ): Promise<"completed" | "error" | "aborted" | "skipped">;
@@ -2422,6 +2428,46 @@ describe("platform-transient reader errors (#1964)", () => {
     const reply = await storedAssistantText(agentStub);
     expect(reply).toContain("partial before failure");
     expect(reply).toContain("Continued response.");
+  });
+
+  it("retries a recovery attempt whose model call failed with a platform transient, reported in the stream", async () => {
+    const agentStub = await getTestAgent(
+      `transient-in-recovery-${crypto.randomUUID()}`
+    );
+
+    // The reply is cut off by a dropped connection; the attempt that
+    // continues it fails the same way, and the app's stream says so as an
+    // error chunk. It is tried again, not ended as the turn's error.
+    expect(
+      await agentStub.driveFailingRecoveryAttemptForTest(
+        "Network connection lost."
+      )
+    ).toBe("completed");
+
+    const reply = await storedAssistantText(agentStub);
+    expect(reply).toContain("partial before failure");
+    expect(reply).toContain("Continued response.");
+  });
+
+  it("retries a first model call that failed with a platform transient, reported in the stream", async () => {
+    const agentStub = await getTestAgent(
+      `transient-first-call-${crypto.randomUUID()}`
+    );
+
+    expect(
+      await agentStub.driveFailingFirstCallForTest("Network connection lost.")
+    ).toBe("completed");
+    expect((await storedAssistantText(agentStub)).length).toBeGreaterThan(0);
+  });
+
+  it("ends a recovery attempt whose model call failed for good as the turn's error", async () => {
+    const agentStub = await getTestAgent(
+      `terminal-in-recovery-${crypto.randomUUID()}`
+    );
+
+    expect(
+      await agentStub.driveFailingRecoveryAttemptForTest("Invalid API key")
+    ).toBe("error");
   });
 
   it.each([

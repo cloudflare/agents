@@ -416,10 +416,12 @@ export class TurnHost {
           this.agent.repairInterruptedToolPart(part as never) as never,
         // What the provider's error says: a rate limit or a transient
         // failure goes into bounded chat recovery, like a dropped stream
-        // (#1964). An in-band error is the provider's answer.
-        classifyError: (error, inBand) =>
-          (!inBand && isRecoverableStreamReadError(error)) ||
-          isTransientProviderError(error)
+        // (#1964). An in-band error is the provider's answer, unless it
+        // is the platform's own transient failure: a model call that threw
+        // "Network connection lost." reaches here as the app's stream
+        // reporting it, and is tried again like the reader's.
+        classifyError: (error) =>
+          isRecoverableStreamReadError(error) || isTransientProviderError(error)
             ? "transient"
             : "terminal"
       },
