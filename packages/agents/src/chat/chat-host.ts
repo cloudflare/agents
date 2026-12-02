@@ -2192,8 +2192,12 @@ export function chatTurnDefinition(
           // starts again, so this budget is the one that ends the turn.
           deps.tasks.interruptionsCounted(requestId);
         }
+        // Published under the id every other event of this recovery and
+        // `onRecovery` carry (the request's), so an app can pair a
+        // recovery's start with its end. The budget's own record keeps its
+        // key.
         for (const { type, ...event } of evaluated.events) {
-          publish(type, event);
+          publish(type, { ...event, incidentId: requestId });
         }
       }
       const exhausted = recovery === false || evaluated?.exhausted === true;
