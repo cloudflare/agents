@@ -24,6 +24,7 @@ import {
   parkedIn,
   replayedIn,
   releaseParked,
+  CHAT_CLEARED,
   recoveryEndsIn,
   recoveryOpen,
   retryingTurn,
@@ -379,7 +380,8 @@ export async function cancelTurn(
       deps.emit?.("chat:recovery:skipped", {
         incidentId: requestId,
         requestId,
-        reason: "user_cancelled"
+        // As the attempt would have said: a clear is not the user's stop.
+        reason: reason === CHAT_CLEARED ? "cleared" : "user_cancelled"
       });
     }
   }
