@@ -2849,6 +2849,15 @@ describe("Think durable submissions", () => {
         previousStatus: "running",
         messagesApplied: false
       });
+      // And the cancel was real: the submission ended aborted, and its turn
+      // neither stored its message nor answered it.
+      expect(
+        await agent.waitForSubmissionForTest("sub-existing")
+      ).toMatchObject({ status: "aborted" });
+      await agent.waitForIdleForTest();
+      const stored = (await agent.getStoredMessages()) as UIMessage[];
+      expect(stored.map((message) => message.role)).toEqual(["user"]);
+      expect(textParts(stored)).toEqual(["earlier"]);
     },
     30_000
   );
