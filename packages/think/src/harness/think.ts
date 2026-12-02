@@ -701,6 +701,13 @@ export class Think<
    */
   contextOverflow?: ContextOverflowConfig;
 
+  /** Store model input/output on `chat` spans. */
+  storeMessages = false;
+
+  /** Store tool input/output on `execute_tool` spans. */
+  storeTools = false;
+
+  /** @internal */
   readonly harness: ThinkHarness;
   readonly #chat: ThinkChat;
   /** The messengers from `getMessengers()`, as Chat SDK Channels. */
@@ -1086,6 +1093,17 @@ export class Think<
       // message and sent to the model as user context.
       providerMessage: toProviderSafeExecutionOutcomeMessage,
       // The replies a tab's request sent, for the reconciling of its list.
+      // As on Think: traced out of the box, named by the class, the
+      // instance and the Durable Object; payloads only when opted in.
+      tracing: () => ({
+        agentName: this.constructor.name,
+        metadata: {
+          agentId: this.name,
+          conversationId: this.ctx.id.toString()
+        },
+        storeMessages: this.storeMessages,
+        storeTools: this.storeTools
+      }),
       repliesSentWith: (operationId) => this.#repliesSent.get(operationId),
       hydrationByteBudget: () => this.hydrationByteBudget,
       // As in Think: a browser's new user message is stored with its
@@ -4618,7 +4636,7 @@ export class Think<
    */
   #chatClears = new Map<string, boolean>();
 
-  async continueLastTurn(
+  protected async continueLastTurn(
     body?: Record<string, unknown>,
     options?: SaveMessagesOptions & { channel?: string }
   ): Promise<SaveMessagesResult> {

@@ -5,6 +5,7 @@ import {
   readUIMessageStream,
   stepCountIs,
   streamText,
+  wrapLanguageModel,
   type LanguageModelUsage,
   type ModelMessage,
   type Tool,
@@ -12,6 +13,9 @@ import {
   type UIMessage,
   type UIMessageChunk
 } from "ai";
+import { createAISDKWrapper } from "../../observability/ai/wrapper/wrap";
+import { tracer } from "../../observability/tracing/cloudflare";
+import { wrapTools } from "../../observability/ai/wrapper/tools";
 // Imported from their modules, not "../../lifecycle", which loads
 // cloudflare:workers.
 import {
@@ -4592,9 +4596,41 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       messages.push({ role: "user", content: CONTINUE_CHECKPOINT_PROMPT });
     }
     let modelError: unknown;
-    const result = streamText({
+    // Traced natively: the model call and each tool run are spans. What
+    // `beforeTurn` set for telemetry wins over the harness's own naming.
+    const tracing = this.#options.tracing?.();
+    const given = (
+      config.callSettings as
+        | { experimental_telemetry?: Record<string, unknown> }
+        | undefined
+    )?.experimental_telemetry;
+    const givenMetadata =
+      typeof given?.metadata === "object" && given.metadata !== null
+        ? (given.metadata as Record<string, unknown>)
+        : {};
+    const tracedStreamText = createAISDKWrapper(
+      { streamText, wrapLanguageModel },
+      {
+        options: {
+          storeMessages: tracing?.storeMessages ?? false,
+          storeTools: tracing?.storeTools ?? false
+        },
+        tracer: tracing?.tracer ?? tracer
+      }
+    ).streamText;
+    const result = tracedStreamText({
       // First, so none of the harness's own arguments below is overridden.
       ...config.callSettings,
+      ...((tracing !== undefined || given !== undefined) && {
+        experimental_telemetry: {
+          ...given,
+          ...(typeof given?.functionId !== "string" &&
+            tracing?.agentName !== undefined && {
+              functionId: tracing.agentName
+            }),
+          metadata: { ...tracing?.metadata, ...givenMetadata }
+        } as never
+      }),
       model,
       ...(effectiveSystem !== undefined && { system: effectiveSystem }),
       messages,
@@ -4790,25 +4826,29 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             if (decision?.action === "run" && decision.input !== undefined) {
               runInput = decision.input;
             }
-            outcome = await executeTool(tool, runInput, {
-              toolCallId,
-              messages,
-              // A park aborts every tool under the calling one, nested too.
-              abortSignal: AbortSignal.any([
-                signal,
-                scope.signal,
-                scope.parking.signal
-              ]),
-              onPreliminary: () => {},
-              invoke: this.#invoker(
-                turn,
-                stepIndex,
-                tools,
-                messages,
+            outcome = await executeTool(
+              this.#tracedTool(toolName, tool),
+              runInput,
+              {
                 toolCallId,
-                scope
-              )
-            });
+                messages,
+                // A park aborts every tool under the calling one, nested too.
+                abortSignal: AbortSignal.any([
+                  signal,
+                  scope.signal,
+                  scope.parking.signal
+                ]),
+                onPreliminary: () => {},
+                invoke: this.#invoker(
+                  turn,
+                  stepIndex,
+                  tools,
+                  messages,
+                  toolCallId,
+                  scope
+                )
+              }
+            );
             if (outcome.ok)
               outcome = { ok: true, output: asJson(outcome.output) };
           }
@@ -5225,33 +5265,37 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 stopAsToolsSeeIt(signal),
                 parking.signal
               ]);
-              const running = executeTool(tool, input, {
-                toolCallId,
-                messages: modelMessages,
-                abortSignal: toolSignal,
-                invoke: this.#invoker(
-                  turn,
-                  stepIndex,
-                  tools,
-                  modelMessages,
+              const running = executeTool(
+                this.#tracedTool(toolName, tool),
+                input,
+                {
                   toolCallId,
-                  scope
-                ),
-                onPreliminary: (output) => {
-                  // A tool that ignores its abort reports nothing after it.
-                  if (toolSignal.aborted) return;
-                  const chunk: UIMessageChunk = {
-                    type: "tool-output-available",
+                  messages: modelMessages,
+                  abortSignal: toolSignal,
+                  invoke: this.#invoker(
+                    turn,
+                    stepIndex,
+                    tools,
+                    modelMessages,
                     toolCallId,
-                    output,
-                    preliminary: true
-                  };
-                  // Into the reply's stream, like the call's result: the
-                  // turn's tabs and its `chunk` events get it from there.
-                  interim.push(chunk);
-                  wake();
+                    scope
+                  ),
+                  onPreliminary: (output) => {
+                    // A tool that ignores its abort reports nothing after it.
+                    if (toolSignal.aborted) return;
+                    const chunk: UIMessageChunk = {
+                      type: "tool-output-available",
+                      toolCallId,
+                      output,
+                      preliminary: true
+                    };
+                    // Into the reply's stream, like the call's result: the
+                    // turn's tabs and its `chunk` events get it from there.
+                    interim.push(chunk);
+                    wake();
+                  }
                 }
-              });
+              );
               // A tool that parks is aborted; what it returns is dropped.
               running.catch(() => {});
               const outcome = await Promise.race([running, parked]);
@@ -6000,6 +6044,31 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         );
       }
     }
+  }
+
+  /**
+   * `tool` with its run traced: an `execute_tool` span, with the input and
+   * output when the host asked for them to be stored.
+   */
+  #tracedTool<T>(toolName: string, tool: T): T {
+    const tracing = this.#options.tracing?.();
+    const metadata = tracing?.metadata;
+    const text = (value: unknown) =>
+      typeof value === "string" ? value : undefined;
+    // SAFETY: `wrapTools` returns the record it was given, each tool
+    // wrapped in place of itself.
+    return (
+      wrapTools(
+        tracing?.tracer ?? tracer,
+        { [toolName]: tool },
+        tracing?.storeTools ?? false,
+        {
+          agentName: tracing?.agentName,
+          agentId: text(metadata?.agentId),
+          conversationId: text(metadata?.conversationId)
+        }
+      ) as Record<string, T>
+    )[toolName];
   }
 
   /** A session's tools, its client's included, and its options' prompt. */
