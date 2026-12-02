@@ -1460,6 +1460,9 @@ describe("Think agent tools", () => {
       expect(full.status).toBe("completed");
       expect(full.deltas).toBeGreaterThan(0);
       const terminal = await recoveredDeltasOnChildTab("terminal");
+      // On the live stream too: a tab still waiting for its replay is sent
+      // no chunk under either delivery, so zero would prove nothing.
+      expect(terminal.live).toBe(true);
       expect(terminal.status).toBe("completed");
       expect(terminal.deltas).toBe(0);
     }, 60_000);
