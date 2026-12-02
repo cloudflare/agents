@@ -261,19 +261,15 @@ async function handled(
   agent: {
     handledMessageCountForTest(type: string): Promise<number>;
     hasPendingInteractionForTest(): Promise<boolean>;
-    readsClassStateForTest(): Promise<boolean>;
   },
   type: string,
   count = 1
 ): Promise<void> {
-  // The class applies an answer after its handler returns, and says when
-  // (its pending interaction). The harness-backed Think has no such state
-  // to read: there this knows only that the handler returned.
-  const classState = await agent.readsClassStateForTest();
+  // The handler has returned and the answer is no longer being applied.
   await waitUntil(
     async () =>
       (await agent.handledMessageCountForTest(type)) >= count &&
-      !(classState && (await agent.hasPendingInteractionForTest())),
+      !(await agent.hasPendingInteractionForTest()),
     5000,
     10
   );
@@ -289,21 +285,14 @@ async function settled(agent: {
   isChatTurnActiveForTest(): Promise<boolean>;
   pendingContinuationRequestIdForTest(): Promise<string | null>;
   hasPendingInteractionForTest(): Promise<boolean>;
-  readsClassStateForTest(): Promise<boolean>;
   getMessages(): Promise<unknown>;
   waitUntilStableForTest(options: { timeout: number }): Promise<boolean>;
 }): Promise<void> {
-  // The class's own state, where there is one to read; the running turn is
-  // public on both.
-  const classState = await agent.readsClassStateForTest();
   await waitUntil(
     async () =>
       !(await agent.isChatTurnActiveForTest()) &&
-      !(
-        classState &&
-        ((await agent.hasPendingInteractionForTest()) ||
-          (await agent.pendingContinuationRequestIdForTest()) !== null)
-      ),
+      !(await agent.hasPendingInteractionForTest()) &&
+      (await agent.pendingContinuationRequestIdForTest()) === null,
     8000
   );
   // A continuation that is still to start, on either Think: the public
@@ -349,11 +338,9 @@ async function batchParked(agent: {
 async function whileParked(
   agent: {
     batchParkedForTest(): Promise<boolean>;
-    readsClassStateForTest(): Promise<boolean>;
   },
   check: () => Promise<void>
 ): Promise<void> {
-  if (!(await agent.readsClassStateForTest())) return;
   await batchParked(agent);
   await check();
 }
@@ -5030,11 +5017,7 @@ describe("Think — stop means stop for continuations", () => {
 
     // Stop means stop: no continuation turn starts.
     expect(await agent.continuationTurnCountForTest()).toBe(0);
-    // The class's own record of a queued continuation, where there is one
-    // to read; the count above is the proof on both.
-    if (await agent.readsClassStateForTest()) {
-      expect(await agent.pendingContinuationRequestIdForTest()).toBeNull();
-    }
+    expect(await agent.pendingContinuationRequestIdForTest()).toBeNull();
     // The answer is kept for the next turn.
     const messages = (await agent.getMessages()) as UIMessage[];
     const call = messages

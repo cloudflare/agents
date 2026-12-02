@@ -169,18 +169,13 @@ async function settled(agent: {
   isChatTurnActiveForTest(): Promise<boolean>;
   pendingContinuationRequestIdForTest(): Promise<string | null>;
   hasPendingInteractionForTest(): Promise<boolean>;
-  readsClassStateForTest(): Promise<boolean>;
   waitUntilStableForTest(options: { timeout: number }): Promise<boolean>;
 }): Promise<void> {
-  // The class's own state, where there is one to read (its readers throw
-  // on the harness-backed Think); the running turn is public on both.
-  const classState = await agent.readsClassStateForTest();
   const deadline = Date.now() + 8000;
   while (
     (await agent.isChatTurnActiveForTest()) ||
-    (classState &&
-      ((await agent.hasPendingInteractionForTest()) ||
-        (await agent.pendingContinuationRequestIdForTest()) !== null))
+    (await agent.hasPendingInteractionForTest()) ||
+    (await agent.pendingContinuationRequestIdForTest()) !== null
   ) {
     if (Date.now() > deadline) throw new Error("the agent never settled");
     await new Promise((resolve) => setTimeout(resolve, 10));
