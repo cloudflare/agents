@@ -1878,6 +1878,69 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("an approval that asks to continue, taken while the reply still streams, continues the reply once it is stored", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" },
+        {
+          type: "tool-input-available",
+          toolCallId: "c1",
+          toolName: "del",
+          input: {}
+        },
+        { type: "tool-approval-request", toolCallId: "c1", approvalId: "ap1" }
+      ]);
+      const asked = instance.nextResult();
+      // The tab decides while the reply is still streaming.
+      const sent: Array<Record<string, unknown>> = [];
+      const approving = recordingTab("tab-a", sent);
+      const decided = chatDispatch(
+        instance.deps,
+        instance.lane,
+        approving,
+        JSON.stringify({
+          type: "cf_agent_tool_approval",
+          toolCallId: "c1",
+          approved: true,
+          autoContinue: true
+        })
+      );
+      // The decision is taken at once: the tab's frame does not wait for
+      // the reply to end.
+      expect(await decided).toBe(true);
+      release();
+      await asked;
+      await vi.waitFor(async () => {
+        const history = await instance.sessions.session("s1").getHistory();
+        const call = history
+          .flatMap((message) => message.parts)
+          .find(
+            (part) => (part as { toolCallId?: string }).toolCallId === "c1"
+          );
+        expect(call).toMatchObject({
+          state: "approval-responded",
+          approval: { id: "ap1", approved: true }
+        });
+      });
+      // And its continuation runs, once.
+      await vi.waitFor(() =>
+        expect(
+          instance.calls.filter((call) => call.trigger === "tool-answer")
+        ).toHaveLength(1)
+      );
+      // The tab that approved waits for that continuation as after any
+      // answer: it is offered its stream (told at the first reply's end
+      // that nothing streams, it would otherwise be left out).
+      await vi.waitFor(() =>
+        expect(
+          sent.filter((frame) => frame.type === "cf_agent_stream_resuming")
+        ).toHaveLength(1)
+      );
+    });
+  });
+
   it("a stop drops what earlier answers asked to continue", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

@@ -644,8 +644,10 @@ async function applyAnswer(
     // handled without waiting for the reply to end.
     const ended = runningTurnsOf(deps.streams).get(deps.session ?? "")?.ended;
     if (ended) {
+      // Applied as any answer is: counted while it is applied, so a tab
+      // that asks to resume meanwhile waits for what it starts.
       void ended
-        .then(() => applyAnswer(deps, lane, answer, options))
+        .then(() => answerTool(deps, lane, answer, options))
         .catch((error: unknown) => {
           console.error("[chat] could not apply an approval:", error);
         });
