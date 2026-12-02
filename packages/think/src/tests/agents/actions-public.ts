@@ -1,6 +1,8 @@
 /**
  * A Think with two actions that need a human: an approval-gated one and a
- * durable-pause one. Its tests drive actions through public calls only.
+ * durable-pause one. Its tests drive actions through public calls; the
+ * upgrade tests also seed a released pause straight into the ledger
+ * (`seedReleasedPauseForTest`).
  * The model calls the action named in the prompt once, then answers with
  * the tool result it got.
  */
