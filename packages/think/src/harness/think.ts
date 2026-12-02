@@ -2273,12 +2273,14 @@ export class Think<
     try {
       const handle = await this.#rootHandle();
       if ((await handle.internal_config(CHAT_REQUEST_CONTEXT_KEY)) === null) {
-        await handle.internal_setConfig(
-          CHAT_REQUEST_CONTEXT_KEY,
-          storableRequestContext(
-            requestContextFromLegacy(lastClientTools, lastBody)
-          )
-        );
+        const context = requestContextFromLegacy(lastClientTools, lastBody);
+        const storable = storableRequestContext(context);
+        await handle.internal_setConfig(CHAT_REQUEST_CONTEXT_KEY, storable);
+        // Too large to store: this isolate still runs with it, as Think
+        // keeps what it read in memory.
+        if (storable === null && context !== null) {
+          this.harness.keepRequestContext(this.harness.session().id, context);
+        }
       }
     } finally {
       this.#config.delete("lastClientTools");

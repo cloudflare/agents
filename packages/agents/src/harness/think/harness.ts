@@ -2096,7 +2096,39 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const read = this.#contextRead;
     this.#contextRead = undefined;
     if (read?.runId === runId) return read.context;
-    return this.#handle(session).internal_config(CHAT_REQUEST_CONTEXT_KEY);
+    return this.#storedRequestContext(session);
+  }
+
+  /**
+   * The chat's request context: the stored one, else one this isolate was
+   * handed that is too large to store.
+   */
+  async #storedRequestContext(session: ThinkSessionId): Promise<string | null> {
+    return (
+      (await this.#handle(session).internal_config(CHAT_REQUEST_CONTEXT_KEY)) ??
+      this.#unstoredContexts.get(session) ??
+      null
+    );
+  }
+
+  /** Request contexts over the row budget, for this isolate only. */
+  readonly #unstoredContexts = new Map<ThinkSessionId, string>();
+  /** The client tools such a context declares, for the session's builds. */
+  readonly #unstoredTools = new Map<ThinkSessionId, string>();
+
+  /** Whether `context` is the one this isolate holds unstored. */
+  #unstored(session: ThinkSessionId, context: string | null): boolean {
+    return context !== null && this.#unstoredContexts.get(session) === context;
+  }
+
+  /**
+   * @internal Keep a request context that is too large to store, for this
+   * isolate: a turn the server starts here still runs with its client tools
+   * and body, as Think keeps a context it read from an earlier release.
+   * A stored context, once there is one, is read first.
+   */
+  keepRequestContext(session: ThinkSessionId, context: string): void {
+    this.#unstoredContexts.set(session, context);
   }
 
   /** The context a run's placement just read, for that run's body. */
@@ -2307,9 +2339,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     runId?: string
   ): Promise<void> {
     const handle = this.#handle(session);
+    const given = tools;
+    let context: string | null = null;
     if (tools === undefined) {
       if (this.#chatHostDeps === undefined) return;
-      const context = await handle.internal_config(CHAT_REQUEST_CONTEXT_KEY);
+      context = await this.#storedRequestContext(session);
       if (runId !== undefined) this.#contextRead = { runId, context };
       tools = context
         ? (JSON.parse(context) as { readonly clientTools?: unknown })
@@ -2317,6 +2351,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         : undefined;
     }
     if (!Array.isArray(tools)) return;
+    // From a context this isolate holds unstored: not written either, so
+    // a restart runs without them, as it runs without that context.
+    if (given === undefined && this.#unstored(session, context)) {
+      this.#unstoredTools.set(session, JSON.stringify(tools));
+      return;
+    }
+    // A newer declaration (a tab's request, or a stored context) ends it.
+    this.#unstoredContexts.delete(session);
+    this.#unstoredTools.delete(session);
     const declared = JSON.stringify(tools);
     const kept = await handle.internal_config(CLIENT_TOOLS_KEY);
     if ((kept ?? "[]") !== declared) {
@@ -2414,6 +2457,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * context does.
    */
   async forgetClientTools(session: ThinkSessionId): Promise<void> {
+    this.#unstoredContexts.delete(session);
+    this.#unstoredTools.delete(session);
     await this.#handle(session).internal_setConfig(CLIENT_TOOLS_KEY, "[]");
   }
 
@@ -5614,7 +5659,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const { tools, system, remind, allSections } =
       await this.#extensions.build(session);
     const declared =
-      await this.#handle(session).internal_config(CLIENT_TOOLS_KEY);
+      this.#unstoredTools.get(session) ??
+      (await this.#handle(session).internal_config(CLIENT_TOOLS_KEY));
     // A client's declaration that is not a list declares nothing.
     const parsed: unknown = declared === null ? [] : JSON.parse(declared);
     // SAFETY: the list a client declared, as `enqueue` stored it; before
