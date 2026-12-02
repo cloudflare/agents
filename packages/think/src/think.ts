@@ -2140,24 +2140,6 @@ export class Think<
         "Messenger replies an earlier version kept were not carried " +
           "forward on this wake; the next successful wake will carry them."
       );
-      if (this.extensionLoader) {
-        this.extensionManager = createThinkExtensionManager({
-          loader: this.extensionLoader,
-          storage: this.ctx.storage,
-          agentClassName: this.constructor.name,
-          agentId: this.ctx.id.toString(),
-          agentPath: this.selfPath,
-          rootJurisdiction: this._cf_rootJurisdictionOptions()?.jurisdiction,
-          exports: (
-            this.ctx as unknown as { exports?: Record<string, unknown> }
-          ).exports
-        });
-        await loadThinkExtensions(
-          this.extensionManager,
-          this.getExtensions(),
-          this.#context
-        );
-      }
       // As think 0.24.0: the catalog is a block of the app's context from
       // the start, so `this.context` shows it before any turn has run.
       await this.#skills.initialize(() => this.getSkills(), this.#context);
@@ -2264,6 +2246,26 @@ export class Think<
           "persisted history is untouched."
       );
       if (!hydrated) this.#transcript.replace([]);
+      // As on Think: the app's extensions load once the transcript is read
+      // (after its skills), so `getExtensions()` sees the conversation.
+      if (this.extensionLoader) {
+        this.extensionManager = createThinkExtensionManager({
+          loader: this.extensionLoader,
+          storage: this.ctx.storage,
+          agentClassName: this.constructor.name,
+          agentId: this.ctx.id.toString(),
+          agentPath: this.selfPath,
+          rootJurisdiction: this._cf_rootJurisdictionOptions()?.jurisdiction,
+          exports: (
+            this.ctx as unknown as { exports?: Record<string, unknown> }
+          ).exports
+        });
+        await loadThinkExtensions(
+          this.extensionManager,
+          this.getExtensions(),
+          this.#context
+        );
+      }
       // As on Think: the channels and messengers, read once, on the root,
       // after the session, the context blocks and the transcript: an
       // override may read any of them.

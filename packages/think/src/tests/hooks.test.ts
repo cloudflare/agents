@@ -2958,3 +2958,29 @@ describe("a tool-call id reused across replies", () => {
     }
   });
 });
+
+describe("Think: the order its start runs an app's overrides in", () => {
+  it("is think@0.24.0's: skills, then the transcript, then extensions, channels and messengers, then onStart", async () => {
+    const name = `start-order-${crypto.randomUUID()}`;
+    const first = await freshExtensionHookAgent(name);
+    expect((await first.testChat("hello")).done).toBe(true);
+    const stored = ((await first.getStoredMessages()) as unknown[]).length;
+    expect(stored).toBeGreaterThan(0);
+    await (first as unknown as { resetIsolateForTest(): Promise<void> })
+      .resetIsolateForTest()
+      .catch(() => {});
+
+    const restarted = (await freshExtensionHookAgent(name)) as unknown as {
+      startStepsForTest(): Promise<Array<{ step: string; messages: number }>>;
+    };
+    // `getSkills()` runs before the transcript is read; every later override
+    // sees the conversation in `this.messages`.
+    expect(await restarted.startStepsForTest()).toEqual([
+      { step: "getSkills", messages: 0 },
+      { step: "getExtensions", messages: stored },
+      { step: "configureChannels", messages: stored },
+      { step: "getMessengers", messages: stored },
+      { step: "onStart", messages: stored }
+    ]);
+  });
+});
