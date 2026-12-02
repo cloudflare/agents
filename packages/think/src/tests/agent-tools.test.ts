@@ -1,9 +1,5 @@
 import { env, exports } from "cloudflare:workers";
-import {
-  AGENT_TOOL_MILESTONE_PART,
-  AGENT_TOOL_PROGRESS_PART,
-  getAgentByName
-} from "agents";
+import { getAgentByName } from "agents";
 import type { UIMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import type { ThinkAgentToolParent, ThinkTestAgent } from "./agents";
