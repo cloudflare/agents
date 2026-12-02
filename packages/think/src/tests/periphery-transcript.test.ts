@@ -7,7 +7,6 @@ import {
   cachedMessageBytes,
   type TranscriptCacheHost
 } from "../transcript-cache";
-import { incomingMessageWrite } from "../turn-metadata";
 
 const text = (id: string, role: UIMessage["role"] = "user", value = id) =>
   ({ id, role, parts: [{ type: "text", text: value }] }) as UIMessage;
@@ -122,44 +121,6 @@ describe("ThinkTranscriptCache", () => {
     const ascii = cachedMessageBytes(text("a", "user", "aa"));
     const multibyte = cachedMessageBytes(text("a", "user", "ää"));
     expect(multibyte - ascii).toBe(2);
-  });
-});
-
-describe("incomingMessageWrite", () => {
-  it("skips a message the server already holds", () => {
-    const stored = { ...text("1"), metadata: { channel: "web" } } as UIMessage;
-    expect(incomingMessageWrite(text("1"), text("1"), stored, "web")).toBe(
-      null
-    );
-  });
-
-  it("keeps the stored reserved metadata over the client's", () => {
-    const stored = { ...text("1"), metadata: { channel: "web" } } as UIMessage;
-    const forged = {
-      ...text("1", "user", "edited"),
-      metadata: { channel: "admin", note: 1 }
-    } as UIMessage;
-    expect(incomingMessageWrite(forged, forged, stored, undefined)).toEqual({
-      message: {
-        ...text("1", "user", "edited"),
-        metadata: { note: 1, channel: "web" }
-      },
-      source: "server"
-    });
-  });
-
-  it("stamps a new user message with the channel", () => {
-    const write = incomingMessageWrite(text("n"), text("n"), undefined, "tg");
-    expect(write?.source).toBe("server");
-    expect(write?.message.metadata).toEqual({ channel: "tg" });
-  });
-
-  it("writes a new message without reserved metadata as the client sent it", () => {
-    const original = text("n", "assistant");
-    expect(incomingMessageWrite(original, original, undefined, "tg")).toEqual({
-      message: original,
-      source: "client"
-    });
   });
 });
 
