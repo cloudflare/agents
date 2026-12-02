@@ -23,3 +23,4 @@ Think.
 - `cancelSubmission()` reports `messagesApplied: false` for a submission that wrote nothing, also when a message with the same id was already in the conversation.
 - After an upgrade in the middle of a streaming reply, Think keeps the text already streamed and continues the reply under the same request id; the request is no longer ended `aborted` and continued under a new id.
 - `StepConfig` (what `beforeStep` returns) is typed with every field of a step again: `providerOptions`, `toolChoice`, `activeTools`, `messages` and the rest. With AI SDK v7 the type held only `model`, so returning the others did not typecheck although they worked.
+- `beforeToolCall` is given the step's index as `stepNumber`; it was `undefined`.
