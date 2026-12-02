@@ -1282,6 +1282,9 @@ describe("PiHarness's root session", () => {
     expect(await stub.pending()).toEqual([]);
     expect(await stub.rootExists()).toBe(false);
     const before = await stub.instance();
+    // The first open's wake, if any, has run: one still due would survive
+    // the restart below and be read as the second open's.
+    expect(await alarmCleared(stub)).toBe(true);
 
     await abortAllDurableObjects();
     stub = fresh(name);

@@ -30,6 +30,7 @@ Each export maps to a public entry point that users `import` from. These are the
 | `agents/schedules`                        | `src/schedules/index.ts`                      | Dependency-light Lifecycle Scheduler primitive and runtime types                                                                              |
 | `agents/schedules/parser`                 | `src/schedules/parser.ts`                     | Zod-based natural-language scheduling prompt and schema helpers                                                                               |
 | `agents/observability`                    | `src/observability/index.ts`                  | Observability event types and emitters; `experimental_registerOpenTelemetry()` (OpenTelemetry API on Workers tracing)                         |
+| `agents/observability/pi`                 | `src/observability/pi/index.ts`               | Experimental: OpenTelemetry GenAI traces of a pi-durable harness (`piTracing`), sent to the `otlp` binding                                    |
 | `agents/models/ai-sdk`                    | `src/models/ai-sdk/index.ts`                  | `createAI` for the AI SDK — model ids on `env.AI.run`, vendor model objects on AI Gateway's provider-native path                              |
 | `agents/models/pi-ai`                     | `src/models/pi-ai/index.ts`                   | `createAI` for pi-ai — Workers AI ids, vendor models routed through AI Gateway                                                                |
 | `agents/ai-chat-agent`                    | `src/ai-chat-agent.ts`                        | Legacy AI chat agent (prefer `@cloudflare/ai-chat`)                                                                                           |
@@ -145,6 +146,7 @@ src/
     mcp.ts              # MCP-level events
     tracing/            # Native Workers tracing: AgentTracer, native span types
     otel/               # experimental_registerOpenTelemetry(): OpenTelemetry API on native tracing
+    pi/                 # agents/observability/pi: GenAI spans from pi-durable's telemetry, OTLP/JSON export
 
   codemode/             # Experimental code generation
     ai.ts

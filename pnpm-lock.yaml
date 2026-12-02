@@ -4558,6 +4558,9 @@ importers:
       '@earendil-works/pi-schema':
         specifier: ~1.7.0
         version: 1.7.0
+      '@earendil-works/pi-telemetry':
+        specifier: ~1.7.0
+        version: 1.7.0
       '@earendil-works/pi-tui':
         specifier: 1.7.0
         version: 1.7.0

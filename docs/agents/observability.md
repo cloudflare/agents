@@ -501,3 +501,107 @@ await generateText({
 
 Do not include tokens, credentials, user input, or other secrets. Context
 filtering reduces accidental exposure; it is not a security boundary.
+
+## Pi tracing
+
+`agents/observability/pi` traces a [pi-durable](https://www.npmjs.com/package/@earendil-works/pi-durable) `Harness` as [OpenTelemetry GenAI spans](https://opentelemetry.io/docs/specs/semconv/gen-ai/), built from Pi's own telemetry, and sends them to an OTLP sink such as the `otlp` binding. It is experimental. With `PiHarness`, set its `tracing` option instead (refer to [Trace runs](./harnesses/pi.md#trace-runs)): the harness fills in the identity and flushes for you.
+
+To trace a `Harness` you open yourself, pass its options through `instrument` and flush after the work:
+
+```ts
+import { piTracing } from "agents/observability/pi";
+
+const tracing = piTracing({
+  exporter: env.OTLP,
+  agentId: this.ctx.id.toString()
+});
+
+const harness = await Harness.open(
+  storage,
+  tracing.instrument({ models, registry }),
+  context
+);
+tracing.observe(harness);
+
+// After the request or alarm that ran Pi's work:
+this.ctx.waitUntil(tracing.flush());
+```
+
+`instrument` returns the options with tracing's telemetry, and with a view of your registry that adds tracing's extension, `tracing.extension` (named `agents.tracing`), after your extensions. It never changes your registry. If you pass your own `telemetry`, it still receives every span.
+
+`tracing.observe(harness)` watches the harness's commits for runs that Pi's scheduler ends outside the run's own spans, such as a run whose abort handler a crash kept cutting off until `settings.restartLimit` ended it. Without it, such a run's `invoke_agent` span is never written, and the run tracing starts for an input that joins another run or is withdrawn stays in memory until a limit evicts it. Call it on every harness you open with tracing. `PiHarness` calls it for you.
+
+One `piTracing()` can serve any number of harnesses, over one storage or several.
+
+To wire tracing yourself, for example to choose a conversation's extensions by hand, use its two parts instead of `instrument`:
+
+```ts
+registry.install(tracing.extension); // last, after your extensions
+
+const harness = await Harness.open(
+  storage,
+  { models, registry, telemetry: tracing.telemetry },
+  context
+);
+tracing.observe(harness);
+```
+
+`tracing.telemetry` gives spans their structure, timings, usage and status. `tracing.extension` records their content. Install the extension last, so it records requests as they were sent, and include it in any list of extensions you select. Unlike `instrument`, this does not forward Pi's spans to a telemetry of your own.
+
+Each run is one `invoke_agent` span, with a `chat` span for each model request and an `execute_tool` span for each tool call. A subagent's run nests under the tool call that started it. A run that a restart interrupts keeps its trace: Pi stores each task's trace context with the task, and the process that resumes the task continues the same spans. Token usage and cost are on the `chat` spans. A deferred response (`settings.stream.deferred`) has two: the request, and the poll that fetched the answer, which carries the answer's usage.
+
+Spans get their timings, usage and status from Pi's telemetry, and their content from `tracing.extension`. It is added to `settings.extensions` when you set that list. A conversation that selects its own extensions (an `extensions` array in its agent state) must list `tracing.extension`, or its spans have no content.
+
+| Option                                                           | What it sets                                                                                                                                                                                                                                                                                                                              |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exporter`                                                       | Required. Where spans go: the `otlp` binding, or anything with its `ingest()`, such as `memoryExporter()` in tests.                                                                                                                                                                                                                       |
+| `agentId`, `conversationId`, `agentName`                         | `gen_ai.agent.id`, `gen_ai.conversation.id` (default: Pi's session ID for the conversation, refer to [Conversation IDs](#conversation-ids)) and `gen_ai.agent.name`. `agentName` is a string, which names the runs that are not subagents, or a function of the run. A subagent defaults to its tool's name, and any other run to `"pi"`. |
+| `attributes`                                                     | More attributes on every span of a run, such as a tenant ID. Asked once a run in each process, when its first span opens, and for a subagent's run separately. Return IDs, not content.                                                                                                                                                   |
+| `content`                                                        | All content on or off: messages, system instructions, full tool definitions, tool arguments and results, and error text. Off by default. Tool names are always recorded.                                                                                                                                                                  |
+| `messages`, `systemInstructions`, `tools`, `toolCalls`, `errors` | One kind of content each, overriding `content`: `{ content: true, errors: false }` records everything but error text. Each takes `true`, `false`, or a function asked as spans are written.                                                                                                                                               |
+| `onError`                                                        | Tracing's own warnings, such as a failed export. Default: a line on `console.warn`.                                                                                                                                                                                                                                                       |
+
+Tracing never fails or slows Pi. A failed export is reported through `onError` and dropped, not retried.
+
+### Conversation IDs
+
+By default, `gen_ai.conversation.id` is Pi's session ID for the conversation: a UUID that Pi creates with each conversation, stores with it, and sends to the model provider as `sessionId`. Every run of a conversation reports the same ID, across restarts and in every process. A forked conversation gets a new one. A subagent's runs report their root run's ID, so one trace has one conversation ID. `pi.conversation.id` is Pi's own number for the conversation, which is only unique within one storage. Tracing reads the session ID before the run's first model request, so a run that makes no request in a process that has not read it, such as one that Pi's scheduler ends after a restart, reports no conversation ID.
+
+To use your own ID instead, pass `conversationId`. It applies to every span of the run and to its subagents. Pass a string when one storage holds one session, such as a Durable Object per chat:
+
+```ts
+const tracing = piTracing({
+  exporter: env.OTLP,
+  agentId: this.ctx.id.toString(),
+  conversationId: this.ctx.id.toString()
+});
+```
+
+When one storage holds several sessions, pass a function. It receives the run, with Pi's conversation number, which you map to your session:
+
+```ts
+const tracing = piTracing({
+  exporter: env.OTLP,
+  conversationId: (run) => sessionIdFor(run.conversationId)
+});
+```
+
+There is no conversation ID per submission. Put a user's ID in `attributes` rather than `conversationId`, because one user has many conversations. It is set on every span of the run, so you can group token usage and cost by user:
+
+```ts
+const tracing = piTracing({
+  exporter: env.OTLP,
+  attributes: () => ({ "user.id": userId })
+});
+```
+
+To show users an ID they can quote when they report a problem, show your own `conversationId`, or read Pi's session ID for the conversation:
+
+```ts
+import { ProviderDoc } from "@earendil-works/pi-durable";
+
+const sessionId = await conversation.commit(
+  async (tx) => (await tx.doc(ProviderDoc, conversation.id)).sessionId,
+  context
+);
+```

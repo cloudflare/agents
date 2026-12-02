@@ -53,6 +53,7 @@
     "@earendil-works/pi-codemode": "~1.7.0",
     "@earendil-works/pi-durable": "~1.7.0",
     "@earendil-works/pi-schema": "~1.7.0",
+    "@earendil-works/pi-telemetry": "~1.7.0",
     "@earendil-works/pi-tui": "1.7.0",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/conformance-v2": "npm:@modelcontextprotocol/conformance@0.2.0-alpha.12",
@@ -84,6 +85,7 @@
     "@earendil-works/pi-ai": "~1.7.0",
     "@earendil-works/pi-durable": "~1.7.0",
     "@earendil-works/pi-schema": "~1.7.0",
+    "@earendil-works/pi-telemetry": "~1.7.0",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@modelcontextprotocol/server": "2.4.0",
@@ -119,6 +121,9 @@
       "optional": true
     },
     "@earendil-works/pi-schema": {
+      "optional": true
+    },
+    "@earendil-works/pi-telemetry": {
       "optional": true
     },
     "@modelcontextprotocol/sdk": {
@@ -299,6 +304,11 @@
       "types": "./dist/observability/ai/index.d.ts",
       "import": "./dist/observability/ai/index.js",
       "require": "./dist/observability/ai/index.js"
+    },
+    "./observability/pi": {
+      "types": "./dist/observability/pi/index.d.ts",
+      "import": "./dist/observability/pi/index.js",
+      "require": "./dist/observability/pi/index.js"
     },
     "./react": {
       "types": "./dist/react.d.ts",
@@ -623,6 +633,7 @@
     "test:conformance:server:handler:legacy-compat": "bash conformance/run.sh server-handler-legacy-compat",
     "test:conformance:server:handler:legacy": "bash conformance/run.sh server-handler-legacy",
     "test:harness:think": "vitest --project harness-think",
+    "test:observability:pi": "vitest --project observability-pi",
     "build:daemon": "tsx ./scripts/build-daemon.ts"
   }
 }

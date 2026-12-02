@@ -51,7 +51,10 @@ export type SpanSpec = {
  * remains available as an attribute; the stable query key is always
  * `gen_ai.operation.name`, never the span name.
  */
-function spanName(operation: string, target: string | undefined): string {
+export function spanName(
+  operation: string,
+  target: string | undefined
+): string {
   if (!target) {
     return operation;
   }
@@ -66,7 +69,7 @@ function spanName(operation: string, target: string | undefined): string {
  * are stripped (`anthropic.messages` → `anthropic`) and known aliases mapped.
  * Unknown providers pass through verbatim (semconv sanctions custom values).
  */
-function normalizeProviderName(
+export function normalizeProviderName(
   provider: string | undefined
 ): string | undefined {
   if (provider === undefined) {
