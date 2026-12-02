@@ -1437,8 +1437,10 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
         }))
       : Promise.resolve<CtlResult>({ ok: false, error: "no pending" });
     const taken = Date.now() + 30_000;
-    while ((await pendingCount(cls, room)) !== 0 && Date.now() < taken) {
+    let pendingAtReset = await pendingCount(cls, room);
+    while (pendingAtReset !== 0 && Date.now() < taken) {
       await sleep(50);
+      pendingAtReset = await pendingCount(cls, room);
     }
     await ctl(cls, room, "probeAbort");
     tab.close();
@@ -1454,6 +1456,11 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       await finish(cls, room, [tab2], { answeredLater }, { maxMs: 120000 })
     );
     if (!execId) run.checks.push("the pause did not park");
+    if (pendingAtReset !== 0) {
+      run.checks.push(
+        `the approval was not taken before the reset (${pendingAtReset} pending): no race`
+      );
+    }
     if (!answeredLater) {
       run.checks.push("the turn after the reset was not answered in 60 s");
     }
