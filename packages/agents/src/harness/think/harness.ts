@@ -5979,32 +5979,21 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * the list has no cap of its own.
    */
   #open(session?: ThinkSessionId): TaskRecord[] {
-    const [operations, submissions] = DEFINITIONS.map((definition) =>
-      this.#tasks.peekList({
-        definition,
-        ...(session !== undefined && { lane: laneOf(session) }),
-        status: ["pending", "running"],
-        results: false,
-        order: "oldest",
-        limit: Number.MAX_SAFE_INTEGER
-      })
-    );
-    if (submissions.length === 0) return operations;
-    if (operations.length === 0) return submissions;
-    // Both lists are oldest first: merge them by acceptance time.
-    const merged: TaskRecord[] = [];
-    let i = 0;
-    let j = 0;
-    while (i < operations.length || j < submissions.length) {
-      const next =
-        j >= submissions.length ||
-        (i < operations.length &&
-          operations[i].createdAt <= submissions[j].createdAt)
-          ? operations[i++]
-          : submissions[j++];
-      merged.push(next);
-    }
-    return merged;
+    // Both definitions in one statement. The list is oldest first by
+    // acceptance time; of two accepted in the same millisecond the
+    // operation comes before the submission, and each definition keeps
+    // the order it is read in.
+    const open = this.#tasks.peekList({
+      definition: DEFINITIONS,
+      ...(session !== undefined && { lane: laneOf(session) }),
+      status: ["pending", "running"],
+      results: false,
+      order: "oldest",
+      limit: Number.MAX_SAFE_INTEGER
+    });
+    const rank = (record: TaskRecord) =>
+      (DEFINITIONS as readonly string[]).indexOf(record.definition);
+    return open.sort((a, b) => a.createdAt - b.createdAt || rank(a) - rank(b));
   }
 
   /** The Sessions handle for a session, configured on first use. */
