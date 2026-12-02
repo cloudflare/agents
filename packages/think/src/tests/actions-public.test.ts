@@ -608,6 +608,71 @@ describe("Think: actions that need a human, through its turns", () => {
     expect(await think.charged()).toBe(1);
   });
 
+  it("goes on after one of two parked calls is approved, and leaves the other approvable", async () => {
+    const think = await agent();
+    await think.say("pause twice");
+    // Model calls are counted per isolate: count from here.
+    const before = await think.modelCallsForTest();
+    const [first, second] = await think.pendingApprovals();
+    await think.approveExecution(first.executionId);
+    // The reply continues with the one outcome; the other call still waits.
+    await vi.waitFor(
+      async () => {
+        expect(await think.modelCallsForTest()).toBe(before + 1);
+        expect(await think.idleForTest()).toBe(true);
+      },
+      { timeout: 5000, interval: 20 }
+    );
+    expect(await think.charged()).toBe(1);
+    expect(
+      (await think.pendingApprovals()).map((approval) => approval.executionId)
+    ).toEqual([second.executionId]);
+    expect(await think.lastText()).toContain('{"charged":5}');
+
+    await think.approveExecution(second.executionId);
+    await vi.waitFor(
+      async () => {
+        expect(await think.modelCallsForTest()).toBe(before + 2);
+        expect(await think.idleForTest()).toBe(true);
+      },
+      { timeout: 5000, interval: 20 }
+    );
+    expect(await think.charged()).toBe(2);
+    expect(await think.pendingApprovals()).toEqual([]);
+    expect(await think.lastText()).toContain('{"charged":7}');
+  });
+
+  it("starts another continuation for an approval that arrives while the first one runs", async () => {
+    const think = await agent();
+    await think.say("pause twice");
+    const before = await think.modelCallsForTest();
+    const [first, second] = await think.pendingApprovals();
+    // The first approval's continuation waits at its model call.
+    await think.holdModelForTest();
+    const approvedFirst = think.approveExecution(first.executionId);
+    await vi.waitFor(
+      async () => expect(await think.modelEnteredForTest()).toBe(true),
+      { timeout: 5000, interval: 20 }
+    );
+    const approvedSecond = think.approveExecution(second.executionId);
+    await vi.waitFor(async () => expect(await think.charged()).toBe(2), {
+      timeout: 5000,
+      interval: 20
+    });
+    await think.releaseModelForTest();
+    await Promise.all([approvedFirst, approvedSecond]);
+    await vi.waitFor(
+      async () => {
+        expect(await think.modelCallsForTest()).toBe(before + 2);
+        expect(await think.idleForTest()).toBe(true);
+      },
+      { timeout: 5000, interval: 20 }
+    );
+    const text = await think.lastText();
+    expect(text).toContain('{"charged":5}');
+    expect(text).toContain('{"charged":7}');
+  });
+
   it("writes nothing from an approval's continuation once every chat was stopped", async () => {
     const think = await agent();
     await think.say("pause and charge 5");
