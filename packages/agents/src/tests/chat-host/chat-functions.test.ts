@@ -3447,13 +3447,26 @@ describe("chat functions over a minimal host", () => {
         body: "Provider returned HTTP 500."
       });
 
-      // The same reader asks again, with no probe: after an error it is
-      // offered the request again, and its acknowledgement gets the error
-      // again (an acknowledged offer is never left without its end).
+      // The same reader asks again, with no probe: this socket was told
+      // how it ended, so there is nothing to resume (a request ends once
+      // on a socket, and no offer is left without its end).
       await resumeChat(instance.deps, instance.lane, fresh);
       expect(sent.at(-1)).toEqual({
+        type: "cf_agent_stream_resume_none",
+        reason: "idle"
+      });
+      expect(
+        sent.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" && frame.error === true
+        )
+      ).toHaveLength(1);
+      // A probe is a new reader on the socket: it is offered it, and told.
+      await resumeChat(instance.deps, instance.lane, fresh, "p1b");
+      expect(sent.at(-1)).toEqual({
         type: "cf_agent_stream_resuming",
-        id: "r1"
+        id: "r1",
+        probeId: "p1b"
       });
       await chatDispatch(
         instance.deps,
@@ -3519,8 +3532,8 @@ describe("chat functions over a minimal host", () => {
       expect(sent[0]).toMatchObject({ id: "r1", done: true, replay: true });
       expect(sent[1]).toEqual({ type: "cf_agent_stream_resuming", id: "r2" });
 
-      // The same reader, having had r2's end, asks for both again: there
-      // is nothing to resume, and it is still told how r1 ended.
+      // The same reader, having had both ends, asks for both again: there
+      // is nothing to resume, and neither end is sent a second time.
       const back = recordingTab("tab-m", sent);
       await chatDispatch(
         instance.deps,
@@ -3534,9 +3547,54 @@ describe("chat functions over a minimal host", () => {
         "r2"
       ]);
       expect(sent).toEqual([
-        expect.objectContaining({ id: "r1", done: true, replay: true }),
         { type: "cf_agent_stream_resume_none", reason: "idle" }
       ]);
+    });
+  });
+
+  it("a request ends once on a socket: a stop answered at once, sent twice, and then the turn's own end", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const sent: Array<Record<string, unknown>> = [];
+      const asker = recordingTab("tab-stop", sent);
+      instance.tabs.push(asker);
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" }
+      ]);
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        asker,
+        chatRequestWith("r2", "u2", "Two")
+      );
+      // The tab stops the request that waits, twice (a double click).
+      await cancelTurn(instance.deps, "r2", undefined, asker);
+      await cancelTurn(instance.deps, "r2", undefined, asker);
+      release();
+      await instance.resultFor("r1");
+      await instance.resultFor("r2");
+      const ends = (id: string) =>
+        sent.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === id &&
+            frame.done === true
+        );
+      // Told at once that it was stopped; the stops after it and the
+      // turn's own end, when its place in the lane came, say nothing more.
+      expect(ends("r2")).toEqual([
+        expect.objectContaining({ outcome: "aborted" })
+      ]);
+      // The tab saw r1 end as it happened. Asking for it again by id (no
+      // probe) offers nothing and ends it no second time.
+      expect(ends("r1")).toHaveLength(1);
+      await resumeChat(instance.deps, instance.lane, asker, undefined, ["r1"]);
+      expect(sent.at(-1)).toEqual({
+        type: "cf_agent_stream_resume_none",
+        reason: "idle"
+      });
+      expect(ends("r1")).toHaveLength(1);
     });
   });
 

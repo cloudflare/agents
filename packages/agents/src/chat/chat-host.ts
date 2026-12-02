@@ -565,6 +565,41 @@ export function recoveryOpen(deps: ChatDeps, requestId: string): boolean {
   );
 }
 
+const toldEnds = new WeakMap<Streams, Map<string, Set<string>>>();
+
+/**
+ * @internal The requests each tab (by connection id) was told the end of,
+ * live or replayed: a request ends once on a socket.
+ */
+export function toldEndsIn(streams: Streams): Map<string, Set<string>> {
+  let ends = toldEnds.get(streams);
+  if (!ends) toldEnds.set(streams, (ends = new Map()));
+  return ends;
+}
+
+/**
+ * @internal Record that `tab` is told how `requestId` ended.
+ *
+ * @returns `false` when it was told before: the end is not sent again.
+ */
+export function tellEnd(
+  streams: Streams,
+  tab: string,
+  requestId: string
+): boolean {
+  const all = toldEndsIn(streams);
+  let told = all.get(tab);
+  if (!told) all.set(tab, (told = new Set()));
+  if (told.has(requestId)) return false;
+  // The oldest goes: a tab asks again for its newest requests.
+  if (told.size >= 256) {
+    const oldest = told.values().next().value;
+    if (oldest !== undefined) told.delete(oldest);
+  }
+  told.add(requestId);
+  return true;
+}
+
 /**
  * Chunks after which the turn waits on work a replay must not repeat,
  * written at once rather than batched: a tool's call and outcome, and the
@@ -1228,9 +1263,8 @@ export async function giveUpSealedTurn(
   const text = frameText(frame);
   const sockets = deps.webSockets;
   if (text !== undefined && sockets) {
-    if (sockets.broadcast) sockets.broadcast(text, []);
-    else {
-      for (const connection of sockets.getConnections()) {
+    for (const connection of sockets.getConnections()) {
+      if (tellEnd(deps.streams, connection.id, requestId)) {
         sendIfOpen(connection, text);
       }
     }
@@ -1468,7 +1502,9 @@ export function chatTurnDefinition(
           const text = frameText(frame);
           if (deps.webSockets && text !== undefined) {
             for (const connection of deps.webSockets.getConnections()) {
-              sendIfOpen(connection, text);
+              if (tellEnd(deps.streams, connection.id, requestId)) {
+                sendIfOpen(connection, text);
+              }
             }
           }
           recordRecentChatTerminal(deps.kv, frame);
@@ -1560,6 +1596,17 @@ export function chatTurnDefinition(
           else if (fields.done === true) {
             offered.delete(tab);
             replayed.set(tab, requestId);
+          }
+        }
+        // A request ends once on a socket: a tab told its end already (its
+        // stop was answered at once, or a replay brought it) is not told
+        // again. A turn handed to recovery has not ended.
+        if (fields.done === true && fields.outcome !== "recovering") {
+          for (const connection of sockets.getConnections()) {
+            if (without.includes(connection.id)) continue;
+            if (!tellEnd(deps.streams, connection.id, requestId)) {
+              without.push(connection.id);
+            }
           }
         }
         if (sockets.broadcast) sockets.broadcast(text, without);

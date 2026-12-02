@@ -28,6 +28,8 @@ import {
   recoveryEndsIn,
   recoveryOpen,
   retryingTurn,
+  tellEnd,
+  toldEndsIn,
   type ChatDeps,
   type ChatTurnInput
 } from "./chat-host";
@@ -331,7 +333,10 @@ export function endUnstarted(
       connection.id === origin ||
       connection.id === asker?.id
     ) {
-      sendIfOpen(connection, text);
+      // A request ends once on a socket.
+      if (tellEnd(deps.streams, connection.id, requestId)) {
+        sendIfOpen(connection, text);
+      }
     }
   }
 }
@@ -460,6 +465,7 @@ export async function stopAllTurns(
  * in-memory records of it go).
  */
 export function forgetTab(deps: ChatDeps, connectionId: string): void {
+  toldEndsIn(deps.streams).delete(connectionId);
   parkedIn(deps.streams, deps.session ?? "").delete(connectionId);
   offeredIn(deps.streams).delete(connectionId);
   replayedIn(deps.streams).delete(connectionId);
@@ -922,13 +928,23 @@ export async function resumeChat(
   requestIds: readonly string[] = []
 ): Promise<void> {
   const requestId = await streamingTurn(deps, lane);
+  // A probe is a new reader on the same socket (a chat that mounted again):
+  // what the socket was told of the requests it names does not count.
+  if (probeId) {
+    const told = toldEndsIn(deps.streams).get(connection.id);
+    for (const id of requestIds) told?.delete(id);
+  }
   // Requests the tab waits on that ended while it was away are ended first,
   // except the one announced below, whose end follows the ack.
   const endOthers = (except?: string) => {
     for (const id of requestIds) {
       if (id === except || id === requestId) continue;
       const ended = recentChatTerminal(deps.kv, [id]);
-      if (ended && ended.outcome !== "recovering") {
+      if (
+        ended &&
+        ended.outcome !== "recovering" &&
+        tellEnd(deps.streams, connection.id, id)
+      ) {
         sendIfOpen(connection, endedFrame(ended));
       }
     }
@@ -1022,25 +1038,24 @@ export async function resumeChat(
     requestIds.length > 0
       ? recentChatTerminal(deps.kv, requestIds)
       : lastChatTerminalError(deps.kv);
-  // The same reader (no probe) asking again for a request whose end it was
-  // already sent: after an error it is offered the request and gets the
-  // error again on its acknowledgement; after a good end there is nothing
-  // to resume, and it is told so below. As the released hosts do: an
-  // acknowledged offer is never left without its end.
+  // The same reader (no probe) asking again for a request whose end this
+  // socket was already sent, live or replayed: there is nothing to resume,
+  // and it is told so below. A request ends once on a socket, and an offer
+  // it would acknowledge is never left without its end.
+  const told = toldEndsIn(deps.streams).get(connection.id);
   const hadEnd =
     ended !== null &&
     ended !== undefined &&
-    replayedIn(deps.streams).get(connection.id) === ended.requestId;
-  if (
-    ended &&
-    ended.outcome !== "recovering" &&
-    !(hadEnd && !probeId && !ended.error)
-  ) {
+    told?.has(ended.requestId) === true;
+  if (ended && ended.outcome !== "recovering" && !(hadEnd && !probeId)) {
     endOthers(ended.requestId);
     // A probe is a new reader on the same socket (a chat that mounted
     // again): its acknowledgement gets the end replayed, though the socket
-    // had it before; so does the same reader's, after an error.
-    if (hadEnd) replayedIn(deps.streams).delete(connection.id);
+    // had it before.
+    if (hadEnd) told?.delete(ended.requestId);
+    if (replayedIn(deps.streams).get(connection.id) === ended.requestId) {
+      replayedIn(deps.streams).delete(connection.id);
+    }
     sendIfOpen(
       connection,
       JSON.stringify({
@@ -1139,7 +1154,9 @@ export async function replayTurn(
     if (ended) {
       const text = await storedList();
       if (text !== undefined) sendIfOpen(connection, text);
-      sendIfOpen(connection, endedFrame(ended));
+      if (tellEnd(deps.streams, connection.id, requestId)) {
+        sendIfOpen(connection, endedFrame(ended));
+      }
     }
     return;
   }
@@ -1260,7 +1277,9 @@ export async function replayTurn(
     if (ended && ended.outcome !== "recovering") {
       const text = await storedList();
       if (text !== undefined) sendIfOpen(connection, text);
-      sendIfOpen(connection, endedFrame(ended));
+      if (tellEnd(deps.streams, connection.id, requestId)) {
+        sendIfOpen(connection, endedFrame(ended));
+      }
       return;
     }
   }
