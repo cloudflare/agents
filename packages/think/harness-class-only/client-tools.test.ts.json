@@ -337,5 +337,59 @@
       "file": "client-tools.test.ts",
       "test": "Think — auto-continuation > reports stable only after the continuation the batch's last result armed has run"
     }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — regeneration > regeneration prompts the model from the parent user message, not the old response (#2028)",
+    "reason": "also reads the parent recorded on the class's reply-stream rows (`getStreamParentsForTest`); the successor asserts what an app sees: the regeneration's prompt is the first one's, and its reply replaces the old one under the same user message",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — regeneration > regeneration prompts the model from the parent user message, and its reply replaces the old one under that message (#2028)"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — messageConcurrency > a saveMessages turn queued behind a request runs with that request's body",
+    "reason": "waits on the count of the class's pending chat task runs (`queuedChatTurnsForTest`, its `CHAT_FIBER_NAME` definition); the successor orders the same steps by what the agent has received and by the order of the calls made to it",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — messageConcurrency > a saveMessages call made after a request that waits its turn runs with that request's body"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — a tool result while the reply is being stored > is stored with the reply, and the model answers it",
+    "reason": "holds the class's private end-of-turn store open (`holdReplyStoreForTest` wraps `_rememberPendingResponseHook`) and expects the continuation as a second assistant message; the behaviour for an app, an answer that arrives before the reply is stored is kept and the model continues from it, is the successor's, which sends the answer while the reply still streams",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — auto-continuation > applies a client tool result that arrives mid-stream over the WebSocket (#1649)"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — the continuation turn > a continuation stopped while it waits in the queue never calls the model",
+    "reason": "parks the continuation behind a turn put on the class's private queue (`holdTurnQueueForTest` enqueues on `_turnQueue`) and reads its id from `_turns.continuation`; the successor holds the continuation in `beforeTurn` and stops it there: it ends aborted and stores nothing, and the same steps without the stop answer",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — stop means stop for continuations > a continuation held before its reply starts: a tab that stops it"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — stop means stop for continuations > a tab's stop while it waits for a continuation to start reaches the server",
+    "reason": "parks the continuation behind a turn put on the class's private queue (`holdTurnQueueForTest`) and waits on `_turns.continuation`; the successor sends the same stop (`continuation: true`, no request id) while the continuation is held in `beforeTurn`",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — stop means stop for continuations > a continuation held before its reply starts: a tab that stops it"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "resume coordination during pending continuation > tells a tab that asks to resume while a tool result is still being applied to wait for its continuation",
+    "reason": "holds the answer's apply with a latch on the class's apply queue (`holdNextInteractionApplyForTest`, an override of its protected `_enqueueInteractionApply`) and asserts the exact frames of that window; the successor sends the answer and the resume request back to back and asserts what the tab is told: to wait, never that nothing streams, then the continuation's offer",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "resume coordination during pending continuation > tells a tab that answers a tool call and asks to resume in the same breath to wait for the continuation, never that nothing streams"
+    }
   }
 ]
