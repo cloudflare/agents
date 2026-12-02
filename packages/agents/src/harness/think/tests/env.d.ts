@@ -20,5 +20,8 @@ declare namespace Cloudflare {
     CODEMODE_SANDBOX: DurableObjectNamespace<
       import("./worker").CodemodeSandbox
     >;
+    THINK_HARNESS_OPTIONS: DurableObjectNamespace<
+      import("./worker").ThinkHarnessOptionsObject
+    >;
   }
 }
