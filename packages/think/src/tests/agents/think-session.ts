@@ -537,9 +537,6 @@ const STORED_RECOVERY_IDS = "test:recovery-ids";
 /** The storage key of the ids `onChatRecovery` was given. */
 const STORED_RECOVERY_CALLS_IDS = "test:recovery-call-ids";
 
-/** How long a held recovery attempt would wait by itself: never, in a test. */
-const HELD_ATTEMPT_SECONDS = 3600;
-
 /**
  * The recovery attempts a turn's own run took while they were held, per
  * agent, with the delay each was scheduled with.
