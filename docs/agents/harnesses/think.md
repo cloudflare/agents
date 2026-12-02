@@ -61,7 +61,7 @@ On an `Agent`, call `this.lifecycle.use(this.harness)` in the constructor. Do no
 | `tools`                | An AI SDK `ToolSet`, or a function of `{ session }`. Tools with `execute` run on the server. Tools without it run on a client. A server tool may carry `recovery: "rerun"`. |
 | `maxSteps`             | Most model calls one operation makes. Default 10.                                                                                                                           |
 | `toolApproval`         | Decide per call whether a tool needs approval. A tool's own `needsApproval` also applies.                                                                                   |
-| `recovery`             | The budget for recovering interrupted work: `maxAttempts`, `backoffMs`, `stallTimeoutMs`. Refer to [Recovery](#recovery).                                                   |
+| `recovery`             | The budget for recovering interrupted work: `maxAttempts`, `stallTimeoutMs`. Refer to [Recovery](#recovery).                                                                |
 | `reservedMetadataKeys` | Message-metadata keys only the server may write; stripped from input submitted with `source: "client"`.                                                                     |
 | `configureSession`     | Called with each session's `Session` handle the first time the harness uses it. Set compaction here with `onCompaction()` and `compactAfter()`.                             |
 | `hooks`                | Callbacks into the turn loop. Refer to [Hooks](#hooks).                                                                                                                     |
@@ -79,7 +79,12 @@ const receipt = await session.submit("Summarize the README", {
 const result = await session.wait(receipt.operationId);
 
 // Or both in one call, with the transcript after it.
-const { text, messages } = await session.prompt("Hello");
+const response = await session.prompt("Hello");
+if (response.status === "done") {
+  console.log(response.text, response.messages.length);
+} else {
+  console.log(`No answer: ${response.reason}`);
+}
 ```
 
 `submit()` accepts a string, a `UIMessage` or an array of them, the shared harness input `{ parts }`, or a tool answer. A submission made while the session is busy waits its turn. Steering the running turn is not supported: `whenBusy: "steer"` throws `SteerNotSupportedError`.
@@ -207,8 +212,8 @@ Every step of a turn reads only durable state, so a restarted object continues w
 
 - **During a model call.** Chunks are written to a stream as they arrive. When the call ends, the harness persists the message and deletes the stream in one SQLite transaction. After an eviction, the harness rebuilds the partial message from the stream, keeps it, and calls the model again to continue the same message. Tool calls whose input never finished streaming are dropped.
 - **During a tool call.** Each server tool call is a step of its operation's run, recorded before the tool runs; the step writes the tool's result to the transcript. After an eviction, a call whose step started and has no result was cut short. A tool that carries `recovery: "rerun"` runs again. Any other tool (`"report"`, the default) has the call recorded as failed with an "interrupted" error and the model decides what to do. Use `rerun` only for tools that are safe to repeat.
-- **Budget.** `recovery.maxAttempts` (default 10) counts interruptions without progress. A finished model call or tool call resets the count. Past the budget the operation settles `unanswered` with reason `interrupted`. Retries after the first back off from `recovery.backoffMs` (default 1000), doubling up to a minute, each spread over the upper half of its delay.
-- **Stalls.** A model stream that sends nothing for `recovery.stallTimeoutMs` (default 120000) is treated as interrupted.
+- **Budget.** `recovery.maxAttempts` (default 10) counts interruptions without progress. A finished model call or tool call resets the count. Past the budget the operation settles `unanswered` with reason `interrupted`. A provider failure that can be retried backs off before every retry, the first included: one second, doubling up to 30 seconds, each spread over the upper half of its delay (so the first retry waits between half a second and a second). The delays are not configurable. A provider's `Retry-After` is honoured up to a minute.
+- **Stalls.** A model stream that sends nothing for `recovery.stallTimeoutMs` (default 120000) is treated as interrupted. It is tried again at once, without a backoff.
 - **Memory limits.** A turn run from the alarm counts against the Lifecycle's alarm memory-limit breaker, so a turn that keeps running out of memory is backed off. When the breaker seals, the running operation is settled `unanswered` with reason `out_of_memory`, keeping any partial answer, rather than run again.
 - **Abort.** `abort()` settles the operation `unanswered` with reason `aborted` (`withdrawn` for one that had not started) and keeps its partial answer. The next queued operation starts after that answer is in the transcript.
 
@@ -251,33 +256,37 @@ In a sub-agent, `ThinkChat` serves the tabs connected to that sub-agent through 
 
 ## Compared with Think
 
-`ThinkHarness` is meant to replace the engine inside `@cloudflare/think`. It reads and writes the same Sessions and Streams tables Think uses, and the root session is Think's conversation. Work in flight when an agent moves over is not carried across.
+`Think` from `@cloudflare/think` runs on `ThinkHarness`: it installs one on its Lifecycle and maps its own methods and hooks onto it. The root session is Think's conversation, stored in the same Sessions and Streams tables. Use Think when you want its batteries (workspace tools, actions, agent tools, messengers, scheduled tasks). Use `ThinkHarness` directly when you want the turn loop and nothing else, or more than one session in an object.
 
-| Think                                                                      | ThinkHarness                                                        |
-| -------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `getModel()`, `getSystemPrompt()`, `getTools()`                            | `model`, `system`, `tools` options                                  |
-| `beforeTurn`, `beforeToolCall`, `afterToolCall`, `onStepFinish`, `onChunk` | Hooks of the same names                                             |
-| `beforeStep`                                                               | `beforeTurn`, which runs before every model call                    |
-| `onChatResponse`, `onChatError`, `classifyChatError`                       | `onTurnEnd`, `onError`, `classifyError`                             |
-| `onChatRecovery`, `chatRecovery`                                           | `onRecovery`, `recovery`                                            |
-| `submitMessages`, `waitForSubmission`, `inspectSubmission`                 | `submit`, `wait`, `inspect`                                         |
-| `saveMessages`, `runTurn`                                                  | `prompt`                                                            |
-| `chat(message, callback)`                                                  | `session.chat(input, callback)`                                     |
-| `cancelChat`, `cancelSubmission`, `cancelAllChats`                         | `abort(operationId)`, `abort()`                                     |
-| `continueLastTurn`, regeneration                                           | `continue()`, `regenerate()`                                        |
-| `clearMessages`, `getMessages`, `messages`                                 | `reset()`, `messages()`                                             |
-| `configureSession`, compaction                                             | `configureSession`                                                  |
-| `useAgentChat` protocol                                                    | `ThinkChat`                                                         |
-| One conversation per Durable Object                                        | Many sessions per object, with `create`, `fork` and `list`          |
-| Tools run inside `streamText`; interrupted calls are repaired              | The harness runs each call; a tool can opt into `recovery: "rerun"` |
+This table maps Think's names to the harness's:
 
-Not supported yet:
+| Think                                                                      | ThinkHarness                                               |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `getModel()`, `getSystemPrompt()`, `getTools()`                            | `model`, `system`, `tools` options                         |
+| `beforeTurn`, `beforeToolCall`, `afterToolCall`, `onStepFinish`, `onChunk` | Hooks of the same names                                    |
+| `beforeStep`                                                               | `beforeTurn`, which runs before every model call           |
+| `onChatResponse`, `onChatError`, `classifyChatError`                       | `onTurnEnd`, `onError`, `classifyError`                    |
+| `onChatRecovery`, `chatRecovery`                                           | `onRecovery`, `recovery`                                   |
+| `submitMessages`, `waitForSubmission`, `inspectSubmission`                 | `submit`, `wait`, `inspect`                                |
+| `saveMessages`, `runTurn`                                                  | `prompt`                                                   |
+| `chat(message, callback)`                                                  | `session.chat(input, callback)`                            |
+| `cancelChat`, `cancelSubmission`, `cancelAllChats`                         | `abort(operationId)`, `abort()`                            |
+| `continueLastTurn`, regeneration                                           | `continue()`, `regenerate()`                               |
+| `clearMessages`, `getMessages`, `messages`                                 | `reset()`, `messages()`                                    |
+| `configureSession`, compaction                                             | `configureSession`                                         |
+| `useAgentChat` protocol                                                    | `ThinkChat`                                                |
+| One conversation per Durable Object                                        | Many sessions per object, with `create`, `fork` and `list` |
+
+Not supported, in the harness or in Think:
 
 - Steering a running turn. `submit()` throws `SteerNotSupportedError` for `whenBusy: "steer"` rather than queue the input as a follow-up.
+
+Think has these and `ThinkHarness`, used directly, does not. Think builds them on top of the harness, some through options of the harness that are internal and not part of its public API:
+
 - `messageConcurrency` strategies other than queueing (`latest`, `merge`, `drop`, debounce).
 - Context blocks from `configureContext()`. Compute the system prompt in `system` or `beforeTurn`.
 - Read-time truncation of older tool results and media eviction.
-- Workspace tools, `getActions()` with its ledger, agent tools, skills, Think's own extensions (`getExtensions()`; Code Mode is above), MCP tools, messengers, channels policy, scheduled tasks, and workflows. Pass the tools these produce in `tools`; the higher-level features are not ported.
+- Workspace tools, `getActions()` with its ledger, agent tools, skills, Think's own extensions (`getExtensions()`; Code Mode is above), MCP tools, messengers, channels policy, scheduled tasks, and workflows. Pass the tools these produce in `tools`.
 - `listSubmissions` and `deleteSubmissions`. `pending()` lists open operations.
 - Client tool ownership by participant, and the `cf_agent_chat_recovering` frame.
 - `configure()` and `getConfig()`.
