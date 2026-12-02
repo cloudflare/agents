@@ -1,0 +1,96 @@
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import type { ThinkHarnessOptionsObject } from "./worker";
+
+function fresh(): DurableObjectStub<ThinkHarnessOptionsObject> {
+  return env.THINK_HARNESS_OPTIONS.getByName(crypto.randomUUID());
+}
+
+describe("ThinkHarness options an app sets at construction", () => {
+  it("stops a turn that keeps calling tools after maxSteps model calls", async () => {
+    const harness = fresh();
+    await harness.setLoop(true);
+
+    const result = await harness.prompt("loop over the weather");
+
+    // The fixture's harness has maxSteps 3: three model calls, each
+    // answered with another tool call, and no fourth.
+    expect(result.modelCalls).toBe(3);
+    expect(result.status).toBe("done");
+  });
+
+  it("parks a call toolApproval asks about, and runs it once approved", async () => {
+    const harness = fresh();
+
+    const asked = await harness.prompt("do the danger thing");
+    const call = await harness.lastToolCall();
+
+    expect(asked.modelCalls).toBe(1);
+    expect(call.state).toBe("approval-requested");
+    expect(call.approvalId).toEqual(expect.any(String));
+    expect(await harness.toolRuns()).toEqual({ weather: 0, danger: 0 });
+
+    expect(await harness.approve(call.approvalId ?? "")).toBe(
+      "tool said: Danger done in Lisbon"
+    );
+    expect(await harness.toolRuns()).toEqual({ weather: 0, danger: 1 });
+  });
+
+  it("runs a call toolApproval does not ask about straight away", async () => {
+    const harness = fresh();
+
+    const result = await harness.prompt("what is the weather");
+
+    expect(result.text).toBe("tool said: Sunny in Lisbon");
+    expect(await harness.toolRuns()).toEqual({ weather: 1, danger: 0 });
+  });
+
+  it("drops a reserved metadata key from a client's message and keeps the rest", async () => {
+    const harness = fresh();
+
+    const stored = await harness.submitFromClient({
+      id: "from-client",
+      role: "user",
+      parts: [{ type: "text", text: "hello" }],
+      metadata: { secret: "from the client", keep: "yes" }
+    });
+
+    expect(stored).toEqual({ keep: "yes" });
+  });
+});
+
+describe("ThinkHarness beforeTurn", () => {
+  it("sends the model the call settings, system prompt and tools it returns", async () => {
+    const harness = fresh();
+    await harness.setTurnConfig({
+      temperature: 0.3,
+      maxOutputTokens: 77,
+      toolChoice: "none",
+      providerOptions: { test: { a: 1 } },
+      system: "OVERRIDE",
+      activeTools: ["weather"]
+    });
+
+    const result = await harness.prompt("plain");
+
+    expect(result.lastCall).toEqual({
+      temperature: 0.3,
+      maxOutputTokens: 77,
+      toolChoice: { type: "none" },
+      providerOptions: { test: { a: 1 } },
+      tools: ["weather"],
+      system: ["OVERRIDE"]
+    });
+  });
+
+  it("sends the harness's own settings when it returns nothing", async () => {
+    const harness = fresh();
+
+    const result = await harness.prompt("plain");
+
+    expect(result.lastCall?.temperature).toBeUndefined();
+    expect(result.lastCall?.maxOutputTokens).toBeUndefined();
+    expect(result.lastCall?.system).toEqual(["You are a helpful assistant."]);
+    expect(result.lastCall?.tools).toEqual(["weather", "danger"]);
+  });
+});

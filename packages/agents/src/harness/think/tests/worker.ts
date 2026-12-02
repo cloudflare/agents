@@ -34,7 +34,8 @@ import type {
   ThinkOperationResult,
   ThinkOperationStatus,
   ThinkReceipt,
-  ThinkSubmitOptions
+  ThinkSubmitOptions,
+  ThinkTurnConfig
 } from "../types";
 
 const GATE_RUNS_KEY = "test:gate:runs";
@@ -3304,6 +3305,175 @@ export class ThinkCodemodeObject extends DurableObject<Cloudflare.Env> {
 
   alarmTime(): Promise<number | null> {
     return this.ctx.storage.getAlarm();
+  }
+}
+
+/** What one model call was sent, for the options tests. */
+type RecordedCall = {
+  temperature: number | undefined;
+  maxOutputTokens: number | undefined;
+  toolChoice: { type: string } | undefined;
+  providerOptions: Record<string, Record<string, number>> | undefined;
+  tools: string[];
+  system: string[];
+};
+
+function replyStream(parts: StreamPart[]): ReadableStream<StreamPart> {
+  return new ReadableStream({
+    start(controller) {
+      for (const part of parts) controller.enqueue(part);
+      controller.close();
+    }
+  });
+}
+
+/**
+ * A ThinkHarness built with the options an app sets at construction
+ * (`maxSteps`, `reservedMetadataKeys`, `toolApproval`) over a scripted
+ * model that records what each call was sent. "weather" in the prompt calls
+ * the `weather` tool, "danger" the `danger` tool; while `loop` is on every
+ * tool result is answered with another `weather` call.
+ */
+export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
+  readonly #calls: RecordedCall[] = [];
+  #weatherRuns = 0;
+  #dangerRuns = 0;
+  #loop = false;
+  #turnConfig: ThinkTurnConfig = {};
+
+  readonly harness = new ThinkHarness({
+    model: new MockLanguageModelV4({
+      doStream: async (options) => {
+        // SAFETY: the provider's call options, read as plain fields.
+        const sent = options as unknown as Record<string, unknown>;
+        const prompt = sent.prompt as PromptMessage[];
+        this.#calls.push({
+          temperature: sent.temperature as number | undefined,
+          maxOutputTokens: sent.maxOutputTokens as number | undefined,
+          toolChoice: sent.toolChoice as RecordedCall["toolChoice"],
+          providerOptions:
+            sent.providerOptions as RecordedCall["providerOptions"],
+          tools: ((sent.tools as { name: string }[] | undefined) ?? []).map(
+            (definition) => definition.name
+          ),
+          system: prompt
+            .filter((message) => message.role === "system")
+            .map((message) => contentText(message.content))
+        });
+        const last = prompt.at(-1);
+        const said = last ? contentText(last.content) : "";
+        const call = (name: string) =>
+          replyStream(
+            callReply([
+              { name, input: { city: "Lisbon" }, id: `c${this.#calls.length}` }
+            ])
+          );
+        if (last?.role === "user" && said.includes("danger")) {
+          return { stream: call("danger") };
+        }
+        if (last?.role === "user" && said.includes("weather")) {
+          return { stream: call("weather") };
+        }
+        if (last?.role === "tool" && this.#loop) {
+          return { stream: call("weather") };
+        }
+        return {
+          stream: replyStream(
+            textReply(
+              last?.role === "tool"
+                ? `tool said: ${toolResultText(last.content)}`
+                : `echo: ${said}`
+            )
+          )
+        };
+      }
+    }),
+    system: "You are a helpful assistant.",
+    maxSteps: 3,
+    reservedMetadataKeys: ["secret"],
+    toolApproval: ({ toolName }) => toolName === "danger",
+    tools: {
+      weather: tool({
+        description: "Get the weather for a city",
+        inputSchema: z.object({ city: z.string() }),
+        execute: async ({ city }) => {
+          this.#weatherRuns++;
+          return `Sunny in ${city}`;
+        }
+      }),
+      danger: tool({
+        description: "Needs the host's approval",
+        inputSchema: z.object({ city: z.string() }),
+        execute: async ({ city }) => {
+          this.#dangerRuns++;
+          return `Danger done in ${city}`;
+        }
+      })
+    },
+    hooks: { beforeTurn: () => this.#turnConfig }
+  });
+
+  readonly lifecycle = Lifecycle.install(this).use(this.harness);
+
+  setTurnConfig(config: ThinkTurnConfig): void {
+    this.#turnConfig = config;
+  }
+
+  setLoop(loop: boolean): void {
+    this.#loop = loop;
+  }
+
+  /** Run one prompt to its end: how it ended and what the model was sent. */
+  async prompt(text: string): Promise<{
+    status: string;
+    text?: string;
+    modelCalls: number;
+    lastCall: RecordedCall | undefined;
+  }> {
+    const before = this.#calls.length;
+    const result = await this.harness.prompt(text);
+    return {
+      status: result.status,
+      ...(result.status === "done" && { text: result.text }),
+      modelCalls: this.#calls.length - before,
+      lastCall: this.#calls.at(-1)
+    };
+  }
+
+  toolRuns(): { weather: number; danger: number } {
+    return { weather: this.#weatherRuns, danger: this.#dangerRuns };
+  }
+
+  /** The last stored message's tool call: its state and its approval's id. */
+  async lastToolCall(): Promise<{ state?: string; approvalId?: string }> {
+    const message = (await this.harness.session().messages()).at(-1);
+    const part = message?.parts.find(
+      (candidate) => "toolCallId" in candidate
+    ) as { state?: string; approval?: { id?: string } } | undefined;
+    return { state: part?.state, approvalId: part?.approval?.id };
+  }
+
+  /** Answer an approval and wait for the turn it continues. */
+  async approve(approvalId: string): Promise<string | undefined> {
+    const receipt = await this.harness
+      .session()
+      .submit({ type: "approval", approvalId, approved: true });
+    const result = await this.harness.session().wait(receipt.operationId);
+    return result.status === "done" ? result.text : undefined;
+  }
+
+  /** Submit a message as a client sent it; the metadata it is stored with. */
+  async submitFromClient(
+    message: UIMessage
+  ): Promise<Record<string, unknown> | undefined> {
+    const receipt = await this.harness
+      .session()
+      .submit(message, { source: "client" });
+    await this.harness.session().wait(receipt.operationId);
+    const stored = (await this.harness.session().messages()).find(
+      (candidate) => candidate.id === message.id
+    );
+    return stored?.metadata as Record<string, unknown> | undefined;
   }
 }
 
