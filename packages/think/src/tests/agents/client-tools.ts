@@ -1450,8 +1450,8 @@ export class ThinkClientToolsAgent extends Think {
 
   /**
    * Whether this agent has chat-turn state the readers below can look at:
-   * the class's own (`_turns`), or what the harness-backed Think gives a
-   * test to read (`_chatWaitsForTest`). Where there is neither, each reader
+   * the class's own (`_turns`), or what the harness-backed Think's harness
+   * holds for the chat (`harness.chatActivity`). Where there is neither, each reader
    * throws, so a test cannot take "nothing read" for "nothing there".
    */
   readsClassStateForTest(): boolean {
@@ -1471,16 +1471,26 @@ export class ThinkClientToolsAgent extends Think {
         parked: boolean;
       }
     | undefined {
-    const read = (
+    // SAFETY: only the harness-backed Think has `harness`; the class has none.
+    const harness = (
       this as unknown as {
-        _chatWaitsForTest?: () => {
-          applying: boolean;
-          continuationRequestId: string | null;
-          parked: boolean;
+        harness?: {
+          session(): { id: string };
+          chatActivity(session: string): {
+            continuation: string | null;
+            continueRequests: number;
+            answering: number;
+          };
         };
       }
-    )._chatWaitsForTest;
-    return typeof read === "function" ? read.call(this) : undefined;
+    ).harness;
+    if (harness === undefined) return undefined;
+    const activity = harness.chatActivity(harness.session().id);
+    return {
+      applying: activity.answering > 0,
+      continuationRequestId: activity.continuation,
+      parked: activity.continueRequests > 0 && activity.continuation === null
+    };
   }
 
   #unreadable(reader: string): never {
