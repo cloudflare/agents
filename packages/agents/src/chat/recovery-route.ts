@@ -114,6 +114,12 @@ export type StreamInterruptionRoute = {
    */
   retryTargetUserId(): Promise<string | null>;
   /**
+   * Whether the partial reply holds anything the host stores (a partial
+   * that is only the model's internal final-answer call, or only cut-off
+   * reasoning, stores nothing). Absent: any part counts.
+   */
+  partialHoldsContent?(): boolean;
+  /**
    * Store the partial reply (`keep`) or drop it. Returns the id of the
    * stored assistant message recovery should continue, if there is one.
    */
@@ -243,8 +249,12 @@ async function route(
   // A turn that failed before it produced any part has nothing to continue.
   // Continuing would merge into the previous reply (#1691), so retry the
   // question, as a restart's recovery does.
-  const lostReplyUserId =
-    partialParts.length === 0 ? await host.retryTargetUserId() : null;
+  // The same when what it produced stores nothing: the hook is told the
+  // question is asked again, which is what follows.
+  const holdsContent = host.partialHoldsContent
+    ? host.partialHoldsContent()
+    : partialParts.length > 0;
+  const lostReplyUserId = holdsContent ? null : await host.retryTargetUserId();
   const recoveryKind: ChatRecoveryKind = lostReplyUserId ? "retry" : "continue";
 
   const { incident, config, exhausted, stopped } = await engine.beginIncident({
