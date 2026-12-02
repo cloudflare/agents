@@ -4792,6 +4792,47 @@ describe("Think durable submissions", () => {
       ]);
     }, 30_000);
 
+    it("fails a running row whose messages were already stored though the release had not marked them applied, without answering it again", async () => {
+      const name = crypto.randomUUID();
+      const agent = await freshAgent(name);
+      const now = Date.now();
+      // The release's crash window: the row's message is in the
+      // conversation, but the row was never marked applied.
+      await agent.addMessagesForTest([
+        {
+          id: "legacy-unmarked-message",
+          role: "user",
+          parts: [{ type: "text", text: "stored before the crash" }]
+        }
+      ]);
+      await agent.seedLegacySubmissionTableForTest([
+        {
+          submissionId: "legacy-unmarked",
+          status: "running",
+          text: "stored before the crash",
+          createdAt: now - 2_000,
+          startedAt: now - 2_000
+        }
+      ]);
+      await evictDurableObject(agent as unknown as DurableObjectStub);
+      const restarted = await freshAgent(name);
+      await vi.waitFor(
+        async () =>
+          expect(await restarted.hasLegacySubmissionTableForTest()).toBe(false),
+        { timeout: 10_000, interval: 20 }
+      );
+
+      await expect(
+        settled(restarted, "legacy-unmarked")
+      ).resolves.toMatchObject({
+        status: "error",
+        error: "Submission was interrupted after messages were applied."
+      });
+      // Not answered again: the stored question has no reply.
+      const stored = await restarted.getStoredMessages();
+      expect(stored.map((message) => message.role)).toEqual(["user"]);
+    }, 30_000);
+
     it("keeps a row with large metadata whole, and the rows after it", async () => {
       const now = Date.now();
       const { restarted } = await restartedOver([

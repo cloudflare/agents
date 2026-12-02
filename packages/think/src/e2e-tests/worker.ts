@@ -34,7 +34,7 @@ import type { Session } from "../think";
 import type { ObservabilityEvent } from "agents/observability";
 import { Workspace } from "@cloudflare/computer";
 import { action, Think, defaultContextOverflowClassifier } from "../think";
-import type { Action } from "../think";
+import type { Action, ChunkContext } from "../think";
 import { ThinkWorkflow, type ThinkWorkflowStep } from "../workflows";
 import type {
   ChatErrorClassification,
@@ -1700,6 +1700,12 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
   private _pauseSubmissionAtCutover = false;
   private _submissionAtCutover = false;
   private _structuredSubmission = false;
+  /** Pieces of text the submission's reply has streamed (the public hook). */
+  private _chunksOfSubmission = 0;
+
+  override onChunk(ctx: ChunkContext): void {
+    if (ctx.chunk.type === "text-delta") this._chunksOfSubmission++;
+  }
 
   override getModel(): LanguageModel {
     return this._structuredSubmission
@@ -1782,6 +1788,7 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
     }
     this._pauseSubmissionAtCutover = true;
     this._structuredSubmission = mode === "output";
+    this._chunksOfSubmission = 0;
     await this.submitMessages(
       [
         {
@@ -1820,12 +1827,7 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
       // Wait for actual streamed content so abort exercises message cutover,
       // not only the no-parts settlement covered by the Workers regression.
       for (let attempt = 0; attempt < 100; attempt++) {
-        const stream =
-          this._replyStreams.latestActiveStreamInfoForRequest(submissionId);
-        if (
-          stream &&
-          this._replyStreams.getStreamChunks(stream.id).length > 2
-        ) {
+        if (this._chunksOfSubmission > 1) {
           this.abortRequest(submissionId);
           return;
         }

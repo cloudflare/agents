@@ -21,6 +21,7 @@ type ActionsStub = {
   messagesForTest(): Promise<UIMessage[]>;
   hydrationBudgetForTest(bytes: number): Promise<void>;
   storedOutputForTest(toolCallId: string): Promise<unknown>;
+  storedTextAfterCallForTest(toolCallId: string): Promise<string[]>;
   resetForTest(): Promise<void>;
   grantForTest(permissions: string[] | undefined): Promise<void>;
   toolOutputs(): Promise<unknown[]>;
@@ -704,6 +705,8 @@ describe("Think: what the model wrote while a durable pause waited (#2054)", () 
     for (const turn of ["one", "two", "three", "four"]) {
       await think.say(`just talk, ${turn}`);
     }
+    // The paused call's message holds what the model wrote while it waited.
+    expect(await think.storedTextAfterCallForTest("call-1")).not.toEqual([]);
     await think.hydrationBudgetForTest(1);
     await think.resetForTest().catch(() => {});
     const restarted = await agent(name);
@@ -722,6 +725,9 @@ describe("Think: what the model wrote while a durable pause waited (#2054)", () 
     );
     expect(await restarted.charged()).toBe(1);
     expect(await restarted.pendingApprovals()).toEqual([]);
+    // What the model wrote while the call waited is gone from that message,
+    // though the message was outside the window when the outcome was written.
+    expect(await restarted.storedTextAfterCallForTest("call-1")).toEqual([]);
   });
 
   it("keeps a parked call parked when another turn settled a call under the same id and a tab resends a transcript without it (#1992)", async () => {

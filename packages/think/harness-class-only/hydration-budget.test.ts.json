@@ -7,12 +7,6 @@
   },
   {
     "file": "hydration-budget.test.ts",
-    "test": "hydrationByteBudget — windowed hydration (#1710) > re-windows after a batch of short messages outgrows the allowance",
-    "reason": "a re-hydration count per request, which nothing exposes: the start span reports only the start's hydration",
-    "mechanicsOnly": true
-  },
-  {
-    "file": "hydration-budget.test.ts",
     "test": "hydrationByteBudget — windowed hydration (#1710) > applies a tool result to a row the hydration window no longer holds",
     "reason": "the class's private tool update (`_applyToolUpdateToMessages`) and its cache's coverage flag (`_cfTranscript.coversActivePath`)",
     "successor": {
@@ -69,6 +63,24 @@
     "successor": {
       "file": "hydration-budget.test.ts",
       "test": "hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > pairs the oldest reply the lookback reaches"
+    }
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > pairs a reused tool call with the oldest unclaimed reply past the window",
+    "reason": "calls the class's private `_reconcileAndPersistIncoming` (through the fixture); its twin sends the same resent transcript from a tab over a socket and reads what was stored",
+    "successor": {
+      "file": "hydration-budget.test.ts",
+      "test": "hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > pairs a reused tool call with the oldest unclaimed reply past the window"
+    }
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > looks a bounded distance past the window for an older reply under another id",
+    "reason": "calls the class's private `_reconcileAndPersistIncoming` (through the fixture); its twin sends the same resent transcript from a tab over a socket and reads what was stored",
+    "successor": {
+      "file": "hydration-budget.test.ts",
+      "test": "hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > looks a bounded distance past the window for an older reply under another id"
     }
   }
 ]

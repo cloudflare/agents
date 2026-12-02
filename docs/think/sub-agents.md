@@ -224,9 +224,9 @@ await this.saveMessages((current) => [
 
 ### Scheduled responses
 
-Declared scheduled tasks are armed on the root agent only. A sub-agent that
-declares tasks arms none of them and logs a warning. Declare the task on the
-root and let it fan out to sub-agents itself:
+A sub-agent that declares scheduled tasks arms its own, and its root wakes it
+when one is due. For a schedule that runs once and fans out, declare the task
+on the root:
 
 ```typescript
 export class MyAgent extends Think<Env> {

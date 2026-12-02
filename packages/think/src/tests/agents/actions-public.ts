@@ -632,6 +632,21 @@ export class ThinkActionsAgent extends Think {
     return undefined;
   }
 
+  /** The text stored after a call in its message, from the whole history. */
+  async storedTextAfterCallForTest(toolCallId: string): Promise<string[]> {
+    const history = (await this.session.getHistory()) as UIMessage[];
+    for (const message of history) {
+      const index = message.parts.findIndex(
+        (part) => "toolCallId" in part && part.toolCallId === toolCallId
+      );
+      if (index === -1) continue;
+      return message.parts
+        .slice(index + 1)
+        .flatMap((part) => (part.type === "text" ? [part.text] : []));
+    }
+    return [];
+  }
+
   /** The stored transcript, as a tab holds it. */
   messagesForTest(): UIMessage[] {
     return this.messages;

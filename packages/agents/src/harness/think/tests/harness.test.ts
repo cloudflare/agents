@@ -319,6 +319,15 @@ describe("ThinkHarness turns", () => {
     );
   });
 
+  it("runs a tool call whose input is larger than a step holds: the step keeps the outcome, the reply the input", async () => {
+    const stub = fresh();
+    const result = await stub.prompt("measure a large text");
+    expect(result).toMatchObject({
+      status: "done",
+      text: "tool said: 1200000"
+    });
+  });
+
   it("streams an answer to a chat() callback", async () => {
     const stub = fresh();
     const { types, end } = await stub.chatCallback("multiply 2");

@@ -537,8 +537,8 @@ work such as creating a Workflow run or writing a run ledger. Delivery is
 at-least-once; use `idempotencyKey` or `occurrenceKey` for your own durable
 idempotency.
 
-Declared tasks are armed on the root agent only. A sub-agent that declares
-tasks arms none of them and logs a warning.
+Declared tasks are armed on the agent that declares them, a sub-agent
+included: each sub-agent arms its own, and its root wakes it when one is due.
 
 Each task is one durable job holding its next occurrence. Static declarations
 reconcile on startup. If `getScheduledTasks()` reads product-owned data that can change

@@ -548,8 +548,23 @@ function isHarnessBackedForTest(agent: Think): boolean {
   return !("_turnQueue" in agent);
 }
 
+/**
+ * A fixture that reads or drives state only the Think class keeps says so
+ * on the harness-backed Think (`pnpm test:harness`), where an answer would
+ * be made up: a test that needs it fails there, loudly.
+ *
+ * @throws On the harness-backed Think.
+ */
+function classStateOnlyForTest(agent: Think, helper: string): void {
+  if (!isHarnessBackedForTest(agent)) return;
+  throw new Error(
+    `${helper}: reads state only the Think class keeps; the harness-backed Think has none to read`
+  );
+}
+
 function trackTurnAttemptReasons(agent: Think): void {
-  if (turnAttemptReasons.has(agent) || isHarnessBackedForTest(agent)) return;
+  if (turnAttemptReasons.has(agent)) return;
+  classStateOnlyForTest(agent, "trackTurnAttemptReasons");
   const reasons: string[] = [];
   turnAttemptReasons.set(agent, reasons);
   const engine = (
@@ -603,7 +618,8 @@ const heldAttempts = new WeakMap<
  * can look at it.
  */
 function holdTurnAttemptsForTest(agent: Think): void {
-  if (heldAttempts.has(agent) || isHarnessBackedForTest(agent)) return;
+  if (heldAttempts.has(agent)) return;
+  classStateOnlyForTest(agent, "holdTurnAttemptsForTest");
   const held: Array<{ callback: string; delaySeconds: number }> = [];
   heldAttempts.set(agent, held);
   const engine = (
@@ -794,11 +810,32 @@ async function runQueuedRecoveryTaskForTest(
   return true;
 }
 
+/**
+ * Resolve once no turn runs or waits. Think has a turn queue to ask. The
+ * harness-backed Think (`pnpm test:harness`) has none: there a turn is an
+ * operation of its session, so this waits until the session has none open.
+ *
+ * @throws If a turn is still open after ten seconds.
+ */
 async function waitForThinkIdleForTest(agent: Think): Promise<void> {
-  // The harness-backed Think (`pnpm test:harness`) has no turn queue.
-  await (
-    agent as unknown as { _turnQueue?: { waitForIdle(): Promise<void> } }
-  )._turnQueue?.waitForIdle();
+  const think = agent as unknown as {
+    _turnQueue?: { waitForIdle(): Promise<void> };
+    harness?: { session(): { pending(): Promise<unknown[]> } };
+  };
+  if (think._turnQueue) return think._turnQueue.waitForIdle();
+  if (!think.harness) {
+    // Neither a turn queue nor a harness to ask: say so, not "idle".
+    throw new Error(
+      "waitForThinkIdleForTest: this agent has no turn queue and no harness to ask whether a turn is open"
+    );
+  }
+  const deadline = Date.now() + 10_000;
+  while ((await think.harness.session().pending()).length > 0) {
+    if (Date.now() > deadline) {
+      throw new Error("a turn is still open on the harness-backed Think");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 /**
@@ -4978,11 +5015,7 @@ export class ThinkTestAgent extends Think {
   }
 
   private async _waitForTurnQueueIdleForTest(): Promise<void> {
-    // The harness-backed Think (`pnpm test:harness`) has no turn queue: its
-    // programmatic turns have ended when their calls return.
-    await (
-      this as unknown as { _turnQueue?: { waitForIdle(): Promise<void> } }
-    )._turnQueue?.waitForIdle();
+    await waitForThinkIdleForTest(this);
   }
 
   /** Start an RPC turn and park it inside `beforeStep`. */
@@ -5185,6 +5218,38 @@ export class ThinkTestAgent extends Think {
     this._turnConfigOverride = {
       model: createDelayedMultiChunkMockModel(chunks, delayMs)
     };
+  }
+
+  private _slowModelHold: ChunkHoldForTest | null = null;
+
+  /**
+   * As {@link useSlowModelForTest}, but the reply stops after its first
+   * `after` chunks until the isolate resets: a reset then always cuts it
+   * off there.
+   */
+  async useSlowModelHeldAfterForTest(
+    chunks: string[],
+    delayMs: number,
+    after: number
+  ): Promise<void> {
+    this._slowModelHold = {
+      after,
+      reached: false,
+      released: new Promise<void>(() => {}),
+      open: () => {}
+    };
+    this._turnConfigOverride = {
+      model: createDelayedMultiChunkMockModel(
+        chunks,
+        delayMs,
+        this._slowModelHold
+      )
+    };
+  }
+
+  /** Whether the {@link useSlowModelHeldAfterForTest} reply has stopped. */
+  async slowModelHeldForTest(): Promise<boolean> {
+    return this._slowModelHold?.reached === true;
   }
 
   private _modelConnectingForTest = false;
@@ -6061,6 +6126,85 @@ export class ThinkTestAgent extends Think {
       stream._completeRow = complete;
       self._routeStreamInterruption = route;
       this._stopRightAfterStall = false;
+      this._stallAfterChunks = null;
+      this._stallAttemptsRemaining = null;
+      this.chatStreamStallTimeoutMs = 0;
+    }
+  }
+
+  /**
+   * The same stop right after a stall, told by what an app can see: the
+   * hooks that ran, what its caller was told, and whether the chat settles.
+   */
+  async stopRightAfterStallSeenForTest(
+    via: "chat" | "save" | "submit"
+  ): Promise<{
+    stepsAfterStop: number;
+    done: boolean;
+    error: string | null;
+    responses: string[];
+    stable: boolean;
+    /** Stalls the app heard of, each answered with a stop. */
+    stops: number;
+    saved?: string;
+    /** How the submission ended (`submit` only). */
+    submitted?: string;
+  }> {
+    this._stallAfterChunks = 2;
+    this._stallAttemptsRemaining = 1;
+    this.chatStreamStallTimeoutMs = 50;
+    this._responseLog = [];
+    const callback = new TestCollectingCallback();
+    // The stop comes as an app would send it: on hearing of the stall.
+    let stops = 0;
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.type !== "chat:stream:stalled" || event.name !== this.name) {
+        return;
+      }
+      stops++;
+      this.cancelChat(event.payload.requestId, "user stop");
+    });
+    try {
+      let saved: string | undefined;
+      let submitted: string | undefined;
+      if (via === "chat") await this.chat("stall, then stop", callback);
+      else if (via === "submit") {
+        const { submissionId } = await this.submitMessages([
+          {
+            id: crypto.randomUUID(),
+            role: "user",
+            parts: [{ type: "text", text: "stall, then stop" }]
+          }
+        ]);
+        submitted = (
+          await this.waitForSubmission(submissionId, { timeoutMs: 8_000 })
+        )?.status;
+      } else {
+        saved = (
+          await this.saveMessages([
+            {
+              id: crypto.randomUUID(),
+              role: "user",
+              parts: [{ type: "text", text: "stall, then stop" }]
+            }
+          ])
+        ).status;
+      }
+      const steps = this._beforeStepLog.length;
+      // Nothing is left to recover: the chat settles with no further step.
+      const stable = await this.waitUntilStable({ timeout: 8_000 });
+      return {
+        stepsAfterStop: this._beforeStepLog.length - steps,
+        done: callback.doneCalled,
+        error: callback.errorMessage ?? null,
+        responses: this._responseLog.map((response) => response.status),
+        stable,
+        stops,
+        ...(saved !== undefined && { saved }),
+        ...(submitted !== undefined && { submitted })
+      };
+    } finally {
+      unsubscribe();
       this._stallAfterChunks = null;
       this._stallAttemptsRemaining = null;
       this.chatStreamStallTimeoutMs = 0;
@@ -16023,6 +16167,8 @@ export class ThinkProgrammaticTestAgent extends Think {
   }
 
   async getStreamStartContinuationsForTest(): Promise<boolean[]> {
+    // Recorded by the constructor's wrap of the class's reply streams.
+    classStateOnlyForTest(this, "getStreamStartContinuationsForTest");
     return this._streamStartContinuations;
   }
 
@@ -16295,12 +16441,10 @@ export class ThinkProgrammaticTestAgent extends Think {
    * non-zero between tests means a controller leaked.
    */
   async getAbortControllerCount(): Promise<number> {
-    const turns = (this as unknown as { _turns?: { aborts: { size: number } } })
-      ._turns;
-    // The harness-backed Think (`pnpm test:harness`) keeps no controller
-    // registry: what would leak is a turn still running.
-    if (!turns) return this.activeTurn === undefined ? 0 : 1;
-    return turns.aborts.size;
+    // The registry is the Think class's: the harness-backed Think has none.
+    classStateOnlyForTest(this, "getAbortControllerCount");
+    return (this as unknown as { _turns: { aborts: { size: number } } })._turns
+      .aborts.size;
   }
 
   async getStoredMessages(): Promise<UIMessage[]> {
@@ -17075,7 +17219,60 @@ export class ThinkRecoveryTestAgent extends Think {
     };
   }
 
+  /** The next reply writes a little, then stays open until a reset. */
+  async holdNextReplyForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:hold-reply", true);
+  }
+
+  private _replyHeldForTest = false;
+
+  /** Whether that reply is open, with its first words written. */
+  async replyHeldForTest(): Promise<boolean> {
+    return this._replyHeldForTest;
+  }
+
+  /** The reply chat recovery writes next cannot be stored (a storage fault). */
+  async failPersistInRecoveryForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:fail-persist-in-recovery", true);
+  }
+
   override getModel(): LanguageModel {
+    if (this.ctx.storage.kv.get<boolean>("test:hold-reply")) {
+      this.ctx.storage.kv.delete("test:hold-reply");
+      const held = () => {
+        this._replyHeldForTest = true;
+      };
+      return {
+        specificationVersion: "v3",
+        provider: "test",
+        modelId: "mock-held-reply",
+        supportedUrls: {},
+        doGenerate() {
+          throw new Error("doGenerate not implemented in mock");
+        },
+        doStream() {
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+              controller.enqueue({ type: "text-start", id: "t" });
+              controller.enqueue({
+                type: "text-delta",
+                id: "t",
+                delta: "Partial answer"
+              });
+              held();
+              return new Promise<void>(() => {});
+            }
+          });
+          return Promise.resolve({ stream });
+        }
+      } as unknown as LanguageModel;
+    }
+    if (this.ctx.storage.kv.get<boolean>("test:fail-persist-in-recovery")) {
+      // The recovered reply's model is asked for: its store fails.
+      this.ctx.storage.kv.delete("test:fail-persist-in-recovery");
+      void this.failNextAssistantPersistForTest();
+    }
     if (this._rejectPrefill) {
       return createPrefillRejectingModel("Continued response.", {
         onCall: (role) => {
@@ -17276,6 +17473,7 @@ export class ThinkRecoveryTestAgent extends Think {
   }
 
   async getChatRecoveryIncidentsForTest(): Promise<unknown[]> {
+    classStateOnlyForTest(this, "getChatRecoveryIncidentsForTest");
     const entries = await this.ctx.storage.list({
       prefix: "cf:chat-recovery:incident:"
     });
@@ -17751,6 +17949,7 @@ export class ThinkRecoveryTestAgent extends Think {
     interruptedAttempts?: number;
     replyRemoved?: boolean;
   }): Promise<void> {
+    classStateOnlyForTest(this, "seedIncidentForTest");
     await this.ctx.storage.put(
       `cf:chat-recovery:incident:${encodeURIComponent(incident.incidentId)}`,
       incident
@@ -19258,6 +19457,7 @@ export class ThinkRecoveryTestAgent extends Think {
   async runChatRecoveryContinueForTestWith(
     data: Record<string, unknown>
   ): Promise<void> {
+    classStateOnlyForTest(this, "runChatRecoveryContinueForTestWith");
     await (
       this as unknown as {
         _chatRecoveryContinue(d: unknown): Promise<void>;

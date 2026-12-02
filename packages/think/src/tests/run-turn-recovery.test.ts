@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { getAgentByName } from "agents";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { UIMessage } from "ai";
 import type { ThinkRecoveryTestAgent } from "./agents/think-session";
 
@@ -204,6 +204,37 @@ describe("recovery × failed final persist (#1997)", () => {
       expect.objectContaining({ status: "error" })
     ]);
   });
+
+  it("ends a recovered turn in an error when the reply chat recovery writes cannot be stored", async () => {
+    const name = `persist-fail-real-reset-${crypto.randomUUID()}`;
+    let agent = await freshRecoveryAgent(name);
+    await agent.holdNextReplyForTest();
+    await agent.failPersistInRecoveryForTest();
+    void agent.testChat("answer this").catch(() => undefined);
+    await vi.waitFor(
+      async () => expect(await agent.replyHeldForTest()).toBe(true),
+      { timeout: 5000, interval: 20 }
+    );
+    await agent.resetIsolateForTest().catch(() => undefined);
+
+    // Chat recovery continues the cut reply; a store of that reply fails.
+    agent = await freshRecoveryAgent(name);
+    await vi.waitFor(
+      async () => expect(await agent.hookCallsForTest()).not.toEqual([]),
+      { timeout: 15_000, interval: 50 }
+    );
+    // The app is told once, and told it failed: not that it completed.
+    expect(await agent.hookCallsForTest()).toEqual([
+      expect.objectContaining({ status: "error" })
+    ]);
+    // What the cut reply had written is kept.
+    const messages = (await agent.getStoredMessages()) as UIMessage[];
+    expect(messages.map((message) => message.role)).toEqual([
+      "user",
+      "assistant"
+    ]);
+    expect(JSON.stringify(messages[1].parts)).toContain("Partial answer");
+  }, 30_000);
 
   it("does not mark a recovery incident completed when the continuation cannot persist", async () => {
     const agent = await freshRecoveryAgent(

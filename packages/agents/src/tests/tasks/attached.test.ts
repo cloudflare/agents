@@ -317,22 +317,18 @@ describe("Tasks attached definitions", () => {
           "UPDATE cf_agents_task_runs SET notified = NULL"
         );
         await instance.tasks.onStart();
+        // The report job is due now. Its alarm is moved out, so it does not
+        // fire on its own: the run below is the one that dispatches the
+        // job, and returns once the whole batch has run.
+        await state.storage.setAlarm(Date.now() + 60_000);
       }
     );
 
-    const due = await readJobTime();
-
-    // The alarm is due now, so it can fire on its own before
-    // runDurableObjectAlarm, which then returns at once. Wait for the batch
-    // to have run: the job's time is rewritten.
-    await runDurableObjectAlarm(stub);
-    let time = await readJobTime();
-    for (let i = 0; i < 200 && time === due; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      time = await readJobTime();
-    }
-    expect(time).toBeGreaterThan(Date.now() + 20_000);
-  });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await readJobTime()).toBeGreaterThan(Date.now() + 20_000);
+    // A hundred imported runs and a hundred failing reports: past the 10 s
+    // default on a loaded machine.
+  }, 30_000);
 
   it("run the next batch at once when a run in this one was deleted meanwhile", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
