@@ -1422,43 +1422,16 @@ export class ThinkClientToolsAgent extends Think {
   }
 
   /**
-   * Whether this agent has chat-turn state the readers below can look at:
-   * what Think's harness holds for the chat (`harness.chatActivity`). Where
-   * there is none, each reader throws, so a test cannot take "nothing read"
-   * for "nothing there".
+   * What Think's harness holds about work that is still to come: an answer
+   * being applied, the continuation that is running or accepted and not yet
+   * started, and a batch whose continuation waits on an unanswered sibling.
    */
-  readsClassStateForTest(): boolean {
-    return this.#shellWaits() !== undefined;
-  }
-
-  /**
-   * What the harness-backed Think tells a test about work that is still to
-   * come: an answer being applied, the continuation that is running or
-   * accepted and not yet started, and a batch whose continuation waits on
-   * an unanswered sibling.
-   */
-  #shellWaits():
-    | {
-        applying: boolean;
-        continuationRequestId: string | null;
-        parked: boolean;
-      }
-    | undefined {
-    // SAFETY: only the harness-backed Think has `harness`; the class has none.
-    const harness = (
-      this as unknown as {
-        harness?: {
-          session(): { id: string };
-          chatActivity(session: string): {
-            continuation: string | null;
-            continueRequests: number;
-            answering: number;
-          };
-        };
-      }
-    ).harness;
-    if (harness === undefined) return undefined;
-    const activity = harness.chatActivity(harness.session().id);
+  #shellWaits(): {
+    applying: boolean;
+    continuationRequestId: string | null;
+    parked: boolean;
+  } {
+    const activity = this.harness.chatActivity(this.harness.session().id);
     return {
       applying: activity.answering > 0,
       continuationRequestId: activity.continuation,
@@ -1466,16 +1439,8 @@ export class ThinkClientToolsAgent extends Think {
     };
   }
 
-  #unreadable(reader: string): never {
-    throw new Error(
-      `${reader} reads the turn state of Think's previous engine, which this Think does not have`
-    );
-  }
-
   hasPendingInteractionForTest(): boolean {
-    return (
-      this.#shellWaits() ?? this.#unreadable("hasPendingInteractionForTest")
-    ).applying;
+    return this.#shellWaits().applying;
   }
 
   /** How many socket messages of `type` have reached the agent. */
@@ -1623,63 +1588,6 @@ export class ThinkClientToolsAgent extends Think {
       this._midStreamParallelGapsAfterSlow = gapsAfterSlow;
   }
 
-  async getCapturedClientTools(): Promise<ClientToolSchema[] | undefined> {
-    return (
-      this as unknown as {
-        _turns: { lastClientTools: ClientToolSchema[] | undefined };
-      }
-    )._turns.lastClientTools;
-  }
-
-  /**
-   * Recovery-classification probe (#1709). Seeds a persisted assistant message
-   * holding a `client_action` tool part stuck at `input-available` — the orphan
-   * an eviction leaves when the model emitted the call but `execute` never
-   * finished. Returns whether recovery would treat it as a pending CLIENT
-   * interaction (park forever, waiting for an SPA replay) vs a recoverable
-   * orphan (repaired by `continueLastTurn`). When `polluteRegistry` is set it
-   * first writes the tool name into `_lastClientTools`, simulating the (wrong)
-   * behavior of persisting RPC client tools — proving the registry is the lever.
-   */
-  async probeClientToolOrphanPending(opts: {
-    polluteRegistry: boolean;
-  }): Promise<boolean> {
-    const internal = this as unknown as {
-      _turns: { lastClientTools: ClientToolSchema[] | undefined };
-      _persistAssistantMessage: (msg: UIMessage) => Promise<void>;
-      _settleInterruptedReply: (msg: UIMessage) => UIMessage;
-      hasPendingInteraction: () => boolean;
-    };
-
-    if (opts.polluteRegistry) {
-      internal._turns.lastClientTools = [
-        { name: "client_action", description: "A client tool" }
-      ];
-    } else {
-      internal._turns.lastClientTools = undefined;
-    }
-
-    // The reply was cut off, so it is stored the way a cut-off reply is:
-    // with the calls no client is known to own settled.
-    await internal._persistAssistantMessage(
-      internal._settleInterruptedReply({
-        id: crypto.randomUUID(),
-        role: "assistant",
-        parts: [
-          {
-            type: "tool-client_action",
-            toolCallId: "tc-orphan-1",
-            toolName: "client_action",
-            state: "input-available",
-            input: { action: "do_thing" }
-          } as unknown as UIMessage["parts"][number]
-        ]
-      })
-    );
-
-    return internal.hasPendingInteraction();
-  }
-
   // Demonstrates the `repairInterruptedToolPart` override: a client-resolved
   // `ask_user` (a question with no server execute) is preserved as a text part
   // carrying the prompt rather than flipped to a generic errored tool result.
@@ -1699,62 +1607,6 @@ export class ThinkClientToolsAgent extends Think {
       }
     }
     return super.repairInterruptedToolPart(part);
-  }
-
-  /** The before-turn repair on `messages`, storing and reporting nothing. */
-  async repairToolTranscriptPartsForTest(
-    messages: UIMessage[]
-  ): Promise<UIMessage[]> {
-    const internal = this as unknown as {
-      _turnIsContinuation: boolean;
-      _turns: {
-        settleBeforeTurn(
-          messages: UIMessage[],
-          options: {
-            continuation: boolean;
-            repairPart: (
-              part: UIMessage["parts"][number]
-            ) => UIMessage["parts"][number];
-          },
-          sink: { persist(): Promise<void>; emitRepaired(): void }
-        ): Promise<{ messages: UIMessage[] }>;
-      };
-    };
-    const repaired = await internal._turns.settleBeforeTurn(
-      messages,
-      {
-        continuation: internal._turnIsContinuation,
-        repairPart: (part) => this.repairInterruptedToolPart(part)
-      },
-      { persist: async () => {}, emitRepaired: () => {} }
-    );
-    return repaired.messages;
-  }
-
-  /**
-   * Build a model request as a continuation turn would, without going
-   * through a continuation entry point. Returns the error it throws.
-   */
-  async assembleAsContinuationForTest(): Promise<string | null> {
-    const internal = this as unknown as {
-      _turnIsContinuation: boolean;
-      _assembleModelMessages(tools: Record<string, never>): Promise<unknown>;
-    };
-    internal._turnIsContinuation = true;
-    try {
-      await internal._assembleModelMessages({});
-      return null;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      // The harness-backed Think has no such method: its stub's error is
-      // not the refusal this is asked for.
-      if (message.includes("not supported by the harness-backed Think")) {
-        throw error;
-      }
-      return message;
-    } finally {
-      internal._turnIsContinuation = false;
-    }
   }
 
   /** The stored state of a tool call, or `missing`. */
@@ -1913,13 +1765,9 @@ export class ThinkClientToolsAgent extends Think {
     this.messageConcurrency = concurrency;
   }
 
+  /** Whether a turn is running: Think's public `activeTurn`. */
   isChatTurnActiveForTest(): boolean {
-    const queue = (this as unknown as { _turnQueue?: { isActive: boolean } })
-      ._turnQueue;
-    // The harness-backed Think (`pnpm test:harness`) has no turn queue; its
-    // running turn is the public `activeTurn`.
-    if (!queue) return this.activeTurn !== undefined;
-    return queue.isActive;
+    return this.activeTurn !== undefined;
   }
 
   private _useDeclaredClientTool = false;
@@ -1957,34 +1805,9 @@ export class ThinkClientToolsAgent extends Think {
     this._chainedStreamLatch.open();
   }
 
-  /** Park continuation turns in `beforeTurn`, before their stream starts. */
-  private _releaseHeldTurnQueue: (() => void) | null = null;
-
-  /** Put a turn that does nothing at the front of the queue until released. */
-  async holdTurnQueueForTest(): Promise<void> {
-    const held = new Promise<void>((resolve) => {
-      this._releaseHeldTurnQueue = resolve;
-    });
-    void (
-      this as unknown as {
-        _turnQueue: {
-          enqueue(id: string, fn: () => Promise<void>): Promise<unknown>;
-        };
-      }
-    )._turnQueue.enqueue("held-for-test", () => held);
-  }
-
-  async releaseTurnQueueForTest(): Promise<void> {
-    this._releaseHeldTurnQueue?.();
-    this._releaseHeldTurnQueue = null;
-  }
-
   /** The continuation whose stream comes next: running, else scheduled. */
   async pendingContinuationRequestIdForTest(): Promise<string | null> {
-    return (
-      this.#shellWaits() ??
-      this.#unreadable("pendingContinuationRequestIdForTest")
-    ).continuationRequestId;
+    return this.#shellWaits().continuationRequestId;
   }
 
   /** How many continuation turns reached `beforeTurn`. */
@@ -2040,7 +1863,7 @@ export class ThinkClientToolsAgent extends Think {
    * unanswered call untouched) once the batch completes.
    */
   async batchParkedForTest(): Promise<boolean> {
-    const waits = this.#shellWaits() ?? this.#unreadable("batchParkedForTest");
+    const waits = this.#shellWaits();
     return waits.parked && !waits.applying && !this.isChatTurnActiveForTest();
   }
 
