@@ -1831,6 +1831,47 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("an approval that arrives while the reply that asked for it still streams is applied once the reply is stored", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" },
+        {
+          type: "tool-input-available",
+          toolCallId: "c1",
+          toolName: "del",
+          input: {}
+        },
+        { type: "tool-approval-request", toolCallId: "c1", approvalId: "ap1" }
+      ]);
+      const asked = instance.nextResult();
+      // The tab decides while the reply is still streaming.
+      const decided = chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        JSON.stringify({
+          type: "cf_agent_tool_approval",
+          toolCallId: "c1",
+          approved: true,
+          autoContinue: false
+        })
+      );
+      release();
+      await asked;
+      await decided;
+      const history = await instance.sessions.session("s1").getHistory();
+      const call = history
+        .flatMap((message) => message.parts)
+        .find((part) => (part as { toolCallId?: string }).toolCallId === "c1");
+      expect(call).toMatchObject({
+        state: "approval-responded",
+        approval: { id: "ap1", approved: true }
+      });
+    });
+  });
+
   it("a stop drops what earlier answers asked to continue", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

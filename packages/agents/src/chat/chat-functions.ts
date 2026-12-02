@@ -631,6 +631,17 @@ async function applyAnswer(
   // goes on the stored reply.
   const running = runningTurnsOf(deps.streams).get(deps.session ?? "");
   if (running?.signal.aborted) await running.ended;
+  // A decision on a call of the reply streaming now: the reply is stored
+  // when its turn returns, and the decision is applied to it then.
+  if (
+    answer.kind === "approval" &&
+    liveTurnsOf(deps.streams)
+      .get(deps.session ?? "")
+      ?.waitingCalls()
+      .includes(answer.toolCallId)
+  ) {
+    await runningTurnsOf(deps.streams).get(deps.session ?? "")?.ended;
+  }
   // The call is in the reply streaming now: the answer joins that stream.
   const live = liveTurnsOf(deps.streams).get(deps.session ?? "");
   if (live && answer.kind === "result") {
