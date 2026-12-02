@@ -575,16 +575,18 @@ export class AIChatAgent<
           // One at a time, in order: a recovery's first events come
           // together (detected, its attempt, the retry scheduled), and the
           // status is sent on a change, not once per event.
-          const set = this._recoveringStatus.then(() =>
-            this._setChatRecovering(
+          const previous = this._recoveringStatus;
+          const set = this.keepAliveWhile(async () => {
+            await previous;
+            await this._setChatRecovering(
               recovering,
               typeof payload.requestId === "string"
                 ? payload.requestId
                 : undefined
-            )
-          );
+            );
+          });
           this._recoveringStatus = set.catch(() => undefined);
-          void this.keepAliveWhile(() => set).catch((error: unknown) =>
+          void set.catch((error: unknown) =>
             console.error("[AIChatAgent] recovering status failed", error)
           );
         }
