@@ -3781,6 +3781,26 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // in tool calls: the answer is owed by a call that follows.
     let outputOwed = false;
     let started = false;
+    // The reply begins when the host says its configuration is done and
+    // the model call starts (the harness-backed Think says so between its
+    // `beforeTurn` and `beforeStep`, where Think's own stream has
+    // started): its `start` goes out then, ahead of the call's first
+    // chunk, so a tab that comes back is offered the reply from that
+    // moment, as on Think.
+    let begun: { readonly metadata: unknown } | undefined;
+    let onBegun: (() => void) | undefined;
+    const begin = (writer: unknown) => {
+      if (started || begun) return;
+      begun = {
+        metadata: this.#replyMetadata(turn, reply, { type: "start" }, writer)
+      };
+      onBegun?.();
+    };
+    const startAhead = (): UIMessageChunk => ({
+      type: "start",
+      messageId,
+      ...(begun?.metadata !== undefined && { messageMetadata: begun.metadata })
+    });
     let finish: UIMessageChunk = { type: "finish" };
     const stop = new AbortController();
     const signal = AbortSignal.any([call.signal, stop.signal]);
@@ -3822,7 +3842,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         if (action._tag === "call-model") {
           const chunks: UIMessageChunk[] = [];
           const stall = new AbortController();
-          const model = await this.#modelCall(
+          const calling = this.#modelCall(
             call,
             turn,
             reply ? [...before, reply] : before,
@@ -3831,9 +3851,32 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             steps,
             AbortSignal.any([signal, stall.signal]),
             call.signal,
-            ahead
+            ahead,
+            begin,
+            () => begun !== undefined
           ).catch(unprepared);
           ahead = undefined;
+          if (!started) {
+            if (!begun) {
+              await Promise.race([
+                new Promise<void>((resolve) => {
+                  onBegun = resolve;
+                }),
+                calling.then(
+                  () => {},
+                  () => {}
+                )
+              ]);
+              onBegun = undefined;
+            }
+            if (begun && !signal.aborted) {
+              const start = startAhead();
+              started = true;
+              chunks.push(start);
+              yield start;
+            }
+          }
+          const model = await calling;
           // The reply's parts as they stand before this call's chunks.
           const held = [...(reply?.parts ?? [])];
           // An error the model streamed in band, if it sent one.
@@ -4039,7 +4082,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               [...before, reply],
               reply,
               steps,
-              call.signal
+              call.signal,
+              undefined,
+              begin
             )
               .catch((error: unknown) => {
                 // The answered calls never started: the failed turn keeps
@@ -4053,6 +4098,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // model call, with their results, as every later call asks.
             if (prepared.config.messages === undefined) {
               ahead = { config: prepared.config, prepared: prepared.prepared };
+            }
+            if (begun && !signal.aborted) {
+              started = true;
+              yield startAhead();
             }
           }
           const tooled = this.#runTools(
@@ -4186,7 +4235,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     existing: UIMessage | undefined,
     step: number,
     stopSignal: AbortSignal,
-    ahead?: PreparedAhead
+    ahead?: PreparedAhead,
+    /** The hook context's `begin`: the host says the model call starts. */
+    begin?: (writer: unknown) => void
   ) {
     const { session, operationId, built } = turn;
     const { tools } = built;
@@ -4262,6 +4313,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // A copy: a hook that edits it does not change what is offered.
         toolSet: { ...tools },
         signal: stopSignal,
+        begin: (writer) => begin?.(writer),
         // The request body is read from the run's input, where it is kept
         // once, not copied into the placement.
         ...(body !== undefined && { body })
@@ -4278,6 +4330,38 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       convert,
       config
     };
+  }
+
+  /**
+   * A stream part's metadata for the reply: the host's writer's, and on
+   * `start` the participant who started the turn (who runs its client
+   * tools). A reply this call continues keeps the keys it has: a `start`
+   * only adds new ones (as Think stamps a recovery continuation).
+   */
+  #replyMetadata(
+    turn: TurnContext,
+    existing: UIMessage | undefined,
+    part: { readonly type: string },
+    writer: unknown
+  ): Record<string, unknown> | undefined {
+    const owner = turn.placed.owner;
+    const own =
+      part.type === "start" && owner !== undefined ? { owner } : undefined;
+    // SAFETY: the writer is the turn config's `messageMetadata`.
+    let host = (
+      writer as
+        | ((options: {
+            readonly part: { readonly type: string };
+          }) => Record<string, unknown> | undefined)
+        | undefined
+    )?.({ part });
+    const kept = existing?.metadata;
+    if (host && part.type === "start" && kept && typeof kept === "object") {
+      host = Object.fromEntries(
+        Object.entries(host).filter(([key]) => !Object.hasOwn(kept, key))
+      );
+    }
+    return host === undefined ? own : { ...host, ...own };
   }
 
   /**
@@ -4298,7 +4382,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
      */
     stopSignal: AbortSignal,
     /** `beforeTurn`'s answer, when it ran ahead of this call. */
-    ahead?: PreparedAhead
+    ahead?: PreparedAhead,
+    /** The hook context's `begin`. */
+    begin?: (writer: unknown) => void,
+    /** Whether the reply's `start` went out ahead of this call's own. */
+    startSent?: () => boolean
   ): Promise<{
     readonly stream: AsyncIterable<UIMessageChunk>;
     /**
@@ -4313,7 +4401,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     /** The call's parsed structured output, when `output` asked for one. */
     readonly output?: () => Promise<unknown>;
   }> {
-    const { session, operationId, built, placed } = turn;
+    const { session, operationId, built } = turn;
     const { tools } = built;
     const prepared = await this.#prepareCall(
       call,
@@ -4322,7 +4410,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       existing,
       step,
       stopSignal,
-      ahead
+      ahead,
+      begin
     );
     const {
       context,
@@ -4411,27 +4500,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         modelError ??= error;
       }
     });
-    const owner = placed.owner;
     // The result's own method, which AI SDK 6 and 7 both have.
     const stream = result.toUIMessageStream({
       originalMessages: [] as UIMessage[],
       generateMessageId: () => messageId,
 
       // The participant who started the turn runs its client tools.
-      messageMetadata: ({ part }) => {
-        const own =
-          part.type === "start" && owner !== undefined ? { owner } : undefined;
-        let host = config.messageMetadata?.({ part });
-        // A reply this call continues keeps the keys it has: a `start` only
-        // adds new ones (as Think stamps a recovery continuation).
-        const kept = existing?.metadata;
-        if (host && part.type === "start" && kept && typeof kept === "object") {
-          host = Object.fromEntries(
-            Object.entries(host).filter(([key]) => !Object.hasOwn(kept, key))
-          );
-        }
-        return host === undefined ? own : { ...host, ...own };
-      }
+      messageMetadata: ({ part }) =>
+        // The start that went out ahead carried it: not asked twice.
+        part.type === "start" && startSent?.()
+          ? undefined
+          : this.#replyMetadata(turn, existing, part, config.messageMetadata)
     });
     return {
       hideReasoning: config.sendReasoning === false,

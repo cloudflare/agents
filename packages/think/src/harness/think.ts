@@ -1314,7 +1314,10 @@ export class Think<
           await this.#stepEnded(ended, message);
         },
         onChunk: ({ chunk, operationId }) => {
-          this.#streamed.add(operationId);
+          // The reply's `start` goes out when the model call starts, ahead
+          // of anything the model streams: a call that fails after it has
+          // still streamed nothing (its failure's stage is the turn's).
+          if (chunk.type !== "start") this.#streamed.add(operationId);
           // It sends: a tab that connects now is offered the stream, not
           // told it is recovering.
           this.#recoveryAttempts.add(operationId);
@@ -6540,6 +6543,22 @@ export class Think<
                 })
               )
             ];
+    // As on Think, whose stream has started when `prepareStep` runs: the
+    // reply begins here, and a tab that comes back is offered it.
+    const startWriter = config.messageMetadata ?? this.messageMetadata;
+    const startContinuation = first
+      ? turn.continuation
+      : (this.#ownTurn?.continuation ?? turn.continuation);
+    turn.begin(
+      startWriter && turn.step === 0
+        ? ({ part }) =>
+            startWriter({
+              // SAFETY: the parts are the AI SDK's stream parts.
+              part: part as Parameters<MessageMetadataCallback>[0]["part"],
+              continuation: startContinuation
+            })
+        : undefined
+    );
     const step: StepFields = isMethodOverridden(this, "beforeStep")
       ? (((await this.beforeStep({
           stepNumber: turn.step,

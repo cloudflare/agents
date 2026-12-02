@@ -307,6 +307,17 @@ export type ThinkTurnContext = ThinkHookContext & {
    */
   readonly signal: AbortSignal;
   /**
+   * @internal Say that the turn's configuration is done and the model call
+   * starts: the reply's `start` goes out now, ahead of the call's first
+   * chunk. For a host whose own hooks run inside this one (the
+   * harness-backed Think calls it between its `beforeTurn` and
+   * `beforeStep`, where Think's stream has started). `messageMetadata` is
+   * the writer for that `start`, which is not asked again for it.
+   */
+  readonly begin: (
+    messageMetadata?: (options: { readonly part: unknown }) => unknown
+  ) => void;
+  /**
    * @internal The request body the turn was asked with (a tab's, past its
    * messages), for a host that hands it to its own `beforeTurn`.
    */
