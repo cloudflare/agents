@@ -31,6 +31,7 @@ export type {
   ThinkErrorClass,
   ThinkHarnessHooks,
   ThinkHarnessOptions,
+  ThinkTracing,
   ThinkHookContext,
   ThinkInFlight,
   ThinkInput,

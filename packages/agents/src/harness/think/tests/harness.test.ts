@@ -3058,6 +3058,54 @@ describe("ThinkHarness sessions", () => {
   });
 });
 
+type TracedSpan = {
+  operation?: string;
+  attributes: Record<string, unknown>;
+};
+
+describe("ThinkHarness: tracing", () => {
+  it("writes a span for the turn's model calls, each model call and each tool run, named for the agent", async () => {
+    const stub = fresh();
+    await stub.prompt("compose");
+    const spans = JSON.parse(await stub.spans()) as TracedSpan[];
+    const of = (operation: string) =>
+      spans.filter((span) => span.operation === operation);
+    expect(of("invoke_agent").length).toBeGreaterThan(0);
+    expect(of("chat").length).toBeGreaterThan(0);
+    // One span per tool run, by the tool's name.
+    expect(
+      of("execute_tool").map((span) => span.attributes["gen_ai.tool.name"])
+    ).toEqual(["compose", "multiply", "tripled"]);
+    expect(of("invoke_agent")[0].attributes).toMatchObject({
+      "gen_ai.agent.name": "TestAgent"
+    });
+    // Payloads are not stored unless asked for.
+    expect(
+      spans.some((span) =>
+        Object.keys(span.attributes).some(
+          (key) =>
+            key === "gen_ai.input.messages" ||
+            key === "gen_ai.output.messages" ||
+            key === "gen_ai.tool.call.arguments" ||
+            key === "gen_ai.tool.call.result"
+        )
+      )
+    ).toBe(false);
+  });
+
+  it("stores the payloads on the spans when asked to", async () => {
+    const stub = fresh();
+    await stub.storeTracePayloads();
+    await stub.prompt("compose");
+    const keys = (JSON.parse(await stub.spans()) as TracedSpan[]).flatMap(
+      (span) => Object.keys(span.attributes)
+    );
+    expect(keys).toContain("gen_ai.input.messages");
+    expect(keys).toContain("gen_ai.tool.call.arguments");
+    expect(keys).toContain("gen_ai.tool.call.result");
+  });
+});
+
 describe("ThinkHarness: continuing the last reply", () => {
   it("calls the model again when the reply had ended in its answer", async () => {
     const stub = fresh();

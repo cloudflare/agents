@@ -6,6 +6,7 @@
  *
  * @experimental The API may change between releases.
  */
+import type { AgentTracer } from "../../observability/tracing/tracer";
 import type {
   JSONValue,
   LanguageModel,
@@ -589,6 +590,20 @@ export type PerSession<T> =
   | T
   | ((context: ThinkSessionContext) => T | Promise<T>);
 
+/** What a `ThinkHarnessOptions.tracing` read gives. */
+export interface ThinkTracing {
+  /** The agent's name on the spans (`gen_ai.agent.name`). */
+  readonly agentName?: string;
+  /** Attributes every span of the call carries. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
+  /** Store model input and output on `chat` spans. Default: false. */
+  readonly storeMessages?: boolean;
+  /** Store tool input and output on `execute_tool` spans. Default: false. */
+  readonly storeTools?: boolean;
+  /** @internal The tracer the spans are written with. Default: the runtime's. */
+  readonly tracer?: AgentTracer;
+}
+
 /** `ThinkHarness`'s options. @experimental */
 export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
   /**
@@ -636,6 +651,13 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
    * approval request (`approvalDescriptor`), for an approval UI to show.
    */
   readonly approvalDescriptor?: (toolCallId: string) => unknown;
+  /**
+   * How this harness's model calls and tool runs are traced. Read at each
+   * model call. With Workers tracing enabled a call is a `chat {model}`
+   * span and each tool run an `execute_tool {tool}` span; this names the
+   * agent on them and says whether their payloads are stored.
+   */
+  readonly tracing?: () => ThinkTracing;
   /**
    * The ids of the replies a tab's request sent, when the host still holds
    * them. A reply among them that is stored as sent is the tab's copy of
