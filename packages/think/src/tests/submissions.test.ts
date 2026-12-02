@@ -371,11 +371,6 @@ type ThinkSubmissionTestStub = {
   }>;
 };
 
-/** Whether this run is the class Think (not the harness-backed one). */
-const classThink = !String(
-  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
-
 async function freshAgent(
   name = crypto.randomUUID()
 ): Promise<ThinkSubmissionTestStub> {
@@ -2085,27 +2080,22 @@ describe("Think durable submissions", () => {
       ).not.toContain("sub-waiting-cancel");
     }, 30_000);
 
-    it.skipIf(classThink)(
-      "reads pending while it waits, as documented, and reports pending then aborted",
-      async () => {
-        const agent = await freshAgent();
+    it("reads pending while it waits, as documented, and reports pending then aborted", async () => {
+      const agent = await freshAgent();
 
-        const result = await agent.cancelSubmissionWaitingBehindTurnForTest({
-          submissionId: "sub-waiting-documented"
-        });
+      const result = await agent.cancelSubmissionWaitingBehindTurnForTest({
+        submissionId: "sub-waiting-documented"
+      });
 
-        expect(result.waitingAs).toBe("pending");
-        expect(
-          result.submissionLog
-            .filter(
-              (submission) =>
-                submission.submissionId === "sub-waiting-documented"
-            )
-            .map((submission) => submission.status)
-        ).toEqual(["pending", "aborted"]);
-      },
-      30_000
-    );
+      expect(result.waitingAs).toBe("pending");
+      expect(
+        result.submissionLog
+          .filter(
+            (submission) => submission.submissionId === "sub-waiting-documented"
+          )
+          .map((submission) => submission.status)
+      ).toEqual(["pending", "aborted"]);
+    }, 30_000);
 
     it("appends none of a multi-message submission", async () => {
       const agent = await freshAgent();
@@ -2789,35 +2779,31 @@ describe("Think durable submissions", () => {
   // class reports `true` here, against its docs, until the flip (H11-DIFF
   // V29, lead via the conductor, 1 Dec), so this runs on the harness-backed
   // Think only.
-  it.skipIf(classThink)(
-    "a cancel while it starts says its messages were not applied, though a message under the same id was already in the conversation",
-    async () => {
-      const agent = await freshAgent();
-      await agent.addMessagesForTest([
-        {
-          id: "sub-existing-a",
-          role: "user",
-          parts: [{ type: "text", text: "earlier" }]
-        }
-      ]);
-      // Its `running` report waits, before the turn stores anything.
-      await agent.holdSubmissionStatusHookForTest("running");
-      onTestFinished(() => agent.releaseSubmissionStatusHookForTest());
-      await agent.testSubmitMessages("the same id again", {
-        submissionId: "sub-existing",
-        messageId: "sub-existing-a"
-      });
-      await statusHookHeld(agent);
-      const cancel = agent.cancelSubmissionForTest("sub-existing");
-      await agent.releaseSubmissionStatusHookForTest();
-      await expect(cancel).resolves.toMatchObject({
-        outcome: "cancelled",
-        previousStatus: "running",
-        messagesApplied: false
-      });
-    },
-    30_000
-  );
+  it("a cancel while it starts says its messages were not applied, though a message under the same id was already in the conversation", async () => {
+    const agent = await freshAgent();
+    await agent.addMessagesForTest([
+      {
+        id: "sub-existing-a",
+        role: "user",
+        parts: [{ type: "text", text: "earlier" }]
+      }
+    ]);
+    // Its `running` report waits, before the turn stores anything.
+    await agent.holdSubmissionStatusHookForTest("running");
+    onTestFinished(() => agent.releaseSubmissionStatusHookForTest());
+    await agent.testSubmitMessages("the same id again", {
+      submissionId: "sub-existing",
+      messageId: "sub-existing-a"
+    });
+    await statusHookHeld(agent);
+    const cancel = agent.cancelSubmissionForTest("sub-existing");
+    await agent.releaseSubmissionStatusHookForTest();
+    await expect(cancel).resolves.toMatchObject({
+      outcome: "cancelled",
+      previousStatus: "running",
+      messagesApplied: false
+    });
+  }, 30_000);
 
   it("does not count a message id that was already in the conversation", async () => {
     const agent = await freshAgent();

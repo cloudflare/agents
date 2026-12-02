@@ -4,11 +4,6 @@ import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
 import { Think } from "../think";
 
-/** Whether this run is the class Think (not the harness-backed one). */
-const classThink = !String(
-  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
-
 /**
  * Upgrade test for a released row (H11, arch's B3): an agent-tool run
  * think@0.24.0 kept in `cf_agent_tool_child_runs`, with its milestones in
@@ -130,7 +125,7 @@ describe("Think upgraded over an agent-tool run a release kept", () => {
         { timeout: 10_000, interval: 100 }
       );
       const ended = await inspect();
-      if (!classThink) expect(ended?.status).toBe("completed");
+      expect(ended?.status).toBe("completed");
       if (ended?.status === "completed") {
         expect(ended.summary).toBe("the child's answer");
       }

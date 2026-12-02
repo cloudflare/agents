@@ -14,11 +14,6 @@ import type {
   RunAgentToolResult
 } from "agents";
 
-/** The released Think class is the one under test (not the harness-backed). */
-const classThink = !String(
-  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
-
 type AgentToolInspection = Awaited<
   ReturnType<ThinkTestAgent["inspectAgentToolRun"]>
 >;
@@ -835,7 +830,7 @@ describe("Think agent tools", () => {
     // Think; an error on the class, whose seed leaves no stream behind.
     const ended = await (await child()).inspectAgentToolRun("run-tail");
     expect(["completed", "error"]).toContain(ended?.status);
-    if (!classThink) expect(ended?.status).toBe("completed");
+    expect(ended?.status).toBe("completed");
   }, 20_000);
 
   it("closes a parent's tail of a run a release left running with no turn to carry on, and the run ends in an error", async () => {
@@ -1290,30 +1285,22 @@ describe("Think agent tools", () => {
       }
     }
 
-    it.skipIf(classThink)(
-      "is not given up while the child streams: its forwarded chunks are progress",
-      async () => {
-        // Resets past the budget of 2, each after the rerun forwarded a
-        // chunk of the child: the turn is not given up, and the tool gets
-        // the child's result. (How many resets fit before the child ends
-        // is timing: more than the budget is the point.)
-        const { givenUp, runs } = await resetWhileAwaiting("streams");
-        expect(givenUp).toBe(false);
-        expect(runs).toBeGreaterThan(2);
-      },
-      120_000
-    );
+    it("is not given up while the child streams: its forwarded chunks are progress", async () => {
+      // Resets past the budget of 2, each after the rerun forwarded a
+      // chunk of the child: the turn is not given up, and the tool gets
+      // the child's result. (How many resets fit before the child ends
+      // is timing: more than the budget is the point.)
+      const { givenUp, runs } = await resetWhileAwaiting("streams");
+      expect(givenUp).toBe(false);
+      expect(runs).toBeGreaterThan(2);
+    }, 120_000);
 
-    it.skipIf(classThink)(
-      "is given up within its budget when the child is silent",
-      async () => {
-        // A budget of 2: the tool runs the child, and again after a reset;
-        // the next reset leaves it reported interrupted to the model.
-        const { givenUp, runs } = await resetWhileAwaiting("silent");
-        expect({ givenUp, runs }).toEqual({ givenUp: true, runs: 2 });
-      },
-      120_000
-    );
+    it("is given up within its budget when the child is silent", async () => {
+      // A budget of 2: the tool runs the child, and again after a reset;
+      // the next reset leaves it reported interrupted to the model.
+      const { givenUp, runs } = await resetWhileAwaiting("silent");
+      expect({ givenUp, runs }).toEqual({ givenUp: true, runs: 2 });
+    }, 120_000);
   });
 
   describe("a child's reportProgress reaches the parent's clients live (LC-11)", () => {

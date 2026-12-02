@@ -637,15 +637,6 @@ describe("Think: actions that need a human, through its turns", () => {
   });
 });
 
-/** Whether the Think under test is the class (not the harness-backed one). */
-const classThink = !String(
-  (
-    ThinkActionsAgent.prototype as unknown as {
-      _setupProtocolHandlers?: unknown;
-    }
-  )._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
-
 describe("Think: approvals of calls parked in separate steps of one reply", () => {
   const idle = (think: ActionsStub) =>
     vi.waitFor(async () => expect(await think.idleForTest()).toBe(true), {
@@ -656,78 +647,66 @@ describe("Think: approvals of calls parked in separate steps of one reply", () =
   // The class Think waits for every pause before it continues (one call in
   // total, which think@0.24.0 does not do); the lead ruled the release's
   // rule, which the class takes with the flip.
-  it.skipIf(classThink)(
-    "continues after each approval, with the outcomes so far",
-    async () => {
-      const think = await agent();
-      await think.say("pause in two steps");
-      const before = await think.modelCallsForTest();
-      const pending = await think.pendingApprovals();
-      expect(pending).toHaveLength(2);
+  it("continues after each approval, with the outcomes so far", async () => {
+    const think = await agent();
+    await think.say("pause in two steps");
+    const before = await think.modelCallsForTest();
+    const pending = await think.pendingApprovals();
+    expect(pending).toHaveLength(2);
 
-      // One approved, one left undecided: the reply goes on.
-      expect(await think.approveExecution(pending[0].executionId)).toEqual({
-        charged: 5
-      });
-      await idle(think);
-      expect(await think.modelCallsForTest()).toBe(before + 1);
-      expect(await think.pendingApprovals()).toHaveLength(1);
-      expect(await think.lastText()).toContain("continued with 5");
+    // One approved, one left undecided: the reply goes on.
+    expect(await think.approveExecution(pending[0].executionId)).toEqual({
+      charged: 5
+    });
+    await idle(think);
+    expect(await think.modelCallsForTest()).toBe(before + 1);
+    expect(await think.pendingApprovals()).toHaveLength(1);
+    expect(await think.lastText()).toContain("continued with 5");
 
-      // The other, approved later: it continues again, with both.
-      expect(await think.approveExecution(pending[1].executionId)).toEqual({
-        charged: 7
-      });
-      await idle(think);
-      expect(await think.modelCallsForTest()).toBe(before + 2);
-      expect(await think.pendingApprovals()).toHaveLength(0);
-      expect(await think.lastText()).toContain("continued with 5,7");
-      expect(await think.charged()).toBe(2);
-      // One reply, however many continuations.
-      expect(await think.assistantMessagesForTest()).toBe(1);
-    }
-  );
+    // The other, approved later: it continues again, with both.
+    expect(await think.approveExecution(pending[1].executionId)).toEqual({
+      charged: 7
+    });
+    await idle(think);
+    expect(await think.modelCallsForTest()).toBe(before + 2);
+    expect(await think.pendingApprovals()).toHaveLength(0);
+    expect(await think.lastText()).toContain("continued with 5,7");
+    expect(await think.charged()).toBe(2);
+    // One reply, however many continuations.
+    expect(await think.assistantMessagesForTest()).toBe(1);
+  });
 
-  it.skipIf(classThink)(
-    "a wait for a stable chat ends when every chat is cancelled before an approval's continuation starts",
-    async () => {
-      const think = await agent();
-      await think.say("pause and charge 5");
-      const [pending] = await think.pendingApprovals();
-      const before = await think.modelCallsForTest();
-      // The wait saw the queued continuation as work owed; the cancel
-      // removed it, and the wait is told.
-      expect(
-        await think.approveWaitThenCancelForTest(pending.executionId)
-      ).toBe(true);
-      expect(await think.modelCallsForTest()).toBe(before);
-    }
-  );
+  it("a wait for a stable chat ends when every chat is cancelled before an approval's continuation starts", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    const before = await think.modelCallsForTest();
+    // The wait saw the queued continuation as work owed; the cancel
+    // removed it, and the wait is told.
+    expect(await think.approveWaitThenCancelForTest(pending.executionId)).toBe(
+      true
+    );
+    expect(await think.modelCallsForTest()).toBe(before);
+  });
 
-  it.skipIf(classThink)(
-    "joins approvals that arrive before the continuation has started",
-    async () => {
-      const think = await agent();
-      await think.say("pause in two steps");
-      const before = await think.modelCallsForTest();
-      const pending = await think.pendingApprovals();
-      expect(pending).toHaveLength(2);
-      // Both at once: neither waits for the other's continuation.
-      await Promise.all(
-        pending.map((approval) => think.approveExecution(approval.executionId))
-      );
-      await idle(think);
-      // One continuation for both (the model's request held both
-      // outcomes: each call has its result in the reply it continued).
-      expect(await think.modelCallsForTest()).toBe(before + 1);
-      expect(await think.toolOutputs()).toEqual([
-        { charged: 5 },
-        { charged: 7 }
-      ]);
-      expect(await think.charged()).toBe(2);
-      expect(await think.assistantMessagesForTest()).toBe(1);
-    }
-  );
+  it("joins approvals that arrive before the continuation has started", async () => {
+    const think = await agent();
+    await think.say("pause in two steps");
+    const before = await think.modelCallsForTest();
+    const pending = await think.pendingApprovals();
+    expect(pending).toHaveLength(2);
+    // Both at once: neither waits for the other's continuation.
+    await Promise.all(
+      pending.map((approval) => think.approveExecution(approval.executionId))
+    );
+    await idle(think);
+    // One continuation for both (the model's request held both
+    // outcomes: each call has its result in the reply it continued).
+    expect(await think.modelCallsForTest()).toBe(before + 1);
+    expect(await think.toolOutputs()).toEqual([{ charged: 5 }, { charged: 7 }]);
+    expect(await think.charged()).toBe(2);
+    expect(await think.assistantMessagesForTest()).toBe(1);
+  });
 });
 
 describe("Think: a lost connection to the model, through its turns", () => {

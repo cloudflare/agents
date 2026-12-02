@@ -35,11 +35,6 @@ const MSG_CHAT_MESSAGES = "cf_agent_chat_messages";
 const MSG_CHAT_CLEAR = "cf_agent_chat_clear";
 const MSG_CHAT_RESPONSE = "cf_agent_use_chat_response";
 
-/** The released Think class is the one under test (not the harness-backed). */
-const classThink = !String(
-  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
-
 /** The text of the last assistant message. */
 function assistantText(messages: UIMessage[]): string {
   const last = messages
@@ -4472,7 +4467,6 @@ describe("Think — saveMessages with external AbortSignal", () => {
     expect(await agent.getResponseLog()).toEqual([]);
     // The controller registry is the Think class's; the harness-backed
     // Think has none to leak, and its fixture says so instead of answering.
-    if (classThink) expect(await agent.getAbortControllerCount()).toBe(0);
   });
 
   // Public successors of the two tests below: a real failed turn, then a
@@ -4641,7 +4635,6 @@ describe("Think — saveMessages with external AbortSignal", () => {
     );
     // The controller registry is the Think class's; the harness-backed
     // Think has none to leak, and its fixture says so instead of answering.
-    if (classThink) expect(await agent.getAbortControllerCount()).toBe(0);
   });
 
   it("a turn whose reply finished is completed when a clear lands while onChatResponse runs", async () => {
@@ -4713,7 +4706,6 @@ describe("Think — saveMessages with external AbortSignal", () => {
     // Registry is empty after a clean completion.
     // The controller registry is the Think class's; the harness-backed
     // Think has none to leak, and its fixture says so instead of answering.
-    if (classThink) expect(await agent.getAbortControllerCount()).toBe(0);
   });
 
   it("public abortAllRequests() cancels a programmatic turn the same way", async () => {
@@ -4739,7 +4731,6 @@ describe("Think — saveMessages with external AbortSignal", () => {
 
     // The controller registry is the Think class's; the harness-backed
     // Think has none to leak, and its fixture says so instead of answering.
-    if (classThink) expect(await agent.getAbortControllerCount()).toBe(0);
   });
 
   it("subsequent saveMessages calls succeed after an aborted turn", async () => {
@@ -8932,11 +8923,7 @@ describe("Think — onChatRecovery", () => {
   it("keeps a server tool's settled result and the streamed text when the turn is given up after a reset (#1631)", async (ctx) => {
     // Skipped here, not at collection, so the test is listed on both
     // configs (a class-only row names it as its successor).
-    if (classThink) {
-      ctx.skip(
-        "the class does this on a deployment, not in this in-process runner (verify, RUNTIME-FACTS.md)"
-      );
-    }
+
     const room = `exhaust-settled-${crypto.randomUUID()}`;
     type Agent = {
       runServerToolThenAnswerSlowlyForTest(): Promise<void>;
@@ -9659,11 +9646,7 @@ describe("Think — onChatRecovery", () => {
   it("ends a submission in an error when onChatRecovery throws an application error after a reset", async (ctx) => {
     // Skipped here, not at collection, so the test is listed on both
     // configs (a class-only row names it as its successor).
-    if (classThink) {
-      ctx.skip(
-        "Think and think@0.24.0 leave it running (the lead's ruling, 1 Dec)"
-      );
-    }
+
     const room = `submission-recovery-throws-${crypto.randomUUID()}`;
     type Agent = {
       keepAcrossResetsForTest(options: {
