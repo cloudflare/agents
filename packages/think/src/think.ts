@@ -67,7 +67,6 @@ import {
   carryForwardAgentToolRuns,
   ReplyStreams,
   chatDispatch,
-  type ChatDeps,
   createToolsFromClientSchemas,
   forgetTab,
   inspectAgentToolTurn,
@@ -288,8 +287,10 @@ import { DEFAULT_SYSTEM_PROMPT, systemPromptForTurn } from "./system-prompt";
 import {
   isCompactionMessage,
   type Session,
-  type SessionMessage
+  type SessionMessage,
+  type Sessions
 } from "agents/sessions";
+import type { Streams } from "agents/streams";
 import {
   MediaEvictionPasses,
   resolveMediaEvictionConfig,
@@ -4960,12 +4961,12 @@ export class Think<
   }
 
   /** Durable conversation history, as on Think: the harness's Sessions. */
-  get sessions(): ChatDeps["sessions"] {
+  get sessions(): Sessions {
     return this.#agentToolDeps().sessions;
   }
 
   /** The durable chunk log replies stream to, as on Think. */
-  get streams(): ChatDeps["streams"] {
+  get streams(): Streams {
     return this.#agentToolDeps().streams;
   }
 
@@ -5686,9 +5687,9 @@ export class Think<
 
   // ── Turns ─────────────────────────────────────────────────────────
 
-  runTurn(options: RunTurnStream): Promise<void>;
-  runTurn(options: RunTurnSubmit): Promise<SubmitMessagesResult>;
   runTurn(options: RunTurnWait): Promise<TurnResult>;
+  runTurn(options: RunTurnSubmit): Promise<SubmitMessagesResult>;
+  runTurn(options: RunTurnStream): Promise<void>;
   async runTurn(
     options: RunTurnOptions
   ): Promise<TurnResult | SubmitMessagesResult | void> {
