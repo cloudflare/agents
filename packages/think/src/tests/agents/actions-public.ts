@@ -1,8 +1,6 @@
 /**
- * The Think under test (the class, or the harness-backed Think under the
- * harness config) with two actions that need a human: an approval-gated one
- * and a durable-pause one. A copy of `harness-actions.ts` on `../../think`,
- * so its tests can succeed the class-only action tests.
+ * A Think with two actions that need a human: an approval-gated one and a
+ * durable-pause one. Its tests drive actions through public calls only.
  * The model calls the action named in the prompt once, then answers with
  * the tool result it got.
  */
@@ -749,9 +747,8 @@ export class ThinkActionsAgent extends Think {
   }
 
   /**
-   * The decision runs still kept. The harness-backed Think keeps a
-   * decision's run until its report has run to the end; Think keeps none
-   * past the approval.
+   * The decision runs still kept. Think keeps a decision's run until its
+   * report has run to the end.
    */
   decisionRunsKeptForTest(): number {
     return this.tasks.peekList({ definition: DECISION_TASK }).length;
