@@ -43,13 +43,8 @@ export {
 } from "./turn-task";
 
 /**
- * @internal Durable admission of client requests, for `AIChatAgent` and
- * `Think`. Not a public API. See `admissions.ts`.
- */
-
-/**
- * @internal Running one chat turn as a durable fiber, for `AIChatAgent` and
- * `Think`. Not a public API. See `turn-fiber.ts`.
+ * @internal The chat recovery job's task definition, for `AIChatAgent`. Not
+ * a public API. See `recovery-task.ts`.
  */
 export {
   CHAT_RECOVERY_TASK_NAME,
@@ -81,43 +76,15 @@ export {
 } from "./agent-tools";
 
 /**
- * @internal Shared pre-stream-turn tracker (#1784) — represents the window
- * between a turn being accepted and its resumable stream starting so a
- * reconnecting client keeps waiting instead of giving up. Sibling-package
- * support for `@cloudflare/ai-chat` and `@cloudflare/think`, not a public API.
- * See `pre-stream-turns.ts`.
- */
-
-/**
- * @internal The auto-continuation turn's lifecycle, from fire to settle.
- * `ChatTurns` exposes each function as a method. Not a public API. See
- * `continuation-turn.ts`.
- */
-
-/**
- * @internal The report of a turn that failed before it streamed, for a
- * client request and a continuation. Not a public API. See
- * `turn-failure.ts`.
- */
-
-/**
- * @internal The turn core shared by `@cloudflare/ai-chat` and
- * `@cloudflare/think`: the turn queue, abort registry, submit concurrency,
- * continuation slots and barrier, pre-stream set and tool-result apply chain,
- * with the rules that tie them together. Not a public API. See
- * `chat-turns.ts` and `design/chat-turn-core.md`.
+ * @internal The request context a turn is stored with (its body and client
+ * tools), for `AIChatAgent` and `Think`. Not a public API. See
+ * `request-context.ts`.
  */
 export {
   CHAT_REQUEST_CONTEXT_KEY,
   requestContextFromLegacy,
   storableRequestContext
 } from "./request-context";
-
-/**
- * @internal A turn the server starts itself (`saveMessages`,
- * `continueLastTurn`, a retry), run through `ChatTurns.runServerTurn`. Not a
- * public API. See `server-turn.ts`.
- */
 
 /**
  * @internal An agent-tool run as the child's chat turn on the chat module:
@@ -149,19 +116,6 @@ export { liveTurnsOf } from "./chat-host";
 export { giveUpSealedTurn } from "./chat-host";
 /** @internal The progress credits a host gave a turn (an agent-tool child it waits on streamed). */
 export { progressCreditOf } from "./chat-host";
-
-/**
- * @internal The life of an agent-tool run on the child agent, shared by
- * `@cloudflare/ai-chat` and `@cloudflare/think`: start, the bound request
- * id, cancel, the terminal status, and the reconcile of a run an earlier
- * isolate started. Not a public API. See `agent-tool-runs.ts`.
- */
-
-/**
- * @internal Small async control-flow helpers shared by the chat hosts
- * (`@cloudflare/ai-chat` and `@cloudflare/think`), not a public API. See
- * `async-helpers.ts`.
- */
 
 export {
   applyToolUpdate,
@@ -231,8 +185,8 @@ export {
  * @internal Shared chat-recovery engine internals — sibling-package support for
  * `@cloudflare/ai-chat` and `@cloudflare/think` (and the experimental
  * `tanstack-recovery` / `pi-recovery` adapters), not a public API. Everything in
- * the five blocks below (`recovery-codec`, `resume-handshake`,
- * `recovery-incident`, `recovery-engine`, `stall-watchdog`) is `@internal`:
+ * the blocks below (`recovery-codec`, `recovery-incident`,
+ * `stall-watchdog`) is `@internal`:
  * re-exported here only because those consumers import shared chat code through
  * the `agents/chat` entry point, never from the `agents` package root. See
  * `design/rfc-chat-recovery-foundation.md`.
