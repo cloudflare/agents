@@ -7203,6 +7203,9 @@ export class Think<
         Date.now() - (this.#ownTurn?.startedAt ?? Date.now())
       ),
       headers: config.headers,
+      // As in Think: the turn's telemetry, under either spelling. The
+      // harness adds the agent, the conversation and the turn to it.
+      experimental_telemetry: config.telemetry ?? config.experimental_telemetry,
       experimental_transform: config.experimental_transform,
       experimental_repairToolCall: config.repairToolCall
     });

@@ -404,6 +404,7 @@ export type ThinkCallSettings = Pick<
   | "maxRetries"
   | "timeout"
   | "headers"
+  | "experimental_telemetry"
   | "experimental_transform"
   | "experimental_repairToolCall"
 >;

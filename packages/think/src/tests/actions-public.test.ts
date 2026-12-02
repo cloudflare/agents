@@ -9,6 +9,10 @@ import { ThinkActionsAgent } from "./agents/actions-public";
 type ActionsStub = {
   assistantMessagesForTest(): Promise<number>;
   say(text: string): Promise<void>;
+  askForTelemetryForTest(
+    spelling: "telemetry" | "experimental_telemetry"
+  ): Promise<void>;
+  telemetryStartsForTest(): Promise<string[]>;
   storedMessagesForTest(): Promise<
     Array<{ id: string; role: string; text: string }>
   >;
@@ -1461,4 +1465,17 @@ describe("Think: a new turn whose message carries an id the conversation already
       }
     );
   }
+});
+
+describe("Think: the telemetry a turn asks for in beforeTurn", () => {
+  it.each(["telemetry", "experimental_telemetry"] as const)(
+    "reaches the model call when beforeTurn returns it as %s: the app's integration hears the call start under the app's function id",
+    async (spelling) => {
+      const think = await agent();
+      await think.askForTelemetryForTest(spelling);
+      await think.say("just talk");
+      expect(await think.lastText()).toBe("ok");
+      expect(await think.telemetryStartsForTest()).toEqual(["billing-turn"]);
+    }
+  );
 });

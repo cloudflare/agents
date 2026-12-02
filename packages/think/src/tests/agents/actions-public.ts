@@ -16,6 +16,7 @@ import type {
   StreamCallback,
   ToolCallContext,
   ToolCallDecision,
+  TurnConfig,
   TurnContext
 } from "../../think";
 
@@ -680,6 +681,41 @@ export class ThinkActionsAgent extends Think {
     }
     const { submissionId } = await this.submitMessages([message]);
     await this.waitForSubmission(submissionId);
+  }
+
+  /** From now on, each turn asks for telemetry under that spelling. */
+  async askForTelemetryForTest(
+    spelling: "telemetry" | "experimental_telemetry"
+  ): Promise<void> {
+    this.ctx.storage.kv.put("test:telemetry", spelling);
+  }
+
+  #telemetryStarts: string[] = [];
+
+  /** The function ids the turn's telemetry was started under. */
+  async telemetryStartsForTest(): Promise<string[]> {
+    return this.#telemetryStarts;
+  }
+
+  override beforeTurn(): TurnConfig | void {
+    const spelling = this.ctx.storage.kv.get<
+      "telemetry" | "experimental_telemetry"
+    >("test:telemetry");
+    if (spelling === undefined) return;
+    // The app's own integration hears the model call start, under the
+    // function id the app named.
+    const settings = {
+      isEnabled: true,
+      functionId: "billing-turn",
+      integrations: [
+        {
+          onStart: (event: { functionId?: string }) => {
+            this.#telemetryStarts.push(event.functionId ?? "");
+          }
+        }
+      ]
+    } as unknown as NonNullable<TurnConfig["telemetry"]>;
+    return { [spelling]: settings };
   }
 
   async say(text: string): Promise<void> {
