@@ -1422,25 +1422,16 @@ export class ThinkClientToolsAgent extends Think {
   }
 
   /**
-   * What Think's harness holds about work that is still to come: an answer
-   * being applied, the continuation that is running or accepted and not yet
-   * started, and a batch whose continuation waits on an unanswered sibling.
+   * Whether a tool answer or an approval the agent received is still being
+   * handled: the socket message has reached the agent and its handler has
+   * not returned.
    */
-  #shellWaits(): {
-    applying: boolean;
-    continuationRequestId: string | null;
-    parked: boolean;
-  } {
-    const activity = this.harness.chatActivity(this.harness.session().id);
-    return {
-      applying: activity.answering > 0,
-      continuationRequestId: activity.continuation,
-      parked: activity.continueRequests > 0 && activity.continuation === null
-    };
-  }
-
   hasPendingInteractionForTest(): boolean {
-    return this.#shellWaits().applying;
+    return ["cf_agent_tool_result", "cf_agent_tool_approval"].some(
+      (type) =>
+        this.receivedMessageCountForTest(type) >
+        this.handledMessageCountForTest(type)
+    );
   }
 
   /** How many socket messages of `type` have reached the agent. */
@@ -1807,7 +1798,17 @@ export class ThinkClientToolsAgent extends Think {
 
   /** The continuation whose stream comes next: running, else scheduled. */
   async pendingContinuationRequestIdForTest(): Promise<string | null> {
-    return this.#shellWaits().continuationRequestId;
+    // A continuation is a turn a tool answer started: the agent's own Tasks
+    // hold it, running or waiting its turn.
+    for (const status of ["running", "pending"] as const) {
+      const runs = await this.tasks.list({ status });
+      // `list` is newest first; the one that streams next is the oldest.
+      for (const run of runs.reverse()) {
+        const input = this.tasks.inputOf<{ trigger?: string }>(run.runId);
+        if (input?.trigger === "tool-answer") return run.runId;
+      }
+    }
+    return null;
   }
 
   /** How many continuation turns reached `beforeTurn`. */
@@ -1863,8 +1864,26 @@ export class ThinkClientToolsAgent extends Think {
    * unanswered call untouched) once the batch completes.
    */
   async batchParkedForTest(): Promise<boolean> {
-    const waits = this.#shellWaits();
-    return waits.parked && !waits.applying && !this.isChatTurnActiveForTest();
+    if (this.hasPendingInteractionForTest() || this.isChatTurnActiveForTest()) {
+      return false;
+    }
+    if ((await this.pendingContinuationRequestIdForTest()) !== null) {
+      return false;
+    }
+    // The latest reply has a call that was answered and one that still
+    // waits on the client.
+    const reply = ((await this.getMessages()) as UIMessage[]).at(-1);
+    if (reply?.role !== "assistant") return false;
+    const calls = reply.parts.filter(
+      (part): part is typeof part & { state: string } =>
+        "toolCallId" in part && "state" in part
+    );
+    const waiting = (state: string) =>
+      state === "input-available" || state === "approval-requested";
+    return (
+      calls.some((call) => waiting(call.state)) &&
+      calls.some((call) => !waiting(call.state))
+    );
   }
 
   /**
