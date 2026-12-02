@@ -1872,9 +1872,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             (record): record is TaskRecord =>
               record !== undefined && !TERMINAL.includes(record.status)
           );
-    if (targets.length === 0) return false;
     // A stop of everything also drops the continuation a tab's answer
-    // asked for while its reply streams, as the shared dispatch's stop of
+    // asked for (while its reply streams, or for a batch a sibling has yet
+    // to answer, with no turn running), as the shared dispatch's stop of
     // every turn does: it is told, and does not start.
     if (operationId === undefined) {
       const wanted = continueRequestsOf({
@@ -1889,6 +1889,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         });
       }
     }
+    if (targets.length === 0) return false;
     // Held while the cancelled runs finish, so the next operation starts
     // after the partial answer of the one before it is in the transcript.
     const lane = laneOf(session);
@@ -1918,20 +1919,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // Stop means stop: the continuation a tool answer asked for while a
       // stopped reply streamed waits behind it, and does not run. The lane
       // is held, so it has not started.
-      const stopped = new Set(
-        targets.map(
-          (record) => `continue:${this.#operationOf(record.runId)[1]}`
-        )
-      );
+      // So does one an answer queued behind a running turn that was
+      // stopped (an answer that arrived while a continuation ran).
+      const cutOff = targets.some((record) => !isQueued(record));
       for (const queued of this.#tasks.peekList({
         definition: DEFINITIONS,
         lane,
         status: ["pending"]
       })) {
-        if (
-          queued.idempotencyKey !== undefined &&
-          stopped.has(queued.idempotencyKey)
-        ) {
+        if (cutOff && queued.idempotencyKey?.startsWith("continue:")) {
           await this.#tasks.cancel(queued.runId, "withdrawn");
           this.#chatHostDeps?.emit?.("chat:continuation:dropped", {
             requestId: this.#operationOf(queued.runId)[1],

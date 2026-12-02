@@ -289,6 +289,8 @@ async function settled(agent: {
   isChatTurnActiveForTest(): Promise<boolean>;
   pendingContinuationRequestIdForTest(): Promise<string | null>;
   hasPendingInteractionForTest(): Promise<boolean>;
+  getMessages(): Promise<unknown>;
+  waitUntilStableForTest(options: { timeout: number }): Promise<boolean>;
 }): Promise<void> {
   await waitUntil(
     async () =>
@@ -297,6 +299,17 @@ async function settled(agent: {
       (await agent.pendingContinuationRequestIdForTest()) === null,
     8000
   );
+  // The checks above read the class's own state, which the harness-backed
+  // Think does not have: there they pass at once, before a continuation
+  // that is still to start. The public wait covers both. A reply that waits
+  // on a client is never stable, so it is not asked.
+  const last = ((await agent.getMessages()) as UIMessage[]).at(-1);
+  const waitsOnClient = last?.parts.some(
+    (part) =>
+      "state" in part &&
+      (part.state === "input-available" || part.state === "approval-requested")
+  );
+  if (!waitsOnClient) await agent.waitUntilStableForTest({ timeout: 5000 });
 }
 
 /**
