@@ -3,7 +3,6 @@ import type { DeliverySink } from "agents/internal";
 import type { Tasks } from "agents/tasks";
 import type { ThinkSubmissionInspection } from "./submissions";
 import type { ThinkWorkflowPromptContext } from "./turn-types";
-import { tableExists } from "./config-store";
 
 /**
  * The workflow event a terminal submission owes, delivered until the
@@ -101,88 +100,6 @@ export function legacyWorkflowNotification(
       }
     })
   };
-}
-
-/**
- * Send the undelivered rows of the retired `cf_think_workflow_notifications`
- * table as deliveries (run from the alarm), deleting each row once its
- * delivery is stored, and drop the table when none is left. A row whose
- * send fails stays for the next start; the rest go on. A missing table
- * means a fresh object or a finished migration.
- *
- * TEMPORARY: one-shot upgrade path. Remove in the next minor.
- *
- * @internal
- */
-export async function migrateWorkflowNotificationTable(
-  sql: SqlStorage,
-  send: (
-    id: string,
-    notification: WorkflowNotification,
-    resume: { sentAt: number; attempts: number }
-  ) => Promise<unknown>
-): Promise<void> {
-  if (!tableExists(sql, "cf_think_workflow_notifications")) return;
-  const rows = sql
-    .exec<{
-      notification_id: string;
-      submission_id: string;
-      workflow_name: string;
-      workflow_id: string;
-      event_type: string;
-      payload_json: string;
-      created_at: number;
-    }>(
-      `SELECT notification_id, submission_id, workflow_name, workflow_id, event_type, payload_json,
-              created_at
-       FROM cf_think_workflow_notifications
-       WHERE delivered_at IS NULL
-       ORDER BY created_at ASC, notification_id ASC`
-    )
-    .toArray();
-  for (const row of rows) {
-    let payload: WorkflowEventPayload;
-    try {
-      payload = JSON.parse(row.payload_json) as WorkflowEventPayload;
-    } catch {
-      // Nothing to deliver: it can go.
-      sql.exec(
-        "DELETE FROM cf_think_workflow_notifications WHERE notification_id = ?",
-        row.notification_id
-      );
-      continue;
-    }
-    try {
-      // From the alarm, with its window counted from when it was written:
-      // a start does not wait on the workflow.
-      await send(
-        workflowNotificationId(row.submission_id, row.event_type),
-        {
-          workflowName: row.workflow_name,
-          workflowId: row.workflow_id,
-          event: { type: row.event_type, payload }
-        },
-        { sentAt: row.created_at, attempts: 0 }
-      );
-      sql.exec(
-        "DELETE FROM cf_think_workflow_notifications WHERE notification_id = ?",
-        row.notification_id
-      );
-    } catch (error) {
-      // Kept for the next start; the rest go on.
-      console.error(
-        `[Think] could not migrate the workflow notification for submission ${row.submission_id}`,
-        error
-      );
-    }
-  }
-  const [left] = sql
-    .exec(
-      "SELECT 1 FROM cf_think_workflow_notifications WHERE delivered_at IS NULL LIMIT 1"
-    )
-    .toArray();
-  if (left) return;
-  sql.exec("DROP TABLE cf_think_workflow_notifications");
 }
 
 /** The submission metadata key a workflow's prompt is kept under. */
