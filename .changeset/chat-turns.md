@@ -14,6 +14,7 @@ Chat turns.
 - A tool answer that arrives while a continuation runs now schedules the next continuation, which starts one coalesce window after the running reply ends; a stop that drops it reports its own request id instead of `null`.
 - A tab that asks to resume right after answering a client tool is told to wait for the continuation, even when the answer is still being stored; it used to be told there was nothing to resume.
 - A resume request that names several requests gets the end of each one that ended, not only the newest, also when the tab is parked on a continuation or offered a pending error.
+- A tab that answers a tool call is no longer sent its continuation's end a second time when the continuation ends before the tab acknowledges the offer.
 - After a tool answer or an approval, the continuation's chunks reach each tab once, live; the tab that answered is no longer also sent a replay of them.
 - An `AIChatAgent` request whose `onChatMessage` returns no response ends with `outcome: "skipped"`.
 - A clear keeps nothing of an `AIChatAgent` turn it reaches, and a request that was still waiting ends with `outcome: "skipped"`.
