@@ -90,19 +90,30 @@ export type AISDKOperationTrace = {
   run<R>(work: () => R): R;
   /** `model` with each call traced as a `chat` span. */
   model<M>(model: M): M;
+  /**
+   * Describe the operation from a model call's arguments (its model, its
+   * request settings): for a span opened before they were known.
+   */
+  describe(params: AISDKCallParams): void;
+  /** Record a tool's approval that was refused, under the span. */
+  denied(messages: unknown): void;
   /** End the span with the operation's totals: the AI SDK's result shape. */
   finish(result?: unknown): void;
-  /** End the span as failed (or cancelled, for an abort). */
-  fail(cause: unknown): void;
+  /**
+   * End the span as failed (or cancelled, for an abort), with the totals
+   * of what ran before it, if any.
+   */
+  fail(cause: unknown, result?: unknown): void;
 };
 
 /**
  * @internal For a host that makes an operation's model calls itself, one
  * `streamText` call a step (a harness that runs its own tool loop): ONE
  * operation span for all of them, as one multi-step `streamText` call gets
- * from {@link createAISDKWrapper}. `params` are the first call's: the span
- * is named and described from them. The caller MUST call `finish` or
- * `fail`.
+ * from {@link createAISDKWrapper}. The span is named from `params` (the
+ * agent's name in its telemetry settings) and described from them; a host
+ * that opens it before its first model call describes it again then
+ * (`describe`). The caller MUST call `finish` or `fail`.
  */
 export function openAISDKOperation(
   ai: Record<string, unknown>,
@@ -121,6 +132,8 @@ export function openAISDKOperation(
         return {
           run: (work) => work(),
           model: (model) => model,
+          describe() {},
+          denied() {},
           finish() {},
           fail() {}
         };
@@ -150,13 +163,39 @@ export function openAISDKOperation(
             storeMessages,
             context
           ) as M,
+        describe: (described) =>
+          writeSpanAttributes(
+            operationSpan,
+            operationSpanForCall(
+              operationName,
+              extractModelInfo(described.model),
+              described,
+              instrumentation.options
+            ).attributes
+          ),
+        denied: (messages) =>
+          active(() =>
+            recordDeniedApprovalResponses(
+              instrumentation.tracer,
+              messages,
+              context
+            )
+          ),
         finish: (result) =>
           operationSpan.finish(
             result === undefined
               ? undefined
               : finishAttributesFromResult(result, { includeResponse: false })
           ),
-        fail: (cause) => operationSpan.fail(cause)
+        fail: (cause, result) => {
+          if (result !== undefined) {
+            writeSpanAttributes(
+              operationSpan,
+              finishAttributesFromResult(result, { includeResponse: false })
+            );
+          }
+          operationSpan.fail(cause);
+        }
       };
     }
   );

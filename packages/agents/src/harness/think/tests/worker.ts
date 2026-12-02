@@ -294,6 +294,20 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           needsApproval: true,
           execute: () => this.#gate()
         }),
+        // Whether it needs approval is decided slowly: the reply waits on
+        // the answer while the model still has output to give.
+        slow_check: tool({
+          description: "Its approval check waits until released",
+          inputSchema: z.object({}),
+          needsApproval: async () => {
+            this.#checking = true;
+            while (!this.ctx.storage.kv.get(RELEASE_KEY)) {
+              await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            return false;
+          },
+          execute: async () => "checked"
+        }),
         gate: tool({
           description: "Wait until released",
           inputSchema: z.object({}),
@@ -1164,6 +1178,8 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         return this.#slow(3);
       } else if (text === "slow") {
         return this.#slow(12);
+      } else if (text === "pulled") {
+        return this.#onDemand(200);
       } else if (text === "slow-short") {
         return this.#slow(2);
       } else if (
@@ -1224,6 +1240,55 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         controller.close();
       }
     });
+  }
+
+  #checking = false;
+  #pulled = 0;
+
+  /** Whether `slow_check`'s approval check is waiting. */
+  checking(): boolean {
+    return this.#checking;
+  }
+
+  /** How many parts the model was asked for by the `pulled` prompt. */
+  pulled(): number {
+    return this.#pulled;
+  }
+
+  /**
+   * A call of `slow_check`, then `deltas` text deltas, each made only when
+   * the reader asks for it: how far the model's output was read is counted.
+   */
+  #onDemand(deltas: number): ReadableStream<StreamPart> {
+    const parts: StreamPart[] = [
+      { type: "stream-start", warnings: [] },
+      {
+        type: "tool-call",
+        toolCallId: "call-slow-check",
+        toolName: "slow_check",
+        input: "{}"
+      },
+      { type: "text-start", id: "t" },
+      ...Array.from({ length: deltas }, (): StreamPart => ({
+        type: "text-delta",
+        id: "t",
+        delta: "x"
+      })),
+      { type: "text-end", id: "t" },
+      finish("tool-calls")
+    ];
+    let next = 0;
+    return new ReadableStream(
+      {
+        pull: (controller) => {
+          this.#pulled++;
+          const part = parts[next++];
+          if (part === undefined) controller.close();
+          else controller.enqueue(part);
+        }
+      },
+      { highWaterMark: 0 }
+    );
   }
 
   /** Streams `deltas` deltas, then holds until `releaseSlow()`. */

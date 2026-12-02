@@ -3137,25 +3137,26 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // The attempt's operation span ends with it. A stopped attempt is
       // cancelled, and one whose last model call (or the attempt itself)
       // failed is failed, as a wrapped `streamText` call ends its span.
+      // What its model calls used is on the span however it ends.
+      const totals = live.traced && {
+        totalUsage: {
+          inputTokens: live.traced.inputTokens,
+          outputTokens: live.traced.outputTokens,
+          totalTokens: live.traced.totalTokens
+        },
+        finishReason: live.traced.finishReason
+      };
       if (run.signal.aborted) {
         live.trace?.fail(
-          new DOMException("The operation was aborted.", "AbortError")
+          new DOMException("The operation was aborted.", "AbortError"),
+          totals
         );
       } else if (live.failure !== undefined) {
-        live.trace?.fail(live.failure);
+        live.trace?.fail(live.failure, totals);
       }
       // Otherwise its totals, or nothing when no model call finished.
       // Ending a span twice is a no-op.
-      live.trace?.finish(
-        live.traced && {
-          totalUsage: {
-            inputTokens: live.traced.inputTokens,
-            outputTokens: live.traced.outputTokens,
-            totalTokens: live.traced.totalTokens
-          },
-          finishReason: live.traced.finishReason
-        }
-      );
+      live.trace?.finish(totals);
       if (this.#live.get(session) === live) this.#live.delete(session);
       finish();
     }
@@ -4752,7 +4753,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         model,
         messages,
         tools: offered,
-        ...(effectiveSystem !== undefined && { system: effectiveSystem })
+        ...(effectiveSystem !== undefined && { system: effectiveSystem }),
+        // The request settings the call is made with, as it is made.
+        ...(config.maxOutputTokens !== undefined && {
+          maxOutputTokens: config.maxOutputTokens
+        }),
+        ...(config.temperature !== undefined && {
+          temperature: config.temperature
+        })
       } as never
     ));
     const result = trace.run(() =>
@@ -4782,33 +4790,38 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         abortSignal: signal,
         onError: ({ error }) => {
           modelError ??= error;
+          // The attempt's span ends failed unless a later call finishes.
+          turn.live.failure = modelError;
         }
       })
     );
-    // The attempt's totals, for its span's end: a failed call adds none.
     const live = turn.live;
-    void Promise.all([
-      Promise.resolve(result.usage),
-      Promise.resolve(result.finishReason)
-    ]).then(
-      ([usage, finishReason]) => {
-        const totals = (live.traced ??= {
-          inputTokens: 0,
-          outputTokens: 0,
-          totalTokens: 0
-        });
-        totals.inputTokens += usage.inputTokens ?? 0;
-        totals.outputTokens += usage.outputTokens ?? 0;
-        totals.totalTokens += usage.totalTokens ?? 0;
-        totals.finishReason = finishReason;
-        // A call that finished well ends an earlier call's failure (a
-        // retry); one whose stream carried an error is the failure.
-        live.failure = modelError;
-      },
-      (error: unknown) => {
-        live.failure = modelError ?? error;
-      }
-    );
+    /**
+     * The call's totals, for the attempt's span. Read only once the turn
+     * has taken the call's stream to its end: the result's `usage` and
+     * `finishReason` each start a reader of their own, which would pull
+     * the model's output ahead of the reply (a paused reply included).
+     */
+    const counted = (usage: LanguageModelUsage): LanguageModelUsage => {
+      const totals = (live.traced ??= {
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0
+      });
+      totals.inputTokens += usage.inputTokens ?? 0;
+      totals.outputTokens += usage.outputTokens ?? 0;
+      totals.totalTokens += usage.totalTokens ?? 0;
+      // A call that finished well ends an earlier call's failure (a
+      // retry); one whose stream carried an error is the failure.
+      live.failure = modelError;
+      void Promise.resolve(result.finishReason).then(
+        (finishReason) => {
+          totals.finishReason = finishReason;
+        },
+        () => {}
+      );
+      return usage;
+    };
     // The result's own method, which AI SDK 6 and 7 both have.
     const stream = result.toUIMessageStream({
       originalMessages: [] as UIMessage[],
@@ -4836,10 +4849,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }),
       // A failed call may have none; the step goes on without it.
       usage: () =>
-        Promise.resolve(result.usage).then(
-          (usage) => usage,
-          () => undefined
-        ),
+        Promise.resolve(result.usage).then(counted, (error: unknown) => {
+          live.failure = modelError ?? error;
+          return undefined;
+        }),
       // A failed call may have none either.
       record: () =>
         Promise.resolve(result.steps).then(
