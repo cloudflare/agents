@@ -3352,15 +3352,15 @@ describe("chat functions over a minimal host", () => {
       await ack();
       expect(ends()).toHaveLength(2);
 
-      // A tab that asks again with no probe is answered too, as on Think:
-      // no resume request is left without an answer.
+      // The same reader (no probe) asks again. It had the end of a request
+      // that ended well: there is nothing to resume, and it is told so (no
+      // offer it would acknowledge and wait on).
       await resumeChat(instance.deps, instance.lane, back, undefined, ["r1"]);
       expect(sent.at(-1)).toEqual({
-        type: "cf_agent_stream_resuming",
-        id: "r1"
+        type: "cf_agent_stream_resume_none",
+        reason: "idle"
       });
-      await ack();
-      expect(ends()).toHaveLength(3);
+      expect(ends()).toHaveLength(2);
     });
   });
 
@@ -3400,6 +3400,27 @@ describe("chat functions over a minimal host", () => {
         error: true,
         body: "Provider returned HTTP 500."
       });
+
+      // The same reader asks again, with no probe: after an error it is
+      // offered the request again, and its acknowledgement gets the error
+      // again (an acknowledged offer is never left without its end).
+      await resumeChat(instance.deps, instance.lane, fresh);
+      expect(sent.at(-1)).toEqual({
+        type: "cf_agent_stream_resuming",
+        id: "r1"
+      });
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        fresh,
+        JSON.stringify({ type: "cf_agent_stream_resume_ack", id: "r1" })
+      );
+      expect(
+        sent.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" && frame.error === true
+        )
+      ).toHaveLength(2);
 
       // A later turn that ends well supersedes it.
       instance.host.respond = respond;
