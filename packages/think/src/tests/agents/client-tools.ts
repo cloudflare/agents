@@ -1074,6 +1074,13 @@ export class ThinkClientToolsAgent extends Think {
     return (await this.saveMessages([])).status;
   }
 
+  private _returnTurnMessages = false;
+
+  /** From now on `beforeTurn` returns the request's messages as it got them. */
+  async returnMessagesFromBeforeTurnForTest(): Promise<void> {
+    this._returnTurnMessages = true;
+  }
+
   override async beforeTurn(ctx: TurnContext): Promise<TurnConfig | void> {
     this._turnBodies.push(ctx.body ?? null);
     this._lastTurnToolNames = Object.keys(ctx.tools);
@@ -1086,6 +1093,7 @@ export class ThinkClientToolsAgent extends Think {
       this._failNextContinuationBeforeStream = false;
       throw new Error("continuation failed before streaming");
     }
+    if (this._returnTurnMessages) return { messages: ctx.messages };
     if (this._stampMetadata) {
       // Per-turn write path (`TurnConfig.messageMetadata`) for issue #1873.
       // `createdAt` on `start` and `source` on `finish` prove the two are

@@ -148,7 +148,8 @@ import {
   settledPartial,
   textOf,
   toolNameOf,
-  type ToolCallPart
+  type ToolCallPart,
+  isSettled
 } from "./turn";
 import type {
   ThinkTurnConfig,
@@ -1291,11 +1292,30 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // copy already won where it covers the tab's). Its metadata stays
           // the stored row's: that is the server's.
           const storedById = new Map(history.map((row) => [row.id, row]));
-          const rewrites = reconciled.flatMap((message) => {
-            const row = storedById.get(message.id);
-            return row !== undefined &&
-              row !== message &&
-              JSON.stringify(row.parts) !== JSON.stringify(message.parts)
+          const rewrites = reconciled.flatMap((sent) => {
+            const row = storedById.get(sent.id);
+            if (row === undefined || row === sent) return [];
+            // The stored message stands. What it takes from the tab's copy
+            // is the outcome of a call it still holds open (a tool's output
+            // the transcript lacks). A call it has settled keeps its stored
+            // outcome, and its text is not the tab's to change: a tab that
+            // missed an approval resends the reply as it last saw it.
+            const answered = new Map(
+              sent.parts.flatMap((part) =>
+                isToolCallPart(part) && isSettled(part)
+                  ? [[part.toolCallId, part] as const]
+                  : []
+              )
+            );
+            const message = {
+              ...sent,
+              parts: row.parts.map((part) =>
+                isToolCallPart(part) && !isSettled(part)
+                  ? (answered.get(part.toolCallId) ?? part)
+                  : part
+              )
+            };
+            return JSON.stringify(row.parts) !== JSON.stringify(message.parts)
               ? [
                   {
                     ...message,
@@ -3265,7 +3285,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         if (stored.rewrites && stored.rewrites.length > 0) {
           const rewrites = stored.rewrites;
           await this.#commit(run, session, undefined, (put) => {
-            for (const message of rewrites) put(message, { source });
+            // As the server's write: the message keeps the stored row's
+            // metadata, reserved keys included, which a client's write
+            // would strip.
+            for (const message of rewrites) put(message, { source: "server" });
           });
         }
         const last = messages.at(-1);
@@ -3897,7 +3920,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 throw error;
               })
               .catch(unprepared);
-            ahead = { config: prepared.config, prepared: prepared.prepared };
+            // A hook that returned the request's messages chose them
+            // before the answered calls ran: it is asked again at the
+            // model call, with their results, as every later call asks.
+            if (prepared.config.messages === undefined) {
+              ahead = { config: prepared.config, prepared: prepared.prepared };
+            }
           }
           const tooled = this.#runTools(
             call,

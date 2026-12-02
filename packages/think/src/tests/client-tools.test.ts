@@ -1271,6 +1271,91 @@ describe("Think — auto-continuation", () => {
     await closeWS(ws);
   });
 
+  it("answers an approved call's result when beforeTurn returns the request's messages", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    await agent.setServerApprovalToolMode(true);
+    await agent.returnMessagesFromBeforeTurnForTest();
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+
+    const asked = waitForDone(ws, 15000);
+    sendChatRequest(ws, [makeUserMessage("update my trigger")]);
+    await asked;
+
+    const continued = waitForDone(ws, 15000);
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_APPROVAL,
+        toolCallId: "tc-server-approval-1",
+        approved: true,
+        autoContinue: true
+      })
+    );
+    await continued;
+    await settled(agent);
+
+    // The hook's messages were chosen before the approved call ran: the
+    // model is still asked with the call's result, and answers it.
+    expect(await agent.getServerApprovalToolExecutions()).toBe(1);
+    const parts = ((await agent.getMessages()) as UIMessage[])
+      .filter((message) => message.role === "assistant")
+      .flatMap((message) => message.parts);
+    const states = parts.flatMap((part) =>
+      "toolCallId" in part ? [(part as { state?: string }).state] : []
+    );
+    expect(states).toEqual(["output-available"]);
+    expect(parts.at(-1)?.type).toBe("text");
+    await closeWS(ws);
+  });
+
+  it("keeps a stored reply's reserved metadata when a tab resends it with a tool's output", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    await agent.setTextOnlyMode(true);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    const question = makeUserMessage("use the tool");
+    const call = {
+      type: "tool-client_action",
+      toolCallId: "tc-resent",
+      toolName: "client_action",
+      input: { action: "go" }
+    };
+    await agent.persistToolCallMessage([
+      question,
+      {
+        id: "assistant-resent",
+        role: "assistant",
+        // A reserved key, as only the server writes one.
+        metadata: { channel: "web" },
+        parts: [{ ...call, state: "input-available" }]
+      } as unknown as UIMessage
+    ]);
+
+    // The tab resends the reply with the tool's output, and asks on.
+    const done = waitForDone(ws, 15000);
+    sendChatRequest(ws, [
+      question,
+      {
+        id: "assistant-resent",
+        role: "assistant",
+        parts: [{ ...call, state: "output-available", output: "done" }]
+      } as unknown as UIMessage,
+      makeUserMessage("and then?")
+    ]);
+    await done;
+    await settled(agent);
+
+    const stored = ((await agent.getMessages()) as UIMessage[]).find(
+      (message) => message.id === "assistant-resent"
+    );
+    const answered = stored?.parts[0] as { state?: string } | undefined;
+    expect(answered?.state).toBe("output-available");
+    expect(stored?.metadata).toMatchObject({ channel: "web" });
+    await closeWS(ws);
+  });
+
   it("reports an approval continuation that fails before streaming (#2381)", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);

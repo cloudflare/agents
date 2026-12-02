@@ -799,6 +799,8 @@ export class Think<
         messages?: TurnConfig["messages"];
         /** How many parts of a continued reply the rewrite already had. */
         replyParts?: number;
+        /** The calls of that reply that were still open at the rewrite. */
+        openCalls?: Set<string>;
         /** Whether the turn continues a reply (its first call's value). */
         continuation?: boolean;
         /** The message the turn's history ends at. */
@@ -2159,6 +2161,12 @@ export class Think<
         limit: 1
       });
       if (recovering.length > 0) continue;
+      // Carried forward and still open as an operation: its own end
+      // reports it, once.
+      const carried = await this.harness.session().inspect(requestId);
+      if (carried?.status === "queued" || carried?.status === "running") {
+        continue;
+      }
       await this.#settleReleasedTurn(requestId);
     }
   }
@@ -6371,6 +6379,19 @@ export class Think<
         .find((m) => m.role === "assistant");
       this.#ownTurn.replyParts =
         turn.continuation && continued ? continued.parts.length : 0;
+      // Calls of that reply still open now (an approved one that runs
+      // after this hook): their outcome is this turn's to add.
+      this.#ownTurn.openCalls = new Set(
+        (turn.continuation && continued ? continued.parts : []).flatMap(
+          (part) =>
+            "toolCallId" in part &&
+            part.state !== "output-available" &&
+            part.state !== "output-error" &&
+            part.state !== "output-denied"
+              ? [part.toolCallId]
+              : []
+        )
+      );
     }
     const compacted = await this.#compactBeforeStep(turn, lastUsage, tools);
     const rewritten = this.#ownTurn?.messages;
@@ -6386,7 +6407,21 @@ export class Think<
         ? [
             {
               ...ownReply,
-              parts: ownReply.parts.slice(this.#ownTurn?.replyParts ?? 0)
+              parts: [
+                // A call that was open when the prompt was rewritten and
+                // has its outcome now.
+                ...ownReply.parts
+                  .slice(0, this.#ownTurn?.replyParts ?? 0)
+                  .filter(
+                    (part) =>
+                      "toolCallId" in part &&
+                      this.#ownTurn?.openCalls?.has(part.toolCallId) === true &&
+                      (part.state === "output-available" ||
+                        part.state === "output-error" ||
+                        part.state === "output-denied")
+                  ),
+                ...ownReply.parts.slice(this.#ownTurn?.replyParts ?? 0)
+              ]
             },
             ...turn.messages.slice(replyAt + 1)
           ].filter((m) => m.parts.length > 0)
