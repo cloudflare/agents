@@ -497,6 +497,9 @@ export async function clearChat(deps: ChatDeps, lane: ChatLane): Promise<void> {
 
   for (const { id, turn } of retrying) {
     await turn.settle(false);
+    // Its handler does not run again to say how it ended: every tab was
+    // shown it streaming, so every tab is told, as a stop tells them.
+    endUnstarted(deps, id, "aborted", undefined);
     // Its recovery is over too (the hosts' recovering status reads this).
     deps.emit?.("chat:recovery:skipped", {
       incidentId: id,
