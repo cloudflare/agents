@@ -25,3 +25,4 @@ Think.
 - `StepConfig` (what `beforeStep` returns) is typed with every field of a step again: `providerOptions`, `toolChoice`, `activeTools`, `messages` and the rest. With AI SDK v7 the type held only `model`, so returning the others did not typecheck although they worked.
 - `beforeToolCall` is given the step's index as `stepNumber`; it was `undefined`.
 - The upgrade path for the workflow-notification table that 0.20.0 had already retired is removed, as 0.24.0 planned. An agent last started before 0.20.0 must start once on a release from 0.20.0 to 0.24.0 before this one, or its undelivered workflow notifications are not sent.
+- A recovered turn's trace spans say `continuation: true` and carry the request id the client sent.

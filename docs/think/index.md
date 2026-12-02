@@ -979,6 +979,8 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 - **A tab that returns after a reply ended in an error is sent the stored messages.** They hold the partial reply; the error follows. Before, the reply's chunks were replayed first. The screen is the same. A client of your own that rebuilt the reply from replayed chunks reads it from the message list instead.
 
+- **`continueLastTurn()` leaves a waiting call waiting.** While the latest reply waits on a client tool result or an approval, `continueLastTurn()` changes nothing and returns `{ status: "skipped", reason: "awaiting-client" }`; the client's answer starts the continuation. Before, it called the model again and the waiting call ended as an error. If you called it to move such a reply on, answer or reject the call instead.
+
 - **`this.context` is a `Context`.** It takes every call it took before (`getBlock`, `setBlock`, `appendToBlock`, `addBlock`, `removeBlock`, `reminder`, `freezeSystemPrompt`, `refreshSystemPrompt`, `tools`). If your code names its type, write `Context` where it says `ContextBlocks`; both come from `agents/context`. Nothing else changes.
 
 ### Upgrading from 0.17
