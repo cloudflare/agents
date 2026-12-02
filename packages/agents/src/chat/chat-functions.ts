@@ -16,6 +16,7 @@ import {
   chatClientView,
   chatTurnStreamId,
   continueRequestsOf,
+  runningTurnsOf,
   type ContinueRequests,
   STOPPED_METADATA,
   liveTurnsOf,
@@ -625,6 +626,11 @@ async function applyAnswer(
           answer.approved,
           answer.approvalId
         );
+  // A turn that was stopped and has not returned yet drops what joins its
+  // stream, and stores what it keeps after: the answer waits for it, and
+  // goes on the stored reply.
+  const running = runningTurnsOf(deps.streams).get(deps.session ?? "");
+  if (running?.signal.aborted) await running.ended;
   // The call is in the reply streaming now: the answer joins that stream.
   const live = liveTurnsOf(deps.streams).get(deps.session ?? "");
   if (live && answer.kind === "result") {

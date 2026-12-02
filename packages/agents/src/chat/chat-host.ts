@@ -515,6 +515,27 @@ export function liveTurnsOf(streams: Streams): Map<string, LiveTurn> {
   return turns;
 }
 
+/** A turn's attempt, from its start until it has returned. */
+interface RunningTurn {
+  /** Aborted once the turn is stopped. */
+  readonly signal: AbortSignal;
+  /** Resolves when the attempt has stored what it keeps and returned. */
+  readonly ended: Promise<void>;
+}
+
+const runningTurns = new WeakMap<Streams, Map<string, RunningTurn>>();
+
+/**
+ * @internal The attempts running in this isolate, by session. Unlike a live
+ * turn, an attempt is here until it has returned: a stopped one is still
+ * storing what it keeps after its stream is gone.
+ */
+export function runningTurnsOf(streams: Streams): Map<string, RunningTurn> {
+  let turns = runningTurns.get(streams);
+  if (!turns) runningTurns.set(streams, (turns = new Map()));
+  return turns;
+}
+
 /**
  * Chunks after which the turn waits on work a replay must not repeat,
  * written at once rather than batched: a tool's call and outcome, and the
@@ -1325,7 +1346,7 @@ export function chatTurnDefinition(
   input: unknown,
   step: TaskStep
 ) => Promise<ChatTurnResult | TaskSettlement> {
-  const attempt = async (
+  const run = async (
     input: unknown,
     step: TaskStep
   ): Promise<ChatTurnResult | TaskSettlement> => {
@@ -3080,6 +3101,29 @@ export function chatTurnDefinition(
       status: "completed",
       ...(storedId && { messageId: storedId })
     });
+  };
+  const attempt = (
+    input: unknown,
+    step: TaskStep
+  ): Promise<ChatTurnResult | TaskSettlement> => {
+    const sessionId =
+      ((input ?? {}) as ChatTurnInput).session ?? deps.session ?? "";
+    const running = runningTurnsOf(deps.streams);
+    let end!: () => void;
+    const mine: RunningTurn = {
+      signal: step.signal,
+      ended: new Promise<void>((resolve) => (end = resolve))
+    };
+    running.set(sessionId, mine);
+    // The run's own promise is returned: Tasks settles it no later than
+    // before.
+    const result = run(input, step);
+    const over = () => {
+      if (running.get(sessionId) === mine) running.delete(sessionId);
+      end();
+    };
+    result.then(over, over);
+    return result;
   };
   // A stopped attempt still storing what it streamed is waited for by Tasks:
   // the lane's next run starts once it has returned.
