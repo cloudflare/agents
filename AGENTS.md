@@ -136,6 +136,23 @@ Each test directory has its own `vitest.config.ts` and (for Workers tests) a `wr
 
 Integration tests fake HTTP servers with [msw](https://mswjs.io), not by mocking `globalThis.fetch` or injecting a fake `fetch`. See "Faking HTTP servers in integration tests" in `packages/agents/AGENTS.md`.
 
+### Deployed suites (`nightly/`)
+
+`pnpm run test` runs on local workerd, which doesn't enforce production limits such as a Durable Object's 128 MB of memory. The suites in `nightly/` deploy real Workers and drive them (see `nightly/README.md`). Before merging a change in one of these areas, run its suite and make sure it passes:
+
+| Change                                                                                               | Suite                                                                             |
+| ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Pi or OpenCode harness, or upgrading `@earendil-works/pi-*` or `@opencode/*`                         | `pnpm run harnesses` (or `--project pi` / `--project opencode`), about 18 minutes |
+| Anything that changes stored rows, schedules, fibers or recovery an existing deployment carries over | `pnpm run upgrade`                                                                |
+| `AIChatAgent` or Think streaming, recovery, resets or approvals                                      | `pnpm run faults`, and `pnpm run fuzz` for concurrency                            |
+| Think end to end on a real model                                                                     | `pnpm run soak`                                                                   |
+
+Run them from `nightly/` after `pnpm run build` at the root. They need a Cloudflare account (`CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_API_TOKEN` or `wrangler login`) whose `workers.dev` isn't behind Access, and they cost real Workers and Workers AI usage. Each suite deletes its Worker when it ends.
+
+Without an account, start the whole nightly on your branch instead: `gh workflow run nightly.yml --ref <branch> -f run_deployed=true`. A branch run doesn't cancel the scheduled one. If you can run neither, say in the PR that the suite hasn't run, so a maintainer runs it before merging.
+
+The scheduled nightly has suites that fail every night, so a red nightly says nothing about your change. Check the suite for the area you changed.
+
 For a repo-wide rollup of **what proves feature X works, at which layer, and which CI run guards it** — plus the tracked skip/quarantine debt — see [`design/test-coverage-matrix.md`](design/test-coverage-matrix.md).
 
 ## Contributing
