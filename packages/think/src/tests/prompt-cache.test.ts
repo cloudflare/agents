@@ -125,8 +125,7 @@ describe("prompt-cache prefix stability (#2200)", () => {
     const report = await measure(`prefix-media-own-${crypto.randomUUID()}`, {
       turns: 8,
       firstTurnMediaChars: 50_000,
-      mediaEviction: { keepRecentMessages: 2, minPartBytes: 10_000 },
-      evictOnItsOwn: true
+      mediaEviction: { keepRecentMessages: 2, minPartBytes: 10_000 }
     });
     expect(prefixBreaks(report)).toHaveLength(1);
     expect(report.at(-1)!.requestChars).toBeLessThan(10_000);
@@ -138,8 +137,7 @@ describe("prompt-cache prefix stability (#2200)", () => {
       {
         turns: 16,
         everyTurnMediaChars: 50_000,
-        mediaEviction: {},
-        evictOnItsOwn: true
+        mediaEviction: {}
       }
     );
     expect(prefixBreaks(report)).toEqual([10, 14]);
