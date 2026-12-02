@@ -4596,6 +4596,7 @@ describe("Think — tool results with nothing to continue", () => {
     await continued;
     await settled(agent);
     const afterFirst = (await agent.getMessages()) as UIMessage[];
+    const turnsAfterFirst = await agent.continuationTurnCountForTest();
 
     // Tab B's result for the same call arrives.
     tabB.send(
@@ -4608,7 +4609,10 @@ describe("Think — tool results with nothing to continue", () => {
       })
     );
     await handled(agent, MSG_TOOL_RESULT, 2);
+    // A continuation that started wrongly would be running or done by now.
+    await settled(agent);
 
+    expect(await agent.continuationTurnCountForTest()).toBe(turnsAfterFirst);
     expect(await agent.getMessages()).toEqual(afterFirst);
     await closeWS(tabA);
     await closeWS(tabB);
@@ -4964,7 +4968,8 @@ describe("Think — the continuation turn", () => {
       })
     );
     await released;
-    await delay(300);
+    // A continuation that started wrongly would be running or done by now.
+    await settled(agent);
 
     // The app is told the continuation was dropped, and why.
     expect(dropped).toEqual(["answered"]);
@@ -5594,6 +5599,11 @@ describe("Think — custom body via WebSocket", () => {
     await donePromise;
 
     await settled(agent);
+    // The second turn ran with no body: the first request's did not carry over.
+    expect(await agent.getTurnBodiesForTest()).toEqual([
+      { model: "fast" },
+      null
+    ]);
     await closeWS(ws);
   });
 });
