@@ -1095,12 +1095,25 @@ export class Think<
       // The replies a tab's request sent, for the reconciling of its list.
       // As on Think: traced out of the box, named by the class, the
       // instance and the Durable Object; payloads only when opted in.
-      tracing: () => ({
+      tracing: (call) => ({
         agentName: this.constructor.name,
-        metadata: {
-          agentId: this.name,
-          conversationId: this.ctx.id.toString()
-        },
+        agentId: this.name,
+        conversationId: this.ctx.id.toString(),
+        ...(call !== undefined && {
+          turn: {
+            requestId: call.operationId,
+            // A tab's request, or one the server started.
+            trigger: this.#webRequests.has(call.operationId)
+              ? "ws-chat"
+              : "programmatic",
+            admission: "queue",
+            ...(this.#turnChannel?.operationId === call.operationId &&
+              this.#turnChannel.channelId !== undefined && {
+                channel: this.#turnChannel.channelId
+              }),
+            generation: this.#clears
+          }
+        }),
         storeMessages: this.storeMessages,
         storeTools: this.storeTools
       }),
