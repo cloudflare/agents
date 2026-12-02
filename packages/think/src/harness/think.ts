@@ -4618,7 +4618,7 @@ export class Think<
    */
   #chatClears = new Map<string, boolean>();
 
-  async continueLastTurn(
+  protected async continueLastTurn(
     body?: Record<string, unknown>,
     options?: SaveMessagesOptions & { channel?: string }
   ): Promise<SaveMessagesResult> {
