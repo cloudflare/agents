@@ -536,6 +536,35 @@ export function runningTurnsOf(streams: Streams): Map<string, RunningTurn> {
   return turns;
 }
 
+const recoveryEnds = new WeakMap<Streams, Set<string>>();
+
+/**
+ * @internal The requests whose recovery was said to be over in this
+ * isolate, by the attempt that ended it or by the stop that cancelled an
+ * attempt which never returned: the end is said once.
+ */
+export function recoveryEndsIn(streams: Streams): Set<string> {
+  let ends = recoveryEnds.get(streams);
+  if (!ends) recoveryEnds.set(streams, (ends = new Set()));
+  // The oldest goes: an end is only looked up while its turn is stopped.
+  if (ends.size >= 1024) {
+    const oldest = ends.values().next().value;
+    if (oldest !== undefined) ends.delete(oldest);
+  }
+  return ends;
+}
+
+/**
+ * @internal Whether the turn `requestId` is being recovered: an attempt of
+ * it was cut off or failed, and no attempt has ended it.
+ */
+export function recoveryOpen(deps: ChatDeps, requestId: string): boolean {
+  return (
+    deps.tasks.checkpointOf(requestId, INCIDENT_CHECKPOINT) !== undefined ||
+    deps.tasks.checkpointOf(requestId, FAILED_CHECKPOINT) !== undefined
+  );
+}
+
 /**
  * Chunks after which the turn waits on work a replay must not repeat,
  * written at once rather than batched: a tool's call and outcome, and the
@@ -1399,6 +1428,10 @@ export function chatTurnDefinition(
         type === "chat:recovery:failed"
       ) {
         recoveryOver = true;
+        // A stop that cancelled this attempt may have said so already.
+        const ends = recoveryEndsIn(deps.streams);
+        if (ends.has(requestId)) return;
+        ends.add(requestId);
       }
       deps.emit?.(type, payload);
     };

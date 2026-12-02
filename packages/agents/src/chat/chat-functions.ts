@@ -24,6 +24,8 @@ import {
   parkedIn,
   replayedIn,
   releaseParked,
+  recoveryEndsIn,
+  recoveryOpen,
   retryingTurn,
   type ChatDeps,
   type ChatTurnInput
@@ -364,7 +366,23 @@ export async function cancelTurn(
   // Its reply is stored while the run still holds its place in the lane:
   // once the run ends, the next turn stores its question.
   const kept = await retrying?.keep();
+  // Read before the cancel, which may drop the run's record.
+  const recovering = !retrying && recoveryOpen(deps, requestId);
   const cancelled = await deps.tasks.cancel(requestId, reason);
+  // A running attempt says how its recovery ended as it returns. One that
+  // never returns (its model call ignores the stop) cannot: the recovery
+  // is over all the same, and is said to be, once.
+  if (cancelled && recovering) {
+    const ends = recoveryEndsIn(deps.streams);
+    if (!ends.has(requestId)) {
+      ends.add(requestId);
+      deps.emit?.("chat:recovery:skipped", {
+        incidentId: requestId,
+        requestId,
+        reason: "user_cancelled"
+      });
+    }
+  }
   if (cancelled && retrying) {
     await retrying.settle(false);
     // Its handler does not run again to say how it ended: every tab was

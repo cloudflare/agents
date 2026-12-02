@@ -3101,6 +3101,41 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("a stop of a recovery attempt whose model call never returns still ends the recovery", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    let requestId = "";
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        requestId = await cutOffIntoBackoff(instance);
+        // The next attempt's model call hangs, and does not watch its
+        // signal: the attempt never returns to say how it ended.
+        instance.host.respond = () => new Promise(() => {});
+        backdateTaskWake(state.storage, requestId);
+        await state.storage.setAlarm(Date.now());
+      }
+    );
+    const alarm = runDurableObjectAlarm(stub);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      const recoveryEvents = (type: string) =>
+        instance.events.filter(
+          (event) =>
+            event.type === type && event.payload.requestId === requestId
+        );
+      await vi.waitFor(() =>
+        expect(instance.tasks.peek(requestId)?.status).toBe("running")
+      );
+      expect(await cancelTurn(instance.deps, requestId)).toBe(true);
+      // Its recovery is over: a host showing it as recovering stops.
+      expect(recoveryEvents("chat:recovery:skipped")).toEqual([
+        expect.objectContaining({
+          payload: expect.objectContaining({ reason: "user_cancelled" })
+        })
+      ]);
+    });
+    await alarm.catch(() => undefined);
+  });
+
   it("a stop while a turn waits out its retry backoff tells every tab the request ended", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
