@@ -258,11 +258,10 @@ describe("one reply is one assistant message, streamed as it is stored", () => {
     // The returning tab was sent exactly what is stored. (A piece sent
     // just before the reset may not have been kept: the replay, not the
     // first tab's last frames, is what the stored reply holds.)
-    // Asserted on the harness-backed Think. The class Think can end the
-    // returning tab's request before the continuation has streamed, and
-    // the stored reply then grows after the tab was told it was done (in
-    // one run of four here the tab had 'one ' and the reply 'one Hello
-    // from the assistant!'): that race is the class's, and goes with it.
+    // think@0.24.0 could end the returning tab's request before the
+    // continuation had streamed, and the stored reply then grew after the
+    // tab was told it was done (in one run of four the tab had 'one ' and
+    // the reply 'one Hello from the assistant!'). Think has no such race.
     expect(textOf(stored[0])).toBe(after.text);
   }, 30_000);
 

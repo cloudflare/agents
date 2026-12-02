@@ -221,8 +221,7 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
       type === "chat:recovery:completed" &&
       this._recoveryMode() === "later"
     ) {
-      // Through the public view: the same on Think and on the
-      // harness-backed Think.
+      // Through the public view.
       (this.messages as UIMessage[]).push({
         id: crypto.randomUUID(),
         role: "assistant",

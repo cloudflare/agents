@@ -294,8 +294,7 @@ async function chunkStreamHeld(agent: ThinkSubmissionTestStub): Promise<void> {
 
 /**
  * Wait until no Tasks run is open: every turn, recovery and status report
- * has ended. Holds on the harness-backed Think as well, which has no turn
- * queue to wait on.
+ * has ended. Think has no turn queue to wait on.
  */
 async function tasksIdle(agent: ThinkSubmissionTestStub): Promise<void> {
   await vi.waitFor(

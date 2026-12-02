@@ -89,8 +89,8 @@ describe("Think upgraded over the submissions a release kept", () => {
     20_000
   );
 
-  // The harness-backed Think's: the class marks this submission interrupted
-  // though its reply recovers, and drops the table in a sub-agent.
+  // think@0.24.0 marked this submission interrupted though its reply
+  // recovered, and dropped the table in a sub-agent.
   it.each(["legacy-fiber", "legacy-fiber-retried", "carried-fiber"] as const)(
     "in a sub-agent, the running one's turn kept as a fiber carries on as that submission, once, with what it stashed, and the table is emptied, not dropped (%s)",
     async (as) => {
@@ -182,7 +182,7 @@ describe("Think upgraded over the submissions a release kept", () => {
     45_000
   );
 
-  // The harness-backed Think's (the class has no such carry).
+  // think@0.24.0 had no such carry.
   it.each([
     // A running submission whose metadata is too large to keep: carried
     // without it, as that submission, and recovered with what it stashed.
@@ -491,8 +491,7 @@ describe("Think upgraded over the submissions a release kept", () => {
     expect(transcript[asked + 2]).not.toMatch(/^assistant:/);
   }, 30_000);
 
-  // Row 7 of the import's case table. The harness-backed Think's: the
-  // class ends this submission `skipped` on the task seed.
+  // Row 7 of the import's case table.
   it.each([
     ["task-finished", "at the root"],
     ["legacy-fiber-finished", "in a sub-agent"]
@@ -556,8 +555,7 @@ describe("Think upgraded over the submissions a release kept", () => {
     30_000
   );
 
-  // Row 1's throw in the import's case table. The harness-backed Think's:
-  // the class keeps the row in its own table.
+  // Row 1's throw in the import's case table.
   it("a settled one whose metadata is too large to keep is carried without the field that cannot fit, reads as it ended, and the table goes", async () => {
     const name = `submissions-${crypto.randomUUID()}`;
     const agent = async () =>

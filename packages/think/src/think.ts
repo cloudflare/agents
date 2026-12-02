@@ -2212,9 +2212,9 @@ export class Think<
               this.#transcript.replace([]);
               this.#transcript.coversActivePath = true;
               return true;
-            // Think also refreshes its context's prompt on a compaction; on
-            // the harness-backed Think the harness's step loop owns the
-            // context and records the change itself.
+            // think@0.24.0 also refreshed its context's prompt on a
+            // compaction; the harness's step loop owns the context and
+            // records the change itself.
             case "delete":
             case "compaction":
             case "compact":
@@ -3141,8 +3141,8 @@ export class Think<
     return this.#context;
   }
 
-  // Think calls these with a default; the harness-backed Think has none of
-  // the features behind them, so each returns Think's empty default.
+  // Overrides an app may define, as on think@0.24.0: each returns the
+  // released empty default.
   /**
    * Sandboxed extensions to load at start, in order, as on Think. Needs
    * `extensionLoader`.

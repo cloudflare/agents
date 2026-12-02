@@ -1,7 +1,6 @@
 /**
- * Calls an app makes on the released Think that must compile against the
- * harness-backed Think too, found by compiling the repo's examples against
- * it (H11 6.2).
+ * Calls an app made on think@0.24.0 that must still compile against
+ * Think, found by compiling the repo's examples against it (H11 6.2).
  *
  * Checked by the typecheck script, not vitest.
  */

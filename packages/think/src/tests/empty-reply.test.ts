@@ -265,8 +265,8 @@ describe("Think: a reply that holds nothing, cut off by a real reset", () => {
       expect.objectContaining({
         toolCallId: "tc-slow-tool",
         state: "output-error",
-        // Both say the tool may have run. The harness-backed Think words it
-        // as its interrupted-tool result (H11's decided change).
+        // It says the tool may have run, worded as Think's
+        // interrupted-tool result (H11's decided change from 0.24.0).
         errorText:
           "The tool call was interrupted before it finished, because the agent restarted. It may or may not have taken effect."
       })
