@@ -3479,12 +3479,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             unanswered = "client_role";
             break;
           }
-          const fresh: UIMessage[] = [];
-          for (const message of messages) {
-            if (!(await handle.getMessage(message.id))) fresh.push(message);
-          }
-          messages = fresh;
         }
+        // One rule for every way in: a message whose id the transcript
+        // already holds, on the active path or off it, is left exactly as
+        // it is stored. Written again, it would take the turn's place in
+        // the conversation and every later message would leave the path.
+        const held = messages.length > 0;
+        const fresh: UIMessage[] = [];
+        for (const message of messages) {
+          if (!(await handle.getMessage(message.id))) fresh.push(message);
+        }
+        messages = fresh;
         // What a tab's reconciled list holds in another form than the
         // transcript's goes over the stored rows, in place.
         if (stored.rewrites && stored.rewrites.length > 0) {
@@ -3499,6 +3504,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         const last = messages.at(-1);
         if (!last) {
           if (stored.asksAgain === undefined) {
+            // The host's own messages were all stored already: the turn
+            // answers at the end of the conversation as it stands.
+            const latest =
+              held && source === "server" ? await handle.getLatestLeaf() : null;
+            if (latest) {
+              this.lifecycle.storage.transactionSync(() =>
+                progress({
+                  trigger: "submit-message",
+                  questionId: latest.id,
+                  continues: false
+                })
+              );
+              break;
+            }
             unanswered = "empty";
             break;
           }

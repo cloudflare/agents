@@ -9,6 +9,14 @@ import { ThinkActionsAgent } from "./agents/actions-public";
 type ActionsStub = {
   assistantMessagesForTest(): Promise<number>;
   say(text: string): Promise<void>;
+  storedMessagesForTest(): Promise<
+    Array<{ id: string; role: string; text: string }>
+  >;
+  askUnderIdForTest(
+    by: "chat" | "saveMessages" | "submitMessages",
+    id: string,
+    text: string
+  ): Promise<void>;
   loseConnectionsForTest(count: number): Promise<void>;
   failWithProvider503ForTest(count: number): Promise<void>;
   rewordErrorsForTest(): Promise<void>;
@@ -1335,4 +1343,122 @@ describe("Think: what onChatError is handed when the model's call fails", () => 
       });
     }
   );
+});
+
+describe("Think: a new turn whose message carries an id the conversation already holds", () => {
+  const ways = ["chat", "saveMessages", "submitMessages", "a tab"] as const;
+  const places = [
+    // Older than what a restarted agent hydrates.
+    { which: "its first message, older than the hydrated window", at: 0 },
+    // In the window, with messages after it.
+    { which: "a message in the window that is not the latest", at: -4 }
+  ] as const;
+
+  /** Ask under `id`, by `way`, and wait for the turn to end. */
+  async function ask(
+    way: (typeof ways)[number],
+    think: ActionsStub,
+    name: string,
+    id: string
+  ) {
+    if (way !== "a tab") {
+      await think.askUnderIdForTest(way, id, "just talk, rewritten");
+      return;
+    }
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-actions-agent/${name}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    onTestFinished(() => ws.close());
+    let done = false;
+    ws.addEventListener("message", (event: MessageEvent) => {
+      const frame = JSON.parse(String(event.data)) as {
+        type?: string;
+        id?: string;
+        done?: boolean;
+      };
+      if (
+        frame.type === "cf_agent_use_chat_response" &&
+        frame.id === "req-reused" &&
+        frame.done
+      ) {
+        done = true;
+      }
+    });
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: "req-reused",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id,
+                role: "user",
+                parts: [{ type: "text", text: "just talk, rewritten" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    await vi.waitFor(() => expect(done).toBe(true), {
+      timeout: 5000,
+      interval: 20
+    });
+  }
+
+  for (const place of places) {
+    it.each(ways)(
+      `by %s, under the id of ${place.which}: nothing leaves the conversation, the stored message stands (a tab's copy updates it in place), and the reply comes at its end`,
+      async (way) => {
+        const name = crypto.randomUUID();
+        const think = await agent(name);
+        for (const turn of ["one", "two", "three", "four", "five"]) {
+          await think.say(`just talk, ${turn}`);
+        }
+        await think.hydrationBudgetForTest(1);
+        await think.resetForTest().catch(() => {});
+        const restarted = await agent(name);
+        const before = await restarted.storedMessagesForTest();
+        expect(before).toHaveLength(10);
+        const reused = before.at(place.at);
+        expect(reused?.role).toBe("user");
+        // The window a restarted agent holds: without the first message.
+        expect(
+          (await restarted.messagesForTest()).some(
+            (message) => message.id === before[0].id
+          )
+        ).toBe(false);
+
+        await ask(way, restarted, name, reused?.id ?? "");
+        await vi.waitFor(
+          async () => expect(await restarted.idleForTest()).toBe(true),
+          { timeout: 5000, interval: 20 }
+        );
+
+        const after = await restarted.storedMessagesForTest();
+        // Every message the conversation held is still in it, in order.
+        // A programmatic message leaves the stored one as it was; a tab's
+        // copy of a message is taken as that message's content, in place
+        // (think@0.24.0 upserts what a tab sends).
+        expect(after.slice(0, before.length)).toEqual(
+          way === "a tab"
+            ? before.map((message) =>
+                message.id === reused?.id
+                  ? { ...message, text: "just talk, rewritten" }
+                  : message
+              )
+            : before
+        );
+        // The turn was answered, at the end of the conversation.
+        expect(
+          after.slice(before.length).map((message) => message.role)
+        ).toEqual(["assistant"]);
+      }
+    );
+  }
 });

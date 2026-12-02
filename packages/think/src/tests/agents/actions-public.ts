@@ -645,6 +645,43 @@ export class ThinkActionsAgent extends Think {
     return executionId;
   }
 
+  /** The conversation as stored, oldest first: each id, role and text. */
+  async storedMessagesForTest(): Promise<
+    Array<{ id: string; role: string; text: string }>
+  > {
+    const history = (await this.session.getHistory()) as UIMessage[];
+    return history.map((message) => ({
+      id: message.id,
+      role: message.role,
+      text: message.parts
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("")
+    }));
+  }
+
+  /**
+   * A user message under `id`, by one of the programmatic ways in, run to
+   * its end.
+   */
+  async askUnderIdForTest(
+    by: "chat" | "saveMessages" | "submitMessages",
+    id: string,
+    text: string
+  ): Promise<void> {
+    const message = {
+      id,
+      role: "user",
+      parts: [{ type: "text", text }]
+    } as UIMessage;
+    if (by === "chat") return this.chat(message, quiet);
+    if (by === "saveMessages") {
+      await this.saveMessages([message]);
+      return;
+    }
+    const { submissionId } = await this.submitMessages([message]);
+    await this.waitForSubmission(submissionId);
+  }
+
   async say(text: string): Promise<void> {
     await this.chat(text, quiet);
   }

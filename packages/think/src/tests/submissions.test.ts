@@ -2637,6 +2637,63 @@ describe("Think durable submissions", () => {
     expect(textParts(stored)).toEqual(["earlier"]);
   }, 30_000);
 
+  it("leaves a stored message as it is when a submission reuses its id, and answers at the end of the conversation", async () => {
+    const agent = await freshAgent();
+    await agent.addMessagesForTest([
+      {
+        id: "reused-first",
+        role: "user",
+        parts: [{ type: "text", text: "first question" }]
+      },
+      {
+        id: "reused-first-reply",
+        role: "assistant",
+        parts: [{ type: "text", text: "first answer" }]
+      },
+      {
+        id: "reused-later",
+        role: "user",
+        parts: [{ type: "text", text: "later question" }]
+      },
+      {
+        id: "reused-later-reply",
+        role: "assistant",
+        parts: [{ type: "text", text: "later answer" }]
+      }
+    ]);
+    // A job that retries with its stable message id, after the chat went on.
+    await agent.testSubmitMessages("first question, sent again", {
+      submissionId: "sub-reused-id",
+      messageId: "reused-first"
+    });
+    expect(await agent.waitForSubmissionForTest("sub-reused-id")).toMatchObject(
+      { status: "completed" }
+    );
+    await agent.waitForIdleForTest();
+    const stored = (await agent.getStoredMessages()) as UIMessage[];
+    // Nothing left the conversation, the stored message is as it was, and
+    // the reply is at the end.
+    expect(stored.slice(0, 4).map((message) => message.id)).toEqual([
+      "reused-first",
+      "reused-first-reply",
+      "reused-later",
+      "reused-later-reply"
+    ]);
+    expect(textParts(stored).slice(0, 4)).toEqual([
+      "first question",
+      "first answer",
+      "later question",
+      "later answer"
+    ]);
+    expect(stored.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "assistant"
+    ]);
+  }, 30_000);
+
   it("reports what cancelSubmission did", async () => {
     const agent = await freshAgent();
     await agent.setDelayedChunkResponse(["a ", "b ", "c ", "d "], 50);
