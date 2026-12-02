@@ -5033,8 +5033,13 @@ export class Think<
     await this.#refresh();
     const resolved =
       typeof messages === "function" ? await messages(this.messages) : messages;
-    const known = new Set(this.messages.map((message) => message.id));
     const session = this.harness.session();
+    // Asked of storage, as `chat()` does: `this.messages` may be a window
+    // of a long chat, and a stored message outside it is not new.
+    const known = await this.harness.storedIds(
+      session.id,
+      resolved.map((message) => message.id)
+    );
     const fresh = resolved.filter((message) => !known.has(message.id));
     // As on Think: nothing new to store still runs a new reply over the
     // history as it stands.

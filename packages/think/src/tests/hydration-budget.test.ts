@@ -324,6 +324,33 @@ describe("hydrationByteBudget — windowed hydration (#1710)", () => {
     }, 120_000);
   });
 
+  // `saveMessages()` stores what the conversation does not hold yet. That is
+  // asked of storage: a message older than the window is still stored.
+  it("saveMessages with the id of a stored message older than the window adds a reply and moves nothing", async () => {
+    const agent = (await getAgentByName(
+      env.ThinkWindowedHydrationAgent,
+      uniqueName("seeded-windowed-save")
+    )) as unknown as WindowedHydrationStub & {
+      saveMessages(messages: unknown[]): Promise<{ status: string }>;
+    };
+    const before = await agent.getFullHistoryIdsForTest();
+    const oldest = before[0];
+    // The window does not hold the oldest message.
+    expect(await agent.getCachedMessageIdsForTest()).not.toContain(oldest);
+
+    const result = await agent.saveMessages([
+      { id: oldest, role: "user", parts: [{ type: "text", text: "again" }] }
+    ]);
+
+    expect(result.status).toBe("completed");
+    // The conversation is as it was, with one new reply at its end: the
+    // stored message is not written again, and nothing after it is left
+    // behind on another branch.
+    const after = await agent.getFullHistoryIdsForTest();
+    expect(after.slice(0, before.length)).toEqual(before);
+    expect(after).toHaveLength(before.length + 1);
+  }, 60_000);
+
   it("emits chat:hydration:windowed on change, not on every sync", async () => {
     const events: Array<{
       type: string;
