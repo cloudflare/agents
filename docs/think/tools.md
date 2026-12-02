@@ -567,7 +567,7 @@ The context block is registered as `notes_scratchpad` (namespaced by extension n
 
 ### Upgrading extensions from Think 0.24
 
-Extensions installed under Think 0.24 load as before; their source, manifest and context blocks don't change. Two kinds of host code do:
+Extensions installed under Think 0.24 load as before; their source, manifest and context blocks do not change. Two kinds of host code do:
 
 - `ExtensionManager.getHookSubscribers()` throws. Think calls each loaded extension's hooks on every turn, so delete the call and the code that called the hooks it returned:
 
