@@ -214,6 +214,18 @@ describe("PiHarness on pi-durable", () => {
     expect(await stub.messages()).toEqual(["hello", "echo: hello"]);
   });
 
+  it("refuses an operation id Pi cannot store as plain text", async () => {
+    const stub = fresh();
+    for (const operationId of ["", "op-\ud800", "op-\u0000"]) {
+      expect(await stub.trySubmit("hello", { operationId })).toMatchObject({
+        error: "StorageRequestError"
+      });
+    }
+    expect(await stub.messages()).toEqual([]);
+    await stub.submit("hello", { operationId: "op-ok" });
+    expect((await stub.wait("op-ok")).status).toBe("done");
+  });
+
   it("places an input as the entry the caller names, queued or not", async () => {
     const name = crypto.randomUUID();
     let stub = fresh(name);
