@@ -81,6 +81,25 @@ function actionModel(): LanguageModel {
       const stream = new ReadableStream({
         start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
+          // Asked to continue a reply that already wrote text: an answer
+          // naming the outcomes it can see.
+          if (
+            last.role === "user" &&
+            JSON.stringify(last).includes("Continue your previous response")
+          ) {
+            const seen = [...prompt.matchAll(/charged\\*":(\d+)/g)].map(
+              (match) => match[1]
+            );
+            controller.enqueue({ type: "text-start", id: "k" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "k",
+              delta: ` continued with ${[...new Set(seen)].join(",")}`
+            });
+            controller.enqueue({ type: "text-end", id: "k" });
+            finish(controller, "stop");
+            return;
+          }
           // "just talk": a plain answer, no tool.
           if (
             last.role === "user" &&
@@ -142,6 +161,33 @@ function actionModel(): LanguageModel {
               finish(controller, "stop");
               return;
             }
+          }
+          // "pause in two steps": the step after the first parked call
+          // parks a second; the step after that says both wait.
+          if (
+            last.role === "tool" &&
+            prompt.includes("pause in two steps") &&
+            JSON.stringify(last.content).includes('"paused"')
+          ) {
+            if (!prompt.includes("steps-b")) {
+              controller.enqueue({
+                type: "tool-call",
+                toolCallId: "steps-b",
+                toolName: "pauseCharge",
+                input: JSON.stringify({ amount: 7 })
+              });
+              finish(controller, "tool-calls");
+              return;
+            }
+            controller.enqueue({ type: "text-start", id: "w" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "w",
+              delta: "Both wait for approval."
+            });
+            controller.enqueue({ type: "text-end", id: "w" });
+            finish(controller, "stop");
+            return;
           }
           if (last.role === "tool") {
             controller.enqueue({ type: "text-start", id: "t" });
@@ -518,6 +564,13 @@ export class ThinkActionsAgent extends Think {
   /** The next `count` model calls get the provider's 503. */
   failWithProvider503ForTest(count: number): void {
     providerUnavailable = count;
+  }
+
+  /** How many assistant messages the conversation holds. */
+  async assistantMessagesForTest(): Promise<number> {
+    return (await this.session.getHistory()).filter(
+      (message) => message.role === "assistant"
+    ).length;
   }
 
   modelCallsForTest(): number {

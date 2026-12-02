@@ -43,10 +43,7 @@ import {
   truncateOlderToolResults,
   truncationKeepRecent
 } from "agents/chat";
-import {
-  partialHasSettledToolResults,
-  transcriptEndsInAnswer
-} from "agents/chat";
+import { partialHasSettledToolResults } from "agents/chat";
 import type {
   ChatResponseResult,
   SaveMessagesOptions,
@@ -505,6 +502,9 @@ function withoutRepeatedCalls(
     return content.length === 0 ? [] : [{ ...message, content }];
   });
 }
+
+/** The operation a decision's continuation runs as, by its execution. */
+const DECISION_CONTINUE_PREFIX = "decision-continue:";
 
 /** What Think reports for a submission interrupted and not recovered. */
 const SUBMISSION_INTERRUPTED =
@@ -3633,10 +3633,20 @@ export class Think<
     // A continuation has a stable id per execution, so a replayed report
     // never starts a second one.
     const continueOnce = async () => {
-      const go = () =>
-        this.harness
-          .session()
-          .continue({ operationId: `decision-continue:${executionId}` });
+      const go = async () => {
+        // As on Think: an approval that arrives while another one's
+        // continuation still waits to start joins it (one model call reads
+        // both outcomes); one that arrives while it runs starts its own.
+        const waiting = (await this.harness.session().pending()).some(
+          (operation) =>
+            operation.status === "queued" &&
+            operation.operationId.startsWith(DECISION_CONTINUE_PREFIX)
+        );
+        if (waiting) return;
+        await this.harness.session().continue({
+          operationId: `${DECISION_CONTINUE_PREFIX}${executionId}`
+        });
+      };
       if (this.#heldContinuations) this.#heldContinuations.push(go);
       else await go();
     };
@@ -3645,11 +3655,6 @@ export class Think<
     // outcome is then recorded in place and nothing is continued, as on
     // Think (the model reads it with the transcript at its next turn).
     let movedOn = false;
-    // Whether the reply, with the outcome in place, already ends in the
-    // model's answer: as on Think, it is then not continued (a later step
-    // answered other tools and wrote the answer); the next turn reads the
-    // outcome.
-    let answered = false;
     for (let at = messages.length - 1; at >= 0 && !written; at--) {
       const message = messages[at];
       const toolCallId = executionToolCallIn(message, executionId, true);
@@ -3674,16 +3679,13 @@ export class Think<
         : withoutTrailingStepStart(
             dropGenerationAfterToolCall(withOutcome, toolCallId)
           );
-      // Decided on the reply as it will be stored, and before the receipt:
-      // a report a reset replays after the write makes the same choice.
-      answered =
-        !repaused &&
-        !movedOn &&
-        transcriptEndsInAnswer([{ role: message.role, parts }]);
+      // Decided before the receipt: a report a reset replays after the
+      // write makes the same choice. As think@0.24.0: the reply continues
+      // after each approval, whatever it already ends in (a later step may
+      // have parked another call and said so).
       await receipt?.keep({
         messageId: message.id,
-        continues:
-          !repaused && verdict.autoContinue !== false && !movedOn && !answered
+        continues: !repaused && verdict.autoContinue !== false && !movedOn
       });
       await handle.updateMessage({ ...message, parts } as never);
       written = true;
@@ -3744,18 +3746,6 @@ export class Think<
       ).call(this, "chat:continuation:dropped", {
         requestId: null,
         reason: "moved_on"
-      });
-      return;
-    }
-    if (answered) {
-      (
-        this._emit as unknown as (
-          type: string,
-          payload: Record<string, unknown>
-        ) => void
-      ).call(this, "chat:continuation:dropped", {
-        requestId: null,
-        reason: "answered"
       });
       return;
     }

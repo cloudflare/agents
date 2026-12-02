@@ -6,6 +6,7 @@ import type { PendingApproval } from "../think";
 import { ThinkActionsAgent } from "./agents/actions-public";
 
 type ActionsStub = {
+  assistantMessagesForTest(): Promise<number>;
   say(text: string): Promise<void>;
   loseConnectionsForTest(count: number): Promise<void>;
   failWithProvider503ForTest(count: number): Promise<void>;
@@ -499,6 +500,58 @@ describe("Think: actions that need a human, through its turns", () => {
     );
     for (const text of texts) expect(text).not.toContain('"charged":5');
   });
+});
+
+/** Whether the Think under test is the class (not the harness-backed one). */
+const classThink = !String(
+  (
+    ThinkActionsAgent.prototype as unknown as {
+      _setupProtocolHandlers?: unknown;
+    }
+  )._setupProtocolHandlers
+).includes("not supported by the harness-backed Think");
+
+describe("Think: approvals of calls parked in separate steps of one reply", () => {
+  const idle = (think: ActionsStub) =>
+    vi.waitFor(async () => expect(await think.idleForTest()).toBe(true), {
+      timeout: 5000,
+      interval: 20
+    });
+
+  // The class Think waits for every pause before it continues (one call in
+  // total, which think@0.24.0 does not do); the lead ruled the release's
+  // rule, which the class takes with the flip.
+  it.skipIf(classThink)(
+    "continues after each approval, with the outcomes so far",
+    async () => {
+      const think = await agent();
+      await think.say("pause in two steps");
+      const before = await think.modelCallsForTest();
+      const pending = await think.pendingApprovals();
+      expect(pending).toHaveLength(2);
+
+      // One approved, one left undecided: the reply goes on.
+      expect(await think.approveExecution(pending[0].executionId)).toEqual({
+        charged: 5
+      });
+      await idle(think);
+      expect(await think.modelCallsForTest()).toBe(before + 1);
+      expect(await think.pendingApprovals()).toHaveLength(1);
+      expect(await think.lastText()).toContain("continued with 5");
+
+      // The other, approved later: it continues again, with both.
+      expect(await think.approveExecution(pending[1].executionId)).toEqual({
+        charged: 7
+      });
+      await idle(think);
+      expect(await think.modelCallsForTest()).toBe(before + 2);
+      expect(await think.pendingApprovals()).toHaveLength(0);
+      expect(await think.lastText()).toContain("continued with 5,7");
+      expect(await think.charged()).toBe(2);
+      // One reply, however many continuations.
+      expect(await think.assistantMessagesForTest()).toBe(1);
+    }
+  );
 });
 
 describe("Think: a lost connection to the model, through its turns", () => {
