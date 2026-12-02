@@ -1546,7 +1546,14 @@ describe("chatTurnDefinition", () => {
       expect(
         instance.events.find((event) => event.type === "chat:recovery:detected")
           ?.payload
-      ).toMatchObject({ incidentId: "run-2", requestId: "run-2", attempt: 1 });
+      ).toMatchObject({
+        incidentId: "run-2",
+        requestId: "run-2",
+        attempt: 1,
+        // Only the reply's `start` was streamed: there is nothing of it to
+        // continue, and the attempt that follows answers again.
+        recoveryKind: "retry"
+      });
       // The stall is published, with the timeout that caught it.
       expect(
         instance.events.filter((event) => event.type === "chat:stream:stalled")

@@ -630,6 +630,32 @@ export async function buildChatRecoveringFrame(
 }
 
 /**
+ * The number of the recovery attempt that follows: 1 after progress (a
+ * recovery that moved the reply on starts its count again), the same
+ * number for a second report inside the debounce window, else one more.
+ *
+ * @param existing - The turn's incident so far, if it has one.
+ * @param currentProgress - The turn's progress now.
+ * @param now - The time, in ms.
+ * @internal
+ */
+export function chatRecoveryAttemptNumber(
+  existing: Pick<
+    ChatRecoveryIncident,
+    "attempt" | "progress" | "lastAttemptAt"
+  > | null,
+  currentProgress: number,
+  now: number
+): number {
+  if (existing == null) return 1;
+  if (currentProgress > (existing.progress ?? 0)) return 1;
+  if (now - existing.lastAttemptAt < CHAT_RECOVERY_ALARM_DEBOUNCE_MS) {
+    return existing.attempt ?? 1;
+  }
+  return (existing.attempt ?? 0) + 1;
+}
+
+/**
  * Set or clear the live "recovering…" status (#1620). Persists a durable record
  * (so set/clear stay consistent across the isolates a recovery spans) and
  * broadcasts a recovering frame — but only on a genuine transition, so a
@@ -851,11 +877,7 @@ export async function evaluateChatRecoveryIncident(
     !madeProgress &&
     now - existing.lastAttemptAt < CHAT_RECOVERY_ALARM_DEBOUNCE_MS;
 
-  const attempt = madeProgress
-    ? 1
-    : debounced
-      ? (existing?.attempt ?? 1)
-      : (existing?.attempt ?? 0) + 1;
+  const attempt = chatRecoveryAttemptNumber(existing, currentProgress, now);
 
   // Consult the caller predicate only when no hard bound has already sealed the
   // incident — a buggy/expensive hook must not run after we've decided, and a

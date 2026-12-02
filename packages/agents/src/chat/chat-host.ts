@@ -34,6 +34,7 @@ import {
   retryAfterSeconds
 } from "./recovery-engine";
 import {
+  chatRecoveryAttemptNumber,
   evaluateChatRecoveryIncident,
   resolveChatRecoveryConfig
 } from "./recovery-incident";
@@ -1921,21 +1922,36 @@ export function chatTurnDefinition(
       // (`detected`: "an interrupted chat fiber is first observed"). The
       // next attempt does not say either again. `detected` is said once
       // for a recovery: on its first failure.
-      const streamed = await deps.streams.status(streamId);
+      // They say what the attempt that runs next will find: the reply is
+      // continued only when the stream holds some of it (chunks that only
+      // frame it are none), and the attempt is numbered as the turn's
+      // budget numbers it.
+      const discarded = step.checkpoint.get<number>(DISCARDED_CHECKPOINT) ?? 0;
+      const stored = (await deps.streams.status(streamId))
+        ? (await storedChunks(deps.streams, streamId)).slice(discarded)
+        : [];
+      const holdsReply = stored.some((chunk) =>
+        chunkCarriesContent(chunk.type)
+      );
+      const counted =
+        step.checkpoint.get<ChatRecoveryIncident>(INCIDENT_CHECKPOINT);
       const observed = {
         incidentId: requestId,
         requestId,
-        attempt: failures,
+        attempt:
+          counted || stored.length > 0
+            ? chatRecoveryAttemptNumber(
+                counted ?? null,
+                discarded +
+                  (holdsReply ? stored.length : 0) +
+                  progressCreditOf(deps, requestId),
+                Date.now()
+              )
+            : failures,
         maxAttempts,
-        recoveryKind:
-          streamed && streamed.cursor > 0
-            ? ("continue" as const)
-            : ("retry" as const)
+        recoveryKind: holdsReply ? ("continue" as const) : ("retry" as const)
       };
-      if (
-        before === undefined &&
-        step.checkpoint.get(INCIDENT_CHECKPOINT) === undefined
-      ) {
+      if (before === undefined && counted === undefined) {
         publish("chat:recovery:detected", observed);
       }
       publish("chat:recovery:attempt", observed);
@@ -2284,11 +2300,13 @@ export function chatTurnDefinition(
         for (const { type, ...event } of evaluated.events) {
           // An attempt that ended itself to be tried again said these as
           // it failed, before its retry was scheduled.
+          // The recovery was detected when its first failure was seen,
+          // whatever became of the attempts since.
+          if (type === "chat:recovery:detected" && failed?.announced) continue;
           if (
+            type === "chat:recovery:attempt" &&
             failed?.live &&
-            failed.announced &&
-            (type === "chat:recovery:detected" ||
-              type === "chat:recovery:attempt")
+            failed.announced
           ) {
             continue;
           }
