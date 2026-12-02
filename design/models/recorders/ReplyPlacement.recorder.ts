@@ -1,5 +1,5 @@
 // Fixture for the recorder of design/models/ReplyPlacement.tla: a Think agent on a scripted model.
-import type { LanguageModel, UIMessage } from "ai";
+import type { LanguageModel } from "ai";
 import { Think } from "../../think";
 
 type Step = { text: string } | { tool: string; input: unknown };
