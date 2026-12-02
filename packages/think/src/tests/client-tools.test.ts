@@ -6081,6 +6081,57 @@ describe("Think — stop means stop for continuations", () => {
     await closeWS(ws);
   }, 25000);
 
+  it("cancelAllChats drops the continuation of an answer the server took while the reply streamed", async () => {
+    const room = crypto.randomUUID();
+    const dropped: string[] = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.type === "chat:continuation:dropped" && event.name === room) {
+        dropped.push(event.payload.reason);
+      }
+    });
+    onTestFinished(unsubscribe);
+    const agent = await freshAgent(room);
+    await agent.setSlowClientToolStreamMode(true, 25, 40);
+    // The reply stays open after its tool call until the stop has landed, so
+    // the continuation is still held by the stream gate when it does (std
+    // race 5: a late stop used to land after the continuation had started).
+    await agent.holdSlowClientToolStreamForTest();
+    const { ws } = await connectWS(room);
+    const tools = watchToolFrames(ws);
+    await collectMessages(ws, 3);
+
+    const requestId = sendChatRequest(ws, [makeUserMessage("do the thing")], {
+      clientTools: [{ name: "client_action", description: "A client tool" }]
+    });
+    const done = waitForDoneId(ws, requestId, 10000);
+    await waitUntil(async () => {
+      const state = tools.state("tc-client-1");
+      return state === "input-available";
+    }, 8000);
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId: "tc-client-1",
+        toolName: "client_action",
+        output: "mid-stream output",
+        autoContinue: true
+      })
+    );
+    // The server has taken the answer; its continuation waits on the reply.
+    await handled(agent, MSG_TOOL_RESULT);
+    // The app stops everything, not through the WebSocket cancel.
+    await agent.cancelAllChats();
+    // Its effect: the held continuation is dropped.
+    await waitUntil(async () => dropped.length > 0, 8000);
+    await agent.releaseSlowClientToolStreamForTest();
+    await done;
+    await settled(agent);
+
+    expect(await agent.continuationTurnCountForTest()).toBe(0);
+    expect(dropped).toEqual(["stopped"]);
+    await closeWS(ws);
+  }, 25000);
+
   it("a stopped continuation does not run the result that arrived while it ran", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);

@@ -61,6 +61,7 @@ import {
   chatClientView,
   messageIdsOf,
   STOPPED_METADATA,
+  continueRequestsOf,
   type ChatHost,
   type ChatModelCall,
   type ChatTurnInput,
@@ -1872,6 +1873,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               record !== undefined && !TERMINAL.includes(record.status)
           );
     if (targets.length === 0) return false;
+    // A stop of everything also drops the continuation a tab's answer
+    // asked for while its reply streams, as the shared dispatch's stop of
+    // every turn does: it is told, and does not start.
+    if (operationId === undefined) {
+      const wanted = continueRequestsOf({
+        streams: this.#streams,
+        kv: this.lifecycle.storage.kv
+      });
+      if (wanted.size > 0) {
+        wanted.clear();
+        this.#chatHostDeps?.emit?.("chat:continuation:dropped", {
+          requestId: null,
+          reason: "stopped"
+        });
+      }
+    }
     // Held while the cancelled runs finish, so the next operation starts
     // after the partial answer of the one before it is in the transcript.
     const lane = laneOf(session);
@@ -1886,6 +1903,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               : "aborted"
             : reason.slice(0, MAX_ABORT_REASON)
         );
+        // A tool answer's continuation stopped before it started is told
+        // as dropped, as the shared dispatch's stop tells it.
+        if (
+          isQueued(record) &&
+          record.idempotencyKey?.startsWith("continue:")
+        ) {
+          this.#chatHostDeps?.emit?.("chat:continuation:dropped", {
+            requestId: this.#operationOf(record.runId)[1],
+            reason: "stopped"
+          });
+        }
       }
       // Stop means stop: the continuation a tool answer asked for while a
       // stopped reply streamed waits behind it, and does not run. The lane
@@ -1905,6 +1933,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           stopped.has(queued.idempotencyKey)
         ) {
           await this.#tasks.cancel(queued.runId, "withdrawn");
+          this.#chatHostDeps?.emit?.("chat:continuation:dropped", {
+            requestId: this.#operationOf(queued.runId)[1],
+            reason: "stopped"
+          });
         }
       }
     } finally {
