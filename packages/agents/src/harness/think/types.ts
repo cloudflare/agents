@@ -264,7 +264,7 @@ export type ThinkRecoveryOptions = {
   readonly maxAttempts?: number;
   /**
    * A model stream that sends nothing for this long is treated as
-   * interrupted and recovered. `0` turns the watchdog off. Default 120000.
+   * interrupted and recovered. `0` turns the watchdog off. Default `0`.
    */
   readonly stallTimeoutMs?: number;
   /**
@@ -602,7 +602,11 @@ export type ThinkHarnessHooks = {
     error: unknown,
     context: ThinkHookContext
   ) => void | Promise<void>;
-  /** Classify a model call's error. Default: everything is `fail`. */
+  /**
+   * Classify a model call's error. Default: a rate limit (429), a
+   * provider's transient failure (408, 5xx, overloaded) and a platform
+   * transient are `retry`; everything else is `fail`.
+   */
   readonly classifyError?: (
     error: unknown,
     /** @internal The model call's operation, for a host that stops it. */

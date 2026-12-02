@@ -2776,18 +2776,46 @@ export class ThinkWithStreamsObject extends DurableObject<Cloudflare.Env> {
   readonly streams = new Streams();
   /** The host's own Tasks, beside the one the harness composes. */
   readonly tasks = new Tasks();
+  /** Statuses the provider answers the next model calls with, in order. */
+  #providerStatuses: number[] = [];
+  #modelCalls = 0;
+  // No `classifyError`: the harness's own default decides.
   readonly harness = new ThinkHarness({
     model: new MockLanguageModelV4({
-      doStream: async () => ({
-        stream: new ReadableStream<StreamPart>({
-          start(controller) {
-            for (const part of textReply("hi")) controller.enqueue(part);
-            controller.close();
-          }
-        })
-      })
+      doStream: async () => {
+        this.#modelCalls++;
+        const status = this.#providerStatuses.shift();
+        return {
+          stream: new ReadableStream<StreamPart>({
+            start(controller) {
+              if (status !== undefined) {
+                controller.enqueue({ type: "stream-start", warnings: [] });
+                controller.enqueue({
+                  type: "error",
+                  error: Object.assign(new Error(`provider said ${status}`), {
+                    statusCode: status
+                  })
+                });
+                controller.close();
+                return;
+              }
+              for (const part of textReply("hi")) controller.enqueue(part);
+              controller.close();
+            }
+          })
+        };
+      }
     })
   });
+
+  /** The provider answers the next model calls with these statuses. */
+  failNextCallsWith(statuses: number[]): void {
+    this.#providerStatuses = statuses;
+  }
+
+  modelCalls(): number {
+    return this.#modelCalls;
+  }
   readonly lifecycle = Lifecycle.install(this)
     .use(this.streams)
     .use(this.tasks)
