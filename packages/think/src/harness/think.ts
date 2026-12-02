@@ -1068,7 +1068,12 @@ export class Think<
         if (this.#context && this.#context.getBlocks().length > 0) {
           return undefined;
         }
-        const frozen = (await this.#context?.freezeSystemPrompt()) ?? "";
+        // From the window Think holds, not the whole path: a chat can be
+        // too long to read root-first.
+        const frozen =
+          (await this.#context?.freezeSystemPrompt({
+            messages: this.messages as SessionMessage[]
+          })) ?? "";
         return frozen ? undefined : this.getSystemPrompt();
       },
       // As in Think: a tool a tab's turn runs sees that tab's connection.
