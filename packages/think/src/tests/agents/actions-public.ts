@@ -583,34 +583,6 @@ export class ThinkActionsAgent extends Think {
   }
 
   /**
-   * Once: the report of the next approved outcome fails as its
-   * continuation is dropped because the reply already answered. That is
-   * after the outcome is written and before the decision is cleaned up:
-   * what a reset at that point leaves behind, so the report is replayed.
-   */
-  failReportAsAnsweredOutcomeIsWrittenForTest(): void {
-    this.ctx.storage.kv.put("test:fail-on-answered", true);
-  }
-
-  protected override _emit(
-    ...args: Parameters<Think["_emit"]>
-  ): ReturnType<Think["_emit"]> {
-    const [type, payload] = args as unknown as [
-      string,
-      { reason?: unknown } | undefined
-    ];
-    if (
-      type === "chat:continuation:dropped" &&
-      payload?.reason === "answered" &&
-      this.ctx.storage.kv.get<boolean>("test:fail-on-answered") === true
-    ) {
-      this.ctx.storage.kv.delete("test:fail-on-answered");
-      throw new Error("test: the report was cut off after the write");
-    }
-    return super._emit(...args);
-  }
-
-  /**
    * The decision runs still kept. The harness-backed Think keeps a
    * decision's run until its report has run to the end; Think keeps none
    * past the approval.
