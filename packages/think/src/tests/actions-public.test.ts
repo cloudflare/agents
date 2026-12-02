@@ -627,7 +627,13 @@ describe("Think: actions that need a human, through its turns", () => {
     expect(
       (await think.pendingApprovals()).map((approval) => approval.executionId)
     ).toEqual([second.executionId]);
-    expect(await think.lastText()).toContain('{"charged":5}');
+    // The answer names the one outcome decided so far (the list of
+    // approvals has no promised order, so either call may be the first).
+    const afterFirst = await think.lastText();
+    expect([
+      afterFirst.includes('{"charged":5}'),
+      afterFirst.includes('{"charged":7}')
+    ]).toContain(true);
 
     await think.approveExecution(second.executionId);
     await vi.waitFor(
@@ -639,7 +645,9 @@ describe("Think: actions that need a human, through its turns", () => {
     );
     expect(await think.charged()).toBe(2);
     expect(await think.pendingApprovals()).toEqual([]);
-    expect(await think.lastText()).toContain('{"charged":7}');
+    const afterBoth = await think.lastText();
+    expect(afterBoth).toContain('{"charged":5}');
+    expect(afterBoth).toContain('{"charged":7}');
   });
 
   it("starts another continuation for an approval that arrives while the first one runs", async () => {
