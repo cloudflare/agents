@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
-import { Think } from "../think";
 
 /**
  * The harness-backed Think keeps a decision's run until its report has run

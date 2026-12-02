@@ -4,7 +4,6 @@ import { getAgentByName } from "agents";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { UIMessage } from "ai";
 import type { ThinkProgrammaticTestAgent } from "./agents/think-session";
-import { Think } from "../think";
 import type {
   CancelSubmissionResult,
   SubmitMessagesResult,
@@ -3241,25 +3240,6 @@ describe("Think durable submissions", () => {
         }
       }
     });
-
-    async function seedRunningStructuredSubmission(
-      agent: Awaited<ReturnType<typeof freshAgent>>,
-      id: string
-    ) {
-      await agent.persistTestMessage({
-        id: `u-${id}`,
-        role: "user",
-        parts: [{ type: "text", text: "Draft the report" }]
-      });
-      await agent.insertSubmissionForTest({
-        submissionId: id,
-        requestId: id,
-        status: "running",
-        metadata: structuredMetadata(id),
-        messagesAppliedAt: Date.now(),
-        messageIds: [`u-${id}`]
-      });
-    }
 
     it("completes a structured submission a reset cut off in its final answer, with the output, once", async () => {
       const name = crypto.randomUUID();

@@ -9,28 +9,6 @@ import { ThinkConfigStore, tableExists } from "../config-store";
 import { migrateWorkflowNotificationTable } from "../workflow-notifications";
 import { capabilityBlock, systemPromptForTurn } from "../system-prompt";
 
-type ConfigAccess = {
-  _cfConfig: {
-    get(key: string): string | undefined;
-    set(key: string, value: string): void;
-    delete(key: string): void;
-  };
-  _migrateLegacyConfigToThinkTable(): void;
-};
-
-/** A started Think agent's config store and the SQLite it writes. */
-async function withConfig<T>(
-  fn: (config: ConfigAccess, sql: SqlStorage) => T | Promise<T>
-) {
-  const stub = env.BareAssistantAgent.get(
-    env.BareAssistantAgent.idFromName(`periphery-${crypto.randomUUID()}`)
-  );
-  await stub.fetch("http://x/");
-  return runInDurableObject(stub, (instance, state) =>
-    fn(instance as unknown as ConfigAccess, state.storage.sql)
-  );
-}
-
 function thinkConfigValue(sql: SqlStorage, key: string): string | undefined {
   return sql
     .exec<{ value: string }>(

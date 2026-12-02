@@ -1,7 +1,6 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { getAgentByName, getSubAgentByName } from "agents";
-import { Think } from "../think";
 import { ThinkUpgradeSubmissionsAgent } from "./agents/upgrade-submissions";
 
 /**

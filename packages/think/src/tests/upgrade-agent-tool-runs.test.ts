@@ -2,7 +2,6 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
-import { Think } from "../think";
 
 /**
  * Upgrade test for a released row (H11, arch's B3): an agent-tool run

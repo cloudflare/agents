@@ -2,7 +2,6 @@ import { env } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import type { UIMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
-import { Think } from "../think";
 
 describe("an approved durable pause whose continuation reuses its call id", () => {
   it("keeps the outcome, does not run the action again, and keeps no attachment", async () => {

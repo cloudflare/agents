@@ -1,19 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
-import type { UIMessage } from "ai";
-import type { ThinkRecoveryTestAgent } from "./agents/think-session";
-
-async function freshRecoveryAgent(name: string) {
-  return getAgentByName(
-    env.ThinkRecoveryTestAgent as unknown as DurableObjectNamespace<ThinkRecoveryTestAgent>,
-    name
-  );
-}
-
-function channelMeta(message: UIMessage | undefined): unknown {
-  return (message?.metadata as { channel?: unknown } | undefined)?.channel;
-}
 
 /**
  * The same invariant through public behaviour and a real reset, so it runs

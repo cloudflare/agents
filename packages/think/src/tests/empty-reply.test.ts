@@ -6,50 +6,18 @@
  */
 import type { UIMessage } from "ai";
 import { env, exports } from "cloudflare:workers";
-import { evictDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
 import {
   REASONING_DELTAS_FOR_TEST,
   type ThinkRecoveryTestAgent
 } from "./agents/think-session";
-import { Think } from "../think";
 
 async function recoveryAgent(name = `empty-reply-${crypto.randomUUID()}`) {
   return getAgentByName(
     env.ThinkRecoveryTestAgent as unknown as DurableObjectNamespace<ThinkRecoveryTestAgent>,
     name
   );
-}
-
-async function waitFor(
-  condition: () => Promise<boolean>,
-  timeoutMs = 3000
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await condition())) {
-    if (Date.now() >= deadline) {
-      throw new Error(`condition not met within ${timeoutMs}ms`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-}
-
-/**
- * Evict the agent with an interrupted turn seeded, and let its wake recover
- * the turn: the stored chunks become the partial reply, then recovery runs.
- */
-async function recoverAfterEviction(
-  chunks: Array<Record<string, unknown>>,
-  name = `empty-reply-${crypto.randomUUID()}`
-): Promise<UIMessage[]> {
-  let agent = await recoveryAgent(name);
-  await seedInterruptedTurn(agent, chunks);
-  await evictDurableObject(agent as unknown as DurableObjectStub);
-  agent = await recoveryAgent(name);
-  await waitFor(async () => (await agent.getTurnCallCount()) === 1);
-  await waitFor(async () => (await agent.getActiveFibers()).length === 0);
-  return (await agent.getStoredMessages()) as UIMessage[];
 }
 
 const question: UIMessage = {
@@ -77,44 +45,6 @@ const completedReasoningOnly = {
     { type: "reasoning", text: "Let me think", state: "done" }
   ]
 } as UIMessage;
-
-const asStream = (chunks: Array<Record<string, unknown>>) =>
-  chunks.map((chunk, index) => ({ body: JSON.stringify(chunk), index }));
-
-const reasoningChunks = [
-  { type: "start", messageId: "assistant-partial" },
-  { type: "start-step" },
-  { type: "reasoning-start", id: "r" },
-  { type: "reasoning-delta", id: "r", delta: "Let me think" }
-];
-
-async function seedInterruptedTurn(
-  agent: Awaited<ReturnType<typeof recoveryAgent>>,
-  chunks: Array<Record<string, unknown>>
-): Promise<void> {
-  const requestId = "req-cut-off";
-  await agent.persistTestMessage(question);
-  await agent.insertInterruptedStream(
-    `stream-${requestId}`,
-    requestId,
-    asStream(chunks)
-  );
-  await agent.insertInterruptedFiber(`__cf_internal_chat_turn:${requestId}`, {
-    __cfThinkChatFiberSnapshot: {
-      kind: "think-chat-turn",
-      version: 1,
-      requestId,
-      continuation: false,
-      latestMessageId: question.id,
-      latestMessageRole: "user",
-      latestUserMessageId: question.id,
-      startedAt: Date.now()
-    },
-    user: null
-  });
-}
-
-const ids = (messages: UIMessage[]) => messages.map((message) => message.id);
 
 describe("Think: a reply that holds nothing", () => {
   it("continueLastTurn over a stored reply that is only reasoning removes it and answers the question", async () => {
