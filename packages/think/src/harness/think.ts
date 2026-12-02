@@ -7209,7 +7209,13 @@ export class Think<
       const stopped = cancelledRequestOf(message);
       if (stopped !== undefined) {
         const status = await this.harness.session().inspect(stopped);
-        if (status?.status === "running") {
+        // A turn waiting out a retry's backoff is not running: the
+        // dispatch ends it, keeps what it streamed and reports its
+        // recovery as stopped by the user, as on Think.
+        const waiting = this.tasks.peek(stopped);
+        const backingOff =
+          waiting?.status === "pending" && waiting.waitReason === "retry";
+        if (status?.status === "running" && !backingOff) {
           await this.harness.session().abort(stopped);
           return;
         }
