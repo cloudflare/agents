@@ -126,6 +126,8 @@ describe("Tasks lane arrival policies", () => {
       await until(
         async () => (await instance.tasks.get("a"))?.status === "completed"
       );
+      // It ran, once, without waiting out its quiet period.
+      expect(instance.lanedStarted).toEqual(["a"]);
     });
   });
 
