@@ -3665,7 +3665,7 @@ export class Think<
         // arrives while its continuation runs queues the next.
         await this.queue(
           DECISION_CONTINUATION_CALLBACK,
-          { executionId },
+          { executionId, ...(pausedIn !== undefined && { pausedIn }) },
           { id: DECISION_CONTINUATION_QUEUE_ID }
         );
       };
@@ -3673,10 +3673,13 @@ export class Think<
       else await go();
     };
     let written = false;
+    /** The reply that holds the paused call. */
+    let pausedIn: string | undefined;
     for (let at = messages.length - 1; at >= 0 && !written; at--) {
       const message = messages[at];
       const toolCallId = executionToolCallIn(message, executionId, true);
       if (toolCallId === null) continue;
+      pausedIn = message.id;
       const repaused =
         (output as { status?: unknown } | null)?.status === "paused";
       // The call names the execution it resolves: written in the same
@@ -5903,7 +5906,9 @@ export class Think<
   #lastStop: "stopped" | "cleared" = "stopped";
   #stopEveryTurn(kind: "stopped" | "cleared"): void {
     // A decision's continuation still queued is stopped with the rest.
-    void this.dequeue(DECISION_CONTINUATION_QUEUE_ID).catch(() => {});
+    void this.dequeue(DECISION_CONTINUATION_QUEUE_ID)
+      .catch(() => {})
+      .then(() => this.#wakeStableWaiters());
     this.#stops++;
     this.#lastStop = kind;
     const stopping =
@@ -5941,6 +5946,8 @@ export class Think<
     // A decision's continuation still queued is stopped with the rest.
     await this.dequeue(DECISION_CONTINUATION_QUEUE_ID);
     await this.harness.session().abort();
+    // The queued continuation counted as work owed: a waiter looks again.
+    this.#wakeStableWaiters();
   }
 
   /**
@@ -5950,6 +5957,8 @@ export class Think<
    */
   async _cfRunConnectionlessContinuation(payload?: {
     executionId?: string;
+    /** The reply that held the paused call when it was decided. */
+    pausedIn?: string;
   }): Promise<void> {
     try {
       // One already waiting to start reads the same outcomes.
@@ -5959,9 +5968,22 @@ export class Think<
           operation.operationId.startsWith(DECISION_CONTINUE_PREFIX)
       );
       if (waiting) return;
-      await this.harness.session().continue({
-        operationId: `${DECISION_CONTINUE_PREFIX}${payload?.executionId ?? crypto.randomUUID()}`
-      });
+      const executionId = payload?.executionId;
+      const operationId = `${DECISION_CONTINUE_PREFIX}${executionId ?? crypto.randomUUID()}`;
+      // A later reply is not the one that paused: it is left as it is, and
+      // the model's answer to the outcome is a message of its own, as on
+      // think@0.24.0.
+      await this.#refresh();
+      const latest = this.#transcript.messages.at(-1);
+      if (
+        payload?.pausedIn !== undefined &&
+        latest?.role === "assistant" &&
+        latest.id !== payload.pausedIn
+      ) {
+        await this.#replyAgain(operationId);
+        return;
+      }
+      await this.harness.session().continue({ operationId });
     } finally {
       this.#wakeStableWaiters();
     }

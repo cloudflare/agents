@@ -761,6 +761,15 @@ describe("a resolved pause continues like any other result", () => {
       expect(dropped).toEqual([]);
       const messages = (await agent.getStoredMessages()) as UIMessage[];
       expect(pausedOutput(messages)).toBe("paused-exec: hello");
+      // The later reply is not the one that paused: it stays as it was,
+      // and the continuation is a message of its own after it.
+      const later = messages.findIndex(
+        (message) => message.id === "assistant-next"
+      );
+      expect(messages[later].parts).toEqual(movedOn[1].parts);
+      expect(messages.slice(later + 1).map((message) => message.role)).toEqual([
+        "assistant"
+      ]);
     }
   );
 
@@ -795,9 +804,12 @@ describe("a resolved pause continues like any other result", () => {
         );
         expect(await agent.waitUntilStableForTest()).toBe(true);
         expect(dropped).toEqual([]);
-        expect(
-          frames.filter((frame) => frame.done === true && frame.continuation)
-        ).toHaveLength(1);
+        // The later reply is not the one that paused, so the model's
+        // answer is a message of its own: streamed as it is stored, not
+        // as a continuation of the later reply.
+        const ends = frames.filter((frame) => frame.done === true);
+        expect(ends).toHaveLength(1);
+        expect(ends[0].continuation).toBeFalsy();
         const messages = (await agent.getStoredMessages()) as UIMessage[];
         expect(pausedOutput(messages)).toBe("paused-exec: hello");
       } finally {
