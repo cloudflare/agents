@@ -969,6 +969,16 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 - **A continued reply is one message.** When a reply goes on after a client tool result, an approval or a durable pause's outcome, the rest is added to the same assistant message; it used to start a second one, and a client tool's continuation moved into it when the turn ended. A UI that counts messages or keys on their ids sees one message per reply. Conversations stored before the upgrade keep their two messages and still render.
 
+- **A waiting submission reads `pending`.** A submission accepted while another turn runs reads `pending` until its own turn starts, as [Programmatic submissions](./programmatic-submissions.md) says. Before, it read `running` from the moment Think picked it up, also while it still waited. Code that treats `running` as "the model is being asked" is now right; `onSubmissionStatus` for one cancelled while it waited reports `pending`, then `aborted`.
+
+- **`cancelSubmission()` says what the submission wrote.** `messagesApplied` is `false` for a submission cancelled before it stored anything, also when a message with the same id was already in the conversation. Before, a message that was already there counted. If you retry on `messagesApplied: false`, that retry now happens in this case too.
+
+- **A submission ends when its recovery hook throws.** If `onChatRecovery` throws while Think recovers a submission's turn after a restart, the submission ends `error`. Before, it stayed `running` for good. A caller waiting on it gets an answer.
+
+- **A reply streaming during the upgrade continues.** If a reply was streaming when your agent was upgraded, Think keeps the text already streamed and continues the reply under the same request id. Before, the request ended `aborted` and the reply continued under a new id.
+
+- **A tab that returns after a reply ended in an error is sent the stored messages.** They hold the partial reply; the error follows. Before, the reply's chunks were replayed first. The screen is the same. A client of your own that rebuilt the reply from replayed chunks reads it from the message list instead.
+
 ### Upgrading from 0.17
 
 A subclass written against 0.17 keeps compiling and running. `configureSession(session)` still accepts the `withContext()` / `withCachedPrompt()` chain, and `this.session` still carries the context methods (`addContext`, `getContextBlock`, `replaceContextBlock`, `refreshSystemPrompt`, `freezeSystemPrompt`, `tools()`), which now forward to `this.context`. They are deprecated; move blocks into `configureContext()` and read `this.context` at your own pace. Blocks from both hooks are merged, `configureContext()` first.
