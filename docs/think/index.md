@@ -821,9 +821,9 @@ work such as creating a Workflow run or writing a run ledger. Delivery is
 at-least-once; use `idempotencyKey` or `occurrenceKey` for your own durable
 idempotency.
 
-Declared tasks are armed on the root agent only. A sub-agent that declares
-tasks arms none of them and logs a warning. To run a schedule per user, give
-each user their own Durable Object and declare the task there.
+Declared tasks are armed on the agent that declares them, a sub-agent
+included: each sub-agent arms its own, and its root wakes it when one is due.
+To run a schedule once for many sub-agents, declare the task on the root.
 
 Each task is one durable job holding its next occurrence. Static declarations reconcile on startup. A changed schedule, timezone or
 `retry` re-arms the task from now; a changed prompt, handler or `metadata`
