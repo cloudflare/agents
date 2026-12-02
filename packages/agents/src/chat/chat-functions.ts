@@ -962,13 +962,12 @@ export async function resumeChat(
       : lastChatTerminalError(deps.kv);
   if (ended && ended.outcome !== "recovering") {
     endOthers(ended.requestId);
-    // A probe is a new reader on the same socket (a chat that mounted
-    // again): its acknowledgement gets the end replayed, though the socket
-    // had it before. Without a probe the tab asked again itself, and one
-    // that already had the end is not offered it a second time.
+    // A tab that asks again is answered again, as on Think: every resume
+    // request gets an answer, and its acknowledgement gets the end
+    // replayed, though the socket had it before (a chat that mounted again
+    // on the same socket, with a probe or without).
     const replayed = replayedIn(deps.streams);
     if (replayed.get(connection.id) === ended.requestId) {
-      if (!probeId) return;
       replayed.delete(connection.id);
     }
     sendIfOpen(

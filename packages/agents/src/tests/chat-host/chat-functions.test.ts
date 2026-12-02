@@ -3215,6 +3215,16 @@ describe("chat functions over a minimal host", () => {
       });
       await ack();
       expect(ends()).toHaveLength(2);
+
+      // A tab that asks again with no probe is answered too, as on Think:
+      // no resume request is left without an answer.
+      await resumeChat(instance.deps, instance.lane, back, undefined, ["r1"]);
+      expect(sent.at(-1)).toEqual({
+        type: "cf_agent_stream_resuming",
+        id: "r1"
+      });
+      await ack();
+      expect(ends()).toHaveLength(3);
     });
   });
 
