@@ -3457,37 +3457,40 @@ export class Think<
       out.push({
         executionId: call.approvalId,
         source: "action",
-        descriptor: this.#actionDescriptors.get(call.toolCallId) ?? {
-          requestId: "",
-          toolCallId: call.toolCallId,
-          action: metadata.actionName,
-          summary: metadata.summary,
-          input: call.input,
-          // Computed again from the input, as when the call was asked.
-          permissions:
-            metadata.permissions !== undefined
-              ? [...metadata.permissions]
-              : await resolveActionPermissions(
-                  Object.entries(actions).find(
-                    ([key, action]) =>
-                      (action.config.name ?? key) === call.toolName
-                  )?.[1].config.permissions as
-                    | ActionPermissionSpec<unknown>
-                    | undefined,
-                  call.input,
-                  {
-                    agent: this,
-                    env: this.env as Cloudflare.Env,
-                    requestId: "",
-                    toolCallId: call.toolCallId,
-                    messages: [],
-                    signal: new AbortController().signal,
-                    attachReply: () => {}
-                  }
-                ),
-          ...(metadata.risk !== undefined && { risk: metadata.risk }),
-          kind: metadata.kind
-        }
+        // After a restart the stored call still carries the descriptor it
+        // was asked with, which names the request that asked.
+        descriptor: this.#actionDescriptors.get(call.toolCallId) ??
+          (await this.#storedActionDescriptor(call.approvalId)) ?? {
+            requestId: "",
+            toolCallId: call.toolCallId,
+            action: metadata.actionName,
+            summary: metadata.summary,
+            input: call.input,
+            // Computed again from the input, as when the call was asked.
+            permissions:
+              metadata.permissions !== undefined
+                ? [...metadata.permissions]
+                : await resolveActionPermissions(
+                    Object.entries(actions).find(
+                      ([key, action]) =>
+                        (action.config.name ?? key) === call.toolName
+                    )?.[1].config.permissions as
+                      | ActionPermissionSpec<unknown>
+                      | undefined,
+                    call.input,
+                    {
+                      agent: this,
+                      env: this.env as Cloudflare.Env,
+                      requestId: "",
+                      toolCallId: call.toolCallId,
+                      messages: [],
+                      signal: new AbortController().signal,
+                      attachReply: () => {}
+                    }
+                  ),
+            ...(metadata.risk !== undefined && { risk: metadata.risk }),
+            kind: metadata.kind
+          }
       });
     }
     // The execute tool's paused executions, one card each, as on Think:
@@ -3820,6 +3823,36 @@ export class Think<
    */
   readonly #pausedDescriptors = new Map<string, ActionApprovalDescriptor>();
 
+  /**
+   * The descriptor of a paused `execute` execution, as on Think: named
+   * after its first waiting call, enriched by the agent, with the request
+   * that asked. Built once for each pause, when its reply is first stored.
+   */
+  #describePausedExecute(
+    executionId: string,
+    toolCallId: string,
+    pending: unknown
+  ): ActionApprovalDescriptor | undefined {
+    const group = Array.isArray(pending) ? (pending as PendingAction[]) : [];
+    const first = group[0];
+    if (!first) return undefined;
+    const requestId = this.#actionTurn?.operationId ?? "";
+    const label = `${first.connector}.${first.method}`;
+    const descriptor: ActionApprovalDescriptor = {
+      action: label,
+      summary: label,
+      input: first.args,
+      permissions: [],
+      kind: "durable-pause",
+      ...this.describePausedExecution(group, { requestId, toolCallId }),
+      // The card's identity is not the agent's to change.
+      requestId,
+      toolCallId
+    };
+    this.#pausedDescriptors.set(executionId, descriptor);
+    return descriptor;
+  }
+
   /** A reply with each paused call this isolate parked described. */
   #withPausedDescriptors(message: UIMessage): UIMessage {
     if (
@@ -3845,7 +3878,12 @@ export class Think<
         output?.status === "paused" && typeof output.executionId === "string"
           ? (this.#pausedDescriptors.get(output.executionId) ??
             (this.tasks.peek(decisionRunId(output.executionId))?.metadata
-              ?.descriptor as ActionApprovalDescriptor | undefined))
+              ?.descriptor as ActionApprovalDescriptor | undefined) ??
+            this.#describePausedExecute(
+              output.executionId,
+              (part as { toolCallId?: string }).toolCallId ?? "",
+              (output as { pending?: unknown }).pending
+            ))
           : undefined;
       if (!descriptor) return part;
       changed = true;
@@ -4011,6 +4049,8 @@ export class Think<
     executionId: string,
     verdict: DecisionVerdict
   ): Promise<unknown> {
+    // A later pause of this execution is described afresh.
+    this.#pausedDescriptors.delete(executionId);
     const runtime = await this.#codemodeRuntime();
     if (!runtime) {
       return {
@@ -5090,6 +5130,7 @@ export class Think<
 
   async clearMessages(): Promise<void> {
     this.#actionDescriptors.clear();
+    this.#pausedDescriptors.clear();
     this.#clearing++;
     this.#clears++;
     // As on Think, a turn started before the clear but not yet submitted is

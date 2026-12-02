@@ -561,6 +561,36 @@ describe("Think HITL — approve/reject paused executions", () => {
     ws.close();
   });
 
+  it("stores the paused execution's approval descriptor on its part, naming the request that asked", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const ws = await connectWS(room);
+    const requestId = sendChatRequest(ws, "deploy");
+    await waitForDone(ws);
+
+    const [part] = (await agent.executeParts()) as Array<{
+      toolCallId: string;
+      output: unknown;
+      approvalDescriptor?: Record<string, unknown>;
+    }>;
+    expect((part.output as PausedOutput).status).toBe("paused");
+    // As think@0.24.0: the card's descriptor rides on the paused part, with
+    // the request that asked, which the agent's override cannot change.
+    expect(part.approvalDescriptor).toMatchObject({
+      requestId,
+      toolCallId: part.toolCallId,
+      action: "tools.deploy",
+      input: { target: "prod" },
+      summary: "Deploy to prod",
+      risk: "high",
+      kind: "durable-pause"
+    });
+    // The agent's `describePausedExecution` was told the request too.
+    expect(await agent.describedRequestsForTest()).toContain(requestId);
+
+    ws.close();
+  });
+
   it("supports concurrent paused executions — one approval card per part", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);

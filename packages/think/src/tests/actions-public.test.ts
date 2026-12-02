@@ -346,6 +346,17 @@ describe("Think: actions that need a human, through its turns", () => {
     expect(after.descriptor.permissions).toEqual(["billing:charge:5"]);
   });
 
+  it("names the request that asked in a waiting action's descriptor, also after a restart", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.say("charge 5");
+    const [before] = await think.pendingApprovals();
+    expect(before.descriptor.requestId).not.toBe("");
+    await think.resetForTest().catch(() => {});
+    const [after] = await (await agent(name)).pendingApprovals();
+    expect(after.descriptor.requestId).toBe(before.descriptor.requestId);
+  });
+
   it("keeps the reply attachments an action recorded in its turn", async () => {
     const think = await agent();
     await think.say("send a receipt for 5");
