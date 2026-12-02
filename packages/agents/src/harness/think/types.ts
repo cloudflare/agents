@@ -594,7 +594,20 @@ export type PerSession<T> =
 export interface ThinkTracing {
   /** The agent's name on the spans (`gen_ai.agent.name`). */
   readonly agentName?: string;
-  /** Attributes every span of the call carries. */
+  /** The agent instance (`gen_ai.agent.id`). */
+  readonly agentId?: string;
+  /** The conversation (`gen_ai.conversation.id`). */
+  readonly conversationId?: string;
+  /** The turn the call belongs to: the `cloudflare.agents.turn.*` attributes. */
+  readonly turn?: {
+    readonly requestId: string;
+    readonly trigger: string;
+    readonly admission: string;
+    readonly channel?: string;
+    readonly continuation?: boolean;
+    readonly generation?: number;
+  };
+  /** Other attributes every span of the call carries. */
   readonly metadata?: Readonly<Record<string, unknown>>;
   /** Store model input and output on `chat` spans. Default: false. */
   readonly storeMessages?: boolean;
@@ -657,7 +670,10 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
    * span and each tool run an `execute_tool {tool}` span; this names the
    * agent on them and says whether their payloads are stored.
    */
-  readonly tracing?: () => ThinkTracing;
+  readonly tracing?: (call?: {
+    readonly session: ThinkSessionId;
+    readonly operationId: string;
+  }) => ThinkTracing;
   /**
    * The ids of the replies a tab's request sent, when the host still holds
    * them. A reply among them that is stored as sent is the tab's copy of

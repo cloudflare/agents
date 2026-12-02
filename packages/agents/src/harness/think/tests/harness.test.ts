@@ -3077,8 +3077,17 @@ describe("ThinkHarness: tracing", () => {
       of("execute_tool").map((span) => span.attributes["gen_ai.tool.name"])
     ).toEqual(["compose", "multiply", "tripled"]);
     expect(of("invoke_agent")[0].attributes).toMatchObject({
-      "gen_ai.agent.name": "TestAgent"
+      "gen_ai.agent.name": "TestAgent",
+      "gen_ai.agent.id": "instance-1",
+      "gen_ai.conversation.id": "conversation-1",
+      // The turn the call belongs to.
+      "cloudflare.agents.turn.trigger": "programmatic",
+      "cloudflare.agents.turn.admission": "queue",
+      "cloudflare.agents.turn.channel": "web"
     });
+    expect(
+      of("invoke_agent")[0].attributes["cloudflare.agents.turn.request_id"]
+    ).toEqual(expect.any(String));
     // Payloads are not stored unless asked for.
     expect(
       spans.some((span) =>

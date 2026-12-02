@@ -226,9 +226,18 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   readonly harness = new ThinkHarness({
     tasks: this.tasks,
     system: "You are a test.",
-    tracing: () => ({
+    tracing: (call) => ({
       agentName: "TestAgent",
-      metadata: { agentId: "instance-1" },
+      agentId: "instance-1",
+      conversationId: "conversation-1",
+      ...(call !== undefined && {
+        turn: {
+          requestId: call.operationId,
+          trigger: "programmatic",
+          admission: "queue",
+          channel: "web"
+        }
+      }),
       storeMessages: this.#storeTracePayloads,
       storeTools: this.#storeTracePayloads,
       tracer: this.#tracer

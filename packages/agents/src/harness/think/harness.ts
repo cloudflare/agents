@@ -16,6 +16,11 @@ import {
 import { createAISDKWrapper } from "../../observability/ai/wrapper/wrap";
 import { tracer } from "../../observability/tracing/cloudflare";
 import { wrapTools } from "../../observability/ai/wrapper/tools";
+import * as aiSdk from "ai";
+import { turnTelemetryV6, turnTelemetryV7 } from "./telemetry";
+
+/** Whether the installed AI SDK takes `telemetry` and `runtimeContext` (v7). */
+const USES_AI_SDK_V7_TELEMETRY = "registerTelemetry" in aiSdk;
 // Imported from their modules, not "../../lifecycle", which loads
 // cloudflare:workers.
 import {
@@ -4598,16 +4603,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     let modelError: unknown;
     // Traced natively: the model call and each tool run are spans. What
     // `beforeTurn` set for telemetry wins over the harness's own naming.
-    const tracing = this.#options.tracing?.();
-    const given = (
-      config.callSettings as
-        | { experimental_telemetry?: Record<string, unknown> }
-        | undefined
-    )?.experimental_telemetry;
-    const givenMetadata =
-      typeof given?.metadata === "object" && given.metadata !== null
-        ? (given.metadata as Record<string, unknown>)
-        : {};
+    const tracing = this.#options.tracing?.({
+      session: turn.session,
+      operationId: turn.operationId
+    });
+    const settings = config.callSettings as
+      | {
+          telemetry?: Record<string, unknown>;
+          experimental_telemetry?: Record<string, unknown>;
+        }
+      | undefined;
+    const given = settings?.telemetry ?? settings?.experimental_telemetry;
     const tracedStreamText = createAISDKWrapper(
       { streamText, wrapLanguageModel },
       {
@@ -4618,19 +4624,36 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         tracer: tracing?.tracer ?? tracer
       }
     ).streamText;
+    // The agent, its instance, its conversation and the turn, in the shape
+    // the installed AI SDK major reads; what `beforeTurn` set wins.
+    const telemetry: Record<string, unknown> = {};
+    if (tracing !== undefined || given !== undefined) {
+      const givenMetadata =
+        typeof given?.metadata === "object" && given.metadata !== null
+          ? (given.metadata as Record<string, unknown>)
+          : {};
+      const base = {
+        ...given,
+        metadata: { ...tracing?.metadata, ...givenMetadata }
+      } as never;
+      const identity = {
+        className: tracing?.agentName ?? "",
+        agentId: tracing?.agentId ?? "",
+        conversationId: tracing?.conversationId ?? "",
+        ...(tracing?.turn !== undefined && { turn: tracing.turn })
+      };
+      if (USES_AI_SDK_V7_TELEMETRY) {
+        const { options, runtimeContext } = turnTelemetryV7(base, identity);
+        telemetry.telemetry = options;
+        telemetry.runtimeContext = runtimeContext;
+      } else {
+        telemetry.experimental_telemetry = turnTelemetryV6(base, identity);
+      }
+    }
     const result = tracedStreamText({
       // First, so none of the harness's own arguments below is overridden.
       ...config.callSettings,
-      ...((tracing !== undefined || given !== undefined) && {
-        experimental_telemetry: {
-          ...given,
-          ...(typeof given?.functionId !== "string" &&
-            tracing?.agentName !== undefined && {
-              functionId: tracing.agentName
-            }),
-          metadata: { ...tracing?.metadata, ...givenMetadata }
-        } as never
-      }),
+      ...telemetry,
       model,
       ...(effectiveSystem !== undefined && { system: effectiveSystem }),
       messages,
@@ -6064,8 +6087,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         tracing?.storeTools ?? false,
         {
           agentName: tracing?.agentName,
-          agentId: text(metadata?.agentId),
-          conversationId: text(metadata?.conversationId)
+          agentId: tracing?.agentId ?? text(metadata?.agentId),
+          conversationId:
+            tracing?.conversationId ?? text(metadata?.conversationId)
         }
       ) as Record<string, T>
     )[toolName];
