@@ -186,6 +186,13 @@ await agent.rejectExecution(executionId, "Stop here", { autoContinue: false });
 
 The rejection is still recorded in the transcript, so the next user message
 continues the conversation with it in view.
+
+If `getActions()` no longer returns the action when the approval is taken,
+`execute` does not run: the approval is consumed and the call is answered with
+an error that says the action is no longer registered. The action is looked up
+once, when the approval is taken. An action you withdraw after that, while the
+approved call is already being run, still runs.
+
 `pendingApprovals()` merges parked actions and paused Codemode executions, so a
 single approval UI can drive both. (`durable-pause` requires an `approval`
 policy — an action that would never park is rejected at definition time.)
