@@ -358,18 +358,6 @@ async function whileParked(
   await check();
 }
 
-/** Wait until `count` chat turns wait in the agent's queue. */
-async function queued(
-  agent: { queuedChatTurnsForTest(): Promise<number> },
-  count = 1
-): Promise<void> {
-  await waitUntil(
-    async () => (await agent.queuedChatTurnsForTest()) >= count,
-    5000,
-    10
-  );
-}
-
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -4711,59 +4699,6 @@ describe("Think — tool results with nothing to continue", () => {
 });
 
 describe("Think — the continuation turn", () => {
-  async function stopParkedContinuation(siblingContinues: boolean) {
-    const room = crypto.randomUUID();
-    const agent = await freshAgent(room);
-    const { ws } = await connectWS(room);
-    await collectMessages(ws, 3);
-    await agent.persistToolCallMessage([
-      makeUserMessage("use two tools"),
-      {
-        id: "assistant-pair",
-        role: "assistant",
-        parts: ["tc-a", "tc-b"].map((toolCallId) => ({
-          type: "tool-client_action",
-          toolCallId,
-          toolName: "client_action",
-          state: "input-available",
-          input: {}
-        }))
-      } as unknown as UIMessage
-    ]);
-    const result = (toolCallId: string, autoContinue: boolean) =>
-      JSON.stringify({
-        type: MSG_TOOL_RESULT,
-        toolCallId,
-        toolName: "client_action",
-        output: "done",
-        autoContinue
-      });
-
-    // The first result opts in; its continuation parks on the unanswered
-    // sibling, so it cannot fire before the stop.
-    ws.send(result("tc-a", true));
-    await handled(agent, MSG_TOOL_RESULT);
-    const continuationId = await agent.pendingContinuationRequestIdForTest();
-    expect(continuationId).not.toBeNull();
-    ws.send(
-      JSON.stringify({
-        type: "cf_agent_chat_request_cancel",
-        id: continuationId
-      })
-    );
-    await handled(agent, "cf_agent_chat_request_cancel");
-    expect(await agent.pendingContinuationRequestIdForTest()).toBeNull();
-
-    const done = siblingContinues ? waitForDone(ws, 15000) : null;
-    ws.send(result("tc-b", siblingContinues));
-    await handled(agent, MSG_TOOL_RESULT, 2);
-    await done;
-    await settled(agent);
-    const turns = await agent.continuationTurnCountForTest();
-    await closeWS(ws);
-    return turns;
-  }
-
   /**
    * The same through public steps only: two client tool calls wait, the
    * first answer asks to continue (its continuation waits on the sibling),

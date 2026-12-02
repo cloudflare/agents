@@ -4,10 +4,9 @@ import { getAgentByName } from "agents";
 import { subscribe } from "agents/observability";
 import type { UIMessage } from "ai";
 import { z } from "zod";
-import { action, Think } from "../think";
+import { action } from "../think";
 
 const MSG_CHAT_RESPONSE = "cf_agent_use_chat_response";
-const MSG_TOOL_RESULT = "cf_agent_tool_result";
 
 async function freshPauseAgent(name: string) {
   return getAgentByName(env.ThinkToolsTestAgent, name);

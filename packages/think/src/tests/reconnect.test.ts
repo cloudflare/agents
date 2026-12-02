@@ -8,7 +8,6 @@ import { env, exports } from "cloudflare:workers";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getAgentByName, getSubAgentByName } from "agents";
 import { ThinkProgrammaticTestAgent } from "./agents/think-session";
-import { Think } from "../think";
 import type { UIMessage } from "ai";
 
 const CHAT_REQUEST = "cf_agent_use_chat_request";

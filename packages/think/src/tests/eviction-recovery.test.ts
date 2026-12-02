@@ -7,73 +7,8 @@
  */
 import type { UIMessage } from "ai";
 import { env, exports } from "cloudflare:workers";
-import { evictDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
-import type { ThinkRecoveryTestAgent } from "./agents/think-session";
-
-async function recoveryAgent(name: string) {
-  return getAgentByName(
-    env.ThinkRecoveryTestAgent as unknown as DurableObjectNamespace<ThinkRecoveryTestAgent>,
-    name
-  );
-}
-
-async function waitFor(
-  condition: () => Promise<boolean>,
-  timeoutMs = 3000
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await condition())) {
-    if (Date.now() >= deadline) {
-      throw new Error(`condition not met within ${timeoutMs}ms`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-}
-
-async function seedInterruptedContinueTurn(
-  agent: Awaited<ReturnType<typeof recoveryAgent>>
-): Promise<void> {
-  const requestId = "req-forced-eviction";
-  const userId = "user-forced-eviction";
-  const assistantId = "assistant-forced-eviction";
-
-  await agent.persistTestMessage({
-    id: userId,
-    role: "user",
-    parts: [{ type: "text", text: "answer this" }]
-  });
-  await agent.persistTestMessage({
-    id: assistantId,
-    role: "assistant",
-    parts: [{ type: "text", text: "Partial answer" }]
-  });
-  await agent.insertInterruptedStream(`stream-${requestId}`, requestId, [
-    {
-      body: JSON.stringify({ type: "start", messageId: assistantId }),
-      index: 0
-    },
-    { body: JSON.stringify({ type: "text-start" }), index: 1 },
-    {
-      body: JSON.stringify({ type: "text-delta", delta: "Partial answer" }),
-      index: 2
-    }
-  ]);
-  await agent.insertInterruptedFiber(`__cf_internal_chat_turn:${requestId}`, {
-    __cfThinkChatFiberSnapshot: {
-      kind: "think-chat-turn",
-      version: 1,
-      requestId,
-      continuation: false,
-      latestMessageId: assistantId,
-      latestMessageRole: "assistant",
-      latestUserMessageId: userId,
-      startedAt: Date.now()
-    },
-    user: null
-  });
-}
 
 describe("Think chat recovery after forced Durable Object eviction", () => {
   it("after the isolate is lost mid-reply, the next start continues the reply once, from what was stored", async () => {

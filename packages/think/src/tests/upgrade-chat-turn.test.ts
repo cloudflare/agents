@@ -2,7 +2,6 @@ import { env, exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { getAgentByName, getSubAgentByName } from "agents";
 import { ThinkUpgradeChatTurnAgent } from "./agents/upgrade-chat-turn";
-import { Think } from "../think";
 
 /**
  * Upgrade test for a released row (H11): a chat turn think@0.24.0 was

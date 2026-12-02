@@ -3,16 +3,6 @@ import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
 
-async function freshPauseAgent(name: string) {
-  return getAgentByName(env.ThinkToolsTestAgent, name);
-}
-
-type PausedOutput = {
-  status?: string;
-  executionId?: string;
-  action?: string;
-};
-
 /**
  * The same through public steps, on both Thinks: a durable-pause call is
  * parked by a real turn, then a separate turn is cut off by a real reset,

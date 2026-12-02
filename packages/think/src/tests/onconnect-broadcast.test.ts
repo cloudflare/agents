@@ -69,49 +69,6 @@ function collectMessages(
   });
 }
 
-function waitForRequestFrameTypes(
-  ws: WebSocket,
-  requestId: string,
-  expectedTypes: ReadonlySet<string>,
-  timeout = 2000
-): Promise<string[]> {
-  return new Promise((resolve, reject) => {
-    const received: string[] = [];
-    const timer = setTimeout(() => {
-      ws.removeEventListener("message", onMessage);
-      reject(
-        new Error(
-          `Expected request frames never arrived; received ${JSON.stringify(received)}`
-        )
-      );
-    }, timeout);
-
-    const onMessage = (event: MessageEvent) => {
-      let frame: Record<string, unknown>;
-      try {
-        frame = JSON.parse(event.data as string) as Record<string, unknown>;
-      } catch {
-        return;
-      }
-      if (
-        frame.id !== requestId ||
-        typeof frame.type !== "string" ||
-        !expectedTypes.has(frame.type)
-      ) {
-        return;
-      }
-
-      received.push(frame.type);
-      if (received.length !== expectedTypes.size) return;
-      clearTimeout(timer);
-      ws.removeEventListener("message", onMessage);
-      resolve(received);
-    };
-
-    ws.addEventListener("message", onMessage);
-  });
-}
-
 function closeWS(ws: WebSocket): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, 200);

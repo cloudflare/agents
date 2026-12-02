@@ -1,8 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import type { ThinkTestAgent } from "./agents";
-import { Think } from "../think";
 
 /**
  * #1575 parity for Think: a client reconnecting after an in-band stream error
@@ -14,19 +12,6 @@ import { Think } from "../think";
  */
 
 type Frame = Record<string, unknown>;
-
-type ThinkReplayStub = {
-  replayTerminalOnAckCaptureForTest(
-    errorText: string
-  ): Promise<{ returned: boolean; frames: Frame[] }>;
-};
-
-async function freshAgent(name: string): Promise<ThinkReplayStub> {
-  return getAgentByName(
-    env.ThinkTestAgent as unknown as DurableObjectNamespace<ThinkTestAgent>,
-    name
-  ) as unknown as Promise<ThinkReplayStub>;
-}
 
 describe("Think errored stream replay (#1575), through a real turn", () => {
   const CHAT_RESPONSE = "cf_agent_use_chat_response";

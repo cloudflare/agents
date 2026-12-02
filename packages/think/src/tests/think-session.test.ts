@@ -4,7 +4,6 @@ import { getAgentByName } from "agents";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { UIMessage } from "ai";
 import { subscribe } from "agents/observability";
-import { Think } from "../think";
 import type {
   ThinkTestAgent,
   ThinkPropsTestAgent,
@@ -4807,10 +4806,7 @@ describe("Think — onChatRecovery", () => {
   // through these resets, though on a deployment it does both (verify,
   // RUNTIME-FACTS.md: main's class gives up after 2 resets, the tool's
   // result once, the streamed text kept; root and sub-agent).
-  it("keeps a server tool's settled result and the streamed text when the turn is given up after a reset (#1631)", async (ctx) => {
-    // Skipped here, not at collection, so the test is listed on both
-    // configs (a class-only row names it as its successor).
-
+  it("keeps a server tool's settled result and the streamed text when the turn is given up after a reset (#1631)", async () => {
     const room = `exhaust-settled-${crypto.randomUUID()}`;
     type Agent = {
       runServerToolThenAnswerSlowlyForTest(): Promise<void>;
@@ -5004,10 +5000,7 @@ describe("Think — onChatRecovery", () => {
   // harness-backed Think only: the Think class, and think@0.24.0, leave
   // the submission `running` for good here (the lead's ruling, 1 Dec: a
   // Think bug by its docs, which promise an interrupted submission an end).
-  it("ends a submission in an error when onChatRecovery throws an application error after a reset", async (ctx) => {
-    // Skipped here, not at collection, so the test is listed on both
-    // configs (a class-only row names it as its successor).
-
+  it("ends a submission in an error when onChatRecovery throws an application error after a reset", async () => {
     const room = `submission-recovery-throws-${crypto.randomUUID()}`;
     type Agent = {
       keepAcrossResetsForTest(options: {
@@ -5244,19 +5237,6 @@ describe("Think — async onChatResponse", () => {
 });
 
 describe("Think request context from an earlier release", () => {
-  async function legacyAgent(lastClientTools: string, lastBody: string) {
-    const name = crypto.randomUUID();
-    await (
-      await freshRecoveryAgent(name)
-    ).seedLegacyRequestContextForTest(lastClientTools, lastBody);
-    await (
-      await freshRecoveryAgent(name)
-    )
-      .resetIsolateForTest()
-      .catch(() => {});
-    return () => freshRecoveryAgent(name);
-  }
-
   /**
    * think@0.24.0's `lastClientTools` and an 8 MB `lastBody` in
    * `think_config` (over the row budget together), then a real restart
