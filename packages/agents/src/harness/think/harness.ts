@@ -4605,7 +4605,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // `beforeTurn` set for telemetry wins over the harness's own naming.
     const tracing = this.#options.tracing?.({
       session: turn.session,
-      operationId: turn.operationId
+      operationId: turn.operationId,
+      continuation: turn.placed.continues
     });
     const settings = config.callSettings as
       | {
