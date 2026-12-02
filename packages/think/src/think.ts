@@ -10,6 +10,7 @@ import {
   type NormalizedActionAuthorization
 } from "./actions";
 import { runLedgeredAction } from "./action-run";
+import { turnTraceOf } from "./turn-trace";
 import { truncatePausedExecutionOutput } from "./tools/execute";
 import {
   Agent,
@@ -1441,7 +1442,7 @@ export class Think<
         agentId: this.name,
         conversationId: this.ctx.id.toString(),
         ...(call !== undefined && {
-          turn: {
+          turn: turnTraceOf({
             requestId: call.operationId,
             // What admitted the turn, as its hooks are told.
             trigger:
@@ -1449,14 +1450,13 @@ export class Think<
               (this.#webRequests.has(call.operationId)
                 ? "ws-chat"
                 : "programmatic"),
-            admission: "queue",
             ...(this.#turnChannel?.operationId === call.operationId &&
               this.#turnChannel.channelId !== undefined && {
                 channel: this.#turnChannel.channelId
               }),
             continuation: call.continuation,
             generation: this.#clears
-          }
+          })
         }),
         storeMessages: this.storeMessages,
         storeTools: this.storeTools
