@@ -25,11 +25,12 @@ export interface DeepgramSTTOptions {
   /** Endpointing silence duration in ms. @default 300 */
   endpointingMs?: number;
   /**
-   * Silence (in ms, minimum 1000) after the last finalized word before
-   * Deepgram sends an `UtteranceEnd` message. Finalized words still buffered
-   * when it arrives are flushed as an utterance, so lines that never receive
-   * `speech_final` are not merged into the next turn.
-   * @default 1000
+   * Gap in ms (whole number, 1000 to 5000) after the last finalized word
+   * before Deepgram sends an `UtteranceEnd` message. Finalized words still
+   * buffered when it arrives are flushed as an utterance, so lines that never
+   * receive `speech_final` are not merged into the next turn.
+   * @default The larger of 1000 and `endpointingMs`, so it never ends a turn
+   * before endpointing would. Not sent if that is above 5000.
    */
   utteranceEndMs?: number;
   /**
@@ -78,7 +79,7 @@ export class DeepgramSTT implements Transcriber {
   #punctuate: boolean;
   #fillerWords: boolean;
   #endpointingMs: number;
-  #utteranceEndMs: number;
+  #utteranceEndMs: number | undefined;
   #encoding: string;
   #sampleRate: number;
   #channels: number;
@@ -91,7 +92,10 @@ export class DeepgramSTT implements Transcriber {
     this.#punctuate = options.punctuate ?? true;
     this.#fillerWords = options.fillerWords ?? false;
     this.#endpointingMs = options.endpointingMs ?? 300;
-    this.#utteranceEndMs = options.utteranceEndMs ?? 1000;
+    const defaultUtteranceEndMs = Math.max(1000, this.#endpointingMs);
+    this.#utteranceEndMs =
+      options.utteranceEndMs ??
+      (defaultUtteranceEndMs <= 5000 ? defaultUtteranceEndMs : undefined);
     this.#encoding = options.encoding ?? "linear16";
     this.#sampleRate = options.sampleRate ?? 16000;
     this.#channels = options.channels ?? 1;
@@ -109,9 +113,11 @@ export class DeepgramSTT implements Transcriber {
       smart_format: String(this.#smartFormat),
       filler_words: String(this.#fillerWords),
       vad_events: "true",
-      endpointing: String(this.#endpointingMs),
-      utterance_end_ms: String(this.#utteranceEndMs)
+      endpointing: String(this.#endpointingMs)
     });
+    if (this.#utteranceEndMs !== undefined) {
+      params.set("utterance_end_ms", String(this.#utteranceEndMs));
+    }
 
     const url = `${DEEPGRAM_WS_URL}?${params}`;
     return new DeepgramSession(url, this.#apiKey, options);
