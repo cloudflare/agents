@@ -20,10 +20,6 @@ import { isPlatformFailure, tryN } from "../retries";
 import type { TaskJson } from "../tasks";
 import { MAX_SERIALIZED_BYTES } from "../tasks/serialization";
 import type { TaskStep } from "../tasks/types";
-import type {
-  ChatRecoveryAttemptInput,
-  ChatRecoveryScheduleCallback
-} from "./recovery-engine";
 
 /** Reserved Task definition shared by the chat hosts. */
 export const CHAT_RECOVERY_TASK_NAME = "__cf_internal_chat_recovery";
@@ -267,3 +263,50 @@ export function currentRunAttempt():
   | undefined {
   return runAttempt.getStore();
 }
+
+/** The scheduled-callback entrypoints a recovery schedule can target. */
+export type ChatRecoveryScheduleCallback =
+  | "_chatRecoveryContinue"
+  | "_chatRecoveryRetry";
+
+/**
+ * Why a recovery callback is being scheduled. The idempotency of the
+ * underlying Task run's `idempotencyKey` depends ONLY on this:
+ *
+ * - `"initial"` — the first schedule of a continuation/retry when an interrupted
+ *   turn is detected on wake. A deploy rollout drops/reconnects the socket
+ *   several times, re-triggering detection; idempotent scheduling (dedup on
+ *   callback + payload) collapses that storm into a single enqueued continuation
+ *   instead of N duplicates.
+ *
+ * - `"stable_timeout_retry"` — a reschedule issued from INSIDE the currently-
+ *   executing recovery attempt (a continuation that timed out waiting for
+ *   stable state). That attempt's run
+ *   settles only AFTER the callback returns, so an idempotent reschedule would
+ *   dedup onto the doomed attempt and settle with it — the retry would never
+ *   fire. A fresh (non-idempotent) delayed attempt survives.
+ *
+ * - `"chained_retry"` — the next attempt, scheduled from inside an executing
+ *   recovery attempt that was interrupted again. Non-idempotent for the same
+ *   reason as `"stable_timeout_retry"`.
+ */
+export type ChatRecoveryScheduleReason =
+  | "initial"
+  | "stable_timeout_retry"
+  | "chained_retry"
+  | "redefer";
+
+/** The schedule of an incident whose turn has returned. */
+export type ChatRecoveryEndedTurn = { incidentId: string; delivery: number };
+
+/**
+ * One scheduled recovery attempt: the host callback, its payload, and how
+ * long to wait first.
+ *
+ * @internal
+ */
+export type ChatRecoveryAttemptInput = {
+  readonly callback: ChatRecoveryScheduleCallback;
+  readonly data: Record<string, unknown>;
+  readonly delaySeconds: number;
+};

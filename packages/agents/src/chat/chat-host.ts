@@ -32,7 +32,7 @@ import type {
 import {
   chatRecoveryBackoffSeconds,
   retryAfterSeconds
-} from "./recovery-engine";
+} from "./recovery-backoff";
 import {
   evaluateChatRecoveryIncident,
   resolveChatRecoveryConfig
@@ -50,7 +50,7 @@ import {
   stripTrailingReasoning
 } from "./repair-transcript";
 import { settleInterruptedPart } from "./message-builder";
-import { transcriptEndsInAnswer } from "./continuation-turn";
+import { transcriptEndsInAnswer } from "./before-turn";
 import { TaskCancellation } from "../tasks/replay";
 import { frameText } from "./chat-frames";
 import { ChatStreamStalledError } from "./stall-watchdog";

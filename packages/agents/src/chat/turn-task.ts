@@ -12,16 +12,14 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { NormalizedMessageConcurrency } from "./lifecycle";
 import { isPlatformFailure } from "../retries";
 import type { TaskJson, TaskStep } from "../tasks";
 import { isTaskSuspension } from "../tasks/replay";
 import { TaskSettlement } from "../tasks/settlement";
 import type { TaskCheckpoint } from "../tasks/types";
-import type { ChatAdmissionInput, ChatAdmissionRecord } from "./admissions";
-import type {
-  ChatRecoveryAttemptInput,
-  ChatRecoveryEndedTurn
-} from "./recovery-engine";
+import type { ChatRecoveryEndedTurn } from "./recovery-task";
+import type { ChatRecoveryAttemptInput } from "./recovery-task";
 import {
   journalableAttempt,
   runChatRecoveryAttempt,
@@ -786,4 +784,54 @@ function keepStash(step: TaskStep, data: unknown): void {
   } catch (error) {
     console.warn("[chat] turn stash data not kept:", error);
   }
+}
+
+/** One accepted request that has no turn with a fiber yet. */
+export interface ChatAdmissionRecord {
+  requestId: string;
+  /** Admission order. */
+  seq: number;
+  /** The ids of {@link messages}. */
+  messageIds: string[];
+  /**
+   * The user messages the request holds until its turn starts, as the
+   * client sent them. They join the transcript at the front of the queue.
+   */
+  messages: HeldChatMessage[];
+  /**
+   * The latest user message a tab showed when the request was accepted,
+   * stored or waiting. A replay checks that no user message nothing waits
+   * on came after it.
+   */
+  afterUserId: string | null;
+  /**
+   * The `messageConcurrency` strategy the request arrived under while other
+   * turns were queued; `null` when none were.
+   */
+  strategy: NormalizedMessageConcurrency | null;
+  /** What the host needs to run the request again. JSON. */
+  payload: unknown;
+  /** A stop by the request id landed while it had no fiber. */
+  stopped: boolean;
+  createdAt: number;
+}
+
+/** What a client request's run holds until its turn starts. JSON. */
+export interface ChatAdmissionInput {
+  /**
+   * Admission order: increasing across the requests of one object (runs
+   * accepted in the same millisecond list in no set order).
+   */
+  order?: number;
+  messages: HeldChatMessage[];
+  afterUserId: string | null;
+  /** The strategy it overlapped other turns under, when it did. */
+  strategy?: NormalizedMessageConcurrency;
+  payload: unknown;
+}
+
+/** A message a request holds until its turn starts. JSON. */
+export interface HeldChatMessage {
+  id: string;
+  role: string;
 }
