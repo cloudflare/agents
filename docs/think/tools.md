@@ -590,3 +590,5 @@ Extensions installed under Think 0.24 load as before; their source, manifest and
   // After: nothing. Declare the block in the extension's manifest
   // (`context`, as above) and Think registers it when the extension loads.
   ```
+
+  The provider also supplied the block's content. That moves into the extension: it writes the block with `host.setContext()`, which needs the `context.write` permission, as described above.
