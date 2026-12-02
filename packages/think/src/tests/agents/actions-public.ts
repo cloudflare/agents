@@ -22,6 +22,7 @@ import type {
 
 const COUNT_KEY = "test:charged";
 const HOLD_ALWAYS_KEY = "test:hold-every-run";
+const ACTIONS_OFFERED_FOR_KEY = "test:actions-offered-for";
 const LEASE_KEY = "test:retry-lease-ms";
 const HYDRATION_KEY = "test:hydration-budget";
 const GRANT_KEY = "test:grant";
@@ -461,7 +462,22 @@ export class ThinkActionsAgent extends Think {
     this.ctx.storage.kv.put(LEASE_KEY, ms);
   }
 
+  #actionReads = 0;
+
+  /**
+   * From now on the app offers its actions for the next `reads` reads of
+   * `getActions()` and no longer after that.
+   */
+  offerActionsForReadsForTest(reads: number): void {
+    this.#actionReads = 0;
+    this.ctx.storage.kv.put(ACTIONS_OFFERED_FOR_KEY, reads);
+  }
+
   override getActions(): Record<string, Action> {
+    const offeredFor = this.ctx.storage.kv.get<number>(ACTIONS_OFFERED_FOR_KEY);
+    if (offeredFor !== undefined && this.#actionReads++ >= offeredFor) {
+      return {};
+    }
     const run = async ({ amount }: { amount: number }) => {
       // Held before the side effect: once (this isolate), or on every run.
       if (this.#hold === "before" || this.ctx.storage.kv.get(HOLD_ALWAYS_KEY)) {

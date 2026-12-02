@@ -7,6 +7,7 @@ import type { PendingApproval } from "../think";
 import { ThinkActionsAgent } from "./agents/actions-public";
 
 type ActionsStub = {
+  offerActionsForReadsForTest(reads: number): Promise<void>;
   assistantMessagesForTest(): Promise<number>;
   say(text: string): Promise<void>;
   askForTelemetryForTest(
@@ -140,6 +141,39 @@ describe("Think: actions that need a human, through its turns", () => {
       status: "error"
     });
     expect(await think.charged()).toBe(1);
+  });
+
+  it("refuses an approval for an action the app no longer offers when the approval is taken: nothing runs and the approval is consumed", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    // The app stops offering its actions before the approval arrives.
+    await think.offerActionsForReadsForTest(0);
+
+    expect(await think.approveExecution(pending.executionId)).toMatchObject({
+      status: "error",
+      action: "pauseCharge",
+      error: expect.stringMatching(
+        /no longer registered.*The approval was consumed/
+      )
+    });
+    expect(await think.charged()).toBe(0);
+    expect(await think.pendingApprovals()).toEqual([]);
+  });
+
+  it("runs an approved action the app offered when the approval was taken, though it stops offering it before the action runs", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    // Offered for the one read the approval's check makes, and not after:
+    // the check is when the approval is taken.
+    await think.offerActionsForReadsForTest(1);
+
+    expect(await think.approveExecution(pending.executionId)).toEqual({
+      charged: 5
+    });
+    expect(await think.charged()).toBe(1);
+    expect(await think.pendingApprovals()).toEqual([]);
   });
 
   it("runs nothing for a parked durable-pause call that is rejected, and leaves nothing pending", async () => {
