@@ -4689,6 +4689,75 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("the tab that answered is told its continuation's end once when its acknowledgement of the offer comes after that end", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: []
+      } as never);
+      await session.appendMessage({
+        id: "a1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-ask",
+            toolCallId: "c1",
+            state: "input-available",
+            input: {}
+          }
+        ]
+      } as never);
+      (instance.host as { respond: typeof instance.host.respond }).respond =
+        async () =>
+          new ReadableStream<UIMessageChunk>({
+            start(controller) {
+              controller.enqueue({ type: "text-start", id: "t2" });
+              controller.enqueue({ type: "text-delta", id: "t2", delta: "A" });
+              controller.enqueue({ type: "text-end", id: "t2" });
+              controller.enqueue({ type: "finish" });
+              controller.close();
+            }
+          });
+      const sent: Array<Record<string, unknown>> = [];
+      const answering = recordingTab("tab-a", sent);
+      instance.tabs.push(answering);
+      const done = instance.nextResult();
+      await answerTool(
+        instance.deps,
+        instance.lane,
+        { kind: "result", toolCallId: "c1", output: {} },
+        { autoContinue: true, connection: answering }
+      );
+      await done;
+      // The tab was offered the continuation and got it live, its end
+      // included. Its acknowledgement arrives after that end (a tab's
+      // round trip is longer than a short turn).
+      const offer = sent.find(
+        (frame) => frame.type === "cf_agent_stream_resuming"
+      );
+      expect(offer).toBeDefined();
+      const ends = () =>
+        sent.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === offer?.id &&
+            frame.done === true
+        );
+      expect(ends()).toHaveLength(1);
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        answering,
+        JSON.stringify({ type: "cf_agent_stream_resume_ack", id: offer?.id })
+      );
+      expect(ends()).toHaveLength(1);
+    });
+  });
+
   it("the tab that answered gets its continuation's chunks once, however late its ack comes", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
