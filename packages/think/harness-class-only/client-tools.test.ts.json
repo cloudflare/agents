@@ -382,5 +382,14 @@
       "file": "client-tools.test.ts",
       "test": "resume coordination during pending continuation > tells a tab that answers a tool call and asks to resume in the same breath to wait for the continuation, never that nothing streams"
     }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — the continuation turn > a stop for a continuation parked on a sibling drops it: the sibling's result alone does not continue",
+    "reason": "stops the parked continuation by the request id it reads from the class's private turn state; on the harness-backed Think a parked continuation has no request id until it starts, and a tab never has one to send. The successor stops it the way a tab does (a stop for the continuation, by `continuation: true`) and asserts the same: the sibling's answer alone starts no continuation turn",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the continuation turn > a tab's stop drops a continuation waiting on a sibling: the sibling's answer alone does not continue"
+    }
   }
 ]
