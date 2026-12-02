@@ -97,6 +97,15 @@ describe("planInterruptedTurn", () => {
     });
   });
 
+  it("answers the latest question when a new turn left no reply and later questions were stored after its own (F33)", () => {
+    // A release stored every queued message at once and kept its queue in
+    // memory: after an upgrade the cut-off turn's question is not the
+    // latest, and nothing else will answer the ones after it.
+    expect(
+      planInterruptedTurn({ snapshot: newTurn }, {}, { id: "u5", role: "user" })
+    ).toEqual({ action: "retry", questionId: "u5" });
+  });
+
   it("skips when a newer question is the latest message", () => {
     expect(
       planInterruptedTurn(

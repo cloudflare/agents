@@ -200,8 +200,7 @@ export const CHAT_RECOVERY_INCIDENT_KEY_PREFIX = "cf:chat-recovery:incident:";
  * isolate, to seed the derived marker so it never reads lower than the
  * high-water mark an incident recorded before the upgrade. The chat hosts
  * no longer write it (earlier versions mirrored the derived marker's
- * durable part into it); `bumpChatRecoveryProgress` is for hosts that keep
- * the counter themselves.
+ * durable part into it).
  */
 export const CHAT_RECOVERY_PROGRESS_KEY = "cf:chat-recovery:progress";
 /**

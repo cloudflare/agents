@@ -74,8 +74,8 @@ export interface ChatRecoveryCodec {
    * token, but a long single segment that produces only deltas (no new
    * milestone) must still register forward progress across repeated crashes, or
    * its no-progress window can false-fire while content is genuinely streaming.
-   * Hosts credit these through a time throttle (see {@link
-   * shouldCreditStreamProgress}). Disjoint from {@link isProgressChunk}; a
+   * Hosts credit these through a time throttle. Disjoint from
+   * {@link isProgressChunk}; a
    * `undefined` type is never streaming content.
    */
   isStreamingContentChunk(type: string | undefined): boolean;

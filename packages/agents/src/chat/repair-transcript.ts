@@ -218,7 +218,7 @@ export interface RepairInterruptedToolPartsResult {
    * Ids of the assistant messages in `messages` that hold nothing
    * ({@link replyIsEmpty}), whether this repair emptied them or they were
    * stored that way. `messages` still lists them, in place. A caller that
-   * stores the result removes them ({@link persistRepairedTranscript}).
+   * stores the result removes them.
    */
   emptyReplyIds: string[];
 }

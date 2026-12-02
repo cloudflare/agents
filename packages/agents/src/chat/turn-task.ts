@@ -538,8 +538,8 @@ type LaneAttempt = {
 /**
  * The release of a held lane, by the id of the run that runs the attempt
  * the lane is held for: the run of a recovered turn that was cut off again
- * and keeps its next attempt, or the run of a replacement attempt
- * ({@link holdLaneForReplacement}). Removed when that attempt ends;
+ * and keeps its next attempt, or the run of a replacement attempt.
+ * Removed when that attempt ends;
  * a reset loses it with the park it holds, which the turn's run then
  * recovers as an earlier isolate's ({@link ChatTurnTaskHooks.laneHeldForRecovery}).
  */
@@ -579,9 +579,8 @@ export function runAppStart<T>(fn: () => Promise<T>): Promise<T> {
 const laneAttempt = new AsyncLocalStorage<LaneAttempt>();
 
 /**
- * Run `fn` as a lane run's recovery attempt ({@link inLaneRecoveryAttempt}).
- * @returns The recovered reply it handed off ({@link holdLaneForReply}),
- * which the lane waits for.
+ * Run `fn` as a lane run's recovery attempt.
+ * @returns The recovered reply it handed off, which the lane waits for.
  */
 export async function runHoldingLane(
   fn: () => Promise<void>

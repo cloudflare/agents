@@ -31,7 +31,7 @@ describe("AISDKRecoveryCodec.isProgressChunk", () => {
 
   // Deltas/ends and lifecycle frames are NOT milestones. Deltas (`text-delta`,
   // `reasoning-delta`) DO credit progress, but through the time throttle (see
-  // `isStreamingContentChunk` / `shouldCreditStreamProgress`) so a milestone
+  // `isStreamingContentChunk`) so a milestone
   // bump is never per-token; ends and lifecycle frames carry no produced
   // content and never credit.
   const NON_PROGRESS_TYPES = [

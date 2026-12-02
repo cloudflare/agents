@@ -4,9 +4,8 @@
  *
  * Both hosts used to classify the turn and dispatch its recovery with their
  * own copies of these rules. They are pure here: the engine reads the
- * evidence, calls {@link interruptedTurnKind} before it opens the incident
- * and {@link planInterruptedTurn} after it stored what the turn streamed, and
- * schedules what the plan says.
+ * evidence, calls {@link planInterruptedTurn} after it stored what the turn
+ * streamed, and schedules what the plan says.
  *
  * @internal Sibling-package support for AI Chat and Think.
  */

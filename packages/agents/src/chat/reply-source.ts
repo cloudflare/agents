@@ -1,7 +1,6 @@
 /**
  * What the reply pump reads: a model's reply as UI message chunks.
  *
- * `Think` hands over an AI SDK result ({@link uiMessageStreamSource}).
  * `AIChatAgent` hands over the `Response` its `onChatMessage` returned
  * ({@link responseSource}): an AI SDK UI message stream (server-sent events),
  * or plain text, which becomes one text part.
