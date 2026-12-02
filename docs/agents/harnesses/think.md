@@ -295,7 +295,7 @@ Think has these and `ThinkHarness`, used directly, does not. Think builds them o
 
 Think sets these through options of the harness that are internal for now, so the two differ when you use `ThinkHarness` yourself:
 
-| Behaviour                                      | Think                                                   | ThinkHarness used directly                           |
-| ---------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------- |
-| The model reports that the context is too long | Does nothing unless you set `contextOverflow`           | Compacts the session and calls the model again, once |
-| Older messages in a long turn                  | Sent truncated, re-cut every `truncationStep` (8) steps | Sent whole                                           |
+| Behaviour                                      | Think                                                   | ThinkHarness used directly                                                                                                                                                                |
+| ---------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The model reports that the context is too long | Does nothing unless you set `contextOverflow`           | When `classifyError` returns `context-overflow` (`classifyContextOverflow` does), compacts the session and calls the model again, once. Without a classifier the turn ends with the error |
+| Older messages in a long turn                  | Sent truncated, re-cut every `truncationStep` (8) steps | Sent whole                                                                                                                                                                                |
