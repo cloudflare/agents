@@ -11420,11 +11420,6 @@ export class ThinkToolsTestAgent extends Think {
     this._durablePauseTwoCalls = options?.twoCalls ?? false;
   }
 
-  /** Whether this is the harness-backed Think. */
-  async harnessBackedForTest(): Promise<boolean> {
-    return isHarnessBackedForTest(this);
-  }
-
   async parkingReplyHeldForTest(): Promise<boolean> {
     return this._pendingReplyHeld;
   }
