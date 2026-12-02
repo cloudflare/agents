@@ -580,15 +580,13 @@ Extensions installed under Think 0.24 load as before; their source, manifest and
   // After: nothing. Think runs the extension's beforeTurn hook itself.
   ```
 
-- `createBridgeProvider`, `ExtensionContextBridge` and `ExtensionWritableBridge` are no longer exported from `@cloudflare/think/extensions`. Think registers an extension's context blocks itself. If your code built a context provider over a Worker with them, write the provider directly:
+- `createBridgeProvider`, `ExtensionContextBridge` and `ExtensionWritableBridge` are no longer exported from `@cloudflare/think/extensions`. Think registers an extension's context blocks itself, and the extension's Worker no longer has a method to read a block through. If your code built a context provider over an extension with them, delete it:
 
   ```typescript
   // Before (Think 0.24)
   import { createBridgeProvider } from "@cloudflare/think/extensions";
   const provider = createBridgeProvider("notes", "readonly", entrypoint);
 
-  // After
-  const provider = {
-    get: () => entrypoint.contextGet("notes")
-  };
+  // After: nothing. Declare the block in the extension's manifest
+  // (`context`, as above) and Think registers it when the extension loads.
   ```
