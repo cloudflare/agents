@@ -252,6 +252,8 @@ const RECONCILE_LOOKBACK = 10_001;
 const SESSION_KEY = "think-harness:session";
 /** The session value holding the client tools its client last declared. */
 const CLIENT_TOOLS_KEY = "think-harness:client-tools";
+/** A rerun tool call's last look at its turn's progress credit, by call. */
+const CREDIT_SEEN_KEY = "tool-credit:";
 /** Open operations carried forward from the harness store at a time. */
 const CARRY_BATCH = 50;
 /** The checkpoint key a placed operation's progress is kept under. */
@@ -2381,6 +2383,41 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     if ((kept ?? "[]") !== declared) {
       await handle.internal_setConfig(CLIENT_TOOLS_KEY, declared);
     }
+  }
+
+  /**
+   * How many times in a row a rerun tool call was cut off with no progress
+   * credited to its turn in between, counting up to this attempt. A host
+   * credits the turn while a sub-agent the call waits on streams (the
+   * run's `chat.progressCredit`). A credit since the last cut-off starts
+   * the count again, as Think's attempt cap does on forward progress. What
+   * was credited before the first cut-off is where the count starts from,
+   * not progress: as on Think, only growth between recoveries counts.
+   */
+  #cutOffWithoutProgress(
+    run: TaskStep,
+    toolCallId: string,
+    attempt: number
+  ): number {
+    const credit = (
+      this.#tasks.peek(run.id)?.metadata?.chat as
+        | { progressCredit?: unknown }
+        | undefined
+    )?.progressCredit;
+    const now = typeof credit === "number" ? credit : 0;
+    const key = `${CREDIT_SEEN_KEY}${toolCallId}`;
+    const seen = run.checkpoint.get<{ credit: number; attempt: number }>(key);
+    if (!seen) {
+      run.checkpoint.set(key, { credit: now, attempt: 0 });
+      return attempt - 1;
+    }
+    if (now > seen.credit) {
+      // Progress since the last cut-off: the attempts before this one are
+      // not counted against the call.
+      run.checkpoint.set(key, { credit: now, attempt: attempt - 1 });
+      return 0;
+    }
+    return attempt - 1 - seen.attempt;
   }
 
   /** The host the shared chat dispatch runs for, once it has (H2c). */
@@ -5016,7 +5053,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               // Started before with no result recorded: a reset cut it off.
               if (
                 attempt > 1 &&
-                (toolRecovery(tool) === "report" || attempt - 1 >= maxAttempts)
+                (toolRecovery(tool) === "report" ||
+                  this.#cutOffWithoutProgress(turn.run, toolCallId, attempt) >=
+                    maxAttempts)
               ) {
                 return {
                   ...keptInput(input, part.input),

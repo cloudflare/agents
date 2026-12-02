@@ -41,7 +41,9 @@ import {
   runningChatTurn,
   truncateOlderMessages,
   truncateOlderToolResults,
-  truncationKeepRecent
+  truncationKeepRecent,
+  AgentToolStreamProgressThrottle,
+  progressCreditOf
 } from "agents/chat";
 import { partialHasSettledToolResults } from "agents/chat";
 import type {
@@ -6066,6 +6068,36 @@ export class Think<
    * schedule the recovery itself.
    */
   readonly #recoveryAttempts = new Set<string>();
+
+  /** Reset per isolate: the first forwarded chunk after a restart credits. */
+  readonly #childProgress = new AgentToolStreamProgressThrottle();
+
+  /**
+   * As on Think (N9): forwarding a sub-agent's chunks is progress for the
+   * turn that waits on it. The child's output goes to the tabs, not into
+   * this turn's stream, so the turn is credited on its run (the credit the
+   * chat turn's recovery budget reads), at most once per throttle window.
+   * A silent child credits nothing, and its parent is still given up.
+   */
+  protected override async _onAgentToolStreamProgress(): Promise<void> {
+    if (!this.#childProgress.shouldCredit(Date.now())) return;
+    // The turn that runs now: after a reset it reruns its tool before any
+    // model call, so it is read from the harness, not from this object.
+    const session = this.harness.session().id;
+    const operationId = (await this.harness.session().pending()).find(
+      (operation) => operation.status === "running"
+    )?.operationId;
+    if (operationId === undefined) return;
+    // A turn the dispatch started is named by its request; another by its
+    // session too.
+    const runId = this.tasks.peek(operationId)
+      ? operationId
+      : JSON.stringify([session, operationId]);
+    const deps = this.harness.chatDeps(session, this.#chatHostDeps());
+    this.tasks.patchMetadata(runId, "chat", {
+      progressCredit: progressCreditOf(deps, runId) + 1
+    });
+  }
 
   /** Clear the recovering status of an operation that ended (#1620). */
   async #endRecovering(
