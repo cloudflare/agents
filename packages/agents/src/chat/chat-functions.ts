@@ -1033,6 +1033,8 @@ export async function resumeChat(
   }
   // Nothing streams, waits or ended for it: the chat is idle, the only
   // answer by which a tab lets go of a turn it still shows (#1914).
+  // The other requests it named are still told how they ended.
+  if (ended && ended.outcome !== "recovering") endOthers(ended.requestId);
   sendIfOpen(
     connection,
     JSON.stringify({
