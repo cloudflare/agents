@@ -18,6 +18,12 @@ import { env, exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { getAgentByName } from "agents";
 import type { UIMessage } from "ai";
+import { Think } from "../think";
+
+/** Whether this run is the class Think (not the harness-backed one). */
+const classThink = !String(
+  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
+).includes("not supported by the harness-backed Think");
 
 const MSG_CHAT_REQUEST = "cf_agent_use_chat_request";
 const MSG_CHAT_RESPONSE = "cf_agent_use_chat_response";
@@ -207,6 +213,70 @@ describe("Think — server-authored assistant-message metadata", () => {
             continued: true,
             source: "server"
           });
+        },
+        { timeout: 8000, interval: 25 }
+      );
+
+      ws.close(1000);
+    }
+  );
+
+  // One reply is one assistant message: the continuation an approval
+  // starts extends the reply that asked. The class Think stores it as a
+  // second message (the test above); this is the same turn on the
+  // harness-backed Think.
+  it.skipIf(classThink)(
+    "resolves the writer again for a continuation turn, and its metadata joins the reply's",
+    { timeout: 20_000 },
+    async () => {
+      const room = crypto.randomUUID();
+      const agent = await getAgentByName(env.ThinkClientToolsAgent, room);
+      await agent.setMessageMetadataMode(true);
+      await agent.setServerApprovalToolMode(true);
+      const ws = await connectWS(room);
+
+      await runTurn(ws, "update my trigger");
+      const first = await waitForAssistant(agent);
+      expect(first.metadata).toEqual({
+        createdAt: 1_700_000_000_000,
+        scope: "turn",
+        source: "server"
+      });
+
+      const continuationDone = new Promise<void>((resolve) => {
+        const handler = (e: MessageEvent) => {
+          const msg = JSON.parse(e.data as string) as Record<string, unknown>;
+          if (msg.type === MSG_CHAT_RESPONSE && msg.done === true) {
+            ws.removeEventListener("message", handler);
+            resolve();
+          }
+        };
+        ws.addEventListener("message", handler);
+      });
+      ws.send(
+        JSON.stringify({
+          type: MSG_TOOL_APPROVAL,
+          toolCallId: "tc-server-approval-1",
+          approved: true,
+          autoContinue: true
+        })
+      );
+      await continuationDone;
+
+      await vi.waitFor(
+        async () => {
+          const messages = (await agent.getMessages()) as UIMessage[];
+          const assistants = messages.filter((m) => m.role === "assistant");
+          // The same message, with what the writer returned for the
+          // continuation added to what it returned for the turn.
+          expect(assistants.map((m) => m.id)).toEqual([first.id]);
+          expect(assistants[0].metadata).toEqual({
+            createdAt: 1_700_000_000_000,
+            scope: "turn",
+            source: "server",
+            continued: true
+          });
+          expect(assistants[0].parts.some((p) => p.type === "text")).toBe(true);
         },
         { timeout: 8000, interval: 25 }
       );

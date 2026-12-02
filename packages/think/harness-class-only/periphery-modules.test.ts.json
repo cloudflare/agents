@@ -22,5 +22,11 @@
     "test": "ThinkConfigStore > keeps a think_config value over the legacy one",
     "reason": "Pins ThinkConfigStore's lift of the legacy assistant_config rows through Think's private _cfConfig and _migrateLegacyConfigToThinkTable. What an app sees of the lift, that a released row is read at start, is 'lifts legacy rows at startup, before any config read' (unmarked, both configs); the store's own lift is also run on a minimal Durable Object ('ThinkConfigStore on its own Durable Object').",
     "mechanicsOnly": true
+  },
+  {
+    "file": "periphery-modules.test.ts",
+    "test": "unexecuted tool record > replaces a stored client-tool list with an empty one",
+    "reason": "seeds and reads the class's own config row (`unexecutedTools`, through `seedThinkConfigRowForTest` / `thinkConfigRowForTest`); the harness-backed Think keeps no such row: which calls are the client's is on the calls themselves",
+    "mechanicsOnly": true
   }
 ]

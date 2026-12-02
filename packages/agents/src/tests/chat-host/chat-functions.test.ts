@@ -3767,6 +3767,194 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("a tool answer's continuation is stored in the message its chunks named: what streamed is what is stored", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: []
+      } as never);
+      await session.appendMessage({
+        id: "a1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-locate",
+            toolCallId: "c1",
+            state: "input-available",
+            input: {}
+          }
+        ]
+      } as never);
+      // A tab that only watches is sent the continuation's frames live.
+      const frames: Array<Record<string, unknown>> = [];
+      instance.tabs.push(recordingTab("tab-watch", frames));
+      const done = instance.nextResult();
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        JSON.stringify({
+          type: "cf_agent_tool_result",
+          toolCallId: "c1",
+          toolName: "locate",
+          output: { at: "home" },
+          autoContinue: true
+        })
+      );
+      const result = await done;
+      const chunks = frames.filter(
+        (frame) =>
+          frame.type === "cf_agent_use_chat_response" &&
+          frame.id === result.requestId &&
+          frame.done !== true
+      );
+      expect(chunks.length).toBeGreaterThan(0);
+      // Every chunk names one message: the reply that asked.
+      expect(new Set(chunks.map((chunk) => chunk.messageId))).toEqual(
+        new Set(["a1"])
+      );
+      // And that is where it is stored: one assistant message, holding the
+      // answered call and every text the chunks streamed, in order.
+      const history = await session.getHistory();
+      expect(history.map((m) => [m.role, m.id])).toEqual([
+        ["user", "u1"],
+        ["assistant", "a1"]
+      ]);
+      const streamed = chunks
+        .map(
+          (chunk) =>
+            JSON.parse(chunk.body as string) as { type: string; delta?: string }
+        )
+        .filter((chunk) => chunk.type === "text-delta")
+        .map((chunk) => chunk.delta)
+        .join("");
+      expect(streamed.length).toBeGreaterThan(0);
+      const stored = (
+        history[1].parts as Array<{ type: string; text?: string }>
+      )
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("");
+      expect(stored).toBe(streamed);
+      expect(result.messageId).toBe("a1");
+    });
+  });
+
+  it("the tab that approves a tool gets the continuation live, chunk by chunk, and its acknowledgement of the offer replays nothing", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: []
+      } as never);
+      await session.appendMessage({
+        id: "a1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-wipe",
+            toolCallId: "c1",
+            state: "approval-requested",
+            input: {},
+            approval: { id: "ap-1" }
+          }
+        ]
+      } as never);
+      // The continuation streams one delta, then waits for the test.
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let streaming!: () => void;
+      const started = new Promise<void>((resolve) => (streaming = resolve));
+      const respond = instance.host.respond;
+      instance.host.respond = async () =>
+        new ReadableStream({
+          async start(controller) {
+            controller.enqueue({ type: "text-start", id: "t1" });
+            controller.enqueue({ type: "text-delta", id: "t1", delta: "Wi" });
+            await released;
+            controller.enqueue({ type: "text-delta", id: "t1", delta: "ped" });
+            controller.enqueue({ type: "text-end", id: "t1" });
+            controller.close();
+          }
+        });
+      const hooks = instance.host.hooks as {
+        transformChunk?: (chunk: { type: string }) => unknown;
+      };
+      hooks.transformChunk = (chunk) => {
+        if (chunk.type === "text-delta") streaming();
+        return chunk;
+      };
+      // The approving tab is a connected tab: it gets broadcasts too.
+      const sent: Array<Record<string, unknown>> = [];
+      const approving = recordingTab("tab-approve", sent);
+      instance.tabs.push(approving);
+      const done = instance.nextResult();
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        approving,
+        JSON.stringify({
+          type: "cf_agent_tool_approval",
+          toolCallId: "c1",
+          approved: true,
+          autoContinue: true
+        })
+      );
+      await started;
+      // It is told which stream its approval started, and gets that
+      // stream's chunks as they are sent: it was connected all along, so
+      // it is not held back for a replay.
+      const offer = sent.find(
+        (frame) => frame.type === "cf_agent_stream_resuming"
+      );
+      expect(offer).toBeDefined();
+      const chunksOf = () =>
+        sent
+          .filter(
+            (frame) =>
+              frame.type === "cf_agent_use_chat_response" &&
+              frame.id === offer?.id &&
+              frame.done !== true &&
+              typeof frame.body === "string" &&
+              frame.body.includes("text-delta")
+          )
+          .map((frame) => [
+            (JSON.parse(frame.body as string) as { delta: string }).delta,
+            frame.replay === true
+          ]);
+      expect(chunksOf()).toEqual([["Wi", false]]);
+      // Its acknowledgement of the offer replays nothing: it has had every
+      // frame, and a replay would show the text twice.
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        approving,
+        JSON.stringify({ type: "cf_agent_stream_resume_ack", id: offer?.id })
+      );
+      expect(chunksOf()).toEqual([["Wi", false]]);
+      // What streams after it arrives live too, then the end, once.
+      release();
+      const result = await done;
+      expect(chunksOf()).toEqual([
+        ["Wi", false],
+        ["ped", false]
+      ]);
+      expect(
+        sent.filter((frame) => frame.id === offer?.id && frame.done === true)
+      ).toHaveLength(1);
+      expect(result.requestId).toBe(offer?.id);
+      instance.host.respond = respond;
+      delete hooks.transformChunk;
+    });
+  });
+
   it("an answer that lands while its batch's continuation waits on the model gets a continuation of its own", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
