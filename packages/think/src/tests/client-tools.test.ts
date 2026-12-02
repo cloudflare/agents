@@ -4099,6 +4099,64 @@ describe("Think — before-turn repair", () => {
     await closeWS(ws);
   });
 
+  it("a continuation whose repair throws ends its request, and a later answer's continuation still runs", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+
+    await agent.setTextOnlyMode(true);
+    let donePromise = waitForDone(ws);
+    sendChatRequest(ws, [makeUserMessage("hello")], {
+      clientTools: [{ name: "client_action", description: "A client tool" }]
+    });
+    await donePromise;
+    // An earlier reply holds a call the app's `repairInterruptedToolPart`
+    // override throws on. The latest reply ended on a client tool call.
+    await agent.persistToolCallMessage([
+      makeUserMessage("earlier"),
+      makeToolMessage("tc-throws", "throwing_repair", "input-available"),
+      makeUserMessage("do it"),
+      makeToolMessage("tc-answered", "client_action", "input-available")
+    ]);
+    const answer = (toolCallId: string) =>
+      ws.send(
+        JSON.stringify({
+          type: MSG_TOOL_RESULT,
+          toolCallId,
+          toolName: "client_action",
+          output: "done",
+          autoContinue: true
+        })
+      );
+    const failed = (frames: Array<Record<string, unknown>>) =>
+      frames.find((frame) => frame.type === MSG_CHAT_RESPONSE && frame.done);
+
+    // The client's answer starts a continuation, whose repair throws. It
+    // ends like any continuation that failed before its stream.
+    donePromise = waitForDone(ws);
+    answer("tc-answered");
+    expect(failed(await donePromise)).toMatchObject({
+      error: true,
+      continuation: true
+    });
+
+    // It is settled: a later answer's continuation runs (and, with the same
+    // repair, ends the same way) instead of waiting behind it for good.
+    await agent.persistToolCallMessage([
+      makeUserMessage("again"),
+      makeToolMessage("tc-later", "client_action", "input-available")
+    ]);
+    donePromise = waitForDone(ws);
+    answer("tc-later");
+    expect(failed(await donePromise)).toMatchObject({
+      error: true,
+      continuation: true
+    });
+
+    await closeWS(ws);
+  });
+
   it("a duplicate tool result from another tab leaves the stored tools", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
@@ -5386,6 +5444,37 @@ describe("Think — tool results with nothing to continue", () => {
     await closeWS(ws);
   });
 
+  it("a clear while the reply streams keeps it out of the cleared chat", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    await agent.setSlowStreamMode(true, 20, 6);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+
+    // The app clears the chat once the tab has been sent some of the reply.
+    const sentSome = new Promise<void>((resolve) => {
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(event.data as string) as {
+          type?: string;
+          body?: string;
+        };
+        if (
+          frame.type === MSG_CHAT_RESPONSE &&
+          frame.body?.includes('"text-delta"')
+        ) {
+          resolve();
+        }
+      });
+    });
+    sendChatRequest(ws, [makeUserMessage("hello")]);
+    await sentSome;
+    await agent.clearMessages();
+    await settled(agent);
+
+    expect(await agent.getMessages()).toEqual([]);
+    expect(await agent.getResponseLog()).toEqual([]);
+    await closeWS(ws);
+  });
   it("a recovery still continues a reply whose answer's model call failed in its stream", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
@@ -5681,6 +5770,66 @@ describe("Think — the continuation turn", () => {
         ).length
     };
   }
+
+  /**
+   * The same with a tab's stop: the first answer's continuation waits on
+   * the sibling, and the tab, which has no request id for it, stops it by
+   * its connection.
+   */
+  async function tabStopsParkedContinuation(siblingContinues: boolean) {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    await agent.persistToolCallMessage([
+      makeUserMessage("use two tools"),
+      {
+        id: "assistant-pair",
+        role: "assistant",
+        parts: ["tc-a", "tc-b"].map((toolCallId) => ({
+          type: "tool-client_action",
+          toolCallId,
+          toolName: "client_action",
+          state: "input-available",
+          input: {}
+        }))
+      } as unknown as UIMessage
+    ]);
+    const result = (toolCallId: string, autoContinue: boolean) =>
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId,
+        toolName: "client_action",
+        output: "done",
+        autoContinue
+      });
+    ws.send(result("tc-a", true));
+    await handled(agent, MSG_TOOL_RESULT);
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_chat_request_cancel",
+        continuation: true
+      })
+    );
+    await handled(agent, "cf_agent_chat_request_cancel");
+
+    const done = siblingContinues ? waitForDone(ws, 15000) : null;
+    ws.send(result("tc-b", siblingContinues));
+    await handled(agent, MSG_TOOL_RESULT, 2);
+    await done;
+    await settled(agent);
+    const turns = await agent.continuationTurnCountForTest();
+    await closeWS(ws);
+    return turns;
+  }
+
+  it("a tab's stop drops a continuation waiting on a sibling: the sibling's answer alone does not continue", async () => {
+    expect(await tabStopsParkedContinuation(false)).toBe(0);
+  });
+
+  it("a tab's stop drops a continuation waiting on a sibling: the sibling's own opt-in continues once", async () => {
+    expect(await tabStopsParkedContinuation(true)).toBe(1);
+  });
 
   it("a stop of everything drops a continuation waiting on a sibling: the sibling's answer alone does not continue", async () => {
     expect(await stopAllThenAnswerSibling(false)).toEqual({
