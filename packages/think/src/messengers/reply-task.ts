@@ -141,55 +141,6 @@ export function messengerReplySink(
 }
 
 /**
- * Register the reply sink and, TEMPORARY for one release, the definition
- * replies ran on before (think@0.24.0, and main until this change): such a
- * run left open by a reset becomes a reply delivery at the stage its
- * snapshot recorded.
- *
- * @internal
- */
-export function registerMessengerReplies(
-  tasks: Tasks,
-  storage: DurableObjectStorage,
-  runtime: () => MessengerReplyRuntime | undefined
-): void {
-  registerMessengerReplySink(tasks, runtime);
-
-  // TEMPORARY: remove in the next minor after this ships.
-  tasks.register(RELEASED_REPLY_DEFINITION, async (_input, step) => {
-    const key = `__cf_messenger_recovery:${step.id}`;
-    const snapshot = releasedSnapshot(
-      step.checkpoint.get("snapshot") ?? (await storage.get(key))
-    );
-    // A completed reply posts nothing more, but its delivery still answers
-    // what queued behind it.
-    if (snapshot) {
-      const reply: MessengerReplyPayload = {
-        event: snapshot.event,
-        thread: snapshot.thread
-      };
-      await sendDelivery(
-        tasks,
-        MESSENGER_REPLY_SINK,
-        // Its own id: this run's row stays until it completes.
-        `${step.id}:reply`,
-        {},
-        {
-          sentAt: step.createdAt,
-          attempts: 0,
-          progress: {
-            [STAGE]: snapshot.stage,
-            [REPLY]: reply as unknown as TaskJson
-          }
-        },
-        { retain: true }
-      );
-    }
-    await storage.delete(key);
-  });
-}
-
-/**
  * Register the sink each reply runs on (`sendMessengerReply`), without the
  * runs think@0.24.0 left.
  *

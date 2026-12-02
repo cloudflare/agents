@@ -5,8 +5,7 @@ import {
   ensureValidContinueCheckpoint,
   mediaEvictionCutoff,
   modelMessagesFromHistory,
-  toProviderSafeExecutionOutcomeMessage,
-  withContextReminder
+  toProviderSafeExecutionOutcomeMessage
 } from "../inference/model-messages";
 import {
   isThinkFinalAnswerToolName,
@@ -52,30 +51,6 @@ describe("request shaping", () => {
     expect(checked).toHaveLength(3);
     expect(checked[2].role).toBe("user");
     expect(ensureValidContinueCheckpoint([])).toEqual([]);
-  });
-
-  it("carries the reminder inside the last user message", () => {
-    const [joined] = withContextReminder(
-      [{ role: "user", content: "hi" }],
-      "remember"
-    );
-    expect(joined.content).toEqual([
-      { type: "text", text: "hi" },
-      { type: "text", text: "remember" }
-    ]);
-    expect(
-      withContextReminder([{ role: "user", content: "hi" }], null)
-    ).toEqual([{ role: "user", content: "hi" }]);
-  });
-
-  it("gives a trailing assistant message the checkpoint with the reminder", () => {
-    const out = withContextReminder(
-      [{ role: "assistant", content: "par" }],
-      "remember"
-    );
-    expect(out).toHaveLength(2);
-    expect(out[1].role).toBe("user");
-    expect(ensureValidContinueCheckpoint(out)).toBe(out);
   });
 
   it("shows execution outcome notes to providers as user messages", () => {
