@@ -387,6 +387,12 @@ type LiveRun = {
   /** The messages placing this operation stored (its question). */
   placed?: Set<string>;
   /**
+   * Whether a call needs approval, decided when its input arrived in the
+   * model's stream (the request then went out at once): not asked again
+   * when the call's turn to run comes.
+   */
+  approvals?: Map<string, boolean>;
+  /**
    * Answered calls this attempt did not start, because `beforeTurn` failed
    * ahead of them: kept as they are, not reported as interrupted.
    */
@@ -2669,10 +2675,6 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         this.#outputValues.delete(runId);
     }
     const handle = this.#handle(session);
-    // What this isolate kept of a request context too large to store goes
-    // with the transcript.
-    this.#unstoredContexts.delete(session);
-    this.#unstoredTools.delete(session);
     this.#ownClears.set(session, (this.#ownClears.get(session) ?? 0) + 1);
     try {
       await handle.clearMessages();
@@ -3991,6 +3993,24 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 continue;
               }
               yield chunk;
+              // As on Think, whose stream asks for an approval right after
+              // the call: the request goes out now, while the reply still
+              // streams, so a tab can decide before the reply ends.
+              if (
+                chunk.type === "tool-input-available" &&
+                chunk.providerExecuted !== true
+              ) {
+                const request = await this.#approvalRequest(
+                  call,
+                  turn,
+                  reply?.id ?? messageId,
+                  chunk
+                );
+                if (request) {
+                  chunks.push(request);
+                  yield request;
+                }
+              }
             }
           } catch (error) {
             // The watchdog ends a silent stream by throwing: that is the
@@ -4065,6 +4085,23 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           }
           reply = await continued(reply, chunks);
           if (!reply) throw new Error("The model call produced no message");
+          // What the host said of a call whose approval was asked in the
+          // stream is kept on the call, as when it is asked at its turn.
+          for (const chunk of chunks) {
+            if (chunk.type !== "tool-approval-request") continue;
+            const { stored } = this.#describedApproval(chunk.toolCallId);
+            if (stored.descriptor === undefined) continue;
+            reply = withToolPart(
+              reply,
+              chunk.toolCallId,
+              (toolPart) =>
+                // SAFETY: an approval-requested part, with its descriptor.
+                ({
+                  ...toolPart,
+                  approval: { ...toolPart.approval, ...stored }
+                }) as ToolCallPart
+            );
+          }
           live.reply = reply;
           progressed = true;
           steps += 1;
@@ -4921,6 +4958,66 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
+   * The approval request for a call whose input just arrived in the model's
+   * stream, when the call needs approval: decided as at the call's turn to
+   * run (the host's `toolApproval`, then the tool's own `needsApproval`),
+   * once, and remembered for it.
+   */
+  async #approvalRequest(
+    call: ChatModelCall,
+    turn: TurnContext,
+    replyId: string,
+    chunk: Extract<UIMessageChunk, { type: "tool-input-available" }>
+  ): Promise<UIMessageChunk | undefined> {
+    const { session, built, live } = turn;
+    const { tools } = built;
+    // SAFETY: the call as its tool part will hold it.
+    const part = {
+      type: chunk.dynamic ? "dynamic-tool" : `tool-${chunk.toolName}`,
+      ...(chunk.dynamic && { toolName: chunk.toolName }),
+      toolCallId: chunk.toolCallId,
+      state: "input-available",
+      input: chunk.input,
+      ...(chunk.providerMetadata !== undefined && {
+        callProviderMetadata: chunk.providerMetadata
+      })
+    } as unknown as ToolCallPart;
+    const tool = offeredTo(toolOf(tools, built.overrides, part));
+    if (!tool) return undefined;
+    // The transcript is converted only for a tool whose own rule reads it.
+    const byTool = async (): Promise<boolean> => {
+      if (typeof tool.needsApproval !== "function") {
+        return tool.needsApproval === true;
+      }
+      const history = [...call.messages];
+      if (history.at(-1)?.id === replyId) history.pop();
+      return toolNeedsApproval(tool, chunk.input, {
+        toolCallId: chunk.toolCallId,
+        messages: await convertToModelMessages(history, {
+          tools: toolsForResults(tools, built.overrides, history),
+          ignoreIncompleteToolCalls: true
+        })
+      });
+    };
+    const needsApproval = Boolean(
+      (await this.#options.toolApproval?.({
+        session,
+        toolName: chunk.toolName,
+        toolCallId: chunk.toolCallId,
+        input: chunk.input
+      })) || (await byTool())
+    );
+    (live.approvals ??= new Map()).set(chunk.toolCallId, needsApproval);
+    if (!needsApproval) return undefined;
+    return {
+      type: "tool-approval-request",
+      approvalId: `approval:${chunk.toolCallId}`,
+      toolCallId: chunk.toolCallId,
+      ...this.#describedApproval(chunk.toolCallId).sent
+    } as UIMessageChunk;
+  }
+
+  /**
    * Run a model step's server tool calls, each as a durable step of the
    * turn's run, and stream their results. A call that needs approval is
    * asked for instead. Returns the reply with the results in it.
@@ -4953,16 +5050,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       const tool = offeredTo(toolOf(tools, built.overrides, part));
       if (tool && part.state === "input-available") {
         const needsApproval =
-          (await this.#options.toolApproval?.({
+          turn.live.approvals?.get(part.toolCallId) ??
+          ((await this.#options.toolApproval?.({
             session,
             toolName,
             toolCallId: part.toolCallId,
             input: part.input
           })) ||
-          (await toolNeedsApproval(tool, part.input, {
-            toolCallId: part.toolCallId,
-            messages: modelMessages
-          }));
+            (await toolNeedsApproval(tool, part.input, {
+              toolCallId: part.toolCallId,
+              messages: modelMessages
+            })));
         if (needsApproval) {
           const approvalId = `approval:${part.toolCallId}`;
           const described = this.#describedApproval(part.toolCallId);
