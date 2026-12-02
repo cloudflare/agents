@@ -3065,6 +3065,23 @@ type TracedSpan = {
   attributes: Record<string, unknown>;
 };
 
+describe("ThinkHarness: a reply that waits", () => {
+  it("does not read the model's output ahead while the reply waits on an approval check", async () => {
+    const stub = fresh();
+    const receipt = await stub.submit("pulled");
+    await vi.waitFor(async () => expect(await stub.checking()).toBe(true), {
+      timeout: 5000
+    });
+    // The reply stopped at the tool call: the 200 deltas after it were not
+    // asked for, whoever else holds the call's result.
+    expect(await stub.pulled()).toBeLessThan(50);
+    await stub.release();
+    expect(await stub.wait(receipt.operationId)).toMatchObject({
+      status: "done"
+    });
+  });
+});
+
 describe("ThinkHarness: tracing", () => {
   it("writes a span for the turn's model calls, each model call and each tool run, named for the agent", async () => {
     const stub = fresh();
