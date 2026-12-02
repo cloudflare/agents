@@ -290,3 +290,12 @@ Think has these and `ThinkHarness`, used directly, does not. Think builds them o
 - `listSubmissions` and `deleteSubmissions`. `pending()` lists open operations.
 - Client tool ownership by participant, and the `cf_agent_chat_recovering` frame.
 - `configure()` and `getConfig()`.
+
+### Where ThinkHarness used directly differs from Think
+
+Think sets these through options of the harness that are internal for now, so the two differ when you use `ThinkHarness` yourself:
+
+| Behaviour                                      | Think                                                   | ThinkHarness used directly                           |
+| ---------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------- |
+| The model reports that the context is too long | Does nothing unless you set `contextOverflow`           | Compacts the session and calls the model again, once |
+| Older messages in a long turn                  | Sent truncated, re-cut every `truncationStep` (8) steps | Sent whole                                           |
