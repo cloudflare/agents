@@ -4179,6 +4179,12 @@ export class Think<
       pausedIn = message.id;
       const repaused =
         (output as { status?: unknown } | null)?.status === "paused";
+      // The calls that wait now, with their whole arguments (the output's
+      // copy is cut short for the model), as `pendingApprovals()` reads
+      // them.
+      const waiting = repaused
+        ? await (await this.#codemodeRuntime())?.pending(executionId)
+        : undefined;
       // The call names the execution it resolves: written in the same
       // update as the outcome, so a replayed report knows it was written.
       const withOutcome = message.parts.map((part) => {
@@ -4195,7 +4201,9 @@ export class Think<
             ? this.#describePausedExecute(
                 executionId,
                 toolCallId,
-                (output as { pending?: unknown }).pending,
+                waiting?.length
+                  ? waiting
+                  : (output as { pending?: unknown }).pending,
                 asked.requestId
               )
             : undefined;

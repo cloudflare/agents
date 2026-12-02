@@ -641,6 +641,39 @@ describe("Think HITL — approve/reject paused executions", () => {
     back.close();
   });
 
+  it("describes a re-paused execution from the waiting call's whole arguments, as pendingApprovals() does", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    // Longer than the copy of the arguments the model is shown.
+    const target = `prod-${"x".repeat(3000)}`;
+    await agent.setExecuteCodes([
+      `async () => {
+        const a = await tools.deploy({ target: "staging" });
+        const b = await tools.deploy({ target: ${JSON.stringify(target)} });
+        return [a, b].join("|");
+      }`
+    ]);
+    const ws = await connectWS(room);
+    sendChatRequest(ws, "deploy twice");
+    await waitForDone(ws);
+    const first = (await agent.executeParts())[0].output as PausedOutput;
+    await callRpc(ws, "approveExecution", [first.executionId]);
+
+    const [listed] = (await callRpc(ws, "pendingApprovals", [])) as Array<{
+      descriptor: Record<string, unknown>;
+    }>;
+    expect(listed.descriptor.input).toEqual({ target });
+    const [part] = (await agent.executeParts()) as Array<{
+      approvalDescriptor?: Record<string, unknown>;
+    }>;
+    expect(part.approvalDescriptor).toMatchObject({
+      input: { target },
+      summary: listed.descriptor.summary
+    });
+
+    ws.close();
+  });
+
   it("supports concurrent paused executions — one approval card per part", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
