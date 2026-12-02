@@ -6,11 +6,19 @@ import {
   truncateOlderToolResults
 } from "../../chat/truncate-older-messages";
 import type { SessionMessage } from "../../sessions";
+// The options' types come from where the functions are exported: an app
+// that types its options imports them from `agents/chat`.
+import type { TruncateOptions, TruncateToolResultsOptions } from "../../chat";
 
 type ToolResultOutput = Extract<
   ToolModelMessage["content"][number],
   { type: "tool-result" }
 >["output"];
+
+const typedOptions: TruncateOptions = { keepRecent: 2 };
+const typedToolOptions: TruncateToolResultsOptions = { keepRecent: 2 };
+void typedOptions;
+void typedToolOptions;
 
 /**
  * Read-time truncation is a chat concern: it shapes what goes to the model,

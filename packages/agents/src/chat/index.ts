@@ -360,6 +360,11 @@ export {
   truncationKeepRecent,
   truncationStepSize
 } from "./truncate-older-messages";
+// The options of the two documented functions above.
+export type {
+  TruncateOptions,
+  TruncateToolResultsOptions
+} from "./truncate-older-messages";
 
 export {
   clearRecentChatTerminals,
