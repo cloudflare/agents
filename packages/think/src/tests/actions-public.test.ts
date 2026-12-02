@@ -916,4 +916,87 @@ describe("Think: what the model wrote while a durable pause waited (#2054)", () 
     expect(await think.toolOutputs()).toContainEqual({ charged: 5 });
     expect(await think.toolOutputs()).toContainEqual({ sent: true });
   });
+
+  it("does not resolve a later identical paused call a tab echoes under its own message (#1992)", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.say("pause and charge 5");
+    const parkedMessages = await think.messagesForTest();
+    const parked = parkedMessages.find((message) =>
+      message.parts.some(
+        (part) => "toolCallId" in part && part.toolCallId === "call-1"
+      )
+    );
+    expect(parked).toBeDefined();
+    const [pending] = await think.pendingApprovals();
+    await think.approveExecution(pending.executionId);
+    await vi.waitFor(
+      async () =>
+        expect(await think.toolOutputs()).toContainEqual({ charged: 5 }),
+      { timeout: 5000, interval: 20 }
+    );
+    const settled = await think.messagesForTest();
+
+    // The tab sends the settled transcript, a new question, and the paused
+    // call echoed under its own message id: the same call id and input.
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-actions-agent/${name}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    let done = false;
+    ws.addEventListener("message", (event: MessageEvent) => {
+      const frame = JSON.parse(String(event.data)) as {
+        type?: string;
+        id?: string;
+        done?: boolean;
+      };
+      if (
+        frame.type === "cf_agent_use_chat_response" &&
+        frame.id === "req-echo" &&
+        frame.done
+      ) {
+        done = true;
+      }
+    });
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: "req-echo",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              ...settled,
+              {
+                id: "u-echo",
+                role: "user",
+                parts: [{ type: "text", text: "just talk: do it again" }]
+              },
+              { ...parked, id: "a-echoed" }
+            ]
+          })
+        }
+      })
+    );
+    await vi.waitFor(() => expect(done).toBe(true), {
+      timeout: 5000,
+      interval: 20
+    });
+    ws.close();
+
+    const stored = await think.messagesForTest();
+    const first = stored.find((message) => message.id === parked?.id);
+    const echoed = stored.find((message) => message.id === "a-echoed");
+    const outputOf = (message: UIMessage | undefined) =>
+      (
+        message?.parts.find(
+          (part) => "toolCallId" in part && part.toolCallId === "call-1"
+        ) as { output?: unknown } | undefined
+      )?.output;
+    expect(outputOf(first)).toEqual({ charged: 5 });
+    expect(outputOf(echoed)).toMatchObject({ status: "paused" });
+    expect(await think.charged()).toBe(1);
+  });
 });

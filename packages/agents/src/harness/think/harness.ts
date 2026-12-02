@@ -3373,12 +3373,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // a stored message, even one off the active path, by reusing its
           // id: those are dropped.
           // A tab's reconciled list may also bring replies the transcript
-          // lacks, before the question it ends in.
-          const allowed = (message: UIMessage, index: number) =>
+          // lacks: before the question it ends in, or after it (Think
+          // stores a reply the tab sends after its question and answers
+          // from there; turning the list away lost the question).
+          const allowed = (message: UIMessage) =>
             message.role === "user" ||
-            (stored.reconciled === true &&
-              message.role === "assistant" &&
-              index < messages.length - 1);
+            (stored.reconciled === true && message.role === "assistant");
           if (!messages.every(allowed)) {
             unanswered = "client_role";
             break;
