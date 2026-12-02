@@ -1458,12 +1458,14 @@ describe("Think — error handling", () => {
         // Public signals only: a recovery attempt ran, the agent is
         // stable, and the reply has its answer.
         expect(recovery).toContain("chat:recovery:attempt");
-        expect(await agent.waitUntilStable({ timeout: 50 })).toBe(true);
+        expect(await agent.waitUntilStable({ timeout: 1000 })).toBe(true);
         expect(assistantText(await agent.getMessages()).length).toBeGreaterThan(
           0
         );
       },
-      { timeout: 15_000, interval: 50 }
+      // The stall, its recovery and the continuation, on a loaded runner:
+      // CI saw 15 s run out once with the agent still working.
+      { timeout: 30_000, interval: 50 }
     );
     ws.close();
     unsubscribe();
@@ -1475,7 +1477,7 @@ describe("Think — error handling", () => {
       "user",
       "tool"
     ]);
-  }, 30_000);
+  }, 45_000);
 
   // The successor of "should persist partial assistant message on error"
   // through public behaviour: the model reports the error in-band.
