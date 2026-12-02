@@ -121,11 +121,14 @@ abstract class ExhaustionBaseAgent extends AIChatAgent<Env> {
     requestId: string;
     body: string;
   } | null> {
-    return (
-      (await this.ctx.storage.get<{ requestId: string; body: string }>(
-        "cf:chat:last-terminal"
-      )) ?? null
-    );
+    // The chat keeps the ends of its latest requests, newest last; the one
+    // a recovery that gave up records is an error with the app's message.
+    const recent =
+      this.ctx.storage.kv.get<
+        Array<{ requestId: string; body: string; error?: boolean }>
+      >("cf:chat-recent-terminals") ?? [];
+    const failed = recent.filter((terminal) => terminal.error === true).at(-1);
+    return failed ? { requestId: failed.requestId, body: failed.body } : null;
   }
 }
 
@@ -452,8 +455,10 @@ export class ChatBufferCleanupAgent extends AIChatAgent<Env> {
   forceSweep(nowMs: number): number {
     // SAFETY: a test reaches the agent's private reader of a release's streams.
     return (
-      this as unknown as { _releasedStreams: { reclaim(now: number): number } }
-    )._releasedStreams.reclaim(nowMs);
+      this as unknown as {
+        _released: { streams: { reclaim(now: number): number } };
+      }
+    )._released.streams.reclaim(nowMs);
   }
 }
 
