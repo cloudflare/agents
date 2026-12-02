@@ -2845,6 +2845,43 @@ describe("messengers declared by what the subclass sets up", () => {
     await expect(agent.getAdapterCalls()).resolves.toEqual([]);
   });
 
+  it("reads them once, after the session, the workspace, the context and the transcript exist", async () => {
+    const name = `reads-${crypto.randomUUID()}`;
+    const agent = () =>
+      getAgentByName(env.ThinkMessengerDeliveryTestAgent, name);
+    // The first start: every read worked, and the override ran once.
+    expect(await (await agent()).messengerReadsForTest()).toEqual([
+      {
+        session: "string",
+        workspace: "object",
+        blocks: expect.any(Number),
+        messages: 0
+      }
+    ]);
+    // After a restart the transcript it reads is the stored one.
+    await (await agent()).storeUserMessageForTest("u-before-restart", "hello");
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+    expect(await (await agent()).messengerReadsForTest()).toEqual([
+      expect.objectContaining({ messages: 1 })
+    ]);
+  });
+
+  it("costs an agent without messengers nothing: no table, no row", async () => {
+    const without = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      // `configured-` declares its messenger in configureChannels() and
+      // none in getMessengers(); `none-` declares none at all.
+      `none-${crypto.randomUUID()}`
+    );
+    const withOne = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      `configured-${crypto.randomUUID()}`
+    );
+    // The messengers' stream tables exist only where a messenger mounted.
+    expect(await without.messengerTablesForTest()).toEqual([]);
+    expect((await withOne.messengerTablesForTest()).length).toBeGreaterThan(0);
+  });
+
   it("starts a sub-agent without reading its messengers", async () => {
     const parent = await getAgentByName(
       env.ThinkMessengerDeliveryTestAgent,
@@ -2859,11 +2896,14 @@ describe("messengers declared by what the subclass sets up", () => {
     await expect(child.getAdapterCalls()).resolves.toEqual([]);
   });
 
-  it("starts when an async configureChannels() returns a messenger", async () => {
+  // The fixture's configureChannels() is a native `async` method, which the
+  // Agent wraps to wait for the agent's start: called before the start had
+  // entered its own scope, a cold start waited on itself for good.
+  it("starts cold when an async configureChannels() returns a messenger", async () => {
     const agent = await getAgentByName(
       env.ThinkMessengerDeliveryTestAgent,
       `async-msgr-${crypto.randomUUID()}`
     );
     await expect(agent.getAdapterCalls()).resolves.toEqual([]);
-  });
+  }, 10_000);
 });

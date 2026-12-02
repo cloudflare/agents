@@ -427,7 +427,9 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
   /** Read by an `async-config-…` agent's `configureChannels()`. */
   readonly #asyncVoice = "ASYNC VOICE";
 
-  override configureChannels(): ThinkChannels | Promise<ThinkChannels> {
+  // A native `async` override, as an app writes it: the Agent wraps such a
+  // method to wait for the agent's start unless it is called from inside it.
+  override async configureChannels(): Promise<ThinkChannels> {
     // An agent named `async-config-…` configures its channels
     // asynchronously, reading a private field before its first await.
     if (this.name.startsWith("async-config-")) {
@@ -459,6 +461,42 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     return { fake: messengerChannel(this._messengers().fake) };
   }
 
+  private _messengerReads: Array<{
+    session: string;
+    workspace: string;
+    blocks: number;
+    messages: number;
+  }> = [];
+
+  /** The tables the messengers' own Streams created in this object. */
+  async messengerTablesForTest(): Promise<string[]> {
+    return this.sql<{ name: string }>`
+      SELECT name FROM sqlite_master
+      WHERE type = 'table' AND name LIKE '%think_messengers%'
+    `.map((row) => row.name);
+  }
+
+  /** Store a user message, as an earlier turn would have. */
+  async storeUserMessageForTest(id: string, text: string): Promise<void> {
+    await this.session.appendMessage({
+      id,
+      role: "user",
+      parts: [{ type: "text", text }]
+    });
+  }
+
+  /** What each call of a `reads-…` agent's getMessengers() could read. */
+  async messengerReadsForTest(): Promise<
+    Array<{
+      session: string;
+      workspace: string;
+      blocks: number;
+      messages: number;
+    }>
+  > {
+    return this._messengerReads;
+  }
+
   override getMessengers(): ThinkMessengers {
     // A `rootonly-…` agent's messengers can only be read at the root, as an
     // app's may be (root-only env or state): Think never reads a
@@ -466,7 +504,18 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     if (this.name.startsWith("rootonly-") && this.parentPath.length > 0) {
       throw new Error("getMessengers() was read on a sub-agent");
     }
+    // A `reads-…` agent's messengers read what Think has set up by the
+    // time it reads them: each read throws if it is not there yet.
+    if (this.name.startsWith("reads-")) {
+      this._messengerReads.push({
+        session: typeof this.session.sessionId,
+        workspace: typeof this.workspace,
+        blocks: this.context.getBlocks().length,
+        messages: this.messages.length
+      });
+    }
     return this.name.startsWith("async-msgr-") ||
+      this.name.startsWith("none-") ||
       this.name.startsWith("configured-") ||
       this.name.startsWith("tg-configured-")
       ? {}

@@ -1004,31 +1004,22 @@ export class Think<
   readonly #chat: ThinkChat;
   /**
    * The messengers from `getMessengers()` and `configureChannels()`, as
-   * Chat SDK Channels: mounted when startup begins ({@link #mountMessengers}).
+   * Chat SDK Channels, once start has read them; `undefined` on a
+   * sub-agent and for an app with none.
    */
   #messengers: ThinkMessengerChannels | undefined;
-  /** Whether {@link #mountMessengers} has run to its end. */
-  #messengersMounted = false;
+  /** Where the messengers mount: installed empty on the root, filled at start. */
+  #messengerSlot: ThinkMessengerChannels | undefined;
 
   /**
-   * Read the subclass's messengers and install their Channels, on the root
-   * only. Runs once, at the beginning of startup; a failed read is tried
-   * again at the next.
+   * Install the empty slot the messengers mount in: on the root, before
+   * startup locks the capabilities. It calls nothing of the app's and
+   * touches no storage; `onStart` fills it once it has read the messengers.
    */
-  async #mountMessengers(): Promise<void> {
-    if (this.#messengersMounted) return;
-    // As on Think: a sub-agent never reads them. Its messengers are its
-    // root's, which posts for it.
-    if (this.parentPath.length > 0) {
-      this.#messengersMounted = true;
-      return;
-    }
-    const messengers = resolveChannels(
-      await this.configureChannels(),
-      this.getMessengers() as ThinkMessengers
-    ).messengers as ThinkMessengers;
-    this.#messengers = messengerChannels({
-      messengers,
+  #reserveMessengerSlot(): void {
+    // As on Think: a sub-agent has no messengers. Its root's post for it.
+    if (this.#messengerSlot || this.parentPath.length > 0) return;
+    this.#messengerSlot = messengerChannels({
       harness: this.harness,
       tasks: this.tasks,
       root: () => this.parentPath.length === 0,
@@ -1044,12 +1035,9 @@ export class Think<
           name
         )) as unknown as Required<MessengerThinkTarget>
     });
-    if (this.#messengers) {
-      this.lifecycle
-        .use(this.#messengers.channels.streams)
-        .use(this.#messengers.channels);
-    }
-    this.#messengersMounted = true;
+    this.lifecycle
+      .use(this.#messengerSlot.channels.streams)
+      .use(this.#messengerSlot.channels);
   }
   /** TEMPORARY (the import): the recovered replies think@0.24.0 kept. */
   readonly #releasedReplies: ReleasedReplies;
@@ -2079,15 +2067,13 @@ export class Think<
     this.lifecycle.use(this.harness);
     this.lifecycle.use(this.#config);
     this.lifecycle.use(this.#mediaEviction);
-    // The messengers are read when startup begins, not here: as on Think,
-    // `getMessengers()` and `configureChannels()` are the subclass's, and
-    // may read what it sets up after `super()` (a field, a private field)
-    // or answer later (an async `configureChannels()`). Channels has to be
-    // installed before startup locks the capabilities, and its deliveries
-    // register on Tasks before Tasks recovers its runs: the beginning of
-    // startup is the one moment that is after the subclass's construction
-    // and before both. A sub-agent reads neither, as on Think.
-    this.lifecycle.internal_beforeStartup(() => this.#mountMessengers());
+    // `getMessengers()` and `configureChannels()` are the app's, and are
+    // read where Think has always read them: at start, after the session,
+    // the context and the transcript exist. Channels has to be installed
+    // before startup locks the capabilities, so an empty slot is installed
+    // at the beginning of startup (the root is not known before), with no
+    // call into the app; start fills it.
+    this.lifecycle.internal_beforeStartup(() => this.#reserveMessengerSlot());
     // TEMPORARY (the import): the recovered replies think@0.24.0 kept, on
     // the root and in any sub-agent, as Think carries them. A sub-agent
     // posts through the agent that owns the messenger, as on Think.
@@ -2131,7 +2117,6 @@ export class Think<
           )
       });
       await this.#context.load();
-      // As in Think: the channel registry, read at start on the root.
       // TEMPORARY: remove in the next minor. The recovered replies
       // think@0.24.0 kept, delivered as deliveries: on the root, and in any
       // sub-agent, where 0.24 kept them by default.
@@ -2141,23 +2126,6 @@ export class Think<
         "Messenger replies an earlier version kept were not carried " +
           "forward on this wake; the next successful wake will carry them."
       );
-      if (this.parentPath.length === 0) {
-        // Read again at start, once its subclass is set up: the registry
-        // is what it answers now.
-        const resolved = resolveChannels(
-          await this.configureChannels(),
-          this.getMessengers() as ThinkMessengers
-        );
-        this.#channels = resolved.channels;
-        const unmounted = Object.keys(resolved.messengers).filter(
-          (id) => !this.#messengers?.ids.includes(id)
-        );
-        if (unmounted.length > 0) {
-          throw new Error(
-            `Messenger channels ${unmounted.map((id) => `"${id}"`).join(", ")} were not declared when the agent began to start: Think mounts its messengers then, so getMessengers() and configureChannels() must name the same messengers each time they are called`
-          );
-        }
-      }
       if (this.extensionLoader) {
         this.extensionManager = createThinkExtensionManager({
           loader: this.extensionLoader,
@@ -2280,6 +2248,21 @@ export class Think<
           "persisted history is untouched."
       );
       if (!hydrated) this.#transcript.replace([]);
+      // As on Think: the channels and messengers, read once, on the root,
+      // after the session, the context blocks and the transcript: an
+      // override may read any of them.
+      if (this.parentPath.length === 0) {
+        const resolved = resolveChannels(
+          await this.configureChannels(),
+          this.getMessengers() as ThinkMessengers
+        );
+        this.#channels = resolved.channels;
+        const slot = this.#messengerSlot;
+        if (slot && slot.ids.length === 0) {
+          await slot.fill(resolved.messengers as ThinkMessengers);
+        }
+        this.#messengers = slot && slot.ids.length > 0 ? slot : undefined;
+      }
       this.#installProtocol();
       // What a release left, carried before the app's onStart (it may read a
       // submission): the request context; the submissions, a running one
