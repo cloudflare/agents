@@ -5583,6 +5583,17 @@ export class ThinkTestAgent extends Think {
     this.ctx.storage.kv.put("test:recovery-throws", true);
   }
 
+  /**
+   * After the next reset, the new isolate's first model call fails as
+   * `armClassifiedErrorForTest(options)` makes it fail (with a slow model
+   * kept across resets): the recovery's own attempt is the one that fails.
+   */
+  async armClassifiedErrorAfterResetForTest(
+    options: Parameters<ThinkTestAgent["armClassifiedErrorForTest"]>[0]
+  ): Promise<void> {
+    this.ctx.storage.kv.put("test:classified-after-reset", options);
+  }
+
   /** The next turn stashes `data` in its beforeTurn. */
   async stashInNextTurnForTest(data: string): Promise<void> {
     this.ctx.storage.kv.put("test:stash-next-turn", data);
@@ -8550,6 +8561,15 @@ export class ThinkTestAgent extends Think {
         slow.chunks,
         slow.delayMs
       );
+      // A classified error a test kept for the isolate after a reset is
+      // armed here, once, by that isolate's first model call.
+      const kept = this.ctx.storage.kv.get<
+        Parameters<ThinkTestAgent["armClassifiedErrorForTest"]>[0]
+      >("test:classified-after-reset");
+      if (kept) {
+        this.ctx.storage.kv.delete("test:classified-after-reset");
+        void this.armClassifiedErrorForTest(kept);
+      }
       // An armed classified error (in memory) fails this isolate's first
       // call; after a reset the slow model answers.
       const armed = this._classifiedErrorForTest;
@@ -19918,6 +19938,37 @@ export class ThinkWindowedHydrationAgent extends Think {
 
   async getFullHistoryIdsForTest(): Promise<string[]> {
     return (await this.session.getHistory()).map((m) => m.id);
+  }
+
+  private _requestSizes: number[] = [];
+
+  /** How many messages each turn's model request held. */
+  async requestSizesForTest(): Promise<number[]> {
+    return this._requestSizes;
+  }
+
+  override async beforeTurn(ctx: TurnContext): Promise<TurnConfig | void> {
+    this._requestSizes.push(ctx.messages.length);
+  }
+
+  /** Use `bytes` as the budget from now on (a fresh chat: nothing hydrated). */
+  async setHydrationByteBudgetForTest(bytes: number): Promise<void> {
+    this.hydrationByteBudget = bytes;
+  }
+
+  /** Append `count` ~30 KB messages through the session, with no turn. */
+  async appendThroughSessionForTest(count: number): Promise<string[]> {
+    const ids: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const id = `appended-${i}`;
+      ids.push(id);
+      await this.session.appendMessage({
+        id,
+        role: i % 2 === 0 ? "user" : "assistant",
+        parts: [{ type: "text", text: `appended ${i} ${"y".repeat(30_000)}` }]
+      });
+    }
+    return ids;
   }
 
   /** Seed a linear path of `count` small messages straight into storage. */

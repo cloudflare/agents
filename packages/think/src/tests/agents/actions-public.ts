@@ -81,6 +81,25 @@ function actionModel(): LanguageModel {
       const stream = new ReadableStream({
         start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
+          // Asked to continue a reply that already wrote text: an answer
+          // naming the outcomes it can see.
+          if (
+            last.role === "user" &&
+            JSON.stringify(last).includes("Continue your previous response")
+          ) {
+            const seen = [...prompt.matchAll(/charged\\*":(\d+)/g)].map(
+              (match) => match[1]
+            );
+            controller.enqueue({ type: "text-start", id: "k" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "k",
+              delta: ` continued with ${[...new Set(seen)].join(",")}`
+            });
+            controller.enqueue({ type: "text-end", id: "k" });
+            finish(controller, "stop");
+            return;
+          }
           // "just talk": a plain answer, no tool.
           if (
             last.role === "user" &&
@@ -142,6 +161,33 @@ function actionModel(): LanguageModel {
               finish(controller, "stop");
               return;
             }
+          }
+          // "pause in two steps": the step after the first parked call
+          // parks a second; the step after that says both wait.
+          if (
+            last.role === "tool" &&
+            prompt.includes("pause in two steps") &&
+            JSON.stringify(last.content).includes('"paused"')
+          ) {
+            if (!prompt.includes("steps-b")) {
+              controller.enqueue({
+                type: "tool-call",
+                toolCallId: "steps-b",
+                toolName: "pauseCharge",
+                input: JSON.stringify({ amount: 7 })
+              });
+              finish(controller, "tool-calls");
+              return;
+            }
+            controller.enqueue({ type: "text-start", id: "w" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "w",
+              delta: "Both wait for approval."
+            });
+            controller.enqueue({ type: "text-end", id: "w" });
+            finish(controller, "stop");
+            return;
           }
           if (last.role === "tool") {
             controller.enqueue({ type: "text-start", id: "t" });
@@ -272,6 +318,32 @@ export class ThinkActionsAgent extends Think {
     return outcome;
   }
 
+  /**
+   * Approves a parked call, waits for a stable chat, and cancels every chat
+   * while that wait sees only the queued continuation. Returns what the wait
+   * resolved with.
+   */
+  async approveWaitThenCancelForTest(executionId: string): Promise<boolean> {
+    await this.approveExecution(executionId);
+    const stable = this.waitUntilStable({ timeout: 2000 });
+    await this.cancelAllChats();
+    return stable;
+  }
+
+  /**
+   * Approves a parked call, clears the chat and asks a new question, in one
+   * event: the approval's continuation is still queued when the chat changes.
+   */
+  async approveThenClearAndSayForTest(
+    executionId: string,
+    text: string
+  ): Promise<unknown> {
+    const outcome = await this.approveExecution(executionId);
+    await this.clearMessages();
+    await this.say(text);
+    return outcome;
+  }
+
   /** The next `getModel()` waits until released. */
   holdModelForTest(): void {
     this.ctx.storage.kv.put(MODEL_HOLD_KEY, true);
@@ -293,6 +365,42 @@ export class ThinkActionsAgent extends Think {
   /** From now on, `getModel()` throws. */
   failModelForTest(): void {
     this.ctx.storage.kv.put(MODEL_FAILS_KEY, true);
+  }
+
+  #chatErrors: Array<{ error: string; stage?: string; requestId?: string }> =
+    [];
+
+  override onChatError(
+    error: unknown,
+    ctx?: { stage?: string; requestId?: string }
+  ): unknown {
+    this.#chatErrors.push({
+      error: error instanceof Error ? error.message : String(error),
+      stage: ctx?.stage,
+      requestId: ctx?.requestId
+    });
+    return error;
+  }
+
+  /** What `onChatError` was called with, in this isolate. */
+  chatErrorsForTest(): Array<{
+    error: string;
+    stage?: string;
+    requestId?: string;
+  }> {
+    return this.#chatErrors;
+  }
+
+  /** From now on, assembling the system prompt throws. */
+  failSystemPromptForTest(): void {
+    this.ctx.storage.kv.put("test:system-fails", true);
+  }
+
+  override getSystemPrompt(): string {
+    if (this.ctx.storage.kv.get<boolean>("test:system-fails")) {
+      throw new Error("no prompt today");
+    }
+    return super.getSystemPrompt();
   }
 
   #hold: "before" | "after" | undefined;
@@ -520,6 +628,13 @@ export class ThinkActionsAgent extends Think {
     providerUnavailable = count;
   }
 
+  /** How many assistant messages the conversation holds. */
+  async assistantMessagesForTest(): Promise<number> {
+    return (await this.session.getHistory()).filter(
+      (message) => message.role === "assistant"
+    ).length;
+  }
+
   modelCallsForTest(): number {
     return modelCalls;
   }
@@ -527,34 +642,6 @@ export class ThinkActionsAgent extends Think {
   /** From now on, the app's classifyChatError names every error `as`. */
   classifyErrorsAsForTest(as: "fatal" | "transient" | "rate_limit"): void {
     this.classifyChatError = () => as;
-  }
-
-  /**
-   * Once: the report of the next approved outcome fails as its
-   * continuation is dropped because the reply already answered. That is
-   * after the outcome is written and before the decision is cleaned up:
-   * what a reset at that point leaves behind, so the report is replayed.
-   */
-  failReportAsAnsweredOutcomeIsWrittenForTest(): void {
-    this.ctx.storage.kv.put("test:fail-on-answered", true);
-  }
-
-  protected override _emit(
-    ...args: Parameters<Think["_emit"]>
-  ): ReturnType<Think["_emit"]> {
-    const [type, payload] = args as unknown as [
-      string,
-      { reason?: unknown } | undefined
-    ];
-    if (
-      type === "chat:continuation:dropped" &&
-      payload?.reason === "answered" &&
-      this.ctx.storage.kv.get<boolean>("test:fail-on-answered") === true
-    ) {
-      this.ctx.storage.kv.delete("test:fail-on-answered");
-      throw new Error("test: the report was cut off after the write");
-    }
-    return super._emit(...args);
   }
 
   /**

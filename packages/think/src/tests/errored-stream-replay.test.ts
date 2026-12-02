@@ -197,7 +197,7 @@ describe("Think errored stream replay (#1575), through a real turn", () => {
    * The reply ends in its in-band error, the asking tab leaves, and a tab
    * comes back: it asks to resume, is offered the request and takes it up.
    */
-  async function backAfterTheError() {
+  async function backAfterTheError(options?: { asksAgain?: boolean }) {
     const room = crypto.randomUUID();
     const agent = (await getAgentByName(
       env.ThinkProgrammaticTestAgent,
@@ -248,6 +248,18 @@ describe("Think errored stream replay (#1575), through a real turn", () => {
         frame.id === "req-boom" &&
         frame.error === true
     );
+    // Asked for: the tab asks to resume once more.
+    let again: { offer: Frame } | undefined;
+    if (options?.asksAgain) {
+      back.send({ type: "cf_agent_stream_resume_request" });
+      const secondOffer = await back.next(
+        (frame) =>
+          back.frames.indexOf(frame) > back.frames.indexOf(terminal) &&
+          (frame.type === "cf_agent_stream_resuming" ||
+            frame.type === "cf_agent_stream_resume_none")
+      );
+      again = { offer: secondOffer };
+    }
     // The tab stays on its socket until the agent has ended one more
     // request of its own, so a second error end for the first request, sent
     // after the first, would have reached it by then.
@@ -274,7 +286,7 @@ describe("Think errored stream replay (#1575), through a real turn", () => {
         (frame.done === true || frame.error === true)
     );
     back.close();
-    return { frames: back.frames, offer, terminal };
+    return { frames: back.frames, offer, terminal, again };
   }
 
   /** Whether a frame shows the reply's partial: in a list, or as a chunk. */
@@ -313,6 +325,17 @@ describe("Think errored stream replay (#1575), through a real turn", () => {
         .slice(frames.indexOf(terminal) + 1)
         .filter((frame) => frame.id === "req-boom")
     ).toEqual([]);
+  });
+
+  // A tab may ask again, as a client does when its first resume did not
+  // finish on its side. Every ask is answered: here with the same offer.
+  it("answers a tab that asks to resume again after the error end was replayed to it", async () => {
+    const { again } = await backAfterTheError({ asksAgain: true });
+
+    expect(again?.offer).toMatchObject({
+      type: "cf_agent_stream_resuming",
+      id: "req-boom"
+    });
   });
 
   // The frames it comes in (the lead, 1 Dec 19:25, #1575 = (a)): once the

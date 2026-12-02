@@ -1,11 +1,13 @@
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName, getSubAgentByName } from "agents";
-import { describe, expect, it, vi } from "vitest";
+import { subscribe } from "agents/observability";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { UIMessage } from "ai";
 import type { PendingApproval } from "../think";
 import { ThinkActionsAgent } from "./agents/actions-public";
 
 type ActionsStub = {
+  assistantMessagesForTest(): Promise<number>;
   say(text: string): Promise<void>;
   loseConnectionsForTest(count: number): Promise<void>;
   failWithProvider503ForTest(count: number): Promise<void>;
@@ -35,6 +37,10 @@ type ActionsStub = {
     { trigger: string | null; hasSignal: boolean } | undefined
   >;
   failModelForTest(): Promise<void>;
+  failSystemPromptForTest(): Promise<void>;
+  chatErrorsForTest(): Promise<
+    Array<{ error: string; stage?: string; requestId?: string }>
+  >;
   holdModelForTest(): Promise<void>;
   modelEnteredForTest(): Promise<boolean>;
   releaseModelForTest(): Promise<void>;
@@ -42,6 +48,12 @@ type ActionsStub = {
   cancelAllChats(): Promise<void>;
   abortAllRequests(): Promise<void>;
   approveThenStopForTest(executionId: string): Promise<unknown>;
+  approveWaitThenCancelForTest(executionId: string): Promise<boolean>;
+  approveThenClearAndSayForTest(
+    executionId: string,
+    text: string
+  ): Promise<unknown>;
+  clearMessages(): Promise<void>;
   rejectExecution(
     executionId: string,
     reason?: string,
@@ -319,6 +331,82 @@ describe("Think: actions that need a human, through its turns", () => {
     expect(await think.attachmentsForTest("another-turn")).toEqual([]);
   });
 
+  it("ends a tab's request with the error when the turn fails preparing its model call", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.failSystemPromptForTest();
+    const failed: Array<{ requestId?: string; stage?: string }> = [];
+    onTestFinished(
+      subscribe("chat", (event) => {
+        if (event.type === "chat:request:failed" && event.name === name) {
+          failed.push(event.payload);
+        }
+      })
+    );
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-actions-agent/${name}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    const ends: Array<{ error?: boolean; body?: string }> = [];
+    ws.addEventListener("message", (event: MessageEvent) => {
+      const frame = JSON.parse(String(event.data)) as {
+        type?: string;
+        id?: string;
+        done?: boolean;
+        error?: boolean;
+        body?: string;
+      };
+      if (
+        frame.type === "cf_agent_use_chat_response" &&
+        frame.id === "req-prep" &&
+        frame.done
+      ) {
+        ends.push(frame);
+      }
+    });
+    try {
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: "req-prep",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "u-prep",
+                  role: "user",
+                  parts: [{ type: "text", text: "just talk" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      await vi.waitFor(() => expect(ends).toHaveLength(1), {
+        timeout: 5000,
+        interval: 20
+      });
+      expect(ends[0].error).toBe(true);
+      expect(ends[0].body).toContain("no prompt today");
+      // The app's error hook hears it, with the turn it failed in.
+      expect(await think.chatErrorsForTest()).toEqual([
+        expect.objectContaining({
+          error: expect.stringContaining("no prompt today"),
+          stage: "turn",
+          requestId: "req-prep"
+        })
+      ]);
+      expect(failed).toEqual([
+        expect.objectContaining({ requestId: "req-prep", stage: "turn" })
+      ]);
+    } finally {
+      ws.close();
+    }
+  });
+
   it("continues once for a tab's tool result that asks to, beside a rejection that did not", async () => {
     const name = crypto.randomUUID();
     const think = await agent(name);
@@ -472,6 +560,54 @@ describe("Think: actions that need a human, through its turns", () => {
     for (const text of texts) expect(text).not.toContain('"charged":5');
   });
 
+  it("does not continue an approval into a chat that was cleared and begun again before its continuation ran", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    // Model calls are counted per isolate: count from here.
+    const before = await think.modelCallsForTest();
+    // The approval queues its continuation; the clear and a new question
+    // land in the same event, before that continuation can run.
+    expect(
+      await think.approveThenClearAndSayForTest(
+        pending.executionId,
+        "just talk"
+      )
+    ).toEqual({ charged: 5 });
+    await vi.waitFor(async () => expect(await think.idleForTest()).toBe(true), {
+      timeout: 5000,
+      interval: 20
+    });
+    // The action ran. The new chat holds its one question and answer: the
+    // old approval's continuation did not ask the model about it.
+    expect(await think.charged()).toBe(1);
+    expect(await think.modelCallsForTest()).toBe(before + 1);
+    expect(
+      (await think.messagesForTest()).map((message) => message.role)
+    ).toEqual(["user", "assistant"]);
+    expect(await think.lastText()).toBe("ok");
+  });
+
+  it("continues an approval given after the chat was cleared", async () => {
+    const think = await agent();
+    await think.say("just talk");
+    await think.clearMessages();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    const before = await think.modelCallsForTest();
+    await think.approveExecution(pending.executionId);
+    // The clear came before the approval: its continuation runs.
+    await vi.waitFor(
+      async () => {
+        expect(await think.modelCallsForTest()).toBe(before + 1);
+        expect(await think.idleForTest()).toBe(true);
+      },
+      { timeout: 5000, interval: 20 }
+    );
+    expect(await think.lastText()).toContain('"charged":5');
+    expect(await think.charged()).toBe(1);
+  });
+
   it("writes nothing from an approval's continuation once every chat was stopped", async () => {
     const think = await agent();
     await think.say("pause and charge 5");
@@ -499,6 +635,99 @@ describe("Think: actions that need a human, through its turns", () => {
     );
     for (const text of texts) expect(text).not.toContain('"charged":5');
   });
+});
+
+/** Whether the Think under test is the class (not the harness-backed one). */
+const classThink = !String(
+  (
+    ThinkActionsAgent.prototype as unknown as {
+      _setupProtocolHandlers?: unknown;
+    }
+  )._setupProtocolHandlers
+).includes("not supported by the harness-backed Think");
+
+describe("Think: approvals of calls parked in separate steps of one reply", () => {
+  const idle = (think: ActionsStub) =>
+    vi.waitFor(async () => expect(await think.idleForTest()).toBe(true), {
+      timeout: 5000,
+      interval: 20
+    });
+
+  // The class Think waits for every pause before it continues (one call in
+  // total, which think@0.24.0 does not do); the lead ruled the release's
+  // rule, which the class takes with the flip.
+  it.skipIf(classThink)(
+    "continues after each approval, with the outcomes so far",
+    async () => {
+      const think = await agent();
+      await think.say("pause in two steps");
+      const before = await think.modelCallsForTest();
+      const pending = await think.pendingApprovals();
+      expect(pending).toHaveLength(2);
+
+      // One approved, one left undecided: the reply goes on.
+      expect(await think.approveExecution(pending[0].executionId)).toEqual({
+        charged: 5
+      });
+      await idle(think);
+      expect(await think.modelCallsForTest()).toBe(before + 1);
+      expect(await think.pendingApprovals()).toHaveLength(1);
+      expect(await think.lastText()).toContain("continued with 5");
+
+      // The other, approved later: it continues again, with both.
+      expect(await think.approveExecution(pending[1].executionId)).toEqual({
+        charged: 7
+      });
+      await idle(think);
+      expect(await think.modelCallsForTest()).toBe(before + 2);
+      expect(await think.pendingApprovals()).toHaveLength(0);
+      expect(await think.lastText()).toContain("continued with 5,7");
+      expect(await think.charged()).toBe(2);
+      // One reply, however many continuations.
+      expect(await think.assistantMessagesForTest()).toBe(1);
+    }
+  );
+
+  it.skipIf(classThink)(
+    "a wait for a stable chat ends when every chat is cancelled before an approval's continuation starts",
+    async () => {
+      const think = await agent();
+      await think.say("pause and charge 5");
+      const [pending] = await think.pendingApprovals();
+      const before = await think.modelCallsForTest();
+      // The wait saw the queued continuation as work owed; the cancel
+      // removed it, and the wait is told.
+      expect(
+        await think.approveWaitThenCancelForTest(pending.executionId)
+      ).toBe(true);
+      expect(await think.modelCallsForTest()).toBe(before);
+    }
+  );
+
+  it.skipIf(classThink)(
+    "joins approvals that arrive before the continuation has started",
+    async () => {
+      const think = await agent();
+      await think.say("pause in two steps");
+      const before = await think.modelCallsForTest();
+      const pending = await think.pendingApprovals();
+      expect(pending).toHaveLength(2);
+      // Both at once: neither waits for the other's continuation.
+      await Promise.all(
+        pending.map((approval) => think.approveExecution(approval.executionId))
+      );
+      await idle(think);
+      // One continuation for both (the model's request held both
+      // outcomes: each call has its result in the reply it continued).
+      expect(await think.modelCallsForTest()).toBe(before + 1);
+      expect(await think.toolOutputs()).toEqual([
+        { charged: 5 },
+        { charged: 7 }
+      ]);
+      expect(await think.charged()).toBe(2);
+      expect(await think.assistantMessagesForTest()).toBe(1);
+    }
+  );
 });
 
 describe("Think: a lost connection to the model, through its turns", () => {
@@ -862,5 +1091,88 @@ describe("Think: what the model wrote while a durable pause waited (#2054)", () 
     );
     expect(await think.toolOutputs()).toContainEqual({ charged: 5 });
     expect(await think.toolOutputs()).toContainEqual({ sent: true });
+  });
+
+  it("does not resolve a later identical paused call a tab echoes under its own message (#1992)", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.say("pause and charge 5");
+    const parkedMessages = await think.messagesForTest();
+    const parked = parkedMessages.find((message) =>
+      message.parts.some(
+        (part) => "toolCallId" in part && part.toolCallId === "call-1"
+      )
+    );
+    expect(parked).toBeDefined();
+    const [pending] = await think.pendingApprovals();
+    await think.approveExecution(pending.executionId);
+    await vi.waitFor(
+      async () =>
+        expect(await think.toolOutputs()).toContainEqual({ charged: 5 }),
+      { timeout: 5000, interval: 20 }
+    );
+    const settled = await think.messagesForTest();
+
+    // The tab sends the settled transcript, a new question, and the paused
+    // call echoed under its own message id: the same call id and input.
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-actions-agent/${name}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    let done = false;
+    ws.addEventListener("message", (event: MessageEvent) => {
+      const frame = JSON.parse(String(event.data)) as {
+        type?: string;
+        id?: string;
+        done?: boolean;
+      };
+      if (
+        frame.type === "cf_agent_use_chat_response" &&
+        frame.id === "req-echo" &&
+        frame.done
+      ) {
+        done = true;
+      }
+    });
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: "req-echo",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              ...settled,
+              {
+                id: "u-echo",
+                role: "user",
+                parts: [{ type: "text", text: "just talk: do it again" }]
+              },
+              { ...parked, id: "a-echoed" }
+            ]
+          })
+        }
+      })
+    );
+    await vi.waitFor(() => expect(done).toBe(true), {
+      timeout: 5000,
+      interval: 20
+    });
+    ws.close();
+
+    const stored = await think.messagesForTest();
+    const first = stored.find((message) => message.id === parked?.id);
+    const echoed = stored.find((message) => message.id === "a-echoed");
+    const outputOf = (message: UIMessage | undefined) =>
+      (
+        message?.parts.find(
+          (part) => "toolCallId" in part && part.toolCallId === "call-1"
+        ) as { output?: unknown } | undefined
+      )?.output;
+    expect(outputOf(first)).toEqual({ charged: 5 });
+    expect(outputOf(echoed)).toMatchObject({ status: "paused" });
+    expect(await think.charged()).toBe(1);
   });
 });

@@ -283,5 +283,14 @@
     "test": "resolving a durable pause drops pending-state generation (#2054) > drops the generation after a restart between writing the outcome and the drop",
     "reason": "writes the outcome and skips the drop (`skipNextResolvedPauseDropForTest`), then forgets the deferred drop by hand to stand for a restart",
     "ruledOut": "the outcome an app sees is held by actions-public 'Think: what the model wrote while a durable pause waited (#2054) > drops it after a reset that came between the approval and the next turn' (both Thinks: once the parking turn has ended, the waiting text goes with the approval); this test's window, waiting text already stored and its drop deferred across a reset, is not reachable from public calls: verify's deployed cells (RUNTIME-FACTS.md, 01 Dec: the marker cell `HOLD=1 HANGMODE=race ONLY=hang pr16.mjs` and `held.mjs`; think@0.24.0, the class and the harness-backed Think, 3/3 each) show the waiting text is never stored while the parking turn is open, and after an approval in that turn plus a reset the paused call holds its outcome and the text is not in the reply (conductor on the lead's 12:50 (a) precedent, 01 Dec 23:18)"
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > does not resolve a later identical paused call from an echoed row (#1992)",
+    "reason": "holds the class's connection-less continuation (`holdConnectionlessContinuationForTest`), approves through `approveExecutionForTest` and writes the echoed transcript through the class's private reconcile path (`persistClientMessagesForTest`); the successor parks a call in a real turn, approves it through the public method, then has a tab send, over a WebSocket request, the settled transcript, a new question and the paused call echoed under its own message id, and asserts the first call keeps its outcome, the echoed call is stored still paused, and the action ran once",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: what the model wrote while a durable pause waited (#2054) > does not resolve a later identical paused call a tab echoes under its own message (#1992)"
+    }
   }
 ]

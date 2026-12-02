@@ -1198,6 +1198,7 @@ describe("Think agent tools", () => {
         }): Promise<string>;
         childReplyStartedForTest(runId: string): Promise<void>;
         childRunsForTest(): Promise<number>;
+        turnCreditForTest(): Promise<number>;
         resetIsolateForTest(): Promise<void>;
         getMessages(): Promise<Message[]>;
       };
@@ -1245,6 +1246,7 @@ describe("Think agent tools", () => {
         await (await parent()).childReplyStartedForTest(runId);
         // Reset the parent each time its tool has run the child again
         // (or until its turn has answered), four times at most.
+        let credited = 0;
         for (let resets = 0; resets < 4; resets++) {
           await vi.waitFor(
             async () =>
@@ -1255,6 +1257,20 @@ describe("Think agent tools", () => {
             { timeout: 15_000, interval: 20 }
           );
           if (await answered()) break;
+          if (child === "streams") {
+            // The rerun has forwarded a chunk of the child: that, not the
+            // rerun alone, is the progress a reset must not throw away.
+            await vi.waitFor(
+              async () =>
+                expect(
+                  (await (await parent()).turnCreditForTest()) > credited ||
+                    (await answered())
+                ).toBe(true),
+              { timeout: 15_000, interval: 20 }
+            );
+            if (await answered()) break;
+            credited = await (await parent()).turnCreditForTest();
+          }
           await (await parent()).resetIsolateForTest().catch(() => undefined);
         }
         await vi.waitFor(async () => expect(await answered()).toBe(true), {
@@ -1277,14 +1293,13 @@ describe("Think agent tools", () => {
     it.skipIf(classThink)(
       "is not given up while the child streams: its forwarded chunks are progress",
       async () => {
-        // The harness-backed Think gives the turn up after its budget even
-        // while the child streams: measured { givenUp: true, runs: 2 }. This
-        // fails there until harness's fix (N9-1, owed); it is that fix's
-        // failing-first test.
-        // Four resets, past the budget of 2: the child's chunks keep the
-        // turn going, and the tool gets the child's result.
+        // Resets past the budget of 2, each after the rerun forwarded a
+        // chunk of the child: the turn is not given up, and the tool gets
+        // the child's result. (How many resets fit before the child ends
+        // is timing: more than the budget is the point.)
         const { givenUp, runs } = await resetWhileAwaiting("streams");
-        expect({ givenUp, runs }).toEqual({ givenUp: false, runs: 5 });
+        expect(givenUp).toBe(false);
+        expect(runs).toBeGreaterThan(2);
       },
       120_000
     );

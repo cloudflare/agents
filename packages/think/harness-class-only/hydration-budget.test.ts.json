@@ -82,5 +82,14 @@
       "file": "hydration-budget.test.ts",
       "test": "hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > looks a bounded distance past the window for an older reply under another id"
     }
+  },
+  {
+    "file": "hydration-budget.test.ts",
+    "test": "hydrationByteBudget — windowed hydration (#1710) > reconciles on a path too long to read root-first",
+    "reason": "calls the class's private `_reconcileAndPersistIncoming` (through the fixture); its twin sends the same resent transcript from a tab over a socket, on the same 200,005-message path, and reads what was matched",
+    "successor": {
+      "file": "hydration-budget.test.ts",
+      "test": "hydrationByteBudget — windowed hydration (#1710) > a tab's resent transcript, over a socket > matches on a path too long to read root-first"
+    }
   }
 ]

@@ -14,6 +14,7 @@ import {
   type ChatLane,
   answerTool,
   cancelTurn,
+  chatActivity,
   chatDispatch,
   clearChat,
   endUnstarted,
@@ -88,6 +89,52 @@ describe("chat functions over a minimal host", () => {
       });
       const history = await instance.sessions.session("s1").getHistory();
       expect(history.map((m) => m.role)).toEqual(["user", "assistant"]);
+    });
+  });
+
+  it("a reply's metadata keeps keys named like Object.prototype's members", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const respond = instance.host.respond;
+      instance.host.respond = async () =>
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue({
+              type: "start",
+              messageId: "reply-1",
+              messageMetadata: { model: "m", constructor: "kept" }
+            } as never);
+            controller.enqueue({ type: "text-start", id: "t1" } as never);
+            controller.enqueue({
+              type: "text-delta",
+              id: "t1",
+              delta: "Hello"
+            } as never);
+            controller.enqueue({ type: "text-end", id: "t1" } as never);
+            controller.enqueue({
+              type: "finish",
+              messageMetadata: { prototype: "kept", toString: "kept" }
+            } as never);
+            controller.close();
+          }
+        });
+      const done = instance.nextResult();
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequest("r1", "Hi")
+      );
+      expect(await done).toMatchObject({ status: "completed" });
+      const history = await instance.sessions.session("s1").getHistory();
+      expect(history.at(-1)?.metadata).toEqual({
+        model: "m",
+        constructor: "kept",
+        prototype: "kept",
+        toString: "kept"
+      });
+      instance.host.respond = respond;
     });
   });
 
@@ -457,6 +504,33 @@ describe("chat functions over a minimal host", () => {
       });
     }
   );
+  it("a turn reads its run's record once, not once for each thing it takes from it", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      // Every read of the request's record, from the request's arrival to
+      // its turn's reported end.
+      let reads = 0;
+      const peek = instance.tasks.peek.bind(instance.tasks);
+      (instance.tasks as { peek: typeof peek }).peek = (id) => {
+        if (id === "r1") reads++;
+        return peek(id);
+      };
+      const done = instance.nextResult();
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequest("r1", "Hi")
+      );
+      await done;
+      // One by the turn when it starts: what it takes from the record (was
+      // it stopped before it started, the tab that asked, the request's
+      // messages, whether its stream is kept) does not change while it
+      // runs. It used to read the record again for each: five times.
+      expect(reads).toBe(1);
+    });
+  });
 
   it("a chat request without messages ends at once with the reason", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
@@ -1769,6 +1843,240 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("an answer for a call of a turn that was stopped and has not ended yet lands on the stored reply", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      // The model's stream ignores the stop until the test releases it: the
+      // stopped turn is still there when the answer arrives.
+      const release = await streamThenHold(
+        instance,
+        [
+          { type: "start", messageId: "a1" },
+          {
+            type: "tool-input-available",
+            toolCallId: "c1",
+            toolName: "ask",
+            input: {}
+          }
+        ],
+        [],
+        // The tab declares the tool: its call waits for the tab's answer.
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: "r1",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "u1",
+                  role: "user",
+                  parts: [{ type: "text", text: "Hi" }]
+                }
+              ],
+              clientTools: [{ name: "ask" }]
+            })
+          }
+        })
+      );
+      const stopped = instance.nextResult();
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        JSON.stringify({ type: "cf_agent_chat_request_cancel", id: "r1" })
+      );
+      const answered = chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        toolResult("c1", false)
+      );
+      release();
+      await answered;
+      expect(await stopped).toMatchObject({ requestId: "r1" });
+      // The reply the stopped turn kept holds the call, with its answer.
+      const history = await instance.sessions.session("s1").getHistory();
+      const call = history
+        .flatMap((message) => message.parts)
+        .find((part) => (part as { toolCallId?: string }).toolCallId === "c1");
+      expect(call).toMatchObject({ state: "output-available" });
+    });
+  });
+
+  it("an approval that arrives while the reply that asked for it still streams is applied once the reply is stored", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" },
+        {
+          type: "tool-input-available",
+          toolCallId: "c1",
+          toolName: "del",
+          input: {}
+        },
+        { type: "tool-approval-request", toolCallId: "c1", approvalId: "ap1" }
+      ]);
+      const asked = instance.nextResult();
+      // The tab decides while the reply is still streaming.
+      const decided = chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        JSON.stringify({
+          type: "cf_agent_tool_approval",
+          toolCallId: "c1",
+          approved: true,
+          autoContinue: false
+        })
+      );
+      // The decision is taken at once: the tab's frame does not wait for
+      // the reply to end.
+      expect(await decided).toBe(true);
+      release();
+      await asked;
+      await vi.waitFor(async () => {
+        const history = await instance.sessions.session("s1").getHistory();
+        const call = history
+          .flatMap((message) => message.parts)
+          .find(
+            (part) => (part as { toolCallId?: string }).toolCallId === "c1"
+          );
+        expect(call).toMatchObject({
+          state: "approval-responded",
+          approval: { id: "ap1", approved: true }
+        });
+      });
+    });
+  });
+
+  it("an approval that asks to continue, taken while the reply still streams, continues the reply once it is stored", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" },
+        {
+          type: "tool-input-available",
+          toolCallId: "c1",
+          toolName: "del",
+          input: {}
+        },
+        { type: "tool-approval-request", toolCallId: "c1", approvalId: "ap1" }
+      ]);
+      const asked = instance.nextResult();
+      // The tab decides while the reply is still streaming.
+      const sent: Array<Record<string, unknown>> = [];
+      const approving = recordingTab("tab-a", sent);
+      const decided = chatDispatch(
+        instance.deps,
+        instance.lane,
+        approving,
+        JSON.stringify({
+          type: "cf_agent_tool_approval",
+          toolCallId: "c1",
+          approved: true,
+          autoContinue: true
+        })
+      );
+      // The decision is taken at once: the tab's frame does not wait for
+      // the reply to end.
+      expect(await decided).toBe(true);
+      release();
+      await asked;
+      await vi.waitFor(async () => {
+        const history = await instance.sessions.session("s1").getHistory();
+        const call = history
+          .flatMap((message) => message.parts)
+          .find(
+            (part) => (part as { toolCallId?: string }).toolCallId === "c1"
+          );
+        expect(call).toMatchObject({
+          state: "approval-responded",
+          approval: { id: "ap1", approved: true }
+        });
+      });
+      // And its continuation runs, once.
+      await vi.waitFor(() =>
+        expect(
+          instance.calls.filter((call) => call.trigger === "tool-answer")
+        ).toHaveLength(1)
+      );
+      // The tab that approved waits for that continuation as after any
+      // answer: it is offered its stream (told at the first reply's end
+      // that nothing streams, it would otherwise be left out).
+      await vi.waitFor(() =>
+        expect(
+          sent.filter((frame) => frame.type === "cf_agent_stream_resuming")
+        ).toHaveLength(1)
+      );
+    });
+  });
+
+  it("chatActivity says what the chat holds: a request to continue, then the continuation that streams next", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const activity = () => chatActivity(instance.deps, instance.lane);
+      expect(activity()).toEqual({
+        continuation: null,
+        continueRequests: 0,
+        answering: 0
+      });
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" },
+        {
+          type: "tool-input-available",
+          toolCallId: "c1",
+          toolName: "ask",
+          input: {}
+        },
+        {
+          type: "tool-input-available",
+          toolCallId: "c2",
+          toolName: "ask",
+          input: {}
+        }
+      ]);
+      // One answer asks to continue; its batch waits on the sibling.
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        toolResult("c1", true)
+      );
+      expect(activity()).toMatchObject({
+        continuation: null,
+        continueRequests: 1
+      });
+      // The sibling's answer completes the batch: a continuation waits
+      // behind the reply that still streams.
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        toolResult("c2", false)
+      );
+      await vi.waitFor(() =>
+        expect(activity().continuation).toEqual(expect.any(String))
+      );
+      expect(activity().continueRequests).toBe(0);
+      release();
+      while (instance.results.length < 2) await instance.nextResult();
+      // The continuation reported its result from inside its run: the run
+      // settles right after.
+      await vi.waitFor(() =>
+        expect(activity()).toEqual({
+          continuation: null,
+          continueRequests: 0,
+          answering: 0
+        })
+      );
+    });
+  });
+
   it("a stop drops what earlier answers asked to continue", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
@@ -3043,6 +3351,16 @@ describe("chat functions over a minimal host", () => {
       });
       await ack();
       expect(ends()).toHaveLength(2);
+
+      // A tab that asks again with no probe is answered too, as on Think:
+      // no resume request is left without an answer.
+      await resumeChat(instance.deps, instance.lane, back, undefined, ["r1"]);
+      expect(sent.at(-1)).toEqual({
+        type: "cf_agent_stream_resuming",
+        id: "r1"
+      });
+      await ack();
+      expect(ends()).toHaveLength(3);
     });
   });
 

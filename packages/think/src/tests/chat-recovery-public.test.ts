@@ -204,10 +204,11 @@ describe("chat recovery, through public behaviour", () => {
     // The stalled call did begin the internal call, on either Think.
     expect(await agent.finalAnswerCallsStalledForTest()).toBe(1);
     // Nothing an app keeps had streamed: the hook is handed no partial.
+    // And it is told what follows: the question is asked again.
     expect(result.recoveryCalls).toMatchObject([
-      { attempt: 1, partialText: "" }
+      { attempt: 1, partialText: "", recoveryKind: "retry" }
     ]);
-    // Whatever kind the hook was told, the question is asked again: the
+    // The question is asked again: the
     // model's next request ends in it and holds no reply to continue.
     const prompts = await agent.getModelPromptsForTest();
     expect(prompts.length).toBeGreaterThanOrEqual(2);

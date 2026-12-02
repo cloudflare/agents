@@ -350,6 +350,40 @@ export class ThinkProgressParent extends Think {
     return this.ctx.storage.kv.get<number>("test:n9-runs") ?? 0;
   }
 
+  /**
+   * The progress credited to this agent's running turn for its child's
+   * output (the harness-backed Think keeps it on the turn's run). A test
+   * waits for it to grow before it resets the agent again.
+   */
+  async turnCreditForTest(): Promise<number> {
+    const harness = (
+      this as unknown as {
+        harness?: {
+          session(): {
+            id: string;
+            pending(): Promise<Array<{ status: string; operationId: string }>>;
+          };
+        };
+      }
+    ).harness;
+    if (!harness) {
+      throw new Error(
+        "turnCreditForTest: only the harness-backed Think keeps a turn's credit on its run"
+      );
+    }
+    const operationId = (await harness.session().pending()).find(
+      (operation) => operation.status === "running"
+    )?.operationId;
+    if (operationId === undefined) return 0;
+    const run =
+      this.tasks.peek(operationId) ??
+      this.tasks.peek(JSON.stringify([harness.session().id, operationId]));
+    const credit = (
+      run?.metadata?.chat as { progressCredit?: unknown } | undefined
+    )?.progressCredit;
+    return typeof credit === "number" ? credit : 0;
+  }
+
   /** How many times this agent has opened its tail of the child's run. */
   async childTailOpensForTest(runId: string): Promise<number> {
     return (await this.subAgent(ThinkProgressChild, runId)).tailOpensForTest();

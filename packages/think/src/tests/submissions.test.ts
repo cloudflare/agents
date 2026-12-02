@@ -4833,6 +4833,59 @@ describe("Think durable submissions", () => {
       expect(stored.map((message) => message.role)).toEqual(["user"]);
     }, 30_000);
 
+    it("fails a running row with only some of its messages stored as partially applied, without answering it again", async () => {
+      const name = crypto.randomUUID();
+      const agent = await freshAgent(name);
+      const now = Date.now();
+      // The release stopped between its two messages: the first is in the
+      // conversation, the second is not, and the row was never marked.
+      await agent.addMessagesForTest([
+        {
+          id: "legacy-partial-1",
+          role: "user",
+          parts: [{ type: "text", text: "the first of two" }]
+        }
+      ]);
+      await agent.seedLegacySubmissionTableForTest([
+        {
+          submissionId: "legacy-partial",
+          status: "running",
+          messagesJson: JSON.stringify([
+            {
+              id: "legacy-partial-1",
+              role: "user",
+              parts: [{ type: "text", text: "the first of two" }]
+            },
+            {
+              id: "legacy-partial-2",
+              role: "user",
+              parts: [{ type: "text", text: "the second of two" }]
+            }
+          ]),
+          createdAt: now - 2_000,
+          startedAt: now - 2_000
+        }
+      ]);
+      await evictDurableObject(agent as unknown as DurableObjectStub);
+      const restarted = await freshAgent(name);
+      await vi.waitFor(
+        async () =>
+          expect(await restarted.hasLegacySubmissionTableForTest()).toBe(false),
+        { timeout: 10_000, interval: 20 }
+      );
+
+      await expect(settled(restarted, "legacy-partial")).resolves.toMatchObject(
+        {
+          status: "error",
+          error:
+            "Submission was interrupted after messages were partially applied."
+        }
+      );
+      // Not answered again, and the second message is not stored after all.
+      const stored = await restarted.getStoredMessages();
+      expect(stored.map((message) => message.id)).toEqual(["legacy-partial-1"]);
+    }, 30_000);
+
     it("keeps a row with large metadata whole, and the rows after it", async () => {
       const now = Date.now();
       const { restarted } = await restartedOver([

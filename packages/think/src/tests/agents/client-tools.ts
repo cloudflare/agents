@@ -1448,12 +1448,57 @@ export class ThinkClientToolsAgent extends Think {
     return this.hasPendingInteraction();
   }
 
+  /**
+   * Whether this agent has chat-turn state the readers below can look at:
+   * the class's own (`_turns`), or what the harness-backed Think gives a
+   * test to read (`_chatWaitsForTest`). Where there is neither, each reader
+   * throws, so a test cannot take "nothing read" for "nothing there".
+   */
+  readsClassStateForTest(): boolean {
+    return this["_turns"] !== undefined || this.#shellWaits() !== undefined;
+  }
+
+  /**
+   * What the harness-backed Think tells a test about work that is still to
+   * come: an answer being applied, the continuation that is running or
+   * accepted and not yet started, and a batch whose continuation waits on
+   * an unanswered sibling.
+   */
+  #shellWaits():
+    | {
+        applying: boolean;
+        continuationRequestId: string | null;
+        parked: boolean;
+      }
+    | undefined {
+    const read = (
+      this as unknown as {
+        _chatWaitsForTest?: () => {
+          applying: boolean;
+          continuationRequestId: string | null;
+          parked: boolean;
+        };
+      }
+    )._chatWaitsForTest;
+    return typeof read === "function" ? read.call(this) : undefined;
+  }
+
+  #unreadable(reader: string): never {
+    throw new Error(
+      `${reader} reads the class's turn state, which the harness-backed Think does not have`
+    );
+  }
+
+  #classTurns<T>(): T | undefined {
+    return this["_turns"] as unknown as T | undefined;
+  }
+
   hasPendingInteractionForTest(): boolean {
-    // The harness-backed Think (`pnpm test:harness`) has no `_turns`.
-    const turns = this["_turns"] as unknown as
-      | { pendingInteraction: unknown }
-      | undefined;
-    return (turns?.pendingInteraction ?? null) !== null;
+    const turns = this.#classTurns<{ pendingInteraction: unknown }>();
+    if (turns) return (turns.pendingInteraction ?? null) !== null;
+    return (
+      this.#shellWaits() ?? this.#unreadable("hasPendingInteractionForTest")
+    ).applying;
   }
 
   /** How many socket messages of `type` have reached the agent. */
@@ -1518,6 +1563,11 @@ export class ThinkClientToolsAgent extends Think {
 
   /** The parent message each chat stream recorded when it started. */
   async getStreamParentsForTest(): Promise<Array<string | null>> {
+    if (this["_replyStreams"] === undefined) {
+      throw new Error(
+        "getStreamParentsForTest reads the class's reply streams, which the harness-backed Think does not have"
+      );
+    }
     return this._streamParents;
   }
 
@@ -1858,7 +1908,13 @@ export class ThinkClientToolsAgent extends Think {
       await internal._assembleModelMessages({});
       return null;
     } catch (error) {
-      return error instanceof Error ? error.message : String(error);
+      const message = error instanceof Error ? error.message : String(error);
+      // The harness-backed Think has no such method: its stub's error is
+      // not the refusal this is asked for.
+      if (message.includes("not supported by the harness-backed Think")) {
+        throw error;
+      }
+      return message;
     } finally {
       internal._turnIsContinuation = false;
     }
@@ -2052,37 +2108,6 @@ export class ThinkClientToolsAgent extends Think {
     return queue.isActive;
   }
 
-  getOverlappingSubmitCountForTest(): number {
-    return this._overlappingSubmits.count;
-  }
-
-  /** Counts the client requests that arrive under a superseding strategy. */
-  private readonly _overlappingSubmits = ((
-    turns:
-      | {
-          runClientRequest(request: {
-            onDecision?(decision: { strategy: unknown }): void;
-          }): Promise<void>;
-        }
-      | undefined
-  ) => {
-    const counter = { count: 0 };
-    // The harness-backed Think has no `_turns`: nothing to count there.
-    if (!turns) return counter;
-    const run = turns.runClientRequest.bind(turns);
-    turns.runClientRequest = (request) =>
-      run({
-        ...request,
-        onDecision: (decision) => {
-          const { strategy } = decision;
-          if (strategy !== null && strategy !== "queue" && strategy !== "drop")
-            counter.count++;
-          request.onDecision?.(decision);
-        }
-      });
-    return counter;
-  })(this["_turns"] as never);
-
   private _interactionAppliesSeen = 0;
 
   /**
@@ -2163,18 +2188,20 @@ export class ThinkClientToolsAgent extends Think {
 
   /** The continuation whose stream comes next: running, else scheduled. */
   async pendingContinuationRequestIdForTest(): Promise<string | null> {
-    const continuation = (
-      this["_turns"] as unknown as
-        | {
-            continuation: {
-              running: { requestId: string } | null;
-              pending: { requestId: string } | null;
-            };
-          }
-        | undefined
-    )?.continuation;
-    if (!continuation) return null;
-    return (continuation.running ?? continuation.pending)?.requestId ?? null;
+    const turns = this.#classTurns<{
+      continuation: {
+        running: { requestId: string } | null;
+        pending: { requestId: string } | null;
+      };
+    }>();
+    if (turns) {
+      const { continuation } = turns;
+      return (continuation.running ?? continuation.pending)?.requestId ?? null;
+    }
+    return (
+      this.#shellWaits() ??
+      this.#unreadable("pendingContinuationRequestIdForTest")
+    ).continuationRequestId;
   }
 
   /** How many continuation turns reached `beforeTurn`. */
@@ -2271,7 +2298,11 @@ export class ThinkClientToolsAgent extends Think {
    * completes.
    */
   async batchParkedForTest(): Promise<boolean> {
-    if (this["_turns"] === undefined) return this.activeTurn === undefined;
+    if (this.#classTurns() === undefined) {
+      const waits =
+        this.#shellWaits() ?? this.#unreadable("batchParkedForTest");
+      return waits.parked && !waits.applying && !this.isChatTurnActiveForTest();
+    }
     const barrier = await this.getContinuationBarrierState();
     return (
       barrier.hasPending &&

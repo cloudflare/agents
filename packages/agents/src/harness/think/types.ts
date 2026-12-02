@@ -307,6 +307,17 @@ export type ThinkTurnContext = ThinkHookContext & {
    */
   readonly signal: AbortSignal;
   /**
+   * @internal Say that the turn's configuration is done and the model call
+   * starts: the reply's `start` goes out now, ahead of the call's first
+   * chunk. For a host whose own hooks run inside this one (the
+   * harness-backed Think calls it between its `beforeTurn` and
+   * `beforeStep`, where Think's stream has started). `messageMetadata` is
+   * the writer for that `start`, which is not asked again for it.
+   */
+  readonly begin: (
+    messageMetadata?: (options: { readonly part: unknown }) => unknown
+  ) => void;
+  /**
    * @internal The request body the turn was asked with (a tab's, past its
    * messages), for a host that hands it to its own `beforeTurn`.
    */
@@ -603,6 +614,22 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
    * stored as system messages, as user context.
    */
   readonly providerMessage?: (message: UIMessage) => UIMessage;
+  /**
+   * @internal Server-owned metadata the host stamps on the user messages
+   * an operation brings, written with them when they are placed (the
+   * harness-backed Think's channel for a browser's request). Without it a
+   * host that stamps afterwards writes the message twice, and the second
+   * write lands after the turn read its window.
+   */
+  readonly questionMetadata?: (
+    operationId: string
+  ) => Record<string, unknown> | undefined;
+  /**
+   * @internal The most bytes of transcript a turn reads and its tabs are
+   * sent with it: the newest messages that fit. The harness-backed Think's
+   * `hydrationByteBudget`, read when a turn starts.
+   */
+  readonly hydrationByteBudget?: () => number;
   /**
    * @internal What the host says of a tool call that is asked for approval:
    * kept on the stored call (`approval.descriptor`) and sent with the
