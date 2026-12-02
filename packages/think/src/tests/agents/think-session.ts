@@ -532,50 +532,6 @@ function pendingRecoveryRunIds(agent: Think, callback: string): string[] {
  */
 const turnAttemptReasons = new WeakMap<Think, string[]>();
 
-/**
- * A fixture that read or drove state only the Think class before the
- * harness kept says so: Think has no such state, an answer would be made
- * up, and a test that needs it fails loudly.
- *
- * @throws Always.
- */
-function classStateOnlyForTest(_agent: Think, helper: string): never {
-  throw new Error(
-    `${helper}: read state the Think class kept before it ran on the harness; Think has none to read`
-  );
-}
-
-function trackTurnAttemptReasons(agent: Think): void {
-  if (turnAttemptReasons.has(agent)) return;
-  classStateOnlyForTest(agent, "trackTurnAttemptReasons");
-  const reasons: string[] = [];
-  turnAttemptReasons.set(agent, reasons);
-  const engine = (
-    agent as unknown as { _chatRecoveryEngine(): unknown }
-  )._chatRecoveryEngine() as {
-    scheduleRecovery(input: {
-      reason?: string;
-      into?: (attempt: unknown) => boolean;
-    }): Promise<boolean>;
-  };
-  const schedule = engine.scheduleRecovery.bind(engine);
-  engine.scheduleRecovery = (input) => {
-    const into = input.into;
-    return schedule(
-      into
-        ? {
-            ...input,
-            into: (attempt) => {
-              const taken = into(attempt);
-              if (taken) reasons.push(input.reason ?? "initial");
-              return taken;
-            }
-          }
-        : input
-    );
-  };
-}
-
 /** The storage key of the ids recovery hooks were given. */
 const STORED_RECOVERY_IDS = "test:recovery-ids";
 /** The storage key of the ids `onChatRecovery` was given. */
@@ -592,51 +548,6 @@ const heldAttempts = new WeakMap<
   Think,
   Array<{ callback: string; delaySeconds: number }>
 >();
-
-/**
- * Hold every recovery attempt a turn's own run takes from now on: its
- * backoff becomes an hour, so only the fixture that runs it
- * ({@link runRecoveryWorkForTest}) ends the wait. An attempt with no backoff
- * (a stall before the first chunk) otherwise runs by itself before a test
- * can look at it.
- */
-function holdTurnAttemptsForTest(agent: Think): void {
-  if (heldAttempts.has(agent)) return;
-  classStateOnlyForTest(agent, "holdTurnAttemptsForTest");
-  const held: Array<{ callback: string; delaySeconds: number }> = [];
-  heldAttempts.set(agent, held);
-  const engine = (
-    agent as unknown as { _chatRecoveryEngine(): unknown }
-  )._chatRecoveryEngine() as {
-    scheduleRecovery(input: {
-      into?: (attempt: { callback: string; delaySeconds: number }) => boolean;
-    }): Promise<boolean>;
-  };
-  const schedule = engine.scheduleRecovery.bind(engine);
-  engine.scheduleRecovery = (input) => {
-    const into = input.into;
-    return schedule(
-      into
-        ? {
-            ...input,
-            into: (attempt) => {
-              const taken = into({
-                ...attempt,
-                delaySeconds: HELD_ATTEMPT_SECONDS
-              });
-              if (taken) {
-                held.push({
-                  callback: attempt.callback,
-                  delaySeconds: attempt.delaySeconds
-                });
-              }
-              return taken;
-            }
-          }
-        : input
-    );
-  };
-}
 
 /** Wait until a run is recorded as waiting out an attempt of `callback`. */
 async function waitForHeldAttemptForTest(
@@ -5840,13 +5751,7 @@ export class ThinkTestAgent extends Think {
     inStream?: boolean;
     afterChunks?: number;
     message?: string;
-    /**
-     * Hold the recovery attempt until {@link runScheduledRecoveryForTest}
-     * runs it: for a test that looks at it from another event.
-     */
-    hold?: boolean;
   }): Promise<void> {
-    if (options.hold) holdTurnAttemptsForTest(this);
     this._errorConfig = {
       afterChunks: options.afterChunks ?? 2,
       message: options.message ?? "upstream connection reset",
@@ -6087,67 +5992,11 @@ export class ThinkTestAgent extends Think {
     return { afterFailure, final, finalAssistantText };
   }
 
-  /** Fail the turn and `failures - 1` recoveries fast; collect each delay. */
-  async collectTransientBackoffForTest(failures: number): Promise<{
-    delays: Array<number | null>;
-    keyed: boolean[];
-    incidentStatuses: string[];
-    finalRoles: string[];
-  }> {
-    await this.armTransientErrorForTest({
-      classification: "transient",
-      inStream: true
-    });
-    this._errorAttemptsRemaining = failures;
-    trackTurnAttemptReasons(this);
-    await this.testChat("trigger transient error");
-    const delays: Array<number | null> = [];
-    const keyed: boolean[] = [];
-    const incidentStatuses: string[] = [];
-    for (let i = 0; i <= failures; i++) {
-      const continues = recoveryWorkCountForTest(this, "_chatRecoveryContinue");
-      const retries = recoveryWorkCountForTest(this, "_chatRecoveryRetry");
-      if (continues === 0 && retries === 0) break;
-      const pending = latestRecoveryAttemptForTest(this, true);
-      delays.push(pending?.delay ?? null);
-      keyed.push(pending?.keyed ?? false);
-      await runRecoveryWorkForTest(
-        this,
-        continues > 0 ? "_chatRecoveryContinue" : "_chatRecoveryRetry"
-      );
-      const incidents = await this.ctx.storage.list<{ status: string }>({
-        prefix: "cf:chat-recovery:incident:"
-      });
-      incidentStatuses.push(
-        [...incidents.values()].map((incident) => incident.status).join(",") ||
-          "none"
-      );
-    }
-    this._errorConfig = null;
-    this._errorAttemptsRemaining = null;
-    Reflect.deleteProperty(this, "classifyChatError");
-    return {
-      delays,
-      keyed,
-      incidentStatuses,
-      finalRoles: (await this.getMessages()).map((m) => m.role)
-    };
-  }
-
   /** What `onChatRecovery` returns from now on. */
   async setRecoveryHookForTest(
     recovery: ChatRecoveryOptions | null
   ): Promise<void> {
     this._recoveryHookForTest = recovery;
-  }
-
-  async armStallForTest(afterChunks: number, timeoutMs: number): Promise<void> {
-    // The test looks at the attempt from another event: it must still be
-    // there.
-    holdTurnAttemptsForTest(this);
-    this._stallAfterChunks = afterChunks;
-    this._stallAttemptsRemaining = 1;
-    this.chatStreamStallTimeoutMs = timeoutMs;
   }
 
   async runScheduledRecoveryForTest(): Promise<{
