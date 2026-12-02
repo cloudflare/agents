@@ -236,7 +236,8 @@ describe.each(places)("Think — a tab that reconnects, $where", (place) => {
       // The tab is told the end once: none has followed by the time the
       // agent has ended one more request of the tab's own, named by its id.
       ask(second, "req-after-mid", "and again");
-      await second.next(ended("req-after-mid"));
+      // Its turn ran: an end with an error can be sent without one.
+      expect((await second.next(ended("req-after-mid"))).error).toBeUndefined();
       expect(second.frames.filter(ended("req-mid"))).toHaveLength(1);
       await first.next(ended("req-mid"));
       await first.close();
@@ -289,7 +290,8 @@ describe.each(places)("Think — a tab that reconnects, $where", (place) => {
     const told = second.frames.length;
     second.send({ type: RESUME_ACK, id: "req-late" });
     ask(second, "req-after-late", "and again");
-    await second.next(ended("req-after-late"));
+    // Its turn ran: an end with an error can be sent without one.
+    expect((await second.next(ended("req-after-late"))).error).toBeUndefined();
     expect(
       second.frames
         .slice(told)
