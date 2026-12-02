@@ -2372,6 +2372,20 @@ describe("Think — extension observation hooks", () => {
     const snapshot = await agent.readBeforeTurnSnapshot();
     expect(snapshot?.modelId).toBe("mock-tool-model-ext-hooks");
   });
+
+  it("gives a sandboxed extension's hook the agent's hookTimeout, then carries on without it", async () => {
+    const agent = await getAgentByName(
+      env.ThinkExtensionBeforeTurnModelAgent,
+      `ext-hook-timeout-${crypto.randomUUID()}`
+    );
+    // The hook takes 6 s; the built-in timeout is 5 s. With the agent's
+    // 50 ms the turn is over long before either.
+    const result = await agent.testChatUnderHookTimeoutForTest(50);
+
+    expect(result.error).toBeUndefined();
+    expect(result.done).toBe(true);
+    expect(result.tookMs).toBeLessThan(3000);
+  });
 });
 
 // ── onChunk ─────────────────────────────────────────────────────
