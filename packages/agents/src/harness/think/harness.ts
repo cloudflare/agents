@@ -1908,6 +1908,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // after the partial answer of the one before it is in the transcript.
     const lane = laneOf(session);
     this.#tasks.holdLane(lane);
+    const cutOff = targets.filter((record) => !isQueued(record));
+    const continuations = () =>
+      this.#tasks
+        .peekList({ definition: DEFINITIONS, lane, status: ["pending"] })
+        .filter((queued) => queued.idempotencyKey?.startsWith("continue:"));
+    // The continuations that wait behind a turn this stop cuts off, as the
+    // stop arrives. An answer that arrives after it, while the stopped turn
+    // is still ending, is a new action: its continuation runs.
+    const waiting = new Set(
+      cutOff.length > 0 ? continuations().map((queued) => queued.runId) : []
+    );
     try {
       for (const record of targets) {
         await this.#tasks.cancel(
@@ -1935,13 +1946,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // is held, so it has not started.
       // So does one an answer queued behind a running turn that was
       // stopped (an answer that arrived while a continuation ran).
-      const cutOff = targets.some((record) => !isQueued(record));
-      for (const queued of this.#tasks.peekList({
-        definition: DEFINITIONS,
-        lane,
-        status: ["pending"]
-      })) {
-        if (cutOff && queued.idempotencyKey?.startsWith("continue:")) {
+      for (const queued of continuations()) {
+        if (
+          waiting.has(queued.runId) ||
+          // An answer that joined a stopped reply's stream, whenever its
+          // continuation was accepted.
+          cutOff.some(
+            (record) => queued.idempotencyKey === `continue:${record.runId}`
+          )
+        ) {
           await this.#tasks.cancel(queued.runId, "withdrawn");
           this.#chatHostDeps?.emit?.("chat:continuation:dropped", {
             requestId: this.#operationOf(queued.runId)[1],
