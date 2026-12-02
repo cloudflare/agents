@@ -1824,10 +1824,10 @@ terminals replayed on reconnect.
 The final `done` frame of a request can also carry `outcome`: `"completed"`,
 `"error"`, `"aborted"`, `"skipped"`, or `"recovering"`. When it is absent, the
 request errored if that frame or an earlier frame for the request carried
-`error: true`, and completed otherwise. In `Think`, `"recovering"` means the
-request stopped but recovery continues the same turn under a new request, which
-reports the same `messageIds` when it ends. An `AIChatAgent` request that is
-recovered keeps its id: its reply goes on streaming under it, and it ends once.
+`error: true`, and completed otherwise. A request that is recovered keeps its id, in
+`AIChatAgent` and in `Think`: its reply goes on streaming under it, and it ends
+once. `"recovering"` came from Think 0.24, where the request stopped and
+recovery continued the same turn under a new request.
 
 React applications should use [`onTurnEnd`](#settle-sends-when-a-turn-ends),
 which applies these rules for you. Without React, read the frames directly:
