@@ -148,6 +148,17 @@ describe("Think — WebSocket chat runs on the web channel (#2255)", () => {
     ws.close();
   });
 
+  it("reports a turn that fails before the model through onError too, once", async () => {
+    const { agent, ws } = await freshAgent();
+    await agent.setBeforeTurnThrowChannelForTest("web");
+    await sendChat(ws, [userMessage("hello")]);
+    // As think@0.24.0: the turn's failure reaches `onError` as well as
+    // `onChatError` and the tab's error frame.
+    expect(await agent.agentErrorsForTest()).toEqual([
+      "beforeTurn failed on web"
+    ]);
+  });
+
   it("continues a voice reply on voice after its web regeneration fails in beforeTurn", async () => {
     const { agent, ws } = await freshAgent();
     await agent.runChannelTurnForTest({ input: "hello", channel: "voice" });

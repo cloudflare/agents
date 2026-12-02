@@ -629,6 +629,28 @@ describe("Think durable submissions", () => {
       ).resolves.toMatchObject({ status: "aborted" });
     });
 
+    it("reports no error for a submission cancelled with no reason", async () => {
+      const agent = await freshAgent();
+      await agent.setDelayedChunkResponse(["partial ", "more "], 50);
+      await agent.holdChunksAfterForTest(1);
+      onTestFinished(() => agent.releaseChunksForTest());
+      await agent.testSubmitMessages("cancel me", {
+        submissionId: "sub-cancel-no-reason"
+      });
+      await chunkStreamHeld(agent);
+
+      await agent.cancelSubmissionForTest("sub-cancel-no-reason");
+      await agent.releaseChunksForTest();
+
+      const aborted = await agent.waitForSubmissionForTest(
+        "sub-cancel-no-reason",
+        { timeoutMs: 10_000 }
+      );
+      // As think@0.24.0: aborted is the status, not an error.
+      expect(aborted).toMatchObject({ status: "aborted" });
+      expect(aborted?.error).toBeUndefined();
+    });
+
     it("lists it as running, and the one that waits behind it as pending", async () => {
       const agent = await freshAgent();
       await running(agent, "sub-really-running");

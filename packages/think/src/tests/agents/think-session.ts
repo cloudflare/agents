@@ -3608,6 +3608,11 @@ export class ThinkTestAgent extends Think {
     this._capturedTurnChannels = [];
   }
 
+  /** What `onError` has heard, in order. */
+  async agentErrorsForTest(): Promise<string[]> {
+    return [...this._agentErrorLog];
+  }
+
   /** Make `beforeTurn` throw for turns on `channel` (null disables). */
   async setBeforeTurnThrowChannelForTest(
     channel: string | null

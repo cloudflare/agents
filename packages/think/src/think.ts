@@ -843,9 +843,12 @@ function submissionInspection(
     ...(metadata !== undefined && { metadata }),
     // A cancel's own reason, as on Think; else how the operation ended. A
     // turn that was interrupted and not recovered is reported in Think's
-    // words.
+    // words. A stop with no reason is the status alone: `aborted` is not
+    // an error.
     ...(status.status === "unanswered" &&
-      (status.abortReason ?? status.reason) !== undefined && {
+      (status.abortReason ??
+        (status.reason === "aborted" ? undefined : status.reason)) !==
+        undefined && {
         error:
           status.abortReason ??
           (status.reason === "interrupted"
@@ -1840,6 +1843,15 @@ export class Think<
                 );
               } catch (hookError) {
                 console.error("[Think] onChatError threw", hookError);
+              }
+              // As on Think: a turn that failed before the model streamed
+              // is reported through `onError` as well (its run failed).
+              if (!streamed) {
+                try {
+                  await this.onError(new Error(end.reason ?? "unanswered"));
+                } catch {
+                  // The default `onError` rethrows what it is given.
+                }
               }
             }
             if (streamed) this._emit("message:error", { error });
