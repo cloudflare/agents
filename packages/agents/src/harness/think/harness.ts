@@ -378,6 +378,8 @@ type SessionBuild = {
 
 /** The operation a session is running in this isolate. */
 type LiveRun = {
+  /** The tab the operation runs for, once it was read from its run. */
+  origin?: { readonly tab: string | undefined };
   /** The messages placing this operation stored (its question). */
   placed?: Set<string>;
   /**
@@ -1967,7 +1969,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   originOf(session: ThinkSessionId): string | undefined {
     if (this.insideOperation(session) === undefined) return undefined;
     const runId = runningChatTurn();
-    return runId === undefined ? undefined : originIn(this.#tasks.peek(runId));
+    if (runId === undefined) return undefined;
+    // Read once per operation: a run's origin does not change, and every
+    // tool call and hook of the turn asks for it.
+    const live = this.#live.get(session);
+    if (!live) return originIn(this.#tasks.peek(runId));
+    if (live.origin === undefined) {
+      live.origin = { tab: originIn(this.#tasks.peek(runId)) };
+    }
+    return live.origin.tab;
   }
 
   /** @internal The tab the shared dispatch started an operation for. */
