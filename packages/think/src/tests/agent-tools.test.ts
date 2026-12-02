@@ -727,6 +727,53 @@ describe("Think agent tools", () => {
     expect(ended?.status).toBe("completed");
   }, 20_000);
 
+  // What crosses the sub-agent's RPC boundary, as think 0.24.0 sent it:
+  // bytes of newline-delimited JSON, one stored chunk a line. (The method is
+  // typed as a stream of those chunks; a stream over RPC can only be bytes.)
+  it("tails a run as newline-delimited JSON, one chunk with its sequence and body a line", async () => {
+    const name = `agent-tool-tail-lines-${crypto.randomUUID()}`;
+    type Child = {
+      leaveReleasedOpenRunForTest(runId: string, as: "task"): Promise<void>;
+      tailAgentToolRun(
+        runId: string,
+        options?: { afterSequence?: number }
+      ): Promise<ReadableStream<Uint8Array>>;
+    };
+    const child = async () =>
+      (await getAgentByName(env.ThinkProgressChild, name)) as unknown as Child;
+    await (
+      await child()
+    )
+      .leaveReleasedOpenRunForTest("run-lines", "task")
+      .catch(() => {});
+
+    const reader = (
+      await (await child()).tailAgentToolRun("run-lines", { afterSequence: -1 })
+    ).getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      expect(value).toBeInstanceOf(Uint8Array);
+      text += decoder.decode(value, { stream: true });
+    }
+    const lines = text.split("\n").filter((line) => line.length > 0);
+    expect(lines.length).toBeGreaterThan(0);
+    const chunks = lines.map(
+      (line) => JSON.parse(line) as { sequence?: unknown; body?: unknown }
+    );
+    for (const chunk of chunks) {
+      expect(typeof chunk.body).toBe("string");
+    }
+    // Stored chunks carry their place, in order.
+    const sequences = chunks
+      .map((chunk) => chunk.sequence)
+      .filter((sequence): sequence is number => typeof sequence === "number");
+    expect(sequences.length).toBeGreaterThan(0);
+    expect(sequences).toEqual([...sequences].sort((a, b) => a - b));
+  }, 20_000);
+
   it("closes a parent's tail of a run a release left running with no turn to carry on, and the run ends in an error", async () => {
     const name = `agent-tool-orphan-tail-${crypto.randomUUID()}`;
     type Child = {

@@ -8565,10 +8565,24 @@ export class Think<
 
   /**
    * Follow the run: its chunks after `afterSequence`, then each chunk its
-   * reply streams, as newline-delimited JSON, until the run ends or
-   * `signal` aborts. Cancelling the stream only detaches.
+   * reply streams, until the run ends or `signal` aborts. Cancelling the
+   * stream only detaches.
+   *
+   * The stream carries newline-delimited JSON, one chunk a line, as bytes:
+   * a stream that crosses the sub-agent's RPC boundary can carry nothing
+   * else. It is typed as the chunks it encodes, as released.
    */
   async tailAgentToolRun(
+    runId: string,
+    options?: { afterSequence?: number; signal?: AbortSignal }
+  ): Promise<ReadableStream<AgentToolStoredChunk>> {
+    return (await this.#tailAgentToolRunBytes(
+      runId,
+      options
+    )) as unknown as ReadableStream<AgentToolStoredChunk>;
+  }
+
+  async #tailAgentToolRunBytes(
     runId: string,
     options?: { afterSequence?: number; signal?: AbortSignal }
   ): Promise<ReadableStream<Uint8Array>> {
