@@ -874,6 +874,9 @@ async function storedChunks(
   return chunks;
 }
 
+/** Metadata keys the UI message reader does not merge. */
+const READER_SKIPPED_METADATA_KEYS = ["constructor", "prototype", "__proto__"];
+
 /** The message a list of chunks builds, continuing `message` when given. */
 async function messageOf(
   chunks: ReadableStream<UIMessageChunk>,
@@ -883,6 +886,10 @@ async function messageOf(
   let last = message;
   let failure: { error: unknown } | undefined;
   const descriptors = new Map<string, unknown>();
+  // The reader leaves out a metadata key named `constructor`, `prototype`
+  // or `__proto__` when it merges a chunk's metadata into the message's.
+  // They are an app's keys like any other: kept here, last value wins.
+  const shadowing = new Map<string, unknown>();
   // A stream error (and an in-band error chunk) ends the read, and is
   // rethrown here: the caller decides whether the turn recovers.
   const stream = chunks.pipeThrough(
@@ -890,6 +897,15 @@ async function messageOf(
       transform(chunk, controller) {
         if (chunk.type === "error") {
           failure ??= { error: new InBandStreamError(chunk.errorText) };
+        }
+        const metadata = (chunk as { messageMetadata?: unknown })
+          .messageMetadata;
+        if (metadata !== null && typeof metadata === "object") {
+          for (const key of READER_SKIPPED_METADATA_KEYS) {
+            if (Object.hasOwn(metadata, key)) {
+              shadowing.set(key, (metadata as Record<string, unknown>)[key]);
+            }
+          }
         }
         if (chunk.type === "tool-approval-request") {
           const descriptor = (chunk as { approvalDescriptor?: unknown })
@@ -905,6 +921,20 @@ async function messageOf(
   // The reader keeps an approval request's id only: what the host said of
   // the call (`approvalDescriptor`) is put on the stored call here.
   const described = (snapshot: UIMessage): UIMessage => {
+    if (
+      shadowing.size > 0 &&
+      snapshot.metadata !== null &&
+      typeof snapshot.metadata === "object"
+    ) {
+      for (const [key, value] of shadowing) {
+        Object.defineProperty(snapshot.metadata, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true
+        });
+      }
+    }
     if (descriptors.size === 0) return snapshot;
     for (const part of snapshot.parts) {
       const call = part as {

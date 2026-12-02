@@ -91,6 +91,52 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("a reply's metadata keeps keys named like Object.prototype's members", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const respond = instance.host.respond;
+      instance.host.respond = async () =>
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue({
+              type: "start",
+              messageId: "reply-1",
+              messageMetadata: { model: "m", constructor: "kept" }
+            } as never);
+            controller.enqueue({ type: "text-start", id: "t1" } as never);
+            controller.enqueue({
+              type: "text-delta",
+              id: "t1",
+              delta: "Hello"
+            } as never);
+            controller.enqueue({ type: "text-end", id: "t1" } as never);
+            controller.enqueue({
+              type: "finish",
+              messageMetadata: { prototype: "kept", toString: "kept" }
+            } as never);
+            controller.close();
+          }
+        });
+      const done = instance.nextResult();
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequest("r1", "Hi")
+      );
+      expect(await done).toMatchObject({ status: "completed" });
+      const history = await instance.sessions.session("s1").getHistory();
+      expect(history.at(-1)?.metadata).toEqual({
+        model: "m",
+        constructor: "kept",
+        prototype: "kept",
+        toString: "kept"
+      });
+      instance.host.respond = respond;
+    });
+  });
+
   it("a reply whose final save fails ends its request as an error, and the tab is told", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
