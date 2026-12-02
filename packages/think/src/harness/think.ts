@@ -4588,6 +4588,8 @@ export class Think<
     const resetting = this.harness.session().reset();
     this.#stopping = resetting.catch(() => {});
     try {
+      // A decision's continuation still queued answers the chat as it was.
+      await this.dequeue(DECISION_CONTINUATION_QUEUE_ID);
       await resetting;
     } finally {
       this.#clearing--;

@@ -318,6 +318,20 @@ export class ThinkActionsAgent extends Think {
     return outcome;
   }
 
+  /**
+   * Approves a parked call, clears the chat and asks a new question, in one
+   * event: the approval's continuation is still queued when the chat changes.
+   */
+  async approveThenClearAndSayForTest(
+    executionId: string,
+    text: string
+  ): Promise<unknown> {
+    const outcome = await this.approveExecution(executionId);
+    await this.clearMessages();
+    await this.say(text);
+    return outcome;
+  }
+
   /** The next `getModel()` waits until released. */
   holdModelForTest(): void {
     this.ctx.storage.kv.put(MODEL_HOLD_KEY, true);

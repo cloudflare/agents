@@ -43,6 +43,11 @@ type ActionsStub = {
   cancelAllChats(): Promise<void>;
   abortAllRequests(): Promise<void>;
   approveThenStopForTest(executionId: string): Promise<unknown>;
+  approveThenClearAndSayForTest(
+    executionId: string,
+    text: string
+  ): Promise<unknown>;
+  clearMessages(): Promise<void>;
   rejectExecution(
     executionId: string,
     reason?: string,
@@ -471,6 +476,54 @@ describe("Think: actions that need a human, through its turns", () => {
       message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
     );
     for (const text of texts) expect(text).not.toContain('"charged":5');
+  });
+
+  it("does not continue an approval into a chat that was cleared and begun again before its continuation ran", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    // Model calls are counted per isolate: count from here.
+    const before = await think.modelCallsForTest();
+    // The approval queues its continuation; the clear and a new question
+    // land in the same event, before that continuation can run.
+    expect(
+      await think.approveThenClearAndSayForTest(
+        pending.executionId,
+        "just talk"
+      )
+    ).toEqual({ charged: 5 });
+    await vi.waitFor(async () => expect(await think.idleForTest()).toBe(true), {
+      timeout: 5000,
+      interval: 20
+    });
+    // The action ran. The new chat holds its one question and answer: the
+    // old approval's continuation did not ask the model about it.
+    expect(await think.charged()).toBe(1);
+    expect(await think.modelCallsForTest()).toBe(before + 1);
+    expect(
+      (await think.messagesForTest()).map((message) => message.role)
+    ).toEqual(["user", "assistant"]);
+    expect(await think.lastText()).toBe("ok");
+  });
+
+  it("continues an approval given after the chat was cleared", async () => {
+    const think = await agent();
+    await think.say("just talk");
+    await think.clearMessages();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    const before = await think.modelCallsForTest();
+    await think.approveExecution(pending.executionId);
+    // The clear came before the approval: its continuation runs.
+    await vi.waitFor(
+      async () => {
+        expect(await think.modelCallsForTest()).toBe(before + 1);
+        expect(await think.idleForTest()).toBe(true);
+      },
+      { timeout: 5000, interval: 20 }
+    );
+    expect(await think.lastText()).toContain('"charged":5');
+    expect(await think.charged()).toBe(1);
   });
 
   it("writes nothing from an approval's continuation once every chat was stopped", async () => {
