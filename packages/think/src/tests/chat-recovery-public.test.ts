@@ -1,8 +1,7 @@
 /**
  * Chat recovery as an app sees it: a model stream that stalls, the app's
  * `chatRecovery` and `onChatRecovery`, and what the conversation holds once
- * the agent is stable. Public API only, so it runs on Think and on the
- * harness-backed Think alike.
+ * the agent is stable. Public API only.
  */
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";

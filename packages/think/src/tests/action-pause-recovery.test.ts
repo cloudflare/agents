@@ -4,7 +4,7 @@ import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
 
 /**
- * The same through public steps, on both Thinks: a durable-pause call is
+ * The same through public steps: a durable-pause call is
  * parked by a real turn, then a separate turn is cut off by a real reset,
  * before its stream (the retry arm) or mid-reply (the continue arm). The
  * next start recovers that turn; the parked call is still listed, and runs

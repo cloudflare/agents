@@ -1,5 +1,5 @@
 /**
- * The harness-backed Think (always, under either test config): its tools
+ * Think: its tools
  * change when a test says so, so a turn's prefix changes.
  */
 import type { LanguageModel, ToolSet } from "ai";

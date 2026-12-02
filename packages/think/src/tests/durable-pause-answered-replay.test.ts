@@ -3,7 +3,7 @@ import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
 
 /**
- * The harness-backed Think keeps a decision's run until its report has run
+ * Think keeps a decision's run until its report has run
  * to the end: the outcome written, the reply continued. Once it has, a
  * restart finds nothing to report again: the reply was continued once.
  *

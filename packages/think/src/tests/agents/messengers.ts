@@ -1102,7 +1102,7 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
             '__cf_internal_messenger_reply', '__cf_delivery:messenger-reply',
             '__cf_delivery:think-messenger-recovery'
           )
-          -- The harness-backed Think sends replies through Channels.
+          -- Think sends replies through Channels.
           OR definition LIKE '__cf_delivery:channels:%'
         )
           AND status IN ('pending', 'running')
@@ -1216,7 +1216,7 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     return this.ctx.storage.kv.get<string[]>("other-posts") ?? [];
   }
 
-  /** Askers the harness-backed Think still keeps for its turns. */
+  /** Askers Think still keeps for its turns. */
   askersKeptForTest(): number {
     return [
       ...this.ctx.storage.kv.list({ prefix: "cf_think_messenger_asker:" })

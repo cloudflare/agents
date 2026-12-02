@@ -1054,7 +1054,7 @@ describe("Think — auto-continuation", () => {
     const messages = (await agent.getMessages()) as UIMessage[];
     // Should still be 2 messages (user + original assistant)
     expect(messages).toHaveLength(2);
-    // One reply is one message on the harness-backed Think, so the count
+    // One reply is one message, so the count
     // alone would not show a continuation: no continuation turn ran.
     expect(await agent.continuationTurnCountForTest()).toBe(0);
 

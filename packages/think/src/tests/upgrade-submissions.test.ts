@@ -6,8 +6,7 @@ import { ThinkUpgradeSubmissionsAgent } from "./agents/upgrade-submissions";
 /**
  * Upgrade test for a released row (H11): the submissions think@0.24.0 kept
  * in `cf_think_submissions`, written as that release wrote them, then a real
- * restart. Public behaviour only, so it runs on Think and on the
- * harness-backed Think alike.
+ * restart. Public behaviour only.
  */
 describe("Think upgraded over the submissions a release kept", () => {
   it.each(["task", "legacy-fiber"] as const)(

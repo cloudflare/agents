@@ -1,5 +1,5 @@
 /**
- * The harness-backed Think's messengers, on Channels. Each messenger from
+ * Think's messengers, on Channels. Each messenger from
  * `getMessengers()` takes its webhooks through Think's Chat SDK `Chat` (the
  * release's state rows: subscriptions, thread locks, queued messages),
  * which decides what is answered, and where, as in Think. An event answered

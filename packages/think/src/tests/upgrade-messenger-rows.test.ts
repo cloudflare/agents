@@ -10,8 +10,7 @@ import type { MessengerEvent } from "../messengers";
  * Upgrade tests: the messenger rows think@0.24.0 (8d8acd0dd) left, written
  * exactly as that release wrote them, into an object the current code has
  * never started. Its first start is the upgrade: Tasks migrates 0.24's
- * store and Think carries the rows forward. Public behaviour only, so they
- * run on Think and on the harness-backed Think alike.
+ * store and Think carries the rows forward. Public behaviour only.
  */
 
 type Storage = DurableObjectState["storage"];

@@ -9,8 +9,7 @@ import { describe, expect, it } from "vitest";
  * left in `cf_think_action_ledger`, written exactly as that release wrote
  * them into an object the current code has never started. An effect that
  * ran is not run again after the upgrade, and one cut off mid-run runs at
- * most once more. Public behaviour only, so they run on Think and on the
- * harness-backed Think alike.
+ * most once more. Public behaviour only.
  */
 
 /** 0.24's input hash (`stableStringify` / `stableHash` in its think.ts). */

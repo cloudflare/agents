@@ -8,7 +8,7 @@ import { ThinkUpgradeChatTurnAgent } from "./agents/upgrade-chat-turn";
  * running when the upgrade came. Its run and stash are left as the release
  * wrote them; after a real restart the question is answered once, and
  * `onChatRecovery` is asked once, with what the turn had stashed. Public
- * behaviour only, so it runs on Think and on the harness-backed Think alike.
+ * behaviour only.
  */
 /** What the test drives on the agent, at the root or in a sub-agent. */
 type Upgraded = {

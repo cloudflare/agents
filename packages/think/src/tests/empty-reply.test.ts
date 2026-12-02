@@ -108,7 +108,7 @@ describe("Think: a reply that holds nothing", () => {
 });
 
 /**
- * The same rules through public steps on both Thinks: a tab asks, the
+ * The same rules through public steps: a tab asks, the
  * model reasons, and the isolate is reset where `stage` says; the next
  * start recovers the turn.
  */

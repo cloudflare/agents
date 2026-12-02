@@ -83,7 +83,7 @@ export class ThinkPromptCacheTestAgent extends Think {
 
   /**
    * When set, the next model call fails in its stream with a provider 503
-   * (a transient error both Thinks try again), and the environment block
+   * (a transient error Think tries again), and the environment block
    * changes to this text as it fails.
    */
   protected transientFailureThenEnvironment: string | null = null;
