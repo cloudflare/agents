@@ -2669,10 +2669,6 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         this.#outputValues.delete(runId);
     }
     const handle = this.#handle(session);
-    // What this isolate kept of a request context too large to store goes
-    // with the transcript.
-    this.#unstoredContexts.delete(session);
-    this.#unstoredTools.delete(session);
     this.#ownClears.set(session, (this.#ownClears.get(session) ?? 0) + 1);
     try {
       await handle.clearMessages();

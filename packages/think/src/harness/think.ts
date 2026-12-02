@@ -3721,7 +3721,12 @@ export class Think<
       !written &&
       messages.some((message) => resolvesExecution(message, executionId))
     ) {
-      if (receipt?.written?.continues) await continueOnce();
+      if (receipt?.written?.continues) {
+        // The reply the receipt names held the call: a later reply is
+        // still left as it is.
+        pausedIn = receipt.written.messageId;
+        await continueOnce();
+      }
       return;
     }
     // Already resolved in place (from another tab): nothing more to do.

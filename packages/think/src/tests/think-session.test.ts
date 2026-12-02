@@ -10211,6 +10211,92 @@ describe("Think request context from an earlier release", () => {
     expect(first.tools).toContain("pick");
   }, 60_000);
 
+  // The release's request context, read by this isolate: over the row
+  // budget (kept in memory only) unless `bodyBytes` says smaller (stored).
+  async function readOverBudgetRequestContext(bodyBytes = 8_000_000) {
+    const name = `request-context-kept-${crypto.randomUUID()}`;
+    const stub = () =>
+      env.ThinkClientToolsAgent.get(env.ThinkClientToolsAgent.idFromName(name));
+    type Agent = {
+      setTextOnlyMode(on: boolean): Promise<void>;
+      saveMessagesForTest(text: string): Promise<unknown>;
+      getLastTurnToolNames(): Promise<string[]>;
+      clearMessages(): Promise<void>;
+      persistToolCallMessage(messages: unknown[]): Promise<void>;
+      continueLastTurnForTest(): Promise<{ status: string; reason?: string }>;
+    };
+    const agent = async () =>
+      (await getAgentByName(
+        env.ThinkClientToolsAgent,
+        name
+      )) as unknown as Agent;
+    await (await agent()).setTextOnlyMode(true);
+    await runInDurableObject(stub(), (_instance, state) => {
+      const put = (key: string, value: string) =>
+        state.storage.sql.exec(
+          "INSERT OR REPLACE INTO think_config (key, value) VALUES (?, ?)",
+          key,
+          value
+        );
+      put(
+        "lastClientTools",
+        JSON.stringify([{ name: "pick", description: "Pick one" }])
+      );
+      put("lastBody", JSON.stringify({ big: "x".repeat(bodyBytes) }));
+    });
+    await runInDurableObject(stub(), (_instance, state) => {
+      try {
+        state.abort("upgrade");
+      } catch {
+        // The abort ends this isolate; the next request starts a new one.
+      }
+    }).catch(() => undefined);
+    // The isolate that reads the keys: its server turn is offered the tool.
+    await (await agent()).setTextOnlyMode(true);
+    await (await agent()).saveMessagesForTest("a turn the server starts");
+    expect(await (await agent()).getLastTurnToolNames()).toContain("pick");
+    return agent;
+  }
+
+  // As on Think: a programmatic clear keeps the chat's request context
+  // (only a tab's clear drops it), so the next server turn is still
+  // offered the client tools.
+  it("offers a server turn the chat's client tools after clearMessages()", async () => {
+    const agent = await readOverBudgetRequestContext(10);
+    await (await agent()).clearMessages();
+    await (await agent()).saveMessagesForTest("a turn after the clear");
+    expect(await (await agent()).getLastTurnToolNames()).toContain("pick");
+  }, 60_000);
+
+  it("does not continue a reply that waits on one of the release's client tools, in the isolate that read them", async () => {
+    const agent = await readOverBudgetRequestContext();
+    await (
+      await agent()
+    ).persistToolCallMessage([
+      {
+        id: "u-waits",
+        role: "user",
+        parts: [{ type: "text", text: "pick one" }]
+      },
+      {
+        id: "a-waits",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-pick",
+            toolCallId: "tc-waits",
+            state: "input-available",
+            input: {}
+          }
+        ]
+      }
+    ]);
+    expect(await (await agent()).continueLastTurnForTest()).toMatchObject({
+      status: "skipped",
+      reason: "awaiting-client"
+    });
+  }, 60_000);
+
   it("deletes the old keys even when they are over the row budget together, so they cannot come back", async () => {
     const agent = await legacyAgent(
       JSON.stringify([{ name: "pick" }]),
