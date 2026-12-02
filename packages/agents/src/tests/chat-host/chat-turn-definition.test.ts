@@ -903,6 +903,13 @@ describe("chatTurnDefinition", () => {
         "chat:recovery:attempt",
         "chat:recovery:completed"
       ]);
+      // One incident, one id: an app pairs a recovery's start with its end
+      // by it, and `onChatRecovery` is given the same.
+      expect(
+        instance.events
+          .filter((event) => event.type.startsWith("chat:recovery:"))
+          .map((event) => event.payload.incidentId)
+      ).toEqual(["run-1", "run-1", "run-1"]);
     });
   });
 

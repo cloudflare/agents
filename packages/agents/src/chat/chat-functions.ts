@@ -519,6 +519,48 @@ function answeringIn(deps: ChatDeps): Map<string, number> {
 }
 
 /**
+ * @internal What the chat functions hold for a chat right now, for a host's
+ * test fixtures to wait on (nothing in a product path reads it):
+ * - `continuation`: the tool answer's continuation that streams next: the
+ *   one running, else the one waiting in the lane;
+ * - `continueRequests`: the replies an answer asked to continue, whose
+ *   batch still waits on another answer;
+ * - `answering`: the tool answers being applied now.
+ */
+export function chatActivity(
+  deps: Pick<ChatDeps, "tasks" | "streams" | "kv" | "session">,
+  lane: ChatLane
+): {
+  continuation: string | null;
+  continueRequests: number;
+  answering: number;
+} {
+  let continuation: string | null = null;
+  for (const status of ["running", "pending"] as const) {
+    for (const run of deps.tasks.peekList({
+      definition: lane.definition,
+      lane: lane.lane,
+      status: [status],
+      results: false,
+      order: "oldest"
+    })) {
+      if (
+        deps.tasks.inputOf<ChatTurnInput>(run.runId)?.trigger === "tool-answer"
+      ) {
+        continuation = run.runId;
+        break;
+      }
+    }
+    if (continuation !== null) break;
+  }
+  return {
+    continuation,
+    continueRequests: continueRequestsOf(deps).size,
+    answering: answering.get(deps.streams)?.get(deps.session ?? "") ?? 0
+  };
+}
+
+/**
  * Store a client's tool answer in the message that holds the call. With
  * `autoContinue`, a turn continues the reply once its last call is
  * answered. Returns whether the call was found and changed.
@@ -962,13 +1004,12 @@ export async function resumeChat(
       : lastChatTerminalError(deps.kv);
   if (ended && ended.outcome !== "recovering") {
     endOthers(ended.requestId);
-    // A probe is a new reader on the same socket (a chat that mounted
-    // again): its acknowledgement gets the end replayed, though the socket
-    // had it before. Without a probe the tab asked again itself, and one
-    // that already had the end is not offered it a second time.
+    // A tab that asks again is answered again, as on Think: every resume
+    // request gets an answer, and its acknowledgement gets the end
+    // replayed, though the socket had it before (a chat that mounted again
+    // on the same socket, with a probe or without).
     const replayed = replayedIn(deps.streams);
     if (replayed.get(connection.id) === ended.requestId) {
-      if (!probeId) return;
       replayed.delete(connection.id);
     }
     sendIfOpen(

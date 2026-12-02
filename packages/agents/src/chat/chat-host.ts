@@ -874,6 +874,9 @@ async function storedChunks(
   return chunks;
 }
 
+/** Metadata keys the UI message reader does not merge. */
+const READER_SKIPPED_METADATA_KEYS = ["constructor", "prototype", "__proto__"];
+
 /** The message a list of chunks builds, continuing `message` when given. */
 async function messageOf(
   chunks: ReadableStream<UIMessageChunk>,
@@ -883,6 +886,10 @@ async function messageOf(
   let last = message;
   let failure: { error: unknown } | undefined;
   const descriptors = new Map<string, unknown>();
+  // The reader leaves out a metadata key named `constructor`, `prototype`
+  // or `__proto__` when it merges a chunk's metadata into the message's.
+  // They are an app's keys like any other: kept here, last value wins.
+  const shadowing = new Map<string, unknown>();
   // A stream error (and an in-band error chunk) ends the read, and is
   // rethrown here: the caller decides whether the turn recovers.
   const stream = chunks.pipeThrough(
@@ -890,6 +897,15 @@ async function messageOf(
       transform(chunk, controller) {
         if (chunk.type === "error") {
           failure ??= { error: new InBandStreamError(chunk.errorText) };
+        }
+        const metadata = (chunk as { messageMetadata?: unknown })
+          .messageMetadata;
+        if (metadata !== null && typeof metadata === "object") {
+          for (const key of READER_SKIPPED_METADATA_KEYS) {
+            if (Object.hasOwn(metadata, key)) {
+              shadowing.set(key, (metadata as Record<string, unknown>)[key]);
+            }
+          }
         }
         if (chunk.type === "tool-approval-request") {
           const descriptor = (chunk as { approvalDescriptor?: unknown })
@@ -905,6 +921,20 @@ async function messageOf(
   // The reader keeps an approval request's id only: what the host said of
   // the call (`approvalDescriptor`) is put on the stored call here.
   const described = (snapshot: UIMessage): UIMessage => {
+    if (
+      shadowing.size > 0 &&
+      snapshot.metadata !== null &&
+      typeof snapshot.metadata === "object"
+    ) {
+      for (const [key, value] of shadowing) {
+        Object.defineProperty(snapshot.metadata, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true
+        });
+      }
+    }
     if (descriptors.size === 0) return snapshot;
     for (const part of snapshot.parts) {
       const call = part as {
@@ -1354,6 +1384,11 @@ export function chatTurnDefinition(
     const requestId = step.id;
     const sessionId = given.session ?? deps.session ?? "";
     const session = deps.sessions.session(sessionId);
+    // The run's metadata, read once: what the turn takes from it (was it
+    // stopped before it started, the tab that asked, the request's
+    // messages, whether its stream is kept) is set before the turn starts
+    // and does not change while it runs.
+    const metadata = deps.tasks.peek(requestId)?.metadata;
     // Whether this attempt has said how the turn's recovery ended.
     let recoveryOver = false;
     const publish: NonNullable<ChatDeps["emit"]> = (type, payload) => {
@@ -1376,11 +1411,8 @@ export function chatTurnDefinition(
       given.trigger === "regenerate-message" &&
       step.checkpoint.get(CONTEXT_CHECKPOINT) === undefined
     ) {
-      const noted = (
-        deps.tasks.peek(requestId)?.metadata?.chat as
-          | { questions?: unknown }
-          | undefined
-      )?.questions;
+      const noted = (metadata?.chat as { questions?: unknown } | undefined)
+        ?.questions;
       if (Array.isArray(noted)) {
         const known = new Set([
           ...(noted as string[]),
@@ -1396,8 +1428,8 @@ export function chatTurnDefinition(
             body: "",
             done: true,
             outcome: "skipped",
-            ...(messageIdsOf(deps.tasks.peek(requestId)?.metadata) && {
-              messageIds: messageIdsOf(deps.tasks.peek(requestId)?.metadata)
+            ...(messageIdsOf(metadata) && {
+              messageIds: messageIdsOf(metadata)
             })
           };
           const text = frameText(frame);
@@ -1419,9 +1451,7 @@ export function chatTurnDefinition(
     // A turn stopped before it started never ran: it leaves the context.
     const stoppedEarly =
       (
-        deps.tasks.peek(requestId)?.metadata?.[STOPPED_METADATA.key] as
-          | Record<string, unknown>
-          | undefined
+        metadata?.[STOPPED_METADATA.key] as Record<string, unknown> | undefined
       )?.[STOPPED_METADATA.field] === true;
     // A host turn fills what it does not bring from the stored context
     // first (it stores the result when told to); a client's request runs
@@ -1628,17 +1658,14 @@ export function chatTurnDefinition(
       // request's end names the messages it came from.
       const continuation =
         run.trigger === "tool-answer" || run.mode === "continue";
-      const messageIds = messageIdsOf(deps.tasks.peek(requestId)?.metadata);
+      const messageIds = messageIdsOf(metadata);
       // The tabs get the stored transcript with the reply: before the end
       // frame for a reply that finished (the other tabs; the one that asked
       // read it from the stream), after it for a stop, so what the stream
       // showed and the transcript did not keep is dropped, not merged with
       // the stream a tab still reads.
-      const origin = (
-        deps.tasks.peek(requestId)?.metadata?.chat as
-          | { origin?: unknown }
-          | undefined
-      )?.origin;
+      const origin = (metadata?.chat as { origin?: unknown } | undefined)
+        ?.origin;
       const sendTranscript = async (exceptOrigin: boolean) => {
         const sockets = deps.webSockets;
         if (!sockets || !hasConnection(sockets)) return;
@@ -1757,11 +1784,8 @@ export function chatTurnDefinition(
       // A turn whose stream a reader replays after it ended (an agent-tool
       // run's parent, run metadata `chat.keepStream`) keeps it, completed.
       const keepStream =
-        (
-          deps.tasks.peek(requestId)?.metadata?.chat as
-            | { keepStream?: unknown }
-            | undefined
-        )?.keepStream === true;
+        (metadata?.chat as { keepStream?: unknown } | undefined)?.keepStream ===
+        true;
       try {
         out.close({
           discard: !keepStream,
@@ -1897,9 +1921,7 @@ export function chatTurnDefinition(
     const stopped =
       step.attempt === 1 &&
       (
-        deps.tasks.peek(requestId)?.metadata?.[STOPPED_METADATA.key] as
-          | Record<string, unknown>
-          | undefined
+        metadata?.[STOPPED_METADATA.key] as Record<string, unknown> | undefined
       )?.[STOPPED_METADATA.field] === true;
     // A reply a tab sent back is a snapshot from before it finished: the
     // stored one stands.
@@ -2192,8 +2214,12 @@ export function chatTurnDefinition(
           // starts again, so this budget is the one that ends the turn.
           deps.tasks.interruptionsCounted(requestId);
         }
+        // Published under the id every other event of this recovery and
+        // `onRecovery` carry (the request's), so an app can pair a
+        // recovery's start with its end. The budget's own record keeps its
+        // key.
         for (const { type, ...event } of evaluated.events) {
-          publish(type, event);
+          publish(type, { ...event, incidentId: requestId });
         }
       }
       const exhausted = recovery === false || evaluated?.exhausted === true;

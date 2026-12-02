@@ -69,7 +69,7 @@ import {
   type InterruptedToolPart,
   type ChatDeps
 } from "../../chat/chat-host";
-import type { ChatLane } from "../../chat/chat-functions";
+import { chatActivity, type ChatLane } from "../../chat/chat-functions";
 import { frameText } from "../../chat/chat-frames";
 import { reconcileMessages } from "../../chat/message-reconciler";
 import { TURN_NOT_CONTINUED } from "./not-continued";
@@ -2448,6 +2448,24 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // message stays in the conversation, and one turn answers them all.
       merged: "each"
     };
+  }
+
+  /**
+   * @internal What the shared chat dispatch holds for a session right now
+   * (the continuation that streams next, the replies asked to continue,
+   * the answers being applied): for the harness-backed Think's test
+   * fixtures to wait on. Nothing in a product path reads it.
+   */
+  chatActivity(session: ThinkSessionId): ReturnType<typeof chatActivity> {
+    return chatActivity(
+      {
+        tasks: this.#tasks,
+        streams: this.#streams,
+        kv: this.lifecycle.storage.kv,
+        session
+      },
+      this.chatLane(session)
+    );
   }
 
   /**

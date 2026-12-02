@@ -9369,6 +9369,17 @@ import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
       // leaf (#1941). A regeneration retries the message it branches from.
       retryTargetUserId: async () =>
         input.branchParentId ?? (await this._latestUserLeafId()),
+      // As a reset's recovery decides it: a partial that holds only the
+      // internal final-answer tool, or only cut-off reasoning, stores nothing.
+      partialHoldsContent: () =>
+        input.partialParts.length > 0 &&
+        this._strippedForPersist(
+          stripTrailingReasoning({
+            id: "",
+            role: "assistant",
+            parts: input.partialParts as UIMessage["parts"]
+          })
+        ) !== null,
       onChatRecovery: (context) => this.onChatRecovery(context),
       resolvePartial: async (keep) => {
         if (keep) return input.persistPartial();
