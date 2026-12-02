@@ -391,5 +391,14 @@
       "file": "client-tools.test.ts",
       "test": "Think — the continuation turn > a tab's stop drops a continuation waiting on a sibling: the sibling's answer alone does not continue"
     }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — auto-continuation > applies a client tool approval delivered before the assistant message is persisted (#1649)",
+    "reason": "sets the class's private `_turns.liveReply` by hand to stand for a reply that is still streaming; the successor holds a real reply open after its approval request and sends the tab's approval then, and asserts the same: the approval is applied once the reply is stored, and the tool runs",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — auto-continuation > applies an approval that arrives while the reply that asked for it still streams (#1649)"
+    }
   }
 ]
