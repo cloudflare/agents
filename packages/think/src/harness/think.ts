@@ -670,7 +670,7 @@ function isChatClear(message: WSMessage): boolean {
 export class Think<
   Env extends Cloudflare.Env = Cloudflare.Env,
   State = unknown,
-  Props extends Record<string, unknown> = Record<string, unknown>
+  Props extends object = object
 > extends Agent<Env, State, Props> {
   static readonly CHAT_FIBER_NAME = "__cf_internal_chat_turn";
   /**
