@@ -1306,6 +1306,46 @@ describe("Think — auto-continuation", () => {
     );
     expect(states).toEqual(["output-available"]);
     expect(parts.at(-1)?.type).toBe("text");
+    // One call and one result under its id, whether or not the hook's
+    // messages already held the call.
+    expect(await agent.serverApprovalPromptCallsForTest()).toEqual([
+      "tool-call:tc-server-approval-1",
+      "tool-result:tc-server-approval-1"
+    ]);
+    await closeWS(ws);
+  });
+
+  it("saves a user message a tab resends edited, with its channel", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    await agent.setTextOnlyMode(true);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    const question = makeUserMessage("the first wording");
+    const first = waitForDone(ws, 15000);
+    sendChatRequest(ws, [question]);
+    await first;
+    await settled(agent);
+    const before = (await agent.getMessages()) as UIMessage[];
+
+    // The tab edits its question in place and asks on.
+    const second = waitForDone(ws, 15000);
+    sendChatRequest(ws, [
+      { ...question, parts: [{ type: "text", text: "the second wording" }] },
+      ...before.slice(1),
+      makeUserMessage("and then?")
+    ]);
+    await second;
+    await settled(agent);
+
+    const stored = ((await agent.getMessages()) as UIMessage[]).find(
+      (message) => message.id === question.id
+    );
+    expect(stored?.parts).toEqual([
+      { type: "text", text: "the second wording" }
+    ]);
+    // The server's own stamp stays.
+    expect(stored?.metadata).toMatchObject({ channel: "web" });
     await closeWS(ws);
   });
 

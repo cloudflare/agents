@@ -471,6 +471,41 @@ const RELEASED_FIBER_SUBMISSION_PREFIX = "cf_think_released_fiber_turn:";
 /** Where a release kept a response hook its turn still owed. */
 const RELEASED_OWED_RESPONSE_HOOK_PREFIX = "cf_think_pending_response_hook:";
 
+/**
+ * `added` without the tool calls `prompt` already holds (by call id): a
+ * rewritten prompt may keep an approved call, and what is added for it is
+ * then its result alone. One call and one result per id.
+ */
+function withoutRepeatedCalls(
+  prompt: readonly ModelMessage[],
+  added: ModelMessage[]
+): ModelMessage[] {
+  const held = new Set<string>();
+  for (const message of prompt) {
+    if (message.role !== "assistant" || typeof message.content === "string") {
+      continue;
+    }
+    for (const part of message.content) {
+      if (part.type === "tool-call") held.add(part.toolCallId);
+    }
+  }
+  if (held.size === 0) return added;
+  return added.flatMap((message) => {
+    if (message.role !== "assistant" || typeof message.content === "string") {
+      return [message];
+    }
+    const content = message.content.filter(
+      (part) =>
+        !(
+          (part.type === "tool-call" ||
+            part.type === "tool-approval-request") &&
+          held.has(part.toolCallId)
+        )
+    );
+    return content.length === 0 ? [] : [{ ...message, content }];
+  });
+}
+
 /** What Think reports for a submission interrupted and not recovered. */
 const SUBMISSION_INTERRUPTED =
   "Submission was interrupted after messages were applied.";
@@ -6434,10 +6469,13 @@ export class Think<
           ? rewritten
           : [
               ...rewritten,
-              ...(await convertToModelMessages(added, {
-                tools,
-                ignoreIncompleteToolCalls: true
-              }))
+              ...withoutRepeatedCalls(
+                rewritten,
+                await convertToModelMessages(added, {
+                  tools,
+                  ignoreIncompleteToolCalls: true
+                })
+              )
             ];
     const step: StepFields = isMethodOverridden(this, "beforeStep")
       ? (((await this.beforeStep({

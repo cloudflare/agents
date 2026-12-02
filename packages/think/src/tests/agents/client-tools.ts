@@ -407,6 +407,8 @@ function createMidStreamParallelToolModel(
   } as LanguageModel;
 }
 
+/** The prompt the server-approval model was last asked with. */
+let lastServerApprovalPrompt: unknown[] = [];
 function createServerApprovalToolMockModel(): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -418,6 +420,7 @@ function createServerApprovalToolMockModel(): LanguageModel {
     },
     doStream(options: Record<string, unknown>) {
       const messages = (options as { prompt?: unknown[] }).prompt ?? [];
+      lastServerApprovalPrompt = messages;
       const hasToolResult = messages.some(
         (m: unknown) =>
           typeof m === "object" &&
@@ -1072,6 +1075,20 @@ export class ThinkClientToolsAgent extends Think {
   /** `saveMessages([])`: a new reply over the history as it stands. */
   async saveNoMessagesForTest(): Promise<string> {
     return (await this.saveMessages([])).status;
+  }
+
+  /** The tool calls and results of the server-approval model's last prompt. */
+  async serverApprovalPromptCallsForTest(): Promise<string[]> {
+    return lastServerApprovalPrompt.flatMap((message) => {
+      const content = (message as { content?: unknown }).content;
+      return Array.isArray(content)
+        ? content.flatMap((part: { type?: string; toolCallId?: string }) =>
+            part.type === "tool-call" || part.type === "tool-result"
+              ? [`${part.type}:${part.toolCallId}`]
+              : []
+          )
+        : [];
+    });
   }
 
   private _returnTurnMessages = false;

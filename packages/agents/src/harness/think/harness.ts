@@ -1307,14 +1307,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   : []
               )
             );
-            const message = {
-              ...sent,
-              parts: row.parts.map((part) =>
-                isToolCallPart(part) && !isSettled(part)
-                  ? (answered.get(part.toolCallId) ?? part)
-                  : part
-              )
-            };
+            // A user message is the tab's own: an edit of it is saved, as
+            // Think saves a posted message that differs.
+            const message =
+              row.role === "user"
+                ? sent
+                : {
+                    ...sent,
+                    parts: row.parts.map((part) =>
+                      isToolCallPart(part) && !isSettled(part)
+                        ? (answered.get(part.toolCallId) ?? part)
+                        : part
+                    )
+                  };
             return JSON.stringify(row.parts) !== JSON.stringify(message.parts)
               ? [
                   {
