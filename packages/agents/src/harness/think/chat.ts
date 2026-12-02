@@ -24,7 +24,7 @@ import type {
 } from "../../websockets/options";
 import type { ThinkSessionEvent } from "./events";
 import { ROOT_SESSION, type ThinkHarness } from "./harness";
-import type { ThinkSessionId } from "./types";
+import type { ThinkPendingOperation, ThinkSessionId } from "./types";
 
 /** `WebSocket.OPEN`; the constant is not defined on every runtime's global. */
 const OPEN = 1;
@@ -37,7 +37,23 @@ const OPEN = 1;
  */
 export type ThinkChatConnections = {
   getConnections(): Iterable<Connection>;
-  use(handlers: WebSocketHandlers): void;
+  use(handlers: ThinkChatHandlers): void;
+};
+
+/**
+ * The handlers `ThinkChat` adds. Its connect takes the session's open
+ * operations when the host has already read them for this connect, so
+ * they are not read a second time.
+ *
+ * @internal
+ */
+export type ThinkChatHandlers = Omit<WebSocketHandlers, "onConnect"> & {
+  onConnect?(
+    ...args: [
+      ...Parameters<NonNullable<WebSocketHandlers["onConnect"]>>,
+      open?: readonly ThinkPendingOperation[]
+    ]
+  ): void | Promise<void>;
 };
 
 /** `ThinkChat`'s options. @experimental */
@@ -195,7 +211,7 @@ export class ThinkChat extends LifecycleCapability {
     this.#recovering = options.recovering;
     this.#transcript = options.transcript;
     this.#webSockets.use({
-      onConnect: (connection) => this.#onConnect(connection),
+      onConnect: (connection, _ctx, open) => this.#onConnect(connection, open),
       onMessage: (connection, message) => this.#onMessage(connection, message),
       onClose: (connection) => this.#forget(connection),
       onError: (connection) => this.#forget(connection)
@@ -224,7 +240,14 @@ export class ThinkChat extends LifecycleCapability {
 
   // ── Connections ──────────────────────────────────────────────────────────
 
-  async #onConnect(connection: Connection): Promise<void> {
+  /**
+   * @param open - The session's open operations, when the host read them
+   * for this connect: none open means nothing streams, with no read here.
+   */
+  async #onConnect(
+    connection: Connection,
+    open?: readonly ThinkPendingOperation[]
+  ): Promise<void> {
     const session = this.#harness.session(this.#session);
     // A tab that connects while a turn streams is offered that turn and is
     // sent no message list before it: the list would replace what the tab
@@ -238,7 +261,9 @@ export class ThinkChat extends LifecycleCapability {
     const inFlight = this.#turnFrames ? await session.inFlight() : undefined;
     const streaming = this.#turnFrames
       ? (inFlight?.chunks.length ?? 0) > 0
-      : await this.#harness.isStreaming(this.#session);
+      : open?.length === 0
+        ? false
+        : await this.#harness.isStreaming(this.#session);
     if (
       !streaming ||
       this.#harness.chatClientView(this.#session, []).queuedMessageIds
