@@ -1,11 +1,6 @@
 import { env, exports } from "cloudflare:workers";
-import {
-  AGENT_TOOL_MILESTONE_PART,
-  AGENT_TOOL_PROGRESS_PART,
-  getAgentByName
-} from "agents";
+import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
-import { Think } from "../think";
 import type { ThinkAgentToolParent, ThinkTestAgent } from "./agents";
 import type {
   AgentToolEventMessage,
@@ -113,11 +108,6 @@ type ThinkAgentToolParentStub = DurableObjectStub & {
     eventDelivery?: "full" | "terminal"
   ): Promise<{ result: RunAgentToolResult; events: AgentToolEventMessage[] }>;
   replayAgentToolEventsForTest(): Promise<AgentToolEventMessage[]>;
-  persistChildMilestoneForTest(
-    runId: string,
-    name: string,
-    data: unknown
-  ): Promise<number>;
   failNextChildChunkReadForTest(runId: string): Promise<void>;
   runThinkChildDetachedTerminalForTest(): Promise<string | null>;
   startThinkChildWithoutTailForTest(
@@ -1212,16 +1202,6 @@ describe("Think agent tools", () => {
   });
 
   describe('eventDelivery: "terminal" (#2298)', () => {
-    const progressBody = JSON.stringify({
-      type: AGENT_TOOL_PROGRESS_PART,
-      transient: true,
-      data: { message: "halfway", fraction: 0.5 }
-    });
-    const milestoneBody = JSON.stringify({
-      type: AGENT_TOOL_MILESTONE_PART,
-      data: { name: "phase-1", sequence: 0, at: 1, data: { sources: 2 } }
-    });
-
     it("rejects terminal delivery for a detached run", async () => {
       const parent = await freshParent();
       await expect(
