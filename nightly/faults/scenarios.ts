@@ -821,10 +821,14 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       script: [STALL(5), TEXT(8)]
     });
     tab.request(rid("req"), [user("hello")], { clientTools: CLIENT_TOOLS });
-    return faultMade(
+    const run = faultMade(
       await finish(cls, room, [tab], {}, { maxMs: 60000 }),
       "threwInOnChatRecovery"
     );
+    // A recovery whose hook throws is given up, not run again.
+    if (events(run.state, "chat:recovery:exhausted") !== 1)
+      run.checks.push("the recovery did not end exhausted");
+    return run;
   },
   async recBudget(cls: Cls) {
     const { room, tab } = await setup(cls, {
@@ -1041,9 +1045,13 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       script: [STALL(3), { kind: "transient" }, TEXT(8)]
     });
     tab.request(rid("req"), [user("hello")], { clientTools: CLIENT_TOOLS });
-    return faultMade(
-      await finish(cls, room, [tab], {}, { maxMs: 90000 }),
-      "threwTransient"
+    // The attempt that met the transient is run again and answers.
+    return answered(
+      faultMade(
+        await finish(cls, room, [tab], {}, { maxMs: 90000 }),
+        "threwTransient"
+      ),
+      "w8"
     );
   },
 
@@ -1055,7 +1063,9 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     const id = tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    // Stop once the attempt has thrown its transient error.
+    // Stop once the attempt has thrown its transient error. The stop races
+    // the attempt's re-run, so either may end the request: the rules every
+    // scenario is held to (one end, nothing left open) are the check.
     await until(
       cls,
       room,
@@ -1408,7 +1418,11 @@ export const THINK_ONLY = new Set(
       k.startsWith("approve") ||
       k === "recStopDuringBackoff" ||
       k === "vStopR1DuringBackoff" ||
-      k.startsWith("rl429Transient")
+      k.startsWith("rl429Transient") ||
+      // A model call that throws a platform transient is run again on Think;
+      // on AIChatAgent it is the turn's error.
+      k === "vTransientRunsAgain" ||
+      k === "vTransientThenStopOrig"
   )
 );
 export const CHAT_ONLY = new Set(["d21AbortAllNoSignal", "d21AbortAllSignal"]);
