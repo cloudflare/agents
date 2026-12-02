@@ -3399,6 +3399,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           ) {
             live.declinedLive = true;
           }
+          // The run goes on with a new attempt: whoever follows the
+          // operation is told the one it was reading was cut.
+          if (!(typeof decision === "object" && decision.continue === false)) {
+            this.#events.emit(session, { type: "interrupted", operationId });
+          }
           return typeof decision === "object" ? decision : undefined;
         },
         // A server tool call an interruption cut off is reported to the
@@ -6824,6 +6829,8 @@ function toSessionEvents(
       return [{ type: "run-start", operations: [event.operationId] }];
     case "run-end":
       return [{ type: "run-end", operations: [event.operationId] }];
+    case "interrupted":
+      return [];
     case "chunk": {
       const chunk = toResponseChunk(event.chunk, { tools, owner });
       return chunk ? [{ type: "chunk", chunk }] : [];
@@ -7026,6 +7033,9 @@ export class ThinkSession implements HarnessSession {
     const unsubscribe = this.subscribe((event) => {
       if (event.type === "chunk" && event.operationId === operationId) {
         deliver(() => callback.onEvent(JSON.stringify(event.chunk)));
+      }
+      if (event.type === "interrupted" && event.operationId === operationId) {
+        deliver(() => callback.onInterrupted?.());
       }
       if (
         event.type === "operation" &&
