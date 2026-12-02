@@ -174,10 +174,12 @@ function summarize(v: unknown): unknown {
 type Scenario = (arg?: unknown) => Promise<unknown>;
 
 /**
- * Whether the host's reply stream is still open. It reads a private field,
- * named differently across versions (`_resumableStream` in the release,
- * `_replyStreams` after), because no public API says it: a recovery's cost
- * is only complete once the reply has finished streaming.
+ * Whether the host's reply stream is still open. Where the host has a
+ * private field that says so (`_resumableStream` in the release,
+ * `_replyStreams` on Think) it reads that, because no public API does: a
+ * recovery's cost is only complete once the reply has finished streaming.
+ * A host with neither (AIChatAgent on the chat module) is streaming while
+ * the fake model is.
  */
 function replyStreaming(host: object): boolean {
   const fields = host as Record<
@@ -187,7 +189,8 @@ function replyStreaming(host: object): boolean {
   const rs = [fields._resumableStream, fields._replyStreams].find(
     (x) => typeof x?.hasActiveStream === "function"
   );
-  return Boolean(rs?.hasActiveStream?.());
+  if (rs === undefined) return streamed.open > 0;
+  return Boolean(rs.hasActiveStream?.());
 }
 
 // ── Think ──────────────────────────────────────────────────────────────────
