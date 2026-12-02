@@ -328,22 +328,17 @@ On Anthropic's own API (Claude Opus 5.5, Opus 5, Sonnet 5, Opus 4.8, Sonnet 4.5)
 
 ## Verification
 
-TLA+ models describe the tying code, and each was changed before the code it describes. Each guard in the core has a variant of its model with the guard removed, and the variant must break a named rule. Each old behavior in the table above that was wrong at an order is one of those variants.
+TLA+ models describe the flows where ordering bugs were found. Each guard in the code has a variant of its model with the guard removed, and the variant must break a named rule. Recorded runs of the real code are checked against the models.
 
-| Model                | What it covers                                                                                                                                                                                                                          |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ChatTurns.tla`      | Two tabs on one chat: requests, a regenerate, stop, clear, tool results, the continuation lifecycle, the stored client tools.                                                                                                           |
-| `ChatPending.tla`    | One tool call: when the chat waits on the user, what a cut-off reply is stored as, what the next turn and a continuation settle, trailing reasoning, a reply that holds nothing.                                                        |
-| `ChatRecovery.tla`   | A recovery attempt: a timeout, a second interruption, a throw, a stop, a waiting client, another turn interrupted meanwhile.                                                                                                            |
-| `ChatRedelivery.tla` | A recovery callback delivered more than once across a reset: which delivery runs the turn.                                                                                                                                              |
-| `ChatAdmission.tla`  | A client request's admission across resets, stops and clears: one outcome, order, the recovery gate, nothing lost or run twice.                                                                                                         |
-| `ChatOrder.tla`      | When a queued message joins the transcript, across resets, stops and clears: every model request ends in its turn's question, a message is stored and drawn once and never lost, a request that will not run still stores its question. |
-| `ChatResume.tla`     | A tab that reconnects while a reply streams.                                                                                                                                                                                            |
-| `ChatServerTurn.tla` | A server-started turn under a stop and a clear, its status, and the terminal record.                                                                                                                                                    |
-| `AgentToolRun.tla`   | An agent-tool run: its one terminal status, cancel, a cut-off reply, recovery, what the parent returns.                                                                                                                                 |
-| `ChatRpc.tla`        | `Think.chat()` under a cancel and a clear, and what a stopped stream throws.                                                                                                                                                            |
+| Model                                               | What it covers                                                                                                                                                                                                                           |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`ReplyPlacement.tla`](./models/ReplyPlacement.tla) | Where a turn's output is stored: a new user message or one under an id already stored, a tool answer, approval or pause outcome that continues a reply, a regenerate, a direct `continueLastTurn()`, under resets, recovery and a clear. |
+| [`DurablePause.tla`](./models/DurablePause.tla)     | A durable-pause action: two parked calls, two callers that approve or reject, the action's run and its outcome, the continuation, resets, a later user message, the TTL sweep, an action the app stops offering.                         |
+| [`Admission.tla`](./models/Admission.tla)           | How requests join the lane under `queue`, `latest`, `merge` and `drop`: one outcome, order, cancel while waiting, a reset, nothing lost or run twice.                                                                                    |
 
-The models are checked with everystate, a TLC-compatible TLA+ model checker that needs no Java. The checker runs 191 cases over the ten models. The models are not in the repo yet.
+<!-- reply-end and recovery-incident rows -->
+
+The models, their configurations, the recorded runs and the runner are in [`design/models`](./models/README.md). They are checked with everystate, a TLC-compatible TLA+ model checker that needs no Java: `node design/models/check.mjs`. The README there lists each rule, the guard that keeps it, what the models leave out, and which model to re-run when a file changes. The earlier models of the turn core (`ChatTurns`, `ChatPending`, `ChatRecovery` and the rest) described code that has since been deleted and were never in the repo.
 
 The code is covered by unit tests next to each core file (`packages/agents/src/chat/__tests__/`) and by the host suites. Each behavior change in the table has a test that failed before it. Where a change went into the core, the test is a host test in each class whose behavior moved, and a unit test for the rule.
 
