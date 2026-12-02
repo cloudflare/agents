@@ -23,7 +23,6 @@ type AdmissionStub = {
   ): Promise<{ status: string }>;
   listSubmissions(): Promise<Array<{ submissionId: string; status: string }>>;
   getMessagesForTest(): Promise<UIMessage[]>;
-  getIncidentsForTest(): Promise<string[]>;
   admissionsRecordedForTest(): Promise<boolean>;
   getAdmissionsForTest(): Promise<
     Array<{ requestId: string; stopped: boolean }>

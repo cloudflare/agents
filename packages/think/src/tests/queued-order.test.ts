@@ -18,17 +18,10 @@ const MSG_RESUMING = "cf_agent_stream_resuming";
 const MSG_RESUME_ACK = "cf_agent_stream_resume_ack";
 
 type AdmissionStub = {
-  resetIsolateForTest(): Promise<void>;
-  submitMessages(
-    messages: UIMessage[],
-    options: { submissionId: string }
-  ): Promise<{ status: string }>;
-  listSubmissions(): Promise<Array<{ submissionId: string; status: string }>>;
   getMessagesForTest(): Promise<UIMessage[]>;
   getAdmissionsForTest(): Promise<
     Array<{ requestId: string; stopped: boolean }>
   >;
-  seedAdmissionForTest(requestId: string, messageIds: string[]): Promise<void>;
   isIdleForTest(): Promise<boolean>;
   getModelRequestsForTest(): Promise<
     Array<Array<{ role: string; text: string }>>
