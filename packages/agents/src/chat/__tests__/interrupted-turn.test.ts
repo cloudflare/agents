@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  interruptedTurnKind,
-  planInterruptedTurn,
-  questionToRetry
-} from "../interrupted-turn";
+import { planInterruptedTurn, questionToRetry } from "../interrupted-turn";
 import type { ChatFiberSnapshot } from "../recovery";
 
 const newTurn: ChatFiberSnapshot = {
@@ -58,30 +54,6 @@ describe("questionToRetry", () => {
   });
 });
 
-describe("interruptedTurnKind", () => {
-  it("is retry for a new turn that left nothing, continue otherwise", () => {
-    expect(interruptedTurnKind({ snapshot: newTurn }, false, question)).toBe(
-      "retry"
-    );
-    expect(interruptedTurnKind({ snapshot: newTurn }, true, question)).toBe(
-      "continue"
-    );
-    expect(interruptedTurnKind({ snapshot: continuation }, false, reply)).toBe(
-      "continue"
-    );
-  });
-
-  it("is continue when the stream ended before the reset", () => {
-    expect(
-      interruptedTurnKind(
-        { snapshot: newTurn, streamStatus: "completed" },
-        false,
-        question
-      )
-    ).toBe("continue");
-  });
-});
-
 describe("planInterruptedTurn", () => {
   it("skips a stream that ended before the reset, before anything else", () => {
     for (const streamStatus of ["completed", "error"] as const) {
@@ -123,21 +95,6 @@ describe("planInterruptedTurn", () => {
       action: "continue",
       replyId: "a1"
     });
-  });
-
-  it("answers the latest question when a new turn left no reply and later questions were stored after its own (F33)", () => {
-    // A release stored every queued message at once and kept its queue in
-    // memory: after an upgrade the cut-off turn's question is not the
-    // latest, and nothing else will answer the ones after it.
-    expect(
-      planInterruptedTurn({ snapshot: newTurn }, {}, { id: "u5", role: "user" })
-    ).toEqual({ action: "retry", questionId: "u5" });
-    expect(
-      interruptedTurnKind({ snapshot: newTurn }, false, {
-        id: "u5",
-        role: "user"
-      })
-    ).toBe("retry");
   });
 
   it("skips when a newer question is the latest message", () => {

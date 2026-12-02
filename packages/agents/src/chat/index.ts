@@ -119,10 +119,8 @@ export { progressCreditOf } from "./chat-host";
 
 export {
   applyToolUpdate,
-  applyToolPartUpdate,
   toolResultUpdate,
   toolApprovalUpdate,
-  pausedExecutionUpdate,
   hasPendingToolInteraction,
   clientResolvableToolNames,
   unexecutedToolNames,
@@ -147,10 +145,7 @@ export { keepStoredReplies } from "./stored-replies";
 export {
   replyIsEmpty,
   settleInterruptedReply,
-  stripTrailingReasoning,
-  unsettledToolCallIds,
-  type RepairedTranscriptSink,
-  type ReplyRemoval
+  stripTrailingReasoning
 } from "./repair-transcript";
 
 /**
@@ -199,10 +194,7 @@ export {
 export {
   resolveChatRecoveryConfig,
   sweepStaleChatRecoveryIncidents,
-  listActiveChatRecoveryIncidents,
-  recordChatTerminal,
   clearChatTerminal,
-  pendingChatTerminal,
   buildChatRecoveringFrame,
   setChatRecovering,
   AgentToolStreamProgressThrottle,
@@ -216,7 +208,7 @@ export {
 
 export { ChatStreamStalledError } from "./stall-watchdog";
 
-export { abortReasonText, isTurnStopped, turnSignal } from "./turn-stop";
+export { abortReasonText, turnSignal } from "./turn-stop";
 
 /**
  * What a model provider's error means for a chat turn. Sibling-package
@@ -227,7 +219,6 @@ export {
   CONTEXT_OVERFLOW_PATTERN
 } from "./provider-errors";
 
-export { streamErrorText, uiMessageStreamSource } from "./reply-source";
 export { ReplyStreams, type ReplyFlushState } from "./reply-stream";
 
 export type {

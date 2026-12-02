@@ -13,7 +13,6 @@
 
 import type { ChatRecoveryOptions } from "./lifecycle";
 import type { ChatFiberSnapshot } from "./recovery";
-import type { ChatRecoveryKind } from "./recovery-incident";
 
 /**
  * The latest stored message, as recovery reads it.
@@ -100,29 +99,6 @@ export function questionToRetry(
   // queued question is stored when its own turn starts. Either way the
   // latest question is the one to answer.
   return leaf.role === "user" ? { questionId: leaf.id } : null;
-}
-
-/**
- * The kind the incident is opened with, before anything is stored: `retry`
- * when the turn left nothing of its reply, `continue` otherwise.
- *
- * @param partialHoldsContent - Whether what the turn streamed holds anything
- *   that would be stored. The host decides, by its own rules for what a
- *   stored reply drops.
- * @param leaf - The latest stored message.
- *
- * @internal
- */
-export function interruptedTurnKind(
-  evidence: InterruptedTurnEvidence,
-  partialHoldsContent: boolean,
-  leaf: RecoveryLeaf
-): ChatRecoveryKind {
-  return !partialHoldsContent &&
-    !streamEnded(evidence) &&
-    questionToRetry(evidence.snapshot, leaf) !== null
-    ? "retry"
-    : "continue";
 }
 
 /**
