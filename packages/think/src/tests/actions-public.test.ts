@@ -1,6 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName, getSubAgentByName } from "agents";
-import { describe, expect, it, vi } from "vitest";
+import { subscribe } from "agents/observability";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { UIMessage } from "ai";
 import type { PendingApproval } from "../think";
 import { ThinkActionsAgent } from "./agents/actions-public";
@@ -36,6 +37,10 @@ type ActionsStub = {
     { trigger: string | null; hasSignal: boolean } | undefined
   >;
   failModelForTest(): Promise<void>;
+  failSystemPromptForTest(): Promise<void>;
+  chatErrorsForTest(): Promise<
+    Array<{ error: string; stage?: string; requestId?: string }>
+  >;
   holdModelForTest(): Promise<void>;
   modelEnteredForTest(): Promise<boolean>;
   releaseModelForTest(): Promise<void>;
@@ -323,6 +328,82 @@ describe("Think: actions that need a human, through its turns", () => {
       { type: "receipt", amount: 5 }
     ]);
     expect(await think.attachmentsForTest("another-turn")).toEqual([]);
+  });
+
+  it("ends a tab's request with the error when the turn fails preparing its model call", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    await think.failSystemPromptForTest();
+    const failed: Array<{ requestId?: string; stage?: string }> = [];
+    onTestFinished(
+      subscribe("chat", (event) => {
+        if (event.type === "chat:request:failed" && event.name === name) {
+          failed.push(event.payload);
+        }
+      })
+    );
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-actions-agent/${name}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    const ends: Array<{ error?: boolean; body?: string }> = [];
+    ws.addEventListener("message", (event: MessageEvent) => {
+      const frame = JSON.parse(String(event.data)) as {
+        type?: string;
+        id?: string;
+        done?: boolean;
+        error?: boolean;
+        body?: string;
+      };
+      if (
+        frame.type === "cf_agent_use_chat_response" &&
+        frame.id === "req-prep" &&
+        frame.done
+      ) {
+        ends.push(frame);
+      }
+    });
+    try {
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: "req-prep",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "u-prep",
+                  role: "user",
+                  parts: [{ type: "text", text: "just talk" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      await vi.waitFor(() => expect(ends).toHaveLength(1), {
+        timeout: 5000,
+        interval: 20
+      });
+      expect(ends[0].error).toBe(true);
+      expect(ends[0].body).toContain("no prompt today");
+      // The app's error hook hears it, with the turn it failed in.
+      expect(await think.chatErrorsForTest()).toEqual([
+        expect.objectContaining({
+          error: expect.stringContaining("no prompt today"),
+          stage: "turn",
+          requestId: "req-prep"
+        })
+      ]);
+      expect(failed).toEqual([
+        expect.objectContaining({ requestId: "req-prep", stage: "turn" })
+      ]);
+    } finally {
+      ws.close();
+    }
   });
 
   it("continues once for a tab's tool result that asks to, beside a rejection that did not", async () => {

@@ -2868,6 +2868,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       })
     };
     this.#live.set(session, live);
+    // Whether the chat turn started: from then on it frames its own end.
+    let turned = false;
     try {
       let placed = run.checkpoint.get<Placed>(PLACED_KEY);
       if (!placed) {
@@ -2985,6 +2987,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
         let result: Awaited<ReturnType<typeof turn>>;
         try {
+          turned = true;
           result = await turn(input, run);
         } finally {
           if (pinned) {
@@ -3002,7 +3005,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     } catch (error) {
       if (endsAttempt(error, run)) throw error;
       console.error(`ThinkHarness operation ${operationId} failed`, error);
-      return this.#giveUp(run, session, errorText(error), live);
+      const ended = await this.#giveUp(run, session, errorText(error), live);
+      // A failure before the turn started (building the session's tools
+      // and prompt, say) framed nothing: the tab that asked is told.
+      if (!turned) this.#endUnrunChatTurn(run.id, ended);
+      return ended;
     } finally {
       // A cancelled attempt keeps the reply it streamed; its run has no
       // result to name it, so the inspection reads it from here.

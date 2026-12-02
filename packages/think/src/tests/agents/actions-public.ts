@@ -355,6 +355,42 @@ export class ThinkActionsAgent extends Think {
     this.ctx.storage.kv.put(MODEL_FAILS_KEY, true);
   }
 
+  #chatErrors: Array<{ error: string; stage?: string; requestId?: string }> =
+    [];
+
+  override onChatError(
+    error: unknown,
+    ctx?: { stage?: string; requestId?: string }
+  ): unknown {
+    this.#chatErrors.push({
+      error: error instanceof Error ? error.message : String(error),
+      stage: ctx?.stage,
+      requestId: ctx?.requestId
+    });
+    return error;
+  }
+
+  /** What `onChatError` was called with, in this isolate. */
+  chatErrorsForTest(): Array<{
+    error: string;
+    stage?: string;
+    requestId?: string;
+  }> {
+    return this.#chatErrors;
+  }
+
+  /** From now on, assembling the system prompt throws. */
+  failSystemPromptForTest(): void {
+    this.ctx.storage.kv.put("test:system-fails", true);
+  }
+
+  override getSystemPrompt(): string {
+    if (this.ctx.storage.kv.get<boolean>("test:system-fails")) {
+      throw new Error("no prompt today");
+    }
+    return super.getSystemPrompt();
+  }
+
   #hold: "before" | "after" | undefined;
   #runHeld = false;
 
