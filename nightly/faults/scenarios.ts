@@ -1040,19 +1040,15 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
 
   // ── verification round: new recovery rules ──
   async vTransientRunsAgain(cls: Cls) {
-    const { room, tab } = await setup(cls, {
-      stallMs: 3000,
-      script: [STALL(3), { kind: "transient" }, TEXT(8)]
-    });
-    tab.request(rid("req"), [user("hello")], { clientTools: CLIENT_TOOLS });
-    // The attempt that met the transient is run again and answers.
-    return answered(
-      faultMade(
-        await finish(cls, room, [tab], {}, { maxMs: 90000 }),
-        "threwTransient"
-      ),
-      "w8"
-    );
+    return transientRunsAgain(cls);
+  },
+  // The same platform error as a failed SQL query wraps it (#1730).
+  async vTransientSqlWrapped(cls: Cls) {
+    return transientRunsAgain(cls, "sql-wrapped");
+  },
+  // An error the platform flags `retryable`, whatever its message.
+  async vTransientRetryableFlag(cls: Cls) {
+    return transientRunsAgain(cls, "retryable");
   },
 
   async vTransientThenStopOrig(cls: Cls) {
@@ -1406,8 +1402,163 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       approved,
       "aborted"
     );
+  },
+  // A durable pause older than `actionPendingApprovalTtlMs` is gone after a
+  // restart.
+  async pauseTtlExpired(cls: Cls) {
+    return pauseAfterRestart(cls, 3000, 0);
+  },
+  // One younger than it is still there to approve.
+  async pauseTtlKept(cls: Cls) {
+    return pauseAfterRestart(cls, 60_000, 1);
+  },
+  // A pause is approved while the step after it still streams, and the
+  // object is reset the moment the approval is taken (the approval's own
+  // call has not returned). A later turn is still answered, and the paused
+  // call holds the action's outcome.
+  async approveRaceReset(cls: Cls) {
+    const { room, tab } = await setup(cls, {
+      script: [
+        { kind: "tool", name: "pauseAction", args: { message: "hi" } },
+        { kind: "text", tokens: 60, delayMs: 100 },
+        TEXT(8),
+        TEXT(8),
+        TEXT(8)
+      ]
+    });
+    tab.request(rid("req"), [user("pause please")]);
+    const pending = await untilPending(cls, room);
+    const execId = firstExecutionId(pending);
+    // Not awaited: the reset races the approval's return.
+    const approvedP = execId
+      ? ctl(cls, room, "probeApprove", execId).catch((e): CtlResult => ({
+          ok: false,
+          error: String(e)
+        }))
+      : Promise.resolve<CtlResult>({ ok: false, error: "no pending" });
+    const taken = Date.now() + 30_000;
+    while ((await pendingCount(cls, room)) !== 0 && Date.now() < taken) {
+      await sleep(50);
+    }
+    await ctl(cls, room, "probeAbort");
+    tab.close();
+    await approvedP;
+    const tab2 = await openTab(cls, room);
+    await until(cls, room, (s) => s.starts >= 2, "the restart");
+    const later = tab2.request(rid("req"), [user("what is the status?")]);
+    const answeredLater = await tab2
+      .done(later, 60_000)
+      .then(() => true)
+      .catch(() => false);
+    const run = restarted(
+      await finish(cls, room, [tab2], { answeredLater }, { maxMs: 120000 })
+    );
+    if (!execId) run.checks.push("the pause did not park");
+    if (!answeredLater) {
+      run.checks.push("the turn after the reset was not answered in 60 s");
+    }
+    const paused = run.state.messages
+      .flatMap((m) => m.parts)
+      .filter((part) => part.type === "tool-pauseAction") as Array<{
+      state?: string;
+      output?: unknown;
+    }>;
+    if (
+      paused.length !== 1 ||
+      paused[0].state !== "output-available" ||
+      !JSON.stringify(paused[0].output ?? "").includes("paused-exec")
+    ) {
+      run.checks.push(
+        `the paused call does not hold the action's outcome: ${JSON.stringify(paused).slice(0, 200)}`
+      );
+    }
+    const left = await pendingCount(cls, room);
+    if (left !== 0) run.checks.push(`${left} approval(s) still pending`);
+    return run;
   }
 };
+
+/**
+ * A stalled reply is recovered, and the recovery attempt's model call
+ * throws a platform transient in `shape`: the attempt is run again and
+ * answers.
+ */
+async function transientRunsAgain(
+  cls: Cls,
+  shape?: "sql-wrapped" | "retryable"
+): Promise<Run> {
+  const { room, tab } = await setup(cls, {
+    stallMs: 3000,
+    script: [STALL(3), { kind: "transient", ...(shape && { shape }) }, TEXT(8)]
+  });
+  tab.request(rid("req"), [user("hello")], { clientTools: CLIENT_TOOLS });
+  return answered(
+    faultMade(
+      await finish(cls, room, [tab], {}, { maxMs: 90000 }),
+      "threwTransient"
+    ),
+    "w8"
+  );
+}
+
+/** How many approvals the room lists as pending, or the read's error. */
+async function pendingCount(cls: Cls, room: string): Promise<number | string> {
+  const r = await ctl(cls, room, "probePending");
+  return Array.isArray(r.value)
+    ? r.value.length
+    : JSON.stringify(r.value ?? r.error).slice(0, 120);
+}
+
+/**
+ * A durable pause parks with `actionPendingApprovalTtlMs` set to `ttlMs`;
+ * five seconds later the object is reset. After the restart `left`
+ * approvals are pending: none when the pause outlived its TTL, the one
+ * when it did not.
+ */
+async function pauseAfterRestart(
+  cls: Cls,
+  ttlMs: number,
+  left: number
+): Promise<Run> {
+  const { room, tab } = await setup(cls, {
+    pauseTtlMs: ttlMs,
+    script: [
+      { kind: "tool", name: "pauseAction", args: { message: "hi" } },
+      TEXT(8)
+    ]
+  });
+  const id = tab.request(rid("req"), [user("pause please")]);
+  await tab.done(id, 20000);
+  const parked = await untilPending(cls, room);
+  // The pause's age is what is measured: it has to pass in real time.
+  await sleep(5000);
+  await ctl(cls, room, "probeAbort");
+  tab.close();
+  // A tab wakes the object again; its start sweeps what is past its TTL.
+  const tab2 = await openTab(cls, room);
+  await until(cls, room, (s) => s.starts >= 2, "the restart");
+  let after = await pendingCount(cls, room);
+  const deadline = Date.now() + 30_000;
+  while (after !== left && Date.now() < deadline) {
+    await sleep(500);
+    after = await pendingCount(cls, room);
+  }
+  const run = restarted(
+    await finish(cls, room, [tab2], {
+      parked: Array.isArray(parked.value) ? parked.value.length : parked.error,
+      after
+    })
+  );
+  if (!Array.isArray(parked.value) || parked.value.length !== 1) {
+    run.checks.push(`the pause did not park: ${JSON.stringify(parked)}`);
+  }
+  if (after !== left) {
+    run.checks.push(
+      `after the restart ${after} approval(s) are pending, not ${left} (TTL ${ttlMs} ms)`
+    );
+  }
+  return run;
+}
 
 /** Scenarios only one class has the feature for. */
 export const THINK_ONLY = new Set(
@@ -1422,7 +1573,13 @@ export const THINK_ONLY = new Set(
       // A model call that throws a platform transient is run again on Think;
       // on AIChatAgent it is the turn's error.
       k === "vTransientRunsAgain" ||
-      k === "vTransientThenStopOrig"
+      k === "vTransientSqlWrapped" ||
+      k === "vTransientRetryableFlag" ||
+      k === "vTransientThenStopOrig" ||
+      // Durable pauses are Think's.
+      k === "pauseTtlExpired" ||
+      k === "pauseTtlKept" ||
+      k === "approveRaceReset"
   )
 );
 export const CHAT_ONLY = new Set(["d21AbortAllNoSignal", "d21AbortAllSignal"]);

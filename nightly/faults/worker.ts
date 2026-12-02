@@ -73,13 +73,34 @@ type Step =
       headers?: Record<string, string>;
       body?: string;
     }
-  /** The model call throws a platform transient before it streams. */
-  | { kind: "transient" }
+  /**
+   * The model call throws a platform transient before it streams: the
+   * plain "Network connection lost.", that error wrapped by a failed SQL
+   * query, or an error the platform flags `retryable`.
+   */
+  | { kind: "transient"; shape?: "sql-wrapped" | "retryable" }
   | { kind: "overflow" }
   | { kind: "auto" };
 
+/** A platform transient in each shape the platform has thrown one (#1730). */
+function shapedTransient(shape?: "sql-wrapped" | "retryable"): Error {
+  if (shape === "sql-wrapped") {
+    return new Error("SQL query failed: Network connection lost.", {
+      cause: new Error("Network connection lost.")
+    });
+  }
+  if (shape === "retryable") {
+    return Object.assign(new Error("probe: a retryable platform error"), {
+      retryable: true
+    });
+  }
+  return new Error("Network connection lost.");
+}
+
 type ProbeConfig = {
   script?: Step[];
+  /** Think: `actionPendingApprovalTtlMs`, how long a durable pause waits. */
+  pauseTtlMs?: number;
   /** Any request whose messages JSON is longer than this gets a 400 overflow. */
   overflowOverChars?: number;
   /** Delay inside the compaction function. */
@@ -480,7 +501,7 @@ function fakeModel(sql: SqlFn): LanguageModel {
       if (step.kind === "transient") {
         log("transient", { idx });
         note(sql, { threwTransient: true });
-        throw new Error("Network connection lost.");
+        throw shapedTransient(step.shape);
       }
       log(step.kind === "tool" ? `tool-${step.name}` : "text", { idx });
       const tagMatch = lastUserText(messages).match(/msg (\d+)/g);
@@ -778,6 +799,9 @@ export class ProbeThink extends Think<Env> {
     super(ctx, env);
     const cfg = readConfig(this.s);
     applyRuntimeConfig(this, cfg, this.s);
+    if (cfg.pauseTtlMs !== undefined) {
+      this.actionPendingApprovalTtlMs = cfg.pauseTtlMs;
+    }
     bump(this.s, "starts");
     this.contextOverflow = cfg.overflow ? { reactive: true } : undefined;
   }
@@ -864,6 +888,9 @@ export class ProbeThink extends Think<Env> {
   async probeSetConfig(cfg: ProbeConfig) {
     writeConfig(this.s, cfg);
     applyRuntimeConfig(this, cfg, this.s);
+    if (cfg.pauseTtlMs !== undefined) {
+      this.actionPendingApprovalTtlMs = cfg.pauseTtlMs;
+    }
     this.contextOverflow = cfg.overflow ? { reactive: true } : undefined;
     return cfg;
   }
