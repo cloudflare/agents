@@ -2163,9 +2163,7 @@ describe("Think — error handling", () => {
     type Agent = {
       stallSlowClientToolStreamOnceForTest(timeoutMs?: number): Promise<void>;
       getSlowClientToolPromptTailsForTest(): Promise<string[]>;
-      isChatTurnActiveForTest(): Promise<boolean>;
-      pendingContinuationRequestIdForTest(): Promise<string | null>;
-      hasPendingInteractionForTest(): Promise<boolean>;
+      waitUntilStable(options: { timeout: number }): Promise<boolean>;
       getMessages(): Promise<UIMessage[]>;
     };
     const agent = (await getAgentByName(
@@ -2234,9 +2232,10 @@ describe("Think — error handling", () => {
     // It comes to rest with the answer written after the tool's result.
     await vi.waitFor(
       async () => {
-        expect(await agent.hasPendingInteractionForTest()).toBe(false);
-        expect(await agent.isChatTurnActiveForTest()).toBe(false);
-        expect(await agent.pendingContinuationRequestIdForTest()).toBeNull();
+        // Public signals only: a recovery attempt ran, the agent is
+        // stable, and the reply has its answer.
+        expect(recovery).toContain("chat:recovery:attempt");
+        expect(await agent.waitUntilStable({ timeout: 50 })).toBe(true);
         expect(assistantText(await agent.getMessages()).length).toBeGreaterThan(
           0
         );
