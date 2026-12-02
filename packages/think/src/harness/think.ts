@@ -5146,10 +5146,18 @@ export class Think<
         wake = resolve;
         this.#stableWaiters.push(resolve);
       });
+      // A wait on an open operation ends with this round.
+      const round = new AbortController();
       try {
-        if ((await session.pending()).length === 0) {
+        const [open] = await session.pending();
+        if (open === undefined) {
           await this.#refresh();
           if (!this.hasPendingInteraction()) return true;
+        } else {
+          // A run's end is told before its operation has settled, and
+          // nothing is told after: the oldest open operation settling
+          // wakes this round too, so it looks again.
+          session.wait(open.operationId, round.signal).then(wake, wake);
         }
         if (deadline === null) {
           await ended;
@@ -5167,6 +5175,7 @@ export class Think<
         clearTimeout(timer);
         if (timedOut) return false;
       } finally {
+        round.abort();
         const index = this.#stableWaiters.indexOf(wake);
         if (index !== -1) this.#stableWaiters.splice(index, 1);
       }
