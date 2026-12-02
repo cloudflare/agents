@@ -283,5 +283,59 @@
     "test": "Think — auto-continuation > documents the known gap: eviction + an errored autoContinue:false completing result drops the held continuation (#1650)",
     "reason": "drops the class's in-memory continuation state by hand (`evictInMemoryContinuationState`, `resetContinuationBarrier`) between two sibling results",
     "ruledOut": "it pins a known gap, not a behaviour: #1650's note says the dropped continuation is not a regression and a later user message or chat recovery repairs the transcript; a real reset between siblings is covered by 'continues once when a reset falls between two sibling client tool results' (the lead, 30 Nov: Q2)"
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — before-turn repair > a continuation whose repair throws is settled and reported",
+    "reason": "reads the class's continuation slots (`getContinuationSlotsForTest`); the successor asserts what an app sees: the failed continuation's request ends with an error, and a later answer's continuation still runs instead of waiting behind it",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — before-turn repair > a continuation whose repair throws ends its request, and a later answer's continuation still runs"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — the continuation turn > a stop for a continuation parked on a sibling drops it: the sibling's own opt-in continues once",
+    "reason": "stops the continuation by the request id the class's private `pendingContinuationRequestIdForTest` reads; the successor stops it as a tab does, by its connection (`continuation: true`)",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the continuation turn > a tab's stop drops a continuation waiting on a sibling: the sibling's own opt-in continues once"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — tool results with nothing to continue > a clear while the reply is being stored keeps it out of the cleared chat",
+    "reason": "runs the clear inside the class's private `_rememberPendingResponseHook` (`clearDuringNextReplyStoreForTest`); the successor clears through the public `clearMessages()` while the reply streams and asserts the same outcome: nothing stored, and no response hook. The successor clears mid-reply, not in the class's own window between its reset check and the write: that window is reachable only through the class's private hook, so it goes with the class",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — tool results with nothing to continue > a clear while the reply streams keeps it out of the cleared chat"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — stop means stop for continuations > cancelAllChats drops a continuation parked on an unanswered sibling, with no turn running",
+    "reason": "waits on the class's private `pendingContinuationRequestIdForTest`; the successor runs the same steps through the public API (`cancelAllChats()` while the first answer's continuation waits on the sibling) and asserts no continuation turn runs and both answers are kept",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — the continuation turn > a stop of everything drops a continuation waiting on a sibling: the sibling's answer alone does not continue"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — stop means stop for continuations > cancelAllChats also drops the continuation of a result answered while the reply streamed",
+    "reason": "waits on the class's private `pendingContinuationRequestIdForTest` before it stops; the successor waits until the server has handled the answer, and asserts the same: no continuation turn, and the `chat:continuation:dropped` event with reason `stopped`",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — stop means stop for continuations > cancelAllChats drops the continuation of an answer the server took while the reply streamed"
+    }
+  },
+  {
+    "file": "client-tools.test.ts",
+    "test": "Think — auto-continuation > waitUntilStable does not report stable while an auto-continuation is armed (#1650)",
+    "reason": "arms the class's private `continuation` state by hand and reads it back; the successor reaches the same state through a tab's answers to a parallel batch, and asserts the same: `waitUntilStable()` reports stable only once the continuation the last result armed has run",
+    "successor": {
+      "file": "client-tools.test.ts",
+      "test": "Think — auto-continuation > reports stable only after the continuation the batch's last result armed has run"
+    }
   }
 ]

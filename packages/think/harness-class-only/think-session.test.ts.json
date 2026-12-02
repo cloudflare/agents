@@ -1552,5 +1552,14 @@
       "file": "think-session.test.ts",
       "test": "Think — onChatRecovery > continues a reply once per reset when a second reset cuts its recovery off, and stores one reply"
     }
+  },
+  {
+    "file": "think-session.test.ts",
+    "test": "Think — error handling > records the stop, not a give-up, when a stopped recovery attempt throws",
+    "reason": "stops and throws inside the class's recovery attempt by hand (`testStopThenThrowDuringRecoveryForTest`) and reads its incident record and exhausted reasons (`cf:chat-recovery:incident:` keys); the successor cuts a real reply with a reset, has every request stopped right before the recovery attempt's own model call fails mid-stream with an error classified transient, and asserts `chat:recovery:skipped` with reason `user_cancelled`, no `exhausted`, and no further model call",
+    "successor": {
+      "file": "think-session.test.ts",
+      "test": "Think — error handling > records a stopped recovery attempt whose model then fails as skipped by the user, and asks the model no more"
+    }
   }
 ]

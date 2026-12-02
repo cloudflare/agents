@@ -1861,6 +1861,106 @@ describe("Think — error handling", () => {
     expect(result.finalText).toBe(result.textBeforeCancel);
   });
 
+  // Public successor of the test below: a reset cuts a reply; the
+  // recovery's own attempt is stopped and its model then fails with an
+  // error classified transient.
+  it("records a stopped recovery attempt whose model then fails as skipped by the user, and asks the model no more", async () => {
+    const room = `stop-then-throw-${crypto.randomUUID()}`;
+    type Agent = {
+      keepAcrossResetsForTest(options: {
+        chunks: string[];
+        delayMs: number;
+        config: { maxAttempts?: number };
+      }): Promise<void>;
+      armClassifiedErrorAfterResetForTest(options: {
+        classification: "transient";
+        inStream: boolean;
+        stopFirst: boolean;
+      }): Promise<void>;
+      resetIsolateForTest(): Promise<void>;
+      stableWithinForTest(timeout: number): Promise<boolean>;
+      classifiedErrorModelCallsForTest(): Promise<number>;
+    };
+    const agent = async () =>
+      (await getAgentByName(env.ThinkTestAgent, room)) as unknown as Agent;
+    await (
+      await agent()
+    ).keepAcrossResetsForTest({
+      chunks: Array.from({ length: 20 }, (_, k) => `t${k} `),
+      delayMs: 150,
+      config: { maxAttempts: 5 }
+    });
+    const events: Array<{ type: string; reason?: unknown }> = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.name !== room || !event.type.startsWith("chat:recovery:")) {
+        return;
+      }
+      events.push({
+        type: event.type,
+        reason: (event.payload as { reason?: unknown }).reason
+      });
+    });
+    try {
+      const ws = await connectThinkTestAgentWS(room);
+      let deltas = 0;
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as { body?: string };
+        if (frame.body?.includes('"text-delta"')) deltas++;
+      });
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: crypto.randomUUID(),
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: crypto.randomUUID(),
+                  role: "user",
+                  parts: [{ type: "text", text: "count" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      await vi.waitFor(() => expect(deltas).toBeGreaterThanOrEqual(2), {
+        timeout: 10_000,
+        interval: 20
+      });
+      // The recovery's attempt, in the next isolate: every request is
+      // stopped right before its model call fails mid-stream.
+      await (
+        await agent()
+      ).armClassifiedErrorAfterResetForTest({
+        classification: "transient",
+        inStream: true,
+        stopFirst: true
+      });
+      await (await agent()).resetIsolateForTest().catch(() => undefined);
+      ws.close();
+
+      // The stop is the recovery's outcome, not a give-up and not a retry.
+      await vi.waitFor(
+        () =>
+          expect(events).toContainEqual({
+            type: "chat:recovery:skipped",
+            reason: "user_cancelled"
+          }),
+        { timeout: 20_000, interval: 20 }
+      );
+      expect(await (await agent()).stableWithinForTest(5_000)).toBe(true);
+      expect(events.map((event) => event.type)).not.toContain(
+        "chat:recovery:exhausted"
+      );
+      // The failed call was the only one the recovery made.
+      expect(await (await agent()).classifiedErrorModelCallsForTest()).toBe(1);
+    } finally {
+      unsubscribe();
+    }
+  }, 60_000);
+
   it("records the stop, not a give-up, when a stopped recovery attempt throws", async () => {
     const agent = await freshAgent(
       `transient-cancel-throw-${crypto.randomUUID()}`
