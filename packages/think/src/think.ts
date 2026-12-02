@@ -3457,37 +3457,40 @@ export class Think<
       out.push({
         executionId: call.approvalId,
         source: "action",
-        descriptor: this.#actionDescriptors.get(call.toolCallId) ?? {
-          requestId: "",
-          toolCallId: call.toolCallId,
-          action: metadata.actionName,
-          summary: metadata.summary,
-          input: call.input,
-          // Computed again from the input, as when the call was asked.
-          permissions:
-            metadata.permissions !== undefined
-              ? [...metadata.permissions]
-              : await resolveActionPermissions(
-                  Object.entries(actions).find(
-                    ([key, action]) =>
-                      (action.config.name ?? key) === call.toolName
-                  )?.[1].config.permissions as
-                    | ActionPermissionSpec<unknown>
-                    | undefined,
-                  call.input,
-                  {
-                    agent: this,
-                    env: this.env as Cloudflare.Env,
-                    requestId: "",
-                    toolCallId: call.toolCallId,
-                    messages: [],
-                    signal: new AbortController().signal,
-                    attachReply: () => {}
-                  }
-                ),
-          ...(metadata.risk !== undefined && { risk: metadata.risk }),
-          kind: metadata.kind
-        }
+        // After a restart the stored call still carries the descriptor it
+        // was asked with, which names the request that asked.
+        descriptor: this.#actionDescriptors.get(call.toolCallId) ??
+          (await this.#storedActionDescriptor(call.approvalId)) ?? {
+            requestId: "",
+            toolCallId: call.toolCallId,
+            action: metadata.actionName,
+            summary: metadata.summary,
+            input: call.input,
+            // Computed again from the input, as when the call was asked.
+            permissions:
+              metadata.permissions !== undefined
+                ? [...metadata.permissions]
+                : await resolveActionPermissions(
+                    Object.entries(actions).find(
+                      ([key, action]) =>
+                        (action.config.name ?? key) === call.toolName
+                    )?.[1].config.permissions as
+                      | ActionPermissionSpec<unknown>
+                      | undefined,
+                    call.input,
+                    {
+                      agent: this,
+                      env: this.env as Cloudflare.Env,
+                      requestId: "",
+                      toolCallId: call.toolCallId,
+                      messages: [],
+                      signal: new AbortController().signal,
+                      attachReply: () => {}
+                    }
+                  ),
+            ...(metadata.risk !== undefined && { risk: metadata.risk }),
+            kind: metadata.kind
+          }
       });
     }
     // The execute tool's paused executions, one card each, as on Think:
@@ -3820,6 +3823,36 @@ export class Think<
    */
   readonly #pausedDescriptors = new Map<string, ActionApprovalDescriptor>();
 
+  /**
+   * The descriptor of a paused `execute` execution, as on Think: named
+   * after its first waiting call, enriched by the agent, with the request
+   * that asked. Built once for each pause, when its reply is first stored.
+   */
+  #describePausedExecute(
+    executionId: string,
+    toolCallId: string,
+    pending: unknown,
+    requestId = this.#actionTurn?.operationId ?? ""
+  ): ActionApprovalDescriptor | undefined {
+    const group = Array.isArray(pending) ? (pending as PendingAction[]) : [];
+    const first = group[0];
+    if (!first) return undefined;
+    const label = `${first.connector}.${first.method}`;
+    const descriptor: ActionApprovalDescriptor = {
+      action: label,
+      summary: label,
+      input: first.args,
+      permissions: [],
+      kind: "durable-pause",
+      ...this.describePausedExecution(group, { requestId, toolCallId }),
+      // The card's identity is not the agent's to change.
+      requestId,
+      toolCallId
+    };
+    this.#pausedDescriptors.set(executionId, descriptor);
+    return descriptor;
+  }
+
   /** A reply with each paused call this isolate parked described. */
   #withPausedDescriptors(message: UIMessage): UIMessage {
     if (
@@ -3841,11 +3874,21 @@ export class Think<
         | { status?: unknown; executionId?: unknown }
         | null
         | undefined;
+      // A part stored with its descriptor keeps it: the request that asked
+      // stays the one named, whichever turn stores the reply again.
+      if ((part as { approvalDescriptor?: unknown }).approvalDescriptor) {
+        return part;
+      }
       const descriptor =
         output?.status === "paused" && typeof output.executionId === "string"
           ? (this.#pausedDescriptors.get(output.executionId) ??
             (this.tasks.peek(decisionRunId(output.executionId))?.metadata
-              ?.descriptor as ActionApprovalDescriptor | undefined))
+              ?.descriptor as ActionApprovalDescriptor | undefined) ??
+            this.#describePausedExecute(
+              output.executionId,
+              (part as { toolCallId?: string }).toolCallId ?? "",
+              (output as { pending?: unknown }).pending
+            ))
           : undefined;
       if (!descriptor) return part;
       changed = true;
@@ -4011,6 +4054,8 @@ export class Think<
     executionId: string,
     verdict: DecisionVerdict
   ): Promise<unknown> {
+    // A later pause of this execution is described afresh.
+    this.#pausedDescriptors.delete(executionId);
     const runtime = await this.#codemodeRuntime();
     if (!runtime) {
       return {
@@ -4134,17 +4179,41 @@ export class Think<
       pausedIn = message.id;
       const repaused =
         (output as { status?: unknown } | null)?.status === "paused";
+      // The calls that wait now, with their whole arguments (the output's
+      // copy is cut short for the model), as `pendingApprovals()` reads
+      // them.
+      const waiting = repaused
+        ? await (await this.#codemodeRuntime())?.pending(executionId)
+        : undefined;
       // The call names the execution it resolves: written in the same
       // update as the outcome, so a replayed report knows it was written.
-      const withOutcome = message.parts.map((part) =>
-        "toolCallId" in part && part.toolCallId === toolCallId
-          ? ({
-              ...part,
-              output,
-              [RESOLVED_EXECUTION_FIELD]: executionId
-            } as unknown as UIMessage["parts"][number])
-          : part
-      );
+      const withOutcome = message.parts.map((part) => {
+        if (!("toolCallId" in part) || part.toolCallId !== toolCallId) {
+          return part;
+        }
+        // One that paused again waits on another call: its card describes
+        // that call, for the request that asked the first time.
+        const asked = (
+          part as { approvalDescriptor?: ActionApprovalDescriptor }
+        ).approvalDescriptor;
+        const described =
+          repaused && asked
+            ? this.#describePausedExecute(
+                executionId,
+                toolCallId,
+                waiting?.length
+                  ? waiting
+                  : (output as { pending?: unknown }).pending,
+                asked.requestId
+              )
+            : undefined;
+        return {
+          ...part,
+          output,
+          ...(described && { approvalDescriptor: described }),
+          [RESOLVED_EXECUTION_FIELD]: executionId
+        } as unknown as UIMessage["parts"][number];
+      });
       // One that paused again still waits, as the text after it says.
       const parts = repaused
         ? withOutcome
@@ -5090,6 +5159,7 @@ export class Think<
 
   async clearMessages(): Promise<void> {
     this.#actionDescriptors.clear();
+    this.#pausedDescriptors.clear();
     this.#clearing++;
     this.#clears++;
     // As on Think, a turn started before the clear but not yet submitted is
