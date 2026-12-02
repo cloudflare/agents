@@ -225,10 +225,13 @@ describe("Think — server-authored assistant-message metadata", () => {
   // starts extends the reply that asked. The class Think stores it as a
   // second message (the test above); this is the same turn on the
   // harness-backed Think.
-  it.skipIf(classThink)(
+  // Skipped at run time on the class, not with `skipIf`: the score's list
+  // of tests is the class config's, and must hold this successor.
+  it(
     "resolves the writer again for a continuation turn, and its metadata joins the reply's",
     { timeout: 20_000 },
-    async () => {
+    async (ctx) => {
+      if (classThink) ctx.skip();
       const room = crypto.randomUUID();
       const agent = await getAgentByName(env.ThinkClientToolsAgent, room);
       await agent.setMessageMetadataMode(true);
