@@ -104,6 +104,7 @@ type ThinkSubmissionTestStub = {
   getMessagesForTest(): Promise<UIMessage[]>;
   setFinalAnswerResponseForTest(args: unknown): Promise<void>;
   keepFinalAnswerResponseForTest(args: unknown): Promise<void>;
+  resetInNextResponseHookForTest(): Promise<void>;
   workflowEventsKeptForTest(): Promise<
     Array<{
       workflowName: string;
@@ -3307,6 +3308,33 @@ describe("Think durable submissions", () => {
       expect(events.map((entry) => entry.event.payload)).toEqual([
         { submissionId: id, status: "completed", output }
       ]);
+    }, 30_000);
+
+    it("tells the workflow a structured submission's output when a reset lands in onChatResponse", async () => {
+      const name = crypto.randomUUID();
+      const agent = await freshAgent(name);
+      const id = "sub-structured-hook-reset";
+      await agent.keepFinalAnswerResponseForTest(output);
+      // The turn has ended and its outcome is recorded; the isolate goes
+      // while the app's hook runs, before the workflow was told.
+      await agent.resetInNextResponseHookForTest();
+      await agent
+        .testSubmitMessages("Draft the report", {
+          submissionId: id,
+          metadata: structuredMetadata(id)
+        })
+        .catch(() => {});
+      await vi.waitFor(
+        async () => {
+          const restarted = await freshAgent(name);
+          await tasksIdle(restarted);
+          const events = await restarted.workflowEventsKeptForTest();
+          expect(events.map((entry) => entry.event.payload)).toEqual([
+            { submissionId: id, status: "completed", output }
+          ]);
+        },
+        { timeout: 20_000, interval: 100 }
+      );
     }, 30_000);
 
     it("completes a structured submission a reset cut off halfway through its final answer's arguments, with the output, once", async () => {

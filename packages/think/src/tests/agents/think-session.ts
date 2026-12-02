@@ -12632,7 +12632,18 @@ export class ThinkProgrammaticTestAgent extends Think {
     };
   }
 
-  override onChatResponse(result: ChatResponseResult): void {
+  /** Reset the isolate inside the next response hook, as an eviction would. */
+  async resetInNextResponseHookForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:reset-in-response-hook", true);
+  }
+
+  override onChatResponse(result: ChatResponseResult): void | Promise<void> {
+    if (this.ctx.storage.kv.get<boolean>("test:reset-in-response-hook")) {
+      this.ctx.storage.kv.delete("test:reset-in-response-hook");
+      return this.ctx.storage.sync().then(() => {
+        this.ctx.abort("test: forced reset");
+      });
+    }
     if (this._clearDuringResponseHook) {
       this._clearDuringResponseHook = false;
       this.resetTurnState();

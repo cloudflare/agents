@@ -1466,6 +1466,14 @@ export class Think<
           ) {
             throw new Error(submissionOutputTooLarge(final.output.value).error);
           }
+          // Kept with the submission before the turn ends, as Think keeps
+          // it with the outcome: a reset before the workflow is told must
+          // not lose the answer.
+          if (final?.operationId === operationId && final.output) {
+            this.tasks.patchMetadata(operationId, SUBMISSION_PROGRESS_KEY, {
+              output: final.output.value as TaskJson
+            });
+          }
         },
         storedReply: (stored) => {
           const message = this.#withPausedDescriptors(stored);
@@ -5845,18 +5853,19 @@ export class Think<
           ? this.#finalAnswer
           : undefined;
       if (final) this.#finalAnswer = undefined;
-      const told = (
-        status.metadata?.[SUBMISSION_PROGRESS_KEY] as
-          | { workflowNotified?: boolean }
-          | undefined
-      )?.workflowNotified;
+      const progress = status.metadata?.[SUBMISSION_PROGRESS_KEY] as
+        | { workflowNotified?: boolean; output?: unknown }
+        | undefined;
+      const told = progress?.workflowNotified;
       // Marked once the event's delivery is accepted, not before: an
       // accept that fails leaves the next report to send it.
       if (told !== true) {
         sendWorkflowNotification(
           this.tasks,
           inspection,
-          final?.output?.value,
+          // This isolate's answer, or the one kept with the submission
+          // when the turn ended in an isolate that is gone.
+          final?.output ? final.output.value : progress?.output,
           () =>
             this.tasks.patchMetadata(submissionId, SUBMISSION_PROGRESS_KEY, {
               workflowNotified: true
