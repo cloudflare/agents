@@ -378,6 +378,8 @@ type SessionBuild = {
 
 /** The operation a session is running in this isolate. */
 type LiveRun = {
+  /** The server tool calls this attempt started running. */
+  started?: Set<string>;
   /** The tab the operation runs for, once it was read from its run. */
   origin?: { readonly tab: string | undefined };
   /** The messages placing this operation stored (its question). */
@@ -3298,6 +3300,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           if (live.unrun?.has((part as ToolCallPart).toolCallId)) {
             return part as InterruptedToolPart;
           }
+          // A stop, not an interruption: an approved call this attempt
+          // never started stays approved, so a tab's later result for it
+          // still lands and continues, as on Think.
+          if (
+            run.signal.aborted &&
+            (part as { state?: unknown }).state === "approval-responded" &&
+            !live.started?.has((part as ToolCallPart).toolCallId)
+          ) {
+            return part as InterruptedToolPart;
+          }
           const name = toolNameOf(part as ToolCallPart);
           const tool = toolOf(tools, built.overrides, part as ToolCallPart);
           // A call whose input was still streaming was never made: the
@@ -4855,6 +4867,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     let left = toRun.length;
     const all = Promise.all(
       toRun.map(async (part) => {
+        (turn.live.started ??= new Set()).add(part.toolCallId);
         const toolName = toolNameOf(part);
         const tool = offeredTo(toolOf(tools, built.overrides, part));
         const { toolCallId } = part;
@@ -5155,7 +5168,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     session: ThinkSessionId,
     runId: string,
     reason: string,
-    live?: LiveRun
+    live?: LiveRun,
+    /**
+     * A stop, with the calls the stopped attempt started: an approved call
+     * it never started stays approved (a tab's later result still lands and
+     * continues, as on Think); only a reset reports a call as interrupted.
+     */
+    stopped?: { readonly started: ReadonlySet<string> }
   ): Promise<UIMessage | undefined> {
     const handle = this.#handle(session);
     const stored = async (id: string | null | undefined) => {
@@ -5240,7 +5259,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
     };
     // As the chat host stores a reply: the host's policy for what is kept.
-    const settled = message && settleOpenCalls(message, reason, live?.unrun);
+    const unrun = new Set(live?.unrun);
+    if (stopped && message) {
+      for (const part of lastStep(message)) {
+        if (
+          isToolCallPart(part) &&
+          part.state === "approval-responded" &&
+          !stopped.started.has(part.toolCallId)
+        ) {
+          unrun.add(part.toolCallId);
+        }
+      }
+    }
+    const settled = message && settleOpenCalls(message, reason, unrun);
     const storedReply = this.#options.hooks?.storedReply;
     const keep = settled && storedReply ? storedReply(settled) : settled;
     if (!keep || !hasContent(keep)) {
@@ -5305,7 +5336,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         record.runId,
         result.status === "unanswered"
           ? (result.reason ?? "unanswered")
-          : "unanswered"
+          : "unanswered",
+        undefined,
+        record.status === "aborted" && live?.operationId === operationId
+          ? { started: live.started ?? new Set() }
+          : undefined
       );
       // A cancelled run has no result to carry the reply it left: its
       // inspection reads it from here.

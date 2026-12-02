@@ -6055,9 +6055,13 @@ describe("Think — stop means stop for continuations", () => {
     const bothAnswered = () =>
       waitUntil(async () => {
         const messages = (await agent.getMessages()) as UIMessage[];
-        return messages[1].parts.every(
-          (part) => "state" in part && part.state === "output-available"
-        );
+        // Its two calls: the reply may hold more (a stopped
+        // continuation's step start) on a Think that stores one message.
+        return messages[1].parts
+          .filter((part) => "toolCallId" in part)
+          .every(
+            (part) => "state" in part && part.state === "output-available"
+          );
       }, 8000);
     sendResult("tc-first");
     const continuationId = await started;
@@ -6094,6 +6098,24 @@ describe("Think — stop means stop for continuations", () => {
     await closeWS(ws);
   }, 25000);
 
+  it("an answer that arrives after a tab stopped a running continuation still continues", async () => {
+    const { agent, ws, sendResult, bothAnswered, stop } =
+      await runningContinuation();
+    // The tab stops the continuation; a second answer after that is a new
+    // action.
+    await stop();
+    sendResult("tc-second");
+    await bothAnswered();
+    await agent.releaseSlowStreamForTest();
+
+    await waitUntil(
+      async () => (await agent.continuationTurnCountForTest()) === 2,
+      8000
+    );
+    await settled(agent);
+    expect(await agent.continuationTurnCountForTest()).toBe(2);
+    await closeWS(ws);
+  }, 25000);
   it("cancelAllChats drops the continuation of an answer the server took while the reply streamed", async () => {
     const room = crypto.randomUUID();
     const dropped: string[] = [];
