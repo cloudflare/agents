@@ -13649,6 +13649,19 @@ export class ThinkProgrammaticTestAgent extends Think {
     return this.runTurn({ mode: "submit", input: text, ...options });
   }
 
+  /** `runTurn({ mode: "submit" })` with one user message under `id`. */
+  async testRunTurnSubmitMessage(
+    id: string,
+    text: string,
+    submissionId: string
+  ): Promise<SubmitMessagesResult> {
+    return this.runTurn({
+      mode: "submit",
+      input: [{ id, role: "user", parts: [{ type: "text", text }] }],
+      submissionId
+    });
+  }
+
   async testRunTurnStream(text: string): Promise<TestChatResult> {
     const callback = new TestCollectingCallback();
     await this.runTurn({ mode: "stream", input: text, callback });

@@ -139,6 +139,11 @@ type ThinkSubmissionTestStub = {
     readonly inlineDrainCalls: number;
     readonly submission: SubmitMessagesResult;
   }>;
+  testRunTurnSubmitMessage(
+    id: string,
+    text: string,
+    submissionId: string
+  ): Promise<unknown>;
   testSubmitMessages(
     text: string,
     options?: {
@@ -2685,6 +2690,56 @@ describe("Think durable submissions", () => {
       "later question",
       "later answer"
     ]);
+    expect(stored.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "assistant"
+    ]);
+  }, 30_000);
+
+  it("leaves a stored message as it is when runTurn in submit mode reuses its id", async () => {
+    const agent = await freshAgent();
+    await agent.addMessagesForTest([
+      {
+        id: "rt-first",
+        role: "user",
+        parts: [{ type: "text", text: "first question" }]
+      },
+      {
+        id: "rt-first-reply",
+        role: "assistant",
+        parts: [{ type: "text", text: "first answer" }]
+      },
+      {
+        id: "rt-later",
+        role: "user",
+        parts: [{ type: "text", text: "later question" }]
+      },
+      {
+        id: "rt-later-reply",
+        role: "assistant",
+        parts: [{ type: "text", text: "later answer" }]
+      }
+    ]);
+    await agent.testRunTurnSubmitMessage(
+      "rt-first",
+      "first question, sent again",
+      "sub-rt-reused-id"
+    );
+    expect(
+      await agent.waitForSubmissionForTest("sub-rt-reused-id")
+    ).toMatchObject({ status: "completed" });
+    await agent.waitForIdleForTest();
+    const stored = (await agent.getStoredMessages()) as UIMessage[];
+    expect(stored.slice(0, 4).map((message) => message.id)).toEqual([
+      "rt-first",
+      "rt-first-reply",
+      "rt-later",
+      "rt-later-reply"
+    ]);
+    expect(textParts(stored)[0]).toBe("first question");
     expect(stored.map((message) => message.role)).toEqual([
       "user",
       "assistant",
