@@ -349,12 +349,40 @@ describe("Think: actions that need a human, through its turns", () => {
   it("names the request that asked in a waiting action's descriptor, also after a restart", async () => {
     const name = crypto.randomUUID();
     const think = await agent(name);
-    await think.say("charge 5");
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-actions-agent/${name}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: "req-charge",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "u-charge",
+                role: "user",
+                parts: [{ type: "text", text: "charge 5" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    await vi.waitFor(
+      async () => expect(await think.pendingApprovals()).toHaveLength(1),
+      { timeout: 8000, interval: 20 }
+    );
     const [before] = await think.pendingApprovals();
-    expect(before.descriptor.requestId).not.toBe("");
+    expect(before.descriptor.requestId).toBe("req-charge");
+    ws.close();
     await think.resetForTest().catch(() => {});
     const [after] = await (await agent(name)).pendingApprovals();
-    expect(after.descriptor.requestId).toBe(before.descriptor.requestId);
+    expect(after.descriptor.requestId).toBe("req-charge");
   });
 
   it("keeps the reply attachments an action recorded in its turn", async () => {

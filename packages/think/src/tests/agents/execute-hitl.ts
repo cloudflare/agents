@@ -175,6 +175,11 @@ export class ThinkExecuteHitlAgent extends Think {
     return this.#codes;
   }
 
+  /** The isolate is replaced: what was held in memory is gone. */
+  resetForTest(): void {
+    this.ctx.abort("test: reset");
+  }
+
   async setExecuteCodes(codes: string[]): Promise<void> {
     this.#codes = codes;
   }

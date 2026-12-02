@@ -3831,12 +3831,12 @@ export class Think<
   #describePausedExecute(
     executionId: string,
     toolCallId: string,
-    pending: unknown
+    pending: unknown,
+    requestId = this.#actionTurn?.operationId ?? ""
   ): ActionApprovalDescriptor | undefined {
     const group = Array.isArray(pending) ? (pending as PendingAction[]) : [];
     const first = group[0];
     if (!first) return undefined;
-    const requestId = this.#actionTurn?.operationId ?? "";
     const label = `${first.connector}.${first.method}`;
     const descriptor: ActionApprovalDescriptor = {
       action: label,
@@ -3874,6 +3874,11 @@ export class Think<
         | { status?: unknown; executionId?: unknown }
         | null
         | undefined;
+      // A part stored with its descriptor keeps it: the request that asked
+      // stays the one named, whichever turn stores the reply again.
+      if ((part as { approvalDescriptor?: unknown }).approvalDescriptor) {
+        return part;
+      }
       const descriptor =
         output?.status === "paused" && typeof output.executionId === "string"
           ? (this.#pausedDescriptors.get(output.executionId) ??
@@ -4176,15 +4181,31 @@ export class Think<
         (output as { status?: unknown } | null)?.status === "paused";
       // The call names the execution it resolves: written in the same
       // update as the outcome, so a replayed report knows it was written.
-      const withOutcome = message.parts.map((part) =>
-        "toolCallId" in part && part.toolCallId === toolCallId
-          ? ({
-              ...part,
-              output,
-              [RESOLVED_EXECUTION_FIELD]: executionId
-            } as unknown as UIMessage["parts"][number])
-          : part
-      );
+      const withOutcome = message.parts.map((part) => {
+        if (!("toolCallId" in part) || part.toolCallId !== toolCallId) {
+          return part;
+        }
+        // One that paused again waits on another call: its card describes
+        // that call, for the request that asked the first time.
+        const asked = (
+          part as { approvalDescriptor?: ActionApprovalDescriptor }
+        ).approvalDescriptor;
+        const described =
+          repaused && asked
+            ? this.#describePausedExecute(
+                executionId,
+                toolCallId,
+                (output as { pending?: unknown }).pending,
+                asked.requestId
+              )
+            : undefined;
+        return {
+          ...part,
+          output,
+          ...(described && { approvalDescriptor: described }),
+          [RESOLVED_EXECUTION_FIELD]: executionId
+        } as unknown as UIMessage["parts"][number];
+      });
       // One that paused again still waits, as the text after it says.
       const parts = repaused
         ? withOutcome

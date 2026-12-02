@@ -311,7 +311,7 @@ describe("Think HITL — approve/reject paused executions", () => {
       }`
     ]);
     const ws = await connectWS(room);
-    sendChatRequest(ws, "deploy twice");
+    const requestId = sendChatRequest(ws, "deploy twice");
     await waitForDone(ws);
 
     const first = (await agent.executeParts())[0].output as PausedOutput;
@@ -334,6 +334,17 @@ describe("Think HITL — approve/reject paused executions", () => {
         output.pending?.[0]?.args != null &&
         JSON.stringify(output.pending[0].args).includes("prod")
       );
+    });
+    // Its card describes the call that waits now, for the same request.
+    const [repaused] = (await agent.executeParts()) as Array<{
+      toolCallId: string;
+      approvalDescriptor?: Record<string, unknown>;
+    }>;
+    expect(repaused.approvalDescriptor).toMatchObject({
+      requestId,
+      toolCallId: repaused.toolCallId,
+      input: { target: "prod" },
+      summary: "Deploy to prod"
     });
 
     // The call is still paused, so nothing was settled and the model is not
@@ -589,6 +600,45 @@ describe("Think HITL — approve/reject paused executions", () => {
     expect(await agent.describedRequestsForTest()).toContain(requestId);
 
     ws.close();
+  });
+
+  it("keeps a waiting execution's descriptor naming the request that asked, after a restart and a sibling's continuation", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    await agent.setExecuteCodes([
+      `async () => await tools.deploy({ target: "alpha" })`,
+      `async () => await tools.deploy({ target: "beta" })`
+    ]);
+    const ws = await connectWS(room);
+    const requestId = sendChatRequest(ws, "deploy both");
+    await waitForDone(ws);
+    const [a, b] = (await agent.executeParts()).map(
+      (part) => (part.output as PausedOutput).executionId
+    );
+    ws.close();
+
+    // The isolate is replaced; one of the two is approved and its
+    // continuation stores the reply again.
+    await agent.resetForTest().catch(() => {});
+    const restarted = await freshAgent(room);
+    const back = await connectWS(room);
+    const before = await restarted.assistantMessageCount();
+    await callRpc(back, "approveExecution", [a]);
+    await waitUntil(
+      async () =>
+        (await restarted.lastAssistantText()).includes("completed") ||
+        (await restarted.assistantMessageCount()) > before
+    );
+    const waiting = (
+      (await restarted.executeParts()) as Array<{
+        output: unknown;
+        approvalDescriptor?: Record<string, unknown>;
+      }>
+    ).find((part) => (part.output as PausedOutput).executionId === b);
+    expect(waiting?.output).toMatchObject({ status: "paused" });
+    expect(waiting?.approvalDescriptor).toMatchObject({ requestId });
+
+    back.close();
   });
 
   it("supports concurrent paused executions — one approval card per part", async () => {
