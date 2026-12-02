@@ -258,6 +258,36 @@ export class ThinkExtensionBeforeTurnModelAgent extends Think {
     return { done: cb.doneCalled, error: cb.errorMessage };
   }
 
+  /**
+   * Set this agent's `hookTimeout`, load an extension whose `beforeTurn`
+   * hook takes six seconds, and run a turn. Reports how long the turn took.
+   */
+  async testChatUnderHookTimeoutForTest(
+    hookTimeout: number
+  ): Promise<{ done: boolean; error?: string; tookMs: number }> {
+    this.hookTimeout = hookTimeout;
+    await this.extensionManager?.load(
+      {
+        name: "slowturn",
+        version: "1.0.0",
+        description: "a beforeTurn hook that outlasts the hook timeout",
+        permissions: {},
+        hooks: ["beforeTurn"]
+      },
+      `{
+        hooks: {
+          beforeTurn: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 6000));
+            return {};
+          }
+        }
+      }`
+    );
+    const started = Date.now();
+    const result = await this.testChat("hello");
+    return { ...result, tookMs: Date.now() - started };
+  }
+
   async readBeforeTurnSnapshot(): Promise<{ modelId: string } | null> {
     const content = await new WorkspaceFiles(this.workspace).readText(
       "/workspace/ext-log/before-turn.json"
