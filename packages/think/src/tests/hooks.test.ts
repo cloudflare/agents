@@ -2550,6 +2550,22 @@ describe("Think — beforeTurn config overrides", () => {
     });
   });
 
+  it("maxRetries: 0 from beforeTurn calls an overloaded model once and does not retry", async () => {
+    const agent = await freshAgent("bt-max-retries-none");
+    expect(await agent.testChatWithRetryableFailuresForTest(1, 0)).toEqual({
+      calls: 1,
+      done: false
+    });
+  });
+
+  it("maxRetries: 1 from beforeTurn retries an overloaded model once, and the reply completes", async () => {
+    const agent = await freshAgent("bt-max-retries-one");
+    expect(await agent.testChatWithRetryableFailuresForTest(1, 1)).toEqual({
+      calls: 2,
+      done: true
+    });
+  });
+
   it("accepts stable AI SDK call settings from TurnConfig", async () => {
     const agent = await freshAgent("bt-call-settings");
     await agent.setTurnConfigOverride({

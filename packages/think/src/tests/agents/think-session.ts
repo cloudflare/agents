@@ -5,7 +5,7 @@ import {
 } from "node:diagnostics_channel";
 import type { LanguageModel, ToolSet, UIMessage } from "ai";
 import { SubmissionStatusQueue } from "../../submissions";
-import { hasToolCall, Output, tool } from "ai";
+import { APICallError, hasToolCall, Output, tool } from "ai";
 import { action, skills, Think, type ThinkSession } from "../../think";
 import { createSlowClientToolMockModel } from "./client-tools";
 import {
@@ -3313,6 +3313,48 @@ export class ThinkTestAgent extends Think {
     } finally {
       this._stringModelForTest = undefined;
       this._missingAIBindingForTest = false;
+      this._turnConfigOverride = null;
+    }
+  }
+
+  /**
+   * Run a turn on a model whose first `failures` calls fail as an overloaded
+   * provider does (a retryable API error), with `maxRetries` as `beforeTurn`
+   * returns it. Reports how many times the model was called.
+   */
+  async testChatWithRetryableFailuresForTest(
+    failures: number,
+    maxRetries: number
+  ): Promise<{ calls: number; done: boolean }> {
+    const answering = createMockModel("answered after the provider recovered");
+    let calls = 0;
+    // SAFETY: the mock is a provider model object; only its stream call is wrapped.
+    const inner = answering as unknown as {
+      doStream(options: unknown): Promise<unknown>;
+    };
+    const model = {
+      ...inner,
+      doStream(options: unknown) {
+        calls += 1;
+        if (calls <= failures) {
+          return Promise.reject(
+            new APICallError({
+              message: "Overloaded",
+              url: "https://provider.test/v1/chat",
+              requestBodyValues: {},
+              statusCode: 529,
+              isRetryable: true
+            })
+          );
+        }
+        return inner.doStream(options);
+      }
+    } as unknown as LanguageModel;
+    this._turnConfigOverride = { model, maxRetries };
+    try {
+      const result = await this.testChat("answer when the provider recovers");
+      return { calls, done: result.done };
+    } finally {
       this._turnConfigOverride = null;
     }
   }

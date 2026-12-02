@@ -2042,6 +2042,7 @@ export class Think<
         (event.status.status === "done" || event.status.status === "unanswered")
       ) {
         this.#turns.delete(event.status.operationId);
+        this.#singleTry.delete(event.status.operationId);
         this.#webRequests.delete(event.status.operationId);
         this.#repliesSent.delete(event.status.operationId);
         const grant = this.#grantSignals.get(event.status.operationId);
@@ -6887,7 +6888,10 @@ export class Think<
       },
       continuation,
       // The tab's request body, as on Think.
-      ...(turn.body !== undefined && { body: turn.body }),
+      // A request with no custom fields runs with no body, as on Think
+      // (the empty body is what cleared the chat's earlier one).
+      ...(turn.body !== undefined &&
+        Object.keys(turn.body).length > 0 && { body: turn.body }),
       requestId: turn.operationId,
       trigger: identity.trigger,
       abortSignal: turn.signal,
@@ -7141,6 +7145,10 @@ export class Think<
       config.providerOptions,
       step.providerOptions
     );
+    // `maxRetries: 0` asks for one try: an unclassified provider error is
+    // then not tried again by the turn either.
+    if (config.maxRetries === 0) this.#singleTry.add(turn.operationId);
+    else this.#singleTry.delete(turn.operationId);
     const callSettings = defined({
       topP: config.topP,
       topK: config.topK,
@@ -7644,10 +7652,19 @@ export class Think<
     // a platform transient (a lost connection) is tried again too.
     // The app's verdict or, without one, the provider's: a 429 or a 503 is
     // tried again too.
-    if (classification === "transient" || classification === "rate_limit") {
+    // Without the app's verdict, a turn whose `beforeTurn` asked for no
+    // retries ends on the provider's error, as on Think.
+    const single =
+      !appSaid && operationId !== undefined && this.#singleTry.has(operationId);
+    if (
+      !single &&
+      (classification === "transient" || classification === "rate_limit")
+    ) {
       return "retry";
     }
-    return !appSaid && isPlatformTransientError(error) ? "retry" : "fail";
+    return !appSaid && !single && isPlatformTransientError(error)
+      ? "retry"
+      : "fail";
   }
 
   /**
@@ -7656,6 +7673,8 @@ export class Think<
    * operation at most, deleted when reported or at the turn's end.
    */
   readonly #overflowed = new Set<string>();
+  /** Turns whose `beforeTurn` set `maxRetries: 0`, until they settle. */
+  readonly #singleTry = new Set<string>();
 
   /** The root session's Sessions handle, which the harness hands over on first use. */
   async #rootHandle(): Promise<Session> {
