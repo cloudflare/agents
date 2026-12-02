@@ -196,28 +196,6 @@ export function isLateToolInputChunk(
 }
 
 /**
- * Move what the parser tracks about a tool part (input text from deltas,
- * input rebuilt from them) to the object that replaces it, so a later
- * chunk still treats the new object the same way.
- *
- * @internal
- */
-export function transferToolPartMarks(
-  from: MessagePart,
-  to: MessagePart
-): void {
-  const raw = rawToolInputText.get(from);
-  if (raw !== undefined) {
-    rawToolInputText.set(to, raw);
-    rawToolInputText.delete(from);
-  }
-  if (provisionalInput.has(from)) {
-    provisionalInput.add(to);
-    provisionalInput.delete(from);
-  }
-}
-
-/**
  * Fill an approval part's input from a `tool-input-available` that arrived
  * after its `tool-approval-request`, without changing the approval state.
  * Only replaces input that is missing or was reconstructed from deltas, so
@@ -248,43 +226,6 @@ export function applyLateToolInput(
     p.title = chunk.title;
   }
   return true;
-}
-
-/**
- * The chunks a stream builder forwards and stores for a late
- * `tool-input-available` (see {@link isLateToolInputChunk}) so clients and
- * stream replay see the input without losing the approval: the input chunk,
- * then the part's approval request again. The AI SDK client moves the part
- * to `input-available` on the first and back to `approval-requested` on the
- * second.
- *
- * Returns `[]` unless the part is still awaiting approval: once the user has
- * responded, re-sending the request would reopen it.
- */
-export function lateToolInputForwardChunks(
-  parts: MessagePart[],
-  chunk: StreamChunkData,
-  approvalRequest?: StreamChunkData
-): StreamChunkData[] {
-  if (chunk.type !== "tool-input-available") return [];
-  const part = findToolPartByCallId(parts, chunk.toolCallId) as
-    | Record<string, unknown>
-    | undefined;
-  const approval = part?.approval as
-    | { id?: string; descriptor?: unknown }
-    | undefined;
-  if (part?.state !== "approval-requested" || !approval?.id) return [];
-  return [
-    { ...chunk, input: part.input },
-    approvalRequest ?? {
-      type: "tool-approval-request",
-      approvalId: approval.id,
-      toolCallId: chunk.toolCallId,
-      ...(approval.descriptor !== undefined && {
-        approvalDescriptor: approval.descriptor
-      })
-    }
-  ];
 }
 
 /**

@@ -1,7 +1,6 @@
 /**
  * What the reply pump reads: a model's reply as UI message chunks.
  *
- * `Think` hands over an AI SDK result ({@link uiMessageStreamSource}).
  * `AIChatAgent` hands over the `Response` its `onChatMessage` returned
  * ({@link responseSource}): an AI SDK UI message stream (server-sent events),
  * or plain text, which becomes one text part.
@@ -24,66 +23,6 @@ export interface ReplySource {
   cancel?(): void;
   /** Release a source the pump stopped reading before its end. */
   release?(): void;
-}
-
-/**
- * The part of an AI SDK `streamText` result the pump reads.
- *
- * @internal
- */
-export interface UIMessageStreamResult {
-  toUIMessageStream(options?: {
-    onError?: (error: unknown) => string;
-  }): AsyncIterable<unknown>;
-}
-
-/**
- * The text an in-band error chunk carries for `error`.
- *
- * @internal
- */
-export function streamErrorText(error: unknown): string {
-  let text: string | undefined;
-  if (error instanceof Error) text = error.message;
-  else if (typeof error === "string") text = error;
-  else {
-    try {
-      text = JSON.stringify(error);
-    } catch {
-      try {
-        text = String(error);
-      } catch {
-        // An error that cannot be written as text still failed the reply.
-        text = undefined;
-      }
-    }
-  }
-  // A stream that errors with no reason still failed: the text is what
-  // marks the reply as failed.
-  return text ? text : "Stream error";
-}
-
-/**
- * Read an AI SDK result. The provider error behind an in-band `error`
- * chunk is kept for {@link ReplySource.errorCause}, so the host classifies
- * the error and not its text.
- *
- * @param release - Runs when the pump stopped before the stream's end.
- *
- * @internal
- */
-export function uiMessageStreamSource(
-  result: UIMessageStreamResult,
-  release?: () => void
-): ReplySource {
-  let cause: unknown;
-  const chunks = result.toUIMessageStream({
-    onError: (error) => {
-      cause = error;
-      return streamErrorText(error);
-    }
-  }) as AsyncIterable<StreamChunkData>;
-  return { chunks, errorCause: () => cause, release };
 }
 
 /**

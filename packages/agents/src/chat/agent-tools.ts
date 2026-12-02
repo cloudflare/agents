@@ -1,9 +1,7 @@
 import { applyChunkToParts, type MessagePart } from "./message-builder";
-import { isChunkTooLargeToStore } from "./chunk-size";
 import {
   AGENT_TOOL_MILESTONE_PART,
   AGENT_TOOL_PROGRESS_PART,
-  isAgentToolLifecycleChunk,
   isPositionlessAgentToolChunk
 } from "../agent-tool-types";
 import type {
@@ -13,8 +11,7 @@ import type {
   AgentToolProgress,
   AgentToolProgressSnapshot,
   AgentToolRunPart,
-  AgentToolRunState,
-  AgentToolStoredChunk
+  AgentToolRunState
 } from "../agent-tool-types";
 
 /**
@@ -478,119 +475,3 @@ export type {
   AgentToolRunPart,
   AgentToolRunState
 } from "../agent-tool-types";
-
-/**
- * @internal Host substrate the {@link interceptAgentToolBroadcast} snoop reads,
- * abstracting the divergent per-host run-lookup and response-frame constant.
- */
-export interface AgentToolBroadcastHooks {
-  /** Live tailers per run; iterated to forward each progress chunk. */
-  forwarders: Map<string, Set<(chunk: AgentToolStoredChunk) => void>>;
-  /**
-   * Per-run live counter of stored chunks; advanced even with no tailer
-   * attached, so a stored chunk's live sequence equals its stored chunk_index.
-   *
-   * Progress/milestone frames (`reportProgress`) ride the same
-   * `USE_CHAT_RESPONSE` wire type and are forwarded here, but persist
-   * out-of-band (progress snapshot / milestone rows) and have no store
-   * position. Neither do chunks too large to store (they carry an
-   * `unstoredId`). Both carry the next position WITHOUT consuming it, and
-   * tails emit them outside the stored-position high-water dedupe; counting
-   * them would push later stored chunks past their stored index, so a chunk
-   * stored and broadcast during a tail's drain would be emitted twice. A tail
-   * seeds a cold counter from the stored high-water before it attaches.
-   */
-  liveSequences: Map<string, number>;
-  /** Per-run last error body, captured for replay to a late-attaching tailer. */
-  lastErrors: Map<string, string>;
-  /**
-   * Called after a run's error body is captured, so the host can record it
-   * durably on the still-open run row (the in-memory {@link lastErrors} entry
-   * is lost if the DO is evicted before the run is finalized).
-   */
-  onError?: (runId: string, body: string) => void;
-  /** The host's use-chat-response wire type (`CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE`). */
-  responseType: string;
-  /** Resolve the agent-tool run that owns a turn request id, or null. */
-  runForRequest: (requestId: string) => string | null;
-  /**
-   * Runs whose chunks the host suppresses (`eventDelivery: "terminal"`). Keeps
-   * inspection on after a restart empties the other maps, so a recovered
-   * turn's chunks are still attributed and suppressed.
-   */
-  terminalOnlyRuns?: ReadonlySet<string>;
-}
-
-/**
- * Snoop a host's outgoing chat frames while any agent-tool run is in flight and
- * forward the owning run's streamed body to its live tailers (or capture its
- * error), without altering the frame — the caller still broadcasts it (#1575).
- *
- * Shared verbatim by `@cloudflare/ai-chat` and `@cloudflare/think`; the only
- * per-host variance (the response-frame type constant and the run-lookup, whose
- * SQL differs) is supplied via {@link AgentToolBroadcastHooks}. Inspection runs
- * for a run's whole lifecycle (live sequences exist even with no tailer), so
- * error capture never depends on tailer timing. A frame belongs to a run iff it
- * carries that run's turn request id, so concurrent runs can't cross-contaminate
- * each other's progress or error state.
- *
- * Returns the run id when the frame is one of that run's content chunks, so a
- * host can skip broadcasting chunks no client is watching.
- */
-export function interceptAgentToolBroadcast(
-  msg: string | ArrayBuffer | ArrayBufferView,
-  hooks: AgentToolBroadcastHooks
-): string | null {
-  if (
-    (hooks.forwarders.size > 0 ||
-      hooks.liveSequences.size > 0 ||
-      (hooks.terminalOnlyRuns?.size ?? 0) > 0) &&
-    typeof msg === "string"
-  ) {
-    try {
-      const parsed = JSON.parse(msg) as {
-        type?: unknown;
-        body?: unknown;
-        error?: unknown;
-        id?: unknown;
-      };
-      if (parsed.type === hooks.responseType && typeof parsed.id === "string") {
-        const runId = hooks.runForRequest(parsed.id);
-        if (runId !== null) {
-          if (parsed.error === true && typeof parsed.body === "string") {
-            hooks.lastErrors.set(runId, parsed.body);
-            hooks.onError?.(runId, parsed.body);
-          } else if (
-            typeof parsed.body === "string" &&
-            parsed.body.length > 0
-          ) {
-            // Advance the live sequence even with no tailer attached so a tailer
-            // registering mid-run resumes at the right offset. Progress,
-            // milestone, and unstored frames carry the next position without
-            // consuming it.
-            const sequence = hooks.liveSequences.get(runId) ?? 0;
-            const lifecycle = isAgentToolLifecycleChunk(parsed.body);
-            const unstored = !lifecycle && isChunkTooLargeToStore(parsed.body);
-            hooks.liveSequences.set(
-              runId,
-              lifecycle || unstored ? sequence : sequence + 1
-            );
-            const chunk: AgentToolStoredChunk = {
-              sequence,
-              body: parsed.body,
-              ...(unstored ? { unstoredId: crypto.randomUUID() } : {})
-            };
-            const forwarders = hooks.forwarders.get(runId);
-            if (forwarders) {
-              for (const forward of forwarders) forward(chunk);
-            }
-            return runId;
-          }
-        }
-      }
-    } catch {
-      // Non-chat frames pass through unchanged.
-    }
-  }
-  return null;
-}

@@ -25,34 +25,6 @@
  */
 
 import { TaskCancellation } from "../tasks/replay";
-import { ChatStreamStalledError } from "./stall-watchdog";
-
-/**
- * Whether the turn that owns `signal` was stopped.
- *
- * @param signal - The turn's own abort signal.
- * @returns `true` when the signal aborted for anything but a stall.
- */
-export function isTurnStopped(signal: AbortSignal | undefined): boolean {
-  return (
-    signal?.aborted === true &&
-    !(signal.reason instanceof ChatStreamStalledError)
-  );
-}
-
-/**
- * The reason a recovery attempt's turn is aborted with when another turn
- * took its reply over (`ChatRecoveryEngine.supersedeScheduledRecovery`).
- * The runtime's own abort, like a stall: it is not a user's stop, so the
- * host's stop work (cancelling an agent-tool run, a scheduled recovery)
- * does not run for it.
- */
-export class ChatRecoverySupersededError extends Error {
-  constructor() {
-    super("Another turn continued this recovery's reply.");
-    this.name = "ChatRecoverySupersededError";
-  }
-}
 
 /**
  * The abort controllers of a chat's requests, by request id. A turn takes

@@ -2,7 +2,6 @@ import { describe, it, expect } from "vitest";
 import type { UIMessage } from "ai";
 import {
   continuationWaitsOnClient,
-  replyToContinueIsEmpty,
   interruptedToolPartAsError,
   INTERRUPTED_TOOL_ERROR_TEXT,
   repairTranscriptBeforeTurn,
@@ -416,13 +415,6 @@ describe("a reply that holds nothing", () => {
       continuation
     );
     expect(result.emptyReplyIds).toEqual(["a1"]);
-  });
-
-  it("has nothing to continue", () => {
-    expect(replyToContinueIsEmpty([user("u1"), reasoningOnly("a1")])).toBe(
-      true
-    );
-    expect(replyToContinueIsEmpty([user("u1")])).toBe(false);
   });
 });
 

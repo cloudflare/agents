@@ -74,45 +74,11 @@ export interface ChatRecoveryCodec {
    * token, but a long single segment that produces only deltas (no new
    * milestone) must still register forward progress across repeated crashes, or
    * its no-progress window can false-fire while content is genuinely streaming.
-   * Hosts credit these through a time throttle (see {@link
-   * shouldCreditStreamProgress}). Disjoint from {@link isProgressChunk}; a
+   * Hosts credit these through a time throttle. Disjoint from
+   * {@link isProgressChunk}; a
    * `undefined` type is never streaming content.
    */
   isStreamingContentChunk(type: string | undefined): boolean;
-}
-
-/** Minimal per-isolate throttle gate (see `StreamProgressCreditThrottle`). */
-export interface ProgressCreditThrottle {
-  shouldCredit(now: number): boolean;
-}
-
-/**
- * The host-agnostic rule for crediting recovery forward progress from a stored
- * stream chunk, from when the marker was a counter bumped per chunk. Neither
- * host bumps a counter any more: the marker is derived from the stream log
- * (`ReplyStreams.progressMarker`), so a chunk counts once its segment is
- * durably flushed. The rule stays exported for consumers that still keep a
- * counter of their own:
- *
- *  - a **milestone** ({@link ChatRecoveryCodec.isProgressChunk}) always credits;
- *  - **streaming content** ({@link ChatRecoveryCodec.isStreamingContentChunk})
- *    credits at most once per throttle window, so a long single segment still
- *    registers progress across crashes without writing storage per token;
- *  - anything else never credits.
- *
- * Finer than either host's prior cadence in the worst case and never coarser, so
- * it can only delay/avoid a false `no_progress_timeout`, never hasten give-up.
- */
-export function shouldCreditStreamProgress(input: {
-  codec: Pick<ChatRecoveryCodec, "isProgressChunk" | "isStreamingContentChunk">;
-  type: string | undefined;
-  throttle: ProgressCreditThrottle;
-  now: number;
-}): boolean {
-  const { codec, type, throttle, now } = input;
-  if (codec.isProgressChunk(type)) return true;
-  if (codec.isStreamingContentChunk(type)) return throttle.shouldCredit(now);
-  return false;
 }
 
 /**
@@ -212,27 +178,6 @@ const FRAMING_CHUNK_TYPES = new Set([
  */
 export function chunkCarriesContent(type: string | undefined): boolean {
   return type !== undefined && !FRAMING_CHUNK_TYPES.has(type);
-}
-
-/**
- * Run `take` once, before the first chunk that carries content
- * ({@link chunkCarriesContent}). A turn that continues the latest reply
- * takes it over from a scheduled recovery there, so a turn whose provider
- * fails in the stream leaves the recovery in place.
- *
- * @returns A gate to call with each chunk's type. It returns a promise to
- *   await for the chunk that runs `take`, and `undefined` otherwise.
- */
-export function takeAtFirstContent(
-  take: (() => Promise<void>) | undefined
-): (type: string | undefined) => Promise<void> | undefined {
-  let pending = take;
-  return (type) => {
-    if (!pending || !chunkCarriesContent(type)) return undefined;
-    const run = pending;
-    pending = undefined;
-    return run();
-  };
 }
 
 /** Shared stateless {@link AISDKRecoveryCodec} instance. */

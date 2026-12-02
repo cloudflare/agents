@@ -2,9 +2,7 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { getAgentByName } from "..";
-import { isChunkTooLargeToStore, storedChunkBytes } from "../chat/chunk-size";
 import {
-  REPLAY_CHUNK_BYTES,
   ROW_PIECE_UNITS,
   ROW_VALUE_BYTES,
   SQLITE_ROW_BYTES
@@ -91,12 +89,5 @@ describe("row budgets fit one row", () => {
         ROW_PIECE_UNITS
       );
     });
-  });
-
-  it("stores a chat chunk body at REPLAY_CHUNK_BYTES and leaves one byte more out of replay", () => {
-    const body = (stored: number) => "x".repeat(stored - 2);
-    expect(storedChunkBytes(body(REPLAY_CHUNK_BYTES))).toBe(REPLAY_CHUNK_BYTES);
-    expect(isChunkTooLargeToStore(body(REPLAY_CHUNK_BYTES))).toBe(false);
-    expect(isChunkTooLargeToStore(body(REPLAY_CHUNK_BYTES + 1))).toBe(true);
   });
 });

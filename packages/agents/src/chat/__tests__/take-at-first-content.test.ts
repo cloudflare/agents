@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chunkCarriesContent, takeAtFirstContent } from "../recovery-codec";
+import { chunkCarriesContent } from "../recovery-codec";
 
 describe("chunkCarriesContent", () => {
   it.each([
@@ -27,38 +27,5 @@ describe("chunkCarriesContent", () => {
     "data-progress"
   ])("is true for %s", (type) => {
     expect(chunkCarriesContent(type)).toBe(true);
-  });
-});
-
-describe("takeAtFirstContent", () => {
-  it("takes nothing for a stream that fails before any content", async () => {
-    let taken = 0;
-    const gate = takeAtFirstContent(async () => {
-      taken++;
-    });
-    for (const type of ["start", "start-step", "error"]) await gate(type);
-    expect(taken).toBe(0);
-  });
-
-  it("takes once, before the first chunk with content", async () => {
-    const log: string[] = [];
-    const gate = takeAtFirstContent(async () => {
-      log.push("take");
-    });
-    for (const type of ["start", "text-start", "text-delta", "finish"]) {
-      await gate(type);
-      log.push(type);
-    }
-    expect(log).toEqual([
-      "start",
-      "take",
-      "text-start",
-      "text-delta",
-      "finish"
-    ]);
-  });
-
-  it("does nothing without a take", () => {
-    expect(takeAtFirstContent(undefined)("text-delta")).toBeUndefined();
   });
 });

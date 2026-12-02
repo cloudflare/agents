@@ -83,11 +83,6 @@ export type ChatRunBegin = <T>(
 
 const laneRun = new AsyncLocalStorage<ChatRunBegin | undefined>();
 
-/** The running lane turn's run, for its model call, or `undefined`. */
-export function currentChatRun(): ChatRunBegin | undefined {
-  return laneRun.getStore();
-}
-
 /**
  * The chat-turn run's input: the request, and what recovery needs to run it
  * again (`envelope`: the turn's snapshot in the stash envelope, with no app
@@ -187,25 +182,10 @@ function endedTurn(step: TaskStep): ChatRecoveryEndedTurn | undefined {
     : undefined;
 }
 
-/** The Tasks lane the chat turns of an agent run on, one at a time. */
-export const CHAT_TURN_LANE = "chat";
-
 /** Where a live turn's interruption hands its recovery attempt. */
 const turnAttempt = new AsyncLocalStorage<
   (attempt: ChatRecoveryAttemptInput) => boolean
 >();
-
-/**
- * The running chat turn's own run, as a place for the recovery attempt of an
- * interruption routed inside it, or `undefined` outside a live turn. It
- * declines (returns `false`) once the turn's step has ended, or when the
- * attempt is too large to journal.
- */
-export function currentTurnAttempt():
-  | ((attempt: ChatRecoveryAttemptInput) => boolean)
-  | undefined {
-  return turnAttempt.getStore();
-}
 
 /** The running chat turn's run checkpoint, for what the host keeps with it. */
 const turnCheckpoint = new AsyncLocalStorage<TaskCheckpoint>();
@@ -558,8 +538,8 @@ type LaneAttempt = {
 /**
  * The release of a held lane, by the id of the run that runs the attempt
  * the lane is held for: the run of a recovered turn that was cut off again
- * and keeps its next attempt, or the run of a replacement attempt
- * ({@link holdLaneForReplacement}). Removed when that attempt ends;
+ * and keeps its next attempt, or the run of a replacement attempt.
+ * Removed when that attempt ends;
  * a reset loses it with the park it holds, which the turn's run then
  * recovers as an earlier isolate's ({@link ChatTurnTaskHooks.laneHeldForRecovery}).
  */
@@ -573,15 +553,6 @@ const continuedHolds = new Map<string, () => void>();
 const heldTurns = new Map<string, LaneAttempt>();
 
 /**
- * @internal Note that the turn `requestId` starts in a lane run's recovery
- * attempt, so a cut-off of it keeps that lane ({@link continueHeldLane}).
- */
-export function noteHeldTurn(requestId: string): void {
-  const held = laneAttempt.getStore();
-  if (held) heldTurns.set(requestId, held);
-}
-
-/**
  * Keep the lane held for the recovered turn `requestId` after its reply
  * ends, until the attempt its run `runId` kept ends as well.
  */
@@ -591,25 +562,6 @@ function continueHeldLane(runId: string, requestId: string): void {
   held.more.push(
     new Promise<void>((resolve) => continuedHolds.set(runId, resolve))
   );
-}
-
-/**
- * @internal Keep the lane held for a recovered reply that failed on the
- * platform after its handoff until the replacement attempt, in the run
- * `runId`, ends as well.
- *
- * @returns Drops the hold, for a replacement that could not be started.
- */
-export function holdLaneForReplacement(
-  runId: string,
-  release: () => void
-): () => void {
-  continuedHolds.set(runId, release);
-  return () => {
-    if (continuedHolds.get(runId) !== release) return;
-    continuedHolds.delete(runId);
-    release();
-  };
 }
 
 /** Set while the app's `onStart` runs. */
@@ -627,9 +579,8 @@ export function runAppStart<T>(fn: () => Promise<T>): Promise<T> {
 const laneAttempt = new AsyncLocalStorage<LaneAttempt>();
 
 /**
- * Run `fn` as a lane run's recovery attempt ({@link inLaneRecoveryAttempt}).
- * @returns The recovered reply it handed off ({@link holdLaneForReply}),
- * which the lane waits for.
+ * Run `fn` as a lane run's recovery attempt.
+ * @returns The recovered reply it handed off, which the lane waits for.
  */
 export async function runHoldingLane(
   fn: () => Promise<void>
@@ -637,38 +588,6 @@ export async function runHoldingLane(
   const held: LaneAttempt = { more: [] };
   await laneAttempt.run(held, fn);
   return held;
-}
-
-/**
- * In a lane run's recovery attempt, keep the lane until `reply` ends.
- * @returns False outside one.
- */
-export function holdLaneForReply(reply: Promise<unknown>): boolean {
-  const held = laneAttempt.getStore();
-  if (!held) return false;
-  held.reply = (async () => {
-    await reply.then(
-      () => {},
-      () => {}
-    );
-    for (let next = held.more.shift(); next; next = held.more.shift()) {
-      await next;
-    }
-  })();
-  return true;
-}
-
-/**
- * Whether the caller runs in a lane run's recovery attempt: a turn it
- * queues runs in place, not behind the run that holds the lane.
- */
-export function inLaneRecoveryAttempt(): boolean {
-  return laneAttempt.getStore() !== undefined;
-}
-
-/** Whether a turn queued now runs in place (a recovery attempt's, or `onStart`'s). */
-export function runsInPlace(): boolean {
-  return inLaneRecoveryAttempt() || appStart.getStore() === true;
 }
 
 /**
