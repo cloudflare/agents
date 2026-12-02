@@ -399,6 +399,8 @@ type LiveRun = {
   hookStep?: number;
   /** The tab the operation runs for, once it was read from its run. */
   origin?: { readonly tab: string | undefined };
+  /** Whether the shared chat dispatch submitted the operation. */
+  dispatched?: true;
   /** The messages placing this operation stored (its question). */
   placed?: Set<string>;
   /**
@@ -522,6 +524,11 @@ class ModelCallError extends Error {
 type OperationRunInput = {
   readonly input: OperationInput;
   readonly source: "client" | "server";
+  /**
+   * Set when the run's input was the shared chat dispatch's, not the
+   * harness's own: read here from the input in hand, never stored.
+   */
+  readonly dispatched?: true;
   /** A tab's request body, past its messages (the shared dispatch's). */
   readonly body?: Record<string, unknown>;
   /** A continuation a tool answer started (the shared dispatch's). */
@@ -713,6 +720,7 @@ function operationInputOf(input: unknown): OperationRunInput {
         : { kind: "messages", messages: value.messages ?? [] };
   return {
     input: operation,
+    dispatched: true,
     // A turn the host started itself is the server's, as on the harness.
     source: chat.trigger === "server" ? "server" : "client",
     ...(chat.trigger === "tool-answer" && { toolAnswer: true as const }),
@@ -2930,6 +2938,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     let finish = () => {};
     const live: LiveRun = {
       operationId,
+      ...(stored.dispatched && { dispatched: true }),
       ...(stored.toolAnswer && { toolAnswer: true }),
       partial: [],
       discarded: 0,
@@ -4478,7 +4487,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           attempt: call.attempt,
           mode: call.mode,
           trigger: call.trigger,
-          web: !isOperationRunInput(this.#tasks.inputOf(turn.run.id))
+          // Known since the run's input was in hand: not read again.
+          web: turn.live.dispatched === true
         },
         // The request body is read from the run's input, where it is kept
         // once, not copied into the placement.
