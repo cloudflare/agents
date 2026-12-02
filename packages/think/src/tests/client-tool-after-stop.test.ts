@@ -35,13 +35,19 @@ describe("a client tool answered right after the tab's stop", () => {
         env.ThinkClientToolsAgent,
         parentRoom
       );
-      const agent = (where === "root"
-        ? await getAgentByName(env.ThinkClientToolsAgent, room)
-        : await getSubAgentByName(
-            parent,
-            ThinkClientToolsAgent,
-            room
-          )) as unknown as Agent;
+      // Each stub is cast before the choice: the union of the two stub
+      // types is too deep for the compiler.
+      const agent =
+        where === "root"
+          ? ((await getAgentByName(
+              env.ThinkClientToolsAgent,
+              room
+            )) as unknown as Agent)
+          : ((await getSubAgentByName(
+              parent,
+              ThinkClientToolsAgent,
+              room
+            )) as unknown as Agent);
       await agent.setSlowClientToolStreamMode(true, 25, 40);
       // The stopped turn takes a while to end (its `onChatResponse`
       // does some work): the answer arrives meanwhile.
