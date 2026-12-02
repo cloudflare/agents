@@ -3673,15 +3673,10 @@ export class Think<
       else await go();
     };
     let written = false;
-    // Whether the conversation moved on past the reply that paused: its
-    // outcome is then recorded in place and nothing is continued, as on
-    // Think (the model reads it with the transcript at its next turn).
-    let movedOn = false;
     for (let at = messages.length - 1; at >= 0 && !written; at--) {
       const message = messages[at];
       const toolCallId = executionToolCallIn(message, executionId, true);
       if (toolCallId === null) continue;
-      movedOn = at !== messages.length - 1;
       const repaused =
         (output as { status?: unknown } | null)?.status === "paused";
       // The call names the execution it resolves: written in the same
@@ -3707,7 +3702,7 @@ export class Think<
       // have parked another call and said so).
       await receipt?.keep({
         messageId: message.id,
-        continues: !repaused && verdict.autoContinue !== false && !movedOn
+        continues: !repaused && verdict.autoContinue !== false
       });
       await handle.updateMessage({ ...message, parts } as never);
       written = true;
@@ -3758,19 +3753,8 @@ export class Think<
       } as UIMessage);
     }
     if (verdict.autoContinue === false) return;
-    if (movedOn) {
-      // As on Think: the continuation the decision would start is dropped.
-      (
-        this._emit as unknown as (
-          type: string,
-          payload: Record<string, unknown>
-        ) => void
-      ).call(this, "chat:continuation:dropped", {
-        requestId: null,
-        reason: "moved_on"
-      });
-      return;
-    }
+    // Also when later messages follow the reply that paused: as
+    // think@0.24.0, the model is asked again with the outcome.
     await continueOnce();
   }
 
