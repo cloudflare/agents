@@ -3307,6 +3307,32 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("a clear while a turn waits out its retry backoff tells every tab the request ended, once, and nothing is tried again", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      const requestId = await cutOffIntoBackoff(instance);
+      const sent: Array<Record<string, unknown>> = [];
+      const other: Array<Record<string, unknown>> = [];
+      instance.tabs.push(recordingTab("tab-w", sent));
+      instance.tabs.push(recordingTab("tab-x", other));
+      // Another tab clears the chat while the turn waits to be tried again.
+      await clearChat(instance.deps, instance.lane);
+      for (const frames of [sent, other]) {
+        expect(
+          frames.filter(
+            (frame) =>
+              frame.type === "cf_agent_use_chat_response" &&
+              frame.id === requestId &&
+              frame.done === true
+          )
+        ).toEqual([expect.objectContaining({ outcome: "aborted" })]);
+      }
+      // The run is gone: no attempt follows the clear.
+      expect(instance.tasks.peek(requestId)?.status).not.toBe("pending");
+      expect(instance.tasks.peek(requestId)?.status).not.toBe("running");
+    });
+  });
+
   it("a clear while a turn waits out its retry backoff keeps nothing and settles its stream", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
