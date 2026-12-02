@@ -3,6 +3,7 @@ import type { FiberRecoveryResult } from "agents";
 import { getAgentByName, getSubAgentByName } from "agents";
 import { Chat } from "chat";
 import type { Adapter } from "chat";
+import { subscribe } from "agents/observability";
 import { describe, expect, it, vi } from "vitest";
 import {
   chatSdkMessenger,
@@ -1235,6 +1236,39 @@ describe("think messengers core", () => {
       expect(calls[0]).toEqual({ kind: "post", content: "Got" });
       expect(calls.map((call) => call.content)).not.toContain("...");
       expect(calls.at(-1)?.content).toBe("Got it");
+    });
+
+    it("publishes channel:delivered for a turn that ran on a messenger", async () => {
+      const name = `delivered-${crypto.randomUUID()}`;
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        name
+      );
+      const delivered: Array<Record<string, unknown>> = [];
+      const unsubscribe = subscribe("channel", (event) => {
+        if (event.name === name && event.type === "channel:delivered") {
+          delivered.push(event.payload as Record<string, unknown>);
+        }
+      });
+      try {
+        const response = await agent.fetch(
+          "https://example.com/messengers/fake/webhook",
+          {
+            body: JSON.stringify({
+              id: "m1",
+              text: "hello",
+              threadId: "fake:dm-1"
+            }),
+            method: "POST"
+          }
+        );
+        await expect(response.text()).resolves.toBe("ok");
+        expect(delivered).toEqual([
+          { channel: "fake", kind: "final", turnEnded: true }
+        ]);
+      } finally {
+        unsubscribe();
+      }
     });
 
     it("answers a webhook its platform sent twice once", async () => {

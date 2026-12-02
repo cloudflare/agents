@@ -1904,6 +1904,20 @@ export class Think<
             this.#turnChannel?.operationId === end.operationId
               ? this.#turnChannel.channelId
               : undefined;
+          // As on Think: a turn that ran on a channel says its final reply
+          // was delivered, before its attachments and its response hook.
+          if (turnChannel !== undefined) {
+            (
+              this._emit as unknown as (
+                type: string,
+                payload: Record<string, unknown>
+              ) => void
+            ).call(this, "channel:delivered", {
+              channel: turnChannel,
+              kind: "final",
+              turnEnded: true
+            });
+          }
           this.#respondingContext = responding;
           await deliverReplyAttachments(
             attachments,
