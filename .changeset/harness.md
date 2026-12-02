@@ -17,3 +17,4 @@ Experimental harnesses and Channels.
 - `ThinkChat` sends its frames to a sub-agent's tabs; it dropped them, because a bridged connection has no `readyState`.
 - `ThinkHarness` lets a client tool with the name of a server tool replace it for that turn, as `Think` does; it used to run the server tool and warn.
 - `ThinkHarness`: a stop (`abort`) of a turn that holds an approved tool call it has not started leaves the call `approval-responded`; it was settled as an error saying it was interrupted.
+- `ThinkHarness` traces its model calls and tool runs: new option `tracing` (agent name, span attributes, `storeMessages`, `storeTools`).

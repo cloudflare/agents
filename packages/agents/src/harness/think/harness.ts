@@ -391,8 +391,16 @@ type SessionBuild = {
 type LiveRun = {
   /** The server tool calls this attempt started running. */
   started?: Set<string>;
+  /**
+   * The model call the tools running now follow, counted from the
+   * operation's first as `onStepFinish` counts: what the tool hooks are
+   * told as the call's step.
+   */
+  hookStep?: number;
   /** The tab the operation runs for, once it was read from its run. */
   origin?: { readonly tab: string | undefined };
+  /** Whether the shared chat dispatch submitted the operation. */
+  dispatched?: true;
   /** The messages placing this operation stored (its question). */
   placed?: Set<string>;
   /**
@@ -516,6 +524,11 @@ class ModelCallError extends Error {
 type OperationRunInput = {
   readonly input: OperationInput;
   readonly source: "client" | "server";
+  /**
+   * Set when the run's input was the shared chat dispatch's, not the
+   * harness's own: read here from the input in hand, never stored.
+   */
+  readonly dispatched?: true;
   /** A tab's request body, past its messages (the shared dispatch's). */
   readonly body?: Record<string, unknown>;
   /** A continuation a tool answer started (the shared dispatch's). */
@@ -707,6 +720,7 @@ function operationInputOf(input: unknown): OperationRunInput {
         : { kind: "messages", messages: value.messages ?? [] };
   return {
     input: operation,
+    dispatched: true,
     // A turn the host started itself is the server's, as on the harness.
     source: chat.trigger === "server" ? "server" : "client",
     ...(chat.trigger === "tool-answer" && { toolAnswer: true as const }),
@@ -2924,6 +2938,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     let finish = () => {};
     const live: LiveRun = {
       operationId,
+      ...(stored.dispatched && { dispatched: true }),
       ...(stored.toolAnswer && { toolAnswer: true }),
       partial: [],
       discarded: 0,
@@ -3350,7 +3365,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             operationId,
             attempt: context.attempt,
             partial,
-            recoveryData: context.recoveryData
+            recoveryData: context.recoveryData,
+            // What the interrupted turn was asked with.
+            body: await this.#requestBody(session, run.id),
+            clientTools: built.clientTools
           });
           // What a hook let go of throws later is its own.
           void asked.catch(() => undefined);
@@ -3473,12 +3491,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             unanswered = "client_role";
             break;
           }
-          const fresh: UIMessage[] = [];
-          for (const message of messages) {
-            if (!(await handle.getMessage(message.id))) fresh.push(message);
-          }
-          messages = fresh;
         }
+        // One rule for every way in: a message whose id the transcript
+        // already holds, on the active path or off it, is left exactly as
+        // it is stored. Written again, it would take the turn's place in
+        // the conversation and every later message would leave the path.
+        const held = messages.length > 0;
+        const fresh: UIMessage[] = [];
+        for (const message of messages) {
+          if (!(await handle.getMessage(message.id))) fresh.push(message);
+        }
+        messages = fresh;
         // What a tab's reconciled list holds in another form than the
         // transcript's goes over the stored rows, in place.
         if (stored.rewrites && stored.rewrites.length > 0) {
@@ -3493,6 +3516,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         const last = messages.at(-1);
         if (!last) {
           if (stored.asksAgain === undefined) {
+            // The host's own messages were all stored already: the turn
+            // answers at the end of the conversation as it stands.
+            const latest =
+              held && source === "server" ? await handle.getLatestLeaf() : null;
+            if (latest) {
+              this.lifecycle.storage.transactionSync(() =>
+                progress({
+                  trigger: "submit-message",
+                  questionId: latest.id,
+                  continues: false
+                })
+              );
+              break;
+            }
             unanswered = "empty";
             break;
           }
@@ -4149,7 +4186,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             message: reply,
             finishReason:
               finish.type === "finish" ? finish.finishReason : undefined,
-            usage: await model.usage()
+            usage: await model.usage(),
+            record: await model.record()
           });
           if (parsed && "error" in parsed) {
             throw new ModelCallError("fail", parsed.error);
@@ -4232,6 +4270,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               yield startAhead();
             }
           }
+          // Calls answered before this operation's first model call (an
+          // approval's continuation) count as its first step's.
+          live.hookStep = Math.max(0, steps - 1);
           const tooled = this.#runTools(
             call,
             turn,
@@ -4442,6 +4483,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         toolSet: { ...tools },
         signal: stopSignal,
         begin: (writer) => begin?.(writer),
+        origin: {
+          attempt: call.attempt,
+          mode: call.mode,
+          trigger: call.trigger,
+          // Known since the run's input was in hand: not read again.
+          web: turn.live.dispatched === true
+        },
         // The request body is read from the run's input, where it is kept
         // once, not copied into the placement.
         ...(body !== undefined && { body })
@@ -4526,6 +4574,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     readonly error: () => unknown;
     /** The call's token usage, once its stream ended. */
     readonly usage: () => Promise<LanguageModelUsage | undefined>;
+    /** The AI SDK's record of the call's one step, once its stream ended. */
+    readonly record: () => Promise<unknown>;
     /** The call's parsed structured output, when `output` asked for one. */
     readonly output?: () => Promise<unknown>;
   }> {
@@ -4709,6 +4759,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         Promise.resolve(result.usage).then(
           (usage) => usage,
           () => undefined
+        ),
+      // A failed call may have none either.
+      record: () =>
+        Promise.resolve(result.steps).then(
+          (steps) => steps.at(-1),
+          () => undefined
         )
     };
   }
@@ -4833,13 +4889,21 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             return { ok: false, errorText: INTERRUPTED_TOOL_ERROR };
           }
           let runInput = input;
+          // What the hooks are told of the call beside its input.
+          const around = {
+            step: turn.live.hookStep ?? 0,
+            messages,
+            signal
+          };
+          const thrown: { error?: unknown } = {};
           const decision = await this.#extensions.hook("beforeToolCall", {
             session,
             operationId,
             toolCallId,
             toolName,
             input,
-            attempt
+            attempt,
+            ...around
           });
           let outcome: ToolOutcome;
           if (decision?.action === "block") {
@@ -4863,6 +4927,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   scope.parking.signal
                 ]),
                 onPreliminary: () => {},
+                onThrown: (error) => {
+                  thrown.error = error;
+                },
                 invoke: this.#invoker(
                   turn,
                   stepIndex,
@@ -4883,7 +4950,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             toolName,
             input: runInput,
             attempt,
-            ...outcome
+            ...around,
+            ...outcome,
+            ...thrown
           });
           // Kept here, in the same turn of the event loop as the check
           // below, so a park's snapshot has it or its edit follows the park.
@@ -5178,6 +5247,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // Each call's result is streamed as it finishes, so a reset after one
     // of several leaves the finished ones in the reply.
     const finished: { toolCallId: string; outcome: ToolOutcome }[] = [];
+    // What the tool hooks are told of a call beside its input, and what a
+    // tool's `execute` threw in this isolate (its outcome keeps the text).
+    const around = {
+      step: turn.live.hookStep ?? 0,
+      messages: modelMessages,
+      signal: stopAsToolsSeeIt(signal)
+    };
+    const thrown = new Map<string, unknown>();
     /** Preliminary outputs the running tools reported, not yet streamed. */
     const interim: UIMessageChunk[] = [];
     // Calls that parked for an approval inside them.
@@ -5244,7 +5321,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 toolCallId,
                 toolName,
                 input,
-                attempt
+                attempt,
+                ...around
               });
               if (decision?.action === "block") {
                 return {
@@ -5296,6 +5374,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   toolCallId,
                   messages: modelMessages,
                   abortSignal: toolSignal,
+                  onThrown: (error) => thrown.set(toolCallId, error),
                   invoke: this.#invoker(
                     turn,
                     stepIndex,
@@ -5401,7 +5480,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // The step kept the input only when a hook changed it.
             input: "input" in recorded ? recorded.input : part.input,
             attempt: recorded.attempt ?? 1,
-            ...recorded.outcome
+            ...around,
+            ...recorded.outcome,
+            ...(thrown.has(toolCallId) && { error: thrown.get(toolCallId) })
           });
           finished.push({ toolCallId, outcome: recorded.outcome });
         } finally {

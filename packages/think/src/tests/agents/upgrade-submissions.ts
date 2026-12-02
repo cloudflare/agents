@@ -82,6 +82,21 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     kv.put("test:responses", seen);
   }
 
+  protected override onSubmissionStatus(submission: {
+    submissionId: string;
+    status: string;
+  }): void {
+    const kv = this.ctx.storage.kv;
+    const seen = kv.get<string[]>("test:statuses") ?? [];
+    seen.push(`${submission.submissionId}:${submission.status}`);
+    kv.put("test:statuses", seen);
+  }
+
+  /** Every `onSubmissionStatus` call, across restarts. */
+  async statusesForTest(): Promise<string[]> {
+    return this.ctx.storage.kv.get("test:statuses") ?? [];
+  }
+
   async responsesForTest(): Promise<string[]> {
     return this.ctx.storage.kv.get("test:responses") ?? [];
   }

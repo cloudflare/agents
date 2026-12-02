@@ -198,6 +198,23 @@ export class Channels extends LifecycleCapability {
   }
 
   /**
+   * @internal Add a channel after construction. For a host that installs
+   * Channels before it can know its channels (its app declares them in a
+   * method that may only run once the host has started): it installs
+   * Channels with what it knows, and adds the rest before any event is
+   * delivered. The channel is mounted here, as the constructor mounts one.
+   *
+   * @throws If a channel is already mounted under `channelKey`.
+   */
+  internal_addChannel(channelKey: string, channel: ConversationChannel): void {
+    if (this.#channels.some(([key]) => key === channelKey)) {
+      throw new Error(`Channel "${channelKey}" is already mounted`);
+    }
+    this.#channels.push([channelKey, channel]);
+    channel.mount(this.#host(channelKey));
+  }
+
+  /**
    * The WebSockets the channels share. Install it with Lifecycle. Throws
    * when no channel uses WebSockets.
    */

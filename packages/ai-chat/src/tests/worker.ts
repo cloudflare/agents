@@ -747,6 +747,25 @@ export class TestChatAgent extends AIChatAgent<Env> {
   /** Holds the next model call (inside onChatMessage) until released. */
   private _modelGate: TestGate | null = null;
 
+  /**
+   * Holds a continuation's errored stream (`continuationStreamError`) open
+   * after its `start` chunk, until released.
+   */
+  private _continuationStreamErrorGate: TestGate | null = null;
+
+  holdContinuationStreamErrorForTest(): void {
+    this._continuationStreamErrorGate = new TestGate();
+  }
+
+  isContinuationStreamErrorHeldForTest(): boolean {
+    return this._continuationStreamErrorGate?.reached ?? false;
+  }
+
+  releaseContinuationStreamErrorForTest(): void {
+    this._continuationStreamErrorGate?.release();
+    this._continuationStreamErrorGate = null;
+  }
+
   holdNextModelCallForTest(): void {
     this._modelGate = new TestGate();
   }
@@ -1182,9 +1201,11 @@ export class TestChatAgent extends AIChatAgent<Env> {
         typeof options.body?.continuationStreamErrorDelayMs === "number"
           ? options.body.continuationStreamErrorDelayMs
           : 25;
+      const gate = this._continuationStreamErrorGate;
       return makeDelayedSSEChunkResponse(
         [
           { type: "start" },
+          ...(gate ? [{ gate }] : []),
           { type: "error", errorText: continuationStreamError }
         ],
         delayMs,
@@ -5453,6 +5474,11 @@ function makeDelayedSSEChunkResponse(
           // A pause, as a tool that takes its time leaves between steps.
           if (typeof chunk.pauseMs === "number") {
             await delayWithAbort(chunk.pauseMs, signal);
+            continue;
+          }
+          // A gate the test releases: the stream stays open until then.
+          if (chunk.gate instanceof TestGate) {
+            await chunk.gate.pass();
             continue;
           }
           await delayWithAbort(delayMs, signal);

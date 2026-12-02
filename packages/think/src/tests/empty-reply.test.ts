@@ -6,50 +6,18 @@
  */
 import type { UIMessage } from "ai";
 import { env, exports } from "cloudflare:workers";
-import { evictDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
 import {
   REASONING_DELTAS_FOR_TEST,
   type ThinkRecoveryTestAgent
 } from "./agents/think-session";
-import { Think } from "../think";
 
 async function recoveryAgent(name = `empty-reply-${crypto.randomUUID()}`) {
   return getAgentByName(
     env.ThinkRecoveryTestAgent as unknown as DurableObjectNamespace<ThinkRecoveryTestAgent>,
     name
   );
-}
-
-async function waitFor(
-  condition: () => Promise<boolean>,
-  timeoutMs = 3000
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await condition())) {
-    if (Date.now() >= deadline) {
-      throw new Error(`condition not met within ${timeoutMs}ms`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-}
-
-/**
- * Evict the agent with an interrupted turn seeded, and let its wake recover
- * the turn: the stored chunks become the partial reply, then recovery runs.
- */
-async function recoverAfterEviction(
-  chunks: Array<Record<string, unknown>>,
-  name = `empty-reply-${crypto.randomUUID()}`
-): Promise<UIMessage[]> {
-  let agent = await recoveryAgent(name);
-  await seedInterruptedTurn(agent, chunks);
-  await evictDurableObject(agent as unknown as DurableObjectStub);
-  agent = await recoveryAgent(name);
-  await waitFor(async () => (await agent.getTurnCallCount()) === 1);
-  await waitFor(async () => (await agent.getActiveFibers()).length === 0);
-  return (await agent.getStoredMessages()) as UIMessage[];
 }
 
 const question: UIMessage = {
@@ -78,83 +46,7 @@ const completedReasoningOnly = {
   ]
 } as UIMessage;
 
-const asStream = (chunks: Array<Record<string, unknown>>) =>
-  chunks.map((chunk, index) => ({ body: JSON.stringify(chunk), index }));
-
-const reasoningChunks = [
-  { type: "start", messageId: "assistant-partial" },
-  { type: "start-step" },
-  { type: "reasoning-start", id: "r" },
-  { type: "reasoning-delta", id: "r", delta: "Let me think" }
-];
-
-async function seedInterruptedTurn(
-  agent: Awaited<ReturnType<typeof recoveryAgent>>,
-  chunks: Array<Record<string, unknown>>
-): Promise<void> {
-  const requestId = "req-cut-off";
-  await agent.persistTestMessage(question);
-  await agent.insertInterruptedStream(
-    `stream-${requestId}`,
-    requestId,
-    asStream(chunks)
-  );
-  await agent.insertInterruptedFiber(`__cf_internal_chat_turn:${requestId}`, {
-    __cfThinkChatFiberSnapshot: {
-      kind: "think-chat-turn",
-      version: 1,
-      requestId,
-      continuation: false,
-      latestMessageId: question.id,
-      latestMessageRole: "user",
-      latestUserMessageId: question.id,
-      startedAt: Date.now()
-    },
-    user: null
-  });
-}
-
-const ids = (messages: UIMessage[]) => messages.map((message) => message.id);
-
 describe("Think: a reply that holds nothing", () => {
-  it("does not store a reply cut off while the model was still reasoning", async () => {
-    const stored = await recoverAfterEviction(reasoningChunks);
-
-    // The cut-off reply was not stored, so recovery answered the question
-    // again in a reply of its own.
-    expect(ids(stored)).not.toContain("assistant-partial");
-    expect(stored.map((message) => message.role)).toEqual([
-      "user",
-      "assistant"
-    ]);
-    expect(stored[1].parts.some((part) => part.type === "text")).toBe(true);
-  });
-
-  it("does not store a reply cut off right after its text part opened", async () => {
-    const stored = await recoverAfterEviction([
-      ...reasoningChunks,
-      { type: "reasoning-end", id: "r" },
-      { type: "text-start", id: "t" }
-    ]);
-
-    expect(ids(stored)).not.toContain("assistant-partial");
-    expect(stored.map((message) => message.role)).toEqual([
-      "user",
-      "assistant"
-    ]);
-  });
-
-  it("retries the question of a turn cut off in its reasoning", async () => {
-    const agent = await recoveryAgent();
-    await seedInterruptedTurn(agent, reasoningChunks);
-
-    // Nothing of the reply is stored, so there is nothing to continue.
-    expect(await agent.triggerFiberRecovery()).toEqual({
-      scheduledContinueCount: 0,
-      scheduledRetryCount: 1
-    });
-  });
-
   it("continueLastTurn over a stored reply that is only reasoning removes it and answers the question", async () => {
     const agent = await recoveryAgent();
     // The previous release stored a reply stopped in its reasoning.
@@ -171,96 +63,6 @@ describe("Think: a reply that holds nothing", () => {
     ]);
     expect(stored[1].id).not.toBe("assistant-reasoning");
     expect(stored[1].parts.some((part) => part.type === "text")).toBe(true);
-  });
-
-  it("a re-run of the continue attempt after the reply was removed answers the question", async () => {
-    const agent = await recoveryAgent();
-    // The state a first attempt leaves when it removed the empty reply and
-    // then died before its retry turn finished.
-    await agent.persistTestMessage(question);
-
-    await agent.runRecoveryContinueForTest({
-      targetAssistantId: "assistant-reasoning"
-    });
-
-    expect(await agent.getTurnCallCount()).toBe(1);
-    const stored = (await agent.getStoredMessages()) as UIMessage[];
-    expect(stored.map((message) => message.role)).toEqual([
-      "user",
-      "assistant"
-    ]);
-  });
-
-  it("a second delivery of the continue payload retries when the incident recorded the removal", async () => {
-    const agent = await recoveryAgent();
-    // The first run recorded the removal on the incident, removed the
-    // reply, and died in its retry turn.
-    await agent.persistTestMessage(question);
-    await agent.seedIncidentForTest({
-      incidentId: "inc-removed",
-      requestId: "req-removed",
-      recoveryKind: "continue",
-      attempt: 1,
-      maxAttempts: 6,
-      status: "scheduled",
-      firstSeenAt: Date.now(),
-      lastAttemptAt: Date.now(),
-      replyRemoved: true
-    });
-
-    await agent.runChatRecoveryContinueForTestWith({
-      incidentId: "inc-removed",
-      originalRequestId: "req-removed",
-      targetAssistantId: "assistant-reasoning"
-    });
-
-    expect(await agent.getTurnCallCount()).toBe(1);
-    const stored = (await agent.getStoredMessages()) as UIMessage[];
-    expect(stored.map((message) => message.role)).toEqual([
-      "user",
-      "assistant"
-    ]);
-  });
-
-  it("a continue attempt whose reply is gone leaves a newer question alone", async () => {
-    const agent = await recoveryAgent();
-    await agent.persistTestMessage(question);
-    await agent.persistTestMessage({
-      id: "user-2",
-      role: "user",
-      parts: [{ type: "text", text: "Something else" }]
-    });
-
-    await agent.runRecoveryContinueForTest({
-      targetAssistantId: "assistant-reasoning",
-      originMessageIds: ["user-1"]
-    });
-
-    expect(await agent.getTurnCallCount()).toBe(0);
-  });
-
-  it("keeps a server tool call cut off mid-run, settled as an error that says it may have run", async () => {
-    const stored = await recoverAfterEviction([
-      ...reasoningChunks,
-      { type: "reasoning-end", id: "r" },
-      { type: "tool-input-start", toolCallId: "tc1", toolName: "getWeather" },
-      {
-        type: "tool-input-available",
-        toolCallId: "tc1",
-        toolName: "getWeather",
-        input: { city: "Paris" }
-      }
-    ]);
-
-    // The cut-off reply is kept and continued, with the record of the call.
-    const reply = stored.find((message) => message.id === "assistant-partial");
-    expect(
-      reply?.parts.find((part) => part.type === "tool-getWeather")
-    ).toMatchObject({
-      state: "output-error",
-      errorText:
-        "The tool call was interrupted before a result was recorded. The tool may still have run."
-    });
   });
 
   // A reply a model completed with reasoning only (finish "stop") is the
@@ -302,45 +104,6 @@ describe("Think: a reply that holds nothing", () => {
   // that completed: both are kept, and both are left out of the request.
   it("keeps a reasoning-only reply an older version stored cut off when a new question comes", async () => {
     await keptAfterNewQuestion(reasoningOnly);
-  });
-
-  // The other half of the rule: a reply cut off in its reasoning is not
-  // stored. Recovery answers the question again, and the next question
-  // follows that answer, with no reasoning-only reply anywhere.
-  it("leaves no reasoning-only reply of a turn cut off in its reasoning before the next question", async () => {
-    const name = `empty-reply-${crypto.randomUUID()}`;
-    const stored = await recoverAfterEviction(reasoningChunks, name);
-    const agent = await recoveryAgent(name);
-    expect((await agent.testSaveMessages("Something else")).status).toBe(
-      "completed"
-    );
-    const after = (await agent.getStoredMessages()) as UIMessage[];
-    expect(ids(after)).not.toContain("assistant-partial");
-    expect(after.slice(0, stored.length).map((m) => m.id)).toEqual(ids(stored));
-    expect(
-      after.every((message) =>
-        message.parts.some((part) => part.type !== "step-start")
-      )
-    ).toBe(true);
-  });
-
-  it("a recovery that would continue it removes it and answers the question again", async () => {
-    const agent = await recoveryAgent();
-    await agent.persistTestMessage(question);
-    await agent.persistTestMessage(reasoningOnly);
-
-    await agent.runRecoveryContinueForTest({
-      targetAssistantId: "assistant-reasoning"
-    });
-
-    expect(await agent.getTurnCallCount()).toBe(1);
-    const stored = (await agent.getStoredMessages()) as UIMessage[];
-    expect(stored.map((message) => message.role)).toEqual([
-      "user",
-      "assistant"
-    ]);
-    expect(stored[1].id).not.toBe("assistant-reasoning");
-    expect(stored[1].parts.some((part) => part.type === "text")).toBe(true);
   });
 });
 
@@ -417,11 +180,6 @@ async function resetWhileReasoning(stage: "reasoning" | "text-open" | "tool") {
   const messages = (await (await agent()).getMessages()) as UIMessage[];
   return { agent, messages, userId };
 }
-
-/** Whether this run is the class Think (not the harness-backed one). */
-const classThink = !String(
-  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
 
 const textOf = (message: UIMessage | undefined) =>
   (message?.parts ?? [])
@@ -509,9 +267,8 @@ describe("Think: a reply that holds nothing, cut off by a real reset", () => {
         state: "output-error",
         // Both say the tool may have run. The harness-backed Think words it
         // as its interrupted-tool result (H11's decided change).
-        errorText: classThink
-          ? "The tool call was interrupted before a result was recorded. The tool may still have run."
-          : "The tool call was interrupted before it finished, because the agent restarted. It may or may not have taken effect."
+        errorText:
+          "The tool call was interrupted before it finished, because the agent restarted. It may or may not have taken effect."
       })
     ]);
     expect(textOf(messages.at(-1))).toContain("Continued response.");

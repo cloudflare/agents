@@ -84,9 +84,48 @@ import {
   type MessengerEvent
 } from "../messengers/events";
 
+/**
+ * A capability installed before Think can know whether its app has any
+ * messengers: it does nothing at startup, and starts (its schema, its
+ * reads) only when the first messenger is mounted. An agent with no
+ * messengers never pays for it.
+ */
+class StreamsStartedOnDemand extends Streams {
+  #wanted = false;
+  override async onStart(): Promise<void> {
+    if (this.#wanted) await super.onStart();
+  }
+  /** Run the start that was held back. */
+  async startNow(): Promise<void> {
+    if (this.#wanted) return;
+    this.#wanted = true;
+    await super.onStart();
+  }
+}
+
+/** As {@link StreamsStartedOnDemand}, for Channels. */
+class ChannelsStartedOnDemand extends Channels {
+  #wanted = false;
+  override async onStart(): Promise<void> {
+    if (this.#wanted) await super.onStart();
+  }
+  /** Run the start that was held back. */
+  async startNow(): Promise<void> {
+    if (this.#wanted) return;
+    this.#wanted = true;
+    await super.onStart();
+  }
+}
+
 /** @internal */
 export type ThinkMessengerChannels = {
   readonly channels: Channels;
+  /**
+   * Mount the app's messengers, once: called when Think has started far
+   * enough to read them (after its session, context and transcript). With
+   * none, nothing is started and nothing is read or written.
+   */
+  fill(messengers: ThinkMessengers): Promise<void>;
   /** Take a webhook for a messenger; `undefined` when none owns its path. */
   receive(request: Request): Promise<Response | undefined>;
   /** The messengers' ids. */
@@ -124,7 +163,6 @@ type MessagePart = Extract<
  * @internal
  */
 export function messengerChannels(options: {
-  messengers: ThinkMessengers;
   harness: ThinkHarness;
   tasks: Tasks;
   /** Whether this object is the root, not a sub-agent. */
@@ -146,12 +184,11 @@ export function messengerChannels(options: {
     agentClass: unknown,
     name: string
   ): Promise<Required<MessengerThinkTarget>>;
-}): ThinkMessengerChannels | undefined {
-  const definitions = normalizeMessengers(options.messengers);
-  if (definitions.length === 0) return undefined;
-  if (definitions.some((definition) => definition.id === TURNS_KEY)) {
-    throw new Error(`"${TURNS_KEY}" is reserved and is not a messenger id`);
-  }
+}): ThinkMessengerChannels {
+  // Empty until `fill()`: the app's messengers are read once Think has
+  // started far enough for its `getMessengers()` to run, after this was
+  // installed.
+  const definitions: NormalizedMessengerDefinition[] = [];
   /**
    * The deliveries' first attempts of each operation, collected for every
    * answer waiting on it.
@@ -160,7 +197,7 @@ export function messengerChannels(options: {
   /** Each waiting answer's operation, told when Channels settles the turn. */
   const settled = new Map<string, Set<() => void>>();
   let turnsHost: ChannelsHost | undefined;
-  const streams = new Streams({ name: "think-messengers" });
+  const streams = new StreamsStartedOnDemand({ name: "think-messengers" });
   /** Each running turn's first response in this isolate. */
   const firstResponses = new Map<string, string>();
   /**
@@ -268,7 +305,8 @@ export function messengerChannels(options: {
     };
   }
 
-  const channels = Channels.forHarness(options.harness, {
+  const channels = new ChannelsStartedOnDemand({
+    harness: options.harness,
     streams,
     channels: Object.fromEntries([
       // Sees each turn settle after every update before it was published
@@ -337,34 +375,34 @@ export function messengerChannels(options: {
             }
           }
         }
-      ],
-      ...definitions.map((definition) => [
-        definition.id,
-        deliverToSurfaces(
-          chatSdkChannel({
-            adapter: definition.adapter,
-            name: definition.adapterName,
-            path: definition.path,
-            // The Chat below owns the adapter's webhooks and its chat
-            // instance; this Channel only sends.
-            initialize: () => chat().initialize(),
-            ...(definition.userName && { userName: definition.userName })
-          }),
-          {
-            tasks: options.tasks,
-            // Every thread shares the default session, as in Think: a reply
-            // goes to the thread whose message started its turn, only.
-            asker: (startedBy) =>
-              retried.has(startedBy)
-                ? undefined
-                : options.kv.get<ChannelMessageSurface>(askerKey(startedBy)),
-            sending: (startedBy, attempt) =>
-              attempts.get(startedBy)?.forEach((mine) => mine.push(attempt))
-          }
-        )
-      ])
+      ]
     ])
   });
+
+  /** The Channel one messenger's replies are delivered through. */
+  const channelOfMessenger = (definition: NormalizedMessengerDefinition) =>
+    deliverToSurfaces(
+      chatSdkChannel({
+        adapter: definition.adapter,
+        name: definition.adapterName,
+        path: definition.path,
+        // The Chat below owns the adapter's webhooks and its chat
+        // instance; this Channel only sends.
+        initialize: () => chat().initialize(),
+        ...(definition.userName && { userName: definition.userName })
+      }),
+      {
+        tasks: options.tasks,
+        // Every thread shares the default session, as in Think: a reply
+        // goes to the thread whose message started its turn, only.
+        asker: (startedBy) =>
+          retried.has(startedBy)
+            ? undefined
+            : options.kv.get<ChannelMessageSurface>(askerKey(startedBy)),
+        sending: (startedBy, attempt) =>
+          attempts.get(startedBy)?.forEach((mine) => mine.push(attempt))
+      }
+    );
 
   /**
    * Answer one event the Chat routed here: it joins the default session,
@@ -678,7 +716,29 @@ export function messengerChannels(options: {
 
   return {
     channels,
-    ids: definitions.map((definition) => definition.id),
+    get ids() {
+      return definitions.map((definition) => definition.id);
+    },
+    async fill(messengers) {
+      if (definitions.length > 0) {
+        throw new Error("The messengers are already mounted");
+      }
+      const declared = normalizeMessengers(messengers);
+      if (declared.some((definition) => definition.id === TURNS_KEY)) {
+        throw new Error(`"${TURNS_KEY}" is reserved and is not a messenger id`);
+      }
+      if (declared.length === 0) return;
+      for (const definition of declared) {
+        channels.internal_addChannel(
+          definition.id,
+          channelOfMessenger(definition)
+        );
+        definitions.push(definition);
+      }
+      // The start held back until there was a messenger to start for.
+      await streams.startNow();
+      await channels.startNow();
+    },
     channelOf(messageId) {
       return options.kv.get<ChannelMessageSurface>(askerKey(messageId))
         ?.channelKey;

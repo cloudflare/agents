@@ -174,12 +174,12 @@ function summarize(v: unknown): unknown {
 type Scenario = (arg?: unknown) => Promise<unknown>;
 
 /**
- * Whether the host's reply stream is still open. Where the host has a
- * private field that says so (`_resumableStream` in the release,
- * `_replyStreams` on Think) it reads that, because no public API does: a
- * recovery's cost is only complete once the reply has finished streaming.
- * A host with neither (AIChatAgent on the chat module) is streaming while
- * the fake model is.
+ * Whether the host's reply stream is still open. The released classes
+ * have a private field that says so (`_resumableStream`, `_replyStreams`),
+ * and the report runs this Worker against the release too, so it reads the
+ * field where there is one, because no public API does: a recovery's cost is
+ * only complete once the reply has finished streaming. A host with neither
+ * (Think and AIChatAgent on this build) is streaming while the fake model is.
  */
 function replyStreaming(host: object): boolean {
   const fields = host as Record<

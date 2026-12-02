@@ -102,6 +102,8 @@ User: "What's the weather near me?"
 
 The user sees a single seamless response, even though it involved a client-side tool call mid-stream.
 
+Every connected tab receives the continuation's chunks once, as they stream, under the request that continues the reply. The tab that sent the tool result gets them the same way; it is not also sent a replay.
+
 ## Without Auto-Continuation
 
 When `autoContinueAfterToolResult` is set to `false`, the client must explicitly send a follow-up message after providing the tool result:

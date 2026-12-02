@@ -352,6 +352,8 @@ export class LoopToolTestAgent extends Think {
         description: "Echo a message back",
         inputSchema: z.object({ message: z.string() }),
         execute: async ({ message }: { message: string }) => {
+          if (this._echoThrows === "object") throw { code: "OUT_OF_STOCK" };
+          if (this._echoThrows) throw new TypeError("echo broke");
           this._toolCallIdentity.execute.push(
             this.activeTurn?.requestId ?? null
           );
@@ -463,15 +465,61 @@ export class LoopToolTestAgent extends Think {
 
   override maxSteps = 3;
 
+  private _echoThrows: boolean | "object" = false;
+
+  /** From now on the `echo` tool throws: a `TypeError`, or a plain object. */
+  async echoThrowsForTest(what: "error" | "object" = "error"): Promise<void> {
+    this._echoThrows = what === "object" ? "object" : true;
+  }
+
+  /** What the hooks were handed beside the call itself, as plain data. */
+  private _hookShapes: {
+    before: Array<{
+      type: unknown;
+      stepNumber: unknown;
+      messageRoles: string[];
+      abortSignal: boolean;
+    }>;
+    after: Array<{
+      stepNumber: unknown;
+      messageRoles: string[];
+      error: string | null;
+    }>;
+    steps: Array<{
+      sources: boolean;
+      files: boolean;
+      warnings: boolean;
+      providerMetadata: boolean;
+      responseId: boolean;
+    }>;
+  } = { before: [], after: [], steps: [] };
+
+  async hookShapesForTest() {
+    return this._hookShapes;
+  }
+
   override onStepEnd(ctx: StepContext): void {
     this._stepLog.push({
       finishReason: ctx.finishReason,
       toolCallCount: ctx.toolCalls.length,
       toolResultCount: ctx.toolResults.length
     });
+    this._hookShapes.steps.push({
+      sources: Array.isArray(ctx.sources),
+      files: Array.isArray(ctx.files),
+      warnings: "warnings" in ctx,
+      providerMetadata: "providerMetadata" in ctx,
+      responseId: typeof ctx.response?.id === "string"
+    });
   }
 
   override beforeToolCall(ctx: ToolCallContext): ToolCallDecision | void {
+    this._hookShapes.before.push({
+      type: (ctx as { type?: unknown }).type,
+      stepNumber: ctx.stepNumber,
+      messageRoles: ctx.messages.map((message) => message.role),
+      abortSignal: ctx.abortSignal instanceof AbortSignal
+    });
     this._toolCallIdentity.beforeToolCall.push(ctx.requestId ?? null);
     this._beforeToolCallLog.push({
       toolName: ctx.toolName,
@@ -480,6 +528,15 @@ export class LoopToolTestAgent extends Think {
   }
 
   override afterToolCall(ctx: ToolCallResultContext): void {
+    this._hookShapes.after.push({
+      stepNumber: ctx.stepNumber,
+      messageRoles: ctx.messages.map((message) => message.role),
+      error: ctx.success
+        ? null
+        : ctx.error instanceof Error
+          ? `${ctx.error.name}: ${ctx.error.message}`
+          : `${typeof ctx.error}: ${JSON.stringify(ctx.error)}`
+    });
     this._toolCallIdentity.afterToolCall.push(ctx.requestId ?? null);
     this._afterToolCallLog.push({
       toolName: ctx.toolName,
@@ -1688,37 +1745,6 @@ export class OverflowRecoveryTestAgent extends Think {
     this.alwaysOverflow = alwaysOverflow;
     this._model = undefined;
     return this._overflowResult(await this.continueLastTurn());
-  }
-
-  /**
-   * An overflow during a continuation turn is compacted and retried too. The
-   * connection-less continuation is the continuation turn with no client
-   * attached, so a test can start it directly.
-   */
-  async testContinuationOverflow(
-    alwaysOverflow = false
-  ): Promise<OverflowChatResult> {
-    await this._seedReactiveOverflow();
-    this.alwaysOverflow = alwaysOverflow;
-    this._model = undefined;
-    // A continuation answers a result: the transcript ends in one.
-    const reply = await this.session.appendMessage({
-      id: crypto.randomUUID(),
-      role: "assistant",
-      parts: [
-        {
-          type: "tool-lookup",
-          toolCallId: "call-lookup",
-          state: "output-available",
-          input: {},
-          output: "found"
-        }
-      ]
-    } as UIMessage);
-    await this._cfRunConnectionlessContinuation({
-      targetMessageIds: [reply.message.id]
-    });
-    return this._overflowResult({ requestId: "", status: "completed" });
   }
 
   /** An overflow during the recovery retry is compacted and retried too. */

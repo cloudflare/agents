@@ -99,6 +99,8 @@ export async function executeTool(
     readonly onPreliminary: (output: unknown) => void;
     /** Given to the tool as its options' `invoke`. */
     readonly invoke?: ToolInvoke;
+    /** Told what `execute` threw: the outcome keeps its text only. */
+    readonly onThrown?: (error: unknown) => void;
   }
 ): Promise<ToolOutcome> {
   const execute = tool.execute;
@@ -128,6 +130,7 @@ export async function executeTool(
     }
     return { ok: true, output: last };
   } catch (error) {
+    options.onThrown?.(error);
     return {
       ok: false,
       errorText: error instanceof Error ? error.message : String(error)
