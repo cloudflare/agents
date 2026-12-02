@@ -84,3 +84,5 @@ export {
   ThinkExtensionRuntimeAgent,
   ThinkExtensionRuntimeParent
 } from "./extension-runtime";
+export { ModelReplyPlacement } from "./model-reply-placement";
+export { ModelAdmission } from "./model-admission";

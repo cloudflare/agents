@@ -1,0 +1,4 @@
+{"state":{"shown":["none","none","none"],"arrived":0,"resets":0}}
+{"state":{"shown":["running","pending","none"],"arrived":2,"resets":0}}
+{"state":{"shown":["running","aborted","none"],"arrived":2,"resets":0}}
+{"state":{"shown":["completed","aborted","none"],"arrived":2,"resets":0}}
