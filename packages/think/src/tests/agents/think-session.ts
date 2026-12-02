@@ -15415,17 +15415,14 @@ export class ThinkRecoveryTestAgent extends Think {
   }
 
   /**
-   * Start as an upgraded version does over those rows, then what a parent
-   * inspecting each run sees, and whether the released tables are left.
+   * What a parent inspecting each of those runs sees, and whether the
+   * released tables are left. Think carries the rows at start, so the test
+   * resets the isolate between seeding them and calling this.
    */
   async upgradedAgentToolChildRowsForTest(): Promise<{
     runs: Record<string, unknown>;
     tablesLeft: string[];
   }> {
-    // R3-identity's carry-forward of released child rows (not on main yet).
-    await (
-      this as unknown as { _carryForwardAgentToolChildRuns?(): Promise<void> }
-    )._carryForwardAgentToolChildRuns?.();
     const runs: Record<string, unknown> = {};
     for (const runId of [
       "released-done",
