@@ -3472,6 +3472,25 @@ describe("chat functions over a minimal host", () => {
       );
       expect(sent[0]).toMatchObject({ id: "r1", done: true, replay: true });
       expect(sent[1]).toEqual({ type: "cf_agent_stream_resuming", id: "r2" });
+
+      // The same reader, having had r2's end, asks for both again: there
+      // is nothing to resume, and it is still told how r1 ended.
+      const back = recordingTab("tab-m", sent);
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        back,
+        JSON.stringify({ type: "cf_agent_stream_resume_ack", id: "r2" })
+      );
+      sent.length = 0;
+      await resumeChat(instance.deps, instance.lane, back, undefined, [
+        "r1",
+        "r2"
+      ]);
+      expect(sent).toEqual([
+        expect.objectContaining({ id: "r1", done: true, replay: true }),
+        { type: "cf_agent_stream_resume_none", reason: "idle" }
+      ]);
     });
   });
 
