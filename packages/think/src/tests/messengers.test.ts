@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import type { FiberRecoveryResult } from "agents";
-import { getAgentByName } from "agents";
+import { getAgentByName, getSubAgentByName } from "agents";
 import { Chat } from "chat";
 import type { Adapter } from "chat";
 import { describe, expect, it, vi } from "vitest";
@@ -26,6 +26,7 @@ import {
   type MessengerMessage,
   type MessengerThinkHost
 } from "../messengers";
+import { ThinkMessengerDeliveryTestAgent } from "./agents/messengers";
 import { reviveMessengerEvent } from "../messengers/delivery";
 import { mentionsBot, withMessengerQueueTtl } from "../messengers/chat-sdk";
 import telegramMessenger, {
@@ -2842,6 +2843,20 @@ describe("messengers declared by what the subclass sets up", () => {
       `field-${crypto.randomUUID()}`
     );
     await expect(agent.getAdapterCalls()).resolves.toEqual([]);
+  });
+
+  it("starts a sub-agent without reading its messengers", async () => {
+    const parent = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      `parent-${crypto.randomUUID()}`
+    );
+    // The sub-agent's getMessengers() throws when it is read there.
+    const child = await getSubAgentByName(
+      parent,
+      ThinkMessengerDeliveryTestAgent,
+      `rootonly-${crypto.randomUUID()}`
+    );
+    await expect(child.getAdapterCalls()).resolves.toEqual([]);
   });
 
   it("starts when an async configureChannels() returns a messenger", async () => {

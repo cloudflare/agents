@@ -460,6 +460,12 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
   }
 
   override getMessengers(): ThinkMessengers {
+    // A `rootonly-…` agent's messengers can only be read at the root, as an
+    // app's may be (root-only env or state): Think never reads a
+    // sub-agent's.
+    if (this.name.startsWith("rootonly-") && this.parentPath.length > 0) {
+      throw new Error("getMessengers() was read on a sub-agent");
+    }
     return this.name.startsWith("async-msgr-") ||
       this.name.startsWith("configured-") ||
       this.name.startsWith("tg-configured-")

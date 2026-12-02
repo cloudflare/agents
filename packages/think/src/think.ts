@@ -1011,11 +1011,18 @@ export class Think<
   #messengersMounted = false;
 
   /**
-   * Read the subclass's messengers and install their Channels. Runs once,
-   * at the beginning of startup; a failed read is tried again at the next.
+   * Read the subclass's messengers and install their Channels, on the root
+   * only. Runs once, at the beginning of startup; a failed read is tried
+   * again at the next.
    */
   async #mountMessengers(): Promise<void> {
     if (this.#messengersMounted) return;
+    // As on Think: a sub-agent never reads them. Its messengers are its
+    // root's, which posts for it.
+    if (this.parentPath.length > 0) {
+      this.#messengersMounted = true;
+      return;
+    }
     const messengers = resolveChannels(
       await this.configureChannels(),
       this.getMessengers() as ThinkMessengers
@@ -2047,7 +2054,7 @@ export class Think<
     // installed before startup locks the capabilities, and its deliveries
     // register on Tasks before Tasks recovers its runs: the beginning of
     // startup is the one moment that is after the subclass's construction
-    // and before both. A sub-agent mounts them too but takes no webhook.
+    // and before both. A sub-agent reads neither, as on Think.
     this.lifecycle.internal_beforeStartup(() => this.#mountMessengers());
     // TEMPORARY (the import): the recovered replies think@0.24.0 kept, on
     // the root and in any sub-agent, as Think carries them. A sub-agent
