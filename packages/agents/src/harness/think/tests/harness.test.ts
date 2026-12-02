@@ -3076,6 +3076,7 @@ describe("ThinkHarness sessions", () => {
 });
 
 type TracedSpan = {
+  name?: string;
   operation?: string;
   parent?: string;
   failed?: boolean;
@@ -3181,6 +3182,42 @@ describe("ThinkHarness: tracing", () => {
       )
     ).toEqual([false, true]);
   });
+
+  for (const approved of [true, false]) {
+    it(`traces a tool that needs approval in the turn that asks and in the one that is ${approved ? "approved" : "refused"}`, async () => {
+      const stub = fresh();
+      await stub.prompt("approve");
+      const [call] = await stub.lastToolCalls();
+      const receipt = await stub.answer({
+        type: "approval",
+        approvalId: call?.approvalId ?? "",
+        approved
+      });
+      await stub.wait(receipt.operationId);
+      const spans = (JSON.parse(await stub.spans()) as TracedSpan[])
+        .filter((span) => span.operation !== "chat")
+        .map((span) => [
+          span.name,
+          span.parent,
+          span.attributes["cloudflare.agents.tool.approval.state"]
+        ]);
+      // Each turn is one operation; in each, the tool's span is under it
+      // and what became of its approval is under the tool's span. The
+      // approved call's span is the run itself.
+      expect(spans).toEqual([
+        ["invoke_agent TestAgent", undefined, undefined],
+        ["execute_tool dangerous", "invoke_agent", undefined],
+        ["tool_approval dangerous", "execute_tool", "requested"],
+        ["invoke_agent TestAgent", undefined, undefined],
+        ["execute_tool dangerous", "invoke_agent", undefined],
+        [
+          "tool_approval dangerous",
+          "execute_tool",
+          approved ? "approved" : "denied"
+        ]
+      ]);
+    });
+  }
 
   it("ends the turn's span as failed when its model call fails", async () => {
     const stub = fresh();

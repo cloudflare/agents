@@ -166,6 +166,7 @@ import {
   isSettled
 } from "./turn";
 import type {
+  ThinkTracing,
   ThinkTurnConfig,
   ThinkErrorClass,
   ThinkHarnessOptions,
@@ -408,6 +409,8 @@ type LiveRun = {
   dispatched?: true;
   /** The attempt's operation span: its model calls and tool runs are under it. */
   trace?: AISDKOperationTrace;
+  /** Whether the span was described from a model call yet. */
+  described?: true;
   /** What failed the attempt's latest model call, or the attempt itself. */
   failure?: unknown;
   /** What the attempt's model calls used, for the span's totals. */
@@ -3094,7 +3097,18 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           }
         }
         if (result instanceof TaskSettlement) return result;
-        return await this.#outcome(run, session, result, live);
+        const outcome = await this.#outcome(run, session, result, live);
+        // A turn that ends unanswered without a throw (its reply could not
+        // be stored, say) is a failed attempt for its span too. A stop is
+        // read from the run's signal below.
+        if (
+          "status" in outcome &&
+          outcome.status === "unanswered" &&
+          outcome.reason !== "aborted"
+        ) {
+          live.failure ??= new Error(outcome.reason ?? "unanswered");
+        }
+        return outcome;
       } finally {
         this.#events.emit(session, { type: "run-end", operationId });
       }
@@ -3945,6 +3959,21 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const continuing = last && structuredClone(last);
     const before = continuing ? call.messages.slice(0, -1) : [...call.messages];
     const messageId = continuing?.id ?? crypto.randomUUID();
+    // A call a person refused is traced as a wrapped call traces it: the
+    // tool's span with the refusal under it, in the turn that learns of it.
+    for (const part of continuing?.parts ?? []) {
+      if (
+        isToolCallPart(part) &&
+        ((part.state === "approval-responded" && !part.approval.approved) ||
+          part.state === "output-denied")
+      ) {
+        this.#traceOf(turn).approval(
+          toolNameOf(part),
+          part.toolCallId,
+          "denied"
+        );
+      }
+    }
     let reply = continuing;
     live.reply = reply;
     live.storedParts = continuing?.parts.length ?? 0;
@@ -4698,58 +4727,24 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     let modelError: unknown;
     // Traced natively: the model call and each tool run are spans. What
     // `beforeTurn` set for telemetry wins over the harness's own naming.
-    const tracing = this.#options.tracing?.({
-      session: turn.session,
-      operationId: turn.operationId,
-      continuation: turn.placed.continues
-    });
     const settings = config.callSettings as
       | {
           telemetry?: Record<string, unknown>;
           experimental_telemetry?: Record<string, unknown>;
         }
       | undefined;
-    const given = settings?.telemetry ?? settings?.experimental_telemetry;
-    // The agent, its instance, its conversation and the turn, in the shape
-    // the installed AI SDK major reads; what `beforeTurn` set wins.
-    const telemetry: Record<string, unknown> = {};
-    if (tracing !== undefined || given !== undefined) {
-      const givenMetadata =
-        typeof given?.metadata === "object" && given.metadata !== null
-          ? (given.metadata as Record<string, unknown>)
-          : {};
-      const base = {
-        ...given,
-        metadata: { ...tracing?.metadata, ...givenMetadata }
-      } as never;
-      const identity = {
-        className: tracing?.agentName ?? "",
-        agentId: tracing?.agentId ?? "",
-        conversationId: tracing?.conversationId ?? "",
-        ...(tracing?.turn !== undefined && { turn: tracing.turn })
-      };
-      if (USES_AI_SDK_V7_TELEMETRY) {
-        const { options, runtimeContext } = turnTelemetryV7(base, identity);
-        telemetry.telemetry = options;
-        telemetry.runtimeContext = runtimeContext;
-      } else {
-        telemetry.experimental_telemetry = turnTelemetryV6(base, identity);
-      }
-    }
+    const { telemetry } = this.#telemetryOf(
+      turn,
+      settings?.telemetry ?? settings?.experimental_telemetry
+    );
     // Traced natively, as one multi-step call is: ONE operation span for
-    // the attempt, opened at its first model call; each model call is a
-    // `chat` span under it, and so is each tool run.
-    const trace = (turn.live.trace ??= openAISDKOperation(
-      { wrapLanguageModel },
-      {
-        options: {
-          storeMessages: tracing?.storeMessages ?? false,
-          storeTools: tracing?.storeTools ?? false
-        },
-        tracer: tracing?.tracer ?? tracer
-      },
-      // SAFETY: the first call's arguments, as the span is described from.
-      {
+    // the attempt; each model call is a `chat` span under it, and so is
+    // each tool run. It is described from the attempt's first model call.
+    const trace = this.#traceOf(turn);
+    if (!turn.live.described) {
+      turn.live.described = true;
+      // SAFETY: the call's arguments, as the span is described from.
+      trace.describe({
         ...config.callSettings,
         ...telemetry,
         model,
@@ -4763,8 +4758,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         ...(config.temperature !== undefined && {
           temperature: config.temperature
         })
-      } as never
-    ));
+      } as never);
+    }
     const result = trace.run(() =>
       streamText({
         // First, so none of the harness's own arguments below is overridden.
@@ -4816,12 +4811,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // A call that finished well ends an earlier call's failure (a
       // retry); one whose stream carried an error is the failure.
       live.failure = modelError;
-      void Promise.resolve(result.finishReason).then(
-        (finishReason) => {
-          totals.finishReason = finishReason;
-        },
-        () => {}
-      );
+      // Read only for a span somebody will see.
+      if (trace.traced)
+        void Promise.resolve(result.finishReason).then(
+          (finishReason) => {
+            totals.finishReason = finishReason;
+          },
+          () => {}
+        );
       return usage;
     };
     // The result's own method, which AI SDK 6 and 7 both have.
@@ -5250,6 +5247,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     );
     (live.approvals ??= new Map()).set(chunk.toolCallId, needsApproval);
     if (!needsApproval) return undefined;
+    // Traced as a wrapped call asks: the tool's span, with the approval it
+    // waits on under it.
+    this.#traceOf(turn).approval(chunk.toolName, chunk.toolCallId, "requested");
     return {
       type: "tool-approval-request",
       approvalId: `approval:${chunk.toolCallId}`,
@@ -5303,6 +5303,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               messages: modelMessages
             })));
         if (needsApproval) {
+          // Traced when it was decided as the call streamed in
+          // (`#approvalRequest`); here only when it was not.
+          if (turn.live.approvals?.get(part.toolCallId) === undefined) {
+            this.#traceOf(turn).approval(
+              toolName,
+              part.toolCallId,
+              "requested"
+            );
+          }
           const approvalId = `approval:${part.toolCallId}`;
           const described = this.#describedApproval(part.toolCallId);
           current = withToolPart(
@@ -5463,7 +5472,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 parking.signal
               ]);
               const running = executeTool(
-                this.#tracedTool(toolName, tool, turn.live.trace),
+                this.#tracedTool(
+                  toolName,
+                  tool,
+                  this.#traceOf(turn),
+                  part.state === "approval-responded" && part.approval.approved
+                    ? toolCallId
+                    : undefined
+                ),
                 input,
                 {
                   toolCallId,
@@ -6247,10 +6263,86 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
+   * The agent, its instance, its conversation and the turn, as telemetry
+   * settings in the shape the installed AI SDK major reads. What
+   * `beforeTurn` set (`given`) wins.
+   */
+  #telemetryOf(
+    turn: TurnContext,
+    given: Record<string, unknown> | undefined
+  ): {
+    tracing: ThinkTracing | undefined;
+    telemetry: Record<string, unknown>;
+  } {
+    const tracing = this.#options.tracing?.({
+      session: turn.session,
+      operationId: turn.operationId,
+      continuation: turn.placed.continues
+    });
+    const telemetry: Record<string, unknown> = {};
+    if (tracing === undefined && given === undefined) {
+      return { tracing, telemetry };
+    }
+    const givenMetadata =
+      typeof given?.metadata === "object" && given.metadata !== null
+        ? (given.metadata as Record<string, unknown>)
+        : {};
+    const base = {
+      ...given,
+      metadata: { ...tracing?.metadata, ...givenMetadata }
+    } as never;
+    const identity = {
+      className: tracing?.agentName ?? "",
+      agentId: tracing?.agentId ?? "",
+      conversationId: tracing?.conversationId ?? "",
+      ...(tracing?.turn !== undefined && { turn: tracing.turn })
+    };
+    if (USES_AI_SDK_V7_TELEMETRY) {
+      const { options, runtimeContext } = turnTelemetryV7(base, identity);
+      telemetry.telemetry = options;
+      telemetry.runtimeContext = runtimeContext;
+    } else {
+      telemetry.experimental_telemetry = turnTelemetryV6(base, identity);
+    }
+    return { tracing, telemetry };
+  }
+
+  /**
+   * The attempt's operation span, opened at its first use: a tool the
+   * attempt runs before its first model call (an approved call a
+   * continuation starts with) is under it too. Named for the agent; its
+   * model and request are written at the first model call.
+   */
+  #traceOf(turn: TurnContext): AISDKOperationTrace {
+    if (turn.live.trace) return turn.live.trace;
+    const { tracing, telemetry } = this.#telemetryOf(turn, undefined);
+    const trace = openAISDKOperation(
+      { wrapLanguageModel },
+      {
+        options: {
+          storeMessages: tracing?.storeMessages ?? false,
+          storeTools: tracing?.storeTools ?? false
+        },
+        tracer: tracing?.tracer ?? tracer
+      },
+      // SAFETY: the telemetry settings alone: what names the span.
+      telemetry as never
+    );
+    turn.live.trace = trace;
+    return trace;
+  }
+
+  /**
    * `tool` with its run traced: an `execute_tool` span, with the input and
    * output when the host asked for them to be stored.
    */
-  #tracedTool<T>(toolName: string, tool: T, trace?: AISDKOperationTrace): T {
+  #tracedTool<T>(
+    toolName: string,
+    tool: T,
+    trace?: AISDKOperationTrace,
+    /** The call, when a person approved it: its span says so. */
+    approvedCallId?: string
+  ): T {
     const tracing = this.#options.tracing?.();
     const metadata = tracing?.metadata;
     const text = (value: unknown) =>
@@ -6267,7 +6359,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           agentId: tracing?.agentId ?? text(metadata?.agentId),
           conversationId:
             tracing?.conversationId ?? text(metadata?.conversationId)
-        }
+        },
+        false,
+        approvedCallId === undefined
+          ? undefined
+          : new Map([[approvedCallId, toolName]])
       ) as Record<string, T>
     )[toolName];
     // Under the attempt's operation span, when it has one: the tool's span

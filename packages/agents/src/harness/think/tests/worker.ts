@@ -1717,6 +1717,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   spans(): string {
     return JSON.stringify(
       this.#tracer.spans.map((span) => ({
+        name: span.name,
         operation: span.attributes["gen_ai.operation.name"],
         // The operation of the span it is under, if any.
         parent: span.parent?.attributes["gen_ai.operation.name"],
