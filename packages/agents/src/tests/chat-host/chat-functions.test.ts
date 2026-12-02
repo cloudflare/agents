@@ -1858,16 +1858,22 @@ describe("chat functions over a minimal host", () => {
           autoContinue: false
         })
       );
+      // The decision is taken at once: the tab's frame does not wait for
+      // the reply to end.
+      expect(await decided).toBe(true);
       release();
       await asked;
-      await decided;
-      const history = await instance.sessions.session("s1").getHistory();
-      const call = history
-        .flatMap((message) => message.parts)
-        .find((part) => (part as { toolCallId?: string }).toolCallId === "c1");
-      expect(call).toMatchObject({
-        state: "approval-responded",
-        approval: { id: "ap1", approved: true }
+      await vi.waitFor(async () => {
+        const history = await instance.sessions.session("s1").getHistory();
+        const call = history
+          .flatMap((message) => message.parts)
+          .find(
+            (part) => (part as { toolCallId?: string }).toolCallId === "c1"
+          );
+        expect(call).toMatchObject({
+          state: "approval-responded",
+          approval: { id: "ap1", approved: true }
+        });
       });
     });
   });

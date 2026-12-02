@@ -640,7 +640,17 @@ async function applyAnswer(
       ?.waitingCalls()
       .includes(answer.toolCallId)
   ) {
-    await runningTurnsOf(deps.streams).get(deps.session ?? "")?.ended;
+    // The decision is taken now and applied then: the tab's frame is
+    // handled without waiting for the reply to end.
+    const ended = runningTurnsOf(deps.streams).get(deps.session ?? "")?.ended;
+    if (ended) {
+      void ended
+        .then(() => applyAnswer(deps, lane, answer, options))
+        .catch((error: unknown) => {
+          console.error("[chat] could not apply an approval:", error);
+        });
+      return true;
+    }
   }
   // The call is in the reply streaming now: the answer joins that stream.
   const live = liveTurnsOf(deps.streams).get(deps.session ?? "");
