@@ -1111,6 +1111,7 @@ export class Think<
               this.#turnChannel.channelId !== undefined && {
                 channel: this.#turnChannel.channelId
               }),
+            continuation: call.continuation,
             generation: this.#clears
           }
         }),

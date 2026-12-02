@@ -673,6 +673,8 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
   readonly tracing?: (call?: {
     readonly session: ThinkSessionId;
     readonly operationId: string;
+    /** Whether the turn continues a reply stored before it began. */
+    readonly continuation: boolean;
   }) => ThinkTracing;
   /**
    * The ids of the replies a tab's request sent, when the host still holds

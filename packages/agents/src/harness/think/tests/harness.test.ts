@@ -3083,7 +3083,8 @@ describe("ThinkHarness: tracing", () => {
       // The turn the call belongs to.
       "cloudflare.agents.turn.trigger": "programmatic",
       "cloudflare.agents.turn.admission": "queue",
-      "cloudflare.agents.turn.channel": "web"
+      "cloudflare.agents.turn.channel": "web",
+      "cloudflare.agents.turn.continuation": false
     });
     expect(
       of("invoke_agent")[0].attributes["cloudflare.agents.turn.request_id"]

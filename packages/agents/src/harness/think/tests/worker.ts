@@ -235,7 +235,8 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           requestId: call.operationId,
           trigger: "programmatic",
           admission: "queue",
-          channel: "web"
+          channel: "web",
+          continuation: call.continuation
         }
       }),
       storeMessages: this.#storeTracePayloads,
