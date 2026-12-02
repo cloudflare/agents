@@ -12,8 +12,10 @@ on:
         type: boolean
         default: false
 
+# One run per branch: a run started on a pull request's branch doesn't cancel
+# the scheduled run on main.
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
