@@ -46,6 +46,7 @@ import { Tasks } from "../../tasks/tasks";
 // (a partial reply being continued is a prefill, which some providers
 // reject or restart from): the chat module's one message, for every host.
 import { CONTINUE_CHECKPOINT_PROMPT } from "../../chat/continue-checkpoint";
+import { classifyProviderError } from "../../chat/provider-errors";
 import { MAX_FRAMEWORK_METADATA_BYTES } from "../../tasks/serialization";
 import { hasTable } from "../../lifecycle/schema";
 import type {
@@ -293,7 +294,8 @@ const PINNED_CONTEXT_KEY = "think:pinned-context";
 const CHAT_DISCARDED_CHECKPOINT = "chat:discarded";
 const DEFAULT_MAX_STEPS = 10;
 const DEFAULT_MAX_ATTEMPTS = 10;
-const DEFAULT_STALL_TIMEOUT_MS = 120_000;
+/** Off, as Think's `chatStreamStallTimeoutMs`. */
+const DEFAULT_STALL_TIMEOUT_MS = 0;
 /** Stream chunks read at a time when rebuilding what a turn streamed. */
 const READ_PAGE = 50;
 
@@ -4154,7 +4156,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 error: failure,
                 session: turn.session,
                 operationId: turn.operationId
-              })) ?? (isPlatformTransientError(failure) ? "retry" : "fail");
+              })) ?? defaultErrorClass(failure);
             if (kind === "context-overflow" && progressed) {
               // This attempt ran model calls or tools the transcript does
               // not hold yet: make room, then continue from what it
@@ -6556,6 +6558,20 @@ async function* untilAborted<T>(
     // source without waiting on it.
     if (!finished) void iterator.return?.().catch(() => {});
   }
+}
+
+/**
+ * A model call's error without an app's classifier, as Think reads it: a
+ * rate limit (429), a provider's transient failure (408, 5xx, overloaded)
+ * and a platform transient are tried again; everything else ends the turn.
+ */
+function defaultErrorClass(error: unknown): ThinkErrorClass {
+  const provider = classifyProviderError(error);
+  return provider === "rate_limit" ||
+    provider === "transient" ||
+    isPlatformTransientError(error)
+    ? "retry"
+    : "fail";
 }
 
 /**

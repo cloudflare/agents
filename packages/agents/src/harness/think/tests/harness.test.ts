@@ -705,6 +705,23 @@ describe("ThinkHarness turns", () => {
     expect(await stub.modelCalls()).toBe(1);
   });
 
+  it.each([429, 503])(
+    "without a classifier, tries a turn again after the provider answers %i, as Think does",
+    async (status) => {
+      const stub = env.THINK_WITH_STREAMS.getByName(crypto.randomUUID());
+      await stub.failNextCallsWith([status]);
+      expect(await stub.prompt("hello")).toBe("done");
+      expect(await stub.modelCalls()).toBe(2);
+    }
+  );
+
+  it("without a classifier, ends a turn on a provider error that is not transient", async () => {
+    const stub = env.THINK_WITH_STREAMS.getByName(crypto.randomUUID());
+    await stub.failNextCallsWith([400]);
+    expect(await stub.prompt("hello")).toBe("unanswered");
+    expect(await stub.modelCalls()).toBe(1);
+  });
+
   it("tries a turn again after a platform transient while its model call is prepared", async () => {
     const stub = fresh();
     await stub.blipNextPreparation();
