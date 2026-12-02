@@ -289,6 +289,8 @@ async function settled(agent: {
   isChatTurnActiveForTest(): Promise<boolean>;
   pendingContinuationRequestIdForTest(): Promise<string | null>;
   hasPendingInteractionForTest(): Promise<boolean>;
+  getMessages(): Promise<unknown>;
+  waitUntilStableForTest(options: { timeout: number }): Promise<boolean>;
 }): Promise<void> {
   await waitUntil(
     async () =>
@@ -297,6 +299,17 @@ async function settled(agent: {
       (await agent.pendingContinuationRequestIdForTest()) === null,
     8000
   );
+  // The checks above read the class's own state, which the harness-backed
+  // Think does not have: there they pass at once, before a continuation
+  // that is still to start. The public wait covers both. A reply that waits
+  // on a client is never stable, so it is not asked.
+  const last = ((await agent.getMessages()) as UIMessage[]).at(-1);
+  const waitsOnClient = last?.parts.some(
+    (part) =>
+      "state" in part &&
+      (part.state === "input-available" || part.state === "approval-requested")
+  );
+  if (!waitsOnClient) await agent.waitUntilStableForTest({ timeout: 5000 });
 }
 
 /**
@@ -6042,9 +6055,13 @@ describe("Think — stop means stop for continuations", () => {
     const bothAnswered = () =>
       waitUntil(async () => {
         const messages = (await agent.getMessages()) as UIMessage[];
-        return messages[1].parts.every(
-          (part) => "state" in part && part.state === "output-available"
-        );
+        // Its two calls: the reply may hold more (a stopped
+        // continuation's step start) on a Think that stores one message.
+        return messages[1].parts
+          .filter((part) => "toolCallId" in part)
+          .every(
+            (part) => "state" in part && part.state === "output-available"
+          );
       }, 8000);
     sendResult("tc-first");
     const continuationId = await started;
@@ -6078,6 +6095,75 @@ describe("Think — stop means stop for continuations", () => {
 
     // Stop means stop: the second answer does not start a continuation.
     expect(await agent.continuationTurnCountForTest()).toBe(1);
+    await closeWS(ws);
+  }, 25000);
+
+  it("an answer that arrives after a tab stopped a running continuation still continues", async () => {
+    const { agent, ws, sendResult, bothAnswered, stop } =
+      await runningContinuation();
+    // The tab stops the continuation; a second answer after that is a new
+    // action.
+    await stop();
+    sendResult("tc-second");
+    await bothAnswered();
+    await agent.releaseSlowStreamForTest();
+
+    await waitUntil(
+      async () => (await agent.continuationTurnCountForTest()) === 2,
+      8000
+    );
+    await settled(agent);
+    expect(await agent.continuationTurnCountForTest()).toBe(2);
+    await closeWS(ws);
+  }, 25000);
+  it("cancelAllChats drops the continuation of an answer the server took while the reply streamed", async () => {
+    const room = crypto.randomUUID();
+    const dropped: string[] = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.type === "chat:continuation:dropped" && event.name === room) {
+        dropped.push(event.payload.reason);
+      }
+    });
+    onTestFinished(unsubscribe);
+    const agent = await freshAgent(room);
+    await agent.setSlowClientToolStreamMode(true, 25, 40);
+    // The reply stays open after its tool call until the stop has landed, so
+    // the continuation is still held by the stream gate when it does (std
+    // race 5: a late stop used to land after the continuation had started).
+    await agent.holdSlowClientToolStreamForTest();
+    const { ws } = await connectWS(room);
+    const tools = watchToolFrames(ws);
+    await collectMessages(ws, 3);
+
+    const requestId = sendChatRequest(ws, [makeUserMessage("do the thing")], {
+      clientTools: [{ name: "client_action", description: "A client tool" }]
+    });
+    const done = waitForDoneId(ws, requestId, 10000);
+    await waitUntil(async () => {
+      const state = tools.state("tc-client-1");
+      return state === "input-available";
+    }, 8000);
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId: "tc-client-1",
+        toolName: "client_action",
+        output: "mid-stream output",
+        autoContinue: true
+      })
+    );
+    // The server has taken the answer; its continuation waits on the reply.
+    await handled(agent, MSG_TOOL_RESULT);
+    // The app stops everything, not through the WebSocket cancel.
+    await agent.cancelAllChats();
+    // Its effect: the held continuation is dropped.
+    await waitUntil(async () => dropped.length > 0, 8000);
+    await agent.releaseSlowClientToolStreamForTest();
+    await done;
+    await settled(agent);
+
+    expect(await agent.continuationTurnCountForTest()).toBe(0);
+    expect(dropped).toEqual(["stopped"]);
     await closeWS(ws);
   }, 25000);
 

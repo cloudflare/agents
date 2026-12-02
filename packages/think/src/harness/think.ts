@@ -43,10 +43,7 @@ import {
   truncateOlderToolResults,
   truncationKeepRecent
 } from "agents/chat";
-import {
-  partialHasSettledToolResults,
-  transcriptEndsInAnswer
-} from "agents/chat";
+import { partialHasSettledToolResults } from "agents/chat";
 import type {
   ChatResponseResult,
   SaveMessagesOptions,
@@ -505,6 +502,16 @@ function withoutRepeatedCalls(
     return content.length === 0 ? [] : [{ ...message, content }];
   });
 }
+
+/** The operation a decision's continuation runs as, by its execution. */
+const DECISION_CONTINUE_PREFIX = "decision-continue:";
+/**
+ * The queue item a decision's continuation starts through, and its
+ * callback: the names think@0.24.0 queued its own under, so an item a
+ * release left is run too.
+ */
+const DECISION_CONTINUATION_QUEUE_ID = "connectionless-continuation";
+const DECISION_CONTINUATION_CALLBACK = "_cfRunConnectionlessContinuation";
 
 /** What Think reports for a submission interrupted and not recovered. */
 const SUBMISSION_INTERRUPTED =
@@ -1061,7 +1068,12 @@ export class Think<
         if (this.#context && this.#context.getBlocks().length > 0) {
           return undefined;
         }
-        const frozen = (await this.#context?.freezeSystemPrompt()) ?? "";
+        // From the window Think holds, not the whole path: a chat can be
+        // too long to read root-first.
+        const frozen =
+          (await this.#context?.freezeSystemPrompt({
+            messages: this.messages as SessionMessage[]
+          })) ?? "";
         return frozen ? undefined : this.getSystemPrompt();
       },
       // As in Think: a tool a tab's turn runs sees that tab's connection.
@@ -1073,6 +1085,11 @@ export class Think<
       providerMessage: toProviderSafeExecutionOutcomeMessage,
       // The replies a tab's request sent, for the reconciling of its list.
       repliesSentWith: (operationId) => this.#repliesSent.get(operationId),
+      hydrationByteBudget: () => this.hydrationByteBudget,
+      // As in Think: a browser's new user message is stored with its
+      // channel, which only the server sets.
+      questionMetadata: (operationId) =>
+        this.#webRequests.has(operationId) ? { channel: "web" } : undefined,
       approvalDescriptor: (toolCallId) =>
         this.#actionDescriptors.get(toolCallId),
       // An app's `repairInterruptedToolPart` decides, as in Think; its
@@ -1297,7 +1314,10 @@ export class Think<
           await this.#stepEnded(ended, message);
         },
         onChunk: ({ chunk, operationId }) => {
-          this.#streamed.add(operationId);
+          // The reply's `start` goes out when the model call starts, ahead
+          // of anything the model streams: a call that fails after it has
+          // still streamed nothing (its failure's stage is the turn's).
+          if (chunk.type !== "start") this.#streamed.add(operationId);
           // It sends: a tab that connects now is offered the stream, not
           // told it is recovering.
           this.#recoveryAttempts.add(operationId);
@@ -1368,13 +1388,6 @@ export class Think<
           this.#toolCalls.delete(end.operationId);
           const clearsAtStart = this.#clearsAtStart.get(end.operationId);
           this.#clearsAtStart.delete(end.operationId);
-          // A turn's end is a safe boundary: a view grown past its budget
-          // re-windows here, as Think's does after a chat request. After the
-          // turn's own bookkeeping, and best-effort: a read that fails leaves
-          // the view as it is, and the turn still reports.
-          await this.#transcript.refreshIfNeeded().catch((error: unknown) => {
-            console.warn("[Think] Could not re-window the transcript", error);
-          });
           // A clear that ran, or runs, while the turn was open.
           const clearedUnder =
             this.#clearing > 0 ||
@@ -1565,6 +1578,16 @@ export class Think<
         return frame && this.#recoveryAttempts.has(String(frame.id))
           ? null
           : frame;
+      },
+      // What a tab is sent is this agent's view of the chat, as on Think:
+      // the messages it holds in memory, bounded by `hydrationByteBudget`.
+      // Re-read first when something other than a turn wrote.
+      transcript: async (reread) => {
+        // As Think sends `this.messages`: the view as it stands, which
+        // holds what this lifetime appended until its next re-window. A
+        // connect does not re-window it; a write outside a turn is read.
+        if (reread) await this.#transcript.sync();
+        return this.#transcript.messages;
       },
       webSockets: {
         getConnections: () => this.getConnections(),
@@ -2273,12 +2296,14 @@ export class Think<
     try {
       const handle = await this.#rootHandle();
       if ((await handle.internal_config(CHAT_REQUEST_CONTEXT_KEY)) === null) {
-        await handle.internal_setConfig(
-          CHAT_REQUEST_CONTEXT_KEY,
-          storableRequestContext(
-            requestContextFromLegacy(lastClientTools, lastBody)
-          )
-        );
+        const context = requestContextFromLegacy(lastClientTools, lastBody);
+        const storable = storableRequestContext(context);
+        await handle.internal_setConfig(CHAT_REQUEST_CONTEXT_KEY, storable);
+        // Too large to store: this isolate still runs with it, as Think
+        // keeps what it read in memory.
+        if (storable === null && context !== null) {
+          this.harness.keepRequestContext(this.harness.session().id, context);
+        }
       }
     } finally {
       this.#config.delete("lastClientTools");
@@ -3633,10 +3658,17 @@ export class Think<
     // A continuation has a stable id per execution, so a replayed report
     // never starts a second one.
     const continueOnce = async () => {
-      const go = () =>
-        this.harness
-          .session()
-          .continue({ operationId: `decision-continue:${executionId}` });
+      const go = async () => {
+        // As on Think: the continuation starts through a queue item with
+        // one id. An approval that arrives before the item has run
+        // replaces it, so one model call reads both outcomes; one that
+        // arrives while its continuation runs queues the next.
+        await this.queue(
+          DECISION_CONTINUATION_CALLBACK,
+          { executionId },
+          { id: DECISION_CONTINUATION_QUEUE_ID }
+        );
+      };
       if (this.#heldContinuations) this.#heldContinuations.push(go);
       else await go();
     };
@@ -3645,11 +3677,6 @@ export class Think<
     // outcome is then recorded in place and nothing is continued, as on
     // Think (the model reads it with the transcript at its next turn).
     let movedOn = false;
-    // Whether the reply, with the outcome in place, already ends in the
-    // model's answer: as on Think, it is then not continued (a later step
-    // answered other tools and wrote the answer); the next turn reads the
-    // outcome.
-    let answered = false;
     for (let at = messages.length - 1; at >= 0 && !written; at--) {
       const message = messages[at];
       const toolCallId = executionToolCallIn(message, executionId, true);
@@ -3674,16 +3701,13 @@ export class Think<
         : withoutTrailingStepStart(
             dropGenerationAfterToolCall(withOutcome, toolCallId)
           );
-      // Decided on the reply as it will be stored, and before the receipt:
-      // a report a reset replays after the write makes the same choice.
-      answered =
-        !repaused &&
-        !movedOn &&
-        transcriptEndsInAnswer([{ role: message.role, parts }]);
+      // Decided before the receipt: a report a reset replays after the
+      // write makes the same choice. As think@0.24.0: the reply continues
+      // after each approval, whatever it already ends in (a later step may
+      // have parked another call and said so).
       await receipt?.keep({
         messageId: message.id,
-        continues:
-          !repaused && verdict.autoContinue !== false && !movedOn && !answered
+        continues: !repaused && verdict.autoContinue !== false && !movedOn
       });
       await handle.updateMessage({ ...message, parts } as never);
       written = true;
@@ -3744,18 +3768,6 @@ export class Think<
       ).call(this, "chat:continuation:dropped", {
         requestId: null,
         reason: "moved_on"
-      });
-      return;
-    }
-    if (answered) {
-      (
-        this._emit as unknown as (
-          type: string,
-          payload: Record<string, unknown>
-        ) => void
-      ).call(this, "chat:continuation:dropped", {
-        requestId: null,
-        reason: "answered"
       });
       return;
     }
@@ -5146,10 +5158,22 @@ export class Think<
         wake = resolve;
         this.#stableWaiters.push(resolve);
       });
+      // A wait on an open operation ends with this round.
+      const round = new AbortController();
       try {
-        if ((await session.pending()).length === 0) {
+        const [open] = await session.pending();
+        // A decision's continuation still queued is work to come.
+        const owed =
+          open === undefined &&
+          (await this.getQueue(DECISION_CONTINUATION_QUEUE_ID)) !== undefined;
+        if (open === undefined && !owed) {
           await this.#refresh();
           if (!this.hasPendingInteraction()) return true;
+        } else if (open !== undefined) {
+          // A run's end is told before its operation has settled, and
+          // nothing is told after: the oldest open operation settling
+          // wakes this round too, so it looks again.
+          session.wait(open.operationId, round.signal).then(wake, wake);
         }
         if (deadline === null) {
           await ended;
@@ -5167,6 +5191,7 @@ export class Think<
         clearTimeout(timer);
         if (timedOut) return false;
       } finally {
+        round.abort();
         const index = this.#stableWaiters.indexOf(wake);
         if (index !== -1) this.#stableWaiters.splice(index, 1);
       }
@@ -5891,6 +5916,8 @@ export class Think<
   /** What the latest stop does to a turn it cuts off before it starts. */
   #lastStop: "stopped" | "cleared" = "stopped";
   #stopEveryTurn(kind: "stopped" | "cleared"): void {
+    // A decision's continuation still queued is stopped with the rest.
+    void this.dequeue(DECISION_CONTINUATION_QUEUE_ID).catch(() => {});
     this.#stops++;
     this.#lastStop = kind;
     const stopping =
@@ -5925,7 +5952,33 @@ export class Think<
   }
 
   async cancelAllChats(): Promise<void> {
+    // A decision's continuation still queued is stopped with the rest.
+    await this.dequeue(DECISION_CONTINUATION_QUEUE_ID);
     await this.harness.session().abort();
+  }
+
+  /**
+   * Start the continuation a decision asked for: the reply goes on with
+   * the outcomes the transcript holds by now.
+   * @internal Queue callback.
+   */
+  async _cfRunConnectionlessContinuation(payload?: {
+    executionId?: string;
+  }): Promise<void> {
+    try {
+      // One already waiting to start reads the same outcomes.
+      const waiting = (await this.harness.session().pending()).some(
+        (operation) =>
+          operation.status === "queued" &&
+          operation.operationId.startsWith(DECISION_CONTINUE_PREFIX)
+      );
+      if (waiting) return;
+      await this.harness.session().continue({
+        operationId: `${DECISION_CONTINUE_PREFIX}${payload?.executionId ?? crypto.randomUUID()}`
+      });
+    } finally {
+      this.#wakeStableWaiters();
+    }
   }
 
   // ── Left over from Think's previous engine ────────────────────────
@@ -6207,7 +6260,11 @@ export class Think<
       // A browser's new user message is stamped `web` here, as Think stamps
       // it at intake: the client's own write cannot carry the key, and the
       // harness writes the message when its turn starts.
-      if (web && user) await this.#stamp(user.id, "web");
+      // (Stamped when it was placed; one placed before that existed, a
+      // carried turn's, is stamped here.)
+      if (web && user && channelFromMessages([user]) === undefined) {
+        await this.#stamp(user.id, "web");
+      }
       const messenger =
         channel === undefined && user
           ? this.#messengers?.channelOf(user.id)
@@ -6289,6 +6346,15 @@ export class Think<
     };
     // The first call of an operation says whether it continues a reply.
     if (!this.#continued.has(turn.operationId)) {
+      // A turn that placed a question re-windows a view grown past its
+      // budget here, where Think does (after it stores the question), so
+      // a warm object holds what Think's holds. Best-effort: a read that
+      // fails leaves the view as it is.
+      if (!continuation) {
+        await this.#transcript.refreshIfNeeded().catch((error: unknown) => {
+          console.warn("[Think] Could not re-window the transcript", error);
+        });
+      }
       this.#recordUnexecutedTools(tools);
       this.#continued.set(turn.operationId, continuation);
       this.#clearsAtStart.set(turn.operationId, this.#clears);
@@ -6477,6 +6543,22 @@ export class Think<
                 })
               )
             ];
+    // As on Think, whose stream has started when `prepareStep` runs: the
+    // reply begins here, and a tab that comes back is offered it.
+    const startWriter = config.messageMetadata ?? this.messageMetadata;
+    const startContinuation = first
+      ? turn.continuation
+      : (this.#ownTurn?.continuation ?? turn.continuation);
+    turn.begin(
+      startWriter && turn.step === 0
+        ? ({ part }) =>
+            startWriter({
+              // SAFETY: the parts are the AI SDK's stream parts.
+              part: part as Parameters<MessageMetadataCallback>[0]["part"],
+              continuation: startContinuation
+            })
+        : undefined
+    );
     const step: StepFields = isMethodOverridden(this, "beforeStep")
       ? (((await this.beforeStep({
           stepNumber: turn.step,
@@ -7208,7 +7290,13 @@ export class Think<
       const stopped = cancelledRequestOf(message);
       if (stopped !== undefined) {
         const status = await this.harness.session().inspect(stopped);
-        if (status?.status === "running") {
+        // A turn waiting out a retry's backoff is not running: the
+        // dispatch ends it, keeps what it streamed and reports its
+        // recovery as stopped by the user, as on Think.
+        const waiting = this.tasks.peek(stopped);
+        const backingOff =
+          waiting?.status === "pending" && waiting.waitReason === "retry";
+        if (status?.status === "running" && !backingOff) {
           await this.harness.session().abort(stopped);
           return;
         }

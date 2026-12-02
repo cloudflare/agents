@@ -61,6 +61,7 @@ import {
   chatClientView,
   messageIdsOf,
   STOPPED_METADATA,
+  continueRequestsOf,
   type ChatHost,
   type ChatModelCall,
   type ChatTurnInput,
@@ -377,6 +378,12 @@ type SessionBuild = {
 
 /** The operation a session is running in this isolate. */
 type LiveRun = {
+  /** The server tool calls this attempt started running. */
+  started?: Set<string>;
+  /** The tab the operation runs for, once it was read from its run. */
+  origin?: { readonly tab: string | undefined };
+  /** The messages placing this operation stored (its question). */
+  placed?: Set<string>;
   /**
    * Answered calls this attempt did not start, because `beforeTurn` failed
    * ahead of them: kept as they are, not reported as interrupted.
@@ -1871,6 +1878,23 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             (record): record is TaskRecord =>
               record !== undefined && !TERMINAL.includes(record.status)
           );
+    // A stop of everything also drops the continuation a tab's answer
+    // asked for (while its reply streams, or for a batch a sibling has yet
+    // to answer, with no turn running), as the shared dispatch's stop of
+    // every turn does: it is told, and does not start.
+    if (operationId === undefined) {
+      const wanted = continueRequestsOf({
+        streams: this.#streams,
+        kv: this.lifecycle.storage.kv
+      });
+      if (wanted.size > 0) {
+        wanted.clear();
+        this.#chatHostDeps?.emit?.("chat:continuation:dropped", {
+          requestId: null,
+          reason: "stopped"
+        });
+      }
+    }
     if (targets.length === 0) return false;
     // Held while the cancelled runs finish, so the next operation starts
     // after the partial answer of the one before it is in the transcript.
@@ -1886,25 +1910,35 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               : "aborted"
             : reason.slice(0, MAX_ABORT_REASON)
         );
+        // A tool answer's continuation stopped before it started is told
+        // as dropped, as the shared dispatch's stop tells it.
+        if (
+          isQueued(record) &&
+          record.idempotencyKey?.startsWith("continue:")
+        ) {
+          this.#chatHostDeps?.emit?.("chat:continuation:dropped", {
+            requestId: this.#operationOf(record.runId)[1],
+            reason: "stopped"
+          });
+        }
       }
       // Stop means stop: the continuation a tool answer asked for while a
       // stopped reply streamed waits behind it, and does not run. The lane
       // is held, so it has not started.
-      const stopped = new Set(
-        targets.map(
-          (record) => `continue:${this.#operationOf(record.runId)[1]}`
-        )
-      );
+      // So does one an answer queued behind a running turn that was
+      // stopped (an answer that arrived while a continuation ran).
+      const cutOff = targets.some((record) => !isQueued(record));
       for (const queued of this.#tasks.peekList({
         definition: DEFINITIONS,
         lane,
         status: ["pending"]
       })) {
-        if (
-          queued.idempotencyKey !== undefined &&
-          stopped.has(queued.idempotencyKey)
-        ) {
+        if (cutOff && queued.idempotencyKey?.startsWith("continue:")) {
           await this.#tasks.cancel(queued.runId, "withdrawn");
+          this.#chatHostDeps?.emit?.("chat:continuation:dropped", {
+            requestId: this.#operationOf(queued.runId)[1],
+            reason: "stopped"
+          });
         }
       }
     } finally {
@@ -1938,12 +1972,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     if (this.insideOperation(session) === undefined) return undefined;
     const runId = runningChatTurn();
     if (runId === undefined) return undefined;
-    const origin = (
-      this.#tasks.peek(runId)?.metadata?.chat as
-        | { origin?: unknown }
-        | undefined
-    )?.origin;
-    return typeof origin === "string" ? origin : undefined;
+    // Read once per operation: a run's origin does not change, and every
+    // tool call and hook of the turn asks for it.
+    const live = this.#live.get(session);
+    if (!live) return originIn(this.#tasks.peek(runId));
+    if (live.origin === undefined) {
+      live.origin = { tab: originIn(this.#tasks.peek(runId)) };
+    }
+    return live.origin.tab;
+  }
+
+  /** @internal The tab the shared dispatch started an operation for. */
+  originOfOperation(
+    session: ThinkSessionId,
+    operationId: string
+  ): string | undefined {
+    return originIn(this.#recordFor(session, operationId));
   }
 
   /** @internal Wait for an operation to settle. */
@@ -2068,7 +2112,39 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const read = this.#contextRead;
     this.#contextRead = undefined;
     if (read?.runId === runId) return read.context;
-    return this.#handle(session).internal_config(CHAT_REQUEST_CONTEXT_KEY);
+    return this.#storedRequestContext(session);
+  }
+
+  /**
+   * The chat's request context: the stored one, else one this isolate was
+   * handed that is too large to store.
+   */
+  async #storedRequestContext(session: ThinkSessionId): Promise<string | null> {
+    return (
+      (await this.#handle(session).internal_config(CHAT_REQUEST_CONTEXT_KEY)) ??
+      this.#unstoredContexts.get(session) ??
+      null
+    );
+  }
+
+  /** Request contexts over the row budget, for this isolate only. */
+  readonly #unstoredContexts = new Map<ThinkSessionId, string>();
+  /** The client tools such a context declares, for the session's builds. */
+  readonly #unstoredTools = new Map<ThinkSessionId, string>();
+
+  /** Whether `context` is the one this isolate holds unstored. */
+  #unstored(session: ThinkSessionId, context: string | null): boolean {
+    return context !== null && this.#unstoredContexts.get(session) === context;
+  }
+
+  /**
+   * @internal Keep a request context that is too large to store, for this
+   * isolate: a turn the server starts here still runs with its client tools
+   * and body, as Think keeps a context it read from an earlier release.
+   * A stored context, once there is one, is read first.
+   */
+  keepRequestContext(session: ThinkSessionId, context: string): void {
+    this.#unstoredContexts.set(session, context);
   }
 
   /** The context a run's placement just read, for that run's body. */
@@ -2279,9 +2355,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     runId?: string
   ): Promise<void> {
     const handle = this.#handle(session);
+    const given = tools;
+    let context: string | null = null;
     if (tools === undefined) {
       if (this.#chatHostDeps === undefined) return;
-      const context = await handle.internal_config(CHAT_REQUEST_CONTEXT_KEY);
+      context = await this.#storedRequestContext(session);
       if (runId !== undefined) this.#contextRead = { runId, context };
       tools = context
         ? (JSON.parse(context) as { readonly clientTools?: unknown })
@@ -2289,6 +2367,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         : undefined;
     }
     if (!Array.isArray(tools)) return;
+    // From a context this isolate holds unstored: not written either, so
+    // a restart runs without them, as it runs without that context.
+    if (given === undefined && this.#unstored(session, context)) {
+      this.#unstoredTools.set(session, JSON.stringify(tools));
+      return;
+    }
+    // A newer declaration (a tab's request, or a stored context) ends it.
+    this.#unstoredContexts.delete(session);
+    this.#unstoredTools.delete(session);
     const declared = JSON.stringify(tools);
     const kept = await handle.internal_config(CLIENT_TOOLS_KEY);
     if ((kept ?? "[]") !== declared) {
@@ -2386,6 +2473,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * context does.
    */
   async forgetClientTools(session: ThinkSessionId): Promise<void> {
+    this.#unstoredContexts.delete(session);
+    this.#unstoredTools.delete(session);
     await this.#handle(session).internal_setConfig(CLIENT_TOOLS_KEY, "[]");
   }
 
@@ -3088,6 +3177,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // its turn's end, with the others.
         transcriptToOrigin: true,
         notContinuedMessage: TURN_NOT_CONTINUED,
+        // The host's window of the chat, when it has one: the turn reads
+        // and sends its tabs that, not the whole chat.
+        ...(this.#options.hydrationByteBudget && {
+          hydrationByteBudget: this.#options.hydrationByteBudget()
+        }),
         recovery: {
           ...recovery?.chatRecovery,
           // Recoveries without progress, as the turn definition counts
@@ -3206,6 +3300,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           if (live.unrun?.has((part as ToolCallPart).toolCallId)) {
             return part as InterruptedToolPart;
           }
+          // A stop, not an interruption: an approved call this attempt
+          // never started stays approved, so a tab's later result for it
+          // still lands and continues, as on Think.
+          if (
+            run.signal.aborted &&
+            (part as { state?: unknown }).state === "approval-responded" &&
+            !live.started?.has((part as ToolCallPart).toolCallId)
+          ) {
+            return part as InterruptedToolPart;
+          }
           const name = toolNameOf(part as ToolCallPart);
           const tool = toolOf(tools, built.overrides, part as ToolCallPart);
           // A call whose input was still streaming was never made: the
@@ -3269,12 +3373,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // a stored message, even one off the active path, by reusing its
           // id: those are dropped.
           // A tab's reconciled list may also bring replies the transcript
-          // lacks, before the question it ends in.
-          const allowed = (message: UIMessage, index: number) =>
+          // lacks: before the question it ends in, or after it (Think
+          // stores a reply the tab sends after its question and answers
+          // from there; turning the list away lost the question).
+          const allowed = (message: UIMessage) =>
             message.role === "user" ||
-            (stored.reconciled === true &&
-              message.role === "assistant" &&
-              index < messages.length - 1);
+            (stored.reconciled === true && message.role === "assistant");
           if (!messages.every(allowed)) {
             unanswered = "client_role";
             break;
@@ -3309,10 +3413,28 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           });
           break;
         }
+        // What the host stamps on the operation's user messages goes in
+        // with them: one write, before the turn reads its window.
+        const stamp = this.#options.questionMetadata?.(operationId);
+        const reserved = new Set(this.#options.reservedMetadataKeys ?? []);
+        const stamped = (message: UIMessage): UIMessage => {
+          if (stamp === undefined || message.role !== "user") return message;
+          // A client cannot set a reserved key: only the stamp's is kept.
+          const own = Object.fromEntries(
+            Object.entries(
+              (message.metadata as Record<string, unknown> | undefined) ?? {}
+            ).filter(([key]) => !reserved.has(key))
+          );
+          return { ...message, metadata: { ...own, ...stamp } };
+        };
         await this.#commit(run, session, undefined, (put) => {
           let parentId: string | undefined;
-          for (const message of messages) {
-            put(message, { parentId, source });
+          for (const sent of messages) {
+            const message = stamped(sent);
+            put(message, {
+              parentId,
+              source: message === sent ? source : "server"
+            });
             parentId = message.id;
             placed.push(message);
           }
@@ -3519,6 +3641,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
     }
 
+    live.placed = new Set(placed.map((message) => message.id));
     for (const message of placed) {
       this.#events.emit(session, { type: "message", message, operationId });
     }
@@ -3658,6 +3781,26 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // in tool calls: the answer is owed by a call that follows.
     let outputOwed = false;
     let started = false;
+    // The reply begins when the host says its configuration is done and
+    // the model call starts (the harness-backed Think says so between its
+    // `beforeTurn` and `beforeStep`, where Think's own stream has
+    // started): its `start` goes out then, ahead of the call's first
+    // chunk, so a tab that comes back is offered the reply from that
+    // moment, as on Think.
+    let begun: { readonly metadata: unknown } | undefined;
+    let onBegun: (() => void) | undefined;
+    const begin = (writer: unknown) => {
+      if (started || begun) return;
+      begun = {
+        metadata: this.#replyMetadata(turn, reply, { type: "start" }, writer)
+      };
+      onBegun?.();
+    };
+    const startAhead = (): UIMessageChunk => ({
+      type: "start",
+      messageId,
+      ...(begun?.metadata !== undefined && { messageMetadata: begun.metadata })
+    });
     let finish: UIMessageChunk = { type: "finish" };
     const stop = new AbortController();
     const signal = AbortSignal.any([call.signal, stop.signal]);
@@ -3699,7 +3842,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         if (action._tag === "call-model") {
           const chunks: UIMessageChunk[] = [];
           const stall = new AbortController();
-          const model = await this.#modelCall(
+          const calling = this.#modelCall(
             call,
             turn,
             reply ? [...before, reply] : before,
@@ -3708,9 +3851,32 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             steps,
             AbortSignal.any([signal, stall.signal]),
             call.signal,
-            ahead
+            ahead,
+            begin,
+            () => begun !== undefined
           ).catch(unprepared);
           ahead = undefined;
+          if (!started) {
+            if (!begun) {
+              await Promise.race([
+                new Promise<void>((resolve) => {
+                  onBegun = resolve;
+                }),
+                calling.then(
+                  () => {},
+                  () => {}
+                )
+              ]);
+              onBegun = undefined;
+            }
+            if (begun && !signal.aborted) {
+              const start = startAhead();
+              started = true;
+              chunks.push(start);
+              yield start;
+            }
+          }
+          const model = await calling;
           // The reply's parts as they stand before this call's chunks.
           const held = [...(reply?.parts ?? [])];
           // An error the model streamed in band, if it sent one.
@@ -3916,7 +4082,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               [...before, reply],
               reply,
               steps,
-              call.signal
+              call.signal,
+              undefined,
+              begin
             )
               .catch((error: unknown) => {
                 // The answered calls never started: the failed turn keeps
@@ -3930,6 +4098,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // model call, with their results, as every later call asks.
             if (prepared.config.messages === undefined) {
               ahead = { config: prepared.config, prepared: prepared.prepared };
+            }
+            if (begun && !signal.aborted) {
+              started = true;
+              yield startAhead();
             }
           }
           const tooled = this.#runTools(
@@ -4063,7 +4235,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     existing: UIMessage | undefined,
     step: number,
     stopSignal: AbortSignal,
-    ahead?: PreparedAhead
+    ahead?: PreparedAhead,
+    /** The hook context's `begin`: the host says the model call starts. */
+    begin?: (writer: unknown) => void
   ) {
     const { session, operationId, built } = turn;
     const { tools } = built;
@@ -4139,6 +4313,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // A copy: a hook that edits it does not change what is offered.
         toolSet: { ...tools },
         signal: stopSignal,
+        begin: (writer) => begin?.(writer),
         // The request body is read from the run's input, where it is kept
         // once, not copied into the placement.
         ...(body !== undefined && { body })
@@ -4155,6 +4330,38 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       convert,
       config
     };
+  }
+
+  /**
+   * A stream part's metadata for the reply: the host's writer's, and on
+   * `start` the participant who started the turn (who runs its client
+   * tools). A reply this call continues keeps the keys it has: a `start`
+   * only adds new ones (as Think stamps a recovery continuation).
+   */
+  #replyMetadata(
+    turn: TurnContext,
+    existing: UIMessage | undefined,
+    part: { readonly type: string },
+    writer: unknown
+  ): Record<string, unknown> | undefined {
+    const owner = turn.placed.owner;
+    const own =
+      part.type === "start" && owner !== undefined ? { owner } : undefined;
+    // SAFETY: the writer is the turn config's `messageMetadata`.
+    let host = (
+      writer as
+        | ((options: {
+            readonly part: { readonly type: string };
+          }) => Record<string, unknown> | undefined)
+        | undefined
+    )?.({ part });
+    const kept = existing?.metadata;
+    if (host && part.type === "start" && kept && typeof kept === "object") {
+      host = Object.fromEntries(
+        Object.entries(host).filter(([key]) => !Object.hasOwn(kept, key))
+      );
+    }
+    return host === undefined ? own : { ...host, ...own };
   }
 
   /**
@@ -4175,7 +4382,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
      */
     stopSignal: AbortSignal,
     /** `beforeTurn`'s answer, when it ran ahead of this call. */
-    ahead?: PreparedAhead
+    ahead?: PreparedAhead,
+    /** The hook context's `begin`. */
+    begin?: (writer: unknown) => void,
+    /** Whether the reply's `start` went out ahead of this call's own. */
+    startSent?: () => boolean
   ): Promise<{
     readonly stream: AsyncIterable<UIMessageChunk>;
     /**
@@ -4190,7 +4401,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     /** The call's parsed structured output, when `output` asked for one. */
     readonly output?: () => Promise<unknown>;
   }> {
-    const { session, operationId, built, placed } = turn;
+    const { session, operationId, built } = turn;
     const { tools } = built;
     const prepared = await this.#prepareCall(
       call,
@@ -4199,7 +4410,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       existing,
       step,
       stopSignal,
-      ahead
+      ahead,
+      begin
     );
     const {
       context,
@@ -4288,27 +4500,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         modelError ??= error;
       }
     });
-    const owner = placed.owner;
     // The result's own method, which AI SDK 6 and 7 both have.
     const stream = result.toUIMessageStream({
       originalMessages: [] as UIMessage[],
       generateMessageId: () => messageId,
 
       // The participant who started the turn runs its client tools.
-      messageMetadata: ({ part }) => {
-        const own =
-          part.type === "start" && owner !== undefined ? { owner } : undefined;
-        let host = config.messageMetadata?.({ part });
-        // A reply this call continues keeps the keys it has: a `start` only
-        // adds new ones (as Think stamps a recovery continuation).
-        const kept = existing?.metadata;
-        if (host && part.type === "start" && kept && typeof kept === "object") {
-          host = Object.fromEntries(
-            Object.entries(host).filter(([key]) => !Object.hasOwn(kept, key))
-          );
-        }
-        return host === undefined ? own : { ...host, ...own };
-      }
+      messageMetadata: ({ part }) =>
+        // The start that went out ahead carried it: not asked twice.
+        part.type === "start" && startSent?.()
+          ? undefined
+          : this.#replyMetadata(turn, existing, part, config.messageMetadata)
     });
     return {
       hideReasoning: config.sendReasoning === false,
@@ -4744,6 +4946,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     let left = toRun.length;
     const all = Promise.all(
       toRun.map(async (part) => {
+        (turn.live.started ??= new Set()).add(part.toolCallId);
         const toolName = toolNameOf(part);
         const tool = offeredTo(toolOf(tools, built.overrides, part));
         const { toolCallId } = part;
@@ -5044,7 +5247,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     session: ThinkSessionId,
     runId: string,
     reason: string,
-    live?: LiveRun
+    live?: LiveRun,
+    /**
+     * A stop, with the calls the stopped attempt started: an approved call
+     * it never started stays approved (a tab's later result still lands and
+     * continues, as on Think); only a reset reports a call as interrupted.
+     */
+    stopped?: { readonly started: ReadonlySet<string> }
   ): Promise<UIMessage | undefined> {
     const handle = this.#handle(session);
     const stored = async (id: string | null | undefined) => {
@@ -5129,7 +5338,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
     };
     // As the chat host stores a reply: the host's policy for what is kept.
-    const settled = message && settleOpenCalls(message, reason, live?.unrun);
+    const unrun = new Set(live?.unrun);
+    if (stopped && message) {
+      for (const part of lastStep(message)) {
+        if (
+          isToolCallPart(part) &&
+          part.state === "approval-responded" &&
+          !stopped.started.has(part.toolCallId)
+        ) {
+          unrun.add(part.toolCallId);
+        }
+      }
+    }
+    const settled = message && settleOpenCalls(message, reason, unrun);
     const storedReply = this.#options.hooks?.storedReply;
     const keep = settled && storedReply ? storedReply(settled) : settled;
     if (!keep || !hasContent(keep)) {
@@ -5194,7 +5415,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         record.runId,
         result.status === "unanswered"
           ? (result.reason ?? "unanswered")
-          : "unanswered"
+          : "unanswered",
+        undefined,
+        record.status === "aborted" && live?.operationId === operationId
+          ? { started: live.started ?? new Set() }
+          : undefined
       );
       // A cancelled run has no result to carry the reply it left: its
       // inspection reads it from here.
@@ -5409,6 +5634,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           if (this.#takeOwn(session, change.message.id)) return;
           // A message changed outside a turn: what earlier requests sent.
           if (change.type === "update") this.#rewrote(session, "edit");
+          // The running turn's own question or reply: the chat turn stores
+          // them through the session, and its own lists carry them to the
+          // tabs, once.
+          // Only for a host on the shared chat dispatch: with none, a
+          // listener (a channel) hears of the reply from this event alone.
+          const live = this.#live.get(session);
+          if (
+            this.#chatHostDeps !== undefined &&
+            live &&
+            (live.placed?.has(change.message.id) ||
+              live.reply?.id === change.message.id)
+          ) {
+            return;
+          }
           this.#events.emit(session, {
             type: "message",
             message: asUIMessage(change.message)
@@ -5586,7 +5825,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const { tools, system, remind, allSections } =
       await this.#extensions.build(session);
     const declared =
-      await this.#handle(session).internal_config(CLIENT_TOOLS_KEY);
+      this.#unstoredTools.get(session) ??
+      (await this.#handle(session).internal_config(CLIENT_TOOLS_KEY));
     // A client's declaration that is not a list declares nothing.
     const parsed: unknown = declared === null ? [] : JSON.parse(declared);
     // SAFETY: the list a client declared, as `enqueue` stored it; before
@@ -6151,6 +6391,13 @@ const OWN_REASONS: ReadonlySet<string> = new Set([
  */
 function failureReason(message: string): string {
   return OWN_REASONS.has(message) ? `Model call failed: ${message}` : message;
+}
+
+/** The tab the shared dispatch started a run for (`chat.origin`). */
+function originIn(record: TaskRecord | undefined): string | undefined {
+  const origin = (record?.metadata?.chat as { origin?: unknown } | undefined)
+    ?.origin;
+  return typeof origin === "string" ? origin : undefined;
 }
 
 /**
