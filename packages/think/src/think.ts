@@ -90,7 +90,6 @@ import {
   type ThinkTurnConfig,
   type ThinkTurnContext
 } from "agents/harness/think";
-import { type WebSocketHandlers } from "agents/websockets";
 import {
   convertToModelMessages,
   getToolName,
@@ -1052,7 +1051,9 @@ export class Think<
   }
   /** TEMPORARY (the import): the recovered replies think@0.24.0 kept. */
   readonly #releasedReplies: ReleasedReplies;
-  readonly #handlers: WebSocketHandlers[] = [];
+  readonly #handlers: Parameters<
+    ConstructorParameters<typeof ThinkChat>[0]["webSockets"]["use"]
+  >[0][] = [];
 
   /** The conversation, configured by {@link configureSession}. */
   session!: ThinkSession;
@@ -7986,13 +7987,16 @@ export class Think<
       if (this._cf_requestTargetsSubAgent(ctx.request)) {
         return onConnect(connection, ctx);
       }
+      // The session's open operations, read once for this connect: the
+      // chat's connect and the resume offer below both ask.
+      const open = await this.harness.session().pending();
       for (const handlers of this.#handlers) {
-        await handlers.onConnect?.(connection, ctx);
+        await handlers.onConnect?.(connection, ctx, open);
       }
       // A turn streams or waits to: the tab is offered its stream through
       // the shared dispatch, the one resume path (H2c), as AIChatAgent's is.
       const session = this.harness.session().id;
-      if ((await this.harness.session().pending()).length > 0) {
+      if (open.length > 0) {
         await resumeChat(
           this.harness.chatDeps(session, this.#chatHostDeps()),
           { ...this.harness.chatLane(session), arrival: this.#arrival() },
