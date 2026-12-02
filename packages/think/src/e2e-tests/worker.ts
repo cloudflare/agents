@@ -24,6 +24,7 @@ import {
   type MessengerEvent,
   type ThinkMessengers
 } from "../messengers";
+import { sendMessengerReply } from "../messengers/reply-task";
 import { RpcTarget } from "cloudflare:workers";
 import type { WorkflowEvent } from "cloudflare:workers";
 import { tool } from "ai";
@@ -2307,7 +2308,7 @@ export class ThinkMessengerRecoveryE2EAgent extends Think<Env> {
     // restart).
     let recorded!: () => void;
     const stageKept = new Promise<void>((resolve) => (recorded = resolve));
-    void this._sendMessengerReply(id, {
+    void sendMessengerReply(this.tasks, id, {
       payload: { event, thread },
       answer: async (record) => {
         if (stage === "streaming") record("streaming");

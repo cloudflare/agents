@@ -105,7 +105,7 @@ export class ThinkProgressChild extends Think {
    */
   async leaveReleasedOpenRunForTest(
     runId: string,
-    as: "task" | "fiber" | "legacy-fiber" = "task"
+    as: "task" | "fiber" | "legacy-fiber" | "orphan" = "task"
   ): Promise<void> {
     const sql = this.ctx.storage.sql;
     sql.exec(`
@@ -136,6 +136,12 @@ export class ThinkProgressChild extends Think {
       role: "user",
       parts: [{ type: "text", text: "work a release started" }]
     });
+    if (as === "orphan") {
+      // The row alone: its turn's run is gone, so nothing can carry it on.
+      await this.ctx.storage.sync();
+      this.ctx.abort("test: the upgrade");
+      return;
+    }
     if (as === "legacy-fiber") {
       // As think@0.24.0 left a sub-agent's turn: a row in the fiber table
       // of that release, which this version's start carries forward. The

@@ -40,12 +40,30 @@ type ActionsStub = {
   idleForTest(): Promise<boolean>;
   cancelAllChats(): Promise<void>;
   abortAllRequests(): Promise<void>;
+  approveThenStopForTest(executionId: string): Promise<unknown>;
   rejectExecution(
     executionId: string,
     reason?: string,
     options?: { autoContinue?: boolean }
   ): Promise<unknown>;
 };
+
+/** The reasoning parts stored after a tool call, in its message. */
+async function reasoningAfterCall(
+  think: ActionsStub,
+  toolCallId: string
+): Promise<string[]> {
+  for (const message of await think.messagesForTest()) {
+    const index = message.parts.findIndex(
+      (part) => "toolCallId" in part && part.toolCallId === toolCallId
+    );
+    if (index === -1) continue;
+    return message.parts
+      .slice(index + 1)
+      .flatMap((part) => (part.type === "reasoning" ? [part.text] : []));
+  }
+  return [];
+}
 
 async function agent(name = crypto.randomUUID()): Promise<ActionsStub> {
   return (await getAgentByName(
@@ -298,6 +316,187 @@ describe("Think: actions that need a human, through its turns", () => {
       { type: "receipt", amount: 5 }
     ]);
     expect(await think.attachmentsForTest("another-turn")).toEqual([]);
+  });
+
+  it("continues once for a tab's tool result that asks to, beside a rejection that did not", async () => {
+    const name = crypto.randomUUID();
+    const think = await agent(name);
+    // Model calls are counted per isolate: count from here.
+    const before = await think.modelCallsForTest();
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-actions-agent/${name}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    const done: Array<{ id?: string; continuation?: boolean }> = [];
+    ws.addEventListener("message", (event: MessageEvent) => {
+      const frame = JSON.parse(String(event.data)) as {
+        type?: string;
+        id?: string;
+        done?: boolean;
+        continuation?: boolean;
+      };
+      if (frame.type === "cf_agent_use_chat_response" && frame.done) {
+        done.push(frame);
+      }
+    });
+    try {
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: "req-both",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "u-both",
+                  role: "user",
+                  parts: [
+                    { type: "text", text: "pause and charge 5 and ask the tab" }
+                  ]
+                }
+              ],
+              clientTools: [
+                { name: "client_action", description: "The tab's own" }
+              ]
+            })
+          }
+        })
+      );
+      await vi.waitFor(
+        async () => {
+          // The reply ends on both calls: one parked, one the tab answers.
+          expect(done.some((frame) => frame.id === "req-both")).toBe(true);
+          expect(await think.pendingApprovals()).toHaveLength(1);
+        },
+        { timeout: 5000, interval: 20 }
+      );
+      const [pending] = await think.pendingApprovals();
+      await think.rejectExecution(pending.executionId, "not this one", {
+        autoContinue: false
+      });
+      expect(await think.modelCallsForTest()).toBe(before + 1);
+
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_tool_result",
+          toolCallId: "client-1",
+          toolName: "client_action",
+          output: "done",
+          autoContinue: true
+        })
+      );
+      await vi.waitFor(
+        async () => {
+          expect(done.some((frame) => frame.continuation)).toBe(true);
+          expect(await think.idleForTest()).toBe(true);
+        },
+        { timeout: 5000, interval: 20 }
+      );
+      expect(await think.modelCallsForTest()).toBe(before + 2);
+      expect(done.filter((frame) => frame.continuation)).toHaveLength(1);
+      const parts = (await think.messagesForTest()).flatMap(
+        (message) => message.parts
+      ) as Array<Record<string, unknown>>;
+      expect(
+        parts.find((part) => part.toolCallId === "call-1")?.output
+      ).toMatchObject({ status: "rejected" });
+      expect(parts.find((part) => part.toolCallId === "client-1")?.output).toBe(
+        "done"
+      );
+      expect(await think.charged()).toBe(0);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it("answers with both outcomes once two calls parked by one reply are approved", async () => {
+    const think = await agent();
+    await think.say("pause twice");
+    // Model calls are counted per isolate: count from here.
+    const before = await think.modelCallsForTest();
+    const pending = await think.pendingApprovals();
+    expect(pending).toHaveLength(2);
+    for (const approval of pending) {
+      await think.approveExecution(approval.executionId);
+    }
+    // The reply goes on to an answer the model wrote with both outcomes.
+    await vi.waitFor(
+      async () => {
+        const text = await think.lastText();
+        expect(text).toContain('{"charged":5}');
+        expect(text).toContain('{"charged":7}');
+        expect(await think.idleForTest()).toBe(true);
+      },
+      { timeout: 5000, interval: 20 }
+    );
+    expect(await think.pendingApprovals()).toEqual([]);
+    expect(await think.charged()).toBe(2);
+    expect(await think.toolStates()).toEqual([
+      "output-available",
+      "output-available"
+    ]);
+    // One call when the second approval joins the first's continuation,
+    // two when it arrives after that continuation began.
+    const calls = (await think.modelCallsForTest()) - before;
+    expect(calls).toBeGreaterThanOrEqual(1);
+    expect(calls).toBeLessThanOrEqual(2);
+  });
+
+  it("does not continue an approval when every chat is stopped before its continuation runs", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    // Model calls are counted per isolate: count from here.
+    const before = await think.modelCallsForTest();
+    // The approval queues its continuation; the stop lands in the same
+    // event, before that continuation can run.
+    expect(await think.approveThenStopForTest(pending.executionId)).toEqual({
+      charged: 5
+    });
+    await vi.waitFor(async () => expect(await think.idleForTest()).toBe(true), {
+      timeout: 5000,
+      interval: 20
+    });
+    // The action ran and its outcome is kept; the model was not asked again.
+    expect(await think.charged()).toBe(1);
+    expect(await think.toolStates()).toEqual(["output-available"]);
+    expect(await think.toolOutputs()).toEqual([{ charged: 5 }]);
+    expect(await think.modelCallsForTest()).toBe(before);
+    const texts = (await think.messagesForTest()).flatMap((message) =>
+      message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
+    );
+    for (const text of texts) expect(text).not.toContain('"charged":5');
+  });
+
+  it("writes nothing from an approval's continuation once every chat was stopped", async () => {
+    const think = await agent();
+    await think.say("pause and charge 5");
+    const [pending] = await think.pendingApprovals();
+    // The continuation the approval starts waits before its model call.
+    await think.holdModelForTest();
+    const approved = think.approveExecution(pending.executionId);
+    await vi.waitFor(
+      async () => expect(await think.modelEnteredForTest()).toBe(true),
+      { timeout: 5000, interval: 20 }
+    );
+    await think.abortAllRequests();
+    // The held call does not hear the stop: let it go, then settle.
+    await think.releaseModelForTest();
+    expect(await approved).toEqual({ charged: 5 });
+    await vi.waitFor(async () => expect(await think.idleForTest()).toBe(true), {
+      timeout: 5000,
+      interval: 20
+    });
+    expect(await think.toolStates()).toEqual(["output-available"]);
+    expect(await think.charged()).toBe(1);
+    // The stopped continuation wrote no answer to the outcome, in any message.
+    const texts = (await think.messagesForTest()).flatMap((message) =>
+      message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
+    );
+    for (const text of texts) expect(text).not.toContain('"charged":5');
   });
 });
 
@@ -590,6 +789,52 @@ describe("Think: what the model wrote while a durable pause waited (#2054)", () 
       status: "paused"
     });
     expect(await think.charged()).toBe(0);
+  });
+
+  it("keeps what the model wrote before the call and the later step's tool and file, and drops only what it wrote while the call waited", async () => {
+    const think = await agent();
+    await think.say("check first, then pause and charge 5 with a receipt");
+    const [pending] = await think.pendingApprovals();
+    // While the call waits, the reply holds what the model thought and wrote.
+    expect(await reasoningAfterCall(think, "call-1")).toEqual([
+      "Waiting on a human."
+    ]);
+    await think.approveExecution(pending.executionId);
+    await vi.waitFor(
+      async () =>
+        expect(await think.textAfterCallForTest("call-1")).not.toContain(
+          "Once approved, it runs."
+        ),
+      { timeout: 5000, interval: 20 }
+    );
+    const owner = (await think.messagesForTest()).find((message) =>
+      message.parts.some(
+        (part) => "toolCallId" in part && part.toolCallId === "call-1"
+      )
+    );
+    const parts = owner?.parts ?? [];
+    const callAt = parts.findIndex(
+      (part) => "toolCallId" in part && part.toolCallId === "call-1"
+    );
+    expect(
+      parts
+        .slice(0, callAt)
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+    ).toEqual(["Checking first."]);
+    expect(
+      parts
+        .slice(callAt + 1)
+        .some((part) => "toolCallId" in part && part.toolCallId === "receipt-1")
+    ).toBe(true);
+    expect(parts.slice(callAt + 1).some((part) => part.type === "file")).toBe(
+      true
+    );
+    // The reasoning written while the call waited went with the text.
+    expect(await reasoningAfterCall(think, "call-1")).toEqual([]);
+    expect(await think.textAfterCallForTest("call-1")).toContain(
+      "The receipt went out."
+    );
+    expect(await think.toolOutputs()).toContainEqual({ charged: 5 });
   });
 
   it("drops what the model wrote while the call waited, and keeps a later step that answered another tool", async () => {

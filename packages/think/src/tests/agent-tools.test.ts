@@ -801,6 +801,79 @@ describe("Think agent tools", () => {
     await expect(agent.chunksOfRunningRunForTest()).resolves.toBe(3);
   });
 
+  // Public successor of the test below. A stale run in its real form: a
+  // run think@0.24.0 left `running`, met again after a restart.
+  it("closes a parent's tail of a run a release left running, and the run has ended", async () => {
+    const name = `agent-tool-stale-tail-${crypto.randomUUID()}`;
+    type Child = {
+      leaveReleasedOpenRunForTest(runId: string, as: "task"): Promise<void>;
+      tailAgentToolRun(
+        runId: string,
+        options?: { afterSequence?: number }
+      ): Promise<ReadableStream<Uint8Array>>;
+      inspectAgentToolRun(runId: string): Promise<{ status?: string } | null>;
+    };
+    // A reset stub stays broken: each call takes a new one.
+    const child = async () =>
+      (await getAgentByName(env.ThinkProgressChild, name)) as unknown as Child;
+    // Ends the isolate itself, as the deploy does.
+    await (
+      await child()
+    )
+      .leaveReleasedOpenRunForTest("run-tail", "task")
+      .catch(() => {});
+
+    // The parent's tail is not left open: it ends.
+    const reader = (
+      await (await child()).tailAgentToolRun("run-tail", { afterSequence: -1 })
+    ).getReader();
+    for (;;) {
+      const { done } = await reader.read();
+      if (done) break;
+    }
+    // And the run has ended: carried on and finished by the harness-backed
+    // Think; an error on the class, whose seed leaves no stream behind.
+    const ended = await (await child()).inspectAgentToolRun("run-tail");
+    expect(["completed", "error"]).toContain(ended?.status);
+    if (!classThink) expect(ended?.status).toBe("completed");
+  }, 20_000);
+
+  it("closes a parent's tail of a run a release left running with no turn to carry on, and the run ends in an error", async () => {
+    const name = `agent-tool-orphan-tail-${crypto.randomUUID()}`;
+    type Child = {
+      leaveReleasedOpenRunForTest(runId: string, as: "orphan"): Promise<void>;
+      tailAgentToolRun(
+        runId: string,
+        options?: { afterSequence?: number }
+      ): Promise<ReadableStream<Uint8Array>>;
+      inspectAgentToolRun(
+        runId: string
+      ): Promise<{ status?: string; error?: string } | null>;
+    };
+    // A reset stub stays broken: each call takes a new one.
+    const child = async () =>
+      (await getAgentByName(env.ThinkProgressChild, name)) as unknown as Child;
+    await (
+      await child()
+    )
+      .leaveReleasedOpenRunForTest("run-orphan", "orphan")
+      .catch(() => {});
+
+    // The parent's tail is not left open: it ends.
+    const reader = (
+      await (
+        await child()
+      ).tailAgentToolRun("run-orphan", { afterSequence: -1 })
+    ).getReader();
+    for (;;) {
+      const { done } = await reader.read();
+      if (done) break;
+    }
+    // Nothing recovers the run, so it is not left running, nor called done.
+    const ended = await (await child()).inspectAgentToolRun("run-orphan");
+    expect(ended?.status).toBe("error");
+  }, 20_000);
+
   it("settles and closes the tail of a stale run nothing is recovering", async () => {
     const agent = await freshAgent();
     await expect(agent.staleRunForTest("tail")).resolves.toEqual({
@@ -1681,6 +1754,77 @@ describe("Think agent tools", () => {
       expect(forwarded).toContain(full.reply.slice(-8));
     }, 30_000);
 
+    // Public successor of the test below: a tab on the CHILD, connected
+    // after the child's reset and before its recovered reply streams.
+    it("streams a child's recovered reply to the child's own tab under full delivery, and not under terminal", async () => {
+      async function recoveredDeltasOnChildTab(
+        eventDelivery: "full" | "terminal"
+      ): Promise<{ status: string; deltas: number }> {
+        const room = crypto.randomUUID();
+        const runId = crypto.randomUUID();
+        const parent = (await freshParent(room)) as unknown as {
+          followThinkChildThroughResetForTest(
+            eventDelivery: "full" | "terminal",
+            heldRun: string
+          ): Promise<{ status: string }>;
+          childResetForTest(): Promise<void>;
+          releaseChildRecoveredTurnForTest(runId: string): Promise<void>;
+        };
+        const following = parent.followThinkChildThroughResetForTest(
+          eventDelivery,
+          runId
+        );
+        await parent.childResetForTest();
+        // The child's new isolate: its recovered turn is held for this tab.
+        const res = await exports.default.fetch(
+          `http://example.com/agents/think-agent-tool-parent/${room}/sub/think-test-agent/${runId}`,
+          { headers: { Upgrade: "websocket" } }
+        );
+        const ws = res.webSocket as WebSocket;
+        let deltas = 0;
+        const connected = new Promise<void>((resolve) => {
+          ws.addEventListener("message", (e: MessageEvent) => {
+            const frame = JSON.parse(e.data as string) as {
+              type?: string;
+              id?: string;
+              body?: string;
+            };
+            // As useAgentChat does: take the stream the child offers.
+            if (frame.type === "cf_agent_stream_resuming") {
+              ws.send(
+                JSON.stringify({
+                  type: "cf_agent_stream_resume_ack",
+                  id: frame.id
+                })
+              );
+            }
+            if (frame.type === "cf_agent_identity") resolve();
+            if (
+              frame.type === "cf_agent_use_chat_response" &&
+              frame.body?.includes('"text-delta"')
+            ) {
+              deltas++;
+            }
+          });
+        });
+        ws.accept();
+        await connected;
+        await parent.releaseChildRecoveredTurnForTest(runId);
+        const { status } = await following;
+        // Everything sent before this answer has arrived.
+        await socketBarrier(ws);
+        ws.close();
+        return { status, deltas };
+      }
+
+      const full = await recoveredDeltasOnChildTab("full");
+      expect(full.status).toBe("completed");
+      expect(full.deltas).toBeGreaterThan(0);
+      const terminal = await recoveredDeltasOnChildTab("terminal");
+      expect(terminal.status).toBe("completed");
+      expect(terminal.deltas).toBe(0);
+    }, 60_000);
+
     it("keeps suppressing a recovered child's chunks after a restart", async () => {
       async function recoveredChunksBroadcast(
         eventDelivery: "full" | "terminal"
@@ -1778,6 +1922,49 @@ describe("Think agent tools", () => {
     expect(resolved.running).toBe(runId);
     expect(resolved.unknown).toBeNull();
   });
+
+  // `reconcile: false` on a live run: it reads `running` and leaves the run
+  // running. (Not the successor of the test below, whose promise is about
+  // a STALE run: that one is owed until the lead rules.)
+  it("reads a running run as running with reconcile: false, and leaves it running", async () => {
+    const name = `agent-tool-read-only-${crypto.randomUUID()}`;
+    type Child = {
+      waitForStopForTest(): Promise<void>;
+      replyStartedForTest(): Promise<void>;
+      startAgentToolRun(
+        input: string,
+        options: { runId: string }
+      ): Promise<{ status?: string }>;
+      inspectAgentToolRun(
+        runId: string,
+        options?: { reconcile?: boolean }
+      ): Promise<{ status?: string } | null>;
+      cancelAgentToolRun(runId: string, reason?: string): Promise<void>;
+    };
+    const child = (await getAgentByName(
+      env.ThinkProgressChild,
+      name
+    )) as unknown as Child;
+    // Its reply waits until it is stopped: the run stays running.
+    await child.waitForStopForTest();
+    await child.startAgentToolRun("work until stopped", { runId: "run-ro" });
+    await child.replyStartedForTest();
+
+    expect(
+      (await child.inspectAgentToolRun("run-ro", { reconcile: false }))?.status
+    ).toBe("running");
+    // Read-only: a plain inspection after it still finds the run running.
+    expect((await child.inspectAgentToolRun("run-ro"))?.status).toBe("running");
+    await child.cancelAgentToolRun("run-ro", "test over");
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await child.inspectAgentToolRun("run-ro", { reconcile: false }))
+            ?.status
+        ).toBe("aborted"),
+      { timeout: 10_000, interval: 50 }
+    );
+  }, 20_000);
 
   it("inspects a stale run read-only when asked not to reconcile", async () => {
     const agent = await freshAgent();

@@ -11,3 +11,4 @@ Clients.
 - A client reconnecting to a sub-agent before its old socket closed gets frames (#2709).
 - After a sub-agent's reply is recovered from an interruption, the chat shown in a tab that stayed connected to it matches the stored reply without a reload.
 - A sub-agent's `connection.setState()` is no longer undone by the next message on the same connection.
+- A client that reconnects after a reply ended in an error is sent the stored messages, which hold the partial reply, and then the error; the reply's chunks are not replayed.

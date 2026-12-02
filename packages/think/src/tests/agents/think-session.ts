@@ -2325,6 +2325,24 @@ export class ThinkTestAgent extends Think {
    * a child through a reset is attached again before the recovered reply
    * streams, however slow the parent is.
    */
+  /** A test let the turn held after a reset go on (this isolate). */
+  private recoveredTurnReleased = false;
+  private onRecoveredTurnReleased: (() => void) | undefined;
+
+  /**
+   * After the next reset, the turn that runs also waits before its first
+   * model step until `releaseRecoveredTurnForTest`: a test connects a tab
+   * to the new isolate first.
+   */
+  async holdRecoveredTurnAfterResetForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:wait-for-release", true);
+  }
+
+  async releaseRecoveredTurnForTest(): Promise<void> {
+    this.recoveredTurnReleased = true;
+    this.onRecoveredTurnReleased?.();
+  }
+
   async waitForTailAfterResetForTest(): Promise<void> {
     this.ctx.storage.kv.put("test:wait-for-tail", true);
     // Not this isolate's turn: the one after the reset.
@@ -2398,6 +2416,26 @@ export class ThinkTestAgent extends Think {
 
   async compactionsForTest(): Promise<number> {
     return this.ctx.storage.kv.get<number>("test:compactions") ?? 0;
+  }
+
+  // A stale window a test kept for this object, applied as each isolate
+  // constructs it (the window is the class's static: the test puts it back).
+  private readonly _staleWindowApplied = ((): boolean => {
+    const ms = this.ctx.storage.kv.get<number>("test:stale-window");
+    if (ms === undefined) return false;
+    (
+      this.constructor as unknown as { submissionRecoveryStaleMs: number }
+    ).submissionRecoveryStaleMs = ms;
+    return true;
+  })();
+
+  /** The submission stale window from now on, across resets. */
+  async keepSubmissionStaleWindowForTest(ms: number | null): Promise<void> {
+    if (ms === null) this.ctx.storage.kv.delete("test:stale-window");
+    else this.ctx.storage.kv.put("test:stale-window", ms);
+    (
+      this.constructor as unknown as { submissionRecoveryStaleMs: number }
+    ).submissionRecoveryStaleMs = ms ?? 15 * 60 * 1000;
   }
 
   // A test that resets the isolate can leave its config in storage: the
@@ -4237,6 +4275,14 @@ export class ThinkTestAgent extends Think {
       this._onBeforeStepEntered?.();
       await this._beforeStepGate;
     }
+    if (this.ctx.storage.kv.get<boolean>("test:wait-for-release") === true) {
+      if (!this.recoveredTurnReleased) {
+        await new Promise<void>((resolve) => {
+          this.onRecoveredTurnReleased = resolve;
+        });
+      }
+      this.ctx.storage.kv.delete("test:wait-for-release");
+    }
     if (this.ctx.storage.kv.get<boolean>("test:wait-for-tail") === true) {
       if (!this.tailOpened) {
         await new Promise<void>((resolve) => {
@@ -5402,6 +5448,19 @@ export class ThinkTestAgent extends Think {
     this.ctx.storage.kv.put(CLIENT_TOOL_MODEL_KEY, true);
     this.ctx.storage.kv.put(RECOVERY_CONFIG_KEY, config);
     this.chatRecovery = config;
+  }
+
+  /**
+   * From now on, across resets: no model call answers (the server-tool
+   * model set before is dropped), and `chatRecovery` is `config`.
+   */
+  async hangFromNowForTest(config: {
+    maxAttempts?: number;
+    maxInterruptedAttempts?: number;
+    noProgressTimeoutMs?: number;
+  }): Promise<void> {
+    this.ctx.storage.kv.delete(SERVER_TOOL_THEN_SLOW_KEY);
+    await this.hangAcrossResetsForTest(config);
   }
 
   /** From now on, across resets: no model call answers, and `config`. */
@@ -8934,15 +8993,37 @@ export class ThinkAgentToolParent extends Agent {
    * its end, public steps only. Returns the agent-tool events the parent
    * broadcast and the child's stored reply text.
    */
+  /** Resolves once a followed child has been reset (this isolate). */
+  private childReset = false;
+  private onChildReset: (() => void) | undefined;
+
+  /** Wait until the child `followThinkChildThroughResetForTest` follows was reset. */
+  async childResetForTest(): Promise<void> {
+    if (this.childReset) return;
+    await new Promise<void>((resolve) => {
+      this.onChildReset = resolve;
+    });
+  }
+
+  /** Let the child's recovered turn, held for a tab, go on. */
+  async releaseChildRecoveredTurnForTest(runId: string): Promise<void> {
+    await (
+      await this.subAgent(ThinkTestAgent, runId)
+    ).releaseRecoveredTurnForTest();
+  }
+
   async followThinkChildThroughResetForTest(
-    eventDelivery?: "full" | "terminal"
+    eventDelivery?: "full" | "terminal",
+    /** The run's id, and hold the recovered turn until a test releases it. */
+    heldRun?: string
   ): Promise<{
     status: string;
     events: AgentToolEventMessage[];
     reply: string;
   }> {
     this.events = [];
-    const runId = crypto.randomUUID();
+    this.childReset = false;
+    const runId = heldRun ?? crypto.randomUUID();
     const child = await this.subAgent(ThinkTestAgent, runId);
     await child.useSlowModelForTest(["one ", "two ", "three ", "four "], 100);
     const running = this.runAgentTool(ThinkTestAgent, {
@@ -8962,7 +9043,10 @@ export class ThinkAgentToolParent extends Agent {
     // The recovered reply waits until this parent has attached again, so
     // none of it is stored before the tail that forwards it is open.
     await child.waitForTailAfterResetForTest();
+    if (heldRun) await child.holdRecoveredTurnAfterResetForTest();
     await child.resetIsolateForTest().catch(() => {});
+    this.childReset = true;
+    this.onChildReset?.();
     const result = await running;
     const fresh = await this.subAgent(ThinkTestAgent, runId);
     const reply = (await fresh.getMessages())

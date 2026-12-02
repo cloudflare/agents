@@ -253,5 +253,29 @@
       "file": "agent-tools.test.ts",
       "test": "Think agent tools > cancels a run while its recovery waits, and answers the message sent behind it"
     }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > keeps suppressing a recovered child's chunks after a restart",
+    "reason": "seeds a row in the class's `cf_agent_tool_child_runs` table, rebinds the class's in-memory run map by hand (`broadcastRecoveredAgentToolChunkForTest`: `_agentToolRuns`) and broadcasts a hand-made chunk; the successor runs a child through a real reset, connects a tab to the child's new isolate before its recovered reply streams (the recovered turn is held for it), takes the offered stream as useAgentChat does, and asserts the tab is streamed the reply's text under `full` delivery and none of it under `terminal`",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > eventDelivery: \"terminal\" (#2298) > streams a child's recovered reply to the child's own tab under full delivery, and not under terminal"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > settles and closes the tail of a stale run nothing is recovering",
+    "reason": "inserts a `running` row into the class's `cf_agent_tool_child_runs` after the agent started and tails it. The successor leaves the same state as a release would, a row think@0.24.0 left `running` whose turn's run is gone, then a restart: a parent's tail of it ends, and the run reads `error`, on both Thinks. 'closes a parent's tail of a run a release left running, and the run has ended' covers the run whose turn can be carried on",
+    "successor": {
+      "file": "agent-tools.test.ts",
+      "test": "Think agent tools > closes a parent's tail of a run a release left running with no turn to carry on, and the run ends in an error"
+    }
+  },
+  {
+    "file": "agent-tools.test.ts",
+    "test": "Think agent tools > inspects a stale run read-only when asked not to reconcile",
+    "reason": "inserts a `running` row into the class's `cf_agent_tool_child_runs` by hand after the agent started and reads it back from the table (`inspectStaleRunReadOnlyForTest`), to show that `reconcile: false` does not seal a stale run where the default would. Measured on the real stale run (a row think@0.24.0 left `running`, then a restart): the Think class reads `error` and the harness-backed Think `completed` at every read, the first `reconcile: false` one included, because start settles or carries the run on both. 'reads a running run as running with reconcile: false, and leaves it running' pins the option on a live run",
+    "ruledOut": "the conductor for the lead, 1 Dec 22:15 (LEAD-QUESTIONS): no public path leaves a stale agent-tool row past start on either Think, so `reconcile: false` has nothing to skip; the harness-backed Think reads the same with and without it (docs/agents/agent-tools.md:322-327 is silent on the option; the released signature has no comment)"
   }
 ]
