@@ -10267,6 +10267,15 @@ describe("Think request context from an earlier release", () => {
     expect(await (await agent()).getLastTurnToolNames()).toContain("pick");
   }, 60_000);
 
+  // The same when the context is over the row budget, kept by the isolate
+  // that read it: a programmatic clear does not drop what a turn runs with.
+  it("offers a server turn the release's client tools after clearMessages(), though they are over the row budget, in the isolate that read them", async () => {
+    const agent = await readOverBudgetRequestContext();
+    await (await agent()).clearMessages();
+    await (await agent()).saveMessagesForTest("a turn after the clear");
+    expect(await (await agent()).getLastTurnToolNames()).toContain("pick");
+  }, 60_000);
+
   it("does not continue a reply that waits on one of the release's client tools, in the isolate that read them", async () => {
     const agent = await readOverBudgetRequestContext();
     await (
