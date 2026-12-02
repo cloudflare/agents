@@ -128,6 +128,8 @@ type ThinkSubmissionTestStub = {
     id: string,
     submissionId: string
   ): Promise<unknown>;
+
+  saveNothingForTest(): Promise<string>;
   testRunTurnSubmitMessage(
     id: string,
     text: string,
@@ -2694,6 +2696,34 @@ describe("Think durable submissions", () => {
     ]);
     expect(textParts(stored)[0]).toBe("the first");
   }, 30_000);
+
+  it("fails saveMessages with nothing to send in Think's words", async () => {
+    const agent = await freshAgent();
+    // As think@0.24.0: an empty chat and no message given.
+    expect(await agent.saveNothingForTest()).toBe(
+      "THROWS No messages to send to the model. This usually means the chat request arrived before any messages were persisted."
+    );
+    expect(await agent.getStoredMessages()).toEqual([]);
+  });
+
+  it("reports no error for a submission cancelled with no reason while it waited", async () => {
+    const agent = await freshAgent();
+    await agent.setDelayedChunkResponse(["a ", "b ", "c ", "d "], 50);
+    await agent.holdChunksAfterForTest(1);
+    onTestFinished(() => agent.releaseChunksForTest());
+    await agent.testSubmitMessages("first", { submissionId: "sub-runs" });
+    await chunkStreamHeld(agent);
+    await agent.testSubmitMessages("second", { submissionId: "sub-waits" });
+
+    await agent.cancelSubmissionForTest("sub-waits");
+    const waited = await agent.waitForSubmissionForTest("sub-waits", {
+      timeoutMs: 10_000
+    });
+    // The status alone: no word of the harness's reaches the app.
+    expect(waited).toMatchObject({ status: "aborted" });
+    expect(waited?.error).toBeUndefined();
+    await agent.releaseChunksForTest();
+  });
 
   it("reports what cancelSubmission did", async () => {
     const agent = await freshAgent();

@@ -13388,6 +13388,15 @@ export class ThinkProgrammaticTestAgent extends Think {
     );
   }
 
+  /** `saveMessages([])`: what it returned, or what it threw. */
+  async saveNothingForTest(): Promise<string> {
+    try {
+      return JSON.stringify(await this.saveMessages([]));
+    } catch (error) {
+      return `THROWS ${(error as Error).message}`;
+    }
+  }
+
   /** `runTurn({ mode: "submit" })` with one user message under `id`. */
   async testRunTurnSubmitMessage(
     id: string,

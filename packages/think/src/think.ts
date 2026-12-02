@@ -846,11 +846,15 @@ function submissionInspection(
     // A cancel's own reason, as on Think; else how the operation ended. A
     // turn that was interrupted and not recovered is reported in Think's
     // words. A stop with no reason is the status alone: `aborted` is not
-    // an error.
+    // an error, nor is any of the harness's own words for a turn that
+    // never ran (stopped while it waited, say).
     ...(status.status === "unanswered" &&
       (status.abortReason ??
-        (status.reason === "aborted" ? undefined : status.reason)) !==
-        undefined && {
+        (status.reason === undefined ||
+        status.reason === "aborted" ||
+        NEVER_RAN.has(status.reason)
+          ? undefined
+          : status.reason)) !== undefined && {
         error:
           status.abortReason ??
           (status.reason === "interrupted"
@@ -896,6 +900,11 @@ function taskStatusesFor(
 
 /** What a `chat()` caller is told when a reset cuts its turn off. As on Think. */
 const CHAT_CLEARED_ERROR = "The chat was cleared before the turn finished.";
+
+/** What Think says when a turn is asked for with no message to send. */
+const NO_MESSAGES_TO_SEND =
+  "No messages to send to the model. This usually means the chat request " +
+  "arrived before any messages were persisted.";
 
 /** The reasons ThinkHarness ends an operation with when it never ran. */
 const NEVER_RAN = new Set([
@@ -5067,7 +5076,16 @@ export class Think<
         : await session.submit(resolved, {
             operationId: this.#programmaticTurn()
           });
-    return this.#waitForTurn(receipt.operationId, options?.signal);
+    const result = await this.#waitForTurn(
+      receipt.operationId,
+      options?.signal
+    );
+    // As on Think: with nothing stored and nothing given there is nothing
+    // to send, and the call fails in Think's words, not the harness's.
+    if (result.status === "error" && result.error === "not_found") {
+      throw new Error(NO_MESSAGES_TO_SEND);
+    }
+    return result;
   }
 
   async clearMessages(): Promise<void> {
