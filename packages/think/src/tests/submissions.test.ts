@@ -124,6 +124,10 @@ type ThinkSubmissionTestStub = {
     }>
   >;
   cancelSynchronouslyForTest(requestId: string): Promise<boolean>;
+  testSubmitTwoUnderOneIdForTest(
+    id: string,
+    submissionId: string
+  ): Promise<unknown>;
   testRunTurnSubmitMessage(
     id: string,
     text: string,
@@ -2674,6 +2678,22 @@ describe("Think durable submissions", () => {
       })
     ).toMatchObject({ status: "aborted" });
   });
+
+  it("keeps the first of two new messages sent under one id in one call", async () => {
+    const agent = await freshAgent();
+    await agent.testSubmitTwoUnderOneIdForTest("twice", "sub-one-id-twice");
+    expect(
+      await agent.waitForSubmissionForTest("sub-one-id-twice")
+    ).toMatchObject({ status: "completed" });
+    await agent.waitForIdleForTest();
+    const stored = (await agent.getStoredMessages()) as UIMessage[];
+    // As think@0.24.0: one message under the id, the first one sent.
+    expect(stored.map((message) => message.role)).toEqual([
+      "user",
+      "assistant"
+    ]);
+    expect(textParts(stored)[0]).toBe("the first");
+  }, 30_000);
 
   it("reports what cancelSubmission did", async () => {
     const agent = await freshAgent();
