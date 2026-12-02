@@ -14,6 +14,7 @@ import { forgetSchemaVersion } from "../../../lifecycle/durable-object-lifecycle
 import { openHarnessStore, type JsonValue } from "../../store/store";
 import type { ClientToolSchema } from "../../../chat/client-tools";
 import { Streams } from "../../../streams/streams";
+import { RecordingTracer } from "../../../tests/observability/recording-tracer";
 import { submitTurn } from "../../../chat/chat-functions";
 import { CHAT_REQUEST_CONTEXT_KEY } from "../../../chat/chat-host";
 import { Tasks } from "../../../tasks/tasks";
@@ -219,9 +220,29 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
 
   /** The object's default Tasks, given to the harness as Think gives its own. */
   readonly tasks = new Tasks();
+  /** The spans this object's model calls and tool runs wrote. */
+  readonly #tracer = new RecordingTracer();
+  #storeTracePayloads = false;
   readonly harness = new ThinkHarness({
     tasks: this.tasks,
     system: "You are a test.",
+    tracing: (call) => ({
+      agentName: "TestAgent",
+      agentId: "instance-1",
+      conversationId: "conversation-1",
+      ...(call !== undefined && {
+        turn: {
+          requestId: call.operationId,
+          trigger: "programmatic",
+          admission: "queue",
+          channel: "web",
+          continuation: call.continuation
+        }
+      }),
+      storeMessages: this.#storeTracePayloads,
+      storeTools: this.#storeTracePayloads,
+      tracer: this.#tracer
+    }),
     recovery: this.#recovery,
     // What this host says of a call asked for approval: its own id.
     approvalDescriptor: (toolCallId) => ({ asked: toolCallId }),
@@ -1621,6 +1642,21 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
    * For each call of the last reply that asks for approval: the call the
    * host was asked to describe (this host's descriptor is that call's id).
    */
+  /** From now on, spans keep the model's and the tools' payloads. */
+  storeTracePayloads(): void {
+    this.#storeTracePayloads = true;
+  }
+
+  /** Every span written so far (JSON): its operation and its attributes. */
+  spans(): string {
+    return JSON.stringify(
+      this.#tracer.spans.map((span) => ({
+        operation: span.attributes["gen_ai.operation.name"],
+        attributes: span.attributes
+      }))
+    );
+  }
+
   async approvalDescriptors(): Promise<
     { toolCallId: string; asked: string | null }[]
   > {

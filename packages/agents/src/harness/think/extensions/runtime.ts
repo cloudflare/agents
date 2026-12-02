@@ -6,6 +6,7 @@
  *
  * @internal Not exported from any entry point.
  */
+import { noteThrown } from "./thrown";
 import type { JSONSchema7 } from "ai";
 import type { ThinkSessionId } from "../types";
 import type {
@@ -416,7 +417,11 @@ export class ExtensionRuntime<
       }
       return { ok: true, output: last };
     } catch (error) {
-      return { ok: false, errorText: errorText(error) };
+      const outcome: ToolOutcome = { ok: false, errorText: errorText(error) };
+      // For a caller in this isolate (the tool hooks' `error`): what a
+      // failure is, and what crosses a boundary, is its text.
+      noteThrown(outcome, error);
+      return outcome;
     } finally {
       if (this.#running.get(key) === controller) this.#running.delete(key);
     }

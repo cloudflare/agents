@@ -20,9 +20,6 @@ import type {
   TurnContext
 } from "../../think";
 import {
-  LiveReply,
-  StreamAccumulator,
-  toolApprovalUpdate,
   toolResultUpdate,
   type ClientToolSchema,
   type ToolPartUpdate
@@ -585,7 +582,8 @@ function createSequentialApprovalMockModel(): LanguageModel {
 function createSlowMockModel(
   delayMs: number,
   chunkCount: number,
-  hold?: () => Promise<void>
+  hold?: () => Promise<void>,
+  onPrompt?: (prompt: unknown[]) => void
 ): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -595,7 +593,8 @@ function createSlowMockModel(
     doGenerate() {
       throw new Error("doGenerate not implemented");
     },
-    doStream() {
+    doStream(options: Record<string, unknown>) {
+      onPrompt?.(options.prompt as unknown[]);
       let chunkIndex = 0;
       const stream = new ReadableStream({
         async start(controller) {
@@ -973,47 +972,18 @@ export class ThinkClientToolsAgent extends Think {
     return error;
   }
 
-  private _recoveryAttemptForTest: Promise<void> | null = null;
+  private _toolHookSteps: string[] = [];
 
-  /**
-   * Schedule a recovery continue for the latest reply and start its attempt,
-   * which then waits for the chat to settle.
-   */
-  async startRecoveryContinueForTest(
-    context: Record<string, unknown> = {}
-  ): Promise<void> {
-    const reply = this.messages.filter((m) => m.role === "assistant").at(-1);
-    const incidentId = "inc-answered";
-    await this.ctx.storage.put(`cf:chat-recovery:incident:${incidentId}`, {
-      incidentId,
-      requestId: "root-answered",
-      recoveryRootRequestId: "root-answered",
-      recoveryKind: "continue",
-      attempt: 1,
-      maxAttempts: 6,
-      status: "scheduled",
-      firstSeenAt: Date.now(),
-      lastAttemptAt: Date.now()
-    });
-    this._recoveryAttemptForTest = this._chatRecoveryContinueDetached({
-      incidentId,
-      originalRequestId: "root-answered",
-      targetAssistantId: reply?.id,
-      ...context
-    });
+  override beforeToolCall(ctx: {
+    toolCallId: string;
+    stepNumber: number | undefined;
+  }): void {
+    this._toolHookSteps.push(`${ctx.toolCallId}:${ctx.stepNumber}`);
   }
 
-  /** Wait for that attempt and return what it left on the incident. */
-  async finishRecoveryContinueForTest(): Promise<{
-    status?: string;
-    reason?: string;
-  }> {
-    await this._recoveryAttemptForTest;
-    const incident = await this.ctx.storage.get<{
-      status: string;
-      reason?: string;
-    }>("cf:chat-recovery:incident:inc-answered");
-    return { status: incident?.status, reason: incident?.reason };
+  /** Each server tool call's id and the step `beforeToolCall` was told. */
+  async toolHookStepsForTest(): Promise<string[]> {
+    return this._toolHookSteps;
   }
 
   private _failNextContinuationBeforeStream = false;
@@ -1021,33 +991,6 @@ export class ThinkClientToolsAgent extends Think {
   /** The next continuation turn's `beforeTurn` throws, once. */
   async failNextContinuationBeforeStreamForTest(): Promise<void> {
     this._failNextContinuationBeforeStream = true;
-  }
-
-  /**
-   * Run a recovery continue whose payload names the tools and body of the
-   * request that was interrupted. Returns the body the recovered turn ran
-   * with and the stored body afterwards.
-   */
-  async runRecoveryContinueWithContextForTest(
-    storedBody: Record<string, unknown>,
-    lastBody: Record<string, unknown>
-  ): Promise<{ ranWith: string; storedAfter: string }> {
-    const internals = (
-      this as unknown as {
-        _turns: { lastBody: Record<string, unknown> | undefined };
-      }
-    )._turns;
-    internals.lastBody = storedBody;
-    await this.startRecoveryContinueForTest({
-      lastBody,
-      lastClientTools: null
-    });
-    await this._recoveryAttemptForTest;
-    // JSON text: an RPC return type cannot carry `unknown` values.
-    return {
-      ranWith: JSON.stringify(this._turnBodies.at(-1) ?? null),
-      storedAfter: JSON.stringify(internals.lastBody ?? null)
-    };
   }
 
   async setFailContinuationBeforeStream(value: boolean): Promise<void> {
@@ -1206,8 +1149,20 @@ export class ThinkClientToolsAgent extends Think {
     return this._responseConnections;
   }
 
+  private _slowStoppedResponseMs = 0;
+
+  /** `onChatResponse` takes this long for a turn that was stopped. */
+  async slowStoppedResponseForTest(ms: number): Promise<void> {
+    this._slowStoppedResponseMs = ms;
+  }
+
   override async onChatResponse(result: ChatResponseResult): Promise<void> {
     this._responseLog.push(result);
+    if (this._slowStoppedResponseMs > 0 && result.status === "aborted") {
+      await new Promise((resolve) =>
+        setTimeout(resolve, this._slowStoppedResponseMs)
+      );
+    }
     this._responseConnections.push(getCurrentAgent().connection?.id ?? null);
     if (
       this._saveInFailedContinuationHook &&
@@ -1298,7 +1253,11 @@ export class ThinkClientToolsAgent extends Think {
       return createSlowMockModel(
         this._slowDelayMs,
         this._slowChunkCount,
-        this._slowStreamHold ? () => this._slowStreamHold!.wait() : undefined
+        this._slowStreamHold ? () => this._slowStreamHold!.wait() : undefined,
+        (prompt) => {
+          this._slowPrompts.push(prompt);
+          this._slowCallTimes.push(Date.now());
+        }
       );
     if (this._useSlowClientToolStream) {
       // The call after the stalled one lets the abandoned stream end.
@@ -1396,6 +1355,19 @@ export class ThinkClientToolsAgent extends Think {
     this._useTextOnly = value;
   }
 
+  private _slowPrompts: unknown[][] = [];
+  private _slowCallTimes: number[] = [];
+
+  /** When each slow-stream model call started (ms since the epoch). */
+  async getSlowModelCallTimesForTest(): Promise<number[]> {
+    return this._slowCallTimes;
+  }
+
+  /** Each slow-stream model call's prompt as role/text pairs, oldest first. */
+  async getSlowModelPromptTextsForTest(): Promise<PromptMessageForTest[][]> {
+    return this._slowPrompts.map((prompt) => prompt.map(promptMessageForTest));
+  }
+
   /** The prompt of each text-only model call. */
   async getTextOnlyPromptsForTest(): Promise<unknown[][]> {
     return this._textOnlyPrompts;
@@ -1408,29 +1380,30 @@ export class ThinkClientToolsAgent extends Think {
     );
   }
 
-  private _streamParents: Array<string | null> = [];
-
   /** The type of every socket message this agent has finished handling. */
   private readonly _handledMessageTypes: string[] = [];
 
   /** The type of every socket message that has reached this agent. */
   private readonly _receivedMessageTypes: string[] = [];
 
-  private _interactionApplyHold: LatchForTest | null = null;
+  #noApplyQueue(reader: string): never {
+    throw new Error(
+      `${reader} holds an answer in the apply queue of Think's previous engine, which this Think does not have`
+    );
+  }
 
   /** Hold the next client tool result or approval before it is applied. */
   holdNextInteractionApplyForTest(): void {
-    this._interactionApplyHold = new LatchForTest();
+    this.#noApplyQueue("holdNextInteractionApplyForTest");
   }
 
   /** Whether an apply is held by {@link holdNextInteractionApplyForTest}. */
   interactionApplyHeldForTest(): boolean {
-    return this._interactionApplyHold?.isWaiting ?? false;
+    return this.#noApplyQueue("interactionApplyHeldForTest");
   }
 
   releaseInteractionApplyForTest(): void {
-    this._interactionApplyHold?.open();
-    this._interactionApplyHold = null;
+    this.#noApplyQueue("releaseInteractionApplyForTest");
   }
 
   /**
@@ -1450,12 +1423,12 @@ export class ThinkClientToolsAgent extends Think {
 
   /**
    * Whether this agent has chat-turn state the readers below can look at:
-   * the class's own (`_turns`), or what the harness-backed Think gives a
-   * test to read (`_chatWaitsForTest`). Where there is neither, each reader
-   * throws, so a test cannot take "nothing read" for "nothing there".
+   * what Think's harness holds for the chat (`harness.chatActivity`). Where
+   * there is none, each reader throws, so a test cannot take "nothing read"
+   * for "nothing there".
    */
   readsClassStateForTest(): boolean {
-    return this["_turns"] !== undefined || this.#shellWaits() !== undefined;
+    return this.#shellWaits() !== undefined;
   }
 
   /**
@@ -1471,31 +1444,35 @@ export class ThinkClientToolsAgent extends Think {
         parked: boolean;
       }
     | undefined {
-    const read = (
+    // SAFETY: only the harness-backed Think has `harness`; the class has none.
+    const harness = (
       this as unknown as {
-        _chatWaitsForTest?: () => {
-          applying: boolean;
-          continuationRequestId: string | null;
-          parked: boolean;
+        harness?: {
+          session(): { id: string };
+          chatActivity(session: string): {
+            continuation: string | null;
+            continueRequests: number;
+            answering: number;
+          };
         };
       }
-    )._chatWaitsForTest;
-    return typeof read === "function" ? read.call(this) : undefined;
+    ).harness;
+    if (harness === undefined) return undefined;
+    const activity = harness.chatActivity(harness.session().id);
+    return {
+      applying: activity.answering > 0,
+      continuationRequestId: activity.continuation,
+      parked: activity.continueRequests > 0 && activity.continuation === null
+    };
   }
 
   #unreadable(reader: string): never {
     throw new Error(
-      `${reader} reads the class's turn state, which the harness-backed Think does not have`
+      `${reader} reads the turn state of Think's previous engine, which this Think does not have`
     );
   }
 
-  #classTurns<T>(): T | undefined {
-    return this["_turns"] as unknown as T | undefined;
-  }
-
   hasPendingInteractionForTest(): boolean {
-    const turns = this.#classTurns<{ pendingInteraction: unknown }>();
-    if (turns) return (turns.pendingInteraction ?? null) !== null;
     return (
       this.#shellWaits() ?? this.#unreadable("hasPendingInteractionForTest")
     ).applying;
@@ -1539,36 +1516,6 @@ export class ThinkClientToolsAgent extends Think {
       await handle.call(this, connection, message);
       if (type !== undefined) this._handledMessageTypes.push(type);
     };
-  }
-
-  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
-    super(ctx, env);
-    // Every reply's stream starts here (`pumpReply`). Only this Think has
-    // reply streams; on the harness-backed Think (`pnpm test:harness`) the
-    // agent still constructs, `getStreamParentsForTest` stays empty, and only
-    // the test that reads it fails there.
-    const streams = this["_replyStreams"] as
-      | ThinkClientToolsAgent["_replyStreams"]
-      | undefined;
-    if (!streams) return;
-    const start = streams.start.bind(streams);
-    streams.start = (requestId, options) => {
-      const streamId = start(requestId, options);
-      this._streamParents.push(
-        this["_replyStreams"].getStreamParentMessageId(streamId)
-      );
-      return streamId;
-    };
-  }
-
-  /** The parent message each chat stream recorded when it started. */
-  async getStreamParentsForTest(): Promise<Array<string | null>> {
-    if (this["_replyStreams"] === undefined) {
-      throw new Error(
-        "getStreamParentsForTest reads the class's reply streams, which the harness-backed Think does not have"
-      );
-    }
-    return this._streamParents;
   }
 
   async setServerApprovalToolMode(value: boolean): Promise<void> {
@@ -1674,116 +1621,6 @@ export class ThinkClientToolsAgent extends Think {
       this._midStreamParallelGapsBeforeSlow = gapsBeforeSlow;
     if (gapsAfterSlow !== undefined)
       this._midStreamParallelGapsAfterSlow = gapsAfterSlow;
-  }
-
-  /**
-   * The state of a tool part in the in-flight streaming accumulator, or
-   * undefined if no stream is active or the call isn't present yet. Lets a
-   * test deterministically wait until the streaming turn has exposed a tool
-   * call (so it can send the result mid-stream) instead of racing on timing.
-   */
-  async streamingToolCallState(
-    toolCallId: string
-  ): Promise<string | undefined> {
-    const acc = this["_turns"].liveReply?.accumulator as
-      | { parts: Array<Record<string, unknown>> }
-      | undefined;
-    if (!acc) return undefined;
-    const part = acc.parts.find((p) => p.toolCallId === toolCallId);
-    return part?.state as string | undefined;
-  }
-
-  /**
-   * Deterministic reproduction of the #1649 "result arrives before persist"
-   * race without depending on stream timing: a client tool call lives ONLY in
-   * the in-flight accumulator (not yet persisted), a tool result is applied,
-   * then the stream's end-of-stream persist runs. Returns the persisted state
-   * so the test can assert the result survived (`output-available`) rather than
-   * being dropped and later repaired (`input-available` → errored).
-   */
-  async simulateMidStreamClientToolResult(opts: {
-    toolCallId: string;
-    output: string;
-  }): Promise<{ state: string; output: string }> {
-    const internal = this as unknown as {
-      _applyToolUpdateToMessages(update: ToolPartUpdate): Promise<unknown>;
-      _persistAssistantMessage(msg: UIMessage): Promise<void>;
-    };
-
-    const accumulator = new StreamAccumulator({
-      messageId: crypto.randomUUID(),
-      existingParts: [
-        {
-          type: "tool-client_action",
-          toolCallId: opts.toolCallId,
-          toolName: "client_action",
-          state: "input-available",
-          input: { action: "do_thing" }
-        } as unknown as UIMessage["parts"][number]
-      ]
-    });
-
-    // The assistant message exists ONLY in the accumulator — a storage read
-    // would not find it (mirrors a turn mid-stream, before persist).
-    this["_turns"].liveReply = new LiveReply("mid-stream", accumulator);
-    // A client tool result arrives over the WebSocket while the stream is open.
-    await internal._applyToolUpdateToMessages(
-      toolResultUpdate(opts.toolCallId, opts.output)
-    );
-    // The stream ends and persists the accumulated message.
-    await internal._persistAssistantMessage(accumulator.toMessage());
-    this["_turns"].liveReply = null;
-
-    const messages = (await this.getMessages()) as UIMessage[];
-    const part = messages
-      .flatMap((m) => m.parts as Array<Record<string, unknown>>)
-      .find((p) => p.toolCallId === opts.toolCallId);
-    return {
-      state: (part?.state as string) ?? "missing",
-      output: (part?.output as string) ?? ""
-    };
-  }
-
-  /**
-   * Same mid-stream race as {@link simulateMidStreamClientToolResult}, but for
-   * an approval response: an `approval-requested` part lives only in the
-   * in-flight accumulator when the approval arrives. Confirms the fix covers
-   * the approval path (shared `_applyToolUpdateToMessages`), not just results.
-   */
-  async simulateMidStreamClientToolApproval(opts: {
-    toolCallId: string;
-    approved: boolean;
-  }): Promise<{ state: string }> {
-    const internal = this as unknown as {
-      _applyToolUpdateToMessages(update: ToolPartUpdate): Promise<unknown>;
-      _persistAssistantMessage(msg: UIMessage): Promise<void>;
-    };
-
-    const accumulator = new StreamAccumulator({
-      messageId: crypto.randomUUID(),
-      existingParts: [
-        {
-          type: "tool-client_action",
-          toolCallId: opts.toolCallId,
-          toolName: "client_action",
-          state: "approval-requested",
-          input: { action: "do_thing" }
-        } as unknown as UIMessage["parts"][number]
-      ]
-    });
-
-    this["_turns"].liveReply = new LiveReply("mid-stream", accumulator);
-    await internal._applyToolUpdateToMessages(
-      toolApprovalUpdate(opts.toolCallId, opts.approved)
-    );
-    await internal._persistAssistantMessage(accumulator.toMessage());
-    this["_turns"].liveReply = null;
-
-    const messages = (await this.getMessages()) as UIMessage[];
-    const part = messages
-      .flatMap((m) => m.parts as Array<Record<string, unknown>>)
-      .find((p) => p.toolCallId === opts.toolCallId);
-    return { state: (part?.state as string) ?? "missing" };
   }
 
   async getCapturedClientTools(): Promise<ClientToolSchema[] | undefined> {
@@ -2068,29 +1905,6 @@ export class ThinkClientToolsAgent extends Think {
     };
   }
 
-  /**
-   * Drives two overlapping read-modify-write applies through the
-   * interaction-apply queue (#1649). Each apply reads a shared counter, yields
-   * across an async gap, then writes `read + 1`. Without serialization both
-   * read 0 before either writes, so the result is 1 (one update clobbered).
-   * With serialization the second apply waits for the first, yielding 2.
-   * Returns the final counter value.
-   */
-  async testInteractionApplySerialization(): Promise<number> {
-    let shared = 0;
-    const rmw = (gapMs: number) => async () => {
-      const read = shared;
-      await new Promise((resolve) => setTimeout(resolve, gapMs));
-      shared = read + 1;
-    };
-    // First apply takes the longer gap so a second, un-serialized apply would
-    // read + write the stale value before the first commits.
-    const first = this._enqueueInteractionApply(rmw(30));
-    const second = this._enqueueInteractionApply(rmw(0));
-    await Promise.all([first, second]);
-    return shared;
-  }
-
   async getBranches(messageId: string): Promise<UIMessage[]> {
     return (await this.session.getBranches(messageId)) as UIMessage[];
   }
@@ -2106,27 +1920,6 @@ export class ThinkClientToolsAgent extends Think {
     // running turn is the public `activeTurn`.
     if (!queue) return this.activeTurn !== undefined;
     return queue.isActive;
-  }
-
-  private _interactionAppliesSeen = 0;
-
-  /**
-   * Counts every apply, as a subclass that wraps applies would see them, and
-   * holds one when a test asked ({@link holdNextInteractionApplyForTest}).
-   */
-  protected override _enqueueInteractionApply(
-    apply: () => Promise<void>
-  ): Promise<boolean> {
-    this._interactionAppliesSeen++;
-    const hold = this._interactionApplyHold;
-    return super._enqueueInteractionApply(async () => {
-      await hold?.wait();
-      await apply();
-    });
-  }
-
-  async getInteractionAppliesSeenForTest(): Promise<number> {
-    return this._interactionAppliesSeen;
   }
 
   private _useDeclaredClientTool = false;
@@ -2188,16 +1981,6 @@ export class ThinkClientToolsAgent extends Think {
 
   /** The continuation whose stream comes next: running, else scheduled. */
   async pendingContinuationRequestIdForTest(): Promise<string | null> {
-    const turns = this.#classTurns<{
-      continuation: {
-        running: { requestId: string } | null;
-        pending: { requestId: string } | null;
-      };
-    }>();
-    if (turns) {
-      const { continuation } = turns;
-      return (continuation.running ?? continuation.pending)?.requestId ?? null;
-    }
     return (
       this.#shellWaits() ??
       this.#unreadable("pendingContinuationRequestIdForTest")
@@ -2251,178 +2034,14 @@ export class ThinkClientToolsAgent extends Think {
   }
 
   /**
-   * Stop the 50ms coalesce timer from arming until released, so a test can
-   * order "the turn settles" before "the timer fires" without racing it.
-   */
-  async holdCoalesceTimerForTest(): Promise<void> {
-    const held = { requested: false };
-    this._coalesceArmHeld = held;
-    this["_turns"].armCoalesce = () => {
-      held.requested = true;
-    };
-  }
-
-  async releaseCoalesceTimerForTest(): Promise<void> {
-    const turns = this["_turns"];
-    delete (turns as { armCoalesce?: unknown }).armCoalesce;
-    if (this._coalesceArmHeld?.requested) turns.armCoalesce();
-    this._coalesceArmHeld = null;
-  }
-
-  async getContinuationSlotsForTest(): Promise<{
-    pending: boolean;
-    next: boolean;
-  }> {
-    const continuation = this["_turns"].continuation;
-    return {
-      pending: continuation.pending !== null || continuation.running !== null,
-      next: continuation.pending !== null && continuation.running !== null
-    };
-  }
-
-  /**
-   * Snapshot the event-driven barrier's in-memory state (#1650). Lets a test
-   * assert that an orphaned batch (a sibling result that never arrives, e.g. the
-   * client disconnected mid-batch) leaves the continuation pending in memory but
-   * does NOT pin the isolate: no drain in progress (`barrierActive` false) and no
-   * armed coalesce timer (`timerArmed` false). The pending stays so the next
-   * result — if it ever comes — can complete the batch.
-   */
-  /**
-   * Whether an incomplete parallel batch is parked: on the class, its
-   * continuation waits for the missing results with no coalesce timer armed,
-   * no drain running, no interaction applying and no turn active. The
-   * harness-backed Think (`pnpm test:harness`) has no `_turns`: there, only
-   * that no turn runs. Either way the tests then assert what the app sees
-   * (no continuation, the unanswered call untouched) once the batch
-   * completes.
+   * Whether an incomplete parallel batch is parked: its continuation waits
+   * for the missing results, no answer is being applied and no turn runs.
+   * The tests then assert what the app sees (no continuation, the
+   * unanswered call untouched) once the batch completes.
    */
   async batchParkedForTest(): Promise<boolean> {
-    if (this.#classTurns() === undefined) {
-      const waits =
-        this.#shellWaits() ?? this.#unreadable("batchParkedForTest");
-      return waits.parked && !waits.applying && !this.isChatTurnActiveForTest();
-    }
-    const barrier = await this.getContinuationBarrierState();
-    return (
-      barrier.hasPending &&
-      !barrier.barrierActive &&
-      !barrier.timerArmed &&
-      !this.hasPendingInteractionForTest() &&
-      !this.isChatTurnActiveForTest()
-    );
-  }
-
-  async getContinuationBarrierState(): Promise<{
-    hasPending: boolean;
-    barrierActive: boolean;
-    timerArmed: boolean;
-  }> {
-    const internal = this["_turns"] as unknown as {
-      continuation: { pending: unknown };
-      coalesceTimer: ReturnType<typeof setTimeout> | null;
-      barrierActive: boolean;
-    };
-    return {
-      hasPending: internal.continuation.pending != null,
-      barrierActive: internal.barrierActive,
-      timerArmed: internal.coalesceTimer != null
-    };
-  }
-
-  /**
-   * Simulate the in-memory auto-continuation state being lost to eviction
-   * WITHOUT touching the persisted transcript (#1650). A real eviction drops
-   * `continuation.pending` and the coalesce timer but leaves messages in
-   * storage; the next tool-result event must re-create the pending state from
-   * the persisted transcript and still fire exactly once when the batch is
-   * complete (self-healing). This nulls the in-memory barrier state to model
-   * that, so a test can assert the continuation survives an eviction mid-batch.
-   */
-  async evictInMemoryContinuationState(): Promise<void> {
-    const internal = this["_turns"] as unknown as {
-      continuation: { pending: unknown };
-      resetContinuationBarrier(): void;
-      pendingInteraction: Promise<boolean> | null;
-      interactionTail: Promise<void>;
-    };
-    // Cancels the coalesce timer and clears the double-fire guard.
-    internal.resetContinuationBarrier();
-    internal.continuation.pending = null;
-    internal.pendingInteraction = null;
-    internal.interactionTail = Promise.resolve();
-  }
-
-  /**
-   * Probe that `waitUntilStable` does NOT report stable while an
-   * auto-continuation is armed (#1650) — the behavior `@cloudflare/think`
-   * converged onto from `@cloudflare/ai-chat`. Holds the barrier active (a drain
-   * in flight against a controlled, not-yet-resolved apply) so the controller
-   * stays armed without firing, then probes `waitUntilStable` with a short
-   * deadline. Returns whether the continuation was armed, whether the
-   * message-level interaction check was clear (proving the armed branch — not a
-   * pending HITL — drove the result), and whether `waitUntilStable` reported
-   * stable (it must NOT: it should wait out the armed window and time out).
-   */
-  async testWaitUntilStableHoldsForArmedContinuation(
-    timeoutMs: number
-  ): Promise<{
-    hasArmedContinuation: boolean;
-    messageInteractionPending: boolean;
-    stable: boolean;
-  }> {
-    const internal = this["_turns"] as unknown as {
-      continuation: {
-        pending: Record<string, unknown> | null;
-        awaitingConnections: Map<string, unknown>;
-      };
-      fireContinuationWhenStable(): void;
-      resetContinuationBarrier(): void;
-      pendingInteraction: Promise<boolean> | null;
-      interactionTail: Promise<void>;
-      hasPendingDecision(): boolean;
-    };
-
-    // Seed an unfired pending continuation (no message-level interaction, so the
-    // waitUntilStable loop reaches the armed-continuation branch rather than the
-    // HITL branch).
-    internal.continuation.pending = {
-      connection: undefined,
-      connectionId: "armed-test",
-      requestId: crypto.randomUUID(),
-      clientTools: undefined,
-      body: undefined,
-      errorPrefix: "[Think] Auto-continuation failed:",
-      prerequisite: null
-    };
-
-    // Drive the controller into an in-flight drain so it stays armed
-    // (`barrierActive`) without firing: a non-null pending-interaction promise
-    // makes fireWhenStable take the drain path, and a not-yet-resolved apply
-    // tail keeps the drain (and thus the barrier) open for the probe.
-    let releaseDrain!: () => void;
-    const drainGate = new Promise<void>((resolve) => {
-      releaseDrain = resolve;
-    });
-    internal.pendingInteraction = new Promise<boolean>(() => {});
-    internal.interactionTail = drainGate;
-    internal.fireContinuationWhenStable();
-
-    try {
-      const hasArmedContinuation = internal.hasPendingDecision();
-      const messageInteractionPending = this.hasPendingInteraction();
-      const stable = await this.waitUntilStable({ timeout: timeoutMs });
-      return { hasArmedContinuation, messageInteractionPending, stable };
-    } finally {
-      // Clear pending first so the drain's post-completion re-check bails
-      // without firing, then release the drain and reset the barrier.
-      internal.continuation.pending = null;
-      internal.continuation.awaitingConnections.clear();
-      internal.pendingInteraction = null;
-      releaseDrain();
-      internal.interactionTail = Promise.resolve();
-      internal.resetContinuationBarrier();
-    }
+    const waits = this.#shellWaits() ?? this.#unreadable("batchParkedForTest");
+    return waits.parked && !waits.applying && !this.isChatTurnActiveForTest();
   }
 
   /**

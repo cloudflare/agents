@@ -159,8 +159,12 @@ describe("Think — server-authored assistant-message metadata", () => {
     }
   );
 
+  // One reply is one assistant message: the continuation an approval
+  // starts extends the reply that asked. The class Think stores it as a
+  // second message (the test above); this is the same turn on the
+  // harness-backed Think.
   it(
-    "resolves the writer again for a continuation turn, which persists its own assistant message",
+    "resolves the writer again for a continuation turn, and its metadata joins the reply's",
     { timeout: 20_000 },
     async () => {
       const room = crypto.randomUUID();
@@ -171,6 +175,11 @@ describe("Think — server-authored assistant-message metadata", () => {
 
       await runTurn(ws, "update my trigger");
       const first = await waitForAssistant(agent);
+      expect(first.metadata).toEqual({
+        createdAt: 1_700_000_000_000,
+        scope: "turn",
+        source: "server"
+      });
 
       const continuationDone = new Promise<void>((resolve) => {
         const handler = (e: MessageEvent) => {
@@ -196,17 +205,16 @@ describe("Think — server-authored assistant-message metadata", () => {
         async () => {
           const messages = (await agent.getMessages()) as UIMessage[];
           const assistants = messages.filter((m) => m.role === "assistant");
-          expect(assistants).toHaveLength(2);
-          expect(assistants[0].id).toBe(first.id);
+          // The same message, with what the writer returned for the
+          // continuation added to what it returned for the turn.
+          expect(assistants.map((m) => m.id)).toEqual([first.id]);
           expect(assistants[0].metadata).toEqual({
             createdAt: 1_700_000_000_000,
             scope: "turn",
-            source: "server"
+            source: "server",
+            continued: true
           });
-          expect(assistants[1].metadata).toEqual({
-            continued: true,
-            source: "server"
-          });
+          expect(assistants[0].parts.some((p) => p.type === "text")).toBe(true);
         },
         { timeout: 8000, interval: 25 }
       );

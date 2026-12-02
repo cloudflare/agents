@@ -174,10 +174,12 @@ function summarize(v: unknown): unknown {
 type Scenario = (arg?: unknown) => Promise<unknown>;
 
 /**
- * Whether the host's reply stream is still open. It reads a private field,
- * named differently across versions (`_resumableStream` in the release,
- * `_replyStreams` after), because no public API says it: a recovery's cost
- * is only complete once the reply has finished streaming.
+ * Whether the host's reply stream is still open. The released classes
+ * have a private field that says so (`_resumableStream`, `_replyStreams`),
+ * and the report runs this Worker against the release too, so it reads the
+ * field where there is one, because no public API does: a recovery's cost is
+ * only complete once the reply has finished streaming. A host with neither
+ * (Think and AIChatAgent on this build) is streaming while the fake model is.
  */
 function replyStreaming(host: object): boolean {
   const fields = host as Record<
@@ -187,7 +189,8 @@ function replyStreaming(host: object): boolean {
   const rs = [fields._resumableStream, fields._replyStreams].find(
     (x) => typeof x?.hasActiveStream === "function"
   );
-  return Boolean(rs?.hasActiveStream?.());
+  if (rs === undefined) return streamed.open > 0;
+  return Boolean(rs.hasActiveStream?.());
 }
 
 // ── Think ──────────────────────────────────────────────────────────────────
@@ -303,6 +306,9 @@ export class PerfThink extends Think<Env> {
         // object resets, so recovery has a partial reply to take up.
         await untilDeltas(from + 100);
         await this.ctx.storage.sync();
+        // The reset cuts the fake model's stream off before it can count
+        // itself closed.
+        streamed.open = 0;
         this.ctx.abort("perf: reset");
       },
       awaitIdle: async () => {
@@ -427,6 +433,9 @@ export class PerfChat extends AIChatAgent<Env> {
         // object resets, so recovery has a partial reply to take up.
         await untilDeltas(from + 100);
         await this.ctx.storage.sync();
+        // The reset cuts the fake model's stream off before it can count
+        // itself closed.
+        streamed.open = 0;
         this.ctx.abort("perf: reset");
       },
       awaitIdle: async () => {

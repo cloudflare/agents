@@ -578,7 +578,6 @@ beforeToolCall(ctx: ToolCallContext): ToolCallDecision | void {
 ### Notes & limitations
 
 - **Substituted input is not re-validated.** The AI SDK validates the model's emitted input against the tool's `inputSchema` _before_ `execute` runs. When `beforeToolCall` returns `{ action: "allow", input: ... }`, that substituted input is passed straight through to `execute` without going through the schema again. If you substitute, ensure the shape stays valid for the tool you're calling.
-- **`stepNumber` is `undefined` in `ToolCallContext`.** The AI SDK's `ToolExecutionOptions` doesn't expose the current step index. The same field _is_ populated on `ToolCallResultContext` (sourced from `experimental_onToolCallFinish`).
 - **Throwing from `beforeToolCall`** propagates as a tool error — the AI SDK records it in the same way it would record an `execute` failure, and `afterToolCall` fires with `success: false, error: ...`.
 - **Streaming tools (AsyncIterable returns).** The AI SDK supports tools whose `execute` returns `AsyncIterable<output>` to emit preliminary results before a final value. The canonical form is an async generator (`async function* execute(...) { … }`). Think preserves preliminary streaming for that form even through `beforeToolCall`: each yielded value reaches the model as a `preliminary` tool-result, and the last as the final value. The non-canonical `async function execute(...) { return makeIter(); }` form returns a `Promise<AsyncIterable>`, which does not stream even in the raw AI SDK — Think collapses it to the last yielded value. Use an `async function*` `execute` if you need preliminary streaming.
 - **Blocking/substituting an `async function*` tool emits one `preliminary` chunk.** To keep an `async function*` tool streaming through `beforeToolCall`, its wrapper must commit to an `AsyncIterable` shape synchronously — before the (async) decision is known. The AI SDK turns every value sent through that iterable into a `preliminary` tool-result plus a `final`, so a `block`/`substitute` outcome surfaces one extra `preliminary: true` chunk to observers like `onChunk` (a scalar-`execute` tool never does). The model-visible final output is identical and correct; this only affects observation hooks for the narrow case of blocking/substituting a streaming tool, and it matches how any streaming tool that emits a single value already behaves.
@@ -684,7 +683,7 @@ onStepFinish(ctx: StepContext) {
   console.log(
     `Step ${ctx.stepNumber} (${ctx.finishReason}): ` +
     `${ctx.usage.inputTokens}in/${ctx.usage.outputTokens}out, ` +
-    `${ctx.usage.cachedInputTokens ?? 0} cached`
+    `${ctx.usage.inputTokenDetails?.cacheReadTokens ?? 0} cached`
   );
 }
 ```
@@ -697,7 +696,9 @@ onStepFinish(ctx: StepContext) {
     this.env.LOGS.writeDataPoint({ blobs: ["reasoning", ctx.reasoningText] });
   }
   for (const source of ctx.sources) {
-    this.env.LOGS.writeDataPoint({ blobs: ["source", source.url ?? ""] });
+    // A source is a URL or a document; only the first has `url`.
+    if (source.sourceType !== "url") continue;
+    this.env.LOGS.writeDataPoint({ blobs: ["source", source.url] });
   }
 }
 ```
@@ -876,7 +877,7 @@ classifyChatError(error: unknown, ctx?: ChatErrorContext): ChatErrorClassificati
 - `"transient"` and `"rate_limit"` route the turn into bounded chat recovery, the same path as a stream stall. Think calls `onChatRecovery`, keeps the partial response (unless the hook returns `persist: false`), and schedules a continuation. The continuation waits 1 second on the first attempt and doubles on each later attempt, up to 30 seconds. Once `chatRecovery.maxAttempts` is spent, the turn ends with the configured terminal message and `onExhausted`, not the raw error.
 - `"fatal"` and `"unknown"` keep the existing terminal behavior. `void` (the default) lets Think read the provider's error itself, as described below.
 
-When `classifyChatError` returns nothing (or is not overridden), Think reads the provider's error itself: a context-window error (OpenAI `context_length_exceeded`, Anthropic "prompt is too long", and the other common providers' wording) is `"context_overflow"`, an HTTP 429 is `"rate_limit"`, and a 408, 5xx or 529 is `"transient"`. The `agents/models` errors, AI SDK `APICallError`s and any error with an HTTP status are read this way. Your override always wins.
+When `classifyChatError` returns nothing (or is not overridden), Think reads the provider's error itself: a context-window error (OpenAI `context_length_exceeded`, Anthropic "prompt is too long", and the other common providers' wording) is `"context_overflow"`, an HTTP 429 is `"rate_limit"`, and a 408, 5xx or 529 is `"transient"`. The `agents/models` errors, AI SDK `APICallError`s and any error with an HTTP status are read this way. Your override always wins. To stop Think from retrying such an error (a 429 you want to fail at once, for example), return `"fatal"` for it.
 
 The argument may be an `Error`, an AI SDK `APICallError` (with `statusCode`/`responseBody`), or — for in-stream provider errors that surface as a stream error part rather than a throw — the error message string. Narrow accordingly. (Think confirms provider context-overflow errors always surface as in-stream error parts, never thrown exceptions out of `streamText`, so this hook sees them whether you read the `Error` or the string form.)
 

@@ -88,12 +88,25 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       recovered: result.recovered === true
     });
     kv.put(RESPONSES_KEY, seen);
+    // Asked to: this hook call takes that long, once. The time is the
+    // subject (a hook slower than the ten seconds a start waits for a
+    // fiber's recovery), not a way to order the test.
+    const slow = kv.get<number>("test:slow-hook");
+    if (slow !== undefined) {
+      kv.delete("test:slow-hook");
+      await new Promise((resolve) => setTimeout(resolve, slow));
+    }
     // Asked to: the isolate ends while this hook runs, once.
     if (kv.get("test:die-in-hook") === true) {
       kv.delete("test:die-in-hook");
       await this.ctx.storage.sync();
       this.ctx.abort("test: reset while the response hook runs");
     }
+  }
+
+  /** The next response hook call takes `ms`. */
+  async slowNextHookForTest(ms: number): Promise<void> {
+    this.ctx.storage.kv.put("test:slow-hook", ms);
   }
 
   /** The next response hook call ends the isolate while it runs. */

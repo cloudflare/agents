@@ -1572,6 +1572,10 @@ export function chatTurnDefinition(
           continue;
         }
         if (tab.asked) offered.set(id, requestId);
+        // A tab parked by its own answer is not held back: it gets the
+        // turn live from here, its end included, so the acknowledgement of
+        // this offer has nothing to replay, whenever it comes.
+        else replayed.set(id, requestId);
       }
       releaseParked(parked, {
         type: CHAT_MESSAGE_TYPES.STREAM_RESUMING,

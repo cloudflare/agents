@@ -6,6 +6,7 @@
  *
  * @experimental The API may change between releases.
  */
+import type { AgentTracer } from "../../observability/tracing/tracer";
 import type {
   JSONValue,
   LanguageModel,
@@ -318,6 +319,23 @@ export type ThinkTurnContext = ThinkHookContext & {
     messageMetadata?: (options: { readonly part: unknown }) => unknown
   ) => void;
   /**
+   * @internal How the model call came about, for a host that names what
+   * admitted the turn (the harness-backed Think's `trigger`): the attempt
+   * (above 1 after a reset or a stall), whether it answers or continues a
+   * reply a cut-off attempt left, what placed it, and whether it came
+   * through the shared chat dispatch (a tab's request or answer).
+   */
+  readonly origin?: {
+    readonly attempt: number;
+    readonly mode: "answer" | "continue";
+    readonly trigger:
+      | "submit-message"
+      | "regenerate-message"
+      | "tool-answer"
+      | "server";
+    readonly web: boolean;
+  };
+  /**
    * @internal The request body the turn was asked with (a tab's, past its
    * messages), for a host that hands it to its own `beforeTurn`.
    */
@@ -384,7 +402,9 @@ export type ThinkCallSettings = Pick<
   | "stopSequences"
   | "seed"
   | "maxRetries"
+  | "timeout"
   | "headers"
+  | "experimental_telemetry"
   | "experimental_transform"
   | "experimental_repairToolCall"
 >;
@@ -396,6 +416,12 @@ export type ThinkToolCallContext = ThinkHookContext & {
   readonly input: unknown;
   /** Runs of this call so far, counting this one. */
   readonly attempt: number;
+  /** @internal The model call that made it, counted from the turn's first. */
+  readonly step?: number;
+  /** @internal The messages the tool's `execute` is given. */
+  readonly messages?: readonly ModelMessage[];
+  /** @internal Aborted when the turn is stopped. */
+  readonly signal?: AbortSignal;
 };
 
 /**
@@ -419,7 +445,15 @@ export type ThinkToolCallDecision =
 export type ThinkToolCallResultContext = ThinkToolCallContext &
   (
     | { readonly ok: true; readonly output: unknown }
-    | { readonly ok: false; readonly errorText: string }
+    | {
+        readonly ok: false;
+        readonly errorText: string;
+        /**
+         * @internal What `execute` threw, in the isolate that ran it. The
+         * stored outcome is `errorText`.
+         */
+        readonly error?: unknown;
+      }
   );
 
 /** Context for `onStepFinish`. @experimental */
@@ -430,6 +464,8 @@ export type ThinkStepFinishContext = ThinkHookContext & {
   readonly finishReason: string | undefined;
   /** @internal The model call's token usage, when the provider gave it. */
   readonly usage?: LanguageModelUsage;
+  /** @internal The AI SDK's own record of the model call's one step. */
+  readonly record?: unknown;
 };
 
 /** Context for `onChunk`. @experimental */
@@ -472,6 +508,12 @@ export type ThinkRecoveryContext = ThinkHookContext & {
    * @internal For Think's `onChatRecovery`.
    */
   readonly recoveryData?: unknown;
+  /**
+   * @internal The interrupted turn's request body and the client tools it
+   * ran with, for the same hook (`lastBody`, `lastClientTools`).
+   */
+  readonly body?: Record<string, unknown>;
+  readonly clientTools?: readonly ClientToolSchema[];
 };
 
 /**
@@ -589,6 +631,33 @@ export type PerSession<T> =
   | T
   | ((context: ThinkSessionContext) => T | Promise<T>);
 
+/** What a `ThinkHarnessOptions.tracing` read gives. */
+export interface ThinkTracing {
+  /** The agent's name on the spans (`gen_ai.agent.name`). */
+  readonly agentName?: string;
+  /** The agent instance (`gen_ai.agent.id`). */
+  readonly agentId?: string;
+  /** The conversation (`gen_ai.conversation.id`). */
+  readonly conversationId?: string;
+  /** The turn the call belongs to: the `cloudflare.agents.turn.*` attributes. */
+  readonly turn?: {
+    readonly requestId: string;
+    readonly trigger: string;
+    readonly admission: string;
+    readonly channel?: string;
+    readonly continuation?: boolean;
+    readonly generation?: number;
+  };
+  /** Other attributes every span of the call carries. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
+  /** Store model input and output on `chat` spans. Default: false. */
+  readonly storeMessages?: boolean;
+  /** Store tool input and output on `execute_tool` spans. Default: false. */
+  readonly storeTools?: boolean;
+  /** @internal The tracer the spans are written with. Default: the runtime's. */
+  readonly tracer?: AgentTracer;
+}
+
 /** `ThinkHarness`'s options. @experimental */
 export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
   /**
@@ -636,6 +705,18 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
    * approval request (`approvalDescriptor`), for an approval UI to show.
    */
   readonly approvalDescriptor?: (toolCallId: string) => unknown;
+  /**
+   * How this harness's model calls and tool runs are traced. Read at each
+   * model call. With Workers tracing enabled a call is a `chat {model}`
+   * span and each tool run an `execute_tool {tool}` span; this names the
+   * agent on them and says whether their payloads are stored.
+   */
+  readonly tracing?: (call?: {
+    readonly session: ThinkSessionId;
+    readonly operationId: string;
+    /** Whether the turn continues a reply stored before it began. */
+    readonly continuation: boolean;
+  }) => ThinkTracing;
   /**
    * The ids of the replies a tab's request sent, when the host still holds
    * them. A reply among them that is stored as sent is the tab's copy of

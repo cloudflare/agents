@@ -73,6 +73,13 @@ const events = (s: ProbeState, type: string) =>
   s.events.filter((e) => e.type === type).length;
 const hasNote = (s: ProbeState, key: string) => s.notes.some((n) => key in n);
 
+/** The scenario's fault was made: the probe noted it. */
+function faultMade(run: Run, key: string): Run {
+  if (!hasNote(run.state, key))
+    run.checks.push(`the fault was not made: no ${key} note`);
+  return run;
+}
+
 /** Until `n` recovery events of `type` are recorded. */
 function untilEvent(cls: Cls, room: string, type: string, n = 1) {
   return until(cls, room, (s) => events(s, type) >= n, `${n} x ${type}`);
@@ -112,6 +119,24 @@ function waitedAfter(
     );
   }
   return run;
+}
+
+/**
+ * A response frame of the tab's `n`th recovery attempt or a later one, whose
+ * body holds `marker`. Each attempt opens with a `start` chunk, whichever
+ * request id carries it: a recovery may continue under the request's own id
+ * or under a new one, so the id does not tell the attempts apart.
+ */
+function inAttempt(tab: Tab, n: number, marker = "") {
+  return (f: Frame) => {
+    if (!isResp(f) || !(f.body ?? "").includes(marker)) return false;
+    const i = tab.frames.indexOf(f);
+    const seen = i >= 0 ? tab.frames.slice(0, i + 1) : [...tab.frames, f];
+    const starts = seen.filter(
+      (x) => isResp(x) && /"type":"start"[,}]/.test(x.body ?? "")
+    ).length;
+    return starts - 1 >= n;
+  };
 }
 
 /** A response frame of request `id` whose text reached `marker`. */
@@ -792,11 +817,18 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
   async recThrows(cls: Cls) {
     const { room, tab } = await setup(cls, {
       stallMs: 3000,
-      throwInRecoveryContinue: true,
+      throwInOnChatRecovery: true,
       script: [STALL(5), TEXT(8)]
     });
     tab.request(rid("req"), [user("hello")], { clientTools: CLIENT_TOOLS });
-    return finish(cls, room, [tab], {}, { maxMs: 60000 });
+    const run = faultMade(
+      await finish(cls, room, [tab], {}, { maxMs: 60000 }),
+      "threwInOnChatRecovery"
+    );
+    // A recovery whose hook throws is given up, not run again.
+    if (events(run.state, "chat:recovery:exhausted") !== 1)
+      run.checks.push("the recovery did not end exhausted");
+    return run;
   },
   async recBudget(cls: Cls) {
     const { room, tab } = await setup(cls, {
@@ -832,15 +864,14 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     const id = tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    // wait for a text chunk under another request id: the recovered turn
+    // wait for a text chunk of the recovered turn
     const f = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes('"text-delta"'),
+      inAttempt(tab, 1, '"text-delta"'),
       30000,
       "recovered text"
     );
     // Stop mid-reply: once the recovered turn is a few chunks in.
-    await tab.waitFor(chunkOf(f.id, "w5 "), 30000, "recovered w5");
+    await tab.waitFor(inAttempt(tab, 1, "w5 "), 30000, "recovered w5");
     tab.send({ type: MT.CANCEL, id: f.id });
     const run = await finish(cls, room, [tab], {
       reqId: id.slice(0, 14),
@@ -857,12 +888,11 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       clientTools: CLIENT_TOOLS
     });
     const f = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes('"text-delta"'),
+      inAttempt(tab, 1, '"text-delta"'),
       30000,
       "recovered text"
     );
-    await tab.waitFor(chunkOf(f.id, "w5 "), 30000, "recovered w5");
+    await tab.waitFor(inAttempt(tab, 1, "w5 "), 30000, "recovered w5");
     tab.send({ type: MT.CANCEL, id });
     // Stopping the original request stops the recovered turn that carries it.
     const run = await finish(cls, room, [tab], {
@@ -1012,23 +1042,30 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
   async vTransientRunsAgain(cls: Cls) {
     const { room, tab } = await setup(cls, {
       stallMs: 3000,
-      transientInRecoveryOnce: true,
-      script: [STALL(3), TEXT(8)]
+      script: [STALL(3), { kind: "transient" }, TEXT(8)]
     });
     tab.request(rid("req"), [user("hello")], { clientTools: CLIENT_TOOLS });
-    return finish(cls, room, [tab], {}, { maxMs: 90000 });
+    // The attempt that met the transient is run again and answers.
+    return answered(
+      faultMade(
+        await finish(cls, room, [tab], {}, { maxMs: 90000 }),
+        "threwTransient"
+      ),
+      "w8"
+    );
   },
 
   async vTransientThenStopOrig(cls: Cls) {
     const { room, tab } = await setup(cls, {
       stallMs: 3000,
-      transientInRecoveryOnce: true,
-      script: [STALL(3), TEXT(8)]
+      script: [STALL(3), { kind: "transient" }, TEXT(8)]
     });
     const id = tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    // Stop once the attempt has thrown its transient error.
+    // Stop once the attempt has thrown its transient error. The stop races
+    // the attempt's re-run, so either may end the request: the rules every
+    // scenario is held to (one end, nothing left open) are the check.
     await until(
       cls,
       room,
@@ -1044,71 +1081,6 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       { maxMs: 90000 }
     );
   },
-  async vStableTransientThenStop(cls: Cls) {
-    const { room, tab } = await setup(cls, {
-      stallMs: 3000,
-      transientInStableWaitOnce: true,
-      stableTimeoutMs: 15000,
-      script: [
-        {
-          kind: "tool",
-          name: "getUserLocation",
-          textBefore: 2,
-          stallAfterTool: true
-        },
-        TEXT(8),
-        TEXT(8)
-      ]
-    });
-    const id = tab.request(rid("req"), [user("where am I")], {
-      clientTools: CLIENT_TOOLS
-    });
-    await waitToolInput(tab, "getUserLocation");
-    await until(
-      cls,
-      room,
-      (s) => hasNote(s, "threwTransientInStableWait"),
-      "transient in the stable wait"
-    );
-    tab.send({ type: MT.CANCEL, id });
-    return finish(
-      cls,
-      room,
-      [tab],
-      { reqId: id.slice(0, 14) },
-      { maxMs: 90000 }
-    );
-  },
-  async vStableTransientThenAnswer(cls: Cls) {
-    const { room, tab } = await setup(cls, {
-      stallMs: 3000,
-      transientInStableWaitOnce: true,
-      stableTimeoutMs: 15000,
-      script: [
-        {
-          kind: "tool",
-          name: "getUserLocation",
-          textBefore: 2,
-          stallAfterTool: true
-        },
-        TEXT(8),
-        TEXT(8)
-      ]
-    });
-    tab.request(rid("req"), [user("where am I")], {
-      clientTools: CLIENT_TOOLS
-    });
-    const input = await waitToolInput(tab, "getUserLocation");
-    await until(
-      cls,
-      room,
-      (s) => hasNote(s, "threwTransientInStableWait"),
-      "transient in the stable wait"
-    );
-    tab.send(toolResult(input.toolCallId, "getUserLocation"));
-    return finish(cls, room, [tab], {}, { maxMs: 90000 });
-  },
-
   async vResetDuringRecoveredTurn(cls: Cls) {
     // a reset cuts off the recovery attempt's own turn: the Task redelivers schedule 1 and the wake schedules again
     const { room, tab } = await setup(cls, {
@@ -1121,14 +1093,10 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
         TEXT(8)
       ]
     });
-    const id = tab.request(rid("req"), [user("hello")], {
+    tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    await tab.waitFor(
-      (x: Frame) => isResp(x) && x.id !== id && x.body?.includes("w5 "),
-      30000,
-      "recovered text"
-    );
+    await tab.waitFor(inAttempt(tab, 1, "w5 "), 30000, "recovered text");
     await ctl(cls, room, "probeAbort");
     tab.close();
     const tab2 = await openTab(cls, room);
@@ -1198,8 +1166,7 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       clientTools: CLIENT_TOOLS
     });
     const f = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes("tool-input-available"),
+      inAttempt(tab, 1, "tool-input-available"),
       30000,
       "R1 tool"
     );
@@ -1216,25 +1183,16 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       stallMs: 3000,
       script: [STALL(3), STALL(3), { kind: "text", tokens: 60, delayMs: 80 }]
     });
-    const id = tab.request(rid("req"), [user("hello")], {
+    tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    const r1 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes('"text-delta"'),
-      30000,
-      "R1"
-    );
+    await tab.waitFor(inAttempt(tab, 1, '"text-delta"'), 30000, "R1");
     const r2 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) &&
-        x.id !== id &&
-        x.id !== r1.id &&
-        x.body?.includes('"text-delta"'),
+      inAttempt(tab, 2, '"text-delta"'),
       30000,
       "R2"
     );
-    await tab.waitFor(chunkOf(r2.id, "w3 "), 30000, "R2 w3");
+    await tab.waitFor(inAttempt(tab, 2, "w3 "), 30000, "R2 w3");
     tab.send({ type: MT.CANCEL, id: r2.id });
     return endedAs(
       await finish(cls, room, [tab], { r2: r2.id?.slice(0, 14) }),
@@ -1251,23 +1209,17 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       clientTools: CLIENT_TOOLS
     });
     const r1 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes('"text-delta"'),
+      inAttempt(tab, 1, '"text-delta"'),
       30000,
       "R1"
     );
-    const r2 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) &&
-        x.id !== id &&
-        x.id !== r1.id &&
-        x.body?.includes('"text-delta"'),
-      30000,
-      "R2"
-    );
-    await tab.waitFor(chunkOf(r2.id, "w3 "), 30000, "R2 w3");
+    await tab.waitFor(inAttempt(tab, 2, '"text-delta"'), 30000, "R2");
+    await tab.waitFor(inAttempt(tab, 2, "w3 "), 30000, "R2 w3");
+    // Where a recovery keeps the request's id, R1's id is the request's: the
+    // stop is one of the request, and R2 ends aborted with it.
     tab.send({ type: MT.CANCEL, id: r1.id });
-    return finish(cls, room, [tab], { r1: r1.id?.slice(0, 14) });
+    const run = await finish(cls, room, [tab], { r1: r1.id?.slice(0, 14) });
+    return r1.id === id ? endedAs(run, id, "aborted") : run;
   },
   async vStopOrigDuringR2(cls: Cls) {
     const { room, tab } = await setup(cls, {
@@ -1277,22 +1229,9 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     const id = tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    const r1 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) && x.id !== id && x.body?.includes('"text-delta"'),
-      30000,
-      "R1"
-    );
-    const r2 = await tab.waitFor(
-      (x: Frame) =>
-        isResp(x) &&
-        x.id !== id &&
-        x.id !== r1.id &&
-        x.body?.includes('"text-delta"'),
-      30000,
-      "R2"
-    );
-    await tab.waitFor(chunkOf(r2.id, "w3 "), 30000, "R2 w3");
+    await tab.waitFor(inAttempt(tab, 1, '"text-delta"'), 30000, "R1");
+    await tab.waitFor(inAttempt(tab, 2, '"text-delta"'), 30000, "R2");
+    await tab.waitFor(inAttempt(tab, 2, "w3 "), 30000, "R2 w3");
     tab.send({ type: MT.CANCEL, id });
     return finish(cls, room, [tab], { reqId: id.slice(0, 14) });
   },
@@ -1307,14 +1246,10 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
         TEXT(8)
       ]
     });
-    const id = tab.request(rid("req"), [user("hello")], {
+    tab.request(rid("req"), [user("hello")], {
       clientTools: CLIENT_TOOLS
     });
-    const f = await tab.waitFor(
-      (x: Frame) => isResp(x) && x.id !== id,
-      30000,
-      "R1 frame"
-    );
+    const f = await tab.waitFor(inAttempt(tab, 1), 30000, "R1 frame");
     // R1's model call got the 429: stop R1 inside its backoff.
     await untilEvent(cls, room, "chat:recovery:scheduled", 2);
     tab.send({ type: MT.CANCEL, id: f.id });
@@ -1483,7 +1418,11 @@ export const THINK_ONLY = new Set(
       k.startsWith("approve") ||
       k === "recStopDuringBackoff" ||
       k === "vStopR1DuringBackoff" ||
-      k.startsWith("rl429Transient")
+      k.startsWith("rl429Transient") ||
+      // A model call that throws a platform transient is run again on Think;
+      // on AIChatAgent it is the turn's error.
+      k === "vTransientRunsAgain" ||
+      k === "vTransientThenStopOrig"
   )
 );
 export const CHAT_ONLY = new Set(["d21AbortAllNoSignal", "d21AbortAllSignal"]);

@@ -2,7 +2,6 @@ import { env, exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { getAgentByName, getSubAgentByName } from "agents";
 import { ThinkUpgradeChatTurnAgent } from "./agents/upgrade-chat-turn";
-import { Think } from "../think";
 
 /**
  * Upgrade test for a released row (H11): a chat turn think@0.24.0 was
@@ -22,11 +21,6 @@ type Upgraded = {
   leaveReleasedStreamingTurnForTest(as: "task" | "fiber"): Promise<void>;
   repliesForTest(): Promise<{ id: string; text: string }[]>;
 };
-
-/** Whether this run is the class Think (not the harness-backed one). */
-const classThink = !String(
-  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
-).includes("not supported by the harness-backed Think");
 
 const places = [
   {
@@ -92,7 +86,7 @@ describe.each(places)(
         // told that request ended. (The class tells only a tab connected
         // while the turn recovers, so this part is the harness-backed
         // Think's.)
-        if (classThink) return;
+
         const res = await exports.default.fetch(`http://example.com${path}`, {
           headers: { Upgrade: "websocket" }
         });
@@ -223,7 +217,7 @@ describe("Think upgraded over a chat turn a release left running with questions 
 
 // The harness-backed Think's (the lead's ruling): the class ends the tab's
 // request aborted and continues under a new id.
-describe.skipIf(classThink).each(places)(
+describe.each(places)(
   "Think upgraded over a reply a release was streaming, $where",
   ({ open }) => {
     it.each(["task", "fiber"] as const)(
@@ -370,7 +364,68 @@ describe.skipIf(classThink).each(places)(
 
 // The harness-backed Think's: on the class the task seed's barrier (a
 // question asked after the reset) does not end.
-describe.skipIf(classThink).each(places)(
+describe.each(places)(
+  "Think upgraded over a finished turn whose owed response hook is slow, $where",
+  ({ open }) => {
+    // Twenty seconds: a start waits ten for a fiber's recovery and then
+    // goes on. The hook was run a second time by that start while its
+    // first call was still running.
+    it("runs the hook once, though it takes longer than a start waits for the turn's recovery (kept as a fiber run)", async () => {
+      const { agent } = await open(`slow-hook-${crypto.randomUUID()}`);
+      const reach = async () =>
+        (await agent()) as unknown as Upgraded & {
+          slowNextHookForTest(ms: number): Promise<void>;
+          askAndWaitForTest(text: string): Promise<string>;
+        };
+      await (await reach()).slowNextHookForTest(20_000);
+      await (
+        await reach()
+      )
+        .leaveReleasedFinishedTurnForTest("fiber")
+        .catch(() => {});
+      // The barrier: a question asked now is answered only once the start
+      // that found the hook's key has run to its end.
+      await vi.waitFor(
+        async () =>
+          expect(await (await reach()).askAndWaitForTest("and then?")).toBe(
+            "completed"
+          ),
+        { timeout: 60_000, interval: 500 }
+      );
+      const owed = (await (await reach()).responsesForTest()).filter(
+        (response) =>
+          (response as { requestId: string }).requestId === "req-open"
+      );
+      expect(owed).toEqual([
+        {
+          requestId: "req-open",
+          messageId: "a-done",
+          continuation: false,
+          recovered: true
+        }
+      ]);
+      // After a restart nothing of the turn is left: no hook runs again,
+      // and the turn is not answered again.
+      await (await reach()).resetIsolateForTest().catch(() => {});
+      expect(await (await reach()).askAndWaitForTest("and after that?")).toBe(
+        "completed"
+      );
+      expect(
+        (await (await reach()).responsesForTest()).filter(
+          (response) =>
+            (response as { requestId: string }).requestId === "req-open"
+        )
+      ).toHaveLength(1);
+      expect((await (await reach()).transcriptForTest()).slice(0, 2)).toEqual([
+        "user: asked before the upgrade",
+        "assistant: answered before the upgrade"
+      ]);
+      expect(await (await reach()).recoveriesForTest()).toEqual([]);
+    }, 120_000);
+  }
+);
+
+describe.each(places)(
   "Think upgraded over a finished turn, reset while its owed response hook runs, $where",
   ({ open }) => {
     it.each(["task", "fiber"] as const)(
@@ -516,72 +571,66 @@ describe.each(places)(
     }, 25_000);
 
     // The class stores the continuation as a second assistant message.
-    it.skipIf(classThink)(
-      "puts the answer of a tool call a release left waiting, and its continuation, into the one reply",
-      async () => {
-        const { agent, path } = await open(
-          `pending-tool-${crypto.randomUUID()}`
-        );
-        const reach = async () => (await agent()) as unknown as Shaped;
-        await (
-          await reach()
-        )
-          .leaveReleasedToolTranscriptForTest(false)
-          .catch(() => {});
+    it("puts the answer of a tool call a release left waiting, and its continuation, into the one reply", async () => {
+      const { agent, path } = await open(`pending-tool-${crypto.randomUUID()}`);
+      const reach = async () => (await agent()) as unknown as Shaped;
+      await (
+        await reach()
+      )
+        .leaveReleasedToolTranscriptForTest(false)
+        .catch(() => {});
 
-        const res = await exports.default.fetch(`http://example.com${path}`, {
-          headers: { Upgrade: "websocket" }
-        });
-        const ws = res.webSocket;
-        if (!ws) throw new Error("no socket");
-        ws.accept();
-        const ended = new Promise<void>((resolve) => {
-          ws.addEventListener("message", (event) => {
-            const frame = JSON.parse(String(event.data)) as {
-              type?: string;
-              done?: boolean;
-            };
-            if (frame.type === "cf_agent_use_chat_response" && frame.done) {
-              resolve();
-            }
-          });
-        });
-        // The tab answers the call the release left waiting.
-        ws.send(
-          JSON.stringify({
-            type: "cf_agent_tool_result",
-            toolCallId: "tc-pick",
-            toolName: "pick",
-            output: { picked: 7 },
-            autoContinue: true
-          })
-        );
-        await ended;
-        ws.close();
-
-        // One reply: the call with its answer, once, then the continuation.
-        // No second assistant message, no part twice, none lost.
-        expect(await (await reach()).storedShapeForTest()).toEqual([
-          { id: "u-tool", role: "user", parts: ["text"] },
-          {
-            id: "a-call",
-            role: "assistant",
-            parts: [
-              "step-start",
-              "tool-pick:output-available",
-              "step-start",
-              "text:done"
-            ]
+      const res = await exports.default.fetch(`http://example.com${path}`, {
+        headers: { Upgrade: "websocket" }
+      });
+      const ws = res.webSocket;
+      if (!ws) throw new Error("no socket");
+      ws.accept();
+      const ended = new Promise<void>((resolve) => {
+        ws.addEventListener("message", (event) => {
+          const frame = JSON.parse(String(event.data)) as {
+            type?: string;
+            done?: boolean;
+          };
+          if (frame.type === "cf_agent_use_chat_response" && frame.done) {
+            resolve();
           }
-        ]);
-        // The stored answer is the one the tab gave.
-        expect(await (await reach()).toolOutputsForTest()).toEqual({
-          "tc-pick": { picked: 7 }
         });
-        // The model was asked once, after the answer.
-        expect(await (await reach()).promptsForTest()).toHaveLength(1);
-      },
-      25_000
-    );
+      });
+      // The tab answers the call the release left waiting.
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_tool_result",
+          toolCallId: "tc-pick",
+          toolName: "pick",
+          output: { picked: 7 },
+          autoContinue: true
+        })
+      );
+      await ended;
+      ws.close();
+
+      // One reply: the call with its answer, once, then the continuation.
+      // No second assistant message, no part twice, none lost.
+      expect(await (await reach()).storedShapeForTest()).toEqual([
+        { id: "u-tool", role: "user", parts: ["text"] },
+        {
+          id: "a-call",
+          role: "assistant",
+          parts: [
+            "step-start",
+            "tool-pick:output-available",
+            "step-start",
+            "text:done"
+          ]
+        }
+      ]);
+      // The stored answer is the one the tab gave.
+      expect(await (await reach()).toolOutputsForTest()).toEqual({
+        "tc-pick": { picked: 7 }
+      });
+      // The model was asked once, after the answer.
+      expect(await (await reach()).promptsForTest()).toHaveLength(1);
+    }, 25_000);
   }
 );

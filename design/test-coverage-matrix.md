@@ -124,7 +124,9 @@ session this doc landed in) — listed here so it's visible.
 
 ### Group B — disabled / needs fixing (OPEN)
 
-_None._ The previously-tracked Group B skips were all worked down (see resolved
+None.
+
+The previously-tracked Group B skips were all worked down (see resolved
 table below) — most were stale comments masking trivial issues, not real harness
 limitations.
 
@@ -132,6 +134,7 @@ limitations.
 
 | Location                                                 | Resolution                                                                                                                                                                                                                                                                                                                                                              |
 | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nightly/harnesses/opencode.test.ts` (×3)                | **Fixed (L5).** The OpenCode harness ran out of Durable Object memory on opencode 2.4.3 because OpenCode decodes its 10 MB bundled models.dev catalog on the first prompt ([#3565](https://github.com/cloudflare/agents/issues/3565)). `models: { fetch: false, snapshot: false }` and `minify` bring it back under the limit, and the expected-failure mark came off.  |
 | `agents/src/tests/basepath.test.ts`                      | **Fixed in place (L3).** The skip's premise was wrong — HTTP custom-path routing works fine under `cloudflare:test`; the agent simply 404s unhandled paths, so the old "not 404" assertion was meaningless. Replaced with two positive tests (method+body forwarding; instance resolution via shared state).                                                            |
 | `agents/src/tests/workflow-error-reporting.test.ts`      | **Fixed in place (L3).** The `step.do()`-failure case hung because the real Workflows retry backoff exceeded the test timeout. Un-skipped using the introspector's `disableRetryDelays()` — real step throw + real retry exhaustion, just without the wall-clock waits — so `waitForStatus("errored")` resolves and the auto-report path is directly covered.           |
 | `agents/src/tests/workflow-integration.test.ts` (×5)     | **Fixed in place (L3).** The "durable steps + introspection RPC don't compose" comment was stale — 4 of the 5 un-skipped cleanly (incl. the `mockEvent` approval/rejection flows), and the lifecycle test only had a stale assertion (tracking advances `queued`→`running` via the first progress callback, asserted `queued`). Corrected the assertion; all 5 now run. |

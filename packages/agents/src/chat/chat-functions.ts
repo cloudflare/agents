@@ -1002,16 +1002,25 @@ export async function resumeChat(
     requestIds.length > 0
       ? recentChatTerminal(deps.kv, requestIds)
       : lastChatTerminalError(deps.kv);
-  if (ended && ended.outcome !== "recovering") {
+  // The same reader (no probe) asking again for a request whose end it was
+  // already sent: after an error it is offered the request and gets the
+  // error again on its acknowledgement; after a good end there is nothing
+  // to resume, and it is told so below. As the released hosts do: an
+  // acknowledged offer is never left without its end.
+  const hadEnd =
+    ended !== null &&
+    ended !== undefined &&
+    replayedIn(deps.streams).get(connection.id) === ended.requestId;
+  if (
+    ended &&
+    ended.outcome !== "recovering" &&
+    !(hadEnd && !probeId && !ended.error)
+  ) {
     endOthers(ended.requestId);
-    // A tab that asks again is answered again, as on Think: every resume
-    // request gets an answer, and its acknowledgement gets the end
-    // replayed, though the socket had it before (a chat that mounted again
-    // on the same socket, with a probe or without).
-    const replayed = replayedIn(deps.streams);
-    if (replayed.get(connection.id) === ended.requestId) {
-      replayed.delete(connection.id);
-    }
+    // A probe is a new reader on the same socket (a chat that mounted
+    // again): its acknowledgement gets the end replayed, though the socket
+    // had it before; so does the same reader's, after an error.
+    if (hadEnd) replayedIn(deps.streams).delete(connection.id);
     sendIfOpen(
       connection,
       JSON.stringify({
@@ -1024,6 +1033,8 @@ export async function resumeChat(
   }
   // Nothing streams, waits or ended for it: the chat is idle, the only
   // answer by which a tab lets go of a turn it still shows (#1914).
+  // The other requests it named are still told how they ended.
+  if (ended && ended.outcome !== "recovering") endOthers(ended.requestId);
   sendIfOpen(
     connection,
     JSON.stringify({

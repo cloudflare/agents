@@ -16,6 +16,7 @@ import type {
   StreamCallback,
   ToolCallContext,
   ToolCallDecision,
+  TurnConfig,
   TurnContext
 } from "../../think";
 
@@ -46,6 +47,8 @@ function finish(controller: ReadableStreamDefaultController, reason: string) {
 /** Model calls to fail with a lost connection, and the calls made. */
 let lostConnections = 0;
 let providerUnavailable = 0;
+/** The error object the model last threw for a 503 (this isolate). */
+let lastProviderError: unknown;
 let modelCalls = 0;
 
 function actionModel(): LanguageModel {
@@ -65,12 +68,11 @@ function actionModel(): LanguageModel {
       }
       if (providerUnavailable > 0) {
         providerUnavailable--;
-        return Promise.reject(
-          Object.assign(new Error("Service Unavailable"), {
-            name: "AI_APICallError",
-            statusCode: 503
-          })
-        );
+        lastProviderError = Object.assign(new Error("Service Unavailable"), {
+          name: "AI_APICallError",
+          statusCode: 503
+        });
+        return Promise.reject(lastProviderError);
       }
       const last = options.prompt[options.prompt.length - 1];
       const prompt = JSON.stringify(options.prompt);
@@ -281,6 +283,16 @@ const quiet: StreamCallback = {
   onError() {}
 };
 
+/** One `onChatError` call, as the fixture saw it. */
+type ChatErrorSeen = {
+  error: string;
+  stage?: string;
+  requestId?: string;
+  messagesPersisted?: boolean;
+  thrown?: boolean;
+  statusCode?: number;
+};
+
 export class ThinkActionsAgent extends Think {
   override getModel(): LanguageModel {
     if (this.ctx.storage.kv.get<boolean>(MODEL_FAILS_KEY)) {
@@ -367,28 +379,48 @@ export class ThinkActionsAgent extends Think {
     this.ctx.storage.kv.put(MODEL_FAILS_KEY, true);
   }
 
-  #chatErrors: Array<{ error: string; stage?: string; requestId?: string }> =
-    [];
+  #chatErrors: ChatErrorSeen[] = [];
 
   override onChatError(
     error: unknown,
-    ctx?: { stage?: string; requestId?: string }
+    ctx?: { stage?: string; requestId?: string; messagesPersisted?: boolean }
   ): unknown {
     this.#chatErrors.push({
       error: error instanceof Error ? error.message : String(error),
       stage: ctx?.stage,
-      requestId: ctx?.requestId
+      requestId: ctx?.requestId,
+      messagesPersisted: ctx?.messagesPersisted,
+      // Whether the hook was handed the object the model threw.
+      thrown: error === lastProviderError,
+      statusCode: (error as { statusCode?: number } | null)?.statusCode
     });
-    return error;
+    // Asked to: the app says the error in its own words.
+    return this.ctx.storage.kv.get<boolean>("test:reword-errors")
+      ? new Error(
+          `the app says: ${error instanceof Error ? error.message : String(error)}`
+        )
+      : error;
+  }
+
+  /** From now on, `onChatError` returns the error in the app's words. */
+  rewordErrorsForTest(): void {
+    this.ctx.storage.kv.put("test:reword-errors", true);
   }
 
   /** What `onChatError` was called with, in this isolate. */
-  chatErrorsForTest(): Array<{
-    error: string;
-    stage?: string;
-    requestId?: string;
-  }> {
+  chatErrorsForTest(): ChatErrorSeen[] {
     return this.#chatErrors;
+  }
+
+  /** A question through `saveMessages`, run to its end. */
+  async saveForTest(text: string): Promise<void> {
+    await this.saveMessages([
+      {
+        id: `u-${crypto.randomUUID()}`,
+        role: "user",
+        parts: [{ type: "text", text }]
+      } as UIMessage
+    ]);
   }
 
   /** From now on, assembling the system prompt throws. */
@@ -612,6 +644,78 @@ export class ThinkActionsAgent extends Think {
       } as UIMessage
     ]);
     return executionId;
+  }
+
+  /** The conversation as stored, oldest first: each id, role and text. */
+  async storedMessagesForTest(): Promise<
+    Array<{ id: string; role: string; text: string }>
+  > {
+    const history = (await this.session.getHistory()) as UIMessage[];
+    return history.map((message) => ({
+      id: message.id,
+      role: message.role,
+      text: message.parts
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("")
+    }));
+  }
+
+  /**
+   * A user message under `id`, by one of the programmatic ways in, run to
+   * its end.
+   */
+  async askUnderIdForTest(
+    by: "chat" | "saveMessages" | "submitMessages",
+    id: string,
+    text: string
+  ): Promise<void> {
+    const message = {
+      id,
+      role: "user",
+      parts: [{ type: "text", text }]
+    } as UIMessage;
+    if (by === "chat") return this.chat(message, quiet);
+    if (by === "saveMessages") {
+      await this.saveMessages([message]);
+      return;
+    }
+    const { submissionId } = await this.submitMessages([message]);
+    await this.waitForSubmission(submissionId);
+  }
+
+  /** From now on, each turn asks for telemetry under that spelling. */
+  async askForTelemetryForTest(
+    spelling: "telemetry" | "experimental_telemetry"
+  ): Promise<void> {
+    this.ctx.storage.kv.put("test:telemetry", spelling);
+  }
+
+  #telemetryStarts: string[] = [];
+
+  /** The function ids the turn's telemetry was started under. */
+  async telemetryStartsForTest(): Promise<string[]> {
+    return this.#telemetryStarts;
+  }
+
+  override beforeTurn(): TurnConfig | void {
+    const spelling = this.ctx.storage.kv.get<
+      "telemetry" | "experimental_telemetry"
+    >("test:telemetry");
+    if (spelling === undefined) return;
+    // The app's own integration hears the model call start, under the
+    // function id the app named.
+    const settings = {
+      isEnabled: true,
+      functionId: "billing-turn",
+      integrations: [
+        {
+          onStart: (event: { functionId?: string }) => {
+            this.#telemetryStarts.push(event.functionId ?? "");
+          }
+        }
+      ]
+    } as unknown as NonNullable<TurnConfig["telemetry"]>;
+    return { [spelling]: settings };
   }
 
   async say(text: string): Promise<void> {

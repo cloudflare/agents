@@ -1195,10 +1195,10 @@ describe("chat turn races", () => {
       ] as ChatMessage["parts"]
     };
     await agent.persistMessages([user1, reply]);
-    await agent.setTestBody({
-      continuationStreamError: "The provider failed",
-      continuationStreamErrorDelayMs: 300
-    });
+    await agent.setTestBody({ continuationStreamError: "The provider failed" });
+    // The first continuation's stream stays open until the second result
+    // has been applied, however long that takes.
+    await agent.holdContinuationStreamErrorForTest();
     const continuationFrames = () =>
       seen.filter(
         (m) => isUseChatResponseMessage(m) && m.continuation === true
@@ -1207,8 +1207,21 @@ describe("chat turn races", () => {
     // The first result's continuation starts to stream. A second result
     // lands while it does, and then the stream errors.
     send(ws, toolResult("call-1"));
+    await waitUntil(() => agent.isContinuationStreamErrorHeldForTest());
     await waitUntil(() => continuationFrames().length > 0);
     send(ws, toolResult("call-2"));
+    await waitUntil(async () => {
+      const stored = (await agent.getPersistedMessages()) as ChatMessage[];
+      return stored.some((message) =>
+        message.parts.some(
+          (part) =>
+            "toolCallId" in part &&
+            part.toolCallId === "call-2" &&
+            part.state === "output-available"
+        )
+      );
+    });
+    await agent.releaseContinuationStreamErrorForTest();
 
     // No model call has read the second result, so it still gets its
     // continuation, as it does after a continuation that failed before it

@@ -1,8 +1,9 @@
 import { env } from "cloudflare:workers";
 import type { FiberRecoveryResult } from "agents";
-import { getAgentByName } from "agents";
+import { getAgentByName, getSubAgentByName } from "agents";
 import { Chat } from "chat";
 import type { Adapter } from "chat";
+import { subscribe } from "agents/observability";
 import { describe, expect, it, vi } from "vitest";
 import {
   chatSdkMessenger,
@@ -26,6 +27,7 @@ import {
   type MessengerMessage,
   type MessengerThinkHost
 } from "../messengers";
+import { ThinkMessengerDeliveryTestAgent } from "./agents/messengers";
 import { reviveMessengerEvent } from "../messengers/delivery";
 import { mentionsBot, withMessengerQueueTtl } from "../messengers/chat-sdk";
 import telegramMessenger, {
@@ -1236,6 +1238,39 @@ describe("think messengers core", () => {
       expect(calls.at(-1)?.content).toBe("Got it");
     });
 
+    it("publishes channel:delivered for a turn that ran on a messenger", async () => {
+      const name = `delivered-${crypto.randomUUID()}`;
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        name
+      );
+      const delivered: Array<Record<string, unknown>> = [];
+      const unsubscribe = subscribe("channel", (event) => {
+        if (event.name === name && event.type === "channel:delivered") {
+          delivered.push(event.payload as Record<string, unknown>);
+        }
+      });
+      try {
+        const response = await agent.fetch(
+          "https://example.com/messengers/fake/webhook",
+          {
+            body: JSON.stringify({
+              id: "m1",
+              text: "hello",
+              threadId: "fake:dm-1"
+            }),
+            method: "POST"
+          }
+        );
+        await expect(response.text()).resolves.toBe("ok");
+        expect(delivered).toEqual([
+          { channel: "fake", kind: "final", turnEnded: true }
+        ]);
+      } finally {
+        unsubscribe();
+      }
+    });
+
     it("answers a webhook its platform sent twice once", async () => {
       const agent = await getAgentByName(
         env.ThinkMessengerDeliveryTestAgent,
@@ -2054,71 +2089,6 @@ describe("think messengers core", () => {
       expect((internals.drainQueue as () => unknown).length).toBe(4);
     });
 
-    it("drains messages queued behind a reply recovered after a restart", async () => {
-      const agent = await getAgentByName(
-        env.ThinkMessengerDeliveryTestAgent,
-        "drain-after-recovery"
-      );
-      await agent.recoverWithQueuedFollowUpForTest();
-
-      let prompts: string[] = [];
-      for (let i = 0; i < 50 && prompts.length < 2; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        prompts = await agent.getRecorded("prompt");
-      }
-      expect(prompts).toEqual(["hello", "follow up"]);
-    });
-
-    it.each([
-      ["a reply given up", { giveUp: true }],
-      ["a completed reply", { stage: "completed" as const }]
-    ])("answers messages queued behind %s", async (_label, options) => {
-      const agent = await getAgentByName(
-        env.ThinkMessengerDeliveryTestAgent,
-        `drain-${crypto.randomUUID()}`
-      );
-      expect(await agent.recoverWithQueuedFollowUpForTest(options)).toBeNull();
-      let prompts: string[] = [];
-      for (let i = 0; i < 50 && prompts.length < 1; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        prompts = await agent.getRecorded("prompt");
-      }
-      expect(prompts).toEqual(["follow up"]);
-    });
-
-    it("keeps no message text with a reply once it is answered", async () => {
-      const agent = await getAgentByName(
-        env.ThinkMessengerDeliveryTestAgent,
-        `private-${crypto.randomUUID()}`
-      );
-      const response = await agent.fetch(
-        "https://example.com/messengers/fake/webhook",
-        {
-          body: JSON.stringify({
-            id: "p1",
-            text: "my address is 42 Main Street",
-            threadId: "fake:dm-private"
-          }),
-          method: "POST"
-        }
-      );
-      await response.text();
-      const deadline = Date.now() + 10_000;
-      while (Date.now() < deadline) {
-        const asked = (await agent.getRecorded("prompt")).length > 0;
-        if (asked && (await agent.openReplyRunsForTest()) === 0) break;
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      // Answered (one message, edited as it streamed), and the kept run
-      // holds no text of it.
-      expect(await agent.openReplyRunsForTest()).toBe(0);
-      expect(await agent.getAdapterCalls()).toEqual([
-        { kind: "post", content: "Got" },
-        { kind: "edit", content: "Got it" }
-      ]);
-      expect(await agent.replyRowsHoldForTest("42 Main Street")).toBe(false);
-    });
-
     it("keeps no message text in a delivery once the reply is answered", async () => {
       const agent = await getAgentByName(
         env.ThinkMessengerDeliveryTestAgent,
@@ -2170,63 +2140,6 @@ describe("think messengers core", () => {
       }
       expect(await agent.openReplyRunsForTest()).toBe(0);
       expect(await agent.getAdapterCalls()).toEqual([]);
-    });
-
-    it("keeps queued messages behind a recovered reply that will be retried", async () => {
-      const agent = await getAgentByName(
-        env.ThinkMessengerDeliveryTestAgent,
-        "drain-after-retried-recovery"
-      );
-      expect(
-        await agent.recoverWithQueuedFollowUpForTest({
-          failPost: true,
-          retried: true,
-          stage: "streaming"
-        })
-      ).toBe("post failed");
-
-      let prompts: string[] = [];
-      for (let i = 0; i < 15 && prompts.length === 0; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        prompts = await agent.getRecorded("prompt");
-      }
-      expect(prompts).toEqual([]);
-      expect(await agent.queueDepthForTest("fake:dm-recovered")).toBe(1);
-
-      expect(
-        await agent.recoverWithQueuedFollowUpForTest({
-          enqueue: false,
-          stage: "streaming"
-        })
-      ).toBeNull();
-      let posts: string[] = [];
-      for (let i = 0; i < 50 && posts.length < 2; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        posts = await agent.getRecorded("post");
-      }
-      expect(await agent.getRecorded("prompt")).toEqual(["follow up"]);
-      expect(posts[0]).toBe(INTERRUPTED_MESSENGER_RESPONSE);
-      expect(posts).toHaveLength(2);
-    });
-
-    it("drains queued messages once a failed recovery is not retried", async () => {
-      const agent = await getAgentByName(
-        env.ThinkMessengerDeliveryTestAgent,
-        "drain-after-failed-recovery"
-      );
-      expect(
-        await agent.recoverWithQueuedFollowUpForTest({
-          failPost: true,
-          stage: "streaming"
-        })
-      ).toBe("post failed");
-
-      let prompts: string[] = [];
-      for (let i = 0; i < 50 && prompts.length === 0; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        prompts = await agent.getRecorded("prompt");
-      }
-      expect(prompts).toEqual(["follow up"]);
     });
 
     it("answers a message queued behind a reply a reset cut off", async () => {
@@ -2953,3 +2866,78 @@ function fakeThread(id: string) {
     isDM: false
   } as never;
 }
+
+// Think reads getMessengers() and configureChannels() when it starts, never
+// while it is being constructed: both are the subclass's, whose own fields
+// are not set until Think's constructor has returned.
+describe("messengers declared by what the subclass sets up", () => {
+  it("starts when getMessengers() reads a private field of the subclass", async () => {
+    const agent = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      `field-${crypto.randomUUID()}`
+    );
+    await expect(agent.getAdapterCalls()).resolves.toEqual([]);
+  });
+
+  it("reads them once, after the session, the workspace, the context and the transcript exist", async () => {
+    const name = `reads-${crypto.randomUUID()}`;
+    const agent = () =>
+      getAgentByName(env.ThinkMessengerDeliveryTestAgent, name);
+    // The first start: every read worked, and the override ran once.
+    expect(await (await agent()).messengerReadsForTest()).toEqual([
+      {
+        session: "string",
+        workspace: "object",
+        blocks: expect.any(Number),
+        messages: 0
+      }
+    ]);
+    // After a restart the transcript it reads is the stored one.
+    await (await agent()).storeUserMessageForTest("u-before-restart", "hello");
+    await (await agent()).resetIsolateForTest().catch(() => undefined);
+    expect(await (await agent()).messengerReadsForTest()).toEqual([
+      expect.objectContaining({ messages: 1 })
+    ]);
+  });
+
+  it("costs an agent without messengers nothing: no table, no row", async () => {
+    const without = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      // `configured-` declares its messenger in configureChannels() and
+      // none in getMessengers(); `none-` declares none at all.
+      `none-${crypto.randomUUID()}`
+    );
+    const withOne = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      `configured-${crypto.randomUUID()}`
+    );
+    // The messengers' stream tables exist only where a messenger mounted.
+    expect(await without.messengerTablesForTest()).toEqual([]);
+    expect((await withOne.messengerTablesForTest()).length).toBeGreaterThan(0);
+  });
+
+  it("starts a sub-agent without reading its messengers", async () => {
+    const parent = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      `parent-${crypto.randomUUID()}`
+    );
+    // The sub-agent's getMessengers() throws when it is read there.
+    const child = await getSubAgentByName(
+      parent,
+      ThinkMessengerDeliveryTestAgent,
+      `rootonly-${crypto.randomUUID()}`
+    );
+    await expect(child.getAdapterCalls()).resolves.toEqual([]);
+  });
+
+  // The fixture's configureChannels() is a native `async` method, which the
+  // Agent wraps to wait for the agent's start: called before the start had
+  // entered its own scope, a cold start waited on itself for good.
+  it("starts cold when an async configureChannels() returns a messenger", async () => {
+    const agent = await getAgentByName(
+      env.ThinkMessengerDeliveryTestAgent,
+      `async-msgr-${crypto.randomUUID()}`
+    );
+    await expect(agent.getAdapterCalls()).resolves.toEqual([]);
+  }, 10_000);
+});

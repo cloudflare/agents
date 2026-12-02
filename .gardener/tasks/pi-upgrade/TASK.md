@@ -287,6 +287,7 @@ Use this shape:
 
 - **Before:** <only if something broke: what failed with the new version and the old code>
 - **After:** <pass counts per test project>. Build, typecheck, lint, format and the exports check pass.
+- **Deployed:** Not run. The deployed harness suite needs a Cloudflare account this task doesn't have.
 <For a draft: "## What's left" with each remaining failure, its cause as far as you know, and the
 fix you'd try.>
 
@@ -295,6 +296,12 @@ fix you'd try.>
 **Door:** <one-way | two-way>
 
 **Blast Radius:** <Pi users | none: dev dependencies only>
+
+<Unless the upgrade touches only dev dependencies that never reach a deployed Worker, this line,
+as written:> Before merging, run the deployed Pi suite on a real Durable Object (`cd nightly && pnpm
+run harnesses --project pi`, or `gh workflow run nightly.yml --ref <this branch> -f
+run_deployed=true`). Local workerd doesn't enforce production limits such as the 128 MB memory
+limit.
 
 <Who gets a peer-dependency warning, what they must do, and for one-way doors what can't be rolled
 back.>

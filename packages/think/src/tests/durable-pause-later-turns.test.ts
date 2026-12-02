@@ -4,7 +4,7 @@ import type { UIMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
 describe("a durable pause the conversation moved past", () => {
-  it("stays approvable through three later turns and a reset, then runs once and continues nothing", async () => {
+  it("stays approvable through three later turns and a reset, then runs once and gets its reply", async () => {
     const name = `dp-later-turns-${crypto.randomUUID()}`;
     const agent = () => getAgentByName(env.ThinkToolsTestAgent, name);
     await (await agent()).keepDurablePauseActionForTest();
@@ -45,11 +45,22 @@ describe("a durable pause the conversation moved past", () => {
       state: "output-available",
       output: "paused-exec: hello"
     });
-    // The action ran once; no reply was added for it.
+    // The action ran once.
     expect(await (await agent()).durablePauseRunsKeptForTest()).toBe(1);
-    expect(after.map((message) => message.id)).toEqual(
-      before.map((message) => message.id)
+    // A person's decision gets its reply, though the conversation moved
+    // on: one continuation, stored as its own message after the others.
+    await vi.waitFor(
+      async () =>
+        expect(
+          ((await (await agent()).getMessages()) as UIMessage[]).length
+        ).toBe(before.length + 1),
+      { timeout: 10_000, interval: 50 }
     );
+    const settled = (await (await agent()).getMessages()) as UIMessage[];
+    expect(
+      settled.slice(0, before.length).map((message) => message.id)
+    ).toEqual(before.map((message) => message.id));
+    expect(settled.at(-1)?.role).toBe("assistant");
     expect(JSON.parse(await (await agent()).pendingApprovalsForTest())).toEqual(
       []
     );

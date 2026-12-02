@@ -2,7 +2,7 @@
 #
 # Source: .gardener/tasks/fix/TASK.md
 # Task: fix
-# Bundle: sha256:1afc6433ae42bb8fd9d1bee4154ebd9a5ca32989f710dcb8b4b0e2191cbd9a73
+# Bundle: sha256:48c22871ffddae8409ad6fb5695ab1a11658796ee9798f16f76b9040a763fe55
 # Regenerate: gardener generate
 # Do not edit this workflow directly.
 name: "Gardener · Fix"
@@ -45,7 +45,7 @@ jobs:
       task-id: "fix"
       task-name: "Fix"
       task-source: ".gardener/tasks/fix/TASK.md"
-      task-bundle-hash: 1afc6433ae42bb8fd9d1bee4154ebd9a5ca32989f710dcb8b4b0e2191cbd9a73
+      task-bundle-hash: 48c22871ffddae8409ad6fb5695ab1a11658796ee9798f16f76b9040a763fe55
       plan-timeout-minutes: 55
       reactions: >-
         ${{
