@@ -385,6 +385,7 @@ export type ThinkCallSettings = Pick<
   | "stopSequences"
   | "seed"
   | "maxRetries"
+  | "timeout"
   | "headers"
   | "experimental_transform"
   | "experimental_repairToolCall"

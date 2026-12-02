@@ -3752,6 +3752,15 @@ export class ThinkTestAgent extends Think {
     this._stepConfigOverride = config;
   }
 
+  /** Every step's `beforeStep` returns these provider options. */
+  async setStepProviderOptionsForTest(
+    providerOptions: Record<string, Record<string, string | number>>
+  ): Promise<void> {
+    // SAFETY: `StepConfig` is typed from the AI SDK's `PrepareStepResult`,
+    // whose `| undefined` on v7 leaves only `model` in the derived type.
+    this._stepConfigOverride = { providerOptions } as StepConfig;
+  }
+
   async setStepModelOverride(response: string): Promise<void> {
     this._stepConfigOverride = { model: createMockModel(response) };
   }
@@ -4383,6 +4392,19 @@ export class ThinkTestAgent extends Think {
   /** Whether the {@link useSlowModelHeldAfterForTest} reply has stopped. */
   async slowModelHeldForTest(): Promise<boolean> {
     return this._slowModelHold?.reached === true;
+  }
+
+  /**
+   * The next turns' model never answers its call, and the turn carries
+   * `timeout` in its `TurnConfig`: only that timeout can end the call.
+   */
+  async hangModelWithTurnTimeoutForTest(
+    timeout: NonNullable<TurnConfig["timeout"]>
+  ): Promise<void> {
+    this._turnConfigOverride = {
+      model: createAbortAwareMockModel("connect", () => {}),
+      timeout
+    };
   }
 
   private _modelConnectingForTest = false;

@@ -2449,6 +2449,36 @@ describe("Think — beforeTurn config overrides", () => {
     expect(result.done).toBe(true);
   });
 
+  it("ends a turn at its timeout when the model never answers", async () => {
+    const agent = await freshAgent("bt-timeout");
+    // The model's call ends only when its signal aborts.
+    await agent.hangModelWithTurnTimeoutForTest({ totalMs: 200 });
+
+    const result = await agent.testChat("Too slow");
+
+    // The turn is over, and no reply is stored for it.
+    expect(result.done).toBe(true);
+    expect(
+      ((await agent.getStoredMessages()) as UIMessage[]).map(
+        (message) => message.role
+      )
+    ).toEqual(["user"]);
+  }, 12_000);
+
+  it("merges a step's provider options onto the turn's for that model call", async () => {
+    const agent = await freshAgent("bs-provider-options");
+    await agent.setTurnConfigOverride({
+      providerOptions: { test: { mode: "turn", keep: 1 } }
+    });
+    await agent.setStepProviderOptionsForTest({ test: { mode: "step" } });
+
+    await agent.testChat("Step options");
+
+    expect(await agent.getLastModelCallSettings()).toMatchObject({
+      providerOptions: { test: { mode: "step", keep: 1 } }
+    });
+  });
+
   it("accepts stable AI SDK call settings from TurnConfig", async () => {
     const agent = await freshAgent("bt-call-settings");
     await agent.setTurnConfigOverride({
