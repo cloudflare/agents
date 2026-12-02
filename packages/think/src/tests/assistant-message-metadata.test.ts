@@ -160,9 +160,8 @@ describe("Think — server-authored assistant-message metadata", () => {
   );
 
   // One reply is one assistant message: the continuation an approval
-  // starts extends the reply that asked. The class Think stores it as a
-  // second message (the test above); this is the same turn on the
-  // harness-backed Think.
+  // starts extends the reply that asked. think@0.24.0 stored it as a
+  // second message.
   it(
     "resolves the writer again for a continuation turn, and its metadata joins the reply's",
     { timeout: 20_000 },

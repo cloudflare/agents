@@ -317,8 +317,8 @@ async function settled(agent: {
  * for the missing results with no coalesce timer armed, no drain running and
  * no turn active. Nothing can continue from there without a new result.
  *
- * On the harness-backed Think this only knows that no turn runs, so a check
- * right after it can come before a continuation that is still to start.
+ * This only knows that no turn runs, so a check right after it can come
+ * before a continuation that is still to start.
  * Every test that uses it also counts the continuations at its end, after
  * `settled()`: one that started too early shows there as a second one.
  */
@@ -329,11 +329,10 @@ async function batchParked(agent: {
 }
 
 /**
- * On the class: wait until the batch is parked, then run `check` (nothing
- * has continued so far). The harness-backed Think has no parked state to
- * read, so there `check` is not run: each test that uses this also counts
- * the continuations at its end, after `settled()`, and one that started
- * too early shows there as a second one.
+ * Wait until the batch is parked, then run `check` (nothing has continued
+ * so far). The wait only knows that no turn runs: each test that uses this
+ * also counts the continuations at its end, after `settled()`, and one
+ * that started too early shows there as a second one.
  */
 async function whileParked(
   agent: {
@@ -607,9 +606,8 @@ describe("Think — tool result application", () => {
     await closeWS(ws);
   });
 
-  // The class Think shows the earlier result through the server tool's
-  // formatter, which throws on it, and every later turn fails: fixed for
-  // the harness-backed Think, which the class becomes.
+  // think@0.24.0 showed the earlier result through the server tool's
+  // formatter, which threw on it, and every later turn failed.
   it("answers a later turn after the tab stops declaring a tool it had under a server tool's name: its earlier result is shown as it gave it", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);

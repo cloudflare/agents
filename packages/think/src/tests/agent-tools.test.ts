@@ -946,9 +946,8 @@ describe("Think agent tools", () => {
     expect(result.summary).toBeTruthy();
   });
 
-  // Think's tools gain `recovery: "rerun"` at the flip (V1's migration
-  // note); until then only the harness-backed Think can await a child across
-  // the parent's resets, so these run there (V20's pattern).
+  // Think's tools have `recovery: "rerun"` (V1's migration note), so a
+  // parent awaits its child across its own resets (V20's pattern).
   describe("a parent reset again and again while it awaits a child (N9)", () => {
     /**
      * A parent's turn runs the child through a tool marked to run again after

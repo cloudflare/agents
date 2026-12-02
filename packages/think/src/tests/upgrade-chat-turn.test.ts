@@ -215,8 +215,8 @@ describe("Think upgraded over a chat turn a release left running with questions 
   }, 20_000);
 });
 
-// The harness-backed Think's (the lead's ruling): the class ends the tab's
-// request aborted and continues under a new id.
+// The lead's ruling: the reply carries on under the tab's request.
+// think@0.24.0 ended that request aborted and continued under a new id.
 describe.each(places)(
   "Think upgraded over a reply a release was streaming, $where",
   ({ open }) => {
@@ -362,8 +362,7 @@ describe.each(places)(
   }
 );
 
-// The harness-backed Think's: on the class the task seed's barrier (a
-// question asked after the reset) does not end.
+// A question asked after the reset waits for the slow hook and ends.
 describe.each(places)(
   "Think upgraded over a finished turn whose owed response hook is slow, $where",
   ({ open }) => {

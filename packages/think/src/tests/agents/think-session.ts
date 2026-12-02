@@ -209,11 +209,11 @@ async function seedSubmissionForTest(
   if (shell.harness) {
     if (options.status !== "pending") {
       throw new Error(
-        `a ${options.status} submission cannot be seeded on the harness-backed Think`
+        `a ${options.status} submission cannot be seeded on Think`
       );
     }
     // A submission the harness accepts has its own times and no progress
-    // or error: a seed that asks for them needs the class's row.
+    // or error: a seed that asks for them cannot be written.
     const unsupported = [
       options.createdAt !== undefined && "createdAt",
       options.startedAt != null && "startedAt",
@@ -223,7 +223,7 @@ async function seedSubmissionForTest(
     ].filter(Boolean);
     if (unsupported.length > 0) {
       throw new Error(
-        `a pending submission cannot be seeded with ${unsupported.join(", ")} on the harness-backed Think`
+        `a pending submission cannot be seeded with ${unsupported.join(", ")} on Think`
       );
     }
     const session = shell.harness.session();
@@ -297,8 +297,8 @@ async function drainSubmissionInboxForTest(
   // A fresh start of Tasks: what is open gets its wake back.
   await (agent.tasks as unknown as { onStart(): Promise<void> }).onStart();
   const deadline = Date.now() + timeoutMs;
-  // On the harness-backed Think a submission is a harness operation, not a
-  // run of the class's definition: ask the agent which are still open.
+  // A submission is a harness operation, not a run of a task definition
+  // of Think's own: ask the agent which are still open.
   const onHarness = "harness" in agent;
   for (;;) {
     const open = onHarness
@@ -322,8 +322,8 @@ async function drainSubmissionInboxForTest(
 }
 
 /**
- * The old Think class's protocol dispatch is gone with the class: the
- * tests that sent a wire message through it are class-only.
+ * Think has no protocol dispatch of its own to hand a wire message to:
+ * the tests that sent one through think@0.24.0's are gone.
  */
 async function dispatchChatMessageForTest(
   _agent: Think,
@@ -331,7 +331,7 @@ async function dispatchChatMessageForTest(
   _message: Record<string, unknown>
 ): Promise<void> {
   throw new Error(
-    "dispatchChatMessageForTest drove the old Think class's protocol host, which no longer exists"
+    "dispatchChatMessageForTest drove think@0.24.0's protocol host, which no longer exists"
   );
 }
 
@@ -711,7 +711,7 @@ async function waitForThinkIdleForTest(agent: Think): Promise<void> {
   const deadline = Date.now() + 10_000;
   while ((await think.harness.session().pending()).length > 0) {
     if (Date.now() > deadline) {
-      throw new Error("a turn is still open on the harness-backed Think");
+      throw new Error("a turn is still open on Think");
     }
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -4275,8 +4275,8 @@ export class ThinkTestAgent extends Think {
   /** Stream the next turns slowly, one chunk every `delayMs`. */
   #runReads = 0;
   /**
-   * Count the reads of an operation's state on the harness, if this agent
-   * has one (the harness-backed Think): a tail that spins reads it in a loop.
+   * Count the reads of an operation's state on the harness: a tail that
+   * spins reads it in a loop.
    */
   async countRunReadsForTest(): Promise<void> {
     const harness = (this as unknown as { harness?: Record<string, unknown> })
@@ -5393,8 +5393,7 @@ export class ThinkTestAgent extends Think {
 
   /**
    * A turn whose model stream fails after two text chunks. The model comes
-   * from `beforeTurn`, so the turn fails the way a provider's would, on
-   * Think and on the harness-backed Think alike.
+   * from `beforeTurn`, so the turn fails the way a provider's would.
    */
   /**
    * Two chats, the second waiting behind the first, and a clear. With
@@ -7103,8 +7102,8 @@ export class ThinkTestAgent extends Think {
         return true;
       });
     }
-    // The harness-backed Think has no `_transformInferenceResult`: a stall
-    // armed by a test is the model's own silence there.
+    // Think has no `_transformInferenceResult`: a stall armed by a test
+    // is the model's own silence.
     if (this._stallAfterChunks == null || typeof model === "string") {
       return model;
     }
@@ -7162,8 +7161,8 @@ export class ThinkTestAgent extends Think {
     if (this._multiChunks) {
       return createMultiChunkMockModel(this._multiChunks);
     }
-    // The harness-backed Think has no `_transformInferenceResult`: a reply
-    // stripped of its text is the model's own answer with no text part.
+    // Think has no `_transformInferenceResult`: a reply stripped of its
+    // text is the model's own answer with no text part.
     if (this._stripTextResponseForTest) {
       return createMultiChunkMockModel([]);
     }
@@ -13662,9 +13661,8 @@ export class ThinkProgrammaticTestAgent extends Think {
    * public steps only: a turn is parked in `beforeTurn`, a submission is
    * accepted behind it and cancelled while it waits, then the turn is let
    * go and the agent is left with no open run. A submission waiting behind
-   * a turn reads `running` on Think and, today, `pending` on the
-   * harness-backed Think (H11-DIFF section 3); the cancel lands on whichever
-   * it reads.
+   * a turn read `running` on think@0.24.0 and reads `pending` today
+   * (H11-DIFF section 3); the cancel lands on whichever it reads.
    */
   async cancelSubmissionWaitingBehindTurnForTest(options?: {
     submissionId?: string;
@@ -13700,9 +13698,9 @@ export class ThinkProgrammaticTestAgent extends Think {
           channel: options?.channel
         }
       );
-      // Think reads `running` here; the harness-backed Think reads
-      // `pending` (H11-DIFF section 3). The cancel lands on whichever the
-      // waiting submission reads.
+      // think@0.24.0 read `running` here; Think reads `pending` (H11-DIFF
+      // section 3). The cancel lands on whichever the waiting submission
+      // reads.
       const waiting = await this._waitForSubmissionForTest(
         submissionId,
         (submission) =>

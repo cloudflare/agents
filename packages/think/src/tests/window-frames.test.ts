@@ -105,9 +105,9 @@ describe("a windowed agent's tabs are sent its window, not the whole chat", () =
     }
     client.ws.close();
     // The view re-windows after a turn's question is stored, so after the
-    // turn it is that window with the reply: what the class Think holds,
-    // turn by turn (and think@0.24.0 on a deployment: ten messages, where
-    // re-windowing at the turn's end held nine).
+    // turn it is that window with the reply: what think@0.24.0 holds,
+    // turn by turn (on a deployment: ten messages, where re-windowing at
+    // the turn's end held nine).
     expect(views).toEqual([
       2, 4, 6, 8, 10, 12, 14, 16, 16, 16, 16, 15, 15, 15, 15, 15, 15, 15, 15, 15
     ]);

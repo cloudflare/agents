@@ -42,7 +42,7 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     });
   }
 
-  /** Whether this is the harness-backed Think (not the class). */
+  /** Whether this agent has a harness, as Think does. */
   #onTheHarness(): boolean {
     return "harness" in this;
   }
@@ -53,7 +53,7 @@ export class ThinkUpgradeChatTurnAgent extends Think {
 
   /**
    * Where think@0.24.0 streamed its replies: the default Streams tables.
-   * (The harness-backed Think streams into the harness's own.)
+   * (Think streams into the harness's own.)
    */
   readonly #releasedStreams = createChatStreams();
 

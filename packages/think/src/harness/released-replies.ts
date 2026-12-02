@@ -1,7 +1,7 @@
 /**
  * TEMPORARY: remove in the next minor. The recovered messenger replies
  * think@0.24.0 kept under `cf_think_messenger_recovery:`, carried as
- * deliveries on the harness-backed Think, as Think carries them: on the root
+ * deliveries: on the root
  * and in any sub-agent (0.24 kept most of them in a thread's sub-agent, of
  * this class or a resolver's), with or without messengers of its own. Each
  * is posted by the agent that owns the messenger.

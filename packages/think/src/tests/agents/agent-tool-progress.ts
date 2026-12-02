@@ -357,7 +357,7 @@ export class ThinkProgressParent extends Think {
 
   /**
    * The progress credited to this agent's running turn for its child's
-   * output (the harness-backed Think keeps it on the turn's run). A test
+   * output (Think keeps it on the turn's run). A test
    * waits for it to grow before it resets the agent again.
    */
   async turnCreditForTest(): Promise<number> {
@@ -373,7 +373,7 @@ export class ThinkProgressParent extends Think {
     ).harness;
     if (!harness) {
       throw new Error(
-        "turnCreditForTest: only the harness-backed Think keeps a turn's credit on its run"
+        "turnCreditForTest: this agent has no harness to keep a turn's credit on its run"
       );
     }
     const operationId = (await harness.session().pending()).find(

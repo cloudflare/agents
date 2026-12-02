@@ -1116,8 +1116,7 @@ describe("Think — error handling", () => {
   }, 30_000);
 
   // Of "records the stop, not a give-up, ...": the documented event for a
-  // recovery the user stopped. Fails on the harness-backed Think until
-  // harness's fix (G18-1): it reports no recovery outcome for this stop.
+  // recovery the user stopped.
   it("reports a retry a tab stopped while it waited as skipped by the user, not given up", async () => {
     const { events } = await stopWhileRetryWaits(
       `stop-in-backoff-event-${crypto.randomUUID()}`
@@ -3341,8 +3340,7 @@ describe("Think — saveMessages with external AbortSignal", () => {
     expect(await agent.getCapturedOptions()).toEqual([]);
     expect(await agent.getStoredMessages()).toEqual([]);
     expect(await agent.getResponseLog()).toEqual([]);
-    // The controller registry is the Think class's; the harness-backed
-    // Think has none to leak, and its fixture says so instead of answering.
+    // Think keeps no registry of abort controllers, so none can leak.
   });
 
   // Public successors of the two tests below: a real failed turn, then a
@@ -3479,8 +3477,7 @@ describe("Think — saveMessages with external AbortSignal", () => {
     expect(messages.filter((message) => message.role === "user")).toHaveLength(
       1
     );
-    // The controller registry is the Think class's; the harness-backed
-    // Think has none to leak, and its fixture says so instead of answering.
+    // Think keeps no registry of abort controllers, so none can leak.
   });
 
   it("a turn whose reply finished is completed when a clear lands while onChatResponse runs", async () => {
@@ -3524,8 +3521,7 @@ describe("Think — saveMessages with external AbortSignal", () => {
     expect(result.status).toBe("completed");
 
     // Registry is empty after a clean completion.
-    // The controller registry is the Think class's; the harness-backed
-    // Think has none to leak, and its fixture says so instead of answering.
+    // Think keeps no registry of abort controllers, so none can leak.
   });
 
   it("public abortAllRequests() cancels a programmatic turn the same way", async () => {
@@ -3549,8 +3545,7 @@ describe("Think — saveMessages with external AbortSignal", () => {
     const mid = await agent.testSaveMessagesAbortMidStream("Mid abort", 1);
     expect(mid.result.status).toBe("aborted");
 
-    // The controller registry is the Think class's; the harness-backed
-    // Think has none to leak, and its fixture says so instead of answering.
+    // Think keeps no registry of abort controllers, so none can leak.
   });
 
   it("subsequent saveMessages calls succeed after an aborted turn", async () => {
@@ -4824,11 +4819,9 @@ describe("Think — onChatRecovery", () => {
 
   // Public successor of the test below: a server tool settles, the text
   // streams, a reset; then no attempt makes progress until the turn is
-  // given up. Run on the harness-backed Think only: in this in-process
-  // runner the Think class neither gives the turn up nor keeps the text
-  // through these resets, though on a deployment it does both (verify,
-  // RUNTIME-FACTS.md: main's class gives up after 2 resets, the tool's
-  // result once, the streamed text kept; root and sub-agent).
+  // given up. think@0.24.0 does the same on a deployment (verify,
+  // RUNTIME-FACTS.md: it gives up after 2 resets, the tool's result once,
+  // the streamed text kept; root and sub-agent).
   it("keeps a server tool's settled result and the streamed text when the turn is given up after a reset (#1631)", async () => {
     const room = `exhaust-settled-${crypto.randomUUID()}`;
     type Agent = {
@@ -5019,10 +5012,9 @@ describe("Think — onChatRecovery", () => {
   }, 40_000);
 
   // Public successor of the test below: a submission's reply a reset cut
-  // off, whose onChatRecovery throws an application error. Run on the
-  // harness-backed Think only: the Think class, and think@0.24.0, leave
-  // the submission `running` for good here (the lead's ruling, 1 Dec: a
-  // Think bug by its docs, which promise an interrupted submission an end).
+  // off, whose onChatRecovery throws an application error. think@0.24.0
+  // left the submission `running` for good here (the lead's ruling, 1 Dec:
+  // a bug by its docs, which promise an interrupted submission an end).
   it("ends a submission in an error when onChatRecovery throws an application error after a reset", async () => {
     const room = `submission-recovery-throws-${crypto.randomUUID()}`;
     type Agent = {
@@ -5337,8 +5329,7 @@ describe("Think request context from an earlier release", () => {
   }, 60_000);
 
   // The isolate that read the release's keys still runs with them, as on
-  // Think (kept in memory only). Fails on the harness-backed Think until
-  // harness's fix (G18-2): it offers that turn no client tool.
+  // think@0.24.0 (kept in memory only).
   it("offers the release's client tools to a server turn in the isolate that read them, though they are over the row budget", async () => {
     const { first } = await upgradeOverBudgetRequestContext();
     expect(first.tools).toContain("pick");

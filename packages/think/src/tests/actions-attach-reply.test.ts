@@ -294,8 +294,8 @@ describe("action reply attachments", () => {
     await closeWS(ws);
   });
 
-  // The class-only test above, through a real turn: the call is parked by
-  // the model, not by running the class's compiled action tool by hand.
+  // Through a real turn: the call is parked by the model, not by running
+  // a compiled action tool by hand.
   it("keeps no reply attachment from a durable-pause action a turn parked and an approve ran", async () => {
     const agent = await freshAttachAgent(
       `ar-durable-turn-${crypto.randomUUID()}`
