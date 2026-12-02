@@ -76,6 +76,39 @@ describe("Think upgraded over the response hook a release owed", () => {
     ).toHaveLength(1);
   }, 30_000);
 
+  it("fires it after the app's onStart, so the hook finds what onStart set up", async () => {
+    const name = `owed-order-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkUpgradeResponseHookAgent, name);
+    await (await agent()).leaveReleasedOwedHookForTest();
+    await (await agent()).resetIsolateForTest().catch(() => {});
+    await vi.waitFor(
+      async () =>
+        expect(await (await agent()).responsesForTest()).toHaveLength(1),
+      { timeout: 5_000, interval: 50 }
+    );
+    expect(await (await agent()).startedWhenHookRanForTest()).toEqual([true]);
+  });
+
+  it("runs a hook that throws once and drops its key, as think@0.24.0 does: it is not run again at the next start", async () => {
+    const name = `owed-throws-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.ThinkUpgradeResponseHookAgent, name);
+    await (await agent()).throwInHookForTest();
+    await (await agent()).leaveReleasedOwedHookForTest();
+    await (await agent()).resetIsolateForTest().catch(() => {});
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).responsesForTest()).toHaveLength(1);
+        expect(await (await agent()).owedHookKeysForTest()).toBe(0);
+      },
+      { timeout: 5_000, interval: 50 }
+    );
+    // The app's onStart had run when the hook threw.
+    expect(await (await agent()).startedWhenHookRanForTest()).toEqual([true]);
+    await (await agent()).resetIsolateForTest().catch(() => {});
+    expect(await (await agent()).stableWithinForTest(5_000)).toBe(true);
+    expect(await (await agent()).responsesForTest()).toHaveLength(1);
+  });
+
   it("drops a key whose reply is not stored, and reports nothing for it", async () => {
     const name = `owed-no-reply-${crypto.randomUUID()}`;
     const agent = () => getAgentByName(env.ThinkUpgradeResponseHookAgent, name);

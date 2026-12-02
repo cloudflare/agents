@@ -88,12 +88,13 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       recovered: result.recovered === true
     });
     kv.put(RESPONSES_KEY, seen);
-    // Asked to: this hook call stays open until the test lets it go, once.
-    if (kv.get("test:hold-hook") === true) {
-      kv.delete("test:hold-hook");
-      await new Promise<void>((release) => {
-        this.#releaseHook = release;
-      });
+    // Asked to: this hook call takes that long, once. The time is the
+    // subject (a hook slower than the ten seconds a start waits for a
+    // fiber's recovery), not a way to order the test.
+    const slow = kv.get<number>("test:slow-hook");
+    if (slow !== undefined) {
+      kv.delete("test:slow-hook");
+      await new Promise((resolve) => setTimeout(resolve, slow));
     }
     // Asked to: the isolate ends while this hook runs, once.
     if (kv.get("test:die-in-hook") === true) {
@@ -103,22 +104,9 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     }
   }
 
-  #releaseHook: (() => void) | undefined;
-
-  /** The next response hook call stays open until it is let go. */
-  async holdNextHookForTest(): Promise<void> {
-    this.ctx.storage.kv.put("test:hold-hook", true);
-  }
-
-  /** Whether a response hook call is being held open in this isolate. */
-  async hookHeldForTest(): Promise<boolean> {
-    return this.#releaseHook !== undefined;
-  }
-
-  /** Let the held response hook call return. */
-  async releaseHookForTest(): Promise<void> {
-    this.#releaseHook?.();
-    this.#releaseHook = undefined;
+  /** The next response hook call takes `ms`. */
+  async slowNextHookForTest(ms: number): Promise<void> {
+    this.ctx.storage.kv.put("test:slow-hook", ms);
   }
 
   /** The next response hook call ends the isolate while it runs. */

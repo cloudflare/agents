@@ -2283,6 +2283,7 @@ export class Think<
           "on this wake; the next successful wake will carry them."
       );
       await onStart(props);
+      await this.#runOwedHooksAfterStart();
       // Best-effort, as in Think: a getScheduledTasks() that throws must
       // not stop the agent from starting.
       // As in Think: what a release stored for actions (ledger rows, parked
@@ -2505,14 +2506,18 @@ export class Think<
     finish?: (messageId: string) => Promise<void>
   ): Promise<string | undefined> {
     // One settling per request in an isolate: the key goes only after the
-    // hook returned, so a second reader that finds it while the hook still
-    // runs joins that run and does not start the hook again.
+    // hook returned, so a second reader that finds it while the hook is
+    // still owed or running joins that one and does not start it again.
     const settling = this.#settlingReleasedTurns.get(requestId);
     if (settling) return settling;
-    const settled = this.#settleReleasedTurnOnce(requestId, finish).finally(
-      () => this.#settlingReleasedTurns.delete(requestId)
-    );
+    const settled = this.#settleReleasedTurnOnce(requestId, finish);
     this.#settlingReleasedTurns.set(requestId, settled);
+    // Nothing to settle (no key, or its reply is not stored): the request
+    // is free for its recovery.
+    const free = () => this.#settlingReleasedTurns.delete(requestId);
+    void settled.then((messageId) => {
+      if (messageId === undefined) free();
+    }, free);
     return settled;
   }
 
@@ -2520,6 +2525,31 @@ export class Think<
     string,
     Promise<string | undefined>
   >();
+
+  /** Whether the app's `onStart` has run in this isolate. */
+  #appStarted = false;
+
+  /** The owed hooks found before the app's `onStart` ran, in order. */
+  readonly #owedHooksAfterStart: Array<() => Promise<void>> = [];
+
+  /**
+   * Run the hooks a release left owed that were found while this agent was
+   * still starting. think@0.24.0 replays them after the app's `onStart`, so
+   * a hook finds what `onStart` set up.
+   */
+  async #runOwedHooksAfterStart(): Promise<void> {
+    this.#appStarted = true;
+    for (const run of this.#owedHooksAfterStart.splice(0)) {
+      try {
+        await run();
+      } catch (error) {
+        console.error(
+          "[Think] A response hook a released version left owed was not settled",
+          error
+        );
+      }
+    }
+  }
 
   async #settleReleasedTurnOnce(
     requestId: string,
@@ -2536,26 +2566,35 @@ export class Think<
     const message = await (await this.#rootHandle()).getMessage(owed.messageId);
     if (!message) return undefined;
     await finish?.(owed.messageId);
-    try {
-      await this.onChatResponse({
-        // After a restart the turn's attachments are gone, as on the release.
-        attachments: [],
-        message: message as UIMessage,
-        requestId,
-        continuation: owed.continuation === true,
-        status: owed.status ?? "completed",
-        ...(owed.error !== undefined && { error: owed.error }),
-        recovered: true
-      });
-    } catch (error) {
-      console.error(
-        "[Think] The response hook a released version left owed failed",
-        error
-      );
-    }
-    // After the hook returned or threw: one that fails is not run again
-    // on every wake.
-    await this.ctx.storage.delete(key);
+    const run = async () => {
+      try {
+        await this.onChatResponse({
+          // After a restart the turn's attachments are gone, as on the
+          // release.
+          attachments: [],
+          message: message as UIMessage,
+          requestId,
+          continuation: owed.continuation === true,
+          status: owed.status ?? "completed",
+          ...(owed.error !== undefined && { error: owed.error }),
+          recovered: true
+        });
+      } catch (error) {
+        // As think@0.24.0: a hook that throws is reported here and not run
+        // again on every wake.
+        console.error("[Think] onChatResponse error:", error);
+      }
+      try {
+        await this.ctx.storage.delete(key);
+      } finally {
+        this.#settlingReleasedTurns.delete(requestId);
+      }
+    };
+    // The turn is finished from here. Its hook runs after the app's
+    // `onStart`, as on the release: at once when the agent has started,
+    // else when its start gets there.
+    if (this.#appStarted) await run();
+    else this.#owedHooksAfterStart.push(run);
     return owed.messageId;
   }
 

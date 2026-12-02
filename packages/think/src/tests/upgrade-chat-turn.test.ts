@@ -367,52 +367,51 @@ describe.each(places)(
 describe.each(places)(
   "Think upgraded over a finished turn whose owed response hook is slow, $where",
   ({ open }) => {
-    it("runs the hook once: the start that finds its key while the hook is still running does not run it again (kept as a fiber run)", async () => {
+    // Twenty seconds: a start waits ten for a fiber's recovery and then
+    // goes on. The hook was run a second time by that start while its
+    // first call was still running.
+    it("runs the hook once, though it takes longer than a start waits for the turn's recovery (kept as a fiber run)", async () => {
       const { agent } = await open(`slow-hook-${crypto.randomUUID()}`);
       const reach = async () =>
         (await agent()) as unknown as Upgraded & {
-          holdNextHookForTest(): Promise<void>;
-          hookHeldForTest(): Promise<boolean>;
-          releaseHookForTest(): Promise<void>;
+          slowNextHookForTest(ms: number): Promise<void>;
           askAndWaitForTest(text: string): Promise<string>;
         };
-      await (await reach()).holdNextHookForTest();
+      await (await reach()).slowNextHookForTest(20_000);
       await (
         await reach()
       )
         .leaveReleasedFinishedTurnForTest("fiber")
         .catch(() => {});
-      // The owed hook is running, and stays open. The start waits up to
-      // ten seconds for a fiber's recovery before it goes on without it,
-      // so the agent answers only after that.
-      await vi.waitFor(
-        async () => expect(await (await reach()).hookHeldForTest()).toBe(true),
-        { timeout: 25_000, interval: 100 }
-      );
       // The barrier: a question asked now is answered only once the start
       // that found the hook's key has run to its end.
-      expect(await (await reach()).askAndWaitForTest("and then?")).toBe(
-        "completed"
+      await vi.waitFor(
+        async () =>
+          expect(await (await reach()).askAndWaitForTest("and then?")).toBe(
+            "completed"
+          ),
+        { timeout: 60_000, interval: 500 }
       );
-      expect(await (await reach()).responsesForTest()).toEqual([
+      const owed = (await (await reach()).responsesForTest()).filter(
+        (response) =>
+          (response as { requestId: string }).requestId === "req-open"
+      );
+      expect(owed).toEqual([
         {
           requestId: "req-open",
           messageId: "a-done",
           continuation: false,
           recovered: true
-        },
-        expect.objectContaining({ recovered: false })
+        }
       ]);
-      await (await reach()).releaseHookForTest();
       // After a restart nothing of the turn is left: no hook runs again,
       // and the turn is not answered again.
       await (await reach()).resetIsolateForTest().catch(() => {});
       expect(await (await reach()).askAndWaitForTest("and after that?")).toBe(
         "completed"
       );
-      const responses = await (await reach()).responsesForTest();
       expect(
-        responses.filter(
+        (await (await reach()).responsesForTest()).filter(
           (response) =>
             (response as { requestId: string }).requestId === "req-open"
         )
@@ -422,7 +421,7 @@ describe.each(places)(
         "assistant: answered before the upgrade"
       ]);
       expect(await (await reach()).recoveriesForTest()).toEqual([]);
-    }, 60_000);
+    }, 120_000);
   }
 );
 
