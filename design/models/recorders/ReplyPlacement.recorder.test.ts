@@ -44,6 +44,7 @@ function recorder() {
 }
 // oxlint-disable-next-line no-explicit-any
 const open = async (name: string) =>
+  // oxlint-disable-next-line typescript/no-explicit-any -- a recorder calls fixture methods by name
   (await getAgentByName(E.ModelReplyPlacement as never, name)) as any;
 
 describe("ReplyPlacement: recorded runs", () => {

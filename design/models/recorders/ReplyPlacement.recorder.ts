@@ -1,10 +1,6 @@
 // Fixture for the recorder of design/models/ReplyPlacement.tla: a Think agent on a scripted model.
-import { tool } from "ai";
 import type { LanguageModel, UIMessage } from "ai";
-import { z } from "zod";
-import { Think, action } from "../../think";
-import type { TurnContext, TurnConfig, ChatResponseResult } from "../../think";
-import type { ContextConfig } from "agents/context";
+import { Think } from "../../think";
 
 type Step = { text: string } | { tool: string; input: unknown };
 const fin = (unified: "stop" | "tool-calls") => ({ unified, raw: unified });
@@ -64,11 +60,6 @@ function scripted(
     }
   } as unknown as LanguageModel;
 }
-const user = (text: string): UIMessage => ({
-  id: crypto.randomUUID(),
-  role: "user",
-  parts: [{ type: "text", text }]
-});
 
 type Snap = { roles: Array<{ id: string; role: string }>; leaf: string | null };
 /** Records what ReplyPlacement.tla models: the stored messages, in order, and the leaf. */

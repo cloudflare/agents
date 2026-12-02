@@ -1,69 +1,12 @@
 // Fixture for the recorder of design/models/Admission.tla: a Think agent on a scripted model.
-import { tool } from "ai";
 import type { LanguageModel, UIMessage } from "ai";
-import { z } from "zod";
-import { Think, action } from "../../think";
-import type { TurnContext, TurnConfig, ChatResponseResult } from "../../think";
-import type { ContextConfig } from "agents/context";
+import { Think } from "../../think";
 
-type Step = { text: string } | { tool: string; input: unknown };
 const fin = (unified: "stop" | "tool-calls") => ({ unified, raw: unified });
 const usage = () => ({
   inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
   outputTokens: { total: 5, text: 5, reasoning: 0 }
 });
-/** A model that plays `steps` in order, one per call, and records each prompt. */
-function scripted(
-  steps: Step[],
-  seen: { prompts: unknown[]; tools: string[][] }
-): LanguageModel {
-  let n = 0;
-  return {
-    specificationVersion: "v3",
-    provider: "test",
-    modelId: "scripted",
-    supportedUrls: {},
-    doGenerate() {
-      throw new Error("no doGenerate");
-    },
-    doStream(options: { prompt: unknown; tools?: Array<{ name: string }> }) {
-      seen.prompts.push(options.prompt);
-      seen.tools.push((options.tools ?? []).map((t) => t.name));
-      const step = steps[Math.min(n, steps.length - 1)];
-      n++;
-      const stream = new ReadableStream({
-        start(c) {
-          c.enqueue({ type: "stream-start", warnings: [] });
-          if ("tool" in step) {
-            const id = `call-${n}`;
-            c.enqueue({
-              type: "tool-call",
-              toolCallId: id,
-              toolName: step.tool,
-              input: JSON.stringify(step.input)
-            });
-            c.enqueue({
-              type: "finish",
-              finishReason: fin("tool-calls"),
-              usage: usage()
-            });
-          } else {
-            c.enqueue({ type: "text-start", id: `t-${n}` });
-            c.enqueue({ type: "text-delta", id: `t-${n}`, delta: step.text });
-            c.enqueue({ type: "text-end", id: `t-${n}` });
-            c.enqueue({
-              type: "finish",
-              finishReason: fin("stop"),
-              usage: usage()
-            });
-          }
-          c.close();
-        }
-      });
-      return Promise.resolve({ stream });
-    }
-  } as unknown as LanguageModel;
-}
 const user = (text: string): UIMessage => ({
   id: crypto.randomUUID(),
   role: "user",

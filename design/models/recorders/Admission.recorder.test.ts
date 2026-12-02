@@ -5,6 +5,7 @@ import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
 // oxlint-disable-next-line no-explicit-any
 const open = async (name: string) =>
+  // oxlint-disable-next-line typescript/no-explicit-any -- a recorder calls fixture methods by name
   (await getAgentByName((env as any).ModelAdmission, name)) as any;
 const IDS = ["s1", "s2", "s3"];
 const obs = async (name: string, arrived: number, resets = 0) => ({

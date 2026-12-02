@@ -7,8 +7,10 @@ import { describe, expect, it } from "vitest";
 // oxlint-disable-next-line no-explicit-any
 const open = async () =>
   (await getAgentByName(
+    // oxlint-disable-next-line typescript/no-explicit-any -- a recorder calls fixture methods by name
     (env as any).ThinkActionsAgent,
     crypto.randomUUID()
+    // oxlint-disable-next-line typescript/no-explicit-any -- a recorder calls fixture methods by name
   )) as any;
 /**
  * The modelled variables the fixture can read: each call's state (parked while
@@ -16,6 +18,7 @@ const open = async () =>
  * charges, the later messages.
  */
 async function observe(
+  // oxlint-disable-next-line typescript/no-explicit-any -- a recorder calls fixture methods by name
   agent: any,
   ids: string[],
   decided: Record<string, string>,

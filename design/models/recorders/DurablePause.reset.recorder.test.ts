@@ -4,6 +4,7 @@ import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
 // oxlint-disable-next-line no-explicit-any
 const open = async (name: string) =>
+  // oxlint-disable-next-line typescript/no-explicit-any -- a recorder calls fixture methods by name
   (await getAgentByName((env as any).ThinkActionsAgent, name)) as any;
 describe("DurablePause: a reset mid-action", () => {
   it("reset-mid-action", async () => {
