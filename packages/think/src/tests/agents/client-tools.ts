@@ -972,6 +972,20 @@ export class ThinkClientToolsAgent extends Think {
     return error;
   }
 
+  private _toolHookSteps: string[] = [];
+
+  override beforeToolCall(ctx: {
+    toolCallId: string;
+    stepNumber: number | undefined;
+  }): void {
+    this._toolHookSteps.push(`${ctx.toolCallId}:${ctx.stepNumber}`);
+  }
+
+  /** Each server tool call's id and the step `beforeToolCall` was told. */
+  async toolHookStepsForTest(): Promise<string[]> {
+    return this._toolHookSteps;
+  }
+
   private _failNextContinuationBeforeStream = false;
 
   /** The next continuation turn's `beforeTurn` throws, once. */

@@ -391,6 +391,12 @@ type SessionBuild = {
 type LiveRun = {
   /** The server tool calls this attempt started running. */
   started?: Set<string>;
+  /**
+   * The model call the tools running now follow, counted from the
+   * operation's first as `onStepFinish` counts: what the tool hooks are
+   * told as the call's step.
+   */
+  hookStep?: number;
   /** The tab the operation runs for, once it was read from its run. */
   origin?: { readonly tab: string | undefined };
   /** The messages placing this operation stored (its question). */
@@ -4233,6 +4239,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               yield startAhead();
             }
           }
+          // Calls answered before this operation's first model call (an
+          // approval's continuation) count as its first step's.
+          live.hookStep = Math.max(0, steps - 1);
           const tooled = this.#runTools(
             call,
             turn,
@@ -4850,8 +4859,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           let runInput = input;
           // What the hooks are told of the call beside its input.
           const around = {
-            // The reply's steps are counted from 1: the hooks' from 0.
-            step: Math.max(0, stepIndex - 1),
+            step: turn.live.hookStep ?? 0,
             messages,
             signal
           };
@@ -5210,8 +5218,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // What the tool hooks are told of a call beside its input, and what a
     // tool's `execute` threw in this isolate (its outcome keeps the text).
     const around = {
-      // The reply's steps are counted from 1: the hooks' from 0.
-      step: Math.max(0, stepIndex - 1),
+      step: turn.live.hookStep ?? 0,
       messages: modelMessages,
       signal: stopAsToolsSeeIt(signal)
     };

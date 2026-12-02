@@ -14,9 +14,11 @@ export function noteThrown(outcome: ToolOutcome, error: unknown): void {
 }
 
 /**
- * @internal What the tool threw, or `undefined` for an outcome that
- * crossed a boundary (or did not fail by a throw).
+ * @internal What the tool threw, whatever its type, or `undefined` for an
+ * outcome that crossed a boundary (or did not fail by a throw).
  */
-export function thrownOf(outcome: ToolOutcome): unknown {
-  return thrown.get(outcome);
+export function thrownOf(
+  outcome: ToolOutcome
+): { readonly value: unknown } | undefined {
+  return thrown.has(outcome) ? { value: thrown.get(outcome) } : undefined;
 }

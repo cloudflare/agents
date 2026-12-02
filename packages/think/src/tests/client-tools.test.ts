@@ -1677,6 +1677,37 @@ describe("Think — auto-continuation", () => {
     await closeWS(ws);
   });
 
+  it("tells beforeToolCall the step of the turn that runs an approved call, as onStepEnd counts steps", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    await agent.setSequentialApprovalToolMode(true);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+
+    // The reply's first step runs a tool; its second asks for approval.
+    const initialDone = waitForDone(ws, 15000);
+    sendChatRequest(ws, [makeUserMessage("update my trigger")]);
+    await initialDone;
+    const continuationDone = waitForDone(ws, 5000);
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_APPROVAL,
+        toolCallId: "tc-seq-approval",
+        approved: true,
+        autoContinue: true
+      })
+    );
+    await continuationDone;
+
+    // The approved call runs at the start of the continuation's turn: its
+    // first step, though it is the reply's second.
+    const steps = await (
+      agent as unknown as { toolHookStepsForTest(): Promise<string[]> }
+    ).toolHookStepsForTest();
+    expect(steps.at(-1)).toBe("tc-seq-approval:0");
+    await closeWS(ws);
+  });
+
   it("treats a pending approved tool as complete — no spurious transcript-repair backstop (#1627)", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);

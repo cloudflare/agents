@@ -352,6 +352,7 @@ export class LoopToolTestAgent extends Think {
         description: "Echo a message back",
         inputSchema: z.object({ message: z.string() }),
         execute: async ({ message }: { message: string }) => {
+          if (this._echoThrows === "object") throw { code: "OUT_OF_STOCK" };
           if (this._echoThrows) throw new TypeError("echo broke");
           this._toolCallIdentity.execute.push(
             this.activeTurn?.requestId ?? null
@@ -464,11 +465,11 @@ export class LoopToolTestAgent extends Think {
 
   override maxSteps = 3;
 
-  private _echoThrows = false;
+  private _echoThrows: boolean | "object" = false;
 
-  /** From now on the `echo` tool throws a `TypeError`. */
-  async echoThrowsForTest(): Promise<void> {
-    this._echoThrows = true;
+  /** From now on the `echo` tool throws: a `TypeError`, or a plain object. */
+  async echoThrowsForTest(what: "error" | "object" = "error"): Promise<void> {
+    this._echoThrows = what === "object" ? "object" : true;
   }
 
   /** What the hooks were handed beside the call itself, as plain data. */
@@ -534,7 +535,7 @@ export class LoopToolTestAgent extends Think {
         ? null
         : ctx.error instanceof Error
           ? `${ctx.error.name}: ${ctx.error.message}`
-          : `${typeof ctx.error}: ${String(ctx.error)}`
+          : `${typeof ctx.error}: ${JSON.stringify(ctx.error)}`
     });
     this._toolCallIdentity.afterToolCall.push(ctx.requestId ?? null);
     this._afterToolCallLog.push({

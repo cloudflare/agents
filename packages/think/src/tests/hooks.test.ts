@@ -588,7 +588,7 @@ describe("Think — the hooks' contexts are the AI SDK's records", () => {
         responseId: boolean;
       }>;
     }>;
-    echoThrowsForTest(): Promise<void>;
+    echoThrowsForTest(what?: "error" | "object"): Promise<void>;
   };
 
   it("beforeToolCall and afterToolCall get the call's step, the messages at tool execution time and the turn's abort signal", async () => {
@@ -615,6 +615,14 @@ describe("Think — the hooks' contexts are the AI SDK's records", () => {
     await agent.testChat("Use echo");
     const shapes = await (agent as unknown as Shapes).hookShapesForTest();
     expect(shapes.after[0].error).toBe("TypeError: echo broke");
+  });
+
+  it("afterToolCall's error is the value execute threw when it is not an Error", async () => {
+    const agent = await freshLoopToolAgent("hook-shape-thrown-object");
+    await (agent as unknown as Shapes).echoThrowsForTest("object");
+    await agent.testChat("Use echo");
+    const shapes = await (agent as unknown as Shapes).hookShapesForTest();
+    expect(shapes.after[0].error).toBe('object: {"code":"OUT_OF_STOCK"}');
   });
 
   it("onStepEnd gets the whole step record: sources, files, warnings, provider metadata, the response", async () => {

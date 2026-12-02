@@ -327,7 +327,7 @@ function execute<M extends HookMap>(
       if (!outcome.ok) {
         // What the tool threw, when the runtime could hand it over.
         const thrown = thrownOf(outcome);
-        throw thrown instanceof Error ? thrown : new Error(outcome.errorText);
+        throw thrown ? thrown.value : new Error(outcome.errorText);
       }
       // A streaming tool's last output was its result, already yielded.
       if (!streamed) yield outcome.output;
