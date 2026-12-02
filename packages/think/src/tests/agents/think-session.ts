@@ -56,7 +56,6 @@ import type {
   ActionAuthorizationDecision,
   StepContext,
   ChunkContext,
-  ActiveTurn,
   CancelSubmissionResult,
   ThinkModel
 } from "../../think";
@@ -66,33 +65,21 @@ import {
   CHAT_RECOVERY_TASK_NAME,
   dispatchChatProtocol,
   sanitizeMessage,
-  LiveReply,
-  StreamAccumulator,
   recentChatTerminal,
   toolApprovalUpdate,
   toolResultUpdate,
   type ChatProtocolHost,
-  REPLAY_CHUNK_BYTES,
   turnSignal
 } from "agents/chat";
 import { currentTurnCheckpoint } from "agents/chat";
-import type {
-  ClientToolSchema,
-  ReplyStreams,
-  ToolPartUpdate,
-  TurnLane
-} from "agents/chat";
+import type { ClientToolSchema, ToolPartUpdate } from "agents/chat";
 import type { Schedule } from "agents";
 import {
   declareSchedules,
   listDeclaredSchedules,
-  sendDelivery,
   type DeclaredScheduleInfo
 } from "agents/internal";
-import {
-  RECOVERED_REPLY_SINK,
-  recoveredReplyId
-} from "../../messengers/recovered-reply";
+import {} from "../../messengers/recovered-reply";
 import type { Session } from "../../think";
 import type { ContextConfig } from "agents/context";
 import {
@@ -2846,14 +2833,6 @@ export class ThinkTestAgent extends Think {
     return error;
   }
 
-  private _attachRaceInjection: { runId: string; body: string } | null = null;
-
-  private _progressInjection: {
-    runId: string;
-    progressBody: string;
-    milestoneBody: string;
-  } | null = null;
-
   /** Delay the next root-owned sub-agent send to expose routing races. */
   async delayNextSubAgentConnectionSendForTest(delayMs: number): Promise<void> {
     this._nextSubAgentConnectionSendDelayMs = delayMs;
@@ -2886,81 +2865,6 @@ export class ThinkTestAgent extends Think {
     this._streamChunkDelayMs = ms;
   }
 
-  /**
-   * #1589: arm a one-shot chunk injection that fires from inside
-   * `getAgentToolChunks` — i.e. AFTER the stored snapshot is read but (in the
-   * buggy ordering) BEFORE `tailAgentToolRun` attaches its live forwarder. This
-   * deterministically reproduces the drain↔register window a network-paced
-   * proxied remote stream (a sub-agent returning a remote
-   * `toUIMessageStreamResponse()`) hits constantly.
-   */
-  armAttachRaceInjectionForTest(runId: string, body: string): void {
-    this._attachRaceInjection = { runId, body };
-  }
-
-  /**
-   * Arm a one-shot injection of NON-stored progress + milestone frames (the
-   * `reportProgress` wire shape) that fire from inside `getAgentToolChunks`,
-   * while the parent is still in the stored-replay → live-forwarding handoff.
-   * Unlike a streamed chunk these are broadcast-only — no stored chunk_index —
-   * so they rely on the in-memory live sequence counter to be forwarded. Guards
-   * that they survive the handoff and reach the parent.
-   */
-  armProgressInjectionForTest(
-    runId: string,
-    progressBody: string,
-    milestoneBody: string
-  ): void {
-    this._progressInjection = { runId, progressBody, milestoneBody };
-    // Hold the reply at its first chunk until the frames are sent, so they
-    // land while it is live however slowly the parent attaches.
-    const sent = new Promise<void>((resolve) => {
-      this._progressInjectionSent = resolve;
-    });
-    this._midStreamHookForTest = { afterChunks: 1, run: () => sent };
-  }
-
-  private _progressInjectionSent: (() => void) | null = null;
-
-  /** Persist a milestone the way `reportProgress({ milestone })` does. */
-  persistAgentToolMilestoneForTest(
-    runId: string,
-    name: string,
-    data: unknown
-  ): number {
-    return this["_agentToolRuns"].store.addMilestone(
-      runId,
-      name,
-      data,
-      Date.now()
-    );
-  }
-
-  /**
-   * Bounded-poll until the live child turn has bound its request id (written to
-   * the child-run row at turn start) and opened its resumable stream, so a test
-   * injection attributes (and, for a stored chunk, persists) exactly like a
-   * real streamed chunk. Returns null if the turn never came up in the window.
-   */
-  private async _waitForLiveTurnForTest(
-    runId: string
-  ): Promise<{ requestId: string; streamId: string } | null> {
-    const deadline = Date.now() + 2000;
-    while (Date.now() < deadline) {
-      const requestId =
-        this["_agentToolRuns"].store.read(runId)?.requestId ?? undefined;
-      if (requestId) {
-        const streamId =
-          this["_replyStreams"]
-            .getAllStreamMetadata()
-            .find((m) => m.request_id === requestId)?.id ?? undefined;
-        if (streamId) return { requestId, streamId };
-      }
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    return null;
-  }
-
   private _failNextChunkRead = false;
 
   failNextAgentToolChunkReadForTest(): void {
@@ -2976,62 +2880,6 @@ export class ThinkTestAgent extends Think {
       throw new Error("chunk read failed");
     }
     const chunks = await super.getAgentToolChunks(runId, options);
-
-    const race = this._attachRaceInjection;
-    if (race && race.runId === runId) {
-      this._attachRaceInjection = null;
-      // Land a STORED + broadcast chunk in the drain↔register window. Runs
-      // INSIDE getAgentToolChunks — before tailAgentToolRun's post-drain
-      // forwarder registration in the buggy ordering — so it faithfully lands in
-      // the attach window. With the #1589 fix the forwarder is already attached,
-      // so the chunk is buffered and replayed in order instead of being dropped.
-      const live = await this._waitForLiveTurnForTest(runId);
-      if (live) {
-        this["_replyStreams"].storeChunk(live.streamId, race.body);
-        this["_replyStreams"].flushBuffer();
-        this.broadcast(
-          JSON.stringify({
-            type: "cf_agent_use_chat_response",
-            id: live.requestId,
-            body: race.body,
-            done: false
-          })
-        );
-      }
-    }
-
-    const progress = this._progressInjection;
-    if (progress && progress.runId === runId) {
-      this._progressInjection = null;
-      const sent = this._progressInjectionSent;
-      this._progressInjectionSent = null;
-      // Land NON-stored progress + milestone frames in the same window. These
-      // are broadcast-only (exactly like `reportProgress`): no stored
-      // chunk_index, so they depend on the in-memory live sequence to be
-      // forwarded. Sourcing the forward sequence from the stored chunk count
-      // would collide them with the last stored chunk and the tail's high-water
-      // dedupe would silently drop them — the regression this guards against.
-      const live = await this._waitForLiveTurnForTest(runId);
-      if (live) {
-        this.broadcast(
-          JSON.stringify({
-            type: "cf_agent_use_chat_response",
-            id: live.requestId,
-            body: progress.progressBody,
-            done: false
-          })
-        );
-        this.broadcast(
-          JSON.stringify({
-            type: "cf_agent_use_chat_response",
-            id: live.requestId,
-            body: progress.milestoneBody,
-            done: false
-          })
-        );
-      }
-      sent?.();
-    }
 
     return chunks;
   }
@@ -3424,7 +3272,7 @@ export class ThinkTestAgent extends Think {
     return this._responseLog.map((response) => response.requestId);
   }
 
-  async getActiveTurnForTest(): Promise<ActiveTurn | null> {
+  async getActiveTurnForTest(): Promise<Think["activeTurn"] | null> {
     return this.activeTurn ?? null;
   }
 
@@ -4055,232 +3903,6 @@ export class ThinkTestAgent extends Think {
 
   async getChunkCount(): Promise<number> {
     return this._chunkCount;
-  }
-
-  protected override _transformInferenceResult(
-    result: StreamableResult
-  ): StreamableResult {
-    if (
-      !this._errorConfig &&
-      !this._stripTextResponseForTest &&
-      this._stallAfterChunks == null &&
-      this._streamChunkDelayMs == null &&
-      this._midStreamHookForTest == null
-    )
-      return result;
-
-    let config = this._errorConfig;
-    if (config && this._errorAttemptsRemaining != null) {
-      if (this._errorAttemptsRemaining > 0) {
-        this._errorAttemptsRemaining--;
-      } else {
-        config = null;
-      }
-    }
-    const stripText = this._stripTextResponseForTest;
-    // Per-inference stall gating: if attempt-limited (#1626), only stall while
-    // attempts remain (decrement here so the continuation inference streams).
-    let willStall = this._stallAfterChunks != null;
-    if (willStall && this._stallAttemptsRemaining != null) {
-      if (this._stallAttemptsRemaining > 0) {
-        this._stallAttemptsRemaining--;
-      } else {
-        willStall = false;
-      }
-    }
-    const stallAfter = willStall ? this._stallAfterChunks : null;
-    if (willStall && this._stallWithFinalAnswerOnlyForTest) {
-      this._finalAnswerCallsStalledForTest++;
-    }
-    const stallPrefix: unknown[] =
-      willStall && this._stallWithFinalAnswerOnlyForTest
-        ? [
-            { type: "start" },
-            {
-              type: "tool-input-start",
-              toolCallId: "final-answer-1",
-              toolName: "think_final_answer"
-            }
-          ]
-        : [];
-    const chunkDelayMs = this._streamChunkDelayMs;
-    const abortAll = () => this.cancelAllChats();
-    let midStreamHook = willStall ? null : this._midStreamHookForTest;
-    if (midStreamHook) this._midStreamHookForTest = null;
-
-    return {
-      toUIMessageStream(options?: {
-        sendReasoning?: boolean;
-        onError?: (error: unknown) => string;
-      }) {
-        // `StreamableResult.toUIMessageStream()` returns an `AsyncIterable`
-        // (not a `ReadableStream`), so consume it via its async iterator
-        // rather than `getReader()`.
-        const iterator = (
-          result.toUIMessageStream(options) as AsyncIterable<unknown>
-        )[Symbol.asyncIterator]();
-        let chunkCount = 0;
-        let shouldThrow = false;
-        let erroredInStream = false;
-
-        const wrapped: AsyncIterable<unknown> = {
-          [Symbol.asyncIterator]() {
-            return {
-              async next() {
-                const prefix = stallPrefix.shift();
-                if (prefix !== undefined) {
-                  return { done: false as const, value: prefix };
-                }
-                // Simulate a parked/hung provider: emit `stallAfter` chunks,
-                // then never resolve. The stall watchdog must abort the turn.
-                if (stallAfter != null && chunkCount >= stallAfter) {
-                  return new Promise<IteratorResult<unknown>>(() => {});
-                }
-                // Simulate a slow-but-steady stream: each chunk arrives after a
-                // delay. With a watchdog timeout larger than the delay, the
-                // watchdog must reset on every chunk and never fire.
-                if (chunkDelayMs != null) {
-                  await new Promise((r) => setTimeout(r, chunkDelayMs));
-                }
-                if (erroredInStream) {
-                  return { done: true as const, value: undefined };
-                }
-                while (true) {
-                  if (shouldThrow && config) {
-                    await iterator.return?.();
-                    if (config.abortFirst) abortAll();
-                    if (config.inStream) {
-                      erroredInStream = true;
-                      const errorText =
-                        config.error === undefined
-                          ? config.message
-                          : (options?.onError?.(config.error) ??
-                            config.message);
-                      return {
-                        done: false as const,
-                        value: { type: "error", errorText }
-                      };
-                    }
-                    throw (
-                      config.error ?? new SimulatedChatError(config.message)
-                    );
-                  }
-                  const { done, value } = await iterator.next();
-                  if (done) return { done: true as const, value: undefined };
-                  // Count from the first chunk of content. A reply cut off
-                  // before it has any (after `start` and `start-step` alone)
-                  // holds nothing and is not stored, and these tests are
-                  // about a partial reply that is.
-                  const type = (value as { type?: string } | null)?.type;
-                  if (type !== "start" && type !== "start-step") chunkCount++;
-                  if (
-                    midStreamHook &&
-                    chunkCount === midStreamHook.afterChunks
-                  ) {
-                    const { run } = midStreamHook;
-                    midStreamHook = null;
-                    await run();
-                  }
-                  if (config && chunkCount >= config.afterChunks) {
-                    shouldThrow = true;
-                  }
-                  if (
-                    stripText &&
-                    value != null &&
-                    typeof value === "object" &&
-                    "type" in value &&
-                    (value.type === "text-start" ||
-                      value.type === "text-delta" ||
-                      value.type === "text-end")
-                  ) {
-                    continue;
-                  }
-                  return { done: false as const, value };
-                }
-              },
-              async return() {
-                await iterator.return?.();
-                return { done: true as const, value: undefined };
-              }
-            };
-          }
-        };
-
-        return wrapped;
-      }
-    };
-  }
-
-  /**
-   * Offer a live stream to the connection, which never ACKs, then end the
-   * stream with `close` and broadcast its done frame on the chat channel.
-   */
-  async testEndStreamOfferedWithoutAck(
-    requestId: string,
-    close: "finish" | "complete" | "error"
-  ): Promise<void> {
-    const streamId = this._replyStreams.start(requestId);
-    const [connection] = [...this.getConnections()];
-    if (!connection) {
-      throw new Error(
-        "ThinkTestAgent.testEndStreamOfferedWithoutAck requires a connection"
-      );
-    }
-    // SAFETY: This test-only method drives Think's private resume and
-    // broadcast paths with a real connection returned by this Agent instance.
-    const internals = this as unknown as {
-      _resumeHandshake(): {
-        notifyStreamResuming(connection: Connection): void;
-      };
-      _frames: { broadcast(message: Record<string, unknown>): void };
-    };
-    internals._resumeHandshake().notifyStreamResuming(connection);
-    if (close === "finish") {
-      this["_replyStreams"].finish(streamId);
-      this._replyStreams.finalizePending();
-    } else if (close === "complete") {
-      this["_replyStreams"].complete(streamId);
-    } else {
-      this["_replyStreams"].error(streamId);
-    }
-    internals._frames.broadcast({
-      type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
-      id: requestId,
-      done: true,
-      body: ""
-    });
-  }
-
-  /** Emit the real resume notification followed by a terminal broadcast. */
-  async testSendStreamResumingBeforeTerminal(requestId: string): Promise<void> {
-    const streamId = this._replyStreams.start(requestId);
-    const [connection] = [...this.getConnections()];
-    if (!connection) {
-      throw new Error(
-        "ThinkTestAgent.testSendStreamResumingBeforeTerminal requires a connection"
-      );
-    }
-
-    // SAFETY: This test-only method drives Think's private resume path with a
-    // real connection returned by this Agent instance.
-    (
-      this as unknown as {
-        _resumeHandshake(): {
-          notifyStreamResuming(connection: Connection): void;
-        };
-      }
-    )
-      ._resumeHandshake()
-      .notifyStreamResuming(connection);
-    this._replyStreams.complete(streamId);
-    this.broadcast(
-      JSON.stringify({
-        type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
-        id: requestId,
-        done: true,
-        body: ""
-      })
-    );
   }
 
   /**
@@ -8499,70 +8121,6 @@ export class ThinkAgentToolParent extends Agent {
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  /**
-   * #1589: run a Think child that injects a chunk into the tail attach window
-   * and return the forwarded agent-tool events so the test can assert the chunk
-   * survives the stored-replay → live-forwarding handoff.
-   */
-  async runThinkChildWithAttachRaceForTest(
-    input: string,
-    raceBody: string,
-    chunkDelayMs: number,
-    runId = crypto.randomUUID()
-  ): Promise<{ result: RunAgentToolResult; events: AgentToolEventMessage[] }> {
-    this.events = [];
-    this.finishes = [];
-    const child = await this.subAgent(ThinkTestAgent, runId);
-    await child.setStreamChunkDelayForTest(chunkDelayMs);
-    await child.armAttachRaceInjectionForTest(runId, raceBody);
-    const result = await this.runAgentTool(ThinkTestAgent, {
-      runId,
-      parentToolCallId: "think-tool-call",
-      input,
-      inputPreview: input
-    });
-    return { result, events: this.events };
-  }
-
-  /**
-   * Run a Think child that injects NON-stored progress + milestone frames into
-   * the tail attach window and return the forwarded events, so the test can
-   * assert broadcast-only `reportProgress` frames survive the stored-replay →
-   * live-forwarding handoff (they have no stored chunk_index, so the in-memory
-   * live sequence counter is load-bearing for forwarding them).
-   */
-  async runThinkChildWithProgressInjectionForTest(
-    input: string,
-    progressBody: string,
-    milestoneBody: string,
-    chunkDelayMs: number,
-    runId = crypto.randomUUID(),
-    eventDelivery?: "full" | "terminal"
-  ): Promise<{ result: RunAgentToolResult; events: AgentToolEventMessage[] }> {
-    this.events = [];
-    this.finishes = [];
-    const child = await this.subAgent(ThinkTestAgent, runId);
-    await child.setStreamChunkDelayForTest(chunkDelayMs);
-    await child.armProgressInjectionForTest(runId, progressBody, milestoneBody);
-    const result = await this.runAgentTool(ThinkTestAgent, {
-      runId,
-      parentToolCallId: "think-tool-call",
-      input,
-      inputPreview: input,
-      ...(eventDelivery ? { eventDelivery } : {})
-    });
-    return { result, events: this.events };
-  }
-
-  async persistChildMilestoneForTest(
-    runId: string,
-    name: string,
-    data: unknown
-  ): Promise<number> {
-    const child = await this.subAgent(ThinkTestAgent, runId);
-    return child.persistAgentToolMilestoneForTest(runId, name, data);
   }
 
   async failNextChildChunkReadForTest(runId: string): Promise<void> {
@@ -15132,31 +14690,6 @@ export class ThinkProgrammaticTestAgent extends Think {
     return this.continueLastTurn();
   }
 
-  private _streamStartContinuations: boolean[] = [];
-
-  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
-    super(ctx, env);
-    // Every reply's stream starts here (`pumpReply`). Only this Think has
-    // reply streams; on the harness-backed Think (`pnpm test:harness`) the
-    // agent still constructs, and only the tests that read the recorded
-    // continuations fail there.
-    const streams = this["_replyStreams"] as
-      | ThinkProgrammaticTestAgent["_replyStreams"]
-      | undefined;
-    if (!streams) return;
-    const start = streams.start.bind(streams);
-    streams.start = (requestId, options) => {
-      this._streamStartContinuations.push(options?.continuation ?? false);
-      return start(requestId, options);
-    };
-  }
-
-  async getStreamStartContinuationsForTest(): Promise<boolean[]> {
-    // Recorded by the constructor's wrap of the class's reply streams.
-    classStateOnlyForTest(this, "getStreamStartContinuationsForTest");
-    return this._streamStartContinuations;
-  }
-
   async testContinueLastTurnWithBody(
     body: Record<string, unknown>
   ): Promise<SaveMessagesResult> {
@@ -16929,267 +16462,6 @@ export class ThinkRecoveryTestAgent extends Think {
     };
   }
 
-  /**
-   * Make a recovery attempt throw (the catch path of `_chatRecoveryContinue`
-   * / `_chatRecoveryRetry`) and report the outcome.
-   *
-   * - A non-transient (application) throw must terminalize (fire `onExhausted`
-   *   + broadcast the terminal banner, seal the incident `exhausted`) and NOT
-   *   re-throw — so `Agent._executeScheduleCallback` doesn't swallow it and
-   *   delete the one-shot row with no terminal UX.
-   * - A PLATFORM TRANSIENT (deploy code-update reset / script supersede,
-   *   "Network connection lost.", a `retryable`-flagged error — bare or
-   *   wrapped like `SqlError`) must re-throw (so the platform re-runs recovery
-   *   once healthy) and NOT terminalize (#1730). The recovered submission must
-   *   stay `running` so the deferred re-run picks it up instead of skipping
-   *   with `submission_not_running`.
-   *
-   * `errorShape` controls how `errorMessage` is thrown:
-   *   - "plain" (default): `new Error(errorMessage)`
-   *   - "sql-wrapped": the `SqlError` shape — message prefixed with
-   *     "SQL query failed: ", original error only in `cause`, no flag
-   *   - "retryable": `retryable: true` set on the error object
-   *
-   * `seedRunningSubmission` inserts a `running` durable submission keyed by
-   * the incident's requestId and passes it as `recoveredRequestId`, so tests
-   * can assert what the handler does to it on each branch.
-   */
-  async testRecoveryCallbackError(input: {
-    errorMessage: string;
-    errorShape?: "plain" | "sql-wrapped" | "retryable";
-    seedRunningSubmission?: boolean;
-    maxAttempts?: number;
-    terminalMessage?: string;
-    seedMessengerDelivery?: boolean;
-  }): Promise<{
-    threw: boolean;
-    exhaustedContexts: number;
-    exhaustedReason: string | undefined;
-    terminalBroadcast: string | undefined;
-    incidentStatus: string | undefined;
-    submissionStatus: string | null;
-    messengerOutcome?: string | null;
-  }> {
-    const maxAttempts = input.maxAttempts ?? 5;
-    const terminalMessage =
-      input.terminalMessage ?? "Conversation interrupted.";
-    const captured: ChatRecoveryExhaustedContext[] = [];
-    this.chatRecovery = {
-      maxAttempts,
-      terminalMessage,
-      onExhausted: (ctx) => {
-        captured.push(ctx);
-      }
-    };
-
-    const requestId = `recovery-error-${crypto.randomUUID()}`;
-    const begun = await this.beginIncidentForTest({
-      requestId,
-      recoveryRootRequestId: requestId,
-      latestUserMessageId: null,
-      recoveryKind: "continue"
-    });
-
-    if (input.seedRunningSubmission) {
-      const now = Date.now();
-      await seedSubmissionForTest(this, this.ctx.storage, {
-        submissionId: requestId,
-        status: "running",
-        messages: [],
-        progress: { messagesAppliedAt: now },
-        createdAt: now,
-        startedAt: now
-      });
-    }
-
-    const messengerReply = recoveredReplyId(begun.incidentId);
-    if (input.seedMessengerDelivery) {
-      await sendDelivery(this.tasks, RECOVERED_REPLY_SINK, messengerReply, {
-        messengerId: "fake",
-        threadId: "fake:thread",
-        partialText: ""
-      });
-    }
-
-    let terminalBroadcast: string | undefined;
-    const frames = (
-      this as unknown as {
-        _frames: {
-          broadcast(m: {
-            body?: string;
-            error?: boolean;
-            done?: boolean;
-          }): void;
-        };
-      }
-    )._frames;
-    const realBroadcast = frames.broadcast.bind(frames);
-    frames.broadcast = (m) => {
-      if (m.error && m.done) terminalBroadcast = m.body;
-      realBroadcast(m);
-    };
-
-    const error =
-      input.errorShape === "sql-wrapped"
-        ? new Error(`SQL query failed: ${input.errorMessage}`, {
-            cause: new Error(input.errorMessage)
-          })
-        : new Error(input.errorMessage);
-    if (input.errorShape === "retryable") {
-      (error as unknown as { retryable: boolean }).retryable = true;
-    }
-
-    let threw = false;
-    try {
-      await this._runThrowingRecoveryAttemptForTest(
-        {
-          incidentId: begun.incidentId,
-          originalRequestId: requestId,
-          ...(input.seedRunningSubmission
-            ? { recoveredRequestId: requestId }
-            : {})
-        },
-        error
-      );
-    } catch {
-      threw = true;
-    } finally {
-      frames.broadcast = realBroadcast;
-    }
-
-    const incidents = await this.ctx.storage.list<{ status: string }>({
-      prefix: "cf:chat-recovery:incident:"
-    });
-    const seeded = input.seedRunningSubmission
-      ? this.tasks.peek(requestId)
-      : undefined;
-    const submissionRows = seeded
-      ? [{ status: submissionStatusOf(seeded) }]
-      : [];
-    return {
-      threw,
-      exhaustedContexts: captured.length,
-      exhaustedReason: captured[0]?.reason,
-      terminalBroadcast,
-      incidentStatus: [...incidents.values()][0]?.status,
-      submissionStatus: submissionRows[0]?.status ?? null,
-      ...(input.seedMessengerDelivery && {
-        messengerOutcome: await new Promise((resolve) =>
-          setTimeout(resolve, 50)
-        ).then(
-          async () =>
-            this.tasks.checkpointOf<string>(messengerReply, "outcome") ?? null
-        )
-      })
-    };
-  }
-
-  /**
-   * #1730 layer 3: drive the give-up path while the durable terminal write
-   * (`_recordTerminalChatStatus`) rejects with a platform transient — the
-   * exact window a give-up tends to run in. The FIRST give-up must re-throw
-   * (so the one-shot row is preserved) and must NOT seal the incident
-   * `exhausted` (a half-seal would make the deferred re-run a no-op and drop
-   * the durable terminal record). The SECOND give-up (the deferred re-run on
-   * a healthy isolate) must terminalize fully: banner + sealed incident.
-   */
-  async testGiveUpSealTransientDefer(input: {
-    transientMessage: string;
-    terminalMessage?: string;
-  }): Promise<{
-    firstThrew: boolean;
-    incidentStatusAfterFirst: string | undefined;
-    secondThrew: boolean;
-    incidentStatusAfterSecond: string | undefined;
-    terminalBroadcast: string | undefined;
-    exhaustedReasons: string[];
-  }> {
-    const terminalMessage =
-      input.terminalMessage ?? "Conversation interrupted.";
-    const captured: ChatRecoveryExhaustedContext[] = [];
-    this.chatRecovery = {
-      maxAttempts: 5,
-      terminalMessage,
-      onExhausted: (ctx) => {
-        captured.push(ctx);
-      }
-    };
-
-    const requestId = `seal-transient-${crypto.randomUUID()}`;
-    const begun = await this.beginIncidentForTest({
-      requestId,
-      recoveryRootRequestId: requestId,
-      latestUserMessageId: null,
-      recoveryKind: "continue"
-    });
-
-    let terminalBroadcast: string | undefined;
-    const self = this as unknown as {
-      _frames: {
-        broadcast(m: { body?: string; error?: boolean; done?: boolean }): void;
-      };
-      _recordTerminalChatStatus(
-        status: string,
-        requestId: string,
-        body: string
-      ): Promise<void>;
-    };
-    const realBroadcast = self._frames.broadcast.bind(self._frames);
-    self._frames.broadcast = (m) => {
-      if (m.error && m.done) terminalBroadcast = m.body;
-      realBroadcast(m);
-    };
-    const realRecordTerminal = self._recordTerminalChatStatus.bind(this);
-    let failTerminalWriteOnce = true;
-    self._recordTerminalChatStatus = async (status, reqId, body) => {
-      if (failTerminalWriteOnce) {
-        failTerminalWriteOnce = false;
-        throw new Error(`SQL query failed: ${input.transientMessage}`, {
-          cause: new Error(input.transientMessage)
-        });
-      }
-      await realRecordTerminal(status, reqId, body);
-    };
-
-    const data = { incidentId: begun.incidentId, originalRequestId: requestId };
-    const appError = new Error("model rejected the continuation");
-
-    const readIncidentStatus = async (): Promise<string | undefined> => {
-      const incidents = await this.ctx.storage.list<{ status: string }>({
-        prefix: "cf:chat-recovery:incident:"
-      });
-      return [...incidents.values()][0]?.status;
-    };
-
-    let firstThrew = false;
-    try {
-      await this._runThrowingRecoveryAttemptForTest(data, appError);
-    } catch {
-      firstThrew = true;
-    }
-    const incidentStatusAfterFirst = await readIncidentStatus();
-
-    let secondThrew = false;
-    try {
-      await this._runThrowingRecoveryAttemptForTest(data, appError);
-    } catch {
-      secondThrew = true;
-    } finally {
-      self._frames.broadcast = realBroadcast;
-      self._recordTerminalChatStatus = realRecordTerminal;
-    }
-    const incidentStatusAfterSecond = await readIncidentStatus();
-
-    return {
-      firstThrew,
-      incidentStatusAfterFirst,
-      secondThrew,
-      incidentStatusAfterSecond,
-      terminalBroadcast,
-      exhaustedReasons: captured.map((c) => c.reason)
-    };
-  }
-
   async setStashData(data: unknown): Promise<void> {
     this._stashData = data;
   }
@@ -17375,7 +16647,7 @@ export class ThinkRecoveryTestAgent extends Think {
     requestId: string,
     chunks: Array<{ body: string; index: number }>,
     status: "streaming" | "completed" | "error" = "streaming",
-    options: { parentMessageId?: string; restore?: boolean } = {}
+    options: { parentMessageId?: string } = {}
   ): Promise<void> {
     const now = Date.now();
     const state = status === "error" ? "errored" : status;
@@ -17401,9 +16673,6 @@ export class ThinkRecoveryTestAgent extends Think {
                 ${body}, ${now}, ${now})
       `;
     }
-    // What startup does after a restart: pick the streaming row back up as
-    // the active stream, so recovery persists its partial.
-    if (options.restore) this["_replyStreams"].restore();
   }
 
   /**
@@ -17654,22 +16923,6 @@ export class ThinkRecoveryTestAgent extends Think {
   }
 
   private _stableWaitError: unknown = null;
-
-  /**
-   * Run a recovery continue attempt whose wait for a stable chat throws
-   * `error`: the path production takes when an attempt throws.
-   */
-  private async _runThrowingRecoveryAttemptForTest(
-    data: Parameters<Think["_chatRecoveryContinueDetached"]>[0],
-    error: unknown
-  ): Promise<void> {
-    this._stableWaitError = error;
-    try {
-      await this._chatRecoveryContinueDetached(data);
-    } finally {
-      this._stableWaitError = null;
-    }
-  }
 
   protected override async waitUntilStable(options?: {
     timeout?: number;
