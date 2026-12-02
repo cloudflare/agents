@@ -74,10 +74,11 @@ describe("recovery × channels", () => {
       }
     );
 
-    // Assert on the counts returned from inside the trigger RPC: the
-    // zero-delay recovery alarm may fire (and consume the job row) as soon as
-    // the RPC releases the DO, so a follow-up count read can race it.
-    const scheduled = await agent.triggerFiberRecovery();
+    // The attempt the recovery schedules has no backoff, so the agent's own
+    // alarm could run it at one of the recovery's awaits, before it is
+    // counted: its wake is held until the count is taken, and the test runs
+    // it below.
+    const scheduled = await agent.triggerFiberRecoveryHeldForTest();
     expect(scheduled.scheduledContinueCount).toBe(1);
     await agent.runScheduledRecoveryContinueForTest();
 

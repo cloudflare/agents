@@ -199,5 +199,68 @@
       "file": "upgrade-resolved-pause.test.ts",
       "test": "Think upgraded over a durable pause a release resolved but had not written > records the decided outcome once at the next interaction, without running the action again"
     }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > keeps text in later steps that answer other tools",
+    "reason": "compiles the class's action tools by hand (`_compileActionTools`), parks the pause and seeds the transcript with `appendMessagesForTest`, then approves through `approveExecutionForTest`; the successor runs real turns where the step after the paused call writes while it waits and calls another tool whose answer comes in a later step, approves through the public method, and asserts the waiting text is gone, the later step's text kept, and both outcomes recorded",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: what the model wrote while a durable pause waited (#2054) > drops what the model wrote while the call waited, and keeps a later step that answered another tool"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > keeps earlier content and later non-generated parts",
+    "reason": "compiles the class's action tools by hand (`_compileActionTools`), seeds an assistant message with text before the call, reasoning and text after it, another tool and a file part, and approves through `approveExecutionForTest`; the successor runs real turns where the model writes before the paused call, thinks and writes while it waits, calls another tool and answers with text and a file, approves through the public method, and asserts the text before the call, the later tool part and the file are kept and only the waiting reasoning and text are dropped (the reasoning is in the reply before the approval and gone after)",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: what the model wrote while a durable pause waited (#2054) > keeps what the model wrote before the call and the later step's tool and file, and drops only what it wrote while the call waited"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions (turn-driven, connection-less) > continues once for a sibling that opted in beside a rejection that did not",
+    "reason": "compiles the class's action tools by hand (`_compileActionTools`), parks the pause and seeds the batch with `appendMessagesForTest`, and rejects through `rejectExecutionForTest`; the successor runs a real turn over a WebSocket whose step calls the tab's tool beside a paused call, rejects the pause with autoContinue: false through the public method, sends the tab's result with autoContinue: true, and asserts exactly one continuation, two model calls, the rejection and the tab's output recorded and nothing charged",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > continues once for a tab's tool result that asks to, beside a rejection that did not"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "a resolved pause continues like any other result > a queued connection-less continuation does not run once every chat was stopped",
+    "reason": "drives the class's connection-less continuation queue by hand (`runConnectionlessAfterStopForTest`); the successor approves a parked call and stops every chat in the same event, before the continuation the approval queued can run, and asserts the approval returns its outcome, the action ran once, the call holds its output, the model is not asked again and no text names the outcome (without the stop the same test fails on both Thinks: the continuation runs)",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > does not continue an approval when every chat is stopped before its continuation runs"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "a resolved pause continues like any other result > records the message each coalesced approval answers on the queued continuation",
+    "reason": "feeds message ids to the class's connection-less continuation queue by hand (`queueConnectionlessContinuationsForTest`) and reads the ids it kept; the successor parks two calls in one reply through a real turn, approves both through the public method, and asserts what an app sees: both actions ran once, both calls hold their outcomes, and the reply goes on to an answer written with both. How many model calls that takes is one or two by the lead's ruling (01 Dec 19:50: the reply continues after each approval, and an approval that arrives while that continuation is pending joins it), so the test bounds it and does not pin the class's queue; not covered: approvals that answer two different messages",
+    "successor": {
+      "file": "actions-public.test.ts",
+      "test": "Think: actions that need a human, through its turns > answers with both outcomes once two calls parked by one reply are approved"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "durable-pause actions > sweeps abandoned pending rows past the TTL but keeps fresh ones",
+    "reason": "ages one pending row by hand in the class's table (`_compileActionTools`, a direct write of its created time) and runs the sweep; a public test needs wall-clock time to pass between an old row and a fresh one, which a Workers test may not wait for (the lead, 01 Dec 12:50 (c))",
+    "probeCovered": {
+      "scenario": "ONLY=ttl dp.mjs: a durable pause parked, 5 real seconds, a real reset: with actionPendingApprovalTtlMs 3,000 ms the approval is gone after the restart; with 60,000 ms (a fresh row under a short TTL) and with the default it is kept (verify, 01 Dec 18:17, RUNTIME-FACTS.md; tree 020e5399c; the class and the harness-backed Think, root and sub-agent, 3/3 each)",
+      "verified": "#3536@020e5399c"
+    }
+  },
+  {
+    "file": "actions-durable-pause.test.ts",
+    "test": "resolving a durable pause drops pending-state generation (#2054) > writes the outcome after a restart before it reached the transcript",
+    "reason": "skips the transcript write of a recorded outcome (`skipNextToolUpdateForTest`), then restarts; its public form is an approval while the step after the pause still streams, then a reset (rv-2, 01 Dec), which the Workers test pool cannot run on the class (the class does not come back from that in-process reset; on a deployment it does)",
+    "probeCovered": {
+      "scenario": "HOLD=1 HANGMODE=race ONLY=hang pr16.mjs: a durable pause parks, the step after it writes marked words and never settles, the pause is approved while that step streams, the object is reset once nothing is pending, then a new turn: the paused call holds its outcome, the marked words are nowhere in the transcript, the action ran once and the new turn is answered (verify, 01 Dec 18:17, RUNTIME-FACTS.md; tree 020e5399c; think@0.24.0, the class and the harness-backed Think, root and sub-agent, 3/3 each)",
+      "verified": "#3536@020e5399c"
+    }
   }
 ]

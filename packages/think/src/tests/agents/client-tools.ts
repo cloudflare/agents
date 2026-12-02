@@ -930,6 +930,11 @@ export class ThinkClientToolsAgent extends Think {
   private _slowClientToolFinishReason: "tool-calls" | "stop" = "tool-calls";
   private _slowClientToolPromptTails: string[] = [];
   /** Holds the slow client-tool reply after its tool call until released. */
+  private _slowClientToolStallsNext = false;
+  private _slowClientToolStall: {
+    promise: Promise<void>;
+    release: () => void;
+  } | null = null;
   private _slowClientToolHold: {
     promise: Promise<void>;
     release: () => void;
@@ -1270,7 +1275,17 @@ export class ThinkClientToolsAgent extends Think {
         this._slowChunkCount,
         this._slowStreamHold ? () => this._slowStreamHold!.wait() : undefined
       );
-    if (this._useSlowClientToolStream)
+    if (this._useSlowClientToolStream) {
+      // The call after the stalled one lets the abandoned stream end.
+      this._slowClientToolStall?.release();
+      this._slowClientToolStall = null;
+      if (this._slowClientToolStallsNext) {
+        this._slowClientToolStallsNext = false;
+        let release!: () => void;
+        const promise = new Promise<void>((resolve) => (release = resolve));
+        this._slowClientToolStall = { promise, release };
+      }
+      const stall = this._slowClientToolStall?.promise;
       return createSlowClientToolMockModel(
         this._slowClientToolDelayMs,
         this._slowClientToolGaps,
@@ -1279,11 +1294,12 @@ export class ThinkClientToolsAgent extends Think {
           const last = prompt.at(-1) as { role?: string } | undefined;
           this._slowClientToolPromptTails.push(last?.role ?? "");
         },
-        () => this._slowClientToolHold?.promise ?? Promise.resolve(),
+        () => stall ?? this._slowClientToolHold?.promise ?? Promise.resolve(),
         this._slowCallsApprovalTool
           ? { toolName: "updateTrigger", input: { enabled: true } }
           : undefined
       );
+    }
     if (this._useMidStreamParallelToolStream)
       return createMidStreamParallelToolModel(
         this._midStreamParallelGapMs,
@@ -1540,6 +1556,18 @@ export class ThinkClientToolsAgent extends Think {
     this._useSlowClientToolStream = true;
     this._slowCallsApprovalTool = true;
     this._useServerApprovalTool = true;
+  }
+
+  /**
+   * The next slow client-tool reply sends nothing more after its tool call:
+   * with the stall watchdog at `timeoutMs` the turn is treated as
+   * interrupted and recovered. The model calls after it are not stalled.
+   */
+  async stallSlowClientToolStreamOnceForTest(timeoutMs = 50): Promise<void> {
+    this._useSlowClientToolStream = true;
+    this._slowClientToolDelayMs = 5;
+    this._slowClientToolStallsNext = true;
+    this.chatStreamStallTimeoutMs = timeoutMs;
   }
 
   /** Hold the slow client-tool reply open after its tool call. */

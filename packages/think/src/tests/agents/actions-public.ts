@@ -97,6 +97,16 @@ function actionModel(): LanguageModel {
           if (last.role === "tool" && prompt.includes("with a receipt")) {
             const answered = JSON.stringify(last.content);
             if (answered.includes('"paused"')) {
+              // "check first": the waiting step also thinks out loud.
+              if (prompt.includes("check first")) {
+                controller.enqueue({ type: "reasoning-start", id: "th" });
+                controller.enqueue({
+                  type: "reasoning-delta",
+                  id: "th",
+                  delta: "Waiting on a human."
+                });
+                controller.enqueue({ type: "reasoning-end", id: "th" });
+              }
               controller.enqueue({ type: "text-start", id: "w" });
               controller.enqueue({
                 type: "text-delta",
@@ -121,6 +131,14 @@ function actionModel(): LanguageModel {
                 delta: "The receipt went out."
               });
               controller.enqueue({ type: "text-end", id: "r" });
+              // "check first": the answer also carries a file.
+              if (prompt.includes("check first")) {
+                controller.enqueue({
+                  type: "file",
+                  mediaType: "text/plain",
+                  data: { type: "data", data: "NDI=" }
+                });
+              }
               finish(controller, "stop");
               return;
             }
@@ -146,6 +164,50 @@ function actionModel(): LanguageModel {
                   : prompt.includes("pause")
                     ? "pauseCharge"
                     : "charge";
+          // "pause twice": one step parks two calls.
+          if (
+            last.role === "user" &&
+            JSON.stringify(last).includes("pause twice")
+          ) {
+            for (const [id, amount] of [
+              ["twice-a", 5],
+              ["twice-b", 7]
+            ] as const) {
+              controller.enqueue({
+                type: "tool-call",
+                toolCallId: id,
+                toolName: "pauseCharge",
+                input: JSON.stringify({ amount })
+              });
+            }
+            finish(controller, "tool-calls");
+            return;
+          }
+          // "ask the tab": the step also calls the tab's own tool.
+          if (
+            last.role === "user" &&
+            JSON.stringify(last).includes("ask the tab")
+          ) {
+            controller.enqueue({
+              type: "tool-call",
+              toolCallId: "client-1",
+              toolName: "client_action",
+              input: JSON.stringify({ action: "go" })
+            });
+          }
+          // "check first": the step says something before its call.
+          if (
+            last.role === "user" &&
+            JSON.stringify(last).includes("check first")
+          ) {
+            controller.enqueue({ type: "text-start", id: "c" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "c",
+              delta: "Checking first."
+            });
+            controller.enqueue({ type: "text-end", id: "c" });
+          }
           // "big" asks for an amount the approval predicate parks.
           controller.enqueue({
             type: "tool-call",
@@ -202,6 +264,13 @@ export class ThinkActionsAgent extends Think {
 
   #modelEntered = false;
   #releaseModel: (() => void) | undefined;
+
+  /** Approves a parked call, then stops every chat, in one event. */
+  async approveThenStopForTest(executionId: string): Promise<unknown> {
+    const outcome = await this.approveExecution(executionId);
+    await this.abortAllRequests();
+    return outcome;
+  }
 
   /** The next `getModel()` waits until released. */
   holdModelForTest(): void {

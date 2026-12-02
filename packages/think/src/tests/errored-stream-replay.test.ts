@@ -2,6 +2,12 @@ import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ThinkTestAgent } from "./agents";
+import { Think } from "../think";
+
+/** Whether this run is the class Think (not the harness-backed one). */
+const classThink = !String(
+  (Think.prototype as unknown as Record<string, unknown>)._setupProtocolHandlers
+).includes("not supported by the harness-backed Think");
 
 /**
  * #1575 parity for Think: a client reconnecting after an in-band stream error
@@ -187,9 +193,11 @@ describe("Think errored stream replay (#1575), through a real turn", () => {
     asker.close();
   });
 
-  // The class-only test above: the reply has already ended in its error
-  // when a tab comes back, asks to resume and acks.
-  it("replays what the reply streamed before its error, then the error, to a tab that comes back after the error ended it", async () => {
+  /**
+   * The reply ends in its in-band error, the asking tab leaves, and a tab
+   * comes back: it asks to resume, is offered the request and takes it up.
+   */
+  async function backAfterTheError() {
     const room = crypto.randomUUID();
     const agent = (await getAgentByName(
       env.ThinkProgrammaticTestAgent,
@@ -229,7 +237,7 @@ describe("Think errored stream replay (#1575), through a real turn", () => {
 
     const back = await tab(path);
     back.send({ type: "cf_agent_stream_resume_request" });
-    await back.next(
+    const offer = await back.next(
       (frame) =>
         frame.type === "cf_agent_stream_resuming" && frame.id === "req-boom"
     );
@@ -240,21 +248,107 @@ describe("Think errored stream replay (#1575), through a real turn", () => {
         frame.id === "req-boom" &&
         frame.error === true
     );
+    // The tab stays on its socket until the agent has ended one more
+    // request of its own, so a second error end for the first request, sent
+    // after the first, would have reached it by then.
+    back.send({
+      type: "cf_agent_use_chat_request",
+      id: "req-after",
+      init: {
+        method: "POST",
+        body: JSON.stringify({
+          messages: [
+            {
+              id: "user-after",
+              role: "user",
+              parts: [{ type: "text", text: "and again" }]
+            }
+          ]
+        })
+      }
+    });
+    await back.next(
+      (frame) =>
+        frame.type === CHAT_RESPONSE &&
+        frame.id === "req-after" &&
+        (frame.done === true || frame.error === true)
+    );
+    back.close();
+    return { frames: back.frames, offer, terminal };
+  }
+
+  /** Whether a frame shows the reply's partial: in a list, or as a chunk. */
+  const showsThePartial = (frame: Frame) =>
+    (frame.type === "cf_agent_chat_messages" ||
+      (frame.type === CHAT_RESPONSE && frame.replay === true)) &&
+    JSON.stringify(frame).includes("partial response");
+
+  // What both Thinks promise a tab that comes back after the error (#1575):
+  // it is shown what the reply had streamed, and then told the error.
+  it("shows a tab that comes back after the error ended the reply what it had streamed, then tells it the error", async () => {
+    const { frames, offer, terminal } = await backAfterTheError();
+
     expect(terminal.done).toBe(true);
     expect(terminal.body).toBe("boom");
-    const frames = back.frames.filter(
-      (frame) => frame.type === CHAT_RESPONSE && frame.id === "req-boom"
+    // Between the offer it took up and the error: the partial, in a list
+    // or as replayed chunks (the list sent at connect does not count).
+    const between = frames.slice(
+      frames.indexOf(offer) + 1,
+      frames.indexOf(terminal)
     );
-    const replayed = frames
-      .filter(
-        (frame) => frame.replay === true && typeof frame.body === "string"
+    expect(between.some(showsThePartial)).toBe(true);
+    // The error is told once.
+    expect(
+      frames.filter(
+        (frame) =>
+          frame.type === CHAT_RESPONSE &&
+          frame.id === "req-boom" &&
+          frame.error === true
       )
-      .map((frame) => frame.body as string)
-      .join("");
-    expect(replayed).toContain("partial response");
-    const firstReplay = frames.findIndex((frame) => frame.replay === true);
-    expect(firstReplay).toBeGreaterThanOrEqual(0);
-    expect(firstReplay).toBeLessThan(frames.indexOf(terminal));
-    back.close();
+    ).toHaveLength(1);
+    // And it is the last the tab hears of that request: nothing of it is
+    // replayed after its end.
+    expect(
+      frames
+        .slice(frames.indexOf(terminal) + 1)
+        .filter((frame) => frame.id === "req-boom")
+    ).toEqual([]);
   });
+
+  // The frames it comes in (the lead, 1 Dec 19:25, #1575 = (a)): once the
+  // tab takes up the offer it is sent the stored messages, which hold the
+  // partial, and then the error end; the reply's chunks are not replayed.
+  // The class replays the chunks instead, until the flip.
+  it.skipIf(classThink)(
+    "sends a tab that comes back after the error the stored messages holding the partial, then the error end",
+    async () => {
+      const { frames, offer, terminal } = await backAfterTheError();
+
+      // Up to the error end; what the tab's second ask is answered with
+      // comes after it.
+      const afterOffer = frames.slice(
+        frames.indexOf(offer) + 1,
+        frames.indexOf(terminal) + 1
+      );
+      expect(afterOffer.map((frame) => frame.type)).toEqual([
+        "cf_agent_chat_messages",
+        CHAT_RESPONSE
+      ]);
+      expect(JSON.stringify(afterOffer[0])).toContain("partial response");
+      expect(afterOffer[1]).toBe(terminal);
+      // No chunk of the reply is replayed after its error end either: the
+      // error end is the one response frame the tab gets for the request.
+      expect(
+        frames.filter(
+          (frame) => frame.type === CHAT_RESPONSE && frame.id === "req-boom"
+        )
+      ).toEqual([terminal]);
+      expect(terminal).toMatchObject({
+        id: "req-boom",
+        done: true,
+        error: true,
+        body: "boom"
+      });
+    }
+  );
 });
