@@ -1554,6 +1554,7 @@ export class ChatTurns<
         c.pending.targetMessageIds,
         spec.targetMessageId
       );
+      if (spec.unconditional) c.pending.unconditional = true;
     } else {
       c.pending = {
         connection: spec.connection,
@@ -1561,7 +1562,8 @@ export class ChatTurns<
         requestId: this.host.generateRequestId(),
         errorPrefix: spec.errorPrefix,
         prerequisite: null,
-        targetMessageIds: [spec.targetMessageId]
+        targetMessageIds: [spec.targetMessageId],
+        unconditional: spec.unconditional
       };
     }
     c.awaitPending();

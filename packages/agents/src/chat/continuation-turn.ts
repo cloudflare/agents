@@ -144,6 +144,8 @@ export interface ContinuationContext<
   connection: TConnection | undefined;
   /** See {@link ContinuationPending.targetMessageIds}. */
   targetMessageIds: readonly string[];
+  /** See {@link ContinuationPending.unconditional}. */
+  unconditional?: boolean;
 }
 
 /**
@@ -199,7 +201,9 @@ export interface ContinuationTurn<
 
 /**
  * Why a continuation has nothing to answer, or `null` when it has. The one
- * check for every continuation, whatever scheduled it:
+ * check for every continuation, whatever scheduled it. The first two do not
+ * hold back the continuation of a durable pause's approval
+ * ({@link ContinuationPending.unconditional}):
  *
  * - `moved_on`: the conversation moved on since its result was stored (a
  *   later message of any kind, a message appended without a turn included,
@@ -216,12 +220,14 @@ export interface ContinuationTurn<
  */
 function nothingToAnswer(
   parts: Pick<ContinuationTurnParts, "messages" | "clientToolNames">,
-  continuation: Pick<ContinuationPending, "targetMessageIds">
+  continuation: Pick<ContinuationPending, "targetMessageIds" | "unconditional">
 ): "moved_on" | "answered" | "awaiting_client" | null {
   const messages = parts.messages();
-  if (!continuationTargetIsLatest(messages, continuation)) return "moved_on";
-  // The reply it answers is the last message.
-  if (transcriptEndsInAnswer(messages)) return "answered";
+  if (!continuation.unconditional) {
+    if (!continuationTargetIsLatest(messages, continuation)) return "moved_on";
+    // The reply it answers is the last message.
+    if (transcriptEndsInAnswer(messages)) return "answered";
+  }
   if (continuationWaitsOnClient(messages, parts.clientToolNames())) {
     return "awaiting_client";
   }

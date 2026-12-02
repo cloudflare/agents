@@ -27,10 +27,17 @@ export interface ContinuationPending<
   /**
    * The messages whose tool results or approvals this continuation answers.
    * It runs only while one of them is still the last message
-   * ({@link continuationTargetIsLatest}). Every continuation has at least
-   * one: there is no continuation that runs whatever the transcript.
+   * ({@link continuationTargetIsLatest}), unless it is
+   * {@link unconditional}. Every continuation has at least one.
    */
   targetMessageIds: readonly string[];
+  /**
+   * It answers an approval a person gave to a durable pause (`Think`'s
+   * `approveExecution`): it runs also when the conversation moved on or its
+   * message went on to an answer, so the approval gets a reply. Never set
+   * for a client tool result.
+   */
+  unconditional?: boolean;
 }
 
 /**
@@ -167,6 +174,8 @@ export interface ContinuationSpec<
    * message is the latest.
    */
   targetMessageId: string;
+  /** See {@link ContinuationPending.unconditional}. */
+  unconditional?: boolean;
 }
 
 /**

@@ -9,26 +9,31 @@ const classThink = !String(
 ).includes("not supported by the harness-backed Think");
 
 /**
- * A durable pause approved after its reply went on to answer: the outcome
- * is written in place and nothing is continued. A reset right after that
- * write replays the decision's report; the replay must make the same
- * choice, from the record kept before the write.
+ * The harness-backed Think keeps a decision's run until its report has run
+ * to the end: the outcome written, the reply continued. Once it has, a
+ * restart finds nothing to report again: the reply was continued once.
+ *
+ * (A reset BETWEEN the write and the continuation has no public seam: the
+ * continuation's choice is kept on the run before the write, and its
+ * operation id is the execution's, so a replayed report starts it once.)
  */
 type Actions = {
   say(text: string): Promise<void>;
   pendingApprovals(): Promise<Array<{ executionId: string }>>;
   approveExecution(executionId: string): Promise<unknown>;
-  failReportAsAnsweredOutcomeIsWrittenForTest(): Promise<void>;
   resetStoredForTest(): Promise<void>;
   decisionRunsKeptForTest(): Promise<number>;
   modelCallsForTest(): Promise<number>;
   storedOutputForTest(toolCallId: string): Promise<unknown>;
   textAfterCallForTest(toolCallId: string): Promise<string[]>;
   idleForTest(): Promise<boolean>;
+  lastText(): Promise<string>;
 };
 
-describe("a durable pause approved after its reply answered, then a reset", () => {
-  it("does not continue the answered reply when the decision's report is replayed after the outcome was written", async () => {
+describe("a durable pause approved after its reply answered, then a restart", () => {
+  // think@0.24.0 continues a reply after an approval also when the reply
+  // had gone on to an answer (release A's blocker A2 for the class).
+  it("continues the answered reply once, and a restart after it continues nothing more", async () => {
     const name = crypto.randomUUID();
     // A reset stub stays broken: each call takes a new one.
     const think = async () =>
@@ -37,41 +42,46 @@ describe("a durable pause approved after its reply answered, then a reset", () =
     const [pending] = await (await think()).pendingApprovals();
     const calls = await (await think()).modelCallsForTest();
 
-    // The report is cut off right after the outcome is written, before the
-    // decision is cleaned up; then the isolate resets for real.
-    await (await think()).failReportAsAnsweredOutcomeIsWrittenForTest();
-    await (await think()).approveExecution(pending.executionId).catch(() => {});
-    await vi.waitFor(
-      async () =>
-        expect(await (await think()).storedOutputForTest("call-1")).toEqual({
-          charged: 5
-        }),
-      { timeout: 10_000, interval: 50 }
+    expect(await (await think()).approveExecution(pending.executionId)).toEqual(
+      { charged: 5 }
     );
-    // On the harness-backed Think the cut-off report is still owed: the
-    // decision's run is kept until its report has run to the end.
-    if (!classThink) {
-      expect(await (await think()).decisionRunsKeptForTest()).toBe(1);
-    }
-    await (await think()).resetStoredForTest().catch(() => {});
-
-    // The next isolate replays the report, to its end: no run is kept.
-    // Only then is "the model was not asked again" a finding.
+    // The report has run to its end: no decision run is kept.
     await vi.waitFor(
       async () =>
         expect(await (await think()).decisionRunsKeptForTest()).toBe(0),
+      { timeout: 10_000, interval: 50 }
+    );
+    // Continued once, with the outcome in view. (The class Think queues
+    // the continuation of an approval made with no tab open.)
+    await vi.waitFor(
+      async () =>
+        expect(await (await think()).modelCallsForTest()).toBe(calls + 1),
       { timeout: 10_000, interval: 50 }
     );
     await vi.waitFor(
       async () => expect(await (await think()).idleForTest()).toBe(true),
       { timeout: 10_000, interval: 50 }
     );
-    // ...and the answered reply is left alone: the model is not asked again
-    // (asked, it would park the charge a second time), and nothing waits.
-    expect(await (await think()).modelCallsForTest()).toBe(calls);
-    expect(await (await think()).pendingApprovals()).toEqual([]);
+    expect(await (await think()).modelCallsForTest()).toBe(calls + 1);
     const after = await (await think()).textAfterCallForTest("call-1");
     expect(after).not.toContain("Once approved, it runs.");
     expect(after).toContain("The receipt went out.");
+    // The class stores the continuation as a message of its own, as
+    // think@0.24.0; the harness-backed Think adds it to the reply.
+    expect(
+      classThink ? await (await think()).lastText() : after.join("")
+    ).toContain("continued with 5");
+
+    // A restart replays nothing: no run is kept to report again.
+    await (await think()).resetStoredForTest().catch(() => {});
+    await vi.waitFor(
+      async () => expect(await (await think()).idleForTest()).toBe(true),
+      { timeout: 10_000, interval: 50 }
+    );
+    expect(await (await think()).modelCallsForTest()).toBe(calls + 1);
+    expect(await (await think()).pendingApprovals()).toEqual([]);
+    expect(await (await think()).storedOutputForTest("call-1")).toEqual({
+      charged: 5
+    });
   }, 30_000);
 });

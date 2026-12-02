@@ -2079,6 +2079,23 @@ describe("what a continuation turn runs", () => {
       expect(host.droppedEvents).toEqual(["free-1:answered"]);
     });
 
+    it("runs an unconditional one although the conversation moved on or the message went on to its answer", async () => {
+      const approval = (requestId: string) =>
+        turns.runUnscheduledContinuationTurn(host.turn(), {
+          requestId,
+          connection: undefined,
+          targetMessageIds: ["a1"],
+          unconditional: true
+        });
+      host.transcript = withAnswer(host.transcript);
+      await approval("free-1");
+      host.transcript = [...host.transcript, user("u2")];
+      await approval("free-2");
+
+      expect(host.ran).toEqual(["free-1", "free-2"]);
+      expect(host.droppedEvents).toEqual([]);
+    });
+
     it("runs nothing in a chat that was cleared since", async () => {
       host.transcript = [];
       await unscheduled();

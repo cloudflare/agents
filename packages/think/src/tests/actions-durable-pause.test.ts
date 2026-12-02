@@ -723,7 +723,9 @@ describe("a resolved pause continues like any other result", () => {
     return dropped;
   };
 
-  it("does not continue an approval that arrives over RPC after the conversation moved on", async () => {
+  // think@0.24.0 continues after every approval: a person's decision gets
+  // a reply, whatever was said since.
+  it("continues an approval that arrives over RPC after the conversation moved on", async () => {
     const room = `dp-moved-on-${crypto.randomUUID()}`;
     const dropped = droppedFor(room);
     const agent = await freshPauseAgent(room);
@@ -738,20 +740,20 @@ describe("a resolved pause continues like any other result", () => {
     const approved = await agent.approveExecutionForTest(pending.execution_id);
     expect(approved).toBe("paused-exec: hello");
 
-    await vi.waitFor(() => expect(dropped).toEqual(["moved_on"]), {
-      timeout: 5000,
-      interval: 50
-    });
+    await vi.waitFor(
+      async () =>
+        expect(await agent.getDurablePauseModelCallCount()).toBe(
+          modelCallsBefore + 1
+        ),
+      { timeout: 5000, interval: 50 }
+    );
     expect(await agent.waitUntilStableForTest()).toBe(true);
-    // No turn ran on a transcript that ends in the latest answer. The
-    // outcome is stored, so the next turn's model call reads it.
-    expect(await agent.getDurablePauseModelCallCount()).toBe(modelCallsBefore);
+    expect(dropped).toEqual([]);
     const messages = (await agent.getStoredMessages()) as UIMessage[];
     expect(pausedOutput(messages)).toBe("paused-exec: hello");
-    expect(messages.at(-1)?.id).toBe("assistant-next");
   });
 
-  it("does not continue an approval on an open connection after the conversation moved on", async () => {
+  it("continues an approval on an open connection after the conversation moved on", async () => {
     const room = `dp-moved-on-ws-${crypto.randomUUID()}`;
     const dropped = droppedFor(room);
     const agent = await freshPauseAgent(room);
@@ -770,15 +772,18 @@ describe("a resolved pause continues like any other result", () => {
       );
       expect(approved).toBe("paused-exec: hello");
 
-      await vi.waitFor(() => expect(dropped).toEqual(["moved_on"]), {
-        timeout: 5000,
-        interval: 50
-      });
-      expect(await agent.waitUntilStableForTest()).toBe(true);
-      expect(await agent.getDurablePauseModelCallCount()).toBe(
-        modelCallsBefore
+      await vi.waitFor(
+        async () =>
+          expect(await agent.getDurablePauseModelCallCount()).toBe(
+            modelCallsBefore + 1
+          ),
+        { timeout: 5000, interval: 50 }
       );
-      expect(frames).toEqual([]);
+      expect(await agent.waitUntilStableForTest()).toBe(true);
+      expect(dropped).toEqual([]);
+      expect(
+        frames.filter((frame) => frame.done === true && frame.continuation)
+      ).toHaveLength(1);
       const messages = (await agent.getStoredMessages()) as UIMessage[];
       expect(pausedOutput(messages)).toBe("paused-exec: hello");
     } finally {

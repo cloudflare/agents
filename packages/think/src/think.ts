@@ -8556,13 +8556,10 @@ import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
    * without changing its durable authorship.
    *
    * The outcome is applied like a client tool result
-   * (`ChatTurns.applyInteraction`), and its continuation is one like any
-   * other: it answers the message the outcome is stored in (the paused
-   * call's message, or the note), and runs only while that message is the
-   * latest and has not gone on to an answer. An approval that arrives after
-   * the conversation moved on is not lost: the outcome is stored, the next
-   * turn's model call reads it, and `chat:continuation:dropped` says why no
-   * turn ran for it.
+   * (`ChatTurns.applyInteraction`). Its continuation runs after each
+   * decision, also when the message the outcome is stored in is no longer
+   * the latest or has gone on to an answer (`unconditional`): a person's
+   * decision gets a reply, as in think 0.24.0.
    *
    * An outcome that leaves the execution paused (it paused again on its next
    * gated call) settles nothing, so it does not continue: a reply written
@@ -8656,7 +8653,10 @@ import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
       await this._turns.applyInteraction(
         apply,
         autoContinue,
-        () => this._continuationSpec(connection as Connection),
+        () => ({
+          ...this._continuationSpec(connection as Connection),
+          unconditional: true
+        }),
         (run) => this._enqueueInteractionOutcome(run),
         connection?.id ?? null
       );
@@ -10372,8 +10372,8 @@ import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
    * are persisted config, restored on start. Approvals landing while one
    * continuation is pending or running coalesce onto the single item, which
    * records the message each one's outcome is stored in
-   * (`targetMessageId`): the continuation answers those messages, and runs
-   * only while one of them is the latest, like any other.
+   * (`targetMessageId`): the continuation answers those messages, whatever
+   * came after them.
    */
   private async _queueConnectionlessContinuation(
     targetMessageId: string
@@ -10432,7 +10432,8 @@ import { createAITools } from "@cloudflare/computer/tools/ai-sdk";
       {
         requestId: crypto.randomUUID(),
         connection: undefined,
-        targetMessageIds
+        targetMessageIds,
+        unconditional: true
       },
       "[Think] Connection-less continuation failed:"
     );

@@ -6,6 +6,7 @@ import type { PendingApproval } from "../think";
 import { ThinkActionsAgent } from "./agents/actions-public";
 
 type ActionsStub = {
+  assistantMessagesForTest(): Promise<number>;
   say(text: string): Promise<void>;
   loseConnectionsForTest(count: number): Promise<void>;
   failWithProvider503ForTest(count: number): Promise<void>;
@@ -497,6 +498,62 @@ describe("Think: actions that need a human, through its turns", () => {
       message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
     );
     for (const text of texts) expect(text).not.toContain('"charged":5');
+  });
+});
+
+/** Whether the Think under test is the class (not the harness-backed one). */
+const classThink = !String(
+  (
+    ThinkActionsAgent.prototype as unknown as {
+      _setupProtocolHandlers?: unknown;
+    }
+  )._setupProtocolHandlers
+).includes("not supported by the harness-backed Think");
+
+describe("Think: approvals of calls parked in separate steps of one reply", () => {
+  // The class Think queues the continuation of an approval made with no
+  // tab open: wait for its model call, then for the turn to end.
+  const continued = async (think: ActionsStub, calls: number) => {
+    await vi.waitFor(
+      async () => expect(await think.modelCallsForTest()).toBe(calls),
+      { timeout: 5000, interval: 20 }
+    );
+    await vi.waitFor(async () => expect(await think.idleForTest()).toBe(true), {
+      timeout: 5000,
+      interval: 20
+    });
+  };
+
+  // think@0.24.0 continues the reply after each approval (release A's
+  // blocker A1 for the class).
+  it("continues after each approval, with the outcomes so far", async () => {
+    const think = await agent();
+    await think.say("pause in two steps");
+    const before = await think.modelCallsForTest();
+    const pending = await think.pendingApprovals();
+    expect(pending).toHaveLength(2);
+
+    // One approved, one left undecided: the reply goes on.
+    expect(await think.approveExecution(pending[0].executionId)).toEqual({
+      charged: 5
+    });
+    await continued(think, before + 1);
+    expect(await think.pendingApprovals()).toHaveLength(1);
+    expect(await think.lastText()).toContain("continued with 5");
+
+    // The other, approved later: it continues again, with both.
+    expect(await think.approveExecution(pending[1].executionId)).toEqual({
+      charged: 7
+    });
+    await continued(think, before + 2);
+    expect(await think.modelCallsForTest()).toBe(before + 2);
+    expect(await think.pendingApprovals()).toHaveLength(0);
+    expect(await think.lastText()).toContain("continued with 5,7");
+    expect(await think.charged()).toBe(2);
+    // The harness-backed Think keeps one reply, however many
+    // continuations; the class stores each continuation as a message, as
+    // think@0.24.0.
+    expect(await think.assistantMessagesForTest()).toBe(classThink ? 3 : 1);
   });
 });
 
