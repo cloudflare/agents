@@ -1532,12 +1532,21 @@ describe("chatTurnDefinition", () => {
       expect(kept.get("chat:failed")).toMatchObject({
         text: "Chat stream stalled: no activity for 20ms; the turn was aborted by the stall watchdog."
       });
-      // The turn's recovery is announced as soon as the retry is planned.
+      // The turn's recovery is announced as the failure is seen, in the
+      // released order: detected, its attempt, then the retry scheduled.
+      const recoveryEvents = () =>
+        instance.events
+          .map((event) => event.type)
+          .filter((type) => type.startsWith("chat:recovery:"));
+      expect(recoveryEvents()).toEqual([
+        "chat:recovery:detected",
+        "chat:recovery:attempt",
+        "chat:recovery:scheduled"
+      ]);
       expect(
-        instance.events.some(
-          (event) => event.type === "chat:recovery:scheduled"
-        )
-      ).toBe(true);
+        instance.events.find((event) => event.type === "chat:recovery:detected")
+          ?.payload
+      ).toMatchObject({ incidentId: "run-2", requestId: "run-2", attempt: 1 });
       // The stall is published, with the timeout that caught it.
       expect(
         instance.events.filter((event) => event.type === "chat:stream:stalled")
@@ -1551,6 +1560,31 @@ describe("chatTurnDefinition", () => {
       expect(
         await instance.streams.status(chatTurnStreamId("run-2"))
       ).toMatchObject({ state: "streaming" });
+      // The attempt that tries again does not say the recovery was
+      // detected, or name its attempt, a second time: it only ends it.
+      const again = await definitionOf(instance, {
+        respond: async () =>
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "text-start", id: "t1" });
+              controller.enqueue({
+                type: "text-delta",
+                id: "t1",
+                delta: "Done"
+              });
+              controller.enqueue({ type: "text-end", id: "t1" });
+              controller.enqueue({ type: "finish" });
+              controller.close();
+            }
+          })
+      })({ trigger: "server" }, laterAttempt("run-2", 2, undefined, kept));
+      expect(again).toMatchObject({ status: "completed" });
+      expect(recoveryEvents()).toEqual([
+        "chat:recovery:detected",
+        "chat:recovery:attempt",
+        "chat:recovery:scheduled",
+        "chat:recovery:completed"
+      ]);
     });
   });
 

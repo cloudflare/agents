@@ -1916,10 +1916,35 @@ export function chatTurnDefinition(
           gaveUp: true
         });
       }
+      // The failure is observed here, so the recovery is detected and its
+      // attempt named here, before the retry is scheduled, as released
+      // (`detected`: "an interrupted chat fiber is first observed"). The
+      // next attempt does not say either again. `detected` is said once
+      // for a recovery: on its first failure.
+      const streamed = await deps.streams.status(streamId);
+      const observed = {
+        incidentId: requestId,
+        requestId,
+        attempt: failures,
+        maxAttempts,
+        recoveryKind:
+          streamed && streamed.cursor > 0
+            ? ("continue" as const)
+            : ("retry" as const)
+      };
+      if (
+        before === undefined &&
+        step.checkpoint.get(INCIDENT_CHECKPOINT) === undefined
+      ) {
+        publish("chat:recovery:detected", observed);
+      }
+      publish("chat:recovery:attempt", observed);
       step.checkpoint.set(FAILED_CHECKPOINT, {
         text: error instanceof Error ? error.message : String(error),
         // Until the next attempt has looked: this one ended itself.
         live: true,
+        // Its recovery's start was published above.
+        announced: true,
         failures,
         retries:
           (before?.retries ?? 0) +
@@ -2158,6 +2183,7 @@ export function chatTurnDefinition(
         failures: number;
         retries: number;
         live?: boolean;
+        announced?: boolean;
       }>(FAILED_CHECKPOINT);
       const thisAttempt = {
         isolate: instanceId(deps.tasks),
@@ -2256,6 +2282,16 @@ export function chatTurnDefinition(
         // recovery's start with its end. The budget's own record keeps its
         // key.
         for (const { type, ...event } of evaluated.events) {
+          // An attempt that ended itself to be tried again said these as
+          // it failed, before its retry was scheduled.
+          if (
+            failed?.live &&
+            failed.announced &&
+            (type === "chat:recovery:detected" ||
+              type === "chat:recovery:attempt")
+          ) {
+            continue;
+          }
           publish(type, { ...event, incidentId: requestId });
         }
       }

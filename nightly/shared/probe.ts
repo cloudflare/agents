@@ -312,13 +312,9 @@ export function recoveryBalance(events: ProbeEvent[]): {
   const ends = new Map<string, number>();
   for (const e of events) {
     const id = e.incidentId ?? "?";
-    // A recovery is open from its first event: a retry waiting out its
-    // backoff is `scheduled` before the attempt that reports `detected`.
-    if (
-      e.type === "chat:recovery:detected" ||
-      e.type === "chat:recovery:scheduled"
-    )
-      detected.add(id);
+    // A recovery is open from `detected`, its first event: it is published
+    // when the failure is seen, before the retry is scheduled.
+    if (e.type === "chat:recovery:detected") detected.add(id);
     else if (RECOVERY_ENDS.has(e.type)) ends.set(id, (ends.get(id) ?? 0) + 1);
   }
   return {
