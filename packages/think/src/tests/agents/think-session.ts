@@ -4186,52 +4186,6 @@ export class ThinkTestAgent extends Think {
     };
   }
 
-  /**
-   * `chat()` over a model whose first call stalls after `afterChunks`
-   * chunks: what the caller's callback heard, and the reply as stored once
-   * the turn has ended. Reads nothing of the turn's inner state.
-   */
-  async testChatStalledOnce(
-    afterChunks: number,
-    timeoutMs: number
-  ): Promise<{
-    interruptedCalls: number;
-    done: boolean;
-    error: string | undefined;
-    /** Chunk types the callback was sent, in order. */
-    heard: string[];
-    assistantMessages: number;
-    finalAssistantText: string;
-  }> {
-    this._stallAfterChunks = afterChunks;
-    this._stallAttemptsRemaining = 1;
-    this.chatStreamStallTimeoutMs = timeoutMs;
-    try {
-      const first = await this.testChat("stall once, then answer");
-      await this.waitUntilStable({ timeout: 10_000 });
-      const assistant = (await this.getMessages()).filter(
-        (m) => m.role === "assistant"
-      );
-      return {
-        interruptedCalls: first.interruptedCalls,
-        done: first.done,
-        error: first.error,
-        heard: first.events.map(
-          (json) => (JSON.parse(json) as { type: string }).type
-        ),
-        assistantMessages: assistant.length,
-        finalAssistantText: (assistant.at(-1)?.parts ?? [])
-          .filter((p): p is { type: "text"; text: string } => p.type === "text")
-          .map((p) => p.text)
-          .join("")
-      };
-    } finally {
-      this._stallAfterChunks = null;
-      this._stallAttemptsRemaining = null;
-      this.chatStreamStallTimeoutMs = 0;
-    }
-  }
-
   async testChat(message: string): Promise<TestChatResult> {
     const cb = new TestCollectingCallback();
     await this.chat(message, cb);

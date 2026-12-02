@@ -590,11 +590,25 @@ export function messengerChannels(options: {
   ): Promise<void> {
     const retried = { interrupted: false, rest: "", failed: false };
     const follow = (callback: StreamCallback): StreamCallback => {
+      let started = false;
       let streamed = false;
       return {
         onStart: (start) => callback.onStart(start),
         onEvent(json) {
           const chunk = JSON.parse(json) as { type?: string; delta?: string };
+          // The harness tries a failed model call again within the turn: a
+          // new `start` after text is the retry, which goes on from where
+          // the cut attempt stopped.
+          if (
+            chunk.type === "start" &&
+            started &&
+            streamed &&
+            !retried.interrupted
+          ) {
+            retried.interrupted = true;
+            return callback.onInterrupted?.({ deliversRecoveredReply: true });
+          }
+          if (chunk.type === "start") started = true;
           if (retried.interrupted) {
             if (chunk.type === "text-delta") retried.rest += chunk.delta ?? "";
             return;
@@ -607,14 +621,7 @@ export function messengerChannels(options: {
           if (!retried.interrupted) return callback.onError(error);
           retried.failed = true;
         },
-        // The sub-agent tries a cut model call again within the turn, and
-        // goes on from where the cut attempt stopped. Before any text
-        // there is nothing to end: the retry is the reply.
-        onInterrupted(info) {
-          if (!streamed || retried.interrupted) return;
-          retried.interrupted = true;
-          return callback.onInterrupted?.(info);
-        }
+        onInterrupted: (info) => callback.onInterrupted?.(info)
       };
     };
     await deliverMessengerReply({
