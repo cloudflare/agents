@@ -1590,20 +1590,6 @@ export class ThinkClientToolsAgent extends Think {
       this._midStreamParallelGapsAfterSlow = gapsAfterSlow;
   }
 
-  /**
-   * The #1649 race for an approval, built by hand in the previous engine: an
-   * `approval-requested` part that lived only in the reply being streamed
-   * when the approval arrived. This Think has no such state to build it in.
-   */
-  async simulateMidStreamClientToolApproval(_opts: {
-    toolCallId: string;
-    approved: boolean;
-  }): Promise<{ state: string }> {
-    throw new Error(
-      "simulateMidStreamClientToolApproval writes the live reply of Think's previous engine, which this Think does not have"
-    );
-  }
-
   async getCapturedClientTools(): Promise<ClientToolSchema[] | undefined> {
     return (
       this as unknown as {

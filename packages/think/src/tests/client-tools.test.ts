@@ -1936,20 +1936,6 @@ describe("Think — auto-continuation", () => {
     await closeWS(ws);
   });
 
-  it("applies a client tool approval delivered before the assistant message is persisted (#1649)", async () => {
-    const room = crypto.randomUUID();
-    const agent = await freshAgent(room);
-    // Approvals flow through the same `_applyToolUpdateToMessages` path, so the
-    // mid-stream fix must cover them too: an `approval-requested` part that
-    // exists only in the in-flight accumulator must reach `approval-responded`
-    // rather than being dropped and repaired as interrupted.
-    const result = await agent.simulateMidStreamClientToolApproval({
-      toolCallId: "tc-midstream-approval-1",
-      approved: true
-    });
-    expect(result.state).toBe("approval-responded");
-  });
-
   it("applies a client tool result that arrives mid-stream over the WebSocket (#1649)", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
