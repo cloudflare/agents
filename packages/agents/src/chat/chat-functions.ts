@@ -16,6 +16,7 @@ import {
   chatClientView,
   chatTurnStreamId,
   continueRequestsOf,
+  runningTurnsOf,
   type ContinueRequests,
   STOPPED_METADATA,
   liveTurnsOf,
@@ -625,6 +626,34 @@ async function applyAnswer(
           answer.approved,
           answer.approvalId
         );
+  // A turn that was stopped and has not returned yet drops what joins its
+  // stream, and stores what it keeps after: the answer waits for it, and
+  // goes on the stored reply.
+  const running = runningTurnsOf(deps.streams).get(deps.session ?? "");
+  if (running?.signal.aborted) await running.ended;
+  // A decision on a call of the reply streaming now: the reply is stored
+  // when its turn returns, and the decision is applied to it then.
+  if (
+    answer.kind === "approval" &&
+    liveTurnsOf(deps.streams)
+      .get(deps.session ?? "")
+      ?.waitingCalls()
+      .includes(answer.toolCallId)
+  ) {
+    // The decision is taken now and applied then: the tab's frame is
+    // handled without waiting for the reply to end.
+    const ended = runningTurnsOf(deps.streams).get(deps.session ?? "")?.ended;
+    if (ended) {
+      // Applied as any answer is: counted while it is applied, so a tab
+      // that asks to resume meanwhile waits for what it starts.
+      void ended
+        .then(() => answerTool(deps, lane, answer, options))
+        .catch((error: unknown) => {
+          console.error("[chat] could not apply an approval:", error);
+        });
+      return true;
+    }
+  }
   // The call is in the reply streaming now: the answer joins that stream.
   const live = liveTurnsOf(deps.streams).get(deps.session ?? "");
   if (live && answer.kind === "result") {
