@@ -19,8 +19,13 @@ import {
   witness
 } from "./lib";
 
+// All three fail on a deployment with "Durable Object's isolate exceeded its
+// memory limit and was reset" (cloudflare/agents#3565). They are marked
+// `it.fails` so the nightly stays readable: each turns red the night it
+// passes again, which is when the mark comes off.
 describe("the OpenCode harness on a deployment", () => {
-  it("replays a run cut off by a reset mid-call, woken by its own alarm", async () => {
+  // Known failing: https://github.com/cloudflare/agents/issues/3565
+  it.fails("replays a run cut off by a reset mid-call, woken by its own alarm", async () => {
     const room = `reset-${Date.now()}`;
     const { operationId } = await submit("opencode", room, "hold");
     await seen(room, "hold", 1);
@@ -41,7 +46,8 @@ describe("the OpenCode harness on a deployment", () => {
     await idle("opencode", room);
   });
 
-  it("replays a run cut off by a code update mid-call", async () => {
+  // Known failing: https://github.com/cloudflare/agents/issues/3565
+  it.fails("replays a run cut off by a code update mid-call", async () => {
     const room = `update-${Date.now()}`;
     const { operationId } = await submit("opencode", room, "hold");
     await seen(room, "hold", 1);
@@ -66,7 +72,8 @@ describe("the OpenCode harness on a deployment", () => {
 
   // Five turns at up to 100 s each (measured on glm-4.7-flash); each turn
   // gets 180 s, so the case is bounded at 5 x 180 s plus the idle check.
-  it("holds a real conversation with a tool through a reset", async () => {
+  // Known failing: https://github.com/cloudflare/agents/issues/3565
+  it.fails("holds a real conversation with a tool through a reset", async () => {
     const room = `real-${Date.now()}`;
     const answers = await converse("opencode", room, {
       turns: 5,
