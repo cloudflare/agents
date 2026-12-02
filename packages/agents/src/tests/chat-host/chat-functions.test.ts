@@ -4838,6 +4838,18 @@ describe("chat functions over a minimal host", () => {
           String(frame.body).includes('"delta":"A"')
       );
       expect(deltas).toHaveLength(1);
+      // And its end once: the acknowledgement came while it streamed.
+      const offer = sent.find(
+        (frame) => frame.type === "cf_agent_stream_resuming"
+      );
+      expect(
+        sent.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === offer?.id &&
+            frame.done === true
+        )
+      ).toHaveLength(1);
     });
   });
 
