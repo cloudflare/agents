@@ -500,6 +500,34 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     return submissionId;
   }
 
+  /**
+   * The same, cut short: this version had already stopped its copy for it
+   * (as a start does before it replaces the record) when the isolate
+   * ended. The release's row says completed; its key is still there.
+   */
+  async leaveStoppedOneTheReleaseEndedForTest(): Promise<void> {
+    const { submissionId } = await this.submitMessages([
+      user("u-cut", "cut short")
+    ]);
+    await this.cancelSubmission(submissionId, "ended by the release");
+    this.ctx.storage.sql.exec(
+      `INSERT INTO cf_think_submissions (
+         submission_id, status, messages_json, created_at, started_at,
+         completed_at, messages_applied_at
+       ) VALUES (?, 'completed', ?, ?, ?, ?, ?)`,
+      submissionId,
+      JSON.stringify([user("u-cut", "cut short")]),
+      Date.now() - 50,
+      Date.now() - 40,
+      Date.now() - 10,
+      Date.now() - 40
+    );
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    this.ctx.storage.kv.put("test:held", submissionId);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: a reset inside the carry");
+  }
+
   async heldForTest(): Promise<string> {
     return this.ctx.storage.kv.get<string>("test:held") ?? "";
   }

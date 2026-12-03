@@ -675,6 +675,7 @@ describe("Think upgraded over the submissions a release kept", () => {
         deleteOneForTest(id: string): Promise<boolean>;
         releaseRanAgainForTest(): Promise<void>;
         releaseKeyLeftForTest(): Promise<boolean>;
+        leaveStoppedOneTheReleaseEndedForTest(): Promise<void>;
         heldForTest(): Promise<string>;
         inspectForTest(id: string): Promise<{ status: string } | null>;
         transcriptForTest(): Promise<string[]>;
@@ -737,6 +738,29 @@ describe("Think upgraded over the submissions a release kept", () => {
     );
     expect(await (await agent()).inspectForTest("s-done")).toBeNull();
     expect(await (await agent()).inspectForTest("s-error")).not.toBeNull();
+    // The same, with a reset between the stop of this version's copy and
+    // the replacement of its record: the next start finishes it, and the
+    // stop is still reported to nobody.
+    await (
+      await agent()
+    )
+      .leaveStoppedOneTheReleaseEndedForTest()
+      .catch(() => {});
+    const cut = await (await agent()).heldForTest();
+    expect(cut).not.toBe(held);
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).inspectForTest(cut)).toMatchObject({
+          status: "completed"
+        });
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    expect(
+      (await (await agent()).statusesForTest()).filter(
+        (seen) => seen.startsWith(`${cut}:`) && !seen.endsWith(":pending")
+      )
+    ).toEqual([]);
 
     // Deleting a submission deletes the release's row of it.
     expect(await (await agent()).deleteSettledForTest()).toBeGreaterThan(0);

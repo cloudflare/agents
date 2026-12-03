@@ -759,6 +759,12 @@ const RELEASED_CHAT_TURN_DEFINITION = "__cf_internal_chat_turn";
  * submission's operation at start, by the turn's request id, until the
  * fiber's recovery has seen it.
  */
+/**
+ * The reason a submission's run is stopped with when the release ended the
+ * submission during a rollback: its record is then replaced by the
+ * release's, and the stop is reported to nobody.
+ */
+const ENDED_BY_RELEASE = "ended by the release";
 const RELEASED_FIBER_SUBMISSION_PREFIX = "cf_think_released_fiber_turn:";
 /** The note's value for a turn that was found finished: no operation. */
 const RELEASED_FIBER_TURN_FINISHED = "\u0000finished";
@@ -2903,8 +2909,13 @@ export class Think<
         // ended it, without running; any other is left as it is.
         const mine = await this.harness.inspection(session, row.submission_id);
         if (mine !== undefined) {
+          // Still open here, or stopped for this at a start that a reset
+          // cut short before the record was replaced.
+          const unfinished =
+            !isTerminalSubmissionStatus(submissionInspection(mine).status) ||
+            ("abortReason" in mine && mine.abortReason === ENDED_BY_RELEASE);
           if (
-            !isTerminalSubmissionStatus(submissionInspection(mine).status) &&
+            unfinished &&
             row.status !== "pending" &&
             row.status !== "running"
           ) {
@@ -3132,11 +3143,7 @@ export class Think<
     // workflow notice, nothing written to the release's row).
     this.#endedByRelease.add(row.submission_id);
     try {
-      await this.harness.abort(
-        session,
-        row.submission_id,
-        "ended by the release"
-      );
+      await this.harness.abort(session, row.submission_id, ENDED_BY_RELEASE);
       await this.harness.session().wait(row.submission_id);
     } finally {
       this.#endedByRelease.delete(row.submission_id);
@@ -6358,7 +6365,14 @@ export class Think<
   async #submissionStatus(status: ThinkOperationInspection): Promise<void> {
     const inspection = submissionInspection(status);
     const { submissionId, requestId } = inspection;
-    if (this.#endedByRelease.has(submissionId)) return;
+    // The stop of a copy the release ended is not the submission's end:
+    // read from the report itself too, which a reset does not lose.
+    if (
+      this.#endedByRelease.has(submissionId) ||
+      ("abortReason" in status && status.abortReason === ENDED_BY_RELEASE)
+    ) {
+      return;
+    }
     // A workflow prompt that asks for structured output arms the turn's
     // final-answer tool before its tools are built.
     if (status.status === "running") {
