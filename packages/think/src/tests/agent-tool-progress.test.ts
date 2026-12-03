@@ -107,6 +107,16 @@ describe("Think — a tab that reconnects after a child's run was recovered", ()
     const { status, live, replay, resetAt } =
       await parent.runChildThroughItsResetThenReplayForTest(runId);
     expect(status).toBe("completed");
+    // The child was reset mid-reply and its reply recovered: the parent
+    // forwarded a second `start`, after the frames it had at the reset.
+    const starts = live.flatMap((frame, index) =>
+      frame.event.kind === "chunk" &&
+      (JSON.parse(frame.event.body) as { type: string }).type === "start"
+        ? [index]
+        : []
+    );
+    expect(starts).toHaveLength(2);
+    expect(starts[1]).toBeGreaterThanOrEqual(resetAt);
 
     // The child's stored chunks, by body: each has one number, live and in
     // a replay, so a tab drops a replayed chunk it already has.
