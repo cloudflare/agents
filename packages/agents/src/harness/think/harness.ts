@@ -719,6 +719,39 @@ function carriedMetadata(
   return {};
 }
 
+/**
+ * A call a person approved that still has no result when the model is
+ * asked (it runs elsewhere: a client's tool, approved and not yet
+ * answered) is left out of the request like any call still waiting. A
+ * request that holds a call without its result is not one a provider
+ * accepts.
+ */
+function withoutApprovedUnrun(message: UIMessage): UIMessage {
+  if (message.role !== "assistant") return message;
+  const waits = (part: UIMessage["parts"][number]): boolean =>
+    isToolCallPart(part) &&
+    // A tool its provider runs is run by the request that carries the
+    // approval: that one stays.
+    part.providerExecuted !== true &&
+    part.state === "approval-responded" &&
+    part.approval.approved;
+  if (!message.parts.some(waits)) return message;
+  return {
+    ...message,
+    parts: message.parts.map((part) =>
+      waits(part)
+        ? // SAFETY: a call waiting for its result, as it was before it
+          // asked for approval.
+          ({
+            ...part,
+            state: "input-available",
+            approval: undefined
+          } as UIMessage["parts"][number])
+        : part
+    )
+  };
+}
+
 /** An operation's run id: unique per session and operation id. */
 function runIdOf(session: ThinkSessionId, operationId: string): string {
   return JSON.stringify([session, operationId]);
@@ -4769,10 +4802,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const asSent = this.#options.providerMessage;
     const convert = async (sent: UIMessage[]): Promise<ModelMessage[]> =>
       keep.cutResults(
-        await convertToModelMessages(asSent ? sent.map(asSent) : sent, {
-          tools: toolsForResults(tools, built.overrides, sent),
-          ignoreIncompleteToolCalls: true
-        }),
+        await convertToModelMessages(
+          (asSent ? sent.map(asSent) : sent).map(withoutApprovedUnrun),
+          {
+            tools: toolsForResults(tools, built.overrides, sent),
+            ignoreIncompleteToolCalls: true
+          }
+        ),
         sent
       );
     const shown = request;
