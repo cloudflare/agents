@@ -9,6 +9,7 @@ import {
   chatTurnDefinition,
   chatTurnStreamId,
   giveUpSealedTurn,
+  tellEnd,
   runningChatTurn
 } from "../../chat/chat-host";
 import { seedTaskRun } from "../capabilities/tasks";
@@ -4610,13 +4611,34 @@ describe("a chat turn the memory-limit breaker seals", () => {
             }
           }
         };
+        // A host that sends its frames through its own broadcast (as
+        // AIChatAgent does) is given the turn's end through it.
+        // One of its two tabs was told the end already: it is left out.
+        const broadcasts: Array<{
+          frame: Record<string, unknown>;
+          without: string[];
+        }> = [];
+        const tabOf = (id: string) =>
+          ({ id, readyState: 1, send: () => {} }) as never;
+        tellEnd(instance.streams, "tab-told", "run-1");
+        const sealedDeps = {
+          ...instance.deps,
+          webSockets: {
+            getConnections: () => [tabOf("tab-told"), tabOf("tab-fresh")],
+            broadcast: (text: string, without: string[] = []) =>
+              void broadcasts.push({
+                frame: JSON.parse(text) as Record<string, unknown>,
+                without: [...without]
+              })
+          }
+        };
         instance.tasks.register(
           "__cf_chat_turn_sealed",
           chatTurnDefinition(instance.deps, host, {
             name: "__cf_chat_turn_sealed"
           }),
           {
-            onSealed: (runId) => giveUpSealedTurn(instance.deps, host, runId)
+            onSealed: (runId) => giveUpSealedTurn(sealedDeps, host, runId)
           }
         );
 
@@ -4637,6 +4659,16 @@ describe("a chat turn the memory-limit breaker seals", () => {
         } as never);
 
         expect(exhausted).toEqual(["out_of_memory"]);
+        expect(broadcasts).toEqual([
+          {
+            frame: expect.objectContaining({
+              id: "run-1",
+              done: true,
+              error: true
+            }),
+            without: ["tab-told"]
+          }
+        ]);
         expect(
           instance.events.filter((event) => event.type.startsWith("chat:"))
         ).toMatchObject([

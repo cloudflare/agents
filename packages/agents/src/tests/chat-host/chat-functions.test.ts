@@ -3473,13 +3473,26 @@ describe("chat functions over a minimal host", () => {
         body: "Provider returned HTTP 500."
       });
 
-      // The same reader asks again, with no probe: after an error it is
-      // offered the request again, and its acknowledgement gets the error
-      // again (an acknowledged offer is never left without its end).
+      // The same reader asks again, with no probe: this socket was told
+      // how it ended, so there is nothing to resume (a request ends once
+      // on a socket, and no offer is left without its end).
       await resumeChat(instance.deps, instance.lane, fresh);
       expect(sent.at(-1)).toEqual({
+        type: "cf_agent_stream_resume_none",
+        reason: "idle"
+      });
+      expect(
+        sent.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" && frame.error === true
+        )
+      ).toHaveLength(1);
+      // A probe is a new reader on the socket: it is offered it, and told.
+      await resumeChat(instance.deps, instance.lane, fresh, "p1b");
+      expect(sent.at(-1)).toEqual({
         type: "cf_agent_stream_resuming",
-        id: "r1"
+        id: "r1",
+        probeId: "p1b"
       });
       await chatDispatch(
         instance.deps,
@@ -3545,8 +3558,8 @@ describe("chat functions over a minimal host", () => {
       expect(sent[0]).toMatchObject({ id: "r1", done: true, replay: true });
       expect(sent[1]).toEqual({ type: "cf_agent_stream_resuming", id: "r2" });
 
-      // The same reader, having had r2's end, asks for both again: there
-      // is nothing to resume, and it is still told how r1 ended.
+      // The same reader, having had both ends, asks for both again: there
+      // is nothing to resume, and neither end is sent a second time.
       const back = recordingTab("tab-m", sent);
       await chatDispatch(
         instance.deps,
@@ -3560,9 +3573,204 @@ describe("chat functions over a minimal host", () => {
         "r2"
       ]);
       expect(sent).toEqual([
-        expect.objectContaining({ id: "r1", done: true, replay: true }),
         { type: "cf_agent_stream_resume_none", reason: "idle" }
       ]);
+    });
+  });
+
+  it("a request ends once on a socket: a stop answered at once, then a clear that ends what waits", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const sent: Array<Record<string, unknown>> = [];
+      const asker = recordingTab("tab-stop-clear", sent);
+      instance.tabs.push(asker);
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" }
+      ]);
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        asker,
+        chatRequestWith("r2", "u2", "Two")
+      );
+      await cancelTurn(instance.deps, "r2", undefined, asker);
+      // The clear ends every request that waits, on another path: the tab
+      // that was told its stop landed is not told a second end.
+      await clearChat(instance.deps, instance.lane);
+      release();
+      expect(
+        sent.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === "r2" &&
+            frame.done === true
+        )
+      ).toEqual([expect.objectContaining({ outcome: "aborted" })]);
+    });
+  });
+
+  it("two sockets under one connection id are one tab: each is sent a request's end, once", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      // A tab's socket and the one that replaced it before the first
+      // closed: the same id, both open.
+      const old: Array<Record<string, unknown>> = [];
+      const replaced: Array<Record<string, unknown>> = [];
+      instance.tabs.push(recordingTab("tab-same", old));
+      instance.tabs.push(recordingTab("tab-same", replaced));
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequest("r1", "Hi")
+      );
+      await instance.resultFor("r1");
+      const ends = (frames: Array<Record<string, unknown>>) =>
+        frames.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === "r1" &&
+            frame.done === true
+        );
+      expect(ends(old)).toHaveLength(1);
+      expect(ends(replaced)).toHaveLength(1);
+    });
+  });
+
+  it("a socket that replaces a tab's old one, under the same id, is the same tab: asking again for an end the tab has offers nothing", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const old: Array<Record<string, unknown>> = [];
+      const replaced: Array<Record<string, unknown>> = [];
+      const oldSocket = recordingTab("tab-again", old);
+      instance.tabs.push(oldSocket);
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        oldSocket,
+        chatRequest("r1", "Hi")
+      );
+      await instance.resultFor("r1");
+      // Only the old socket was open when the request ended. Its
+      // replacement opens, and the old one closes after that.
+      const replacement = recordingTab("tab-again", replaced);
+      instance.tabs.push(replacement);
+      instance.tabs.splice(instance.tabs.indexOf(oldSocket), 1);
+      forgetTab(instance.deps, "tab-again");
+      await resumeChat(instance.deps, instance.lane, replacement, undefined, [
+        "r1"
+      ]);
+      expect(replaced).toEqual([
+        { type: "cf_agent_stream_resume_none", reason: "idle" }
+      ]);
+      // The end is kept: another tab, which was not told, is offered it.
+      const other: Array<Record<string, unknown>> = [];
+      await resumeChat(
+        instance.deps,
+        instance.lane,
+        recordingTab("tab-other", other),
+        undefined,
+        ["r1"]
+      );
+      expect(other).toEqual([{ type: "cf_agent_stream_resuming", id: "r1" }]);
+    });
+  });
+
+  it("a request refused at once is ended once on its tab: asking for it again replays nothing", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const sent: Array<Record<string, unknown>> = [];
+      const asker = recordingTab("tab-refused", sent);
+      instance.tabs.push(asker);
+      // A request with no body cannot run.
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        asker,
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: "r-bad",
+          init: { method: "POST" }
+        })
+      );
+      const ends = () =>
+        sent.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === "r-bad" &&
+            frame.done === true
+        );
+      expect(ends()).toEqual([expect.objectContaining({ error: true })]);
+      await resumeChat(instance.deps, instance.lane, asker, undefined, [
+        "r-bad"
+      ]);
+      expect(sent.at(-1)).toEqual({
+        type: "cf_agent_stream_resume_none",
+        reason: "idle"
+      });
+      expect(ends()).toHaveLength(1);
+      // The end is kept: a tab that was not told is offered the request.
+      const other: Array<Record<string, unknown>> = [];
+      await resumeChat(
+        instance.deps,
+        instance.lane,
+        recordingTab("tab-other-refused", other),
+        undefined,
+        ["r-bad"]
+      );
+      expect(other).toEqual([
+        { type: "cf_agent_stream_resuming", id: "r-bad" }
+      ]);
+    });
+  });
+
+  it("a request ends once on a socket: a stop answered at once, sent twice, and then the turn's own end", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const sent: Array<Record<string, unknown>> = [];
+      const asker = recordingTab("tab-stop", sent);
+      instance.tabs.push(asker);
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" }
+      ]);
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        asker,
+        chatRequestWith("r2", "u2", "Two")
+      );
+      // The tab stops the request that waits, twice (a double click).
+      await cancelTurn(instance.deps, "r2", undefined, asker);
+      await cancelTurn(instance.deps, "r2", undefined, asker);
+      release();
+      await instance.resultFor("r1");
+      await instance.resultFor("r2");
+      const ends = (id: string) =>
+        sent.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === id &&
+            frame.done === true
+        );
+      // Told at once that it was stopped; the stops after it and the
+      // turn's own end, when its place in the lane came, say nothing more.
+      expect(ends("r2")).toEqual([
+        expect.objectContaining({ outcome: "aborted" })
+      ]);
+      // The tab saw r1 end as it happened. Asking for it again by id (no
+      // probe) offers nothing and ends it no second time.
+      expect(ends("r1")).toHaveLength(1);
+      await resumeChat(instance.deps, instance.lane, asker, undefined, ["r1"]);
+      expect(sent.at(-1)).toEqual({
+        type: "cf_agent_stream_resume_none",
+        reason: "idle"
+      });
+      expect(ends("r1")).toHaveLength(1);
     });
   });
 

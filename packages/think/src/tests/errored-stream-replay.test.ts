@@ -275,12 +275,13 @@ describe("Think errored stream replay (#1575), through a real turn", () => {
 
   // A tab may ask again, as a client does when its first resume did not
   // finish on its side. Every ask is answered: here with the same offer.
-  it("answers a tab that asks to resume again after the error end was replayed to it", async () => {
+  it("answers a tab that asks to resume again after the error end was replayed to it: nothing is left to resume", async () => {
     const { again } = await backAfterTheError({ asksAgain: true });
 
+    // The socket was told how the request ended: it ends once on a socket,
+    // so the tab is offered nothing it would acknowledge and wait on.
     expect(again?.offer).toMatchObject({
-      type: "cf_agent_stream_resuming",
-      id: "req-boom"
+      type: "cf_agent_stream_resume_none"
     });
   });
 

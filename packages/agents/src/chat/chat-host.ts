@@ -537,6 +537,28 @@ export function runningTurnsOf(streams: Streams): Map<string, RunningTurn> {
   return turns;
 }
 
+/**
+ * @internal Tell the tabs of `sockets` that `requestId` ended: those that
+ * `among` picks are recorded as told.
+ *
+ * @returns The connection ids told before, which are not sent it again.
+ *   Sockets that share an id (a tab's old socket and the one that replaced
+ *   it) are one tab: told, or not, together.
+ */
+export function toldBefore(
+  streams: Streams,
+  sockets: { getConnections(): Iterable<Connection> },
+  requestId: string,
+  among: (connection: Connection) => boolean = () => true
+): string[] {
+  const first = new Map<string, boolean>();
+  for (const connection of sockets.getConnections()) {
+    if (!among(connection) || first.has(connection.id)) continue;
+    first.set(connection.id, tellEnd(streams, connection.id, requestId));
+  }
+  return [...first].filter(([, isFirst]) => !isFirst).map(([id]) => id);
+}
+
 const recoveryEnds = new WeakMap<Streams, Set<string>>();
 
 /**
@@ -564,6 +586,41 @@ export function recoveryOpen(deps: ChatDeps, requestId: string): boolean {
     deps.tasks.checkpointOf(requestId, INCIDENT_CHECKPOINT) !== undefined ||
     deps.tasks.checkpointOf(requestId, FAILED_CHECKPOINT) !== undefined
   );
+}
+
+const toldEnds = new WeakMap<Streams, Map<string, Set<string>>>();
+
+/**
+ * @internal The requests each tab (by connection id) was told the end of,
+ * live or replayed: a request ends once on a socket.
+ */
+export function toldEndsIn(streams: Streams): Map<string, Set<string>> {
+  let ends = toldEnds.get(streams);
+  if (!ends) toldEnds.set(streams, (ends = new Map()));
+  return ends;
+}
+
+/**
+ * @internal Record that `tab` is told how `requestId` ended.
+ *
+ * @returns `false` when it was told before: the end is not sent again.
+ */
+export function tellEnd(
+  streams: Streams,
+  tab: string,
+  requestId: string
+): boolean {
+  const all = toldEndsIn(streams);
+  let told = all.get(tab);
+  if (!told) all.set(tab, (told = new Set()));
+  if (told.has(requestId)) return false;
+  // The oldest goes: a tab asks again for its newest requests.
+  if (told.size >= 256) {
+    const oldest = told.values().next().value;
+    if (oldest !== undefined) told.delete(oldest);
+  }
+  told.add(requestId);
+  return true;
 }
 
 /**
@@ -1229,10 +1286,12 @@ export async function giveUpSealedTurn(
   const text = frameText(frame);
   const sockets = deps.webSockets;
   if (text !== undefined && sockets) {
-    if (sockets.broadcast) sockets.broadcast(text, []);
+    // A request ends once on a socket.
+    const without = toldBefore(deps.streams, sockets, requestId);
+    if (sockets.broadcast) sockets.broadcast(text, without);
     else {
       for (const connection of sockets.getConnections()) {
-        sendIfOpen(connection, text);
+        if (!without.includes(connection.id)) sendIfOpen(connection, text);
       }
     }
   }
@@ -1468,8 +1527,15 @@ export function chatTurnDefinition(
           };
           const text = frameText(frame);
           if (deps.webSockets && text !== undefined) {
+            const without = toldBefore(
+              deps.streams,
+              deps.webSockets,
+              requestId
+            );
             for (const connection of deps.webSockets.getConnections()) {
-              sendIfOpen(connection, text);
+              if (!without.includes(connection.id)) {
+                sendIfOpen(connection, text);
+              }
             }
           }
           recordRecentChatTerminal(deps.kv, frame);
@@ -1562,6 +1628,19 @@ export function chatTurnDefinition(
             offered.delete(tab);
             replayed.set(tab, requestId);
           }
+        }
+        // A request ends once on a socket: a tab told its end already (its
+        // stop was answered at once, or a replay brought it) is not told
+        // again. A turn handed to recovery has not ended.
+        if (fields.done === true && fields.outcome !== "recovering") {
+          without.push(
+            ...toldBefore(
+              deps.streams,
+              sockets,
+              requestId,
+              (connection) => !without.includes(connection.id)
+            )
+          );
         }
         if (sockets.broadcast) sockets.broadcast(text, without);
         else {

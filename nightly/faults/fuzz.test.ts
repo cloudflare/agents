@@ -429,13 +429,13 @@ const ROOMS: [Cls, string][] = [
 ];
 
 /**
- * A request ended twice on one socket. The release does this: in a six
+ * A request ended twice on one socket. The release did this (in a six
  * minute run think@0.24.0 ended 38 requests twice and ai-chat@0.12.3 51,
- * most of them on a connection a reconnect then replaced. Until each
- * request ends once per socket, a run fails only above the release's count.
+ * most of them on a connection a reconnect then replaced). A request now
+ * ends once per socket: any is a failure.
  */
 const ENDED_TWICE = /request \S+ ended \d+ times$/;
-const ENDED_TWICE_CEILING: Record<string, number> = { think: 38, chat: 51 };
+const ENDED_TWICE_CEILING: Record<string, number> = { think: 0, chat: 0 };
 const endedTwice: Record<string, string[]> = { think: [], chat: [] };
 
 describe.concurrent("reset fuzz", () => {
