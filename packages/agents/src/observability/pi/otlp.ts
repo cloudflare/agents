@@ -14,10 +14,11 @@
  * with that shape is a sink (`OTLPSink`).
  */
 import { TraceAttribute } from "../genai/attributes";
-import type { TraceAttributeValue } from "../tracing/tracer";
+/** An attribute's value: OTLP's scalars, or a list of strings. */
+export type AttributeValue = string | number | boolean | readonly string[];
 
 /** Attributes as the tracer builds them; `undefined` values are skipped. */
-export type Attributes = Record<string, TraceAttributeValue>;
+export type Attributes = Record<string, AttributeValue | undefined>;
 
 /**
  * The instrumentation scope of every span. The version is the span shapes'
@@ -53,7 +54,8 @@ export type OTLPAnyValue =
   | { readonly stringValue: string }
   | { readonly boolValue: boolean }
   | { readonly intValue: string }
-  | { readonly doubleValue: number };
+  | { readonly doubleValue: number }
+  | { readonly arrayValue: { readonly values: readonly OTLPAnyValue[] } };
 
 export type OTLPKeyValue = {
   readonly key: string;
@@ -99,8 +101,10 @@ export interface OTLPSink {
   ingest(payload: OTLPTraceRequest): Promise<Response>;
 }
 
-function anyValue(value: string | number | boolean): OTLPAnyValue {
+function anyValue(value: AttributeValue): OTLPAnyValue {
   if (typeof value === "string") return { stringValue: value };
+  if (typeof value === "object")
+    return { arrayValue: { values: value.map((item) => anyValue(item)) } };
   if (typeof value === "boolean") return { boolValue: value };
   return Number.isSafeInteger(value)
     ? { intValue: String(value) }
@@ -169,7 +173,7 @@ export class SpanRecord {
   readonly spanId: string;
   readonly parentSpanId?: string;
   readonly startTime: number;
-  readonly attributes: Record<string, string | number | boolean> = {};
+  readonly attributes: Record<string, AttributeValue> = {};
   status: SpanStatus = { code: StatusCode.UNSET };
   ended = false;
 
@@ -321,12 +325,20 @@ export const estimatedBytes = (span: OTLPSpan) =>
   SPAN_OVERHEAD_BYTES +
   span.name.length * 3 +
   span.attributes.reduce(
-    (sum, { key, value }) =>
-      sum +
-      key.length * 3 +
-      ("stringValue" in value ? value.stringValue.length * 3 : 24),
+    (sum, { key, value }) => sum + key.length * 3 + valueBytes(value),
     0
   );
+
+/** An attribute value's bytes, at most. */
+const valueBytes = (value: OTLPAnyValue): number =>
+  "stringValue" in value
+    ? value.stringValue.length * 3
+    : "arrayValue" in value
+      ? value.arrayValue.values.reduce(
+          (sum, item) => sum + valueBytes(item),
+          24
+        )
+      : 24;
 
 /** The traces a batch belongs to, for correlating a failed export (a few). */
 const traceIdsOf = (batch: readonly OTLPSpan[]) =>
@@ -501,9 +513,9 @@ export type ExportedSpan = {
   readonly kind: number;
   readonly startMs: number;
   readonly endMs: number;
-  readonly attributes: Readonly<Record<string, string | number | boolean>>;
+  readonly attributes: Readonly<Record<string, AttributeValue>>;
   readonly status: SpanStatus;
-  readonly resource: Readonly<Record<string, string | number | boolean>>;
+  readonly resource: Readonly<Record<string, AttributeValue>>;
   readonly scope: string;
 };
 
@@ -514,8 +526,10 @@ export type MemoryExporter = OTLPSink & {
   spans(): ExportedSpan[];
 };
 
-function valueOf(value: OTLPAnyValue): string | number | boolean {
+function valueOf(value: OTLPAnyValue): AttributeValue {
   if ("stringValue" in value) return value.stringValue;
+  if ("arrayValue" in value)
+    return value.arrayValue.values.map((item) => String(valueOf(item)));
   if ("boolValue" in value) return value.boolValue;
   if ("intValue" in value) return Number(value.intValue);
   return value.doubleValue;
@@ -523,8 +537,8 @@ function valueOf(value: OTLPAnyValue): string | number | boolean {
 
 function attributesOf(
   values: readonly OTLPKeyValue[]
-): Record<string, string | number | boolean> {
-  const out: Record<string, string | number | boolean> = {};
+): Record<string, AttributeValue> {
+  const out: Record<string, AttributeValue> = {};
   for (const { key, value } of values) out[key] = valueOf(value);
   return out;
 }

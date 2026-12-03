@@ -12,7 +12,7 @@ import type {
   Usage
 } from "@earendil-works/pi-ai";
 import { TraceAttribute } from "../genai/attributes";
-import type { Attributes } from "./otlp";
+import type { Attributes, AttributeValue } from "./otlp";
 
 const { GenAI, Cloudflare } = TraceAttribute;
 
@@ -292,13 +292,22 @@ export function escapedBytes(
 }
 
 /** One attribute as the backend's decoded span holds it, `{"key":…,"value":{…}}`, and a comma. */
-const attributeBytes = (key: string, value: string | number | boolean) =>
-  byteLength(JSON.stringify({ key, value: { stringValue: String(value) } })) +
-  1;
+const attributeBytes = (key: string, value: AttributeValue) =>
+  byteLength(
+    JSON.stringify({
+      key,
+      value:
+        typeof value === "object"
+          ? {
+              arrayValue: {
+                values: value.map((item) => ({ stringValue: item }))
+              }
+            }
+          : { stringValue: String(value) }
+    })
+  ) + 1;
 
-type SpanAttributeValues = Readonly<
-  Record<string, string | number | boolean | undefined>
->;
+type SpanAttributeValues = Readonly<Record<string, AttributeValue | undefined>>;
 
 /** What a span with this name and these attributes counts towards `MAX_SPAN_BYTES`. */
 export function spanBytes(

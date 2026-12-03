@@ -134,7 +134,7 @@ describe("GenAI spans from a pi harness", () => {
       "gen_ai.agent.id": "agent-1",
       "gen_ai.conversation.id": "chat-1",
       "gen_ai.request.model": "faux-1",
-      "gen_ai.response.finish_reasons": '["stop"]'
+      "gen_ai.response.finish_reasons": ["stop"]
     });
     expect(invoke.attributes).not.toHaveProperty(
       "cloudflare.agents.integration.name"
@@ -152,9 +152,9 @@ describe("GenAI spans from a pi harness", () => {
     expect(invoke.attributes["gen_ai.usage.input_tokens"]).toBeUndefined();
     for (const chat of chats) expect(tokens(chat)).toBeGreaterThan(0);
 
-    expect(chats[0]?.attributes["gen_ai.response.finish_reasons"]).toBe(
-      '["tool_call"]'
-    );
+    expect(chats[0]?.attributes["gen_ai.response.finish_reasons"]).toEqual([
+      "tool_call"
+    ]);
     expect(chats[0]?.attributes["gen_ai.tool.definitions"]).toContain(
       '"name":"lookup"'
     );
@@ -845,7 +845,9 @@ describe("a deferred response", () => {
     expect(request?.attributes["gen_ai.input.messages"]).toContain(
       "Answer when you can."
     );
-    expect(poll?.attributes["gen_ai.response.finish_reasons"]).toBe('["stop"]');
+    expect(poll?.attributes["gen_ai.response.finish_reasons"]).toEqual([
+      "stop"
+    ]);
     expect(poll?.attributes["gen_ai.output.messages"]).toContain(
       "The real answer."
     );
@@ -932,7 +934,7 @@ describe("a conversation that doesn't run the tracing extension", () => {
     }
     expect(
       chats.map((c) => c.attributes["gen_ai.response.finish_reasons"])
-    ).toEqual(['["tool_call"]', '["stop"]']);
+    ).toEqual([["tool_call"], ["stop"]]);
     // The tool call's span, which pi's telemetry also gives, is whole too.
     const tool = one(spans, "execute_tool lookup");
     expect(tool.status.code).toBe(0);

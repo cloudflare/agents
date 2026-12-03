@@ -117,6 +117,30 @@ describe("Exporter", () => {
     expect(invoke?.attributes["error.type"]).toBe("boom");
   });
 
+  it("sends a list of strings as an OTLP array", async () => {
+    const { target, memory } = sink();
+    const { exporter } = exporterWith(target);
+    exporter
+      .start({
+        name: "chat m",
+        kind: SpanKind.CLIENT,
+        traceId: newTraceId(),
+        startTime: 1_000,
+        attributes: { "gen_ai.response.finish_reasons": ["stop"] }
+      })
+      .end({}, 1_250);
+    await exporter.flush();
+    const [span] =
+      memory.requests[0]?.resourceSpans[0]?.scopeSpans[0]?.spans ?? [];
+    expect(span?.attributes).toContainEqual({
+      key: "gen_ai.response.finish_reasons",
+      value: { arrayValue: { values: [{ stringValue: "stop" }] } }
+    });
+    expect(
+      memory.spans()[0]?.attributes["gen_ai.response.finish_reasons"]
+    ).toEqual(["stop"]);
+  });
+
   it("cuts a status message to 500 characters", async () => {
     const { target, memory } = sink();
     const { exporter } = exporterWith(target);

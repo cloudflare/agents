@@ -606,7 +606,7 @@ class Chat extends PiSpan {
       [ATTR.responseId]:
         typeof responseId === "string" ? responseId : undefined,
       ...(typeof stop === "string" && !this.unanswered
-        ? { [ATTR.finishReasons]: JSON.stringify([finishReason(stop)]) }
+        ? { [ATTR.finishReasons]: [finishReason(stop)] }
         : {}),
       ...(input === undefined && output === undefined
         ? {}
@@ -1071,7 +1071,7 @@ export class Tracer {
         [ATTR.requestModel]: run.model || undefined,
         [ATTR.responseModel]: answer?.responseModel ?? answer?.model,
         [ATTR.finishReasons]: answer
-          ? JSON.stringify([finishReason(answer.stopReason)])
+          ? [finishReason(answer.stopReason)]
           : undefined
       }
     });
@@ -1414,9 +1414,7 @@ export class Tracer {
             : undefined,
           [ATTR.responseModel]: message.responseModel ?? message.model,
           [ATTR.responseId]: message.responseId,
-          [ATTR.finishReasons]: JSON.stringify([
-            finishReason(message.stopReason)
-          ]),
+          [ATTR.finishReasons]: [finishReason(message.stopReason)],
           ...usageAttributes(message.usage)
         },
         message
