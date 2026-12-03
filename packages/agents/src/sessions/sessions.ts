@@ -102,18 +102,22 @@ export class Sessions extends LifecycleCapability {
           1: () => {
             if (!this.#core.migrateLegacy()) throw LIFT_INCOMPLETE;
           },
-          // A no-op on a table that already has the column.
-          2: () => this.#core.rebuildCompactions()
+          // The rebuild is a no-op on a table that already has the column.
+          // The overlays the earlier version wrote get their continuation
+          // with it, once: a later start reads none of this.
+          2: () => {
+            this.#core.rebuildCompactions();
+            this.#core.resolveOverlays();
+          }
         }
       });
     } catch (error) {
       if (error !== LIFT_INCOMPLETE) throw error;
-      // Lifted overlays are rebuilt even while the lift retries.
+      // Lifted overlays are rebuilt, and continued, even while the lift
+      // retries.
       this.#core.rebuildCompactions();
+      this.#core.resolveOverlays();
     }
-    // Not gated on the version: overlays an earlier release wrote (before
-    // the rebuild, or after a rollback) get their continuation here.
-    this.#core.resolveOverlays();
     // Not gated on the version: a lift that left rows behind retries on
     // every start until the table is gone.
     this.#core.liftLegacyFlatMessages();
