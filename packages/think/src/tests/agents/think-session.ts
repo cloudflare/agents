@@ -11566,6 +11566,9 @@ export class ThinkToolsTestAgent extends Think {
     executionId: string;
     output: string;
   }): Promise<void> {
+    // The release writes its schema version at every start it makes: the
+    // key is how this version knows to read what the release left.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     await this.ctx.storage.put("cf_think_deferred_resolved_pauses", [
       [
         options.toolCallId,
