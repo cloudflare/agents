@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { getAgentByName } from "agents";
 import {
   maskIds,
+  settledShape,
   shapeDifferences
 } from "../../../agents/src/tests/helpers/release-storage";
 import releasedChatStorage from "../../../agents/src/tests/helpers/release-dumps/chat.json";
@@ -39,7 +40,11 @@ describe("AIChatAgent upgraded over a release's storage", () => {
     );
     // The isolate ends, as a deploy ends it.
     await (await agent(upgraded)).endIsolateForTest().catch(() => {});
-    const migrated = await (await agent(upgraded)).storageShapeForTest();
+    // Read once the work the upgrade continues has stopped making tables
+    // and keys: the list is then the same on a slow machine.
+    const { shape: migrated } = await settledShape(async () =>
+      (await agent(upgraded)).storageShapeForTest()
+    );
     const bornHere = await (
       await agent(`shape-born-here-${crypto.randomUUID()}`)
     ).storageShapeForTest();
@@ -58,7 +63,7 @@ describe("AIChatAgent upgraded over a release's storage", () => {
       "table cf_ai_chat_agent_tool_milestones: only in the upgraded object",
       "table cf_ai_chat_agent_tool_runs: only in the upgraded object",
       "table cf_ai_chat_request_context: only in the upgraded object",
-      "KV key __cf_chat_turn_snapshot:<id>: only in the upgraded object",
+      "KV key cf:chat-recent-terminals: only in the upgraded object",
       "KV key cf:chat-recovery:progress: only in the upgraded object",
       "KV key cf_agents:tasks_carried_at: only in the upgraded object"
     ]);
