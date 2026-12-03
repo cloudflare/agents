@@ -992,6 +992,8 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 - **A request delivered twice while its reply streams is answered once.** Before, it was answered twice.
 
 - **An old durable pause is dropped.** A durable pause that has waited for its approval longer than `actionPendingApprovalTtlMs` (30 days by default) is dropped when the agent starts; 0.24 kept it across a restart. Set it to `false` to keep them. See [Actions](./actions.md).
+- **A workflow is told after a reset.** An agent reset (not a deploy) in the middle of a `ThinkWorkflow` `step.prompt()` turn no longer leaves the workflow waiting: the turn finishes after the reset and the workflow is told. A workflow 0.24 already left waiting this way is not repaired by the upgrade.
+- **An approval sent while the reply still streams is kept.** An approval or a denial sent while the reply that asked for it is still streaming is kept when the agent restarts before that reply is stored. On 0.24 it was lost: the call went back to waiting for approval, or sometimes ended as an error, and the tool never ran.
 - **The current AI SDK 7.x releases.** Think's Workers and React tests pass on `ai` 7.0.187 and `@ai-sdk/react` 4.0.192 (the newest when this was measured); its recorded messenger replays were not run on them. On them 0.24 left a paused `execute` execution `input-available` after an approval or a rejection, and `chat()` client tools failed over RPC. Both work on this release.
 
 #### What the upgrade costs
