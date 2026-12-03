@@ -720,6 +720,44 @@ describe("ThinkHarness turns", () => {
     expect(await copies(400)).toBe(await copies(4));
   });
 
+  it("does not read the reply back from storage at the end of the turn that stored it", async () => {
+    await runInDurableObject(
+      fresh(),
+      async (instance: ThinkHarnessTestObject, state) => {
+        await instance.harness.prompt("hello");
+        const reads: unknown[] = [];
+        const sql = state.storage.sql;
+        const exec = sql.exec.bind(sql);
+        sql.exec = ((query: string, ...rest: unknown[]) => {
+          if (/SELECT content, content_chunks FROM/.test(query)) {
+            reads.push(rest.at(-1));
+          }
+          return exec(query, ...(rest as never[]));
+        }) as typeof sql.exec;
+        let result: Awaited<ReturnType<typeof instance.harness.prompt>>;
+        try {
+          result = await instance.harness.prompt("again");
+        } finally {
+          sql.exec = exec;
+        }
+        expect(result.status).toBe("done");
+        const reply = (await instance.harness.session().messages()).at(-1);
+        expect(reply?.role).toBe("assistant");
+        // The turn's end and its status report use the reply it stored.
+        expect(reads.filter((id) => id === reply?.id)).toEqual([]);
+      }
+    );
+  });
+
+  it("gives the turn-end hook the reply as a read of it returns it", async () => {
+    const stub = env.THINK_WITH_STREAMS.getByName(crypto.randomUUID());
+    const { hook, stored } = await stub.turnEndMetadata();
+    // A `Date` in the reply's metadata is stored as a string; the hook is
+    // told the same in the turn that stored it as after a restart.
+    expect(stored).toBe("1970-01-01T00:00:00.000Z");
+    expect(hook).toBe(stored);
+  });
+
   it("tries a turn again after a platform transient instead of failing it", async () => {
     const stub = fresh();
     const result = await stub.prompt("transient once");
