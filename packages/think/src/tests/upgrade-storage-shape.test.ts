@@ -10,9 +10,12 @@ import releasedThinkStorage from "../../../agents/src/tests/helpers/release-dump
 /**
  * The upgrade leaves the storage of an object born on this version: the
  * same tables, columns, indexes and KV keys. This test starts this version
- * over the storage a think@0.24.0 root left (the release's own DDL and KV
- * keys, from a dump the release wrote) and lists what differs from an
- * object born here.
+ * over the storage a think@0.24.0 root left (every table, row and KV key
+ * of a dump the release wrote, with work open: a reply streaming, a request
+ * and a submission queued behind it, a parked pause) and lists what differs
+ * from an object born here. The object born here is a fresh one: a table
+ * this version makes on first use (the stream counters) is on the list
+ * until a unit gives that object the same content.
  *
  * Today the list is not empty: it is the migration's work list. A unit of
  * the migration deletes the lines it makes true; the list ends empty.
@@ -51,6 +54,7 @@ describe("Think upgraded over a release's storage", () => {
       "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
       "table cf_agents_runs: only in the upgraded object",
       "table cf_agents_stream_blocks: only in the upgraded object",
+      "table cf_agents_stream_counters__c_think_2dharness: only in the upgraded object",
       "table cf_agents_streams: only in the upgraded object",
       "table cf_agents_task_runs: only in the upgraded object",
       "table cf_agents_task_steps: only in the upgraded object",

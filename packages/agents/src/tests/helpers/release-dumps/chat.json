@@ -1,6 +1,7 @@
 {
   "build": "rel",
-  "source": "probes/audit-shell/rb/ga-chat-rel.json (audit-shell, written by the release build of its probe)",
+  "source": "probes/audit-shell/rb/gf-chat-rel.json (audit-shell; written by the release build of its probe, version 84d218dc: agents 0.34.0, think 0.24.0, ai-chat 0.12.3)",
+  "rowsAreComplete": true,
   "master": [
     {
       "type": "table",
@@ -398,7 +399,37 @@
       "rows": []
     },
     "cf_agents_chat_progress": {
-      "error": "Error: no such column: rowid at offset 49: SQLITE_ERROR"
+      "cols": [
+        {
+          "name": "key",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "retired",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "legacy",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        }
+      ],
+      "n": 1,
+      "rows": [
+        {
+          "key": "chat",
+          "retired": 5,
+          "legacy": 0
+        }
+      ]
     },
     "cf_agents_facet_runs": {
       "cols": [
@@ -511,7 +542,132 @@
       "rows": []
     },
     "cf_agents_jobs": {
-      "error": "Error: no such column: rowid at offset 40: SQLITE_ERROR"
+      "cols": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "capability",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "fn",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "time",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "payload",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "retry_options",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "singleflight",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "hung_timeout_seconds",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "exclusive",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "recovery_loop",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "running",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "execution_started_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "unixepoch()",
+          "pk": 0
+        }
+      ],
+      "n": 2,
+      "rows": [
+        {
+          "id": "cf:keep-alive",
+          "capability": "host",
+          "fn": "keepAlive",
+          "time": 1796312933735,
+          "payload": null,
+          "retry_options": null,
+          "singleflight": 0,
+          "hung_timeout_seconds": null,
+          "exclusive": 0,
+          "recovery_loop": 0,
+          "running": 0,
+          "execution_started_at": null,
+          "created_at": 1796312903
+        },
+        {
+          "id": "task:chat_-gh81RCF1LX1I_IexZ_W0",
+          "capability": "tasks",
+          "fn": "wake",
+          "time": 1796313233735,
+          "payload": "{\"runId\":\"chat_-gh81RCF1LX1I_IexZ_W0\"}",
+          "retry_options": "{\"maxAttempts\":1}",
+          "singleflight": 0,
+          "hung_timeout_seconds": null,
+          "exclusive": 0,
+          "recovery_loop": 0,
+          "running": 0,
+          "execution_started_at": null,
+          "created_at": 1796312903
+        }
+      ]
     },
     "cf_agents_mcp_servers": {
       "cols": [
@@ -624,25 +780,370 @@
       "rows": []
     },
     "cf_agents_session_attachment_chunks": {
-      "error": "Error: no such column: rowid at offset 61: SQLITE_ERROR"
+      "cols": [
+        {
+          "name": "hash",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "idx",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "data",
+          "type": "BLOB",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
     },
     "cf_agents_session_attachment_meta": {
-      "error": "Error: no such column: rowid at offset 59: SQLITE_ERROR"
+      "cols": [
+        {
+          "name": "hash",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "bytes",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "media_type",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "chunks",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
     },
     "cf_agents_session_attachment_refs": {
-      "error": "Error: no such column: rowid at offset 59: SQLITE_ERROR"
+      "cols": [
+        {
+          "name": "session_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "message_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "hash",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 3
+        }
+      ],
+      "n": 0,
+      "rows": []
     },
     "cf_agents_session_compactions": {
-      "error": "Error: no such column: rowid at offset 55: SQLITE_ERROR"
+      "cols": [
+        {
+          "name": "session_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "seq",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "summary",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "from_message_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "to_message_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
     },
     "cf_agents_session_config": {
-      "error": "Error: no such column: rowid at offset 50: SQLITE_ERROR"
+      "cols": [
+        {
+          "name": "session_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "key",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "value",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
     },
     "cf_agents_session_message_chunks": {
-      "error": "Error: no such column: rowid at offset 58: SQLITE_ERROR"
+      "cols": [
+        {
+          "name": "session_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "idx",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 3
+        },
+        {
+          "name": "content",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
     },
     "cf_agents_session_messages": {
-      "error": "Error: no such column: rowid at offset 52: SQLITE_ERROR"
+      "cols": [
+        {
+          "name": "session_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "seq",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "parent_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "type",
+          "type": "TEXT",
+          "nn": 1,
+          "d": "'message'",
+          "pk": 0
+        },
+        {
+          "name": "role",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "content",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "content_chunks",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "token_estimate",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "content_hash",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 6,
+      "rows": [
+        {
+          "session_id": "",
+          "id": "assistant_1796312864142_g4snzi2vh",
+          "seq": 2,
+          "parent_id": "u-faew7wgz",
+          "type": "message",
+          "role": "assistant",
+          "content": "{\"id\":\"assistant_1796312864142_g4snzi2vh\",\"role\":\"assistant\",\"parts\":[{\"type\":\"step-start\"},{\"type\":\"text\",\"text\":\"w1 w2 w3 w4 w5 w6 w7 w8 \",\"state\":\"done\"}]}",
+          "content_chunks": 0,
+          "token_estimate": 15,
+          "created_at": 1796312864222,
+          "content_hash": "112d8979e43c48d4f80fdc0962dbcc862aea6a48c605d25aa78bd18c0afd5a59"
+        },
+        {
+          "session_id": "",
+          "id": "assistant_1796312864734_yh3tigmdg",
+          "seq": 4,
+          "parent_id": "u-cznb8riw",
+          "type": "message",
+          "role": "assistant",
+          "content": "{\"id\":\"assistant_1796312864734_yh3tigmdg\",\"role\":\"assistant\",\"parts\":[{\"type\":\"step-start\"},{\"type\":\"tool-getWeather\",\"toolCallId\":\"call_f1844643\",\"toolName\":\"getWeather\",\"state\":\"output-available\",\"input\":{\"city\":\"Lisbon\"},\"output\":{\"city\":\"Lisbon\",\"condition\":\"sunny\",\"temperatureC\":21}},{\"type\":\"step-start\"},{\"type\":\"text\",\"text\":\"w1 w2 w3 w4 w5 w6 \",\"state\":\"done\"}]}",
+          "content_chunks": 0,
+          "token_estimate": 31,
+          "created_at": 1796312864794,
+          "content_hash": "51d9c96616ce9ebd1a06a175fe18cd0f686c592fe6ce83e77b4ac07b0141c35e"
+        },
+        {
+          "session_id": "",
+          "id": "u-cznb8riw",
+          "seq": 3,
+          "parent_id": "assistant_1796312864142_g4snzi2vh",
+          "type": "message",
+          "role": "user",
+          "content": "{\"id\":\"u-cznb8riw\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"weather please\"}]}",
+          "content_chunks": 0,
+          "token_estimate": 8,
+          "created_at": 1796312864734,
+          "content_hash": "40f495d4f7cbb9ec3189e3595a3e2a119e2305d8042efdce76c7168e3d30cc2c"
+        },
+        {
+          "session_id": "",
+          "id": "u-faew7wgz",
+          "seq": 1,
+          "parent_id": null,
+          "type": "message",
+          "role": "user",
+          "content": "{\"id\":\"u-faew7wgz\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"hello there\"}]}",
+          "content_chunks": 0,
+          "token_estimate": 7,
+          "created_at": 1796312864142,
+          "content_hash": "f5b22bcdbfcd6e2468bca1cb8b71d5555e797765b571f69866d46e23f8b5388a"
+        },
+        {
+          "session_id": "",
+          "id": "u-open-long",
+          "seq": 5,
+          "parent_id": "assistant_1796312864734_yh3tigmdg",
+          "type": "message",
+          "role": "user",
+          "content": "{\"id\":\"u-open-long\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"a long reply, still streaming at the dump\"}]}",
+          "content_chunks": 0,
+          "token_estimate": 15,
+          "created_at": 1796312903735,
+          "content_hash": "f51b31f93649e5da66eed8c648550dc0c853414407cd1d8c8b6463c090a41de7"
+        },
+        {
+          "session_id": "",
+          "id": "u-open-queued",
+          "seq": 6,
+          "parent_id": "u-open-long",
+          "type": "message",
+          "role": "user",
+          "content": "{\"id\":\"u-open-queued\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"queued behind it\"}]}",
+          "content_chunks": 0,
+          "token_estimate": 8,
+          "created_at": 1796312906199,
+          "content_hash": "786817073fb336d69046fd53da0c8fe34ec6362bcf7ad3dbc6460fe6f52ef4ee"
+        }
+      ]
     },
     "cf_agents_state": {
       "cols": [
@@ -665,7 +1166,69 @@
       "rows": []
     },
     "cf_agents_stream_blocks": {
-      "error": "Error: no such column: rowid at offset 49: SQLITE_ERROR"
+      "cols": [
+        {
+          "name": "stream_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "block",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "seq_from",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "seq_to",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "body",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 1,
+      "rows": [
+        {
+          "stream_id": "M4zYWmmWpKSKn9InxlEof",
+          "block": 0,
+          "seq_from": 0,
+          "seq_to": 13,
+          "body": "[\"{\\\"type\\\":\\\"start\\\",\\\"messageId\\\":\\\"assistant_1796312903735_hd2v14h89\\\"}\",\"{\\\"type\\\":\\\"start-step\\\"}\",\"{\\\"type\\\":\\\"text-start\\\",\\\"id\\\":\\\"t0\\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w1 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w2 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w3 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w4 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w5 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w6 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w7 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w8 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w9 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w10 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w11 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w12 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w13 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w14 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w15 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w16 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w17 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w18 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w19 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w20 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w21 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w22 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w23 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w24 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w25 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w26 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w27 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w28 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w29 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w30 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w31 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w32 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w33 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w34 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w35 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w36 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w37 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w38 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w39 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w40 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w41 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w42 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w43 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w44 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w45 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w46 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w47 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w48 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w49 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w50 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w51 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w52 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w53 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w54 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w55 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w56 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w57 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w58 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w59 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w60 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w61 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w62 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w63 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w64 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w65 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w66 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w67 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w68 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w69 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w70 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w71 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w72 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w73 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w74 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w75 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w76 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w77 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w78 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w79 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w80 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w81 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w82 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w83 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w84 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w85 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w86 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w87 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w88 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w89 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w90 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w91 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w92 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w93 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w94 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w95 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w96 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w97 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w98 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w99 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w100 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w101 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w102 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w103 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w104 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w105 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w106 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w107 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w108 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w109 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w110 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w111 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w112 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w113 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w114 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w115 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w116 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w117 \\\"}\"],[\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w118 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w119 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w120 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w121 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w122 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w123 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w124 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w125 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w126 \\\"}\",\"{\\\"type\\\":\\\"text-delta\\\",\\\"id\\\":\\\"t0\\\",\\\"delta\\\":\\\"w127 \\\"}\"]",
+          "created_at": 1796312904435,
+          "updated_at": 1796312916435
+        }
+      ]
     },
     "cf_agents_streams": {
       "cols": [
@@ -733,14 +1296,310 @@
           "pk": 0
         }
       ],
-      "n": 0,
-      "rows": []
+      "n": 1,
+      "rows": [
+        {
+          "stream_id": "M4zYWmmWpKSKn9InxlEof",
+          "state": "streaming",
+          "tag": "open-long",
+          "metadata": "{\"cfChat\":1,\"messageId\":\"assistant_1796312903735_hd2v14h89\",\"originMessageIds\":[\"u-open-long\"]}",
+          "error_message": null,
+          "chunk_count": 0,
+          "created_at": 1796312903735,
+          "updated_at": 1796312903735,
+          "closed_at": null
+        }
+      ]
     },
     "cf_agents_task_runs": {
-      "error": "Error: no such column: rowid at offset 45: SQLITE_ERROR"
+      "cols": [
+        {
+          "name": "run_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "definition",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "input",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "result",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_name",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "status_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "metadata",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "idempotency_key",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "retain",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "1",
+          "pk": 0
+        },
+        {
+          "name": "attempt",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "generation",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "next_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "wait_reason",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "cancel_requested",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "cancel_reason",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "settled_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 1,
+      "rows": [
+        {
+          "run_id": "chat_-gh81RCF1LX1I_IexZ_W0",
+          "definition": "__cf_internal_chat_turn",
+          "input": "{\"requestId\":\"open-long\",\"continuation\":false,\"nonce\":\"-gh81RCF1LX1I_IexZ_W0\"}",
+          "state": "running",
+          "result": null,
+          "error_name": null,
+          "error_message": null,
+          "status_message": null,
+          "metadata": "{\"requestId\":\"open-long\"}",
+          "idempotency_key": null,
+          "retain": 0,
+          "attempt": 1,
+          "generation": "Pzrvz45DSQlkpbxRzV8Wx",
+          "next_at": 1796313233735,
+          "wait_reason": null,
+          "cancel_requested": 0,
+          "cancel_reason": null,
+          "created_at": 1796312903735,
+          "started_at": 1796312903735,
+          "updated_at": 1796312903735,
+          "settled_at": null
+        }
+      ]
     },
     "cf_agents_task_steps": {
-      "error": "Error: no such column: rowid at offset 46: SQLITE_ERROR"
+      "cols": [
+        {
+          "name": "run_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "step_name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "result",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_name",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "attempt",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "next_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "completed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 1,
+      "rows": [
+        {
+          "run_id": "chat_-gh81RCF1LX1I_IexZ_W0",
+          "step_name": "model-turn",
+          "kind": "do",
+          "state": "running",
+          "result": null,
+          "error_name": null,
+          "error_message": null,
+          "attempt": 1,
+          "next_at": null,
+          "created_at": 1796312903735,
+          "started_at": 1796312903735,
+          "updated_at": 1796312903735,
+          "completed_at": null
+        }
+      ]
     },
     "cf_agents_workflows": {
       "cols": [
@@ -971,15 +1830,30 @@
     }
   },
   "kv": {
-    "cf:chat-recovery:progress": "5",
-    "cf_agents:mcp_schema_version": "1",
-    "cf_agents:queue_schema_version": "1",
-    "cf_agents:schedules_schema_version": "2",
-    "cf_agents:schema_version": "14",
-    "cf_agents:sessions_schema_version": "1",
-    "cf_agents:state_schema_version": "1",
-    "cf_agents:streams_schema_version": "2",
-    "cf_agents:tasks_schema_version": "1"
+    "__cf_chat_turn_snapshot:chat_-gh81RCF1LX1I_IexZ_W0": {
+      "__cfAIChatFiberSnapshot": {
+        "kind": "ai-chat-turn",
+        "version": 1,
+        "requestId": "open-long",
+        "recoveryRootRequestId": "open-long",
+        "continuation": false,
+        "latestMessageId": "u-open-long",
+        "latestMessageRole": "user",
+        "latestUserMessageId": "u-open-long",
+        "startedAt": 1796312903735,
+        "originMessageIds": ["u-open-long"]
+      },
+      "user": null
+    },
+    "cf:chat-recovery:progress": 5,
+    "cf_agents:mcp_schema_version": 1,
+    "cf_agents:queue_schema_version": 1,
+    "cf_agents:schedules_schema_version": 2,
+    "cf_agents:schema_version": 14,
+    "cf_agents:sessions_schema_version": 1,
+    "cf_agents:state_schema_version": 1,
+    "cf_agents:streams_schema_version": 2,
+    "cf_agents:tasks_schema_version": 1
   },
-  "alarm": null
+  "alarm": 1796312933735
 }

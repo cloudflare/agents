@@ -1,6 +1,7 @@
 {
   "build": "rel",
-  "source": "probes/audit-shell/rb/ga-hub-fthink-rel.json (audit-shell, written by the release build of its probe)",
+  "source": "probes/audit-shell/rb/gf-hub-fthink-rel.json (audit-shell; written by the release build of its probe, version 84d218dc: agents 0.34.0, think 0.24.0, ai-chat 0.12.3)",
+  "rowsAreComplete": true,
   "master": [
     {
       "type": "table",
@@ -344,8 +345,15 @@
           "pk": 0
         }
       ],
-      "n": 0,
-      "rows": []
+      "n": 1,
+      "rows": [
+        {
+          "owner_path": "[{\"className\":\"ProbeHub\",\"name\":\"h-gf-fthink\"},{\"className\":\"ProbeThink\",\"name\":\"gf-fthink\"}]",
+          "owner_path_key": "ProbeHub:h-gf-fthink/ProbeThink:gf-fthink",
+          "run_id": "KE87S4XY8WlZmmJuX9Jmf",
+          "created_at": 1796312903921
+        }
+      ]
     },
     "cf_agents_fibers": {
       "cols": [
@@ -424,7 +432,147 @@
       "rows": []
     },
     "cf_agents_jobs": {
-      "error": "Error: no such column: rowid at offset 40: SQLITE_ERROR"
+      "cols": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "capability",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "fn",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "time",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "payload",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "retry_options",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "singleflight",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "hung_timeout_seconds",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "exclusive",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "recovery_loop",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "running",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "execution_started_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "unixepoch()",
+          "pk": 0
+        }
+      ],
+      "n": 3,
+      "rows": [
+        {
+          "id": "cf:housekeeping",
+          "capability": "host",
+          "fn": "housekeeping",
+          "time": 1796312936588,
+          "payload": null,
+          "retry_options": null,
+          "singleflight": 0,
+          "hung_timeout_seconds": null,
+          "exclusive": 0,
+          "recovery_loop": 0,
+          "running": 0,
+          "execution_started_at": null,
+          "created_at": 1796312903
+        },
+        {
+          "id": "cf:keep-alive",
+          "capability": "host",
+          "fn": "keepAlive",
+          "time": 1796312936588,
+          "payload": null,
+          "retry_options": null,
+          "singleflight": 0,
+          "hung_timeout_seconds": null,
+          "exclusive": 0,
+          "recovery_loop": 0,
+          "running": 0,
+          "execution_started_at": null,
+          "created_at": 1796312903
+        },
+        {
+          "id": "submission:open-sub",
+          "capability": "queue",
+          "fn": "_cfRunSubmission",
+          "time": 1796312906451,
+          "payload": "{\"payload\":{\"submissionId\":\"open-sub\"},\"owner_path\":\"[{\\\"className\\\":\\\"ProbeHub\\\",\\\"name\\\":\\\"h-gf-fthink\\\"},{\\\"className\\\":\\\"ProbeThink\\\",\\\"name\\\":\\\"gf-fthink\\\"}]\",\"owner_path_key\":\"ProbeHub:h-gf-fthink/ProbeThink:gf-fthink\",\"push_id\":\"6c6iPpktu\"}",
+          "retry_options": "{\"maxAttempts\":3,\"baseDelayMs\":100,\"maxDelayMs\":3000}",
+          "singleflight": 0,
+          "hung_timeout_seconds": null,
+          "exclusive": 0,
+          "recovery_loop": 0,
+          "running": 1,
+          "execution_started_at": 1796312906495,
+          "created_at": 1796312906
+        }
+      ]
     },
     "cf_agents_mcp_servers": {
       "cols": [
@@ -598,18 +746,262 @@
       "rows": [
         {
           "class": "ProbeThink",
-          "name": "ga-fthink",
-          "created_at": "1796258813693",
+          "name": "gf-fthink",
+          "created_at": 1796312855036,
           "identity_version": "path-v2",
-          "identity_name": "cf-agents:v2:ga-fthink:e088c01346d825bc4cc8f6e1270a64c43f9521c44d3ae04c03a528d5b925f30f"
+          "identity_name": "cf-agents:v2:gf-fthink:8101e18fae384ff5915c186f74fd05208ce7033fbd7fb1ab35d4ec8a2679e4ee"
         }
       ]
     },
     "cf_agents_task_runs": {
-      "error": "Error: no such column: rowid at offset 45: SQLITE_ERROR"
+      "cols": [
+        {
+          "name": "run_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "definition",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "input",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "result",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_name",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "status_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "metadata",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "idempotency_key",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "retain",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "1",
+          "pk": 0
+        },
+        {
+          "name": "attempt",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "generation",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "next_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "wait_reason",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "cancel_requested",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "cancel_reason",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "settled_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
     },
     "cf_agents_task_steps": {
-      "error": "Error: no such column: rowid at offset 46: SQLITE_ERROR"
+      "cols": [
+        {
+          "name": "run_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "step_name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "result",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_name",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "attempt",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "next_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "completed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
     },
     "cf_agents_workflows": {
       "cols": [
@@ -689,12 +1081,12 @@
     }
   },
   "kv": {
-    "cf_agents:mcp_schema_version": "1",
-    "cf_agents:queue_schema_version": "1",
-    "cf_agents:schedules_schema_version": "2",
-    "cf_agents:schema_version": "14",
-    "cf_agents:state_schema_version": "1",
-    "cf_agents:tasks_schema_version": "1"
+    "cf_agents:mcp_schema_version": 1,
+    "cf_agents:queue_schema_version": 1,
+    "cf_agents:schedules_schema_version": 2,
+    "cf_agents:schema_version": 14,
+    "cf_agents:state_schema_version": 1,
+    "cf_agents:tasks_schema_version": 1
   },
-  "alarm": null
+  "alarm": 1796312906589
 }
