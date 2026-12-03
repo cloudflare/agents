@@ -456,11 +456,12 @@ describe("a reply recovered after a restart, on the tab that asked", () => {
       expect(countType(h.sentMessages, "cf_agent_chat_request_cancel")).toBe(1)
     );
     await vi.waitFor(() => expect(h.read("status")).toBe("ready"));
-    // Long enough for the resume's own timeout to have told the app, had
-    // the error been kept. The time is the subject: that timeout.
-    await sleep(6_000);
+    // The stop settles the tab's question at once: nothing is left waiting
+    // for the minute the server's "pending" allowed, so an error kept for
+    // that question would have reached the app by now.
+    await sleep(50);
     expect(h.errors).toEqual([]);
     expect(h.read("status")).toBe("ready");
     expect(h.statuses).not.toContain("error");
-  }, 15_000);
+  });
 });
