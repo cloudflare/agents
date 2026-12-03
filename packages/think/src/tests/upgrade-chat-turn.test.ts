@@ -542,6 +542,40 @@ describe("Think rolled forward over a submission it holds open that the release 
     ).toEqual(["s-own:error"]);
   }, 40_000);
 
+  it("keeps an exchange the release finished during the rollback, and does not take up the turn the rollback cut before it", async () => {
+    const name = `own-cut-answered-${crypto.randomUUID()}`;
+    const reachIt = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeChatTurnAgent,
+        name
+      )) as unknown as {
+        leaveOwnCutTurnThenAnAnsweredExchangeForTest(): Promise<void>;
+        recoveriesForTest(): Promise<unknown[]>;
+        transcriptForTest(): Promise<string[]>;
+        inspectForTest(id: string): Promise<{ status: string } | null>;
+        askAndWaitForTest(text: string): Promise<string>;
+      };
+    await (
+      await reachIt()
+    )
+      .leaveOwnCutTurnThenAnAnsweredExchangeForTest()
+      .catch(() => {});
+    // The barrier: a question sent after the start has dealt with the turn.
+    expect(await (await reachIt()).askAndWaitForTest("and after")).toBe(
+      "completed"
+    );
+    expect(await (await reachIt()).inspectForTest("s-own")).toMatchObject({
+      status: "error"
+    });
+    expect(await (await reachIt()).recoveriesForTest()).toEqual([]);
+    // What the user asked and saw on the release is still the transcript.
+    expect((await (await reachIt()).transcriptForTest()).slice(0, 3)).toEqual([
+      "user: asked of this version",
+      "user: asked on the release",
+      "assistant: answered on the release"
+    ]);
+  }, 40_000);
+
   it("still recovers its own cut turn after a rollback when only the app stored a message after its question", async () => {
     // What moves the conversation on is the user's next question. A
     // message the app itself stored during the turn does not.

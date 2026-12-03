@@ -269,12 +269,20 @@ export interface ChatOptions {
    */
   readonly notContinuedMessage?: string;
   /**
-   * @internal Whether an earlier release of the host ran on this object
-   * since this version last did (a rollback, then this start). Read when a
-   * cut turn is recovered: after a rollback the conversation may have gone
-   * on, on that release, past the turn's question.
+   * @internal What the host knows of an earlier release of itself having
+   * run on this object since this version last did (a rollback, then this
+   * start). Read when a cut turn is recovered: the conversation may have
+   * gone on, on that release, past the turn's question.
    */
-  readonly releaseRanSince?: () => boolean;
+  readonly afterRollback?: {
+    /** Whether that release ran since. */
+    readonly ranSince: () => boolean;
+    /**
+     * Whether the message `id` is where a turn carried from that release
+     * stood (its question, or what the release had stored of its reply).
+     */
+    readonly carried: (id: string) => boolean;
+  };
 }
 
 /** Whether any tab is connected to the host. */
@@ -2310,15 +2318,19 @@ export function chatTurnDefinition(
         : [];
       // After a rollback the conversation may have gone on past this
       // turn's question: the earlier release, which does not know the
-      // turn, stored the user's next question under the same one. The turn
-      // is then not taken up again: its reply would start a branch beside
-      // that exchange and take it out of the transcript. It ends as
-      // interrupted and not continued, before anything of it is stored;
-      // the later exchange stands. Looked for only when that release ran
-      // since: what an app itself stores during its turn is not a later
-      // question.
+      // turn, stored the user's next question under the same one, and the
+      // host has carried that exchange. The turn is then not taken up
+      // again: its reply would start a branch beside that exchange and
+      // take it out of the transcript. It ends as interrupted and not
+      // continued, before anything of it is stored; the later exchange
+      // stands. What the app itself stored after the question during its
+      // turn is not such an exchange.
+      // An exchange counts when the release answered a later question
+      // (a reply stands after it) or the host carried its turn; a note the
+      // app itself stored after the question, in whatever role, does not.
+      const rollback = host.options?.afterRollback;
       if (
-        host.options?.releaseRanSince?.() === true &&
+        rollback?.ranSince() === true &&
         run.trigger === "submit-message" &&
         run.questionId !== undefined
       ) {
@@ -2327,15 +2339,23 @@ export function chatTurnDefinition(
             | { messageId?: string }
             | undefined
         )?.messageId;
-        const path = (await session.getHistory()) as unknown as UIMessage[];
-        const asked = path.findIndex(
-          (message) => message.id === run.questionId
-        );
-        if (
-          asked >= 0 &&
-          path.slice(asked + 1).some((message) => message.role === "user") &&
-          !path.some((message) => message.id === reply)
-        ) {
+        // Newest first, only as far as the question (or the reply, when it
+        // was stored): what follows the question is a few messages at most.
+        let movedOn = false;
+        let answered = false;
+        for await (const message of session.history({ newestFirst: true })) {
+          if (message.id === run.questionId) break;
+          if (message.id === reply) {
+            movedOn = false;
+            break;
+          }
+          if (rollback.carried(message.id)) movedOn = true;
+          // Newest first: a reply seen before a question is that
+          // question's answer.
+          if (message.role === "assistant") answered = true;
+          else if (message.role === "user" && answered) movedOn = true;
+        }
+        if (movedOn) {
           const writer = await deps.streams.open(streamId, { tag: requestId });
           writer.error("interrupted");
           publish("chat:recovery:skipped", {

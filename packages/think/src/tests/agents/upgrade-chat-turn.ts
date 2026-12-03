@@ -860,6 +860,43 @@ export class ThinkUpgradeChatTurnAgent extends Think {
   }
 
   /**
+   * A reply of this version's own, cut part way by a rollback; on the
+   * release the user then asked again and was answered (a whole exchange,
+   * nothing left to carry). The release's key is back.
+   */
+  async leaveOwnCutTurnThenAnAnsweredExchangeForTest(): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    kv.put("test:hang-model", true);
+    await this.submitMessages(
+      [
+        {
+          id: "u-own",
+          role: "user",
+          parts: [{ type: "text", text: "asked of this version" }]
+        } as UIMessage
+      ],
+      { submissionId: "s-own" }
+    );
+    while (kv.get("test:hang-started") !== true) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    kv.delete("test:hang-model");
+    await this.session.appendMessage({
+      id: "u-release",
+      role: "user",
+      parts: [{ type: "text", text: "asked on the release" }]
+    } as never);
+    await this.session.appendMessage({
+      id: "a-release",
+      role: "assistant",
+      parts: [{ type: "text", text: "answered on the release" }]
+    } as never);
+    kv.put("cf_agents:schema_version", 14);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the rollback and the roll-forward");
+  }
+
+  /**
    * A reply of this version's own, cut part way, after whose question the
    * APP stored a message of its own (a note, as a tool or a hook may); the
    * release's key is back, as after a rollback in which nobody wrote.
@@ -881,9 +918,10 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
     kv.delete("test:hang-model");
+    // In the user's role, as background context from a tool is.
     await this.session.appendMessage({
-      id: "a-note",
-      role: "assistant",
+      id: "u-note",
+      role: "user",
       parts: [{ type: "text", text: "a note the app stored" }]
     } as never);
     kv.put("cf_agents:schema_version", 14);
