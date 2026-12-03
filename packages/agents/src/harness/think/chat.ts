@@ -382,23 +382,25 @@ export class ThinkChat extends LifecycleCapability {
     if (messages.every((message) => message.role === "user")) return raw;
     // The server's copy of each: the one this object holds, and for one it
     // does not hold yet a read by its id. A long chat's list costs nothing
-    // once its replies are held.
-    const unknown = messages
-      .filter(
-        (message) =>
-          message.role !== "user" &&
-          typeof message.id === "string" &&
-          !this.#known.has(message.id)
-      )
-      .map((message) => message.id);
+    // once its replies are held. The copies of THIS list are kept here for
+    // the pass below: a list longer than the map holds pushes its own
+    // earlier entries out of the map while it is filled.
+    const stored = new Map<string, UIMessage>();
+    const unknown: string[] = [];
+    for (const message of messages) {
+      if (message.role === "user" || typeof message.id !== "string") continue;
+      const held = this.#known.get(message.id);
+      if (held) stored.set(message.id, held);
+      else unknown.push(message.id);
+    }
     if (unknown.length > 0) {
       for (const message of (
         await this.#harness.storedMessages(this.#session, unknown)
       ).values()) {
+        stored.set(message.id, message);
         this.#remember(message);
       }
     }
-    const stored = this.#known;
     const owned: UIMessage[] = [];
     for (const message of messages) {
       if (message.role === "user") {
@@ -437,8 +439,9 @@ export class ThinkChat extends LifecycleCapability {
     // outside a turn, and a clear, are what is sent from here.
     switch (event.type) {
       case "message": {
-        // Stored now, or changed in place: the copy held is this one.
-        this.#remember(event.message);
+        // Stored now, or changed in place: the copy held is this one. A
+        // host that dispatches itself never reads the copies: none kept.
+        if (this.#dispatches) this.#remember(event.message);
         // Messages written while placing an operation (the user's, or a
         // tool answer applied); a running turn's arrive as chunks.
         // A turn carries what it stores (its question, its reply) to the
