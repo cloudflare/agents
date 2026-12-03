@@ -933,17 +933,22 @@ async function applyAnswer(
       .includes(answer.toolCallId)
   ) {
     // The decision is taken now and applied then: the tab's frame is
-    // handled without waiting for the reply to end.
-    const ended = runningTurnsOf(deps.streams).get(deps.session ?? "")?.ended;
-    if (ended) {
-      // Applied as any answer is: counted while it is applied, so a tab
-      // that asks to resume meanwhile waits for what it starts.
-      void ended
-        .then(() => answerTool(deps, lane, answer, options))
-        .catch((error: unknown) => {
-          console.error("[chat] could not apply an approval:", error);
-        });
-      return true;
+    // handled without waiting for the reply to end. It is held as an
+    // answer to a cut-off turn is (stored, so a reset before the reply is
+    // stored keeps it; the call's first decision is the one), and applied
+    // as any answer is: counted while it is applied, so a tab that asks to
+    // resume meanwhile waits for what it starts.
+    const turn = runningTurnsOf(deps.streams).get(deps.session ?? "");
+    if (turn) {
+      return applyLater(
+        deps,
+        lane,
+        turn.requestId,
+        answer,
+        options,
+        turn.ended,
+        () => answerTool(deps, lane, answer, options)
+      );
     }
   }
   // The call is in the reply streaming now: the answer joins that stream.
