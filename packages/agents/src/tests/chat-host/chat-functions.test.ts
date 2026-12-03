@@ -853,6 +853,174 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  /** As after a stall cut the attempt: none runs and none streams. */
+  function cutOff(instance: ChatTurnHostObject): void {
+    liveTurnsOf(instance.streams).delete("s1");
+    runningTurnsOf(instance.streams).delete("s1");
+  }
+
+  const answer = {
+    kind: "result",
+    toolCallId: "c1",
+    output: { ok: true }
+  } as const;
+
+  it("puts a tab's answer into a cut-off turn's stored chunks once: a second copy of it is not stored", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const turn = await turnWaitingOnTab(instance, false);
+      cutOff(instance);
+      const cursor = async () =>
+        (await instance.streams.status(chatTurnStreamId("r1")))?.cursor;
+      expect(await answerTool(instance.deps, instance.lane, answer)).toBe(true);
+      expect(await cursor()).toBe(3);
+      expect(await answerTool(instance.deps, instance.lane, answer)).toBe(
+        false
+      );
+      expect(await cursor()).toBe(3);
+      await turn.finish();
+      turn.restore();
+    });
+  });
+
+  it("puts the answer into the cut-off turn's chunks, not a turn queued behind it", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const turn = await turnWaitingOnTab(instance, false);
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequestWith("r2", "u2", "Next")
+      );
+      cutOff(instance);
+      expect(await answerTool(instance.deps, instance.lane, answer)).toBe(true);
+      expect(
+        (await instance.streams.status(chatTurnStreamId("r1")))?.cursor
+      ).toBe(3);
+      // The queued turn has streamed nothing, and was given nothing.
+      expect(
+        (await instance.streams.status(chatTurnStreamId("r2")))?.cursor ?? 0
+      ).toBe(0);
+      await turn.finish();
+      turn.restore();
+    });
+  });
+
+  it("does not take an answer for a call in the part of the stream a recovery declined to keep", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        await instance.lifecycle.start();
+        const turn = await turnWaitingOnTab(instance, false);
+        cutOff(instance);
+        // The recovery's mark: the first two chunks (the call among them)
+        // are not part of the reply it rebuilds.
+        const sql = state.storage.sql;
+        for (const { name } of sql
+          .exec<{ name: string }>(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%task_runs%'"
+          )
+          .toArray()) {
+          sql.exec(
+            `UPDATE ${name} SET checkpoint = json_set(coalesce(checkpoint, '{}'), '$."chat:discarded"', 2) WHERE run_id = 'r1'`
+          );
+        }
+        expect(await answerTool(instance.deps, instance.lane, answer)).toBe(
+          false
+        );
+        expect(
+          (await instance.streams.status(chatTurnStreamId("r1")))?.cursor
+        ).toBe(2);
+        await turn.finish();
+        turn.restore();
+      }
+    );
+  });
+
+  it("does not give a cleared turn's answer to the turn that follows", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const turn = await turnWaitingOnTab(instance, false);
+      await clearChat(instance.deps, instance.lane);
+      await turn.finish();
+      turn.restore();
+      // The next turn, held open: it asked for nothing.
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      const respond = instance.host.respond;
+      instance.host.respond = async () =>
+        new ReadableStream<UIMessageChunk>({
+          async start(controller) {
+            controller.enqueue({ type: "start", messageId: "a2" });
+            controller.enqueue({ type: "text-start", id: "t" });
+            controller.enqueue({ type: "text-delta", id: "t", delta: "Hi" });
+            await released;
+            controller.close();
+          }
+        });
+      const done = instance.nextResult();
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequestWith("r2", "u2", "Next")
+      );
+      await vi.waitFor(async () =>
+        expect(
+          (await instance.streams.status(chatTurnStreamId("r2")))?.cursor
+        ).toBeGreaterThanOrEqual(3)
+      );
+      const before = (await instance.streams.status(chatTurnStreamId("r2")))
+        ?.cursor;
+      cutOff(instance);
+      expect(await answerTool(instance.deps, instance.lane, answer)).toBe(
+        false
+      );
+      expect(
+        (await instance.streams.status(chatTurnStreamId("r2")))?.cursor
+      ).toBe(before);
+      release();
+      await done;
+      instance.host.respond = respond;
+    });
+  });
+
+  it("leaves nothing open when the turn was given up before the answer came: its call is settled in the reply it kept", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const turn = await turnWaitingOnTab(instance, false);
+      await cancelTurn(instance.deps, "r1");
+      await turn.finish();
+      turn.restore();
+      const session = instance.sessions.session("s1");
+      // The turn is over and its stream closed: the reply it kept holds
+      // the call, settled (a call a tab declared stays open instead, and
+      // takes its answer as any stored reply does).
+      expect(await session.getMessage("a1")).toMatchObject({
+        parts: [{ toolCallId: "c1", state: "output-error" }]
+      });
+      // An answer that comes now finds a settled call: it is refused, not
+      // written anywhere, and no run is left open.
+      expect(await answerTool(instance.deps, instance.lane, answer)).toBe(
+        false
+      );
+      expect(
+        instance.tasks.peekList({
+          definition: instance.lane.definition,
+          lane: instance.lane.lane,
+          status: ["pending", "running"],
+          results: false
+        })
+      ).toHaveLength(0);
+    });
+  });
+
   it("a tab whose socket closed while parked is dropped when another parks", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
