@@ -235,6 +235,17 @@ export class DynamicAgentsInternal extends LifecycleCapability {
    * first.
    */
   #queuedBroadcastTail?: Promise<void>;
+  /**
+   * By socket: the last queued broadcast the socket is a recipient of. A
+   * send to a socket waits for that one only: a broadcast it is left out of
+   * (it was taken in after the broadcast was made, or is named in its
+   * `without`) cannot reach it out of order, so a socket that connects
+   * while a long reply streams does not wait behind the reply's backlog.
+   */
+  readonly #queuedBroadcastFor = new Map<
+    string,
+    { completion: Promise<void>; settled: boolean }
+  >();
 
   /**
    * The channel to the root: at the root, the one it hands its facets; in
@@ -1096,8 +1107,16 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     const olderOperation = this.#connectionOperationTails.get(connectionId);
     // Only sends wait for a queued broadcast: a state or flag write waiting
     // behind one would let the next frame read stale root-owned metadata.
+    const own = this.#queuedBroadcastFor.get(connectionId);
+    const ownBroadcast = own && !own.settled ? own.completion : undefined;
     const queuedBroadcast =
-      operationName === "send" ? this.#queuedBroadcastTail : undefined;
+      operationName !== "send"
+        ? undefined
+        : ownBroadcast && this.#queuedBroadcastTail
+          ? Promise.all([ownBroadcast, this.#queuedBroadcastTail]).then(
+              () => {}
+            )
+          : (ownBroadcast ?? this.#queuedBroadcastTail);
     const previousConnectionOperation =
       olderOperation && queuedBroadcast
         ? Promise.all([olderOperation, queuedBroadcast]).then(() => {})
@@ -1218,6 +1237,8 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       ...this.#connectionOperationTails.values()
     ]);
     let pending: Promise<number | void>;
+    // The sockets this sub-agent knew when a queued broadcast was made.
+    let known: Set<string> | undefined;
     if (activeBridge && previousOperations.size === 0) {
       try {
         pending = Promise.resolve(
@@ -1231,12 +1252,15 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       // one it takes in while the broadcast waits is not a recipient (its
       // connect brings it up to date), though its mark at the root may be
       // written before the broadcast gets there.
-      const known = this.#virtualConnectionsHydrated
+      known = this.#virtualConnectionsHydrated
         ? new Set(this.#virtualConnections.keys())
         : undefined;
+      const knownThen = known;
       pending = Promise.all(previousOperations).then(async () => {
-        const takenInSince = known
-          ? [...this.#virtualConnections.keys()].filter((id) => !known.has(id))
+        const takenInSince = knownThen
+          ? [...this.#virtualConnections.keys()].filter(
+              (id) => !knownThen.has(id)
+            )
           : [];
         // A stub, for the same order as the connection operations above.
         const root = this.rootStub();
@@ -1260,12 +1284,25 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     if (!(activeBridge && previousOperations.size === 0)) {
       // A later send must not join a batch opened before this broadcast.
       this.#openConnectionSendBatches.clear();
-      this.#queuedBroadcastTail = completion;
-      void completion.then(() => {
-        if (this.#queuedBroadcastTail === completion) {
-          this.#queuedBroadcastTail = undefined;
+      if (known) {
+        // Its recipients are known: only their later sends wait for it.
+        const queued = { completion, settled: false };
+        for (const id of known) {
+          if (!without?.includes(id)) this.#queuedBroadcastFor.set(id, queued);
         }
-      });
+        void completion.then(() => {
+          queued.settled = true;
+        });
+      } else {
+        // Before this sub-agent has read its sockets a broadcast may reach
+        // any of them: every later send waits for it.
+        this.#queuedBroadcastTail = completion;
+        void completion.then(() => {
+          if (this.#queuedBroadcastTail === completion) {
+            this.#queuedBroadcastTail = undefined;
+          }
+        });
+      }
     }
     this.#broadcastOperationTail = completion;
     this.#host.ctx.waitUntil(completion);
@@ -2000,6 +2037,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       this.#host.onClose(connection, code, reason, wasClean)
     );
     this.#virtualConnections.delete(meta.id);
+    this.#queuedBroadcastFor.delete(meta.id);
     this.#ownFlags.delete(meta.id);
     this.#ownStates.delete(meta.id);
   }
