@@ -628,15 +628,6 @@ export class TestAgentToolReplayAgent extends Agent {
   }
 
   /**
-   * Make every pending Lifecycle job due now and point the alarm at it, so
-   * `runDurableObjectAlarm` runs it (a failed report's retry, say).
-   */
-  async makeJobsDueForTest(): Promise<void> {
-    this.sql`UPDATE cf_agents_jobs SET time = ${Date.now() - 1000}`;
-    await this.ctx.storage.setAlarm(Date.now() + 1000);
-  }
-
-  /**
    * A released detached row that recorded its child's completion but had
    * not delivered it, whose child is gone; carried forward.
    */
@@ -803,110 +794,9 @@ export class TestAgentToolReplayAgent extends Agent {
     );
   }
 
-  /**
-   * The release, during a rollback, finishes a run and delivers it: its own
-   * row, written as it writes one.
-   */
-  releaseFinishesRunForTest(
-    runId: string,
-    summary: string,
-    /** The size of the output the release stored with it, in characters. */
-    outputChars?: number
-  ): void {
-    const now = Date.now();
-    this.ctx.storage.sql.exec(
-      `UPDATE cf_agent_tool_runs
-       SET status = 'completed', summary = ?, completed_at = ?,
-           finish_delivered_at = ?, output_json = ?
-       WHERE run_id = ?`,
-      summary,
-      now,
-      now,
-      outputChars === undefined
-        ? null
-        : JSON.stringify({ blob: "x".repeat(outputChars) }),
-      runId
-    );
-    // The release writes its schema version at every start it makes.
-    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
-  }
-
   /** The release's key, as it writes it at every start it makes. */
-  releaseRanForTest(): void {
-    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
-  }
-
-  /**
-   * What a reader of a settled run is handed, output included: the size of
-   * the output in characters, and the keys of the result.
-   */
-  async settledResultForTest(
-    runId: string
-  ): Promise<{ outputChars: number; keys: string[] } | null> {
-    const record = this.tasks.peek(runId);
-    const self = this._agentTool as unknown as {
-      _agentToolTaskResult(record: unknown): unknown;
-      _agentToolResultWithOutput(
-        record: unknown,
-        settled: unknown
-      ): Promise<{ output?: unknown } & Record<string, unknown>>;
-    };
-    if (!record) return null;
-    const settled = self._agentToolTaskResult(record);
-    if (!settled) return null;
-    const result = await self._agentToolResultWithOutput(record, settled);
-    return {
-      outputChars: JSON.stringify(result.output ?? null).length,
-      keys: Object.keys(result).sort()
-    };
-  }
-
   /** The stored length of a released row's output, or null. */
-  releasedOutputCharsForTest(runId: string): number | null {
-    const row = this.ctx.storage.sql
-      .exec(
-        "SELECT length(output_json) AS n FROM cf_agent_tool_runs WHERE run_id = ?",
-        runId
-      )
-      .toArray()[0] as { n: number | null } | undefined;
-    return row?.n ?? null;
-  }
-
-  /**
-   * Leave a detached run waiting for its next check, a minute away: open,
-   * neither parked nor running.
-   */
-  async detachedWaitsForNextCheckForTest(runId: string): Promise<{
-    status: string | null;
-    waitReason?: string;
-  }> {
-    await this.detachedAttemptEndedForTest(runId);
-    const record = this.tasks.peek(runId);
-    if (record?.waitReason === "park" || record?.status === "running") {
-      await this.tasks.settle(runId, TaskSettlement.retry(Date.now() + 60_000));
-    }
-    const after = this.tasks.peek(runId);
-    return {
-      status: after?.status ?? null,
-      ...(after?.waitReason !== undefined
-        ? { waitReason: after.waitReason }
-        : {})
-    };
-  }
-
   /** A run as this version holds it after a carry. */
-  carriedRunForTest(runId: string): {
-    status: string | null;
-    summary?: string;
-  } {
-    const record = this.tasks.peek(runId);
-    const result = record?.result as { summary?: string } | undefined;
-    return {
-      status: record?.status ?? null,
-      ...(result?.summary !== undefined ? { summary: result.summary } : {})
-    };
-  }
-
   /**
    * A released row with the release's schema version key, as a release that
    * ran leaves them. `carriable: false`: the row's display metadata is
@@ -1041,13 +931,6 @@ export class TestAgentToolReplayAgent extends Agent {
     } finally {
       self._asAgentToolChildAdapter = original;
     }
-  }
-
-  readRunStatusForTest(runId: string): string | null {
-    const row = this._agentTool._readAgentToolRun(runId) as {
-      status: string;
-    } | null;
-    return row ? row.status : null;
   }
 
   /**

@@ -13,7 +13,7 @@ import { MAX_SERIALIZED_BYTES } from "./tasks/serialization";
 import { TaskCancellation } from "./tasks/replay";
 import { TaskSettlement } from "./tasks/settlement";
 import type { Tasks } from "./tasks/tasks";
-import type { TaskJson, TaskValue, TaskRecord, TaskStep } from "./tasks/types";
+import type { TaskJson, TaskRecord, TaskStep } from "./tasks/types";
 import { allChunks } from "./agent-tool-chunks";
 import {
   AGENT_TOOL_MILESTONE_PART,
@@ -106,8 +106,6 @@ function isTransientAgentToolProgress(body: string): boolean {
 
 // The cancel reason `clearAgentToolRuns` gives an open run.
 const AGENT_TOOL_CLEARED_REASON = "agent tool run cleared";
-// The cancel reason the carry gives an open run the release has ended.
-const AGENT_TOOL_ENDED_BY_RELEASE = "agent tool run ended by the release";
 // When a detached run's give-up callback failed, give up again this much
 // later.
 const DETACHED_DELIVERY_RETRY_MS = 30_000;
@@ -602,15 +600,6 @@ export class AgentToolParent {
     if (settled.status !== "completed" || stored?.outputOnChild !== true) {
       return settled;
     }
-    // A run the release ended during a rollback: its output, too large for
-    // the run's record, is in the release's own row, which stays. Read
-    // there first: the child may be gone.
-    if ((stored as { released?: unknown }).released === true) {
-      const output = this._releasedAgentToolOutput(record.runId);
-      if (output !== undefined) {
-        return { ...settled, output: output as Output };
-      }
-    }
     const fromChild = await this._settleWithinRecoveryTimeout(
       (async () => {
         const adapter = this._asAgentToolChildAdapter<unknown, Output>(
@@ -691,14 +680,12 @@ export class AgentToolParent {
         outputInInput: _inInput,
         delivered: _delivered,
         [AGENT_TOOL_PLACE_BASE]: _placeBase,
-        released: _released,
         ...result
       } = record.result as unknown as RunAgentToolResult<Output> & {
         outputOnChild?: true;
         outputInInput?: true;
         delivered?: true;
         [AGENT_TOOL_PLACE_BASE]?: number;
-        released?: true;
       };
       return result;
     }
@@ -836,14 +823,6 @@ export class AgentToolParent {
     const result = this._agentToolTaskResult(record);
     const meta = this._agentToolTaskMeta(record);
     if (!result || !meta) return;
-    // Ended by the release during a rollback: it reported the run itself.
-    if (
-      record.reason === AGENT_TOOL_ENDED_BY_RELEASE ||
-      (record.result as { released?: unknown } | undefined)?.released
-    ) {
-      return;
-    }
-    this._settleReleasedAgentToolRow(record, false);
     // A run that ended without an attempt's result (cancelled while it
     // waited for its next check, say): no attempt sent its terminal frame.
     if (record.status !== "completed") {
@@ -2008,21 +1987,13 @@ export class AgentToolParent {
     const result = this._agentToolTaskResult(record);
     if (!meta || !result) return;
     const stored = record.result as { delivered?: unknown } | undefined;
-    if (stored?.delivered === true) {
-      // The release's own outcome (a rollback) is already in its row.
-      if (!(stored as { released?: unknown }).released) {
-        this._settleReleasedAgentToolRow(record, true);
-      }
-      return;
-    }
+    if (stored?.delivered === true) return;
     if (record.reason === AGENT_TOOL_CLEARED_REASON) return;
-    if (record.reason === AGENT_TOOL_ENDED_BY_RELEASE) return;
     // What no check delivered: a cancel, or a child that could not take the
     // run. A report can run inside a job with no dispatch budget, so it
     // delivers without waiting for the chat lane, as an explicit cancel
     // always has.
     await this._deliverDetachedOutcome(meta, result, false);
-    this._settleReleasedAgentToolRow(record, true);
   }
 
   /**
@@ -2280,104 +2251,25 @@ export class AgentToolParent {
     };
   }
 
-  /** The columns of the release's `cf_agent_tool_runs`, or `null`: no table. */
-  private _releasedAgentToolRunColumns: Set<string> | null | undefined;
-
-  private _releasedAgentToolColumns(): Set<string> | null {
-    if (this._releasedAgentToolRunColumns !== undefined) {
-      return this._releasedAgentToolRunColumns;
-    }
-    const sql = this.host.ctx.storage.sql;
-    // Read once, at the first run that ends: no cost at start.
-    this._releasedAgentToolRunColumns = hasTable(sql, "cf_agent_tool_runs")
-      ? new Set(
-          (
-            sql
-              .exec("PRAGMA table_info(cf_agent_tool_runs)")
-              .toArray() as Array<{
-              name: string;
-            }>
-          ).map((column) => column.name)
-        )
-      : null;
-    return this._releasedAgentToolRunColumns;
-  }
+  /** Whether the released version's `cf_agent_tool_runs` is there. */
+  private _hasReleasedAgentToolRuns: boolean | undefined;
 
   /**
-   * Write how a run ended into the row the release kept for it, when it
-   * has one: a run this version carried from `cf_agent_tool_runs`. After a
-   * rollback the release then reads the run as ended (and, for a detached
-   * run, as delivered) instead of following or delivering it again. One
-   * statement by run id: a run this version started has no row there.
+   * A run this version cleared is deleted from the released version's
+   * table too: a carry that runs again (a start that failed part way
+   * repeats it) must not bring a cleared run back.
    */
-  private _settleReleasedAgentToolRow(
-    record: TaskRecord,
-    delivered: boolean
-  ): void {
-    // A cleared run's row is deleted; one the release ended is its own.
-    if (
-      record.reason === AGENT_TOOL_CLEARED_REASON ||
-      record.reason === AGENT_TOOL_ENDED_BY_RELEASE
-    ) {
-      return;
-    }
-    const columns = this._releasedAgentToolColumns();
-    if (!columns) return;
-    const row = this._agentToolRowFromTask(record);
-    if (!row || row.status === "running" || row.status === "starting") return;
-    const at = row.completed_at ?? Date.now();
-    const values: Record<string, string | number | null> = {
-      status: row.status,
-      summary: row.summary,
-      output_json: row.output_json,
-      error_message: row.error_message,
-      interrupted_reason: row.interrupted_reason,
-      child_still_running: row.child_still_running,
-      completed_at: at,
-      ...(delivered &&
-        (row.status === "interrupted"
-          ? { give_up_delivered_at: at }
-          : { finish_delivered_at: at }))
-    };
-    // A table from an old version may lack the later columns.
-    const names = Object.keys(values).filter((name) => columns.has(name));
-    if (names.length === 0) return;
-    this.host.ctx.storage.sql.exec(
-      `UPDATE cf_agent_tool_runs SET ${names
-        .map((name) => `${name} = ?`)
-        .join(", ")} WHERE run_id = ?`,
-      ...names.map((name) => values[name]),
-      record.runId
-    );
-  }
-
-  /** The output the release stored for a run in its own row, if any. */
-  private _releasedAgentToolOutput(runId: string): unknown {
-    if (!this._releasedAgentToolColumns()?.has("output_json")) return undefined;
-    const row = this.host.ctx.storage.sql
-      .exec(
-        "SELECT output_json FROM cf_agent_tool_runs WHERE run_id = ?",
-        runId
-      )
-      .toArray()[0] as { output_json: string | null } | undefined;
-    return this._parseAgentToolJson(row?.output_json ?? null);
-  }
-
-  /** A run this version cleared is cleared in the release's table too. */
   private _deleteReleasedAgentToolRow(runId: string): void {
-    if (!this._releasedAgentToolColumns()) return;
-    this.host.ctx.storage.sql.exec(
-      "DELETE FROM cf_agent_tool_runs WHERE run_id = ?",
-      runId
-    );
+    const sql = this.host.ctx.storage.sql;
+    this._hasReleasedAgentToolRuns ??= hasTable(sql, "cf_agent_tool_runs");
+    if (!this._hasReleasedAgentToolRuns) return;
+    sql.exec("DELETE FROM cf_agent_tool_runs WHERE run_id = ?", runId);
   }
 
   /**
    * Carry the runs an earlier version kept in `cf_agent_tool_runs` into
    * their tasks, and cancel the released backbone's schedule rows. The
-   * table and its rows stay: the release reads them again after a rollback,
-   * and what this version ends for a run it carried it writes into the
-   * run's row too (`_settleReleasedAgentToolRow`).
+   * table and its rows stay; a row carried at an earlier start is skipped.
    *
    * - A settled awaited row becomes a settled run with its result; a result
    *   too large for a Task value goes in the run's input (parted), and its
@@ -2385,8 +2277,6 @@ export class AgentToolParent {
    * - A settled detached row whose delivery went out (`finish_delivered_at`,
    *   or a give-up with the child torn down) becomes a settled run marked
    *   delivered.
-   * - A row the release settled since an earlier carry (a rollback), while
-   *   the run carried from it was still open here, replaces that run.
    * - Every other row becomes an interrupted run, which Tasks runs again:
    *   an awaited one re-attaches, a detached one asks its child and
    *   delivers what is owed (a give-up that went out is not sent again).
@@ -2418,78 +2308,15 @@ export class AgentToolParent {
         event_delivery?: string | null;
       }
     >;
-    // The table and its rows stay as the release left them: it reads them
-    // again after a rollback. `importRun` writes a run once, so a row
-    // carried at an earlier start is skipped here.
+    // The table and its rows stay as the release left them. `importRun`
+    // writes a run once, so a row carried at an earlier start is skipped.
     if (rows.length === 0) return true;
     let carried = true;
     for (const row of rows) {
       try {
         const run = this._agentToolRunFromLegacyRow(row);
-        const existing = this.host.tasks.peek(row.run_id);
-        if (existing) {
-          const open =
-            existing.status === "pending" || existing.status === "running";
-          // A reset cut an earlier replace off, below.
-          const halfReplaced =
-            existing.status === "aborted" &&
-            existing.reason === AGENT_TOOL_ENDED_BY_RELEASE;
-          if ((!open && !halfReplaced) || run.status !== "completed") continue;
-          // Carried open at an earlier start, and the release ended it
-          // since (a rollback): its row is how the run ended. The run here
-          // is ended with that outcome, marked as the release's: its
-          // report then calls no hook and delivers nothing (the release
-          // did both). An output too large for a run's record stays in
-          // the release's row and on the child, where a re-issue reads it.
-          const { outputInInput: _held, ...outcome } = run.result as {
-            outputInInput?: boolean;
-            output?: unknown;
-          } & Record<string, unknown>;
-          let ended: Record<string, unknown> = {
-            ...outcome,
-            ...(_held ? { outputOnChild: true } : {}),
-            delivered: true,
-            released: true
-          };
-          if (
-            !this._fitsAgentToolRecord(ended as unknown as RunAgentToolResult)
-          ) {
-            const { output: _output, ...rest } = ended;
-            ended = { ...rest, outputOnChild: true };
-          }
-          // ONE write when the run is parked or was left running: a reset
-          // leaves the open run or the ended one.
-          if (
-            open &&
-            (await this.host.tasks.settle(
-              row.run_id,
-              ended as unknown as TaskValue
-            ))
-          ) {
-            continue;
-          }
-          // A run waiting for its next check is not taken by a settle: it
-          // is cancelled under a reason of its own (no report, no
-          // delivery, and not a clear), deleted, and the ended run written
-          // in its place. A reset in between leaves the cancelled run,
-          // which the next start (the release's key stays) replaces here.
-          if (open) {
-            await this.host.tasks.cancel(
-              row.run_id,
-              AGENT_TOOL_ENDED_BY_RELEASE
-            );
-          }
-          if (!this.host.tasks.deleteRun(row.run_id)) {
-            carried = false;
-            continue;
-          }
-          const { input: _input, ...record } = run;
-          await this.host.tasks.importRun({
-            ...record,
-            result: ended as unknown as TaskJson
-          });
-          continue;
-        }
+        // Carried at an earlier start: its run here is the record.
+        if (this.host.tasks.peek(row.run_id)) continue;
         await this.host.tasks.importRun(run);
       } catch (error) {
         // A row that cannot be carried does not stop the others or the
