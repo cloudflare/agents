@@ -370,7 +370,8 @@ export async function cancelTurn(
   const retrying = waitsToRetry ?? interruptedTurn(deps, requestId);
   // Its reply is stored while the run still holds its place in the lane:
   // once the run ends, the next turn stores its question.
-  const kept = await retrying?.keep();
+  // A clear keeps nothing of the turn.
+  const kept = reason === CHAT_CLEARED ? undefined : await retrying?.keep();
   // Read before the cancel, which may drop the run's record.
   const recovering = !waitsToRetry && recoveryOpen(deps, requestId);
   const cancelled = await deps.tasks.cancel(requestId, reason);
