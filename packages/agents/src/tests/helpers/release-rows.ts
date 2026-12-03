@@ -237,6 +237,35 @@ export function releaseRowsNotKept(
 }
 
 /**
+ * Each stream block that is not held beside its stream: a block is read
+ * from the block table of the instance whose stream table holds its
+ * stream, so a block left in another instance's table (the default one,
+ * after its stream moved) is stored but never read. One line a block.
+ */
+export function blocksNotBesideTheirStream(
+  rows: Record<string, Row[]>
+): string[] {
+  const lines: string[] = [];
+  for (const [table, held] of Object.entries(rows)) {
+    if (familyOf(table) !== "cf_agents_stream_blocks") continue;
+    const instance = table.slice("cf_agents_stream_blocks".length);
+    const streams = new Set(
+      (rows[`cf_agents_streams${instance}`] ?? []).map((row) =>
+        String(row.stream_id)
+      )
+    );
+    for (const row of held) {
+      if (!streams.has(String(row.stream_id))) {
+        lines.push(
+          `${table} ${String(row.stream_id)}/${String(row.block)}: its stream is not in cf_agents_streams${instance}`
+        );
+      }
+    }
+  }
+  return lines;
+}
+
+/**
  * The rows once they have stopped changing: reads them until `still` reads
  * in a row are the same, `everyMs` apart, and returns that one. An upgraded
  * object continues work after its start (the cut reply, a queued request),

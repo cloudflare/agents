@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { getAgentByName } from "agents";
 import {
+  blocksNotBesideTheirStream,
   EXTRA_COMPACTION_ID,
   EXTRA_SUMMARY,
   releaseRowsNotKept,
@@ -48,6 +49,9 @@ describe("Think upgraded over a release's Sessions and Streams rows", () => {
   // chunks it covers) is compared.
   const OPEN_STREAM_MOVES = [
     "cf_agents_streams.state",
+    // Once Think reads the release's stream (M9), it records how the cut
+    // reply's stream ended.
+    "cf_agents_streams.metadata",
     "cf_agents_streams.chunk_count",
     "cf_agents_streams.error_message",
     "cf_agents_streams.updated_at",
@@ -60,6 +64,8 @@ describe("Think upgraded over a release's Sessions and Streams rows", () => {
     const { name } = await upgraded();
     const rows = await settled(name);
     expect(releaseRowsNotKept(released, rows, OPEN_STREAM_MOVES)).toEqual([]);
+    // And each block where its stream is read from.
+    expect(blocksNotBesideTheirStream(rows)).toEqual([]);
   });
 
   it("reads the release's compaction and its chunked message as the release wrote them", async () => {

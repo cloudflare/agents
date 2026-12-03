@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { releaseRowsNotKept, withSessionsExtras } from "./release-rows";
+import {
+  blocksNotBesideTheirStream,
+  releaseRowsNotKept,
+  withSessionsExtras
+} from "./release-rows";
 import type { ReleaseDump } from "./release-storage";
 
 const dump = (tables: ReleaseDump["tables"]): ReleaseDump => ({
@@ -135,6 +139,31 @@ describe("withSessionsExtras", () => {
     ).toBe(whole);
     expect(extended.tables.cf_agents_session_compactions.rows).toMatchObject([
       { from_message_id: "a", to_message_id: "b", seq: 1 }
+    ]);
+  });
+});
+
+describe("blocksNotBesideTheirStream", () => {
+  const block = { stream_id: "s1", block: 0 };
+  it("is empty when each block's stream is in the same instance's table", () => {
+    expect(
+      blocksNotBesideTheirStream({
+        cf_agents_streams: [{ stream_id: "s0" }],
+        cf_agents_stream_blocks: [{ stream_id: "s0", block: 0 }],
+        cf_agents_streams__c_think_2dharness: [{ stream_id: "s1" }],
+        cf_agents_stream_blocks__c_think_2dharness: [block]
+      })
+    ).toEqual([]);
+  });
+
+  it("names a block left in the default table after its stream moved", () => {
+    expect(
+      blocksNotBesideTheirStream({
+        cf_agents_stream_blocks: [block],
+        cf_agents_streams__c_think_2dharness: [{ stream_id: "s1" }]
+      })
+    ).toEqual([
+      "cf_agents_stream_blocks s1/0: its stream is not in cf_agents_streams"
     ]);
   });
 });

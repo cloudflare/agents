@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { getAgentByName } from "agents";
 import {
+  blocksNotBesideTheirStream,
   EXTRA_COMPACTION_ID,
   EXTRA_SUMMARY,
   releaseRowsNotKept,
@@ -62,6 +63,8 @@ describe("AIChatAgent upgraded over a release's Sessions and Streams rows", () =
     const { name } = await upgraded();
     const rows = await settled(name);
     expect(releaseRowsNotKept(released, rows, OPEN_STREAM_MOVES)).toEqual([]);
+    // And each block where its stream is read from.
+    expect(blocksNotBesideTheirStream(rows)).toEqual([]);
   });
 
   it("reads the release's compaction and its chunked message as the release wrote them", async () => {
