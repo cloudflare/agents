@@ -302,4 +302,65 @@ describe("a reply recovered after a restart, on the tab that asked", () => {
     // Nor is the app's `onError` told of it: the reply was recovered.
     expect(h.errors).toEqual([]);
   });
+
+  /** A reply streams three words, then the socket closes and comes back. */
+  async function dropMidReply(name: string) {
+    const h = await mount(name);
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_REQUEST)).toBe(1)
+    );
+    dispatch(h.target, { type: "cf_agent_stream_resume_none" });
+    await sleep(20);
+    h.click("send");
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, "cf_agent_use_chat_request")).toBe(1)
+    );
+    const requestId = h.sentMessages
+      .map((m) => JSON.parse(m) as { type?: string; id?: string })
+      .find((m) => m.type === "cf_agent_use_chat_request")?.id as string;
+    for (const [seq, chunk] of [
+      { messageId: "reply-1", type: "start" },
+      { type: "start-step" },
+      { id: "t0", type: "text-start" },
+      delta("w1 ")
+    ].entries()) {
+      dispatch(h.target, frame(requestId, chunk, { seq }));
+    }
+    await vi.waitFor(() =>
+      expect(h.read("bubbles")).toBe(JSON.stringify(["w1 "]))
+    );
+    h.target.dispatchEvent(new Event("close"));
+    await sleep(20);
+    expect(h.errors).toEqual([]);
+    h.target.dispatchEvent(new Event("open"));
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_REQUEST)).toBe(2)
+    );
+    const probeId = h.sentMessages
+      .map((m) => JSON.parse(m) as { type?: string; probeId?: string })
+      .filter((m) => m.type === RESUME_REQUEST)
+      .at(-1)?.probeId;
+    return { h, probeId };
+  }
+
+  it("tells the app's onError once when the resume answers that nothing streams", async () => {
+    const { h, probeId } = await dropMidReply("recovered-idle");
+    dispatch(h.target, {
+      type: "cf_agent_stream_resume_none",
+      reason: "idle",
+      probeId
+    });
+    await vi.waitFor(() =>
+      expect(h.errors).toEqual(["WebSocket closed mid-stream"])
+    );
+  });
+
+  it("tells the app's onError once when the resume is never answered: the tab does not wait for good", async () => {
+    const { h } = await dropMidReply("recovered-silent");
+    // The tab's question times out with no answer at all.
+    await vi.waitFor(
+      () => expect(h.errors).toEqual(["WebSocket closed mid-stream"]),
+      { timeout: 9_000 }
+    );
+  }, 15_000);
 });

@@ -1173,11 +1173,22 @@ export function useAgentChat<
   const appOnErrorRef = useRef(rest.onError);
   appOnErrorRef.current = rest.onError;
   const heldSocketErrorRef = useRef<Error | null>(null);
+  // Whether one is held: the status reads `submitted` only while it is.
+  const [socketErrorHeld, setSocketErrorHeld] = useState(false);
+  /** Stop holding the socket's error; `tell` gives it to the app. */
+  const releaseHeldSocketError = useCallback((tell: boolean) => {
+    const held = heldSocketErrorRef.current;
+    if (!held) return;
+    heldSocketErrorRef.current = null;
+    setSocketErrorHeld(false);
+    if (tell) appOnErrorRef.current?.(held);
+  }, []);
   const useChatHelpers = useChat<ChatMessage>({
     ...rest,
     onError: (error: Error) => {
       if (resume && error.message === SOCKET_CLOSED_MID_STREAM) {
         heldSocketErrorRef.current = error;
+        setSocketErrorHeld(true);
         return;
       }
       appOnErrorRef.current?.(error);
@@ -1241,7 +1252,15 @@ export function useAgentChat<
       // synchronously so StrictMode cleanup can always cancel the resolver it
       // creates (rather than leaving an untracked queued invocation behind).
       resumeOperationRef.current = operation;
+      const heldAtStart = heldSocketErrorRef.current;
       operation.promise = rawResumeStream(...args).finally(() => {
+        // A resume that began with the socket's error held and ended with
+        // it still held was offered nothing (an offer clears it): its
+        // question got no answer at all and timed out. The app hears the
+        // error it was spared.
+        if (heldAtStart && heldSocketErrorRef.current === heldAtStart) {
+          releaseHeldSocketError(true);
+        }
         if (
           resumeOperationRef.current !== operation ||
           resumeGenerationRef.current !== operation.generation
@@ -1255,7 +1274,7 @@ export function useAgentChat<
       });
       return operation.promise;
     },
-    [rawResumeStream]
+    [rawResumeStream, releaseHeldSocketError]
   );
 
   // Read by the socket effect without re-registering listeners on ordinary
@@ -2343,11 +2362,7 @@ export function useAgentChat<
             setUnresolvedObservedRequestId(null);
             // Nothing is left to resume: the reply that was cut is lost
             // to this tab, and the app hears the error it was spared.
-            if (heldSocketErrorRef.current) {
-              const held = heldSocketErrorRef.current;
-              heldSocketErrorRef.current = null;
-              appOnErrorRef.current?.(held);
-            }
+            releaseHeldSocketError(true);
             if (!serverReportsRecovery) setRecoveringRequestId(null);
             if (observedToolContinuationRequestIdRef.current !== null) {
               resetToolContinuation();
@@ -3181,6 +3196,7 @@ export function useAgentChat<
     resume &&
     useChatHelpers.status === "error" &&
     useChatHelpers.error?.message === SOCKET_CLOSED_MID_STREAM &&
+    socketErrorHeld &&
     unresolvedObservedRequestId !== null &&
     !agent.connectionError;
 
@@ -3188,11 +3204,8 @@ export function useAgentChat<
   // hears the error it was spared.
   const connectionGaveUp = Boolean(agent.connectionError);
   useEffect(() => {
-    if (!connectionGaveUp || !heldSocketErrorRef.current) return;
-    const held = heldSocketErrorRef.current;
-    heldSocketErrorRef.current = null;
-    appOnErrorRef.current?.(held);
-  }, [connectionGaveUp]);
+    if (connectionGaveUp) releaseHeldSocketError(true);
+  }, [connectionGaveUp, releaseHeldSocketError]);
 
   return {
     ...useChatHelpers,
