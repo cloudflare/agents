@@ -1990,6 +1990,46 @@ describe("think messengers core", () => {
       ]);
     }, 30_000);
 
+    it("apologizes for a reply think@0.24.0 left streaming", async () => {
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        `released-apology-${crypto.randomUUID()}`
+      );
+      expect(await agent.replayReleasedReplyForTest("streaming")).toBe(true);
+      expect(
+        (await agent.getAdapterCalls()).map((call) => call.content)
+      ).toEqual([INTERRUPTED_MESSENGER_RESPONSE]);
+    }, 20_000);
+
+    it("tells the thread once when the apology for a reply think@0.24.0 left streaming fails to post", async () => {
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        `released-apology-failed-${crypto.randomUUID()}`
+      );
+      await agent.failPostOnceForTest(INTERRUPTED_MESSENGER_RESPONSE);
+      expect(await agent.replayReleasedReplyForTest("streaming")).toBe(true);
+      expect(
+        (await agent.getAdapterCalls()).map((call) => call.content)
+      ).toEqual([ERROR_MESSENGER_RESPONSE]);
+    }, 20_000);
+
+    it("keeps a reply think@0.24.0 left as completed when a reset cuts the error text's post, so the retry does not apologize again", async () => {
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        `released-apology-reset-${crypto.randomUUID()}`
+      );
+      await agent.failPostOnceForTest(INTERRUPTED_MESSENGER_RESPONSE);
+      await agent.resetOnPostForTest(ERROR_MESSENGER_RESPONSE);
+
+      await agent.replayReleasedReplyForTest("streaming");
+
+      // The snapshot is still there, for the retry to find the thread whose
+      // queue it answers; a completed one posts nothing more (the test
+      // below this group's "completed" case).
+      expect(await agent.releasedReplyStagesForTest()).toEqual(["completed"]);
+      expect(await agent.getAdapterCalls()).toEqual([]);
+    }, 20_000);
+
     it("answers a reply run think@0.24.0 left interrupted, from its stored snapshot", async () => {
       const agent = await getAgentByName(
         env.ThinkMessengerDeliveryTestAgent,
