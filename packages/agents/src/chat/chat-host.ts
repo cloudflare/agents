@@ -2202,20 +2202,30 @@ export function chatTurnDefinition(
       const baseMessage = base
         ? ((await session.getMessage(base.id)) as unknown as UIMessage | null)
         : null;
-      const built = await messageOf(
-        new ReadableStream({
-          start(controller) {
-            // An error the model sent is not part of the reply.
-            for (const chunk of stored) {
-              if (chunk.type !== "error") controller.enqueue(chunk);
-            }
-            controller.close();
-          }
-        }),
-        baseMessage && base
-          ? { ...baseMessage, parts: baseMessage.parts.slice(0, base.parts) }
-          : undefined
-      );
+      // An attempt that failed before it streamed, and ended itself to be
+      // tried again, left nothing of the reply: there is no partial, and
+      // the reply it continues (a tool answer's) is not touched: its
+      // calls are still to run.
+      const built =
+        !earlier && endedItself
+          ? undefined
+          : await messageOf(
+              new ReadableStream({
+                start(controller) {
+                  // An error the model sent is not part of the reply.
+                  for (const chunk of stored) {
+                    if (chunk.type !== "error") controller.enqueue(chunk);
+                  }
+                  controller.close();
+                }
+              }),
+              baseMessage && base
+                ? {
+                    ...baseMessage,
+                    parts: baseMessage.parts.slice(0, base.parts)
+                  }
+                : undefined
+            );
       // The partial is stored as a reply is: what the host keeps out of
       // the transcript stays out after a recovery too.
       const sanitized =
