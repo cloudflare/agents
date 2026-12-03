@@ -2185,7 +2185,9 @@ export function chatTurnDefinition(
       publish("chat:recovery:scheduled", {
         incidentId: requestId,
         requestId,
-        attempt: failures,
+        // The number the attempt event above carries, and the app's hook is
+        // then given: 1 again after progress, not the count of failures.
+        attempt: observed.attempt,
         maxAttempts,
         recoveryKind: "continue"
       });
