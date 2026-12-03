@@ -1514,8 +1514,23 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       (f) => isResp(f) && f.id === id && f.done === true
     );
     tab.send({ type: MT.CLEAR });
+    // The second tab can run far behind the server while the first one is
+    // sent thousands of chunks (seen 20 s behind in a sub-agent): the verdict
+    // waits until it has been sent the clear, and the request's end if it
+    // was sent any of the request. Only then is "no end" a finding.
+    const drained = () => {
+      const got = tab2.frames;
+      const sentAny = got.some((f) => isResp(f) && f.id === id);
+      const ended = got.some(
+        (f) => isResp(f) && f.id === id && f.done === true
+      );
+      return got.some((f) => f.type === MT.CLEAR) && (!sentAny || ended);
+    };
+    const drainBy = Date.now() + 120_000;
+    while (!drained() && Date.now() < drainBy) await sleep(100);
     const run = await finish(cls, room, [tab, tab2], {
-      streamedBeforeTheClear
+      streamedBeforeTheClear,
+      secondTabDrained: drained()
     });
     if (streamedBeforeTheClear < 1500 || endedBeforeTheClear) {
       run.checks.push(
