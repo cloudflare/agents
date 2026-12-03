@@ -877,11 +877,10 @@ export async function importLegacyFibers(
 ): Promise<void> {
   const tables = legacyTables(storage);
   if (tables.size === 0) return;
-  // In a facet the tables are emptied, not dropped: a facet dropping
-  // indexed tables reset the storage of the tree it was started in on a
-  // deployment (RUNTIME-FACTS), so an empty table stays.
+  // The tables are emptied, never dropped: the release still reads them
+  // after a rollback, and it makes them only once (its schema version
+  // says they exist). An empty table stays, and is skipped here.
   if (
-    facet &&
     [...tables].every(
       (table) =>
         storage.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length ===
@@ -890,10 +889,7 @@ export async function importLegacyFibers(
   ) {
     return;
   }
-  const discard = (table: string) =>
-    storage.sql.exec(
-      facet ? `DELETE FROM ${table}` : `DROP TABLE IF EXISTS ${table}`
-    );
+  const discard = (table: string) => storage.sql.exec(`DELETE FROM ${table}`);
   if (tables.has(LEGACY_FACET_INDEX)) {
     await moveLegacyFacetWakes(storage, lifecycle);
     discard(LEGACY_FACET_INDEX);

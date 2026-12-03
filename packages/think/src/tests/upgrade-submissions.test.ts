@@ -10,7 +10,7 @@ import { ThinkUpgradeSubmissionsAgent } from "./agents/upgrade-submissions";
  */
 describe("Think upgraded over the submissions a release kept", () => {
   it.each(["task", "legacy-fiber"] as const)(
-    "keeps the settled ones as they ended, recovers the running one, runs the pending one, and drops the table (the running one's turn kept as a %s run)",
+    "keeps the settled ones as they ended, recovers the running one, runs the pending one, and empties the table (the running one's turn kept as a %s run)",
     async (as) => {
       const name = `submissions-${crypto.randomUUID()}`;
       // A reset stub stays broken: each call takes a new one.
@@ -83,7 +83,8 @@ describe("Think upgraded over the submissions a release kept", () => {
         status: "aborted",
         error: "user cancelled"
       });
-      expect(await (await agent()).tableLeftForTest()).toBe(false);
+      // The table stays, emptied: the release reads it after a rollback.
+      expect(await (await agent()).rowsLeftForTest()).toBe(0);
       expect(await (await agent()).queuedItemLeftForTest()).toBe(false);
     },
     20_000
@@ -556,7 +557,7 @@ describe("Think upgraded over the submissions a release kept", () => {
   );
 
   // Row 1's throw in the import's case table.
-  it("a settled one whose metadata is too large to keep is carried without the field that cannot fit, reads as it ended, and the table goes", async () => {
+  it("a settled one whose metadata is too large to keep is carried without the field that cannot fit, reads as it ended, and the table is emptied", async () => {
     const name = `submissions-${crypto.randomUUID()}`;
     const agent = async () =>
       (await getAgentByName(
@@ -566,7 +567,7 @@ describe("Think upgraded over the submissions a release kept", () => {
         leaveReleasedSubmissionsForTest(as: "settled-oversized"): Promise<void>;
         inspectForTest(id: string): Promise<Record<string, unknown> | null>;
         submitAgainForTest(key: string): Promise<unknown>;
-        tableLeftForTest(): Promise<boolean>;
+        rowsLeftForTest(): Promise<number | null>;
       };
     await (
       await agent()
@@ -594,7 +595,8 @@ describe("Think upgraded over the submissions a release kept", () => {
       accepted: false,
       submissionId: "s-done"
     });
-    expect(await (await agent()).tableLeftForTest()).toBe(false);
+    // The table stays, emptied: the release reads it after a rollback.
+    expect(await (await agent()).rowsLeftForTest()).toBe(0);
   }, 30_000);
 
   // Row 9 of the import's case table.
@@ -609,7 +611,7 @@ describe("Think upgraded over the submissions a release kept", () => {
         inspectForTest(id: string): Promise<Record<string, unknown> | null>;
         transcriptForTest(): Promise<string[]>;
         submitAndWaitForTest(text: string): Promise<string>;
-        tableLeftForTest(): Promise<boolean>;
+        rowsLeftForTest(): Promise<number | null>;
       };
     await (
       await agent()
@@ -656,6 +658,7 @@ describe("Think upgraded over the submissions a release kept", () => {
     const after = await (await agent()).transcriptForTest();
     expect(after.slice(0, before.transcript.length)).toEqual(before.transcript);
     expect(after).toHaveLength(before.transcript.length + 2);
-    expect(await (await agent()).tableLeftForTest()).toBe(false);
+    // The table stays, emptied: the release reads it after a rollback.
+    expect(await (await agent()).rowsLeftForTest()).toBe(0);
   }, 40_000);
 });

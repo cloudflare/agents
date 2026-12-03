@@ -470,8 +470,12 @@ export async function migrateLegacyActionRecords(
         settledAt: row.updated_at
       });
     }
-    storage.sql.exec("DROP TABLE cf_think_action_ledger");
-    await storage.delete("cf_think_action_ledger:last_swept_at");
+    // Emptied, never dropped: the release still reads the table after a
+    // rollback, and an empty one costs a start one read of no rows.
+    if (rows.length > 0) {
+      storage.sql.exec("DELETE FROM cf_think_action_ledger");
+      await storage.delete("cf_think_action_ledger:last_swept_at");
+    }
   }
   if (tableExists(storage.sql, "cf_think_action_pending_approvals")) {
     const rows = storage.sql
@@ -502,8 +506,10 @@ export async function migrateLegacyActionRecords(
         descriptor: parseJson(row.descriptor_json)
       });
     }
-    storage.sql.exec("DROP TABLE cf_think_action_pending_approvals");
-    await storage.delete("cf_think_action_pending_approvals:last_swept_at");
+    if (rows.length > 0) {
+      storage.sql.exec("DELETE FROM cf_think_action_pending_approvals");
+      await storage.delete("cf_think_action_pending_approvals:last_swept_at");
+    }
   }
   const deferredKey = "cf_think_deferred_resolved_pauses";
   const deferred =

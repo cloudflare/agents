@@ -455,7 +455,8 @@ export function releasedAgentToolRunOfRequest(
 
 /**
  * Carry the agent-tool runs a released version kept in its own tables onto
- * the chat turn runs this version reads, once, then drop the tables. A run
+ * the chat turn runs this version reads, once, then empty the tables (the
+ * release still reads them after a rollback). A run
  * that was still running is carried as an error: nothing of this version
  * owns its turn.
  */
@@ -471,12 +472,10 @@ export async function carryForwardAgentToolRuns(
    */
   pendingTurn: (requestId: string) => boolean = () => false,
   /**
-   * Whether the tables may be dropped, asked once Tasks has started. A
-   * facet must not drop a table an
-   * earlier version made (it can reset its tree's storage): it deletes the
-   * rows and leaves the empty table, which the next start skips.
+   * Not read: the tables are never dropped, in a root or a facet. The rows
+   * are deleted and the empty tables stay, which the next start skips.
    */
-  mayDrop: () => boolean = () => true
+  _mayDrop?: () => boolean
 ): Promise<void> {
   const exists = (name: string) =>
     sql
@@ -657,13 +656,10 @@ export async function carryForwardAgentToolRuns(
     }
     return;
   }
-  if (!mayDrop()) {
-    sql.exec(`DELETE FROM ${tables.runs}`);
-    if (exists(tables.milestones)) sql.exec(`DELETE FROM ${tables.milestones}`);
-    return;
-  }
-  sql.exec(`DROP TABLE IF EXISTS ${tables.milestones}`);
-  sql.exec(`DROP TABLE ${tables.runs}`);
+  // Emptied, never dropped: the release still reads the tables after a
+  // rollback, and it makes them only once.
+  sql.exec(`DELETE FROM ${tables.runs}`);
+  if (exists(tables.milestones)) sql.exec(`DELETE FROM ${tables.milestones}`);
 }
 
 /**
