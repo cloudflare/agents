@@ -82,7 +82,7 @@ describe("Think upgraded over the submissions a release kept", () => {
         status: "aborted",
         error: "user cancelled"
       });
-      // The rows stay: the release reads them after a rollback.
+      // The rows stay in the release's table.
       expect(await (await agent()).rowsLeftForTest()).toBeGreaterThan(0);
       expect(await (await agent()).queuedItemLeftForTest()).toBe(false);
     },
@@ -176,7 +176,7 @@ describe("Think upgraded over the submissions a release kept", () => {
       expect(await (await agent()).recoveriesForTest()).toEqual([
         as === "legacy-fiber" ? null : { job: "provider-job-1" }
       ]);
-      // The rows stay: the release reads them after a rollback.
+      // The rows stay in the release's table.
       expect(await (await agent()).rowsLeftForTest()).toBeGreaterThan(0);
     },
     45_000
@@ -522,6 +522,7 @@ describe("Think upgraded over the submissions a release kept", () => {
           responsesForTest(): Promise<string[]>;
           recoveriesForTest(): Promise<unknown[]>;
           submitAndWaitForTest(text: string): Promise<string>;
+          answerKeptForTest(id: string): Promise<unknown>;
         };
       };
       await (await agent()).leaveReleasedSubmissionsForTest(as).catch(() => {});
@@ -539,6 +540,11 @@ describe("Think upgraded over the submissions a release kept", () => {
       expect(await (await agent()).inspectForTest("s-running")).toMatchObject({
         status: "completed",
         idempotencyKey: "order-3"
+      });
+      // The structured answer the release kept with its row goes with the
+      // submission.
+      expect(await (await agent()).answerKeptForTest("s-running")).toEqual({
+        draft: "the release's answer"
       });
       const transcript = await (await agent()).transcriptForTest();
       const asked = transcript.indexOf("user: a running question");
@@ -595,7 +601,7 @@ describe("Think upgraded over the submissions a release kept", () => {
       accepted: false,
       submissionId: "s-done"
     });
-    // The rows stay: the release reads them after a rollback.
+    // The rows stay in the release's table.
     expect(await (await agent()).rowsLeftForTest()).toBeGreaterThan(0);
   }, 30_000);
 
@@ -649,11 +655,6 @@ describe("Think upgraded over the submissions a release kept", () => {
     expect(await (await agent()).submitAndWaitForTest("and once more")).toBe(
       "completed"
     );
-    // The rows were put back open, and that start met them: each is told
-    // again how its submission ended here, so the release would not run it.
-    expect(await (await agent()).releaseRowsForTest()).toEqual(
-      expect.arrayContaining(["s-pending:completed", "s-running:completed"])
-    );
     expect(
       await Promise.all(
         ids.map(
@@ -664,113 +665,8 @@ describe("Think upgraded over the submissions a release kept", () => {
     const after = await (await agent()).transcriptForTest();
     expect(after.slice(0, before.transcript.length)).toEqual(before.transcript);
     expect(after).toHaveLength(before.transcript.length + 2);
-    // The rows stay: the release reads them after a rollback.
+    // The rows stay in the release's table.
     expect(await (await agent()).rowsLeftForTest()).toBeGreaterThan(0);
-  }, 40_000);
-
-  it("tells the release's rows how each carried submission ended, and ends one the release ended meanwhile without running it", async () => {
-    const name = `write-back-${crypto.randomUUID()}`;
-    const agent = async () =>
-      (await getAgentByName(
-        env.ThinkUpgradeSubmissionsAgent,
-        name
-      )) as unknown as {
-        leaveReleasedSubmissionsForTest(as: "task"): Promise<void>;
-        releaseRowsForTest(): Promise<string[]>;
-        leaveOpenOneTheReleaseEndedForTest(): Promise<string>;
-        deleteOneForTest(id: string): Promise<boolean>;
-        releaseRanAgainForTest(): Promise<void>;
-        releaseKeyLeftForTest(): Promise<boolean>;
-        leaveStoppedOneTheReleaseEndedForTest(): Promise<void>;
-        heldForTest(): Promise<string>;
-        inspectForTest(id: string): Promise<{ status: string } | null>;
-        transcriptForTest(): Promise<string[]>;
-        statusesForTest(): Promise<string[]>;
-        deleteSettledForTest(): Promise<number>;
-      };
-    await (
-      await agent()
-    )
-      .leaveReleasedSubmissionsForTest("task")
-      .catch(() => {});
-    // The rows stay; the two that were open say how they ended here.
-    await vi.waitFor(
-      async () => {
-        expect(await (await agent()).releaseRowsForTest()).toEqual([
-          "s-done:completed",
-          "s-error:error",
-          "s-aborted:aborted",
-          "s-running:completed",
-          "s-pending:completed"
-        ]);
-      },
-      { timeout: 10_000, interval: 100 }
-    );
-
-    const before = await (await agent()).transcriptForTest();
-    // A submission open here that the release completed during a rollback.
-    await (await agent()).leaveOpenOneTheReleaseEndedForTest().catch(() => {});
-    const held = await (await agent()).heldForTest();
-    await vi.waitFor(
-      async () => {
-        expect(await (await agent()).inspectForTest(held)).toMatchObject({
-          status: "completed"
-        });
-      },
-      { timeout: 10_000, interval: 100 }
-    );
-    // It was not run here: nothing was added to the conversation for it.
-    expect(await (await agent()).transcriptForTest()).toEqual(before);
-    // The app was not told it was aborted: the release completed it.
-    expect(
-      (await (await agent()).statusesForTest()).filter(
-        (seen) => seen.startsWith(`${held}:`) && !seen.endsWith(":pending")
-      )
-    ).toEqual([]);
-
-    // One deleted here stays deleted across a rollback and roll-forward:
-    // the release's row of it goes with it, so the next carry (the
-    // release's key is back) does not bring it back.
-    expect(await (await agent()).deleteOneForTest("s-done")).toBe(true);
-    expect(await (await agent()).releaseRowsForTest()).not.toContain(
-      "s-done:completed"
-    );
-    await (await agent()).releaseRanAgainForTest().catch(() => {});
-    await vi.waitFor(
-      async () => {
-        expect(await (await agent()).releaseKeyLeftForTest()).toBe(false);
-      },
-      { timeout: 10_000, interval: 100 }
-    );
-    expect(await (await agent()).inspectForTest("s-done")).toBeNull();
-    expect(await (await agent()).inspectForTest("s-error")).not.toBeNull();
-    // The same, with a reset between the stop of this version's copy and
-    // the replacement of its record: the next start finishes it, and the
-    // stop is still reported to nobody.
-    await (
-      await agent()
-    )
-      .leaveStoppedOneTheReleaseEndedForTest()
-      .catch(() => {});
-    const cut = await (await agent()).heldForTest();
-    expect(cut).not.toBe(held);
-    await vi.waitFor(
-      async () => {
-        expect(await (await agent()).inspectForTest(cut)).toMatchObject({
-          status: "completed"
-        });
-      },
-      { timeout: 10_000, interval: 100 }
-    );
-    expect(
-      (await (await agent()).statusesForTest()).filter(
-        (seen) => seen.startsWith(`${cut}:`) && !seen.endsWith(":pending")
-      )
-    ).toEqual([]);
-
-    // Deleting a submission deletes the release's row of it.
-    expect(await (await agent()).deleteSettledForTest()).toBeGreaterThan(0);
-    expect(await (await agent()).releaseRowsForTest()).toEqual([]);
   }, 40_000);
 
   it("answers once a submission it holds open that the release was recovering under another request", async () => {
@@ -848,11 +744,11 @@ describe("Think upgraded over the submissions a release kept", () => {
     )
       .leaveReleasedSubmissionsForTest("task")
       .catch(() => {});
-    // Carried: every open row has its end, and the release's key is gone.
+    // Carried: the open one is answered, and the release's key is gone.
     await vi.waitFor(
       async () => {
-        expect(await (await agent()).releaseRowsForTest()).toContain(
-          "s-pending:completed"
+        expect(await (await agent()).inspectForTest("s-pending")).toMatchObject(
+          { status: "completed" }
         );
         expect(await (await agent()).releaseKeyLeftForTest()).toBe(false);
       },
@@ -863,8 +759,8 @@ describe("Think upgraded over the submissions a release kept", () => {
     await (await agent()).leaveRowWithoutReleaseKeyForTest().catch(() => {});
     expect(await (await agent()).inspectForTest("s-pending")).not.toBeNull();
     expect(await (await agent()).inspectForTest("s-unseen")).toBeNull();
-    // The release ran again (a rollback writes its key back): the next
-    // start carries what it left, and tells the row how it ended.
+    // With the key there again the next start reads the table: the row is
+    // carried.
     await (await agent()).releaseRanAgainForTest().catch(() => {});
     await vi.waitFor(
       async () => {
