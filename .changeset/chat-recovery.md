@@ -29,3 +29,4 @@ Chat recovery.
 - A clear while a request waits to be tried again ends that request on every tab, with outcome `aborted`.
 - A message queued behind a streaming `AIChatAgent` reply is answered after a deploy or restart cuts that reply; on 0.12 it was stored and never got a reply of its own. A message queued on 0.12 at the moment the upgrade lands is still stored without a reply.
 - Think: a client tool's result or an approval that the tab sends just after its reply stalled is kept, also when the agent restarts again before the reply is recovered, and the recovered reply continues with it, where the call stayed open and the reply was not continued.
+- An approval or a denial sent while the reply that asked for it is still streaming is kept when the agent restarts before that reply is stored, where the call went back to waiting for approval and the tool never ran.

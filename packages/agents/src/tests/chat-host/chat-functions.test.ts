@@ -2283,6 +2283,52 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("keeps the first tab's decision when a second tab decides while the reply that asked still streams", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const release = await streamThenHold(instance, [
+        { type: "start", messageId: "a1" },
+        {
+          type: "tool-input-available",
+          toolCallId: "c1",
+          toolName: "del",
+          input: {}
+        },
+        { type: "tool-approval-request", toolCallId: "c1", approvalId: "ap1" }
+      ]);
+      const asked = instance.nextResult();
+      const decide = (approved: boolean) =>
+        chatDispatch(
+          instance.deps,
+          instance.lane,
+          tab,
+          JSON.stringify({
+            type: "cf_agent_tool_approval",
+            toolCallId: "c1",
+            approved,
+            autoContinue: false
+          })
+        );
+      await decide(false);
+      // Another tab, the other way: the call's first decision is the one.
+      await decide(true);
+      release();
+      await asked;
+      await vi.waitFor(async () => {
+        const history = await instance.sessions.session("s1").getHistory();
+        const call = history
+          .flatMap((message) => message.parts)
+          .find(
+            (part) => (part as { toolCallId?: string }).toolCallId === "c1"
+          );
+        expect(call).toMatchObject({
+          approval: { id: "ap1", approved: false }
+        });
+      });
+    });
+  });
+
   it("an approval that asks to continue, taken while the reply still streams, continues the reply once it is stored", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
@@ -3532,6 +3578,63 @@ describe("chat functions over a minimal host", () => {
       }
     );
   }
+
+  it("keeps a decision taken while the reply that asked for it still streams, over a reset before the reply is stored", async () => {
+    const name = crypto.randomUUID();
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        // The reply asks for an approval and goes on streaming.
+        await streamThenHold(instance, [
+          { type: "start", messageId: "a1" },
+          {
+            type: "tool-input-available",
+            toolCallId: "c1",
+            toolName: "del",
+            input: {}
+          },
+          {
+            type: "tool-approval-request",
+            toolCallId: "c1",
+            approvalId: "ap1"
+          }
+        ]);
+        expect(
+          await chatDispatch(
+            instance.deps,
+            instance.lane,
+            tab,
+            JSON.stringify({
+              type: "cf_agent_tool_approval",
+              toolCallId: "c1",
+              approved: true,
+              autoContinue: false
+            })
+          )
+        ).toBe(true);
+      }
+    );
+    // The reset: the reply was not stored, and the isolate that took the
+    // decision is gone.
+    await resetObject(name);
+    const stub = env.ChatTurnHostObject.getByName(name);
+    await recover(stub, "r1");
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () => {
+        const call = (await stored(instance))?.parts.find(
+          (part) => (part as { toolCallId?: string }).toolCallId === "c1"
+        );
+        expect(call).toMatchObject({
+          state: "approval-responded",
+          approval: { id: "ap1", approved: true }
+        });
+      });
+      await vi.waitFor(() =>
+        expect(storedHeldAnswers(instance.deps.kv)).toEqual([])
+      );
+    });
+  });
 
   it("keeps the first decision held for a cut-off turn when another tab decides after a reset", async () => {
     const name = crypto.randomUUID();
