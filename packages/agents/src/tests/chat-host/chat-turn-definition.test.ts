@@ -1757,6 +1757,140 @@ describe("chatTurnDefinition", () => {
     });
   });
 
+  it.each([
+    ["goes on when the hook says nothing", undefined, "completed"],
+    ["ends the turn when the hook says not to continue", false, "error"]
+  ] as const)(
+    "asks onRecovery before it tries again a model call that threw before it streamed: %s",
+    async (_what, proceed, status) => {
+      const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+      await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        const kept = new Map<string, unknown>();
+        const asked: Array<{ kind: string; parts: number }> = [];
+        let calls = 0;
+        const hooks = {
+          classifyError: () => "transient" as const,
+          onRecovery: (context: {
+            recoveryKind: string;
+            partialParts: unknown[];
+          }) => {
+            asked.push({
+              kind: context.recoveryKind,
+              parts: context.partialParts.length
+            });
+            return proceed === false ? { continue: false } : undefined;
+          }
+        };
+        // The provider's rate limit, thrown by the model call itself.
+        const first = await definitionOf(instance, {
+          respond: async () => {
+            calls++;
+            throw new Error("rate limited");
+          },
+          hooks
+        })({ trigger: "server" }, laterAttempt("run-t", 1, undefined, kept));
+        expect(first).toBeInstanceOf(TaskSettlement);
+        // Nothing was asked yet: the first attempt is not a recovery.
+        expect(asked).toEqual([]);
+        const second = await definitionOf(instance, {
+          respond: async () => {
+            calls++;
+            return new ReadableStream({
+              start(controller) {
+                controller.enqueue({ type: "start", messageId: "a1" });
+                controller.enqueue({ type: "text-start", id: "t1" });
+                controller.enqueue({
+                  type: "text-delta",
+                  id: "t1",
+                  delta: "Hi"
+                });
+                controller.enqueue({ type: "text-end", id: "t1" });
+                controller.enqueue({ type: "finish" });
+                controller.close();
+              }
+            });
+          },
+          hooks
+        })({ trigger: "server" }, laterAttempt("run-t", 2, undefined, kept));
+        // The app is asked first, told there is nothing of the reply yet.
+        expect(asked).toEqual([{ kind: "retry", parts: 0 }]);
+        expect(second).toMatchObject({ status });
+        // A hook that says no means the model is not asked again.
+        expect(calls).toBe(proceed === false ? 1 : 2);
+      });
+    }
+  );
+
+  it("leaves the reply a continuation extends as it is when its model call threw before it streamed", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Hi" }]
+      } as never);
+      // The reply the tool answer continues: an answered call, an approved
+      // call still to run, and reasoning last.
+      const parts = [
+        {
+          type: "tool-ask",
+          toolCallId: "c1",
+          state: "output-available",
+          input: {},
+          output: "yes"
+        },
+        {
+          type: "tool-run",
+          toolCallId: "c2",
+          state: "approval-responded",
+          input: {},
+          approval: { id: "ap-1", approved: true }
+        },
+        { type: "reasoning", text: "thinking", state: "done" }
+      ];
+      await session.appendMessage({
+        id: "a1",
+        role: "assistant",
+        parts
+      } as never);
+      const kept = new Map<string, unknown>();
+      const hooks = { classifyError: () => "transient" as const };
+      const input = { trigger: "tool-answer", replyId: "a1" };
+      const step = (attempt: number) =>
+        ({
+          ...laterAttempt("cont-t", attempt, undefined, kept),
+          // Past the coalesce window.
+          createdAt: Date.now() - 1_000
+        }) as never;
+      const first = await definitionOf(instance, {
+        respond: async () => {
+          throw new Error("rate limited");
+        },
+        hooks
+      })(input, step(1));
+      expect(first).toBeInstanceOf(TaskSettlement);
+      let seen: unknown;
+      await definitionOf(instance, {
+        respond: async () => {
+          // What the retry finds stored when it asks the model again.
+          seen = ((await session.getMessage("a1")) as { parts: unknown[] })
+            .parts;
+          return new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "finish" });
+              controller.close();
+            }
+          });
+        },
+        hooks
+      })(input, step(2));
+      expect(seen).toEqual(parts);
+    });
+  });
+
   it("numbers a recovery's attempt at the failure as the hook is then given it: 1 again after progress", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

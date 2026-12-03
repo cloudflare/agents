@@ -2201,11 +2201,11 @@ export function chatTurnDefinition(
       live?: boolean;
     }>(FAILED_CHECKPOINT);
     const endedItself = lastFailure?.live === true;
-    if (!earlier && lastFailure && endedItself) {
-      // Seen: an attempt after this one that dies is an interruption.
-      step.checkpoint.set(FAILED_CHECKPOINT, { ...lastFailure, live: false });
-    }
-    if (earlier || (step.attempt > 1 && !endedItself)) {
+    // Every recovery of a turn asks the app first, whatever path its
+    // failure took: an attempt that failed before it streamed and ended
+    // itself to be tried again is one too (the model call threw a
+    // provider's rate limit), as is one that died before it streamed.
+    if (earlier || step.attempt > 1 || endedItself) {
       // Chunks an earlier attempt streamed and recovery discarded are not
       // part of the reply.
       const stored = earlier
@@ -2243,20 +2243,30 @@ export function chatTurnDefinition(
       const baseMessage = base
         ? ((await session.getMessage(base.id)) as unknown as UIMessage | null)
         : null;
-      const built = await messageOf(
-        new ReadableStream({
-          start(controller) {
-            // An error the model sent is not part of the reply.
-            for (const chunk of stored) {
-              if (chunk.type !== "error") controller.enqueue(chunk);
-            }
-            controller.close();
-          }
-        }),
-        baseMessage && base
-          ? { ...baseMessage, parts: baseMessage.parts.slice(0, base.parts) }
-          : undefined
-      );
+      // An attempt that failed before it streamed, and ended itself to be
+      // tried again, left nothing of the reply: there is no partial, and
+      // the reply it continues (a tool answer's) is not touched: its
+      // calls are still to run.
+      const built =
+        !earlier && endedItself
+          ? undefined
+          : await messageOf(
+              new ReadableStream({
+                start(controller) {
+                  // An error the model sent is not part of the reply.
+                  for (const chunk of stored) {
+                    if (chunk.type !== "error") controller.enqueue(chunk);
+                  }
+                  controller.close();
+                }
+              }),
+              baseMessage && base
+                ? {
+                    ...baseMessage,
+                    parts: baseMessage.parts.slice(0, base.parts)
+                  }
+                : undefined
+            );
       // The partial is stored as a reply is: what the host keeps out of
       // the transcript stays out after a recovery too.
       const sanitized =
