@@ -269,28 +269,7 @@ export interface ChatOptions {
    * continue it, for a host that released its own words for that end.
    */
   readonly notContinuedMessage?: string;
-  /**
-   * @internal What the host knows of an earlier release of itself having
-   * run on this object since this version last did (a rollback, then this
-   * start). Read when a cut turn is recovered: the conversation may have
-   * gone on, on that release, past the turn's question.
-   */
-  readonly afterRollback?: {
-    /** Whether that release ran since. */
-    readonly ranSince: () => boolean;
-    /**
-     * Whether the message `id` is where a turn carried from that release
-     * stood (its question, or what the release had stored of its reply).
-     */
-    readonly carried: (id: string) => boolean;
-  };
 }
-
-/**
- * How many of the newest messages a recovered turn reads to see whether
- * the conversation went on past its question after a rollback.
- */
-const MOVED_ON_WALK = 100;
 
 /** Whether any tab is connected to the host. */
 
@@ -2524,74 +2503,6 @@ export function chatTurnDefinition(
             step.checkpoint.get<number>(DISCARDED_CHECKPOINT) ?? 0
           )
         : [];
-      // After a rollback the conversation may have gone on past this
-      // turn's question: the earlier release, which does not know the
-      // turn, stored the user's next question under the same one, and the
-      // host has carried that exchange. The turn is then not taken up
-      // again: its reply would start a branch beside that exchange and
-      // take it out of the transcript. It ends as interrupted and not
-      // continued, before anything of it is stored; the later exchange
-      // stands. What the app itself stored after the question during its
-      // turn is not such an exchange.
-      // An exchange counts when the release answered a later question
-      // (a reply stands after it) or the host carried its turn; a note the
-      // app itself stored after the question, in whatever role, does not.
-      const rollback = host.options?.afterRollback;
-      if (
-        rollback?.ranSince() === true &&
-        run.trigger === "submit-message" &&
-        run.questionId !== undefined
-      ) {
-        const reply = (
-          stored.find((chunk) => chunk.type === "start") as
-            | { messageId?: string }
-            | undefined
-        )?.messageId;
-        // Newest first, only as far as the question (or the reply, when it
-        // was stored): what follows the question is a few messages at most.
-        let movedOn = false;
-        let answered = false;
-        let walked = 0;
-        for await (const message of session.history({ newestFirst: true })) {
-          if (message.id === run.questionId) break;
-          // Far enough. The walk does not go to the root, and it has not
-          // reached the question: this much stored after a cut turn's
-          // question, on an object the release ran on since, is taken as
-          // the conversation having gone on. Not taking the turn up loses
-          // a reply that was never stored; taking it up could take stored
-          // messages out of the transcript.
-          if (++walked > MOVED_ON_WALK) {
-            movedOn = true;
-            break;
-          }
-          if (message.id === reply) {
-            movedOn = false;
-            break;
-          }
-          if (rollback.carried(message.id)) movedOn = true;
-          // Newest first: a reply seen before a question is that
-          // question's answer.
-          if (message.role === "assistant") answered = true;
-          else if (message.role === "user" && answered) movedOn = true;
-        }
-        if (movedOn) {
-          const writer = await deps.streams.open(streamId, { tag: requestId });
-          writer.error("interrupted");
-          publish("chat:recovery:skipped", {
-            incidentId: requestId,
-            requestId,
-            reason: "moved_on"
-          });
-          return report({
-            requestId,
-            status: "error",
-            error:
-              host.options?.notContinuedMessage ??
-              "The turn was interrupted and not continued.",
-            gaveUp: true
-          });
-        }
-      }
       const streamedCount =
         (step.checkpoint.get<number>(DISCARDED_CHECKPOINT) ?? 0) +
         stored.length;
