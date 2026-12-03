@@ -711,6 +711,20 @@ function carriedMetadata(
   return {};
 }
 
+/**
+ * The AI SDK's error for a model response that made no tool call although
+ * the step's tool choice required one. Told by its name: not every 7.x
+ * release has the class.
+ */
+function answeredWithoutRequiredCall(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { name, toolChoice } = error as {
+    name?: unknown;
+    toolChoice?: { type?: unknown };
+  };
+  return name === "AI_ToolChoiceViolationError" && toolChoice?.type !== "none";
+}
+
 /** An operation's run id: unique per session and operation id. */
 function runIdOf(session: ThinkSessionId, operationId: string): string {
   return JSON.stringify([session, operationId]);
@@ -4313,9 +4327,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           }
           if (signal.aborted) return;
           const stalled = stall.signal.aborted;
-          const failure = stalled
+          const thrown = stalled
             ? stall.signal.reason
             : (model.error() ?? inBand);
+          // A reply without the tool call its tool choice asked for is the
+          // model's reply all the same, as it was before the AI SDK began
+          // to refuse it (newer 7.x releases throw at the step's end): it
+          // is kept, and the turn's own rules judge it.
+          const failure =
+            !stalled && answeredWithoutRequiredCall(thrown)
+              ? undefined
+              : thrown;
           if (failure === undefined || stalled) {
             this.#failedWith.delete(turn.run.id);
             if (turn.run.checkpoint.get(FAILED_WITH_KEY) != null) {

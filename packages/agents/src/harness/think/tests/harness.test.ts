@@ -681,6 +681,19 @@ describe("ThinkHarness turns", () => {
     expect(text(await stub.prompt("after"))).toBe("echo: after");
   });
 
+  it("keeps a reply that made no tool call although the tool choice required one", async () => {
+    // Newer AI SDK 7 releases throw for it at the step's end; older ones
+    // let the reply stand. It stands on both.
+    const stub = fresh();
+    const answered = await stub.prompt("answer without the call");
+    expect(answered.status).toBe("done");
+    expect(text(answered)).toBe("a plain answer");
+    expect((await stub.messages()).slice(-2)).toEqual([
+      "user: answer without the call",
+      "assistant: a plain answer"
+    ]);
+  });
+
   it("ends a model call at an in-band error even when the provider leaves its stream open", async () => {
     const stub = fresh();
     const failed = await stub.prompt("fail and stay open");

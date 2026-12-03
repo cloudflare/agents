@@ -1299,6 +1299,26 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             }
           }
         });
+      } else if (text === "answer without the call") {
+        // What newer AI SDK 7 releases throw at the end of a step whose
+        // tool choice required a call the model did not make.
+        parts = [
+          ...textReply("a plain answer").filter(
+            (part) => part.type !== "finish"
+          ),
+          {
+            type: "error",
+            error: Object.assign(
+              new Error(
+                "Model response did not contain a tool call even though tool choice was required."
+              ),
+              {
+                name: "AI_ToolChoiceViolationError",
+                toolChoice: { type: "required" }
+              }
+            )
+          }
+        ];
       } else if (text === "fail") {
         parts = [
           { type: "stream-start", warnings: [] },
