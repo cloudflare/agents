@@ -5,6 +5,7 @@
 // call in the room's recorded state. It never orders them by time. `finish`
 // then waits until nothing changes.
 
+import { violations } from "./invariants";
 import {
   CLIENT_TOOLS,
   MT,
@@ -365,6 +366,110 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     await untilEvent(cls, room, "chat:recovery:detected");
     tab.send(toolResult(input.toolCallId, "getUserLocation"));
     return finish(cls, room, [tab], { reqId: id.slice(0, 14) });
+  },
+  // A tab's answer to a client tool call arrives after the stalled reply
+  // that asked for it was cut and before it is tried again: no attempt is
+  // running then. The answer is stored, the reply continues once from it,
+  // and the chat comes to rest. (Lost, the chat waited for good.)
+  //
+  // That window is some tens of milliseconds wide, so the answer is aimed
+  // at it: sent a set time after the call reached the tab, around the
+  // moment the stall is called (the call reaches the tab a few hundred
+  // milliseconds after the model's last chunk). Several rooms, each a
+  // little later, so some land inside; every room must hold wherever its
+  // answer landed. The result records where each landed.
+  async stallAnswerBetweenCutAndRetry(cls: Cls) {
+    const STALL_MS = 3000;
+    const checks: string[] = [];
+    const landed: Array<{
+      sentAfterMs: number;
+      afterTheCutMs: number | null;
+    }> = [];
+    // The run whose frames and transcript are kept: the first room that
+    // broke a rule, else the last room.
+    let kept: Run | undefined;
+    let keptBroke = false;
+    for (const offset of [-380, -320, -260, -200, -140, -80, -20, 40]) {
+      const { room, tab } = await setup(cls, {
+        stallMs: STALL_MS,
+        script: [
+          {
+            kind: "tool",
+            name: "getUserLocation",
+            textBefore: 2,
+            stallAfterTool: true
+          },
+          TEXT(8)
+        ]
+      });
+      tab.request(rid("req"), [user("where am I")], {
+        clientTools: CLIENT_TOOLS
+      });
+      const input = await waitToolInput(tab, "getUserLocation");
+      await sleep(STALL_MS + offset);
+      tab.send(toolResult(input.toolCallId, "getUserLocation"));
+      const run = await finish(cls, room, [tab]);
+      const at = (type: string) =>
+        run.state.events.find((e) => e.type === type)?.at ?? null;
+      const cutAt = at("chat:recovery:scheduled");
+      const answerAt = at("tool:result");
+      landed.push({
+        sentAfterMs: STALL_MS + offset,
+        afterTheCutMs:
+          cutAt === null || answerAt === null ? null : answerAt - cutAt
+      });
+      const before = checks.length;
+      const say = (what: string) =>
+        checks.push(
+          `answer sent ${STALL_MS + offset} ms after the call: ${what}`
+        );
+      for (const broken of violations(run)) say(broken);
+      const parts = run.state.messages
+        .filter((m) => m.role === "assistant")
+        .flatMap((m) => m.parts as Array<Record<string, unknown>>);
+      const call = parts.find((part) => part.toolCallId === input.toolCallId);
+      if (
+        call?.state !== "output-available" ||
+        JSON.stringify(call.output) !== JSON.stringify({ city: "Lisbon" })
+      ) {
+        say(
+          `the tab's answer is not stored: the call is ${String(call?.state)} with ${JSON.stringify(call?.output)}`
+        );
+      }
+      // The model is asked twice: the reply that stalled, and one call that
+      // reads the answer.
+      const modelCalls = run.state.calls.filter(
+        (c) => c.step !== undefined
+      ).length;
+      if (modelCalls !== 2) say(`the model was asked ${modelCalls} times`);
+      // Text the model wrote after the call: the two words before it do
+      // not count.
+      const after = call ? parts.slice(parts.indexOf(call) + 1) : [];
+      if (!after.some((part) => part.type === "text" && part.text)) {
+        say("the reply has no text after the tool's answer");
+      }
+      const broke = checks.length > before;
+      if (!keptBroke) {
+        kept = run;
+        keptBroke = broke;
+      }
+    }
+    if (!kept) throw new Error("no room ran");
+    // The aim is only an aim: a night where no answer arrived soon after
+    // the cut proved nothing about the window, and says so.
+    if (
+      !landed.some(
+        (room) =>
+          room.afterTheCutMs !== null &&
+          room.afterTheCutMs >= 0 &&
+          room.afterTheCutMs <= 300
+      )
+    ) {
+      checks.push(
+        `no answer landed within 300 ms after the cut: ${JSON.stringify(landed)}`
+      );
+    }
+    return { ...kept, extra: { landed }, checks };
   },
   async stallPendingClientUnanswered(cls: Cls) {
     const { room, tab } = await setup(cls, {
