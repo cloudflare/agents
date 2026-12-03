@@ -600,6 +600,26 @@ describe("ThinkHarness turns", () => {
     });
   });
 
+  it("ends a stopped turn whose model ignores its abort signal, and cancels the model's stream", async () => {
+    // The turn does not wait for a provider that takes no notice of the
+    // stop: it ends aborted, keeps what was streamed, and the provider's
+    // stream is cancelled so nothing is left reading it.
+    const stub = fresh();
+    await stub.submit("ignore the stop", { operationId: "ignored" });
+    await vi.waitFor(async () =>
+      expect(await stub.ignoresStopState()).toBe("started")
+    );
+    await stub.abort("ignored");
+    expect(JSON.parse(await stub.inspectRecord("ignored"))).toMatchObject({
+      reason: "aborted"
+    });
+    await vi.waitFor(async () =>
+      expect(await stub.ignoresStopState()).toBe("cancelled")
+    );
+    // The lane is free: the next operation is answered.
+    expect(text(await stub.prompt("after"))).toBe("echo: after");
+  });
+
   it("stops the provider's call of a model named by its id", async () => {
     // A model given as an id is resolved by the app's default provider (or
     // the gateway): its call is stopped at the turn's stop like any other.

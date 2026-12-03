@@ -825,14 +825,75 @@ function stoppedBy<Model>(given: Model, signal: AbortSignal): Model {
       const call = value as (options: Record<string, unknown>) => unknown;
       return (options: Record<string, unknown>) => {
         const given = options.abortSignal;
-        return call.call(target, {
+        const made = call.call(target, {
           ...options,
           abortSignal:
             given instanceof AbortSignal
               ? AbortSignal.any([given, signal])
               : signal
         });
+        // A stream the provider keeps open after the stop (one that takes
+        // no notice of its signal) is cancelled here: nobody reads it.
+        return property === "doStream"
+          ? Promise.resolve(made).then((result) =>
+              result !== null &&
+              typeof result === "object" &&
+              (result as { stream?: unknown }).stream instanceof ReadableStream
+                ? {
+                    ...result,
+                    stream: cancelledAt(
+                      (result as { stream: ReadableStream<unknown> }).stream,
+                      signal
+                    )
+                  }
+                : result
+            )
+          : made;
       };
+    }
+  });
+}
+
+/**
+ * `source`, read through a reader held here: when `signal` aborts the
+ * source is cancelled and the stream handed out ends, whether or not the
+ * source noticed the abort itself.
+ */
+function cancelledAt<T>(
+  source: ReadableStream<T>,
+  signal: AbortSignal
+): ReadableStream<T> {
+  const reader = source.getReader();
+  let stop: () => void = () => {};
+  return new ReadableStream<T>({
+    start(controller) {
+      stop = () => {
+        void reader.cancel(signal.reason).catch(() => {});
+        try {
+          controller.close();
+        } catch {
+          // Already closed or errored.
+        }
+      };
+      if (signal.aborted) stop();
+      else signal.addEventListener("abort", stop, { once: true });
+    },
+    async pull(controller) {
+      try {
+        const next = await reader.read();
+        if (next.done) {
+          signal.removeEventListener("abort", stop);
+          controller.close();
+        } else controller.enqueue(next.value);
+      } catch (error) {
+        signal.removeEventListener("abort", stop);
+        // After the stop the stream has ended already.
+        if (!signal.aborted) controller.error(error);
+      }
+    },
+    cancel(reason) {
+      signal.removeEventListener("abort", stop);
+      return reader.cancel(reason);
     }
   });
 }
