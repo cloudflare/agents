@@ -33,3 +33,4 @@ Think.
 - A chat request delivered a second time under the same request id while its reply still streams no longer starts a second reply. One delivered after the reply ended is answered again, as before.
 - When recovery gives a reply up, `onChatError` and `onChatResponse` are called, with the provider's last error or, when no model call failed, the configured `terminalMessage`. Before, neither was called.
 - With `conversation: "self"`, a messenger reply posted after a restart (a recovered reply) whose post the platform fails is still not sent again, but the thread now gets the messenger's error text once instead of nothing.
+- A restart of the agent in the middle of a `ThinkWorkflow` `step.prompt()` turn no longer leaves the workflow waiting: the turn finishes after the restart and the workflow is told. A workflow 0.24.0 already left waiting this way is not repaired by the upgrade.
