@@ -75,7 +75,8 @@ import {
   registerMessengerReplySink,
   releasedSnapshot,
   sendMessengerReply,
-  type RecordReplyStage
+  type RecordReplyStage,
+  postApology
 } from "../messengers/reply-task";
 import {
   messengerContextFromEvent,
@@ -723,9 +724,11 @@ export function messengerChannels(options: {
       }
       if (mode === "apologize") {
         // As Think posts it: plain text.
-        await thread.post(
+        await postApology(
+          thread,
           definition.delivery?.interruptedResponseText ??
-            INTERRUPTED_MESSENGER_RESPONSE
+            INTERRUPTED_MESSENGER_RESPONSE,
+          definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE
         );
         record("completed");
       }
