@@ -272,7 +272,9 @@ describe("the storage shape helper", () => {
       });
       const sql = state.storage.sql;
       const audited = () =>
-        sql.exec<{ id: string }>("SELECT id FROM seeded_audit").toArray();
+        sql
+          .exec<{ id: string }>("SELECT id FROM seeded_audit ORDER BY id")
+          .toArray();
       const afterTheReplay = audited();
       const triggers = sql
         .exec<{ name: string }>(
