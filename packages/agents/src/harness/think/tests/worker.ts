@@ -2252,6 +2252,14 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return this.harness.session(session).inspect(operationId);
   }
 
+  isClientCall(toolCallId: string): Promise<boolean | undefined> {
+    return this.harness.isClientCall("", toolCallId);
+  }
+
+  forgetSettled(): void {
+    this.harness.forgetSettled("");
+  }
+
   /** An operation's status, by its id. */
   statusOf(operationId: string) {
     return this.harness.session().inspect(operationId);

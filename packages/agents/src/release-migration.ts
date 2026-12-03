@@ -1,3 +1,5 @@
+import { storedAsFacet } from "./dynamic-agents/facet-flag";
+
 /**
  * The one migration of the storage a previous release left (agents 0.34,
  * with ai-chat 0.12 and think 0.24 on it): the steps that reshape its
@@ -41,4 +43,32 @@ export function migrateReleaseStorage(
       }
     }
   });
+}
+
+/**
+ * Whether a facet (a sub-agent) drops a table of the release in its
+ * migration, as a root does. Measured on a deployment: 40 trees of three
+ * sibling sub-agents each, dropping and rebuilding release tables inside
+ * the migration's transaction at their first start, all started. A facet
+ * reshapes only there, never at a later start.
+ */
+const FACET_DROPS_RELEASE_TABLES = true;
+
+/**
+ * Remove a table of the release once a step has moved its rows: dropped,
+ * or only emptied in a facet when {@link FACET_DROPS_RELEASE_TABLES} is
+ * off.
+ *
+ * @param storage - What the step was given.
+ * @param table - The release's table: a name the step wrote, not input.
+ */
+export function removeReleaseTable(
+  storage: { readonly sql: SqlStorage; readonly kv: SyncKvStorage },
+  table: string
+): void {
+  if (FACET_DROPS_RELEASE_TABLES || !storedAsFacet(storage.kv)) {
+    storage.sql.exec(`DROP TABLE ${table}`);
+    return;
+  }
+  storage.sql.exec(`DELETE FROM ${table}`);
 }

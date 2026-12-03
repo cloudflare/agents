@@ -21,3 +21,4 @@ Experimental harnesses and Channels.
 - `ThinkHarness` takes two of Think's defaults: `recovery.stallTimeoutMs` is `0` (off; it was 120000), and without a `classifyError` hook a 429, a 408, a 5xx or an "overloaded" error from the provider is tried again within the recovery budget. Set `recovery.stallTimeoutMs` to turn the stall timeout on, and return `fail` from `classifyError` to end the turn on such an error.
 - `ThinkHarness`: of two new messages sent under one id in one call, the first is kept.
 - `ThinkHarness` ends the turn at a reply whose tool call the model began and did not finish.
+- `ThinkChat` serves a `ThinkHarness` app's tabs through the chat module that serves Think and AIChatAgent: a failed request ends with the error's text, a tab that was away is told how its request ended, a tab that reconnects after a restart is replayed what the reply stored, another tab gets one clear, and a tab's request is no longer an operation once it has ended.

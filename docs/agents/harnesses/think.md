@@ -252,6 +252,13 @@ lifecycle = Lifecycle.install(this)
 
 It handles chat requests (`submit-message` and `regenerate-message`), cancel, clear, client tool results, approvals, and stream resume after a reconnect or an eviction.
 
+The tabs are served by the same chat module that serves `Think` and `AIChatAgent`, so they behave the same way:
+
+- A request that fails ends with `error: true` and the error's text.
+- A tab that was away when its request ended is told how it ended when it comes back.
+- A tab that reconnects during a reply, also after the Durable Object restarted, is replayed what the reply had stored and then follows it live.
+- A tab's request is not an operation once it has ended: `session.wait(requestId)` answers `not_found`. Start the turn with `session.submit()` when you need to inspect it afterwards.
+
 In a sub-agent, `ThinkChat` serves the tabs connected to that sub-agent through its parent: their frames reach them, and their requests run on the sub-agent's own sessions.
 
 ## Compared with Think
