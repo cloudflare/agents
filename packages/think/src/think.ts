@@ -1976,8 +1976,10 @@ export class Think<
                   parts: []
                 },
                 requestId: end.operationId,
-                // As `beforeTurn` saw it, if the turn got that far.
-                continuation: continued ?? false,
+                // As `beforeTurn` saw it, if the turn got that far: from
+                // this isolate, or from the turn's stored result when the
+                // hook is called again after a reset.
+                continuation: continued ?? end.continuation ?? false,
                 status:
                   end.status === "done"
                     ? "completed"

@@ -1076,7 +1076,7 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
   /** Whether any kept reply run's row still holds `text`. */
   async replyRowsHoldForTest(text: string): Promise<boolean> {
     const rows = this.sql<Record<string, unknown>>`
-      SELECT * FROM cf_agents_task_runs
+      SELECT * FROM cf_agents_task_runs_2
       WHERE definition = '__cf_delivery:messenger-reply'
     `;
     if (rows.length === 0) throw new Error("no reply run kept");
@@ -1086,7 +1086,7 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
   /** Whether any delivery run kept (if any is) holds `text`. */
   async deliveryRowsHoldForTest(text: string): Promise<boolean> {
     const rows = this.sql<Record<string, unknown>>`
-      SELECT * FROM cf_agents_task_runs WHERE definition LIKE '__cf_delivery:%'
+      SELECT * FROM cf_agents_task_runs_2 WHERE definition LIKE '__cf_delivery:%'
     `;
     return JSON.stringify(rows).includes(text);
   }
@@ -1095,7 +1095,7 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
   async openReplyRunsForTest(): Promise<number> {
     return (
       this.sql<{ n: number }>`
-        SELECT COUNT(*) AS n FROM cf_agents_task_runs
+        SELECT COUNT(*) AS n FROM cf_agents_task_runs_2
         WHERE (
           definition IN (
             '__cf_internal_messenger_reply', '__cf_delivery:messenger-reply',
@@ -1165,7 +1165,7 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     await this.tasks.get(runId);
     const now = Date.now();
     this.sql`
-      INSERT INTO cf_agents_task_runs
+      INSERT INTO cf_agents_task_runs_2
         (run_id, definition, input, status, metadata, idempotency_key,
          retain, attempt, next_at, cancel_requested, created_at, updated_at,
          checkpoint)
