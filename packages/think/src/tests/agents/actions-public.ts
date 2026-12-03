@@ -31,6 +31,7 @@ const SWEEP_KEY = "test:sweep-settled";
 const GRANT_CONTEXT_KEY = "test:grant-context";
 const MODEL_FAILS_KEY = "test:model-fails";
 const MODEL_HOLD_KEY = "test:model-hold";
+const GIVE_UP_KEY = "test:give-up";
 
 function finish(controller: ReadableStreamDefaultController, reason: string) {
   controller.enqueue({
@@ -48,6 +49,10 @@ function finish(controller: ReadableStreamDefaultController, reason: string) {
 /** Model calls to fail with a lost connection, and the calls made. */
 let lostConnections = 0;
 let providerUnavailable = 0;
+/** The message of the provider's 503. */
+let providerMessage = "Service Unavailable";
+/** Model calls that answer with a stream that never says anything. */
+let silentCalls = 0;
 let breaksMidway = 0;
 let breaksByThrowing = false;
 /** The error object the model last threw for a 503 (this isolate). */
@@ -71,11 +76,15 @@ function actionModel(): LanguageModel {
       }
       if (providerUnavailable > 0) {
         providerUnavailable--;
-        lastProviderError = Object.assign(new Error("Service Unavailable"), {
+        lastProviderError = Object.assign(new Error(providerMessage), {
           name: "AI_APICallError",
           statusCode: 503
         });
         return Promise.reject(lastProviderError);
+      }
+      if (silentCalls > 0) {
+        silentCalls--;
+        return Promise.resolve({ stream: new ReadableStream({}) });
       }
       const last = options.prompt[options.prompt.length - 1];
       const prompt = JSON.stringify(options.prompt);
@@ -440,6 +449,89 @@ export class ThinkActionsAgent extends Think {
       : error;
   }
 
+  #chatResponses: { status: string; error?: string }[] = [];
+
+  override onChatResponse(result: { status: string; error?: string }): void {
+    this.#chatResponses.push({
+      status: result.status,
+      ...(result.error !== undefined && { error: result.error })
+    });
+  }
+
+  /** What `onChatResponse` was called with, in this isolate. */
+  chatResponsesForTest(): { status: string; error?: string }[] {
+    return this.#chatResponses;
+  }
+
+  /**
+   * From now on, a reply is given up after `maxAttempts` attempts, and its
+   * tab is told `terminalMessage`.
+   */
+  giveUpAfterForTest(maxAttempts: number, terminalMessage: string): void {
+    this.chatRecovery = { maxAttempts, terminalMessage };
+  }
+
+  /**
+   * As `giveUpAfterForTest` with errors classified `transient`, kept for
+   * the objects that start after this one; and the object is reset ONCE at
+   * the moment a reply is given up (inside `onExhausted`), so the give-up
+   * is made again by an object that saw no model call.
+   */
+  giveUpAcrossAResetForTest(maxAttempts: number, terminalMessage: string) {
+    this.ctx.storage.kv.put(GIVE_UP_KEY, {
+      maxAttempts,
+      terminalMessage,
+      resetOwed: true
+    });
+    this.#restoreGiveUpForTest();
+  }
+
+  /** The stored give-up settings, applied to this object. */
+  #restoreGiveUpForTest(): boolean {
+    const kept = this.ctx.storage.kv.get<{
+      maxAttempts: number;
+      terminalMessage: string;
+      resetOwed: boolean;
+    }>(GIVE_UP_KEY);
+    if (!kept) return false;
+    this.classifyChatError = () => "transient";
+    this.chatRecovery = {
+      maxAttempts: kept.maxAttempts,
+      terminalMessage: kept.terminalMessage,
+      onExhausted: async () => {
+        const now = this.ctx.storage.kv.get<typeof kept>(GIVE_UP_KEY);
+        if (!now?.resetOwed) return;
+        // Stored first, so the reset happens once.
+        this.ctx.storage.kv.put(GIVE_UP_KEY, { ...now, resetOwed: false });
+        await this.ctx.storage.sync();
+        this.ctx.abort("test: reset at the give-up");
+      }
+    };
+    return true;
+  }
+
+  /** Whether this object started with stored give-up settings. */
+  readonly #gaveUpSettings = this.#restoreGiveUpForTest();
+
+  /** Whether the reset at the give-up has happened. */
+  resetAtGiveUpDoneForTest(): boolean {
+    return (
+      this.#gaveUpSettings &&
+      this.ctx.storage.kv.get<{ resetOwed: boolean }>(GIVE_UP_KEY)
+        ?.resetOwed === false
+    );
+  }
+
+  /**
+   * The next `count` model calls say nothing, and a call that says nothing
+   * for `stallMs` is a stall. The time is the subject: a stall is a model
+   * call that stays silent that long.
+   */
+  staySilentForTest(count: number, stallMs: number): void {
+    silentCalls = count;
+    this.chatStreamStallTimeoutMs = stallMs;
+  }
+
   /** From now on, `onChatError` returns the error in the app's words. */
   rewordErrorsForTest(): void {
     this.ctx.storage.kv.put("test:reword-errors", true);
@@ -736,6 +828,42 @@ export class ThinkActionsAgent extends Think {
     await this.waitForSubmission(submissionId);
   }
 
+  /** A question as a submission, not waited for: its id. */
+  async submitForTest(text: string): Promise<string> {
+    const { submissionId } = await this.submitMessages([
+      { id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text }] }
+    ]);
+    return submissionId;
+  }
+
+  /** A submission's status and the error it reports. */
+  async submissionForTest(
+    submissionId: string
+  ): Promise<{ status?: string; error?: string }> {
+    const found = await this.inspectSubmission(submissionId);
+    return { status: found?.status, error: found?.error };
+  }
+
+  /**
+   * How old a running submission may be and still be recovered after a
+   * reset, for every agent of this class until set back (the class's own
+   * setting, which outlives a reset).
+   */
+  submissionsGoStaleAfterForTest(ms: number): number {
+    const before = ThinkActionsAgent.submissionRecoveryStaleMs;
+    ThinkActionsAgent.submissionRecoveryStaleMs = ms;
+    return before;
+  }
+
+  /** A question as a submission, run to its end: the error it reports. */
+  async submissionErrorForTest(text: string): Promise<string | undefined> {
+    const { submissionId } = await this.submitMessages([
+      { id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text }] }
+    ]);
+    await this.waitForSubmission(submissionId);
+    return (await this.inspectSubmission(submissionId))?.error;
+  }
+
   /** From now on, each turn asks for telemetry under that spelling. */
   async askForTelemetryForTest(
     spelling: "telemetry" | "experimental_telemetry"
@@ -807,8 +935,41 @@ export class ThinkActionsAgent extends Think {
   }
 
   /** The next `count` model calls get the provider's 503. */
-  failWithProvider503ForTest(count: number): void {
+  failWithProvider503ForTest(
+    count: number,
+    message = "Service Unavailable"
+  ): void {
     providerUnavailable = count;
+    providerMessage = message;
+  }
+
+  /** A question through `chat()`: what its `onError` was told, if called. */
+  async chatErrorTextForTest(text: string | null): Promise<string | undefined> {
+    let told: string | undefined;
+    // No text: a new reply over the history as it stands.
+    await this.chat(text ?? [], {
+      onStart() {},
+      onEvent() {},
+      onDone() {},
+      onError(error) {
+        told = error;
+      }
+    });
+    return told;
+  }
+
+  /** A question through `saveMessages`: what the call returns. */
+  async saveResultForTest(
+    text: string
+  ): Promise<{ status: string; error?: string }> {
+    const result = await this.saveMessages([
+      { id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text }] }
+    ]);
+    return {
+      status: result.status,
+      ...("error" in result &&
+        typeof result.error === "string" && { error: result.error })
+    };
   }
 
   /** How many assistant messages the conversation holds. */

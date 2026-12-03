@@ -86,7 +86,7 @@ import {
 import type { ChatLane } from "../../chat/chat-functions";
 import { frameText } from "../../chat/chat-frames";
 import { reconcileMessages } from "../../chat/message-reconciler";
-import { TURN_NOT_CONTINUED } from "./not-continued";
+import { GAVE_UP_TEXT_MAX, TURN_NOT_CONTINUED } from "./not-continued";
 import { keepStoredReplies } from "../../chat/stored-replies";
 import { sendIfOpen } from "../../chat/connection";
 import { CHAT_MESSAGE_TYPES } from "../../chat/protocol";
@@ -307,6 +307,12 @@ const CHAT_BASE_CHECKPOINT = "chat:base";
  * turn that brought a body of its own ("continue the last turn").
  */
 const PINNED_CONTEXT_KEY = "think:pinned-context";
+/**
+ * A run's checkpoint for what its last model call failed with, as text:
+ * what a turn given up after a restart says, when the failure itself is no
+ * longer in memory.
+ */
+const FAILED_WITH_KEY = "think:failed-with";
 /** The turn definition's count of stream chunks recovery discarded. */
 const CHAT_DISCARDED_CHECKPOINT = "chat:discarded";
 const DEFAULT_MAX_STEPS = 10;
@@ -618,6 +624,8 @@ type OperationOutcome =
       readonly reason: string;
       readonly messageId?: string;
       readonly continuation?: true;
+      /** See `ThinkOperationResult.gaveUpWith`. */
+      readonly gaveUpWith?: string;
     };
 
 /**
@@ -2316,6 +2324,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    */
   readonly #cut = new Set<string>();
 
+  /**
+   * By run: what the operation's last model call failed with in this
+   * isolate, while its turn is still to end. A turn that is then given up
+   * carries that failure beside its reason. A call that stalled, or one
+   * that finished, has no such failure.
+   */
+  readonly #failedWith = new Map<string, unknown>();
+
   /** What each run names, once read (a read of the run's input each). */
   readonly #operations = new Map<string, [ThinkSessionId, string]>();
 
@@ -3148,6 +3164,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
         if (result instanceof TaskSettlement) return result;
         const ended = await this.#outcome(run, session, result, live);
+        // The turn has ended: the failure kept for a give-up goes.
+        this.#forgetFailure(run);
         // Whether the turn continued a reply goes with its result, so a
         // report made again after a reset still says so.
         const outcome: OperationOutcome = live.continued
@@ -3172,6 +3190,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       if (endsAttempt(error, run)) throw error;
       console.error(`ThinkHarness operation ${operationId} failed`, error);
       const ended = await this.#giveUp(run, session, errorText(error), live);
+      this.#forgetFailure(run);
       // A failure before the turn started (building the session's tools
       // and prompt, say) framed nothing: the tab that asked is told.
       if (!turned) this.#endUnrunChatTurn(run.id, ended);
@@ -3310,6 +3329,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
       }
       if (streams.getStream(streamId)) streams.deleteUnchecked(streamId);
+      // What the turn's last model call failed with: the failure itself
+      // while this isolate has it, its text after a restart. With neither
+      // (the last call stalled, or none was made), the sentence the
+      // definition ended the turn with, which is the one a tab is shown.
+      const failedWith = this.#failedWith.get(run.id);
+      const gaveUpWith =
+        (failedWith !== undefined
+          ? boundedFailure(failedWith)
+          : (run.checkpoint.get<string | null>(FAILED_WITH_KEY) ??
+            undefined)) ?? result.error;
       return {
         status: "unanswered",
         // A turn the app declined to continue says so; one recovery gave
@@ -3322,10 +3351,24 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               ? // The failure the run saw, as the tab's request reports it.
                 failureReason(result.error)
               : "interrupted",
+        // What recovery gave the turn up over, beside the reason.
+        ...(!live.abandoned &&
+          !live.declined &&
+          !live.declinedLive &&
+          result.error !== TURN_NOT_CONTINUED &&
+          gaveUpWith !== undefined && { gaveUpWith }),
         ...(stored && { messageId: stored.id })
       };
     }
     return this.#giveUp(run, session, result.error ?? result.status, live);
+  }
+
+  /** Drop what a run kept of its last failed model call. */
+  #forgetFailure(run: TaskStep): void {
+    this.#failedWith.delete(run.id);
+    if (run.checkpoint.get(FAILED_WITH_KEY) != null) {
+      run.checkpoint.set(FAILED_WITH_KEY, null);
+    }
   }
 
   /**
@@ -4224,6 +4267,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           const failure = stalled
             ? stall.signal.reason
             : (model.error() ?? inBand);
+          if (failure === undefined || stalled) {
+            this.#failedWith.delete(turn.run.id);
+            if (turn.run.checkpoint.get(FAILED_WITH_KEY) != null) {
+              turn.run.checkpoint.set(FAILED_WITH_KEY, null);
+            }
+          } else {
+            this.#failedWith.set(turn.run.id, failure);
+            turn.run.checkpoint.set(FAILED_WITH_KEY, boundedFailure(failure));
+          }
           if (failure !== undefined) {
             // What the failed call streamed is part of the reply kept.
             const streamed = await continued(reply, chunks);
@@ -5988,6 +6040,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     this.#cutoffs.delete(record.runId);
     // A cut call whose next attempt never came (the turn ended instead).
     this.#cut.delete(operationId);
+    this.#failedWith.delete(record.runId);
     const result = this.#result(record);
     let message: UIMessage | undefined;
     if (record.status === "completed") {
@@ -6134,6 +6187,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             }
           : {
               ...unanswered(outcome.reason),
+              ...(outcome.gaveUpWith !== undefined && {
+                gaveUpWith: outcome.gaveUpWith
+              }),
               // The partial it kept, as the type says: what it wrote.
               ...(outcome.messageId !== undefined && {
                 messageId: outcome.messageId
@@ -7116,6 +7172,11 @@ const OWN_REASONS: ReadonlySet<string> = new Set([
   "interrupted",
   TURN_NOT_CONTINUED
 ]);
+
+/** A model call's failure as the text kept for a turn that is given up. */
+function boundedFailure(failure: unknown): string {
+  return errorText(failure).slice(0, GAVE_UP_TEXT_MAX);
+}
 
 /**
  * A failure's message as an operation's reason. A reason is also how a

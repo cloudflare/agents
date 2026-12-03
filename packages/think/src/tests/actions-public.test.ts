@@ -1637,3 +1637,218 @@ describe("Think: the telemetry a turn asks for in beforeTurn", () => {
     }
   );
 });
+
+describe("Think: what the app's hooks are told when a reply is given up", () => {
+  const SORRY = "Sorry, try again later.";
+
+  async function givingUpAfterTwo() {
+    const think = await getAgentByName(
+      env.ThinkActionsAgent,
+      `give-up-${crypto.randomUUID()}`
+    );
+    await think.classifyErrorsAsForTest("transient");
+    await think.giveUpAfterForTest(2, SORRY);
+    return think;
+  }
+
+  // think@0.24.0 gave a reply up out of band: the tab got the configured
+  // `terminalMessage`, `onExhausted` the reason, and neither hook below was
+  // called. Here both are, as for any failed turn, and what they are told
+  // is what went wrong, never the harness's own word for it.
+  it("says the provider's error, as the object it threw, when every attempt failed with it", async () => {
+    const think = await givingUpAfterTwo();
+    await think.failWithProvider503ForTest(50);
+    await think.saveForTest("just talk");
+    await think.failWithProvider503ForTest(0);
+
+    expect(await think.chatErrorsForTest()).toEqual([
+      // The status is on the object the provider's client threw: the
+      // hook was handed that object, not an error made from its text.
+      expect.objectContaining({ error: "Service Unavailable", statusCode: 503 })
+    ]);
+    expect(await think.chatResponsesForTest()).toEqual([
+      { status: "error", error: "Service Unavailable" }
+    ]);
+  });
+
+  it("says the provider's error when the object that gives the reply up is not the one that saw the calls fail", async () => {
+    const name = `give-up-${crypto.randomUUID()}`;
+    const think = await getAgentByName(env.ThinkActionsAgent, name);
+    // The object is reset once, inside `onExhausted`: the give-up is made
+    // again by an object that made no model call. Its settings are stored,
+    // so that object has them from its start.
+    await think.giveUpAcrossAResetForTest(2, SORRY);
+    await think.failWithProvider503ForTest(50);
+    onTestFinished(async () => {
+      const again = await getAgentByName(env.ThinkActionsAgent, name);
+      await again.failWithProvider503ForTest(0);
+    });
+    await think.submitForTest("just talk").catch(() => undefined);
+
+    const responses = async () => {
+      const woken = await getAgentByName(env.ThinkActionsAgent, name);
+      return {
+        reset: await woken.resetAtGiveUpDoneForTest(),
+        responses: await woken.chatResponsesForTest(),
+        errors: await woken.chatErrorsForTest()
+      };
+    };
+    await vi.waitFor(
+      async () => expect((await responses()).responses).toHaveLength(1),
+      { timeout: 8000, interval: 50 }
+    );
+    const told = await responses();
+    // The hooks ran in the object that started after the reset.
+    expect(told.reset).toBe(true);
+    expect(told.responses).toEqual([
+      { status: "error", error: "Service Unavailable" }
+    ]);
+    expect(told.errors).toEqual([
+      expect.objectContaining({ error: "Service Unavailable" })
+    ]);
+  });
+
+  it("says the sentence the tab is shown when no model call failed: every attempt stalled", async () => {
+    const think = await givingUpAfterTwo();
+    await think.staySilentForTest(50, 50);
+    await think.saveForTest("just talk");
+    await think.staySilentForTest(0, 0);
+
+    expect(await think.chatErrorsForTest()).toEqual([
+      expect.objectContaining({ error: SORRY, thrown: false })
+    ]);
+    expect(await think.chatResponsesForTest()).toEqual([
+      { status: "error", error: SORRY }
+    ]);
+  });
+
+  it("says the sentence, not an earlier attempt's failure, when the last attempt stalled", async () => {
+    const think = await givingUpAfterTwo();
+    // The first call fails with the provider's 503; the ones after it say
+    // nothing.
+    await think.failWithProvider503ForTest(1);
+    await think.staySilentForTest(50, 50);
+    await think.saveForTest("just talk");
+    await think.staySilentForTest(0, 0);
+
+    expect(await think.chatResponsesForTest()).toEqual([
+      { status: "error", error: SORRY }
+    ]);
+  });
+
+  it("reports a given-up submission with the same text, never the word 'interrupted'", async () => {
+    const think = await givingUpAfterTwo();
+    await think.failWithProvider503ForTest(50);
+    const failed = await think.submissionErrorForTest("just talk");
+    await think.failWithProvider503ForTest(0);
+    expect(failed).toBe("Service Unavailable");
+
+    await think.staySilentForTest(50, 50);
+    const stalled = await think.submissionErrorForTest("just talk again");
+    await think.staySilentForTest(0, 0);
+    expect(stalled).toBe(SORRY);
+  });
+
+  it("tells the caller of saveMessages() the same text as the hooks", async () => {
+    const think = await givingUpAfterTwo();
+    // Every attempt stalls, then every attempt gets the provider's 503.
+    await think.staySilentForTest(50, 50);
+    expect(await think.saveResultForTest("just talk")).toEqual({
+      status: "error",
+      error: SORRY
+    });
+    await think.staySilentForTest(0, 0);
+    await think.failWithProvider503ForTest(50);
+    expect(await think.saveResultForTest("just talk again")).toEqual({
+      status: "error",
+      error: "Service Unavailable"
+    });
+    await think.failWithProvider503ForTest(0);
+    expect((await think.chatErrorsForTest()).map((seen) => seen.error)).toEqual(
+      [SORRY, "Service Unavailable"]
+    );
+  });
+
+  it("tells the caller of chat() the same text as the hooks, in one hook call", async () => {
+    const think = await givingUpAfterTwo();
+    await think.failWithProvider503ForTest(50);
+    expect(await think.chatErrorTextForTest("just talk")).toBe(
+      "Service Unavailable"
+    );
+    await think.failWithProvider503ForTest(0);
+    expect(await think.chatErrorsForTest()).toEqual([
+      expect.objectContaining({ error: "Service Unavailable", statusCode: 503 })
+    ]);
+  });
+
+  it("tells the caller of chat() the same text for a reply asked for with no new message", async () => {
+    const think = await givingUpAfterTwo();
+    // A question whose reply failed for good: the history ends with it.
+    await think.classifyErrorsAsForTest("fatal");
+    await think.loseConnectionsForTest(1);
+    expect(await think.chatErrorTextForTest("just talk")).toBe(
+      "Network connection lost."
+    );
+    // Asked again with nothing new; every attempt gets the provider's 503.
+    await think.classifyErrorsAsForTest("transient");
+    await think.failWithProvider503ForTest(50);
+    expect(await think.chatErrorTextForTest(null)).toBe("Service Unavailable");
+    await think.failWithProvider503ForTest(0);
+  });
+
+  it("hands onChatError the provider's object when its message is longer than what the result keeps", async () => {
+    const think = await givingUpAfterTwo();
+    const long = `Service Unavailable: ${"x".repeat(2100)}`;
+    await think.failWithProvider503ForTest(50, long);
+    await think.saveForTest("just talk");
+    await think.failWithProvider503ForTest(0);
+
+    // The hook gets the object, whole; the result's text is cut.
+    expect(await think.chatErrorsForTest()).toEqual([
+      expect.objectContaining({ error: long, statusCode: 503 })
+    ]);
+    expect(await think.chatResponsesForTest()).toEqual([
+      { status: "error", error: long.slice(0, 2000) }
+    ]);
+  });
+
+  it("says Think's sentence for a turn cut by a reset and not taken up again", async () => {
+    const name = `give-up-${crypto.randomUUID()}`;
+    const think = await getAgentByName(env.ThinkActionsAgent, name);
+    // The turn waits at its model call when the object is reset, and a
+    // running submission of any age is too old to recover.
+    await think.holdModelForTest();
+    const submissionId = await think.submitForTest("just talk");
+    await vi.waitFor(
+      async () => expect(await think.modelEnteredForTest()).toBe(true),
+      { timeout: 5000, interval: 20 }
+    );
+    const before = await think.submissionsGoStaleAfterForTest(-1);
+    onTestFinished(async () => {
+      const again = await getAgentByName(env.ThinkActionsAgent, name);
+      await again.submissionsGoStaleAfterForTest(before);
+    });
+    await think.resetStoredForTest().catch(() => undefined);
+
+    const woken = await getAgentByName(env.ThinkActionsAgent, name);
+    await vi.waitFor(
+      async () =>
+        expect((await woken.submissionForTest(submissionId)).status).toBe(
+          "error"
+        ),
+      { timeout: 10_000, interval: 50 }
+    );
+    const sentence = "Submission was interrupted after messages were applied.";
+    expect((await woken.submissionForTest(submissionId)).error).toBe(sentence);
+    await vi.waitFor(
+      async () =>
+        expect(await woken.chatResponsesForTest()).toEqual([
+          { status: "error", error: sentence }
+        ]),
+      { timeout: 5000, interval: 50 }
+    );
+    expect(await woken.chatErrorsForTest()).toEqual([
+      expect.objectContaining({ error: sentence })
+    ]);
+  });
+});
