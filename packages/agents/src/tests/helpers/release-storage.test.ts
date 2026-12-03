@@ -270,12 +270,25 @@ describe("the storage shape helper", () => {
         kv: {},
         alarm: null
       });
-      return state.storage.sql
-        .exec<{ id: string }>("SELECT id FROM seeded_audit")
-        .toArray();
+      const sql = state.storage.sql;
+      const audited = () =>
+        sql.exec<{ id: string }>("SELECT id FROM seeded_audit").toArray();
+      const afterTheReplay = audited();
+      const triggers = sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name"
+        )
+        .toArray()
+        .map((row) => row.name);
+      // Both triggers are there and work: a row put in through the view
+      // lands in the table, and is audited.
+      sql.exec("INSERT INTO seeded_view (id) VALUES ('two')");
+      return { afterTheReplay, triggers, afterAnInsert: audited() };
     });
     // Once: the replay did not fire the trigger again.
-    expect(rows).toEqual([{ id: "one" }]);
+    expect(rows.afterTheReplay).toEqual([{ id: "one" }]);
+    expect(rows.triggers).toEqual(["a_on_view", "b_audit"]);
+    expect(rows.afterAnInsert).toEqual([{ id: "one" }, { id: "two" }]);
   });
 
   it("says a trigger, a view and a set alarm", async () => {
