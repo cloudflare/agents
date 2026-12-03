@@ -4,6 +4,8 @@
     "nanoid": "^5.1.16"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.0-rc.8",
+    "cf": "1.0.0-rc.7",
     "chalk": "^5.6.2"
   },
   "description": "The anthropic patterns, implemented with cloudflare agents",
@@ -12,7 +14,7 @@
   "name": "@cloudflare/agents-anthropic-patterns",
   "private": true,
   "scripts": {
-    "deploy": "vite build && wrangler deploy",
+    "deploy": "cf deploy",
     "start": "vite dev"
   },
   "type": "module",

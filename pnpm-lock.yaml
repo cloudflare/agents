@@ -252,8 +252,8 @@ importers:
         version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.128(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.188(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -272,6 +272,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -281,9 +284,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/agents-as-tools:
     dependencies:
@@ -322,8 +322,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -345,6 +345,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -354,9 +357,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/ai-chat:
     dependencies:
@@ -398,8 +398,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -418,6 +418,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -427,9 +430,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/auth-agent:
     dependencies:
@@ -459,8 +459,8 @@ importers:
         version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.128(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.188(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -479,6 +479,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -488,9 +491,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/browser-live-view:
     dependencies:
@@ -529,8 +529,8 @@ importers:
         version: 2.5.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(supports-color@10.2.2)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -549,6 +549,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -558,9 +561,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/browser-quick-actions:
     dependencies:
@@ -590,8 +590,8 @@ importers:
         version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.128(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.188(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -610,6 +610,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -619,9 +622,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/chat-sdk-messenger:
     dependencies:
@@ -657,8 +657,8 @@ importers:
         version: 19.2.7(react@19.2.7)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -677,6 +677,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -686,9 +689,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/codemode:
     dependencies:
@@ -730,8 +730,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -750,6 +750,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -759,9 +762,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/codemode-browser:
     dependencies:
@@ -803,8 +803,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -823,6 +823,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -832,9 +835,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/codemode-connectors:
     dependencies:
@@ -882,8 +882,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -902,6 +902,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -911,9 +914,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/codemode-mcp:
     dependencies:
@@ -970,6 +970,9 @@ importers:
       '@types/node':
         specifier: ^26.0.1
         version: 26.0.1
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -1011,8 +1014,8 @@ importers:
         version: 2.5.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(supports-color@10.2.2)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.4.0)(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -1031,6 +1034,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.3
@@ -1040,9 +1046,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
   examples/context-overflow-recovery:
     dependencies:
@@ -1072,8 +1075,8 @@ importers:
         version: 19.2.7(react@19.2.7)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -1092,6 +1095,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -1101,9 +1107,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/cross-domain:
     dependencies:
@@ -1179,8 +1182,8 @@ importers:
         version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.128(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.188(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -1199,6 +1202,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       partysocket:
         specifier: 1.3.0
         version: 1.3.0(react@19.2.7)
@@ -1214,9 +1220,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/dynamic-tools:
     dependencies:
@@ -1252,8 +1255,8 @@ importers:
         version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.128(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.188(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -1272,6 +1275,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -1281,9 +1287,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/dynamic-workers:
     dependencies:
@@ -1301,8 +1304,8 @@ importers:
         version: 19.2.7(react@19.2.7)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -1321,6 +1324,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -1330,9 +1336,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/dynamic-workers-playground:
     dependencies:
@@ -1356,8 +1359,8 @@ importers:
         version: 19.2.7(react@19.2.7)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -1376,6 +1379,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -1385,9 +1391,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/elevenlabs-starter:
     dependencies:
@@ -1429,8 +1432,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -1449,6 +1452,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -1458,9 +1464,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/email-agent:
     dependencies:
@@ -1484,8 +1487,8 @@ importers:
         version: 19.2.7(react@19.2.7)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -1504,6 +1507,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -1513,9 +1519,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/github-webhook:
     dependencies:
@@ -1530,8 +1533,8 @@ importers:
         version: 19.2.7(react@19.2.7)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -1547,15 +1550,15 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/mcp:
     dependencies:
@@ -1582,8 +1585,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -1602,6 +1605,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -1611,9 +1617,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/mcp-client:
     dependencies:
@@ -1637,8 +1640,8 @@ importers:
         version: 19.2.7(react@19.2.7)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -1657,6 +1660,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -1666,9 +1672,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/mcp-elicitation:
     dependencies:
@@ -1681,6 +1684,13 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
+    devDependencies:
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
+      wrangler:
+        specifier: ^4.170.0
+        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
   examples/mcp-elicitation-mrtr:
     dependencies:
@@ -1697,6 +1707,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -1741,8 +1754,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -1761,6 +1774,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -1770,9 +1786,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/mcp-server:
     dependencies:
@@ -1824,8 +1837,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -1844,6 +1857,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -1853,9 +1869,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/mcp-worker-authenticated:
     dependencies:
@@ -1891,8 +1904,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -1911,6 +1924,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -1920,9 +1936,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/multi-ai-chat:
     dependencies:
@@ -1964,8 +1977,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -1984,6 +1997,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -1993,9 +2009,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/next/channels:
     dependencies:
@@ -2040,8 +2053,8 @@ importers:
         specifier: 1.0.188
         version: 1.0.188(zod@4.6.7)
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -2060,6 +2073,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.3
@@ -2069,9 +2085,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
   examples/next/dynamic-agents:
     dependencies:
@@ -2092,8 +2105,8 @@ importers:
         version: 19.2.8(react@19.2.8)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/vitest-plugin':
         specifier: 1.10.2
         version: 1.10.2(@types/node@26.4.0)(vitest@4.1.11)
@@ -2112,6 +2125,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -2124,9 +2140,6 @@ importers:
       vitest:
         specifier: 4.1.11
         version: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@26.4.0)(@vitest/browser-playwright@4.1.11)(jsdom@29.1.1(@noble/hashes@1.8.0))(msw@2.14.6(@types/node@26.4.0)(typescript@6.0.3))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
   examples/next/harnesses/codex:
     dependencies:
@@ -2165,8 +2178,8 @@ importers:
         version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.128(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.188(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -2182,6 +2195,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.3
@@ -2207,6 +2223,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -2248,8 +2267,8 @@ importers:
         version: 2.5.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(supports-color@10.2.2)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -2265,6 +2284,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.3
@@ -2274,9 +2296,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
   examples/next/harnesses/pi:
     dependencies:
@@ -2330,8 +2349,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/vitest-plugin':
         specifier: 1.10.2
         version: 1.10.2(@types/node@26.4.0)(vitest@4.1.11)
@@ -2350,6 +2369,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.3
@@ -2362,9 +2384,6 @@ importers:
       vitest:
         specifier: 4.1.11
         version: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@26.4.0)(@vitest/browser-playwright@4.1.11)(jsdom@29.1.1(@noble/hashes@1.8.0))(msw@2.14.6(@types/node@26.4.0)(typescript@6.0.3))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
   examples/next/harnesses/self-modifying:
     dependencies:
@@ -2406,8 +2425,8 @@ importers:
         version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.128(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.188(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/vitest-plugin':
         specifier: 1.10.2
         version: 1.10.2(@types/node@26.4.0)(vitest@4.1.11)
@@ -2426,6 +2445,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.3
@@ -2438,9 +2460,6 @@ importers:
       vitest:
         specifier: 4.1.11
         version: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@26.4.0)(@vitest/browser-playwright@4.1.11)(jsdom@29.1.1(@noble/hashes@1.8.0))(msw@2.14.6(@types/node@26.4.0)(typescript@6.0.3))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
   examples/next/harnesses/think:
     dependencies:
@@ -2473,8 +2492,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -2490,6 +2509,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.3
@@ -2499,9 +2521,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
   examples/next/lifecycle:
     dependencies:
@@ -2512,6 +2531,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -2541,8 +2563,8 @@ importers:
         version: 19.2.8(react@19.2.8)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -2558,6 +2580,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -2567,9 +2592,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
   examples/next/models:
     dependencies:
@@ -2598,6 +2620,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -2614,6 +2639,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -2640,8 +2668,8 @@ importers:
         version: 19.2.8(react@19.2.8)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/vitest-plugin':
         specifier: 1.10.2
         version: 1.10.2(@types/node@26.4.0)(vitest@4.1.11)
@@ -2663,6 +2691,9 @@ importers:
       capnweb:
         specifier: ^0.12.0
         version: 0.12.0
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.3
@@ -2675,9 +2706,6 @@ importers:
       vitest:
         specifier: 4.1.11
         version: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@26.4.0)(@vitest/browser-playwright@4.1.11)(jsdom@29.1.1(@noble/hashes@1.8.0))(msw@2.14.6(@types/node@26.4.0)(typescript@6.0.3))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
   examples/next/schedules:
     dependencies:
@@ -2688,6 +2716,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -2704,6 +2735,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -2720,6 +2754,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -2736,6 +2773,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -2798,8 +2838,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.4.0)(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -2815,6 +2855,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.3
@@ -2824,9 +2867,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
   examples/next/websockets:
     dependencies:
@@ -2847,8 +2887,8 @@ importers:
         version: 19.2.8(react@19.2.8)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/vitest-plugin':
         specifier: 1.10.2
         version: 1.10.2(@types/node@26.4.0)(vitest@4.1.11)
@@ -2870,6 +2910,9 @@ importers:
       capnweb:
         specifier: ^0.12.0
         version: 0.12.0
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.3
@@ -2882,9 +2925,6 @@ importers:
       vitest:
         specifier: 4.1.11
         version: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@26.4.0)(@vitest/browser-playwright@4.1.11)(jsdom@29.1.1(@noble/hashes@1.8.0))(msw@2.14.6(@types/node@26.4.0)(typescript@6.0.3))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
   examples/playground:
     dependencies:
@@ -2998,6 +3038,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       tsx:
         specifier: ^4.22.4
         version: 4.22.4
@@ -3030,8 +3073,8 @@ importers:
         version: 3.6.7(supports-color@10.2.2)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -3053,6 +3096,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -3062,9 +3108,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/r2-skills:
     dependencies:
@@ -3100,8 +3143,8 @@ importers:
         version: 2.5.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(supports-color@10.2.2)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.4.0)(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -3120,6 +3163,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.3
@@ -3129,9 +3175,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
   examples/resumable-stream-chat:
     dependencies:
@@ -3237,8 +3280,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.3.8(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.3.8(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -3257,15 +3300,15 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.3.8(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)))(vite@8.3.8(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/structured-input:
     dependencies:
@@ -3304,8 +3347,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -3324,6 +3367,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -3333,9 +3379,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/telnyx-voice-agent:
     dependencies:
@@ -3365,8 +3408,8 @@ importers:
         version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.128(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.188(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -3385,15 +3428,15 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/think-chat-sdk:
     dependencies:
@@ -3426,8 +3469,8 @@ importers:
         version: 19.2.7(react@19.2.7)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -3446,6 +3489,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -3455,9 +3501,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/think-submissions:
     dependencies:
@@ -3487,8 +3530,8 @@ importers:
         version: 19.2.7(react@19.2.7)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -3507,6 +3550,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -3516,9 +3562,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/think-workflows:
     dependencies:
@@ -3541,6 +3584,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -3576,8 +3622,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -3596,6 +3642,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -3605,9 +3654,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/voice-agent:
     dependencies:
@@ -3646,8 +3692,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -3666,6 +3712,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -3675,9 +3724,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/voice-input:
     dependencies:
@@ -3698,8 +3744,8 @@ importers:
         version: 19.2.7(react@19.2.7)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -3718,6 +3764,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -3727,9 +3776,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/vue-chat:
     dependencies:
@@ -3756,14 +3802,17 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
       '@vitejs/plugin-vue':
         specifier: ^6.0.0
         version: 6.0.8(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(vue@3.5.40(typescript@6.0.3))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -3773,9 +3822,6 @@ importers:
       vue-tsc:
         specifier: ^3.3.0
         version: 3.3.9(typescript@6.0.3)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
   examples/web-fetch-lab:
     dependencies:
@@ -3814,8 +3860,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -3834,6 +3880,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -3843,9 +3892,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/web-research:
     dependencies:
@@ -3884,8 +3930,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -3904,6 +3950,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -3913,9 +3962,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/webmcp:
     dependencies:
@@ -3935,9 +3981,15 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@cloudflare/vite-plugin':
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.3.8(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(workerd@1.20261129.1)
       '@tailwindcss/vite':
         specifier: ^4
         version: 4.3.1(vite@8.3.8(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -3964,8 +4016,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.2.0)(vite@8.1.6(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.2.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.2.0)(vite@8.1.6(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -3990,6 +4042,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.2.0)
       jsdom:
         specifier: ^29.1.1
         version: 29.1.1(@noble/hashes@1.8.0)
@@ -4005,9 +4060,6 @@ importers:
       vitest:
         specifier: 4.1.11
         version: 4.1.11(@opentelemetry/api@1.9.1)(@types/node@26.2.0)(@vitest/browser-playwright@4.1.11)(jsdom@29.1.1(@noble/hashes@1.8.0))(msw@2.14.6(@types/node@26.2.0)(typescript@6.0.3))(vite@8.1.6(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.2.0)(vitest@4.1.11)
 
   examples/worker-bundler-playground:
     dependencies:
@@ -4052,8 +4104,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -4072,6 +4124,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -4081,9 +4136,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/workflows:
     dependencies:
@@ -4101,8 +4153,8 @@ importers:
         version: 19.2.7(react@19.2.7)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -4121,6 +4173,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -4130,9 +4185,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/workspace-chat:
     dependencies:
@@ -4177,8 +4229,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -4197,6 +4249,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -4206,9 +4261,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/x402:
     dependencies:
@@ -4250,8 +4302,8 @@ importers:
         version: 2.53.1(typescript@6.0.3)(zod@4.6.7)
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -4270,6 +4322,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -4279,9 +4334,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   examples/x402-mcp:
     dependencies:
@@ -4320,8 +4372,8 @@ importers:
         version: 4.6.7
     devDependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
@@ -4340,6 +4392,9 @@ importers:
       '@vitejs/plugin-react':
         specifier: ^6.0.3
         version: 6.0.3(@rolldown/plugin-babel@0.2.3(@babel/core@8.0.6)(@babel/runtime@7.29.7)(rolldown@1.3.3)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.0.1)
       tailwindcss:
         specifier: ^4.3.2
         version: 4.3.2
@@ -4349,9 +4404,6 @@ importers:
       vite:
         specifier: ^8.1.6
         version: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
 
   guides/anthropic-patterns:
     dependencies:
@@ -4359,6 +4411,12 @@ importers:
         specifier: ^5.1.16
         version: 5.1.16
     devDependencies:
+      '@cloudflare/vite-plugin':
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.3.8(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(workerd@1.20261129.1)
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       chalk:
         specifier: ^5.6.2
         version: 5.6.2
@@ -4369,6 +4427,12 @@ importers:
         specifier: '*'
         version: link:../../packages/ai-chat
     devDependencies:
+      '@cloudflare/vite-plugin':
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.3.8(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(workerd@1.20261129.1)
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       chalk:
         specifier: ^5.6.2
         version: 5.6.2
@@ -4434,15 +4498,29 @@ importers:
         specifier: ^4.170.0
         version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
-  openai-sdk/basic: {}
+  openai-sdk/basic:
+    devDependencies:
+      '@cloudflare/vite-plugin':
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.3.8(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(workerd@1.20261129.1)
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
 
-  openai-sdk/call-my-agent: {}
+  openai-sdk/call-my-agent:
+    devDependencies:
+      '@cloudflare/vite-plugin':
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.3.8(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(workerd@1.20261129.1)
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
 
   openai-sdk/chess-app:
     dependencies:
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7)
@@ -4480,15 +4558,36 @@ importers:
       '@types/react-dom':
         specifier: ^19.2.3
         version: 19.2.3(@types/react@19.2.17)
-      wrangler:
-        specifier: ^4.170.0
-        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
 
-  openai-sdk/handoffs: {}
+  openai-sdk/handoffs:
+    devDependencies:
+      '@cloudflare/vite-plugin':
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.3.8(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(workerd@1.20261129.1)
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
 
-  openai-sdk/human-in-the-loop: {}
+  openai-sdk/human-in-the-loop:
+    devDependencies:
+      '@cloudflare/vite-plugin':
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.3.8(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(workerd@1.20261129.1)
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
 
-  openai-sdk/llm-as-a-judge: {}
+  openai-sdk/llm-as-a-judge:
+    devDependencies:
+      '@cloudflare/vite-plugin':
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.3.8(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(workerd@1.20261129.1)
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
 
   openai-sdk/pizzaz:
     dependencies:
@@ -4501,8 +4600,22 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
+    devDependencies:
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
+      wrangler:
+        specifier: ^4.170.0
+        version: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
 
-  openai-sdk/streaming-chat: {}
+  openai-sdk/streaming-chat:
+    devDependencies:
+      '@cloudflare/vite-plugin':
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.4.0)(vite@8.3.8(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(workerd@1.20261129.1)
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
 
   packages/agents:
     dependencies:
@@ -16375,6 +16488,16 @@ snapshots:
       - kerberos
       - utf-8-validate
 
+  '@cloudflare/runtime-types@0.1.36(@types/node@26.2.0)':
+    dependencies:
+      miniflare: 5.20261127.1-beta(@types/node@26.2.0)
+      workerd: 1.20261127.1
+    transitivePeerDependencies:
+      - '@types/node'
+      - bufferutil
+      - kerberos
+      - utf-8-validate
+
   '@cloudflare/runtime-types@0.1.36(@types/node@26.4.0)':
     dependencies:
       miniflare: 5.20261127.1-beta(@types/node@26.4.0)
@@ -16388,6 +16511,26 @@ snapshots:
   '@cloudflare/runtime-types@0.1.37(@types/node@26.0.1)':
     dependencies:
       miniflare: 5.20261129.0-beta(@types/node@26.0.1)
+      workerd: 1.20261129.1
+    transitivePeerDependencies:
+      - '@types/node'
+      - bufferutil
+      - kerberos
+      - utf-8-validate
+
+  '@cloudflare/runtime-types@0.1.37(@types/node@26.2.0)':
+    dependencies:
+      miniflare: 5.20261129.0-beta(@types/node@26.2.0)
+      workerd: 1.20261129.1
+    transitivePeerDependencies:
+      - '@types/node'
+      - bufferutil
+      - kerberos
+      - utf-8-validate
+
+  '@cloudflare/runtime-types@0.1.37(@types/node@26.4.0)':
+    dependencies:
+      miniflare: 5.20261129.0-beta(@types/node@26.4.0)
       workerd: 1.20261129.1
     transitivePeerDependencies:
       - '@types/node'
@@ -16444,62 +16587,6 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@cloudflare/vite-plugin@1.62.3(@types/node@26.0.1)(vite@8.3.8(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))':
-    dependencies:
-      '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20260930.2)
-      miniflare: 5.20260930.0-alpha(@types/node@26.0.1)
-      unenv: 2.0.0-rc.24
-      vite: 8.3.8(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
-      workerd: 1.20260930.2
-      wrangler: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
-      ws: 8.21.0
-    transitivePeerDependencies:
-      - '@types/node'
-      - bufferutil
-      - utf-8-validate
-
-  '@cloudflare/vite-plugin@1.62.3(@types/node@26.2.0)(vite@8.1.6(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.2.0)(vitest@4.1.11))':
-    dependencies:
-      '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20260930.2)
-      miniflare: 5.20260930.0-alpha(@types/node@26.2.0)
-      unenv: 2.0.0-rc.24
-      vite: 8.1.6(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      workerd: 1.20260930.2
-      wrangler: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.2.0)(vitest@4.1.11)
-      ws: 8.21.0
-    transitivePeerDependencies:
-      - '@types/node'
-      - bufferutil
-      - utf-8-validate
-
-  '@cloudflare/vite-plugin@1.62.3(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))':
-    dependencies:
-      '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20260930.2)
-      miniflare: 5.20260930.0-alpha(@types/node@26.4.0)
-      unenv: 2.0.0-rc.24
-      vite: 8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      workerd: 1.20260930.2
-      wrangler: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
-      ws: 8.21.0
-    transitivePeerDependencies:
-      - '@types/node'
-      - bufferutil
-      - utf-8-validate
-
-  '@cloudflare/vite-plugin@1.62.3(@types/node@26.4.0)(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11))':
-    dependencies:
-      '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20260930.2)
-      miniflare: 5.20260930.0-alpha(@types/node@26.4.0)
-      unenv: 2.0.0-rc.24
-      vite: 8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      workerd: 1.20260930.2
-      wrangler: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.4.0)(vitest@4.1.11)
-      ws: 8.21.0
-    transitivePeerDependencies:
-      - '@types/node'
-      - bufferutil
-      - utf-8-validate
-
   '@cloudflare/vite-plugin@2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)':
     dependencies:
       '@cloudflare/build-output-utils': 1.0.0-rc.7
@@ -16509,6 +16596,91 @@ snapshots:
       miniflare: 5.20261129.0-beta(@types/node@26.0.1)
       unenv: 2.0.0-rc.24
       vite: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
+      ws: 8.21.0
+    transitivePeerDependencies:
+      - '@types/node'
+      - bufferutil
+      - kerberos
+      - utf-8-validate
+      - workerd
+
+  '@cloudflare/vite-plugin@2.0.0-rc.8(@types/node@26.0.1)(vite@8.3.8(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(workerd@1.20261129.1)':
+    dependencies:
+      '@cloudflare/build-output-utils': 1.0.0-rc.7
+      '@cloudflare/config': 1.0.0-rc.6
+      '@cloudflare/runtime-types': 0.1.37(@types/node@26.0.1)
+      '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261129.1)
+      miniflare: 5.20261129.0-beta(@types/node@26.0.1)
+      unenv: 2.0.0-rc.24
+      vite: 8.3.8(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
+      ws: 8.21.0
+    transitivePeerDependencies:
+      - '@types/node'
+      - bufferutil
+      - kerberos
+      - utf-8-validate
+      - workerd
+
+  '@cloudflare/vite-plugin@2.0.0-rc.8(@types/node@26.2.0)(vite@8.1.6(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)':
+    dependencies:
+      '@cloudflare/build-output-utils': 1.0.0-rc.7
+      '@cloudflare/config': 1.0.0-rc.6
+      '@cloudflare/runtime-types': 0.1.37(@types/node@26.2.0)
+      '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261129.1)
+      miniflare: 5.20261129.0-beta(@types/node@26.2.0)
+      unenv: 2.0.0-rc.24
+      vite: 8.1.6(@types/node@26.2.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
+      ws: 8.21.0
+    transitivePeerDependencies:
+      - '@types/node'
+      - bufferutil
+      - kerberos
+      - utf-8-validate
+      - workerd
+
+  '@cloudflare/vite-plugin@2.0.0-rc.8(@types/node@26.4.0)(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)':
+    dependencies:
+      '@cloudflare/build-output-utils': 1.0.0-rc.7
+      '@cloudflare/config': 1.0.0-rc.6
+      '@cloudflare/runtime-types': 0.1.37(@types/node@26.4.0)
+      '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261129.1)
+      miniflare: 5.20261129.0-beta(@types/node@26.4.0)
+      unenv: 2.0.0-rc.24
+      vite: 8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
+      ws: 8.21.0
+    transitivePeerDependencies:
+      - '@types/node'
+      - bufferutil
+      - kerberos
+      - utf-8-validate
+      - workerd
+
+  '@cloudflare/vite-plugin@2.0.0-rc.8(@types/node@26.4.0)(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)':
+    dependencies:
+      '@cloudflare/build-output-utils': 1.0.0-rc.7
+      '@cloudflare/config': 1.0.0-rc.6
+      '@cloudflare/runtime-types': 0.1.37(@types/node@26.4.0)
+      '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261129.1)
+      miniflare: 5.20261129.0-beta(@types/node@26.4.0)
+      unenv: 2.0.0-rc.24
+      vite: 8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
+      ws: 8.21.0
+    transitivePeerDependencies:
+      - '@types/node'
+      - bufferutil
+      - kerberos
+      - utf-8-validate
+      - workerd
+
+  '@cloudflare/vite-plugin@2.0.0-rc.8(@types/node@26.4.0)(vite@8.3.8(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))(workerd@1.20261129.1)':
+    dependencies:
+      '@cloudflare/build-output-utils': 1.0.0-rc.7
+      '@cloudflare/config': 1.0.0-rc.6
+      '@cloudflare/runtime-types': 0.1.37(@types/node@26.4.0)
+      '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261129.1)
+      miniflare: 5.20261129.0-beta(@types/node@26.4.0)
+      unenv: 2.0.0-rc.24
+      vite: 8.3.8(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1)
       ws: 8.21.0
     transitivePeerDependencies:
       - '@types/node'
@@ -22411,6 +22583,19 @@ snapshots:
       - kerberos
       - utf-8-validate
 
+  cf@1.0.0-rc.7(@types/node@26.2.0):
+    dependencies:
+      '@cloudflare/build-output-utils': 1.0.0-rc.6
+      '@cloudflare/config': 1.0.0-rc.5
+      '@cloudflare/runtime-types': 0.1.36(@types/node@26.2.0)
+      blake3-wasm: 2.1.5
+      miniflare: 5.20261127.1-beta(@types/node@26.2.0)
+    transitivePeerDependencies:
+      - '@types/node'
+      - bufferutil
+      - kerberos
+      - utf-8-validate
+
   cf@1.0.0-rc.7(@types/node@26.4.0):
     dependencies:
       '@cloudflare/build-output-utils': 1.0.0-rc.6
@@ -24925,36 +25110,23 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  miniflare@5.20260930.0-alpha(@types/node@26.2.0):
-    dependencies:
-      '@cspotcode/source-map-support': 0.8.1
-      sharp: 0.35.4(@types/node@26.2.0)
-      undici: 7.29.1
-      workerd: 1.20260930.2
-      ws: 8.21.0
-      youch: 4.1.0-beta.10
-    transitivePeerDependencies:
-      - '@types/node'
-      - bufferutil
-      - utf-8-validate
-
-  miniflare@5.20260930.0-alpha(@types/node@26.4.0):
-    dependencies:
-      '@cspotcode/source-map-support': 0.8.1
-      sharp: 0.35.4(@types/node@26.4.0)
-      undici: 7.29.1
-      workerd: 1.20260930.2
-      ws: 8.21.0
-      youch: 4.1.0-beta.10
-    transitivePeerDependencies:
-      - '@types/node'
-      - bufferutil
-      - utf-8-validate
-
   miniflare@5.20261127.1-beta(@types/node@26.0.1):
     dependencies:
       '@cspotcode/source-map-support': 0.8.1
       sharp: 0.35.5(@types/node@26.0.1)
+      undici: 7.30.2
+      workerd: 1.20261127.1
+      ws: 8.21.0
+      youch: 4.1.0-beta.10
+    transitivePeerDependencies:
+      - '@types/node'
+      - bufferutil
+      - utf-8-validate
+
+  miniflare@5.20261127.1-beta(@types/node@26.2.0):
+    dependencies:
+      '@cspotcode/source-map-support': 0.8.1
+      sharp: 0.35.5(@types/node@26.2.0)
       undici: 7.30.2
       workerd: 1.20261127.1
       ws: 8.21.0
@@ -26542,72 +26714,6 @@ snapshots:
       '@img/sharp-win32-x64': 0.35.4
       '@types/node': 26.0.1
 
-  sharp@0.35.4(@types/node@26.2.0):
-    dependencies:
-      '@img/colour': 1.1.0
-      detect-libc: 2.1.2
-      semver: 7.8.5
-    optionalDependencies:
-      '@img/sharp-darwin-arm64': 0.35.4
-      '@img/sharp-darwin-x64': 0.35.4
-      '@img/sharp-freebsd-wasm32': 0.35.4
-      '@img/sharp-libvips-darwin-arm64': 1.3.3
-      '@img/sharp-libvips-darwin-x64': 1.3.3
-      '@img/sharp-libvips-linux-arm': 1.3.3
-      '@img/sharp-libvips-linux-arm64': 1.3.3
-      '@img/sharp-libvips-linux-ppc64': 1.3.3
-      '@img/sharp-libvips-linux-riscv64': 1.3.3
-      '@img/sharp-libvips-linux-s390x': 1.3.3
-      '@img/sharp-libvips-linux-x64': 1.3.3
-      '@img/sharp-libvips-linuxmusl-arm64': 1.3.3
-      '@img/sharp-libvips-linuxmusl-x64': 1.3.3
-      '@img/sharp-linux-arm': 0.35.4
-      '@img/sharp-linux-arm64': 0.35.4
-      '@img/sharp-linux-ppc64': 0.35.4
-      '@img/sharp-linux-riscv64': 0.35.4
-      '@img/sharp-linux-s390x': 0.35.4
-      '@img/sharp-linux-x64': 0.35.4
-      '@img/sharp-linuxmusl-arm64': 0.35.4
-      '@img/sharp-linuxmusl-x64': 0.35.4
-      '@img/sharp-webcontainers-wasm32': 0.35.4
-      '@img/sharp-win32-arm64': 0.35.4
-      '@img/sharp-win32-ia32': 0.35.4
-      '@img/sharp-win32-x64': 0.35.4
-      '@types/node': 26.2.0
-
-  sharp@0.35.4(@types/node@26.4.0):
-    dependencies:
-      '@img/colour': 1.1.0
-      detect-libc: 2.1.2
-      semver: 7.8.5
-    optionalDependencies:
-      '@img/sharp-darwin-arm64': 0.35.4
-      '@img/sharp-darwin-x64': 0.35.4
-      '@img/sharp-freebsd-wasm32': 0.35.4
-      '@img/sharp-libvips-darwin-arm64': 1.3.3
-      '@img/sharp-libvips-darwin-x64': 1.3.3
-      '@img/sharp-libvips-linux-arm': 1.3.3
-      '@img/sharp-libvips-linux-arm64': 1.3.3
-      '@img/sharp-libvips-linux-ppc64': 1.3.3
-      '@img/sharp-libvips-linux-riscv64': 1.3.3
-      '@img/sharp-libvips-linux-s390x': 1.3.3
-      '@img/sharp-libvips-linux-x64': 1.3.3
-      '@img/sharp-libvips-linuxmusl-arm64': 1.3.3
-      '@img/sharp-libvips-linuxmusl-x64': 1.3.3
-      '@img/sharp-linux-arm': 0.35.4
-      '@img/sharp-linux-arm64': 0.35.4
-      '@img/sharp-linux-ppc64': 0.35.4
-      '@img/sharp-linux-riscv64': 0.35.4
-      '@img/sharp-linux-s390x': 0.35.4
-      '@img/sharp-linux-x64': 0.35.4
-      '@img/sharp-linuxmusl-arm64': 0.35.4
-      '@img/sharp-linuxmusl-x64': 0.35.4
-      '@img/sharp-webcontainers-wasm32': 0.35.4
-      '@img/sharp-win32-arm64': 0.35.4
-      '@img/sharp-win32-ia32': 0.35.4
-      '@img/sharp-win32-x64': 0.35.4
-      '@types/node': 26.4.0
-
   sharp@0.35.5(@types/node@26.0.1):
     dependencies:
       '@img/colour': 1.1.0
@@ -27895,32 +28001,6 @@ snapshots:
       devtools-protocol: 0.0.1182435
       esbuild: 0.28.2
       miniflare: 5.20261129.0-beta(@types/node@26.0.1)
-      path-to-regexp: 6.3.0
-      undici: 7.30.2
-      unenv: 2.0.0-rc.24
-      workerd: 1.20261129.1
-    optionalDependencies:
-      '@cloudflare/workers-types': 5.20261014.1
-      fsevents: 2.3.3
-    transitivePeerDependencies:
-      - '@types/node'
-      - bufferutil
-      - encoding
-      - kerberos
-      - utf-8-validate
-      - vitest
-
-  wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.2.0)(vitest@4.1.11):
-    dependencies:
-      '@cloudflare/kv-asset-handler': 0.5.1
-      '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261129.1)
-      '@cloudflare/workers-utils': 0.60.0(vitest@4.1.11)
-      '@cspotcode/source-map-support': 0.8.1
-      '@types/yargs': 17.0.24
-      cloudflare: 5.2.0
-      devtools-protocol: 0.0.1182435
-      esbuild: 0.28.2
-      miniflare: 5.20261129.0-beta(@types/node@26.2.0)
       path-to-regexp: 6.3.0
       undici: 7.30.2
       unenv: 2.0.0-rc.24

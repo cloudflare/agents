@@ -7,10 +7,10 @@
   "scripts": {
     "build:kernel": "RUSTC=\"$(rustup which --toolchain 1.95.0 rustc)\" rustup run 1.95.0 cargo build --manifest-path wasm-kernel/Cargo.toml --target wasm32-unknown-unknown --release",
     "start": "pnpm run build:kernel && vite dev",
-    "deploy": "pnpm run build:kernel && vite build && wrangler deploy",
+    "deploy": "pnpm run build:kernel && cf deploy",
     "typecheck": "tsc --noEmit",
-    "types": "wrangler types env.d.ts --include-runtime false",
-    "stress:dev": "wrangler dev --config src/stress/wrangler.jsonc --port 8790 --inspector-port 9250",
+    "types": "cf workers types --no-include-runtime",
+    "stress:dev": "cf dev --config src/stress/wrangler.jsonc --port 8790 --inspector-port 9250",
     "stress": "node scripts/stress.mjs",
     "heap": "node scripts/heap.mjs"
   },
@@ -28,12 +28,13 @@
     "workers-ai-provider": "^4.0.0"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.62.3",
+    "@cloudflare/vite-plugin": "2.0.0-rc.8",
     "@cloudflare/workers-types": "^5.20261014.1",
     "@tailwindcss/vite": "^4",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.3",
+    "cf": "1.0.0-rc.7",
     "tailwindcss": "^4.3.2",
     "typescript": "^6.0.3",
     "vite": "^8.1.6",

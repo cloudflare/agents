@@ -2,5 +2,6 @@
   "extends": "agents/tsconfig",
   "compilerOptions": {
     "module": "ESNext"
-  }
+  },
+  "include": ["**/*", ".cloudflare/types"]
 }

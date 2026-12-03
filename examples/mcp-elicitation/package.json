@@ -5,14 +5,18 @@
   "description": "Legacy Elicitation for stateful MCP servers",
   "private": true,
   "scripts": {
-    "deploy": "wrangler deploy",
-    "dev": "wrangler dev",
-    "types": "wrangler types env.d.ts --include-runtime false"
+    "deploy": "cf deploy",
+    "dev": "cf dev",
+    "types": "cf workers types --no-include-runtime"
   },
   "type": "module",
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "agents": "*",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "cf": "1.0.0-rc.7",
+    "wrangler": "^4.170.0"
   }
 }

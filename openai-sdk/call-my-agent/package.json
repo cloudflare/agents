@@ -6,11 +6,15 @@
   "name": "@cloudflare/agents-openai-call-my-agent",
   "private": true,
   "scripts": {
-    "clean": "rm -rf dist .wrangler node_modules/.vite node_modules/.vite-temp",
-    "deploy": "vite build && wrangler deploy",
+    "clean": "rm -rf dist .cloudflare .wrangler node_modules/.vite node_modules/.vite-temp",
+    "deploy": "cf deploy",
     "start": "vite dev",
-    "types": "wrangler types env.d.ts --include-runtime false"
+    "types": "cf workers types --no-include-runtime"
   },
   "type": "module",
-  "version": "0.0.0"
+  "version": "0.0.0",
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.0-rc.8",
+    "cf": "1.0.0-rc.7"
+  }
 }

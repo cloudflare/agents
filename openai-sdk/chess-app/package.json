@@ -3,13 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "deploy": "vite build && wrangler deploy",
-    "dev:wrangler": "wrangler dev",
+    "deploy": "cf deploy",
+    "dev:wrangler": "cf dev",
     "start": "vite",
-    "types": "wrangler types --include-runtime false"
+    "types": "cf workers types --no-include-runtime"
   },
   "dependencies": {
-    "@cloudflare/vite-plugin": "1.62.3",
+    "@cloudflare/vite-plugin": "2.0.0-rc.8",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@modelcontextprotocol/server": "2.4.0",
     "@vitejs/plugin-react": "^6.0.3",
@@ -24,6 +24,6 @@
   "devDependencies": {
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
-    "wrangler": "^4.170.0"
+    "cf": "1.0.0-rc.7"
   }
 }
