@@ -939,6 +939,38 @@ describe("a conversation that doesn't run the tracing extension", () => {
     expect(tool.attributes["gen_ai.tool.call.arguments"]).toBeUndefined();
   });
 
+  it("records a tool that throws as failed", async () => {
+    const throws: ToolRegistration<typeof Query> = {
+      name: "throws",
+      description: "Throws.",
+      parameters: Query,
+      replay: "safe",
+      async execute() {
+        throw new Error("boom");
+      }
+    };
+    // SAFETY: pi's registration type is invariant in its parameters; erasing
+    // them is how a host lists tools.
+    const extension: Extension = {
+      name: "throws",
+      tools: [throws as ToolRegistration]
+    };
+    const a = await agent({
+      extensions: [extension],
+      rootExtensions: [extension],
+      responses: [
+        fauxAssistantMessage(fauxToolCall("throws", { query: "x" }), {
+          stopReason: "toolUse"
+        }),
+        fauxAssistantMessage(fauxText("It failed."))
+      ]
+    });
+    await a.ask("Try it.");
+    const tool = one(await a.spans(), "execute_tool throws");
+    expect(tool.status.code).toBe(2);
+    expect(tool.attributes["error.type"]).toBe("task_failed");
+  });
+
   it("is added to a harness-wide list of extensions, so it records content", async () => {
     const a = await agent({
       responses: responses(),

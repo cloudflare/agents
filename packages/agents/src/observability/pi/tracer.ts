@@ -542,9 +542,6 @@ class ToolPhase extends Phase {
     const callId = attributes["tool.call_id"];
     if (typeof callId === "string")
       this.tool.span.set({ [ATTR.toolCallId]: callId });
-    const outcome = attributes.outcome;
-    if (typeof outcome === "string" && TERMINAL_OUTCOMES.has(outcome))
-      this.tracer.endTool(this.tool, outcome);
   }
   protected override onStatus(status: SpanStatus): void {
     if (status.status === "error")
@@ -1294,6 +1291,14 @@ export class Tracer {
             chat.span?.fail("no_response");
           this.endChat(chat);
         }
+        // Ended once pi has given both the call's outcome and its status,
+        // which comes after it, and before its run can be written.
+        if (
+          phase instanceof ToolPhase &&
+          phase.outcome !== undefined &&
+          TERMINAL_OUTCOMES.has(phase.outcome)
+        )
+          this.endTool(phase.tool, phase.outcome);
         if (run.settled && this.runs.has(run.spanId)) this.finish(run);
       })
     );
