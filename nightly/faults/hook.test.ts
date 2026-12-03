@@ -70,6 +70,10 @@ const isFacet = (cls: Cls) => cls === "fchat" || cls === "fthink";
 
 type Screen = { status: string; shown: string[] };
 
+/** What the scripted model writes: `w1 w2 … w30 `, a word every 100 ms. */
+const TOKENS = 30;
+const REPLY = Array.from({ length: TOKENS }, (_, i) => `w${i + 1} `).join("");
+
 const textOf = (message: { parts?: Array<{ type: string; text?: string }> }) =>
   (message.parts ?? [])
     .filter((part) => part.type === "text")
@@ -84,21 +88,10 @@ const textOf = (message: { parts?: Array<{ type: string; text?: string }> }) =>
 async function mountAround(cls: Exclude<Cls, "agent">, offsetMs: number) {
   const room = rid(cls);
   const set = await ctl(cls, room, "probeSetConfig", {
-    script: [{ kind: "text", tokens: 30, delayMs: 100 }]
+    script: [{ kind: "text", tokens: TOKENS, delayMs: 100 }]
   });
   if (!set.ok) throw new Error(`config: ${set.error}`);
   const tab = await new Tab(cls, room).open();
-  await tab.waitFor((f) => f.type === MT.IDENTITY, 30_000, "identity");
-  const id = tab.request(rid("req"), [user("hello")]);
-  if (offsetMs >= 0) {
-    await tab.waitFor(
-      (f) => f.type === MT.RESPONSE && f.id === id,
-      20_000,
-      "the first chunk"
-    );
-    await sleep(offsetMs);
-  }
-
   const screens: Screen[] = [];
   function App() {
     const agent = useAgent({
@@ -124,65 +117,115 @@ async function mountAround(cls: Exclude<Cls, "agent">, offsetMs: number) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  await act(async () => {
-    root.render(createElement(App));
-  });
-
-  await tab.done(id, 30_000);
-  // The hook's screen comes to rest on the whole reply.
-  const deadline = Date.now() + 15_000;
-  let stored: string[] = [];
-  for (;;) {
-    stored = (await state(cls, room)).messages
-      .filter((message) => message.role === "assistant")
-      .map(textOf);
-    const final = screens.at(-1);
-    if (
-      final?.status === "ready" &&
-      JSON.stringify(final.shown) === JSON.stringify(stored)
-    ) {
-      break;
-    }
-    if (Date.now() > deadline) break;
-    await act(async () => {
-      await sleep(200);
+  const mount = () =>
+    act(async () => {
+      root.render(createElement(App));
     });
+  try {
+    await tab.waitFor((f) => f.type === MT.IDENTITY, 30_000, "identity");
+    let id: string;
+    let endedAtMount = false;
+    if (offsetMs < 0) {
+      // The hook is on the page first; the question is asked afterwards.
+      await mount();
+      await sleep(-offsetMs);
+      id = tab.request(rid("req"), [user("hello")]);
+    } else {
+      id = tab.request(rid("req"), [user("hello")]);
+      await tab.waitFor(
+        (f) => f.type === MT.RESPONSE && f.id === id,
+        20_000,
+        "the first chunk"
+      );
+      await sleep(offsetMs);
+      // The hook joins a reply that is still being written.
+      endedAtMount = tab.frames.some(
+        (f) => f.type === MT.RESPONSE && f.id === id && f.done === true
+      );
+      await mount();
+    }
+
+    await tab.done(id, 30_000);
+    // The hook's screen comes to rest on the whole reply.
+    const deadline = Date.now() + 15_000;
+    let stored: string[] = [];
+    for (;;) {
+      stored = (await state(cls, room)).messages
+        .filter((message) => message.role === "assistant")
+        .map(textOf);
+      const final = screens.at(-1);
+      if (
+        final?.status === "ready" &&
+        JSON.stringify(final.shown) === JSON.stringify(stored)
+      ) {
+        break;
+      }
+      if (Date.now() > deadline) break;
+      await act(async () => {
+        await sleep(200);
+      });
+    }
+    return { screens, stored, endedAtMount };
+  } finally {
+    // Also when a wait above ran out: no socket or root outlives its case.
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    tab.close();
   }
-  await act(async () => {
-    root.unmount();
-  });
-  container.remove();
-  tab.close();
-  return { screens, stored };
 }
 
-const CLASSES = ["chat", "fchat", "think", "fthink"] as const;
-// Before the first chunk, at it, and a little after.
+// `FAULTS_CLASSES` narrows the classes as it does for the fault scenarios;
+// `FAULTS_ONLY` names scenarios, and runs these cases only when it names
+// `hook` among them.
+const ALL = ["chat", "fchat", "think", "fthink"] as const;
+const wanted = process.env.FAULTS_CLASSES?.split(",").map((c) => c.trim());
+const CLASSES = ALL.filter((cls) => !wanted || wanted.includes(cls));
+const only = process.env.FAULTS_ONLY?.split(",");
+const run = !only || only.includes("hook");
+// Before the question is asked, at the reply's first chunk, and a little after.
 const OFFSETS = [-100, 0, 100, 250, 400];
 
-describe.each(CLASSES)("the hook mounted as a reply starts, %s", (cls) => {
-  it.each(OFFSETS)(
-    "shows one reply, in order, and ends on the stored text (mounted %i ms from the first chunk)",
-    async (offsetMs) => {
-      const { screens, stored } = await mountAround(cls, offsetMs);
-      const reply = stored.join("");
-      expect(stored).toHaveLength(1);
-      // Never two bubbles.
-      expect(screens.filter((screen) => screen.shown.length > 1)).toEqual([]);
-      // Never text that is not the start of the reply. In a sub-agent a tab
-      // that attaches mid-reply can still be sent one chunk from the middle
-      // of the stream before its offer, and shows it for a moment (S32,
-      // open): that check is held for the root until S32 is fixed.
-      if (!isFacet(cls)) {
+describe.runIf(run && CLASSES.length > 0).each(CLASSES)(
+  "the hook mounted as a reply starts, %s",
+  (cls) => {
+    it.each(OFFSETS)(
+      "shows one reply, in order, and ends on the stored text (mounted %i ms from the first chunk)",
+      async (offsetMs) => {
+        const { screens, stored, endedAtMount } = await mountAround(
+          cls,
+          offsetMs
+        );
+        // The reply the scripted model wrote, whole.
+        expect(stored).toEqual([REPLY]);
+        expect(endedAtMount).toBe(false);
+        // Never two bubbles.
+        expect(screens.filter((screen) => screen.shown.length > 1)).toEqual([]);
+        // The reply was shown as it was written, not only once it was whole.
         expect(
-          screens.filter(
+          screens.some(
             (screen) =>
               screen.shown[0] !== undefined &&
-              !reply.startsWith(screen.shown[0])
+              screen.shown[0].length > 0 &&
+              screen.shown[0].length < REPLY.length
           )
-        ).toEqual([]);
+        ).toBe(true);
+        // Never text that is not the start of the reply. In a sub-agent a tab
+        // that attaches mid-reply can still be sent one chunk from the middle
+        // of the stream before its offer, and shows it for a moment (S32,
+        // open): that check is held for the root until S32 is fixed.
+        if (!isFacet(cls)) {
+          expect(
+            screens.filter(
+              (screen) =>
+                screen.shown[0] !== undefined &&
+                !REPLY.startsWith(screen.shown[0])
+            )
+          ).toEqual([]);
+        }
+        expect(screens.at(-1)).toEqual({ status: "ready", shown: [REPLY] });
       }
-      expect(screens.at(-1)).toEqual({ status: "ready", shown: stored });
-    }
-  );
-});
+    );
+  }
+);
