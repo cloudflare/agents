@@ -2905,6 +2905,23 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     await this.#handle(session).internal_setConfig(CLIENT_TOOLS_KEY, "[]");
   }
 
+  /**
+   * @internal The messages a session stores under `ids`, each read by its
+   * id: for a caller that needs a few named messages, not the transcript.
+   */
+  async storedMessages(
+    session: ThinkSessionId,
+    ids: readonly string[]
+  ): Promise<Map<string, UIMessage>> {
+    const handle = this.#handle(session);
+    const stored = new Map<string, UIMessage>();
+    for (const id of ids) {
+      const row = await handle.getMessage(id);
+      if (row) stored.set(id, asUIMessage(row));
+    }
+    return stored;
+  }
+
   /** @internal Which of `ids` a session already stores (key probes). */
   async storedIds(
     session: ThinkSessionId,

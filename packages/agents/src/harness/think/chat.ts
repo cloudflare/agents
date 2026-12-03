@@ -351,12 +351,24 @@ export class ThinkChat extends LifecycleCapability {
     } catch {
       return raw;
     }
+    // Whatever is not a request with a list is the chat module's to answer
+    // (a body that is not an object ends there with its reason).
+    if (typeof body !== "object" || body === null) return raw;
     if (!Array.isArray(body.messages)) return raw;
-    const messages = body.messages as UIMessage[];
+    const messages = (body.messages as unknown[]).filter(
+      (message): message is UIMessage =>
+        typeof message === "object" && message !== null
+    );
     if (messages.every((message) => message.role === "user")) return raw;
-    // Read once, and only for a list that holds such messages.
-    const stored = new Map(
-      (await this.#messages()).map((message) => [message.id, message])
+    // Only the messages the list names that are not a user's are read,
+    // each by its id: not the transcript.
+    const stored = await this.#harness.storedMessages(
+      this.#session,
+      messages
+        .filter(
+          (message) => message.role !== "user" && typeof message.id === "string"
+        )
+        .map((message) => message.id)
     );
     const owned: UIMessage[] = [];
     for (const message of messages) {

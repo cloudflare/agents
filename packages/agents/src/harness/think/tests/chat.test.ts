@@ -554,6 +554,31 @@ describe("ThinkChat", () => {
     client.close();
   });
 
+  it("ends a chat request whose body is not an object with an error, once", async () => {
+    const stub = fresh();
+    const client = await connect(stub);
+    client.send({
+      type: "cf_agent_use_chat_request",
+      id: "req-null",
+      init: { method: "POST", body: "null" }
+    });
+    const end = await client.until(
+      (f) => f.done === true && f.id === "req-null"
+    );
+    expect(end.error).toBe(true);
+    // The tab still works: its next request is answered.
+    client.send(chatRequest("req-1", "hello"));
+    await client.until((f) => f.done === true && f.id === "req-1");
+    expect(
+      client.seen.filter((f) => f.done === true && f.id === "req-null")
+    ).toHaveLength(1);
+    expect(await stub.messages()).toEqual([
+      "user: hello",
+      "assistant: echo: hello"
+    ]);
+    client.close();
+  });
+
   it("a tab's clear forgets the session's finished operations with the chat", async () => {
     const stub = fresh();
     // A turn the app started itself: its record is kept for `wait`.
