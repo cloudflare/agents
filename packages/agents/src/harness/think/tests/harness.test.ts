@@ -3229,6 +3229,14 @@ describe("ThinkHarness context", () => {
     await stub.setSystem("(none)");
     await stub.prompt("noted", session);
     expect(await stub.prefixChanges()).toEqual([]);
+    // Both calls reached the model with that one system message.
+    const systems = (await stub.promptTexts()).map((prompt) =>
+      prompt.split("|").filter((line) => line.startsWith("system:"))
+    );
+    expect(systems).toEqual([
+      ["system:Only the note."],
+      ["system:Only the note."]
+    ]);
   });
 
   it("reports no refresh a beforeTurn system prompt replaces", async () => {
