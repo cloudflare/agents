@@ -1159,6 +1159,7 @@ export function useAgentChat<
   // handshake owned by a genuinely replaced agent/Chat generation.
   customTransportRef.current.setAgent(agentRef.current);
   customTransportRef.current.setCancelOnClientAbort(cancelOnClientAbort);
+  customTransportRef.current.setHandResumeAtFirstFrame(true);
   const customTransport = customTransportRef.current;
 
   // Use a stable Chat ID that doesn't change when _pk changes.
@@ -1167,8 +1168,21 @@ export function useAgentChat<
   // resume effect wouldn't re-fire (deps are [resume, chatRef]).
   // Using the initial messages cache key (URL + agent + name) keeps
   // the Chat stable across socket recreations.
+  // The app's `onError` is not told of a socket that closed mid-reply while
+  // the reply can still be resumed: that is a reconnect. It is told if the
+  // resume then says nothing streams.
+  const appOnErrorRef = useRef(rest.onError);
+  appOnErrorRef.current = rest.onError;
+  const heldSocketErrorRef = useRef<Error | null>(null);
   const useChatHelpers = useChat<ChatMessage>({
     ...rest,
+    onError: (error: Error) => {
+      if (resume && error.message === SOCKET_CLOSED_MID_STREAM) {
+        heldSocketErrorRef.current = error;
+        return;
+      }
+      appOnErrorRef.current?.(error);
+    },
     ...chatThrottleOptions({ experimental_throttle, throttle }),
     onData,
     messages: initialMessages,
@@ -2328,6 +2342,13 @@ export function useAgentChat<
             streamStateRef.current = result.state;
             setIsServerStreaming(result.isStreaming);
             setUnresolvedObservedRequestId(null);
+            // Nothing is left to resume: the reply that was cut is lost
+            // to this tab, and the app hears the error it was spared.
+            if (heldSocketErrorRef.current) {
+              const held = heldSocketErrorRef.current;
+              heldSocketErrorRef.current = null;
+              appOnErrorRef.current?.(held);
+            }
             if (!serverReportsRecovery) setRecoveringRequestId(null);
             if (observedToolContinuationRequestIdRef.current !== null) {
               resetToolContinuation();
@@ -2410,6 +2431,8 @@ export function useAgentChat<
           // transport's replay is isolated from the broadcast accumulator
           // by localRequestIdsRef, so it cannot duplicate parts.
           if (customTransport.handleStreamResuming(data)) {
+            // The reply is being resumed: the close was a reconnect.
+            heldSocketErrorRef.current = null;
             return;
           }
           // Skip if the transport already handled this stream's resume

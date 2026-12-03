@@ -92,11 +92,14 @@ async function mount(name: string) {
   const renders: string[][] = [];
   /** The hook's status at every render. */
   const statuses: string[] = [];
+  /** What the app's `onError` was told. */
+  const errors: string[] = [];
   function TestComponent() {
     const chat = useAgentChat({
       agent,
       getInitialMessages: null,
-      messages: [] as UIMessage[]
+      messages: [] as UIMessage[],
+      onError: (error) => void errors.push(error.message)
     });
     const bubbles = chat.messages
       .filter((m) => m.role === "assistant")
@@ -130,6 +133,7 @@ async function mount(name: string) {
       (container.querySelector(`[data-testid="${id}"]`) as HTMLElement).click(),
     renders,
     statuses,
+    errors,
     sentMessages,
     target
   };
@@ -294,6 +298,8 @@ describe("a reply recovered after a restart, on the tab that asked", () => {
     // The socket's close mid-reply is a reconnect, not a failure: the hook
     // never reports `error` while the reply can still be resumed.
     expect(h.statuses).not.toContain("error");
+    // Nor is the app's `onError` told of it: the reply was recovered.
+    expect(h.errors).toEqual([]);
     // The replayed chunk is applied once: the reply never shows a word
     // twice.
     expect(

@@ -312,7 +312,25 @@ export class WebSocketChatTransport<
   resetResumeState(): void {
     this._expectToolContinuation = false;
     this.cancelPendingResume();
+    // An offer taken whose first frame has not come: its caller is given
+    // the stream now, and the detach below ends it.
+    this._handPendingResume?.();
     this._detachResumeStream?.();
+  }
+
+  /** Hands over a resume stream that still waits for its first frame. */
+  private _handPendingResume: (() => void) | null = null;
+
+  private _handResumeAtFirstFrame = false;
+
+  /**
+   * @internal `useAgentChat` sets this: `reconnectToStream` then resolves
+   * when the resumed stream's first frame arrives, not at the offer, so
+   * the stored messages the server sends in between are applied before
+   * the AI SDK copies the last message for the stream.
+   */
+  setHandResumeAtFirstFrame(on: boolean): void {
+    this._handResumeAtFirstFrame = on;
   }
 
   /**
@@ -668,6 +686,16 @@ export class WebSocketChatTransport<
         // is the one this tab drew before it lost its socket, and the
         // replayed continuation lands on top of text it already holds. The
         // stream buffers its frames meanwhile, so none is lost.
+        if (!this._handResumeAtFirstFrame) {
+          this.agent.send(
+            JSON.stringify({
+              type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
+              id: requestId
+            })
+          );
+          done(stream);
+          return;
+        }
         // The handshake is over: no later offer or timeout is this one's.
         clearOwnedCallbacks();
         if (timeout) clearTimeout(timeout);
@@ -675,8 +703,12 @@ export class WebSocketChatTransport<
         const waiting = new AbortController();
         const hand = () => {
           waiting.abort();
+          if (this._handPendingResume === hand) this._handPendingResume = null;
           done(stream);
         };
+        // A reset of this transport's resume state (the chat changed or
+        // unmounted) settles the wait too.
+        this._handPendingResume = hand;
         agent.addEventListener(
           "message",
           (event: MessageEvent) => {
@@ -685,6 +717,12 @@ export class WebSocketChatTransport<
                 type?: string;
                 id?: string;
               };
+              // The stored messages replace what this tab drew: the chunks
+              // it had applied are not in them, so the replay that follows
+              // is applied whole.
+              if (data.type === MessageType.CF_AGENT_CHAT_MESSAGES) {
+                this.appliedChunks.forget(requestId);
+              }
               if (
                 data.type === MessageType.CF_AGENT_USE_CHAT_RESPONSE &&
                 data.id === requestId
