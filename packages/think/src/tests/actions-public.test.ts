@@ -1695,7 +1695,9 @@ describe("Think: what the app's hooks are told when a reply is given up", () => 
     };
     await vi.waitFor(
       async () => expect((await responses()).responses).toHaveLength(1),
-      { timeout: 8000, interval: 50 }
+      // Two failed attempts, a reset and the give-up made again: 8 s ran
+      // out on a loaded runner with the hook told half a second later.
+      { timeout: 30_000, interval: 50 }
     );
     const told = await responses();
     // The hooks ran in the object that started after the reset.
@@ -1706,7 +1708,7 @@ describe("Think: what the app's hooks are told when a reply is given up", () => 
     expect(told.errors).toEqual([
       expect.objectContaining({ error: "Service Unavailable" })
     ]);
-  });
+  }, 45_000);
 
   it("says the sentence the tab is shown when no model call failed: every attempt stalled", async () => {
     const think = await givingUpAfterTwo();
