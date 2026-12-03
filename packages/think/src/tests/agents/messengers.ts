@@ -827,6 +827,33 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     if (failPost !== undefined) this.ctx.storage.kv.put("fail-post", failPost);
   }
 
+  /** A post of exactly `text` that waits until the test lets it go. */
+  private _heldPost:
+    | {
+        text: string;
+        reached: boolean;
+        release: () => void;
+        gate: Promise<void>;
+      }
+    | undefined;
+
+  /** Hold the next post of exactly `text` until `releaseHeldPostForTest`. */
+  holdPostForTest(text: string): void {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    this._heldPost = { text, reached: false, release, gate };
+  }
+
+  /** Whether the held post has been reached (and waits). */
+  heldPostReachedForTest(): boolean {
+    return this._heldPost?.reached === true;
+  }
+
+  releaseHeldPostForTest(): void {
+    this._heldPost?.release();
+    this._heldPost = undefined;
+  }
+
   /** The provider rejects the next post of exactly `text`, once. */
   failPostOnceForTest(text: string): void {
     this.ctx.storage.kv.put("fail-post", text);
@@ -1420,6 +1447,11 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
         if (this._failPostForTest === text(message)) {
           this._failPostForTest = null;
           throw new Error("simulated post failure");
+        }
+        const held = this._heldPost;
+        if (held && held.text === text(message)) {
+          held.reached = true;
+          await held.gate;
         }
         if (this.ctx.storage.kv.get("reset-post") === text(message)) {
           this.ctx.storage.kv.delete("reset-post");
