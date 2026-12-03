@@ -181,3 +181,86 @@ describe("action-ledger rows think@0.24.0 left, after the upgrade", () => {
     ).toBe("ActionPendingError");
   });
 });
+
+/** 0.24.0's read of the ledger row (its lookup by key). */
+async function releasedLedgerRow(
+  name: string
+): Promise<{ status: string; result_json: string | null } | null> {
+  const stub = env.ThinkToolsTestAgent.get(
+    env.ThinkToolsTestAgent.idFromName(name)
+  );
+  return runInDurableObject(stub, (_instance, state) => {
+    try {
+      const row = state.storage.sql
+        .exec<{ status: string; result_json: string | null }>(
+          `SELECT key, action_name, request_id, tool_call_id, input_hash,
+                  status, result_json, created_at, updated_at
+           FROM cf_think_action_ledger WHERE key = ? LIMIT 1`,
+          KEY
+        )
+        .toArray()[0];
+      return row ? { status: row.status, result_json: row.result_json } : null;
+    } catch {
+      // No such table: 0.24.0 would create it empty, and lose the row.
+      return null;
+    }
+  });
+}
+
+/**
+ * The object can be rolled back to think@0.24.0, which reads its ledger
+ * again. So its rows stay, and an effect this version ran for a row it
+ * carried is recorded in that row too, as 0.24.0 records one: after the
+ * rollback 0.24.0 replays it and does not run it a second time.
+ */
+describe("action-ledger rows think@0.24.0 left, and a rollback", () => {
+  it("keeps the row of an effect 0.24.0 ran, as it wrote it", async () => {
+    const name = `rb-ledger-settled-${crypto.randomUUID()}`;
+    await seedLedgerRow(name, {
+      status: "settled",
+      output: "from before the upgrade",
+      updatedAgoMs: 1_000
+    });
+    const agent = await upgraded(name);
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+
+    expect(await releasedLedgerRow(name)).toEqual({
+      status: "settled",
+      result_json: JSON.stringify({
+        valuePresent: true,
+        value: "from before the upgrade"
+      })
+    });
+  });
+
+  it("records in 0.24.0's row the effect it ran for a claim 0.24.0 left cut off", async () => {
+    const name = `rb-ledger-cut-${crypto.randomUUID()}`;
+    await seedLedgerRow(name, { status: "pending", updatedAgoMs: 600_000 });
+    const agent = await upgraded(name);
+
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+    expect((await agent.getActionProbe()).count).toBe(1);
+
+    const row = await releasedLedgerRow(name);
+    expect(row?.status).toBe("settled");
+    // What 0.24.0 replays is what the action returned here.
+    expect(JSON.parse(row?.result_json ?? "null")).toEqual({
+      valuePresent: true,
+      value: await lastEchoOutput(agent)
+    });
+  });
+
+  it("keeps a claim 0.24.0 left cut off in its row while its lease holds", async () => {
+    const name = `rb-ledger-held-${crypto.randomUUID()}`;
+    await seedLedgerRow(name, { status: "pending", updatedAgoMs: 1_000 });
+    const agent = await upgraded(name);
+
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+
+    expect((await agent.getActionProbe()).count).toBe(0);
+    expect(await releasedLedgerRow(name)).toEqual({
+      status: "pending",
+      result_json: null
+    });
+  });
+});
