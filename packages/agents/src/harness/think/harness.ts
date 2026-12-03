@@ -6075,16 +6075,34 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         PIECES_KEY
       );
       for (const name of Object.keys(split ?? {})) {
+        const toolCallId = name.slice(name.indexOf(":", 5) + 1);
+        // Only a call the rebuilt reply shows unanswered, or answered by
+        // what the tool reported while it ran: its pieces are not read
+        // for a call that has its result.
+        const unanswered = (part: ToolCallPart) =>
+          part.state === "input-available" ||
+          part.state === "approval-responded" ||
+          (part.state === "output-available" && part.preliminary === true);
+        if (
+          !message.parts.some(
+            (part) =>
+              isToolCallPart(part) &&
+              part.toolCallId === toolCallId &&
+              unanswered(part)
+          )
+        ) {
+          continue;
+        }
         const outcome = this.#journalledOutcome(runId, name);
         if (!outcome) continue;
-        message = withToolPart(
-          message,
-          name.slice(name.indexOf(":", 5) + 1),
-          (part) =>
-            part.state === "input-available" ||
-            part.state === "approval-responded"
-              ? withOutcome(part, outcome)
-              : part
+        message = withToolPart(message, toolCallId, (part) =>
+          unanswered(part)
+            ? withOutcome(
+                // The progress is not part of the result.
+                { ...part, preliminary: undefined } as ToolCallPart,
+                outcome
+              )
+            : part
         );
       }
     }
