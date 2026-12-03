@@ -119,19 +119,47 @@ describe("Think — a tab that watched a DETACHED child's run and then reconnect
         { timeout: 20_000, interval: 50 }
       );
 
-      const positions = (frames: AgentToolEventMessage[]) =>
+      const typeOf = (frame: AgentToolEventMessage) =>
+        frame.event.kind === "chunk"
+          ? (JSON.parse(frame.event.body) as { type: string }).type
+          : frame.event.kind;
+      /**
+       * Every chunk of the reply, with its number and type. Not the
+       * progress and milestone frames: a tab tells a milestone apart by
+       * the milestone's own sequence, not by the event's number.
+       */
+      const stored = (frames: AgentToolEventMessage[]) =>
         frames.flatMap((frame) =>
           frame.event.kind === "chunk" &&
-          (JSON.parse(frame.event.body) as { type: string }).type ===
-            "text-delta"
-            ? [frame.sequence]
+          !typeOf(frame).startsWith("data-agent-")
+            ? [[frame.sequence, typeOf(frame)] as const]
             : []
         );
       const fresh = runText(reduceClient(replay), runId);
       expect(fresh).not.toBe("");
       // The detached follow numbers a stored chunk by its place, as a
-      // replay does: a tab drops what it already has by that number.
-      expect(positions(live)).toEqual(positions(replay));
+      // replay does, the text's start and end too: a tab drops what it
+      // already has by that number.
+      expect(stored(live)).toEqual(stored(replay));
+      expect(stored(live).map(([, type]) => type)).toContain("text-start");
+      const progressAt = live.findIndex(
+        (frame) => typeOf(frame) === "data-agent-progress"
+      );
+      const firstStoredAt = live.findIndex(
+        (frame) =>
+          frame.event.kind === "chunk" &&
+          !typeOf(frame).startsWith("data-agent-")
+      );
+      if (progressFirst === "tailed") {
+        // The progress frame was forwarded, before the first stored chunk.
+        expect(progressAt).toBeGreaterThan(-1);
+        expect(progressAt).toBeLessThan(firstStoredAt);
+      }
+      if (progressFirst === "early") {
+        // The frame was sent before the tail opened and took place 0: the
+        // first stored chunk is not number 1.
+        expect(stored(live)[0]?.[0]).toBeGreaterThan(1);
+      }
       expect(runText(reduceClient([...live, ...replay]), runId)).toBe(fresh);
     },
     30_000
