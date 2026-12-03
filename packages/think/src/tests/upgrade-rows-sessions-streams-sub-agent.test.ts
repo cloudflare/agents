@@ -56,14 +56,15 @@ describe(
         await (
           await parent(name)
         ).inSubAgentForTest(CHILD, "seedReleasedRowsInSubAgentForTest")
-      ) as { compacted: string[]; chunked: { id: string; content: string } };
-      // The seeded storage still says it is a sub-agent's: its next start
-      // is a sub-agent's start, not a root's.
-      expect(
-        await (
-          await parent(name)
-        ).inSubAgentForTest(CHILD, "storedAsFacetForTest")
-      ).toBe("true");
+      ) as {
+        compacted: string[];
+        chunked: { id: string; content: string };
+        storedAsFacet: boolean;
+      };
+      // The seeded storage still says it is a sub-agent's (read in the
+      // call that seeded it, before anything could restore the flag): its
+      // next start is a sub-agent's start, not a root's.
+      expect(extras.storedAsFacet).toBe(true);
       // The parent's isolate ends, and its sub-agent's with it; the next
       // call to the sub-agent is its first start on this version.
       await restart(name);

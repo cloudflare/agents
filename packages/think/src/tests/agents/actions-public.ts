@@ -1028,7 +1028,6 @@ export class ThinkActionsAgent extends Think {
       | "heldRowsForTest"
       | "historyForTest"
       | "instanceIdForTest"
-      | "storedAsFacetForTest"
       | "say"
   ): Promise<string> {
     const child = await this.subAgent(ThinkActionsAgent, name);
@@ -1065,6 +1064,8 @@ export class ThinkActionsAgent extends Think {
   async seedReleasedRowsInSubAgentForTest(): Promise<{
     compacted: string[];
     chunked: { id: string; content: string };
+    /** Read in this call, after the seeding: nothing has restored it. */
+    storedAsFacet: boolean;
   }> {
     const { dump, compacted, chunked } = withSessionsExtras(
       releasedThinkStorage as ReleaseDump
@@ -1080,12 +1081,11 @@ export class ThinkActionsAgent extends Think {
       if (value !== undefined) this.ctx.storage.kv.put(key, value);
     }
     await this.ctx.storage.sync();
-    return { compacted, chunked };
-  }
-
-  /** Whether this object's storage says it is a sub-agent (its parent's flag). */
-  async storedAsFacetForTest(): Promise<boolean> {
-    return this.ctx.storage.kv.get("cf_agents_is_facet") === true;
+    return {
+      compacted,
+      chunked,
+      storedAsFacet: this.ctx.storage.kv.get("cf_agents_is_facet") === true
+    };
   }
 
   /** Every row of this object's Sessions and Streams tables. */
