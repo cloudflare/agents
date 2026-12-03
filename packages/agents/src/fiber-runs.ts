@@ -36,6 +36,7 @@ import { withFiberStash } from "./fiber-stash";
 import type { Tasks } from "./tasks/tasks";
 import { importTaskRun, TaskStore, taskTables } from "./tasks/store";
 import { removeReleaseTable } from "./release-migration";
+import { storedAsFacet } from "./dynamic-agents/facet-flag";
 import { TaskSettlement } from "./tasks/settlement";
 import type {
   TaskFrameworkDefinition,
@@ -929,6 +930,8 @@ export function migrateReleasedFibers(storage: {
     }
   }
 
+  // SPLIT (a), for verify: a sub-agent's step READS ONLY.
+  if (storedAsFacet(kv)) return;
   for (const run of runs) {
     const managed = ledger.get(run.id);
     ledger.delete(run.id);
