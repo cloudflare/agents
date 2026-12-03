@@ -977,13 +977,18 @@ export class ThinkActionsAgent extends Think {
     this.ctx.abort("test: the upgrade");
   }
 
-  /** What this object's storage is made of (the Workspace's tables aside). */
+  /**
+   * What this object's storage is made of (the Workspace's tables and
+   * this fixture's own keys aside).
+   */
   async storageShapeForTest(): Promise<StorageShape> {
     return storageShape(this.ctx, {
       ignoreTable: (name) =>
         name.startsWith("vfs_") ||
         name.startsWith("_vfs_") ||
-        name === "computer_execution_runtime"
+        name === "computer_execution_runtime",
+      // This fixture's own keys.
+      ignoreKey: (key) => key.startsWith("test:")
     });
   }
 

@@ -271,7 +271,11 @@ export function maskIds(key: string): string {
 /** What the object's storage is made of. Reads only. */
 export async function storageShape(
   ctx: DurableObjectState,
-  options: { ignoreTable?: (name: string) => boolean } = {}
+  options: {
+    ignoreTable?: (name: string) => boolean;
+    /** A fixture's own KV keys, by their real name. */
+    ignoreKey?: (key: string) => boolean;
+  } = {}
 ): Promise<StorageShape> {
   const sql = ctx.storage.sql;
   const tables: StorageShape["tables"] = {};
@@ -360,7 +364,12 @@ export async function storageShape(
         `${entry.type} ${entry.name}${entry.type === "trigger" ? ` on ${entry.tbl_name}` : ""}: ${readAsSqlite(entry.sql ?? "")}`
     );
   const kvKeys = [
-    ...new Set([...ctx.storage.kv.list()].map(([key]) => maskIds(key)))
+    ...new Set(
+      [...ctx.storage.kv.list()]
+        .map(([key]) => key)
+        .filter((key) => !options.ignoreKey?.(key))
+        .map(maskIds)
+    )
   ].sort();
   const alarm = (await ctx.storage.getAlarm()) === null ? "none" : "set";
   return { tables, others, kvKeys, alarm };
@@ -650,6 +659,42 @@ export function shapeDifferences(
     );
   }
   return differences;
+}
+
+/**
+ * The storage shape once it has stopped changing: reads it until `still`
+ * reads in a row are the same, `everyMs` apart, and returns that one. An
+ * upgraded object has work to continue after its start (a recovery, a
+ * queued turn), which makes tables and keys on first use; a list read
+ * while that runs would differ from run to run. Fails after `timeoutMs`.
+ * Also returns how many times the shape changed while it was watched.
+ */
+export async function settledShape(
+  read: () => Promise<StorageShape>,
+  options: { still?: number; everyMs?: number; timeoutMs?: number } = {}
+): Promise<{ shape: StorageShape; changes: number }> {
+  const { still = 5, everyMs = 100, timeoutMs = 15_000 } = options;
+  const deadline = Date.now() + timeoutMs;
+  let last = await read();
+  let same = 1;
+  let changes = 0;
+  while (same < still) {
+    if (Date.now() > deadline) {
+      throw new Error(
+        `the storage shape was still changing after ${timeoutMs} ms (${changes} changes)`
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, everyMs));
+    const next = await read();
+    if (JSON.stringify(next) === JSON.stringify(last)) {
+      same += 1;
+    } else {
+      same = 1;
+      changes += 1;
+      last = next;
+    }
+  }
+  return { shape: last, changes };
 }
 
 /**

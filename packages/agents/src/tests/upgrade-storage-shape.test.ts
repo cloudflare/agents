@@ -1,7 +1,11 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { getAgentByName } from "../index";
-import { maskIds, shapeDifferences } from "./helpers/release-storage";
+import {
+  maskIds,
+  settledShape,
+  shapeDifferences
+} from "./helpers/release-storage";
 import releasedParentStorage from "./helpers/release-dumps/hub-fthink.json";
 
 /**
@@ -33,7 +37,11 @@ describe("Agent upgraded over a release's storage", () => {
     );
     // The isolate ends, as a deploy ends it.
     await (await agent(upgraded)).endIsolateForTest().catch(() => {});
-    const migrated = await (await agent(upgraded)).storageShapeForTest();
+    // Read once the work the upgrade continues has stopped making tables
+    // and keys: the list is then the same on a slow machine.
+    const { shape: migrated } = await settledShape(async () =>
+      (await agent(upgraded)).storageShapeForTest()
+    );
     const bornHere = await (
       await agent(`shape-born-here-${crypto.randomUUID()}`)
     ).storageShapeForTest();
@@ -48,7 +56,9 @@ describe("Agent upgraded over a release's storage", () => {
       "table cf_agents_sub_agents: only in the upgraded object",
       "table cf_agents_task_runs: only in the upgraded object",
       "table cf_agents_task_steps: only in the upgraded object",
-      "KV key cf_agents:tasks_carried_at: only in the upgraded object"
+      "KV key cf_agents:facet_drives:ProbeHub:h-gf-fthink/ProbeThink:gf-fthink: only in the upgraded object",
+      "KV key cf_agents:tasks_carried_at: only in the upgraded object",
+      "alarm: set in the upgraded object, none born here"
     ]);
   });
 });
