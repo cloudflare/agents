@@ -1,7 +1,11 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { getAgentByName } from "agents";
-import { shapeDifferences } from "../../../agents/src/tests/helpers/release-storage";
+import {
+  maskIds,
+  shapeDifferences
+} from "../../../agents/src/tests/helpers/release-storage";
+import releasedChatStorage from "../../../agents/src/tests/helpers/release-dumps/chat.json";
 
 /**
  * The upgrade leaves the storage of an object born on this version: the
@@ -18,11 +22,20 @@ describe("AIChatAgent upgraded over a release's storage", () => {
     const upgraded = `shape-upgraded-${crypto.randomUUID()}`;
     // A reset stub stays broken: each call takes a new one.
     const agent = (name: string) => getAgentByName(env.ResponseAgent, name);
-    await (
-      await agent(upgraded)
-    )
-      .upgradeFromReleasedStorageForTest()
-      .catch(() => {});
+    const seeded = await (await agent(upgraded)).seedReleasedStorageForTest();
+    // The release's storage is there before the restart: every table and
+    // KV key of the dump, and nothing else.
+    expect(Object.keys(seeded.tables)).toEqual(
+      releasedChatStorage.master
+        .filter((entry) => entry.type === "table")
+        .map((entry) => entry.name)
+        .sort()
+    );
+    expect(seeded.kvKeys).toEqual(
+      Object.keys(releasedChatStorage.kv).map(maskIds).sort()
+    );
+    // The isolate ends, as a deploy ends it.
+    await (await agent(upgraded)).endIsolateForTest().catch(() => {});
     const migrated = await (await agent(upgraded)).storageShapeForTest();
     const bornHere = await (
       await agent(`shape-born-here-${crypto.randomUUID()}`)

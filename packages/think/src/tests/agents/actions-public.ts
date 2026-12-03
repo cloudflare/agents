@@ -961,13 +961,19 @@ export class ThinkActionsAgent extends Think {
   /** A question through `chat()`: what its `onError` was told, if called. */
   /**
    * Replaces this object's storage with what a think@0.24.0 root left
-   * (a dump the release wrote), then ends the isolate as a deploy does:
-   * the next call starts this version over it.
+   * (a dump the release wrote).
+   * Returns what the storage is made of then, so a test can see the
+   * release's storage is there before the restart.
    */
-  async upgradeFromReleasedStorageForTest(): Promise<void> {
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
     seedReleaseStorage(this.ctx, releasedThinkStorage as ReleaseDump);
     // Written before the isolate ends, as a deploy finds it.
     await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
     this.ctx.abort("test: the upgrade");
   }
 

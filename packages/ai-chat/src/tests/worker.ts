@@ -2931,13 +2931,19 @@ export class ResponseAgent extends AIChatAgent<Env> {
 
   /**
    * Replaces this object's storage with what an ai-chat@0.12.3 root left
-   * (a dump the release wrote), then ends the isolate as a deploy does:
-   * the next call starts this version over it.
+   * (a dump the release wrote).
+   * Returns what the storage is made of then, so a test can see the
+   * release's storage is there before the restart.
    */
-  async upgradeFromReleasedStorageForTest(): Promise<void> {
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
     seedReleaseStorage(this.ctx, releasedChatStorage as ReleaseDump);
     // Written before the isolate ends, as a deploy finds it.
     await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
     this.ctx.abort("test: the upgrade");
   }
 

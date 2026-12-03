@@ -1,7 +1,8 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { getAgentByName } from "../index";
-import { shapeDifferences } from "./helpers/release-storage";
+import { maskIds, shapeDifferences } from "./helpers/release-storage";
+import releasedParentStorage from "./helpers/release-dumps/hub-fthink.json";
 
 /**
  * The upgrade leaves the storage of an object born on this version: the
@@ -18,11 +19,20 @@ describe("Agent upgraded over a release's storage", () => {
     const upgraded = `shape-upgraded-${crypto.randomUUID()}`;
     // A reset stub stays broken: each call takes a new one.
     const agent = (name: string) => getAgentByName(env.TestChildAgent, name);
-    await (
-      await agent(upgraded)
-    )
-      .upgradeFromReleasedStorageForTest()
-      .catch(() => {});
+    const seeded = await (await agent(upgraded)).seedReleasedStorageForTest();
+    // The release's storage is there before the restart: every table and
+    // KV key of the dump, and nothing else.
+    expect(Object.keys(seeded.tables)).toEqual(
+      releasedParentStorage.master
+        .filter((entry) => entry.type === "table")
+        .map((entry) => entry.name)
+        .sort()
+    );
+    expect(seeded.kvKeys).toEqual(
+      Object.keys(releasedParentStorage.kv).map(maskIds).sort()
+    );
+    // The isolate ends, as a deploy ends it.
+    await (await agent(upgraded)).endIsolateForTest().catch(() => {});
     const migrated = await (await agent(upgraded)).storageShapeForTest();
     const bornHere = await (
       await agent(`shape-born-here-${crypto.randomUUID()}`)
