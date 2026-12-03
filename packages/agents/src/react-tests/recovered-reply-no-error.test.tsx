@@ -120,6 +120,13 @@ async function mount(name: string) {
         <div data-testid="status">{chat.status}</div>
         <button
           type="button"
+          data-testid="stop"
+          onClick={() => void chat.stop()}
+        >
+          stop
+        </button>
+        <button
+          type="button"
           data-testid="render"
           onClick={() => setTick((tick) => tick + 1)}
         >
@@ -374,6 +381,8 @@ describe("a reply recovered after a restart, on the tab that asked", () => {
       () => expect(h.errors).toEqual(["WebSocket closed mid-stream"]),
       { timeout: 9_000 }
     );
+    // The error shows: the tab is not left reading `submitted`.
+    await vi.waitFor(() => expect(h.read("status")).toBe("error"));
   }, 15_000);
 
   it("tells the app's onError once when the connection gives up: the reply will not be resumed", async () => {
@@ -414,5 +423,14 @@ describe("a reply recovered after a restart, on the tab that asked", () => {
       expect(h.errors).toEqual(["WebSocket closed mid-stream"])
     );
     expect(h.read("status")).toBe("error");
+  });
+
+  it("does not tell the app's onError when the user stops while the tab is reconnecting", async () => {
+    const { h } = await dropMidReply("recovered-stopped");
+    h.click("stop");
+    // The stop settles the tab's question at once: nothing is an error.
+    await vi.waitFor(() => expect(h.read("status")).not.toBe("submitted"));
+    await sleep(50);
+    expect(h.errors).toEqual([]);
   });
 });
