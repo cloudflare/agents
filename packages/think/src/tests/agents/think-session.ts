@@ -9294,7 +9294,7 @@ async function migrateReleasedAgentToolRunsForTest(
         releasedRunsMigration(
           budget: () => number,
           importRun: (sql: SqlStorage, run: Run) => boolean
-        ): (storage: { sql: SqlStorage }) => void;
+        ): (storage: { sql: SqlStorage; kv: SyncKvStorage }) => void;
       };
       _cancelReleasedAgentToolSchedules(): Promise<void>;
     };
@@ -9307,7 +9307,9 @@ async function migrateReleasedAgentToolRunsForTest(
       return true;
     }
   );
-  host.ctx.storage.transactionSync(() => step({ sql: host.ctx.storage.sql }));
+  host.ctx.storage.transactionSync(() =>
+    step({ sql: host.ctx.storage.sql, kv: host.ctx.storage.kv })
+  );
   for (const run of runs) await host.tasks.importRun(run);
   await host._agentTools._cancelReleasedAgentToolSchedules();
 }

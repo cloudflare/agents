@@ -1,4 +1,5 @@
 import { hasTable } from "./lifecycle/schema";
+import { removeReleaseTable } from "./release-migration";
 import type { DynamicAgentClass as SubAgentClass } from "./dynamic-agents/types";
 import { nanoid } from "nanoid";
 import type { Connection } from "./lifecycle/durable-object-lifecycle";
@@ -2282,8 +2283,12 @@ export class AgentToolParent {
   static releasedRunsMigration(
     detachedMaxBudgetMs: () => number,
     importRun: (sql: SqlStorage, run: ImportedAgentToolRun) => boolean
-  ): (storage: { readonly sql: SqlStorage }) => void {
-    return ({ sql }) => {
+  ): (storage: {
+    readonly sql: SqlStorage;
+    readonly kv: SyncKvStorage;
+  }) => void {
+    return (storage) => {
+      const { sql } = storage;
       if (!hasTable(sql, "cf_agent_tool_runs")) return;
       // `SELECT *`: a table from an old version may lack later columns.
       const rows = sql.exec(
@@ -2316,7 +2321,7 @@ export class AgentToolParent {
           }
         }
       }
-      sql.exec("DROP TABLE cf_agent_tool_runs");
+      removeReleaseTable(storage, "cf_agent_tool_runs");
     };
   }
 

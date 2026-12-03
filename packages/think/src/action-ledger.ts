@@ -9,7 +9,11 @@
 
 import { tableExists } from "./config-store";
 import type { TaskJson, TaskValue, Tasks } from "agents/tasks";
-import { TaskSettlement, type TaskRecord } from "agents/internal";
+import {
+  removeReleaseTable,
+  TaskSettlement,
+  type TaskRecord
+} from "agents/internal";
 
 /** Run definition of one side effect, run once per key. */
 export const EFFECT_TASK = "__cf_think_action_effect";
@@ -493,7 +497,8 @@ type ImportedRun = Parameters<Tasks["importRun"]>[0];
 export function releasedActionsMigration(
   importRun: (sql: SqlStorage, run: ImportedRun) => boolean
 ): (storage: { readonly sql: SqlStorage; readonly kv: SyncKvStorage }) => void {
-  return ({ sql, kv }) => {
+  return (storage) => {
+    const { sql, kv } = storage;
     if (tableExists(sql, RELEASED_LEDGER)) {
       const rows = sql.exec<{
         key: string;
@@ -531,7 +536,7 @@ export function releasedActionsMigration(
           settledAt: row.updated_at
         });
       }
-      sql.exec(`DROP TABLE ${RELEASED_LEDGER}`);
+      removeReleaseTable(storage, RELEASED_LEDGER);
     }
     if (tableExists(sql, RELEASED_APPROVALS)) {
       const rows = sql.exec<{
@@ -567,7 +572,7 @@ export function releasedActionsMigration(
           createdAt: Date.now()
         });
       }
-      sql.exec(`DROP TABLE ${RELEASED_APPROVALS}`);
+      removeReleaseTable(storage, RELEASED_APPROVALS);
     }
     const deferred = kv.get<
       Array<[string, { executionId: string; output: TaskJson }]>
