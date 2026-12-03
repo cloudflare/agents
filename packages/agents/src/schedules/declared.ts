@@ -9,6 +9,7 @@
  */
 
 import { hasTable } from "../lifecycle/schema";
+import { armFacetWake } from "../lifecycle/durable-object-lifecycle";
 import type { LifecycleServices } from "../lifecycle/capability";
 import type {
   LifecycleJob,
@@ -456,11 +457,13 @@ export class DeclaredScheduleSet {
     const lifecycle = this.#lifecycle;
     const storage = lifecycle.storage;
     const next: Record<string, number> = Object.create(null);
+    const armed = new Set<string>();
     for (const job of lifecycle.jobs.list()) {
       if (job.fn !== LEGACY_DECLARED_CALLBACK) continue;
       const timing = job.payload as {
         payload?: { taskId?: unknown; scheduledFor?: unknown };
         owner_path?: string | null;
+        owner_path_key?: string | null;
       } | null;
       const taskId = timing?.payload?.taskId;
       const scheduledFor = timing?.payload?.scheduledFor;
@@ -468,6 +471,21 @@ export class DeclaredScheduleSet {
         // The payload has the exact occurrence; the job time is rounded.
         next[taskId] =
           typeof scheduledFor === "number" ? scheduledFor : job.time;
+      }
+      // A job the root held for a sub-agent's task was that sub-agent's
+      // only wake. The sub-agent declares its tasks itself now, when it
+      // starts: so it is woken once, or an idle one would not start, and
+      // its tasks would stop until somebody called it.
+      if (timing?.owner_path && !armed.has(timing.owner_path)) {
+        armed.add(timing.owner_path);
+        await armFacetWake(
+          lifecycle,
+          {
+            key: timing.owner_path_key ?? timing.owner_path,
+            data: timing.owner_path
+          },
+          Date.now()
+        );
       }
       await lifecycle.jobs.cancel(job.id);
     }

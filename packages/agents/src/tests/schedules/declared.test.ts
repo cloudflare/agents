@@ -575,6 +575,15 @@ describe("Scheduler declared schedules", () => {
           )
           .toArray();
         expect(legacy).toEqual([]);
+        // The job the release's root held for its sub-agent's task was
+        // that sub-agent's only wake: in its place the root wakes the
+        // sub-agent once, so it starts and declares its tasks itself.
+        const wakes = state.storage.sql
+          .exec(
+            "SELECT id, fn, payload FROM cf_agents_jobs WHERE id LIKE '%facet/child%' OR payload LIKE '%facet/child%'"
+          )
+          .toArray();
+        expect(wakes).toHaveLength(1);
 
         // The application's group does not take Think's carried times.
         const declaration = {
