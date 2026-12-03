@@ -1159,7 +1159,6 @@ export function useAgentChat<
   // handshake owned by a genuinely replaced agent/Chat generation.
   customTransportRef.current.setAgent(agentRef.current);
   customTransportRef.current.setCancelOnClientAbort(cancelOnClientAbort);
-  customTransportRef.current.setHandResumeAtFirstFrame(true);
   const customTransport = customTransportRef.current;
 
   // Use a stable Chat ID that doesn't change when _pk changes.
@@ -3184,6 +3183,16 @@ export function useAgentChat<
     useChatHelpers.error?.message === SOCKET_CLOSED_MID_STREAM &&
     unresolvedObservedRequestId !== null &&
     !agent.connectionError;
+
+  // A connection that has given up will not resume the reply: the app
+  // hears the error it was spared.
+  const connectionGaveUp = Boolean(agent.connectionError);
+  useEffect(() => {
+    if (!connectionGaveUp || !heldSocketErrorRef.current) return;
+    const held = heldSocketErrorRef.current;
+    heldSocketErrorRef.current = null;
+    appOnErrorRef.current?.(held);
+  }, [connectionGaveUp]);
 
   return {
     ...useChatHelpers,

@@ -312,25 +312,7 @@ export class WebSocketChatTransport<
   resetResumeState(): void {
     this._expectToolContinuation = false;
     this.cancelPendingResume();
-    // An offer taken whose first frame has not come: its caller is given
-    // the stream now, and the detach below ends it.
-    this._handPendingResume?.();
     this._detachResumeStream?.();
-  }
-
-  /** Hands over a resume stream that still waits for its first frame. */
-  private _handPendingResume: (() => void) | null = null;
-
-  private _handResumeAtFirstFrame = false;
-
-  /**
-   * @internal `useAgentChat` sets this: `reconnectToStream` then resolves
-   * when the resumed stream's first frame arrives, not at the offer, so
-   * the stored messages the server sends in between are applied before
-   * the AI SDK copies the last message for the stream.
-   */
-  setHandResumeAtFirstFrame(on: boolean): void {
-    this._handResumeAtFirstFrame = on;
   }
 
   /**
@@ -679,74 +661,14 @@ export class WebSocketChatTransport<
         activeIds?.add(requestId);
         const stream = this._createResumeStream(requestId);
 
-        // The stream is handed to the caller once its first frame is
-        // here, not at the offer: the server sends the stored messages
-        // before a recovered reply's chunks, and the AI SDK copies the last
-        // message when it takes the stream. Taken at the offer, that copy
-        // is the one this tab drew before it lost its socket, and the
-        // replayed continuation lands on top of text it already holds. The
-        // stream buffers its frames meanwhile, so none is lost.
-        if (!this._handResumeAtFirstFrame) {
-          this.agent.send(
-            JSON.stringify({
-              type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
-              id: requestId
-            })
-          );
-          done(stream);
-          return;
-        }
-        // The handshake is over: no later offer or timeout is this one's.
-        clearOwnedCallbacks();
-        if (timeout) clearTimeout(timeout);
-        const agent = this.agent;
-        const waiting = new AbortController();
-        const hand = () => {
-          waiting.abort();
-          if (this._handPendingResume === hand) this._handPendingResume = null;
-          done(stream);
-        };
-        // A reset of this transport's resume state (the chat changed or
-        // unmounted) settles the wait too.
-        this._handPendingResume = hand;
-        agent.addEventListener(
-          "message",
-          (event: MessageEvent) => {
-            try {
-              const data = JSON.parse(event.data as string) as {
-                type?: string;
-                id?: string;
-              };
-              // The stored messages replace what this tab drew: the chunks
-              // it had applied are not in them, so the replay that follows
-              // is applied whole.
-              if (data.type === MessageType.CF_AGENT_CHAT_MESSAGES) {
-                this.appliedChunks.forget(requestId);
-              }
-              if (
-                data.type === MessageType.CF_AGENT_USE_CHAT_RESPONSE &&
-                data.id === requestId
-              ) {
-                hand();
-              }
-            } catch {
-              // Not a frame of this stream.
-            }
-          },
-          { signal: waiting.signal }
-        );
-        // A socket that closes first ends the stream itself: hand it over.
-        agent.addEventListener("close", hand, { signal: waiting.signal });
-        options.abortSignal?.addEventListener("abort", () => waiting.abort(), {
-          once: true
-        });
-
         this.agent.send(
           JSON.stringify({
             type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
             id: requestId
           })
         );
+
+        done(stream);
       };
 
       // Re-arm both the request and timeout on each replacement socket. This is
