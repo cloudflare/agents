@@ -40,9 +40,13 @@ export default {
           : verb === "streaming"
             ? await stub.perfStreaming()
             : verb === "run"
-              ? await stub.perf(scenario, undefined, {
-                  reset: url.searchParams.get("reset") !== "0"
-                })
+              ? await stub.perf(
+                  scenario,
+                  url.searchParams.get("arg") ?? undefined,
+                  {
+                    reset: url.searchParams.get("reset") !== "0"
+                  }
+                )
               : await stub.perfSinceStart();
       return Response.json({ ok: true, rpcMs: Date.now() - t0, ...value });
     } catch (e) {
