@@ -41,20 +41,20 @@ function createMockAgent() {
 }
 
 /**
- * A socket close before `done` ends the stream with an error chunk, which the
- * AI SDK surfaces as an errored turn rather than a completed one (#2013).
+ * A socket close before `done` errors the stream, which the AI SDK surfaces
+ * as an errored turn rather than a completed one (#2013): with a TypeError
+ * that names the network, which is how the SDK tells a dropped connection
+ * (after which a resumed stream goes on in the same message) from a failed
+ * reply.
  */
 async function expectInterrupted(
   reader: ReadableStreamDefaultReader<UIMessageChunk>
 ) {
-  await expect(reader.read()).resolves.toEqual({
-    done: false,
-    value: { type: "error", errorText: "WebSocket closed mid-stream" }
-  });
-  await expect(reader.read()).resolves.toEqual({
-    done: true,
-    value: undefined
-  });
+  const read = reader.read();
+  await expect(read).rejects.toBeInstanceOf(TypeError);
+  await expect(read).rejects.toThrow(
+    "WebSocket closed mid-stream (network connection lost)"
+  );
 }
 
 describe("WebSocketChatTransport reconnectToStream + handleStreamResuming", () => {

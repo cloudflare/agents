@@ -22,7 +22,7 @@ import {
   type BroadcastStreamState
 } from "./broadcast-state";
 import {
-  SOCKET_CLOSED_MID_STREAM,
+  isSocketClosedMidStream,
   WebSocketChatTransport,
   type AgentConnection
 } from "./ws-chat-transport";
@@ -1186,7 +1186,7 @@ export function useAgentChat<
   const useChatHelpers = useChat<ChatMessage>({
     ...rest,
     onError: (error: Error) => {
-      if (resume && error.message === SOCKET_CLOSED_MID_STREAM) {
+      if (resume && isSocketClosedMidStream(error)) {
         heldSocketErrorRef.current = error;
         setSocketErrorHeld(true);
         return;
@@ -3204,7 +3204,7 @@ export function useAgentChat<
   const reconnectingToReply =
     resume &&
     useChatHelpers.status === "error" &&
-    useChatHelpers.error?.message === SOCKET_CLOSED_MID_STREAM &&
+    isSocketClosedMidStream(useChatHelpers.error) &&
     socketErrorHeld &&
     unresolvedObservedRequestId !== null &&
     !agent.connectionError;

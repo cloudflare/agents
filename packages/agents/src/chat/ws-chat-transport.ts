@@ -36,18 +36,60 @@ const RESUME_PENDING_TIMEOUT_MS = 60000;
 export const SOCKET_CLOSED_MID_STREAM = "WebSocket closed mid-stream";
 
 /**
+ * @internal Whether an error is the one a stream ends with when its socket
+ * closed before its end.
+ */
+export function isSocketClosedMidStream(error: unknown): boolean {
+  return (
+    error instanceof Error && error.message.startsWith(SOCKET_CLOSED_MID_STREAM)
+  );
+}
+
+/** Streams whose socket closed, waiting for their reader to catch up. */
+const interrupted = new WeakMap<
+  ReadableStreamDefaultController<UIMessageChunk>,
+  TypeError
+>();
+
+/**
  * Ends a stream whose socket closed before the terminal `done` frame, so the
  * AI SDK reports an interrupted turn instead of a completed one (#2013).
- * Uses an error chunk because `controller.error()` would discard chunks the
- * consumer has not read yet.
+ *
+ * The stream ERRORS, with a `TypeError` that names the network: that is how
+ * the AI SDK tells a dropped connection from a failed reply, and only after
+ * a dropped connection does a resumed stream go on in the same message
+ * (a plain error starts a new one: a second bubble).
+ *
+ * `controller.error()` discards chunks the consumer has not read yet, so
+ * the stream errors at once only when none wait; otherwise it errors from
+ * `pull`, once the reader has taken them (see `raiseInterruption`).
  */
 function interruptChatStream(
   controller: ReadableStreamDefaultController<UIMessageChunk>,
   batch?: ReplayChunkBatch
 ): void {
   batch?.flush();
-  controller.enqueue({ type: "error", errorText: SOCKET_CLOSED_MID_STREAM });
-  controller.close();
+  interrupted.set(
+    controller,
+    new TypeError(`${SOCKET_CLOSED_MID_STREAM} (network connection lost)`)
+  );
+  raiseInterruption(controller);
+}
+
+/**
+ * Error an interrupted stream once every chunk given to it was read. The
+ * streams here use the default queue (one chunk of room): `desiredSize` is
+ * positive only when nothing waits to be read. Called at the interruption
+ * and from each stream's `pull`, which runs when the queue has emptied.
+ */
+function raiseInterruption(
+  controller: ReadableStreamDefaultController<UIMessageChunk>
+): void {
+  const error = interrupted.get(controller);
+  if (!error) return;
+  if (controller.desiredSize === null || controller.desiredSize <= 0) return;
+  interrupted.delete(controller);
+  controller.error(error);
 }
 
 /**
@@ -481,6 +523,7 @@ export class WebSocketChatTransport<
     let streamController!: ReadableStreamDefaultController<UIMessageChunk>;
 
     const stream = new ReadableStream<UIMessageChunk>({
+      pull: raiseInterruption,
       start(controller) {
         streamController = controller;
 
@@ -817,6 +860,7 @@ export class WebSocketChatTransport<
     this._detachResumeStream = detachResumeStreamRef;
 
     return new ReadableStream<UIMessageChunk>({
+      pull: raiseInterruption,
       start(controller) {
         readerController = controller;
         const batch = new ReplayChunkBatch(controller);
@@ -1016,6 +1060,7 @@ export class WebSocketChatTransport<
     this._detachResumeStream = detachResumeStream;
 
     return new ReadableStream<UIMessageChunk>({
+      pull: raiseInterruption,
       start(controller) {
         streamController = controller;
         const batch = new ReplayChunkBatch(controller);

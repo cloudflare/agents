@@ -26,6 +26,8 @@ const render: typeof _render = async (...args) => {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const RESUMING = "cf_agent_stream_resuming";
+/** What the app is told when a cut reply cannot be resumed. */
+const CLOSED = "WebSocket closed mid-stream (network connection lost)";
 const RESUME_REQUEST = "cf_agent_stream_resume_request";
 const CHAT_RESPONSE = "cf_agent_use_chat_response";
 
@@ -55,11 +57,13 @@ function createFakeAgent(name: string) {
   };
 }
 
-function dispatch(target: EventTarget, data: Record<string, unknown>) {
+function send(target: EventTarget, data: Record<string, unknown>) {
   target.dispatchEvent(
     new MessageEvent("message", { data: JSON.stringify(data) })
   );
 }
+
+const dispatch = send;
 
 const countType = (sent: string[], type: string) =>
   sent.filter((m) => {
@@ -322,6 +326,165 @@ describe("a reply recovered after a restart, on the tab that asked", () => {
     expect(h.errors).toEqual([]);
   });
 
+  it("shows one bubble throughout when each frame arrives as its own event, as on a socket", async () => {
+    const h = await mount("recovered-one-bubble-events");
+    // A socket delivers each frame as its own event: whatever a frame
+    // set going runs before the next frame is handled.
+    const dispatch = async (
+      target: EventTarget,
+      data: Record<string, unknown>
+    ) => {
+      send(target, data);
+      await sleep(0);
+    };
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_REQUEST)).toBe(1)
+    );
+    await dispatch(h.target, { type: "cf_agent_stream_resume_none" });
+    await sleep(20);
+    h.click("send");
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, "cf_agent_use_chat_request")).toBe(1)
+    );
+    const sent = h.sentMessages
+      .map(
+        (m) =>
+          JSON.parse(m) as {
+            type?: string;
+            id?: string;
+            init?: { body?: string };
+          }
+      )
+      .find((m) => m.type === "cf_agent_use_chat_request");
+    const requestId = sent?.id as string;
+    const question = (
+      JSON.parse(sent?.init?.body ?? "{}") as { messages: UIMessage[] }
+    ).messages.at(-1) as UIMessage;
+
+    // The reply streams: three words reach the tab.
+    for (const [seq, chunk] of [
+      { messageId: "reply-1", type: "start" },
+      { type: "start-step" },
+      { id: "t0", type: "text-start" },
+      delta("w1 "),
+      delta("w2 "),
+      delta("w3 ")
+    ].entries()) {
+      await dispatch(h.target, frame(requestId, chunk, { seq }));
+    }
+    await vi.waitFor(() =>
+      expect(h.read("bubbles")).toBe(JSON.stringify(["w1 w2 w3 "]))
+    );
+
+    // The agent restarts: the socket closes and comes back.
+    h.target.dispatchEvent(new Event("close"));
+    await sleep(20);
+    h.target.dispatchEvent(new Event("open"));
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_REQUEST)).toBe(2)
+    );
+    // The server offers the stream at the connect, and again in answer to
+    // the tab's own question (which names its probe).
+    const probeId = h.sentMessages
+      .map((m) => JSON.parse(m) as { type?: string; probeId?: string })
+      .filter((m) => m.type === RESUME_REQUEST)
+      .at(-1)?.probeId;
+    // As measured on a deployment: the offer at the connect, the stored
+    // messages, the offer again in answer to the tab's own question, the
+    // stored messages again and, in the same instant, the recovered
+    // attempt's replay.
+    const stored = {
+      type: CHAT_MESSAGES,
+      messages: [
+        question,
+        {
+          id: "reply-1",
+          role: "assistant",
+          parts: [{ type: "step-start" }, { type: "text", text: "w1 w2 " }]
+        }
+      ]
+    };
+    await dispatch(h.target, { id: requestId, type: RESUMING });
+    await sleep(43);
+    await dispatch(h.target, stored);
+    await sleep(57);
+    await dispatch(h.target, { id: requestId, type: RESUMING, probeId });
+    await dispatch(h.target, stored);
+    // The recovered attempt, replayed: it continues that message, in a new
+    // step, and its text part has the first attempt's id again.
+    const continued = { continuation: true, messageId: "reply-1" };
+    for (const [index, chunk] of [
+      { type: "start" },
+      { type: "start-step" },
+      { id: "t0", type: "text-start" }
+    ].entries()) {
+      await dispatch(
+        h.target,
+        frame(requestId, chunk, { replay: true, seq: 26 + index, ...continued })
+      );
+    }
+    await dispatch(h.target, {
+      body: "",
+      done: false,
+      id: requestId,
+      replay: true,
+      replayComplete: true,
+      continuation: true,
+      type: CHAT_RESPONSE
+    });
+    await sleep(8);
+    await dispatch(
+      h.target,
+      frame(requestId, delta("w3 "), { seq: 29, ...continued })
+    );
+    await sleep(25);
+    // And live from there, to its end.
+    await dispatch(
+      h.target,
+      frame(requestId, delta("w4 "), { seq: 30, ...continued })
+    );
+    await sleep(60);
+    for (const [index, chunk] of [
+      { id: "t0", type: "text-end" },
+      { type: "finish-step" },
+      { finishReason: "stop", type: "finish" }
+    ].entries()) {
+      await dispatch(
+        h.target,
+        frame(requestId, chunk, { seq: 31 + index, ...continued })
+      );
+    }
+    await dispatch(h.target, {
+      body: "",
+      done: true,
+      id: requestId,
+      outcome: "completed",
+      type: CHAT_RESPONSE
+    });
+    await dispatch(h.target, {
+      type: CHAT_MESSAGES,
+      messages: [
+        question,
+        {
+          id: "reply-1",
+          role: "assistant",
+          parts: [
+            { type: "step-start" },
+            { type: "text", text: "w1 w2 " },
+            { type: "step-start" },
+            { type: "text", text: "w3 w4 " }
+          ]
+        }
+      ]
+    });
+    await vi.waitFor(() => expect(h.read("status")).toBe("ready"));
+    await sleep(60);
+
+    // One reply, one bubble, at every render.
+    expect(Math.max(...h.renders.map((bubbles) => bubbles.length))).toBe(1);
+    expect(h.read("bubbles")).toBe(JSON.stringify(["w1 w2 w3 w4 "]));
+  });
+
   /** A reply streams three words, then the socket closes and comes back. */
   async function dropMidReply(name: string) {
     const h = await mount(name);
@@ -369,18 +532,15 @@ describe("a reply recovered after a restart, on the tab that asked", () => {
       reason: "idle",
       probeId
     });
-    await vi.waitFor(() =>
-      expect(h.errors).toEqual(["WebSocket closed mid-stream"])
-    );
+    await vi.waitFor(() => expect(h.errors).toEqual([CLOSED]));
   });
 
   it("tells the app's onError once when the resume is never answered: the tab does not wait for good", async () => {
     const { h } = await dropMidReply("recovered-silent");
     // The tab's question times out with no answer at all.
-    await vi.waitFor(
-      () => expect(h.errors).toEqual(["WebSocket closed mid-stream"]),
-      { timeout: 9_000 }
-    );
+    await vi.waitFor(() => expect(h.errors).toEqual([CLOSED]), {
+      timeout: 9_000
+    });
     // The error shows: the tab is not left reading `submitted`.
     await vi.waitFor(() => expect(h.read("status")).toBe("error"));
   }, 15_000);
@@ -419,9 +579,7 @@ describe("a reply recovered after a restart, on the tab that asked", () => {
       reason: "gone"
     };
     h.click("render");
-    await vi.waitFor(() =>
-      expect(h.errors).toEqual(["WebSocket closed mid-stream"])
-    );
+    await vi.waitFor(() => expect(h.errors).toEqual([CLOSED]));
     expect(h.read("status")).toBe("error");
   });
 
