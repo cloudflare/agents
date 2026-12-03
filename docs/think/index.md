@@ -651,7 +651,7 @@ The same recovery events are available through `agents/observability` on the `ch
 
 A server tool whose call a restart cut off is not run again by default. When the turn recovers, the model is told the call was interrupted and may or may not have taken effect, and it decides what to do next. This keeps a payment, an email or any other side effect from happening twice without the model knowing.
 
-A tool that is safe to run twice, such as a read or an idempotent write, can opt back into running again after a restart. Mark it with `recovery: "rerun"`:
+A tool that is safe to run twice, such as a read or an idempotent write, can opt into running again after a restart. Mark it with `recovery: "rerun"`:
 
 ```typescript
 import { tool } from "ai";
