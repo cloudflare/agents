@@ -1883,6 +1883,8 @@ Upgrade `agents`, `@cloudflare/ai-chat` and `@cloudflare/think` together. What c
 
 - **A recovered reply that waits on a client tool or approval** ends its recovery at once (`chat:recovery:skipped`, reason `awaiting_client_interaction`); the client's answer then starts an ordinary continuation. Tabs are sent `cf_agent_chat_recovering` off before `cf_agent_message_updated` in that case, and on then off when `onChatRecovery` declines to recover a stalled stream.
 
+- **The current AI SDK 7.x releases.** `AIChatAgent` and the React hooks pass their test suites on `ai` 7.0.187 and `@ai-sdk/react` 4.0.192 (the newest when this was measured), with one exception. After a reconnect finds nothing to resume, `useAgentChat` reports `ready` for a reply that failed (where it should stay `error`) and for a message sent while that check ends (where it should be `submitted`). Its status also differs when the resume check is never answered.
+
 ### Rolling back
 
 You can roll back to the previous release (`agents` 0.34, `@cloudflare/ai-chat` 0.12, `@cloudflare/think` 0.24; measured on their latest patch versions) and forward again, more than once; roll all three packages back together. The previous release starts and serves each time.
