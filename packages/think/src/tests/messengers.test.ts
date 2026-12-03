@@ -1401,25 +1401,46 @@ describe("think messengers core", () => {
       await agent.failPostOnceForTest("Got");
       await agent.holdPostForTest(ERROR_MESSENGER_RESPONSE);
       // Its webhook waits for the notice: not awaited until it is let go.
-      const threadA = send("a1", "hello", "fake:dm-a");
-      await vi.waitFor(
-        async () => expect(await agent.heldPostReachedForTest()).toBe(true),
-        { timeout: 10_000, interval: 20 }
-      );
+      let threadAReturned = false;
+      const threadA = send("a1", "hello", "fake:dm-a").then(() => {
+        threadAReturned = true;
+      });
+      try {
+        await vi.waitFor(
+          async () => expect(await agent.heldPostReachedForTest()).toBe(true),
+          { timeout: 10_000, interval: 20 }
+        );
 
-      // Thread B is answered twice meanwhile: its first message's handler
-      // lets the thread go without waiting for thread A's notice.
-      await send("b1", "one", "fake:dm-b");
-      await send("b2", "two", "fake:dm-b");
-      await vi.waitFor(
-        async () => expect(await posts()).toEqual(answeredTwice),
-        {
-          timeout: 10_000,
-          interval: 50
-        }
-      );
-
-      await agent.releaseHeldPostForTest();
+        // Thread B is answered twice meanwhile: its first message's handler
+        // lets the thread go without waiting for thread A's notice. A
+        // webhook that did wait would not return: bounded, so the gate
+        // below is still let go.
+        const bounded = (sent: Promise<void>) =>
+          Promise.race([
+            sent,
+            new Promise<never>((_resolve, reject) =>
+              setTimeout(
+                () => reject(new Error("thread B's webhook did not return")),
+                10_000
+              )
+            )
+          ]);
+        await bounded(send("b1", "one", "fake:dm-b"));
+        await bounded(send("b2", "two", "fake:dm-b"));
+        await vi.waitFor(
+          async () => expect(await posts()).toEqual(answeredTwice),
+          { timeout: 10_000, interval: 50 }
+        );
+        // Both replies went to thread B, and thread A's webhook still
+        // waits for its notice.
+        expect(await agent.getPostThreadsForTest()).toEqual([
+          "fake:dm-b",
+          "fake:dm-b"
+        ]);
+        expect(threadAReturned).toBe(false);
+      } finally {
+        await agent.releaseHeldPostForTest();
+      }
       await threadA;
       await vi.waitFor(
         async () =>
@@ -1429,6 +1450,12 @@ describe("think messengers core", () => {
           ]),
         { timeout: 10_000, interval: 50 }
       );
+      // The notice went to thread A.
+      expect(await agent.getPostThreadsForTest()).toEqual([
+        "fake:dm-b",
+        "fake:dm-b",
+        "fake:dm-a"
+      ]);
     }, 40_000);
   });
 
