@@ -213,6 +213,10 @@ removal are applied before the next model call. A client that resubmits an
 older copy of the message, still showing the paused output, does not restore
 the paused output or the removed text.
 
+A durable pause that has waited for its approval longer than
+`actionPendingApprovalTtlMs` (30 days by default) is dropped when the agent
+starts; 0.24 kept it across a restart. Set it to `false` to keep them.
+
 Both approval-gated and durable-pause parts carry a stable
 `ActionApprovalDescriptor` (`{ requestId, toolCallId, action, summary, input,
 permissions, risk, kind }`) so your UI has everything it needs to render the
