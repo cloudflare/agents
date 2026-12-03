@@ -34,7 +34,21 @@ export function moveReleaseStreams(instanceName: string): ReleaseMigrationStep {
       blocks: to.table("stream_blocks"),
       tagIndex: to.index("streams_tag")
     });
-    // A stream the instance already holds was moved by an earlier start.
+    // A stream the instance already holds (the host moved it over, or a
+    // start that ran this before) stays as it is there: neither its row nor
+    // its blocks are copied over it. Blocks first, while the instance's
+    // table still tells which streams are new to it.
+    const hasBlocks = hasTable(sql, blocks);
+    if (hasBlocks) {
+      sql.exec(
+        `INSERT INTO ${to.table("stream_blocks")}
+          (stream_id, block, seq_from, seq_to, body, created_at, updated_at)
+         SELECT stream_id, block, seq_from, seq_to, body, created_at,
+           updated_at
+         FROM ${blocks}
+         WHERE stream_id NOT IN (SELECT stream_id FROM ${to.table("streams")})`
+      );
+    }
     sql.exec(
       `INSERT OR IGNORE INTO ${to.table("streams")}
         (stream_id, state, tag, metadata, error_message, chunk_count,
@@ -43,16 +57,6 @@ export function moveReleaseStreams(instanceName: string): ReleaseMigrationStep {
          created_at, updated_at, closed_at
        FROM ${streams} ORDER BY rowid`
     );
-    const hasBlocks = hasTable(sql, blocks);
-    if (hasBlocks) {
-      sql.exec(
-        `INSERT OR IGNORE INTO ${to.table("stream_blocks")}
-          (stream_id, block, seq_from, seq_to, body, created_at, updated_at)
-         SELECT stream_id, block, seq_from, seq_to, body, created_at,
-           updated_at
-         FROM ${blocks}`
-      );
-    }
     // A sub-agent never drops a table: it empties the release's.
     const remove = storedAsFacet(kv)
       ? (table: string) => sql.exec(`DELETE FROM ${table}`)
