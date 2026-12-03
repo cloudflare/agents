@@ -271,6 +271,48 @@ describe("Streams instances", () => {
     expect(upgraded).toEqual(bornHere);
   });
 
+  it("the release migration's step in a sub-agent copies the release's streams and empties its tables: none is dropped or renamed", async () => {
+    await withCapabilityHarness(async ({ install, storage }) => {
+      seedReleasedStreams(storage.sql);
+      storage.kv.put("cf_agents:streams_schema_version", 2);
+      // What a parent stores on a sub-agent it creates.
+      storage.kv.put("cf_agents_is_facet", true);
+      const released = (streamStorage(storage) as { objects: string[] })
+        .objects;
+      const step = moveReleaseStreams("audit");
+      storage.transactionSync(() => step({ sql: storage.sql, kv: storage.kv }));
+
+      const rows = (table: string) =>
+        [...storage.sql.exec(`SELECT COUNT(*) AS n FROM ${table}`)][0].n;
+      // The release's tables and index are still there, holding no row.
+      expect((streamStorage(storage) as { objects: string[] }).objects).toEqual(
+        expect.arrayContaining(released)
+      );
+      expect([
+        rows("cf_agents_streams"),
+        rows("cf_agents_stream_blocks")
+      ]).toEqual([0, 0]);
+      expect(
+        storage.kv.get("cf_agents:streams_schema_version")
+      ).toBeUndefined();
+      // Run again, it copies nothing twice.
+      storage.transactionSync(() => step({ sql: storage.sql, kv: storage.kv }));
+      expect([
+        rows("cf_agents_streams__n_audit"),
+        rows("cf_agents_stream_blocks__n_audit")
+      ]).toEqual([2, 2]);
+
+      const own = new Streams({ name: "audit" });
+      await install(own).lifecycle.start();
+      expect(await collect(own.read("done"))).toEqual([
+        { type: "text", text: "a" },
+        { type: "text", text: "b" }
+      ]);
+      const resumed = await own.open("live");
+      expect(resumed.cursor).toBe(1);
+    });
+  });
+
   it("the release migration's step leaves the tables while a per-chunk table older than the release is there", async () => {
     await withCapabilityHarness(async ({ storage }) => {
       seedReleasedStreams(storage.sql);
