@@ -991,6 +991,7 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 - **A request delivered twice while its reply streams is answered once.** Before, it was answered twice.
 
+- **An old durable pause is dropped.** A durable pause that has waited for its approval longer than `actionPendingApprovalTtlMs` (30 days by default) is dropped when the agent starts; 0.24 kept it across a restart. Set it to `false` to keep them. See [Actions](./actions.md).
 - **The current AI SDK 7.x releases.** Think's Workers and React tests pass on `ai` 7.0.187 and `@ai-sdk/react` 4.0.192 (the newest when this was measured); its recorded messenger replays were not run on them. On them 0.24 left a paused `execute` execution `input-available` after an approval or a rejection, and `chat()` client tools failed over RPC. Both work on this release.
 
 #### Rolling back
