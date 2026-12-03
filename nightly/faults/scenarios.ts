@@ -1549,6 +1549,70 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     }
     return run;
   },
+  // One streaming turn is reset six times, each as soon as its recovery has
+  // started the reply again: more interruptions than the recovery budget
+  // allows. The turn is given up as `interrupted_attempts_exceeded`, the app
+  // is told once, with an error, and nothing is left running.
+  async resetsPastTheBudget(cls: Cls) {
+    const { room, tab } = await setup(cls, {
+      script: Array.from({ length: 12 }, () => ({
+        kind: "text",
+        tokens: 600,
+        delayMs: 100
+      }))
+    });
+    const id = tab.request(rid("req"), [user("a long reply")], {
+      clientTools: CLIENT_TOOLS
+    });
+    await tab.waitFor(
+      (f: Frame) => isResp(f) && f.id === id && f.body?.includes("w3 "),
+      20000,
+      "w3"
+    );
+    tab.close();
+    const exhausted = (s: ProbeState) =>
+      events(s, "chat:recovery:exhausted") > 0;
+    let resets = 0;
+    for (; resets < 6; resets++) {
+      await ctl(cls, room, "probeAbort");
+      // The read wakes the object; its recovery starts the reply again (or
+      // gives the turn up). So this does not answer who wakes a sub-agent
+      // left alone after several resets (PROBES P32's open question).
+      const modelCalls = resets + 1;
+      const next = await until(
+        cls,
+        room,
+        (s) =>
+          exhausted(s) ||
+          s.calls.filter((c) => c.step !== undefined).length > modelCalls,
+        `the attempt after reset ${resets + 1}`,
+        60_000
+      );
+      if (exhausted(next)) {
+        resets++;
+        break;
+      }
+    }
+    const run = await finish(cls, room, [], { resets }, { maxMs: 120000 });
+    const given = run.state.events.filter(
+      (e) => e.type === "chat:recovery:exhausted"
+    );
+    if (
+      given.length !== 1 ||
+      given[0].reason !== "interrupted_attempts_exceeded"
+    ) {
+      run.checks.push(
+        `the turn was not given up once as interrupted_attempts_exceeded: ${JSON.stringify(given.map((e) => e.reason))} after ${resets} resets`
+      );
+    }
+    const told = run.state.responses.map((r) => r.status);
+    if (told.length !== 1 || told[0] !== "error") {
+      run.checks.push(
+        `the app's response hook ran ${JSON.stringify(told)}, not once with an error`
+      );
+    }
+    return run;
+  },
   // A durable pause older than `actionPendingApprovalTtlMs` is gone after a
   // restart.
   async pauseTtlExpired(cls: Cls) {
