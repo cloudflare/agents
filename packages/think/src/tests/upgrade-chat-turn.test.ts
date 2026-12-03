@@ -654,6 +654,45 @@ describe.each(places)(
   }
 );
 
+describe.each(places)(
+  "Think whose response hook is cut off by a reset while it reports a continued reply (U29-2), $where",
+  ({ open }) => {
+    it("is told continuation: true again when the hook is called again", async () => {
+      const { agent } = await open(`hook-again-${crypto.randomUUID()}`);
+      const reach = async () =>
+        (await agent()) as unknown as Upgraded & {
+          dieInNextHookForTest(): Promise<void>;
+          leaveReleasedStreamingTurnForTest(
+            as: "task" | "fiber",
+            streamed: string
+          ): Promise<void>;
+        };
+      await (await reach()).dieInNextHookForTest();
+      await (
+        await reach()
+      )
+        .leaveReleasedStreamingTurnForTest("task", "the release said this; ")
+        .catch(() => {});
+      // The hook ran, its isolate ended under it, and it ran again.
+      await vi.waitFor(
+        async () => {
+          const seen = await (await reach()).responsesForTest().catch(() => []);
+          expect(seen.length).toBeGreaterThan(1);
+        },
+        { timeout: 15_000, interval: 100 }
+      );
+      const seen = (await (await reach()).responsesForTest()) as {
+        requestId: string;
+        continuation: boolean;
+      }[];
+      expect(seen.map((call) => [call.requestId, call.continuation])).toEqual([
+        ["req-open", true],
+        ["req-open", true]
+      ]);
+    }, 40_000);
+  }
+);
+
 describe("Think upgraded over a chat turn a release left running", () => {
   it("answers the question once, and hands onChatRecovery what the turn stashed", async () => {
     const name = `chat-turn-${crypto.randomUUID()}`;
