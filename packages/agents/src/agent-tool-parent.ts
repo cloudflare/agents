@@ -41,6 +41,12 @@ import type {
 } from "./agent-tool-types";
 
 type AgentToolRunStorageRow = {
+  /**
+   * Not a column of the released row: what turns a stored chunk's place
+   * in the child's current stream into its event number, when a recovered
+   * turn's own stream took the numbers after the first stream's.
+   */
+  place_base?: number;
   run_id: string;
   parent_tool_call_id: string | null;
   agent_type: string;
@@ -2143,7 +2149,19 @@ export class AgentToolParent {
       gaveUp !== undefined && typeof gaveUp === "object"
         ? (gaveUp as unknown as RunAgentToolResult)
         : this._agentToolTaskResult(record);
+    // Read from the record in hand for a settled run; an open run keeps it
+    // in its checkpoint (one read, only for a run still open).
+    const placeBase =
+      record.status === "pending" || record.status === "running"
+        ? this.host.tasks.checkpointOf<number>(
+            record.runId,
+            AGENT_TOOL_PLACE_BASE
+          )
+        : (record.result as Record<string, unknown> | undefined)?.[
+            AGENT_TOOL_PLACE_BASE
+          ];
     return {
+      ...(typeof placeBase === "number" ? { place_base: placeBase } : {}),
       run_id: record.runId,
       parent_tool_call_id: meta.parentToolCallId ?? null,
       agent_type: meta.agentType,
@@ -2580,7 +2598,7 @@ export class AgentToolParent {
   private async _broadcastAgentToolStoredChunks(
     row: Pick<
       AgentToolRunStorageRow,
-      "run_id" | "agent_type" | "parent_tool_call_id"
+      "run_id" | "agent_type" | "parent_tool_call_id" | "place_base"
     >,
     sequence: number,
     replay?: true,
@@ -2623,7 +2641,10 @@ export class AgentToolParent {
 
   private async _broadcastAgentToolStoredChunksFromAdapter(
     adapter: AgentToolChildAdapter,
-    row: Pick<AgentToolRunStorageRow, "run_id" | "parent_tool_call_id">,
+    row: Pick<
+      AgentToolRunStorageRow,
+      "run_id" | "parent_tool_call_id" | "place_base"
+    >,
     sequence: number,
     replay?: true,
     connection?: Connection,
@@ -2636,14 +2657,7 @@ export class AgentToolParent {
     );
     // A recovered turn's own stream took the numbers after the first
     // stream's when it was forwarded: a replay gives its chunks the same.
-    const kept = replay
-      ? (this.host.tasks.checkpointOf(row.run_id, AGENT_TOOL_PLACE_BASE) ??
-        (
-          this.host.tasks.peek(row.run_id)?.result as
-            | Record<string, unknown>
-            | undefined
-        )?.[AGENT_TOOL_PLACE_BASE])
-      : undefined;
+    const kept = replay ? row.place_base : undefined;
     const first = chunks?.[0];
     const next = chunks
       ? this._broadcastAgentToolChunks(
