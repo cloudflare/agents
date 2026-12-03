@@ -456,8 +456,12 @@ describe("Think rolled forward over a submission it holds open that the release 
       );
       // The app said not to go on: it was asked with the release's text,
       // and the model was asked the later question only.
+      // and with what the release's turn had stashed for its recovery.
       expect(await (await agent()).recoveriesForTest()).toEqual([
-        expect.objectContaining({ partialText: streamed })
+        {
+          partialText: streamed,
+          recoveryData: { note: "stashed before the upgrade" }
+        }
       ]);
       const prompts = await (await agent()).promptsForTest();
       expect(prompts).toHaveLength(1);

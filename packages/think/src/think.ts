@@ -769,6 +769,11 @@ const RELEASED_CHAT_TURN_DEFINITION = "__cf_internal_chat_turn";
  */
 const ENDED_BY_RELEASE = "\u0000cf:ended-by-the-release";
 const RELEASED_FIBER_SUBMISSION_PREFIX = "cf_think_released_fiber_turn:";
+/**
+ * What the release's turn of a submission had stashed for its recovery,
+ * kept until this version's own copy of the submission is recovered.
+ */
+const RELEASED_SUBMISSION_STASH_PREFIX = "cf_think_released_stash:";
 /** The note's value for a turn that was found finished: no operation. */
 const RELEASED_FIBER_TURN_FINISHED = "\u0000finished";
 /** Where a release kept a response hook its turn still owed. */
@@ -2973,9 +2978,25 @@ export class Think<
             // own copy stands, in its place in the queue, and answers after
             // it; the release's turn is not a second run.
             await this.#storeReleasedPartial(row.request_id, row.submission_id);
+            // What the release's turn stashed for its recovery is kept for
+            // this one's.
+            const { stash } = releasedTurn
+              ? await this.#releasedStashOf(releasedTurn)
+              : {
+                  stash: unwrapChatFiberSnapshot(
+                    "__cfThinkChatFiberSnapshot",
+                    this.#releasedFiberSnapshot(row.request_id)
+                  ).user as TaskJson | null
+                };
+            if (stash !== undefined && stash !== null) {
+              this.ctx.storage.kv.put(
+                RELEASED_SUBMISSION_STASH_PREFIX + row.submission_id,
+                stash
+              );
+            }
             // Its turn here is then a recovery: the app's `onChatRecovery`
-            // decides, with what the release streamed, before the model
-            // is asked.
+            // decides, with what the release streamed and stashed, before
+            // the model is asked.
             await this.harness.markInterrupted(session, row.submission_id);
             // The release's row says what is true again: the submission
             // waits. Left as running with its turn gone, the release would
@@ -7170,6 +7191,10 @@ export class Think<
     // streamed, which was stored before it: that is its partial.
     const carried = this.#releasedPartials.get(context.operationId);
     this.#releasedPartials.delete(context.operationId);
+    // What the release's turn of this submission had stashed, once.
+    const stashKey = RELEASED_SUBMISSION_STASH_PREFIX + context.operationId;
+    const releasedStash = this.ctx.storage.kv.get<TaskJson>(stashKey);
+    if (releasedStash !== undefined) this.ctx.storage.kv.delete(stashKey);
     const ownPartial = (context.partial?.parts.length ?? 0) > 0;
     const parts = [
       ...(ownPartial ? (context.partial?.parts ?? []) : (carried?.parts ?? []))
@@ -7198,7 +7223,7 @@ export class Think<
         .flatMap((part) => (part.type === "text" ? [part.text] : []))
         .join(""),
       partialParts: parts,
-      recoveryData: context.recoveryData ?? null,
+      recoveryData: context.recoveryData ?? releasedStash ?? null,
       messages: [...this.messages],
       // When the turn started, as 0.24 gave it (not its time in the
       // queue), so an app can refuse stale work.
