@@ -493,6 +493,56 @@ export class TestRunFiberAgent extends Agent {
     `;
   }
 
+  /**
+   * A fiber row in the release's table and nothing else: no release key,
+   * and this version's record of its schema left as it is.
+   */
+  async insertFiberRowOnly(id: string, name: string): Promise<void> {
+    this.sql`
+      INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
+      VALUES (${id}, ${name}, NULL, ${Date.now()})
+    `;
+  }
+
+  /** How many rows the release's fiber table holds. */
+  releaseFiberRows(): number {
+    return this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM cf_agents_runs`[0]
+      .n;
+  }
+
+  /** What this version's record says of the host's schema. */
+  hostSchemaVersion(): number | undefined {
+    return this.ctx.storage.kv.get<Record<string, number>>(
+      "cf_agents:schema_versions"
+    )?.[" "];
+  }
+
+  /** Whether the release's schema version key is still there. */
+  releaseKeyLeft(): boolean {
+    return this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined;
+  }
+
+  /**
+   * A managed fiber the release accepted during a rollback under a key
+   * this version already holds a fiber for, with an id of its own; the
+   * release's schema version key is back.
+   */
+  async insertLedgerFiberAfterRollback(id: string, key: string): Promise<void> {
+    // The release's tables, as the release makes them; this version's own
+    // record of its schema is left as it is (a rollback, not an upgrade).
+    createLegacyFiberTables(this.ctx.storage.sql);
+    const now = Date.now();
+    this.sql`
+      INSERT INTO cf_agents_fibers
+        (fiber_id, idempotency_key, name, status, snapshot, metadata_json,
+         error_message, created_at, started_at, completed_at)
+      VALUES
+        (${id}, ${key}, ${"managed"}, 'completed', NULL, NULL, NULL,
+         ${now}, ${now}, ${now})
+    `;
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+  }
+
   /** A managed fiber's run accepted and not yet claimed (its wake far off). */
   async insertPendingManagedRun(id: string): Promise<void> {
     const now = Date.now();
@@ -831,6 +881,19 @@ export class TestRunFiberAgent extends Agent {
       VALUES (${id}, ${name}, ${JSON.stringify({ step: 1 })}, ${Date.now()})
     `;
     storeAgentAsReleased(this.ctx.storage);
+  }
+
+  /**
+   * A fiber the release left in its own table during a rollback: the row,
+   * and the release's schema version key, which it writes at every start.
+   * This version's record of its own schema is left as it is.
+   */
+  async insertFiberLeftAfterRollback(id: string, name: string): Promise<void> {
+    this.sql`
+      INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
+      VALUES (${id}, ${name}, ${JSON.stringify({ step: 2 })}, ${Date.now()})
+    `;
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
   }
 
   /** Insert an unmanaged interrupted fiber row that already crashed recovery `crashes` times. */

@@ -939,6 +939,7 @@ export class Agent<
    */
   protected _releaseRanSince = false;
   private _releaseKeyLeft = false;
+  private _releaseFibersRead = false;
   private _rolledForward = false;
 
   /**
@@ -2455,20 +2456,30 @@ export class Agent<
   private async _recoverFibers(): Promise<void> {
     // Recorded once as the host's next version, so a later start reads no
     // table list. Only a release from before the record has these tables.
-    await this.lifecycle.hostSchema.migrate({
+    const importFibers = () =>
+      importLegacyFibers(
+        this.tasks,
+        this.ctx.storage,
+        this._isFacet,
+        this.lifecycle
+      );
+    const found = await this.lifecycle.hostSchema.migrate({
       version: FIBERS_IMPORTED_SCHEMA_VERSION,
       legacyKey: SCHEMA_VERSION_KEY,
       keepLegacyKey: () => true,
-      steps: {
-        [FIBERS_IMPORTED_SCHEMA_VERSION]: () =>
-          importLegacyFibers(
-            this.tasks,
-            this.ctx.storage,
-            this._isFacet,
-            this.lifecycle
-          )
-      }
+      steps: { [FIBERS_IMPORTED_SCHEMA_VERSION]: importFibers }
     });
+    // After a rollback the release may have left fibers in its tables
+    // again: they are carried at the first start that finds it ran.
+    // Once in an isolate's life: at its start.
+    if (
+      found >= FIBERS_IMPORTED_SCHEMA_VERSION &&
+      this._releaseRanSince &&
+      !this._releaseFibersRead
+    ) {
+      await importFibers();
+    }
+    this._releaseFibersRead = true;
     const scanMs = this._resolvedOptions.fiberRecoveryScanDeadlineMs;
     const startedAt = Date.now();
     const deadline = scanMs > 0 ? startedAt + scanMs : undefined;
