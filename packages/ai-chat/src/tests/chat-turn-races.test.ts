@@ -493,8 +493,8 @@ describe("chat turn races", () => {
     );
     await agent.waitForIdleForTest();
     expect(
-      ((await agent.getMessagesForTest()) as ChatMessage[]).map((m) => m.role)
-    ).toEqual(["user", "assistant"]);
+      ((await agent.getMessagesForTest()) as ChatMessage[]).map((m) => m.id)
+    ).toEqual([user1.id, "req-twice-reply"]);
 
     // The hook sends the request again with the list as it has it: the
     // question alone.
@@ -508,9 +508,12 @@ describe("chat turn races", () => {
     expect(
       ((await agent.getMessagesForTest()) as ChatMessage[]).map((m) => m.role)
     ).toEqual(["user", "assistant"]);
-    expect(
-      ((await agent.getPersistedMessages()) as ChatMessage[]).map((m) => m.role)
-    ).toEqual(["user", "assistant"]);
+    // Stored: the question and the second delivery's reply, a message of
+    // its own (the first delivery's reply had the request's id).
+    const stored = (await agent.getPersistedMessages()) as ChatMessage[];
+    expect(stored.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(stored[1].id).not.toBe("req-twice-reply");
+    expect(stored[1].id.startsWith("req-twice-reply-")).toBe(true);
     ws.close(1000);
   });
 

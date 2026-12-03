@@ -3081,9 +3081,15 @@ export function chatTurnDefinition(
     if (fallbackId === undefined) {
       fallbackId = `${requestId}-reply`;
       if (
-        step.attempt === 1 &&
+        // Asked only for a question sent again (it is stored already, so
+        // the request does not carry it to store): a new question's turn
+        // reads nothing here.
+        run.trigger === "submit-message" &&
+        run.questionId !== undefined &&
+        !(run.messages ?? []).some((m) => m.id === run.questionId) &&
+        // Nothing of this delivery has streamed under an id yet: also true
+        // for an attempt that takes over one that died before it chose.
         !earlier &&
-        step.checkpoint.get(FAILED_CHECKPOINT) === undefined &&
         (await session.getMessage(fallbackId)) !== null
       ) {
         fallbackId = `${requestId}-reply-${crypto.randomUUID().slice(0, 8)}`;
