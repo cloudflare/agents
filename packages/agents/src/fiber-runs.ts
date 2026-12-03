@@ -978,8 +978,10 @@ export function migrateReleasedFibers(storage: {
     });
   }
 
-  if (hasRuns) removeReleaseTable(storage, LEGACY_RUNS);
-  if (hasLedger) removeReleaseTable(storage, "cf_agents_fibers");
+  // CONTROL BUILD (not for merge): the tables are emptied here and DROPPED
+  // later, outside the migration's transaction (November's shape).
+  if (hasRuns) sql.exec(`DELETE FROM ${LEGACY_RUNS}`);
+  if (hasLedger) sql.exec("DELETE FROM cf_agents_fibers");
   kv.delete(LEGACY_SCHEMA_KEY);
 }
 
@@ -992,6 +994,13 @@ export async function carryReleasedFacetWakes(
   storage: DurableObjectStorage,
   lifecycle: object
 ): Promise<void> {
+  // CONTROL BUILD (not for merge): the drop in the start, after the import
+  // and outside the transaction, in a facet too.
+  for (const table of [LEGACY_RUNS, "cf_agents_fibers"]) {
+    if (legacyTables(storage.sql).has(table)) {
+      storage.sql.exec(`DROP TABLE ${table}`);
+    }
+  }
   if (!legacyTables(storage.sql).has(LEGACY_FACET_INDEX)) return;
   await moveLegacyFacetWakes(storage, lifecycle);
   // The index is a root's: a facet has none.
