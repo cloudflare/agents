@@ -125,9 +125,12 @@ export function deliverToSurfaces(
           if (result.status === "delivered") return;
           // An answer that broke off was posted as far as it went: that is
           // not a failure to send.
-          if (result.error.code !== "CHANNEL_STREAM_INTERRUPTED") {
-            attempt.checkpoint.set(SEND_FAILED, true);
-          }
+          // The LAST answer decides: an earlier attempt's failed send does
+          // not make a later interrupted answer, which was posted, a failure.
+          attempt.checkpoint.set(
+            SEND_FAILED,
+            result.error.code !== "CHANNEL_STREAM_INTERRUPTED"
+          );
           const failure = `${result.error.code}: ${result.error.message}`;
           if (result.status === "failed" && result.retryable) {
             throw new Error(failure);

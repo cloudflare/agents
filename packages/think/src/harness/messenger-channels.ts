@@ -381,7 +381,7 @@ export function messengerChannels(options: {
   });
 
   /** Failure notices being posted (see `onGiveUp` below). */
-  const notices = new Set<Promise<void>>();
+  const notices = new Map<string, Set<Promise<void>>>();
 
   /** The Channel one messenger's replies are delivered through. */
   const channelOfMessenger = (definition: NormalizedMessengerDefinition) => {
@@ -419,8 +419,16 @@ export function messengerChannels(options: {
         );
         // The event's handler waits for it before it lets the thread go,
         // so the notice is not overtaken by the next message's reply.
-        notices.add(notice);
-        void notice.finally(() => notices.delete(notice));
+        // Its own thread only: another thread's handler does not wait.
+        const thread = JSON.stringify(delivery.surface);
+        const pending = notices.get(thread) ?? new Set();
+        notices.set(thread, pending.add(notice));
+        void notice.finally(() => {
+          pending.delete(notice);
+          if (pending.size === 0 && notices.get(thread) === pending) {
+            notices.delete(thread);
+          }
+        });
         return notice;
       },
       // Every thread shares the default session, as in Think: a reply
@@ -486,7 +494,7 @@ export function messengerChannels(options: {
       await turn.settled();
       await Promise.all(mine);
       // A delivery given up tells the thread before the thread is let go.
-      await Promise.all(notices);
+      await Promise.all(notices.get(JSON.stringify(surface)) ?? []);
       // Also here: a repeated event's turn settled before it came, and will
       // not settle again.
       options.kv.delete(askerKey(eventId));
