@@ -1276,14 +1276,12 @@ export class AgentToolParent {
         // replayed the store as it was then, and the polls below send only
         // what comes after them. Sent now, under the numbers a replay
         // gives them, so a client that has them drops them.
-        if (last !== undefined && !this._isTerminalOnlyAgentToolRun(runId)) {
-          await this._broadcastAgentToolStoredChunksFromAdapter(
-            adapter,
-            {
-              run_id: runId,
-              parent_tool_call_id: meta.parentToolCallId ?? null
-            },
-            1
+        if (stored.length > 0 && base !== undefined) {
+          this._broadcastAgentToolChunks(
+            meta.parentToolCallId,
+            runId,
+            stored,
+            stored[0].sequence + base
           );
         }
       } else {

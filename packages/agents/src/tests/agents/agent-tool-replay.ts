@@ -1836,6 +1836,8 @@ export class TestAgentToolReplayAgent extends Agent {
     runId: string;
     storedChunkBodies: string[];
     laterChunkBodies: string[];
+    /** The base kept with the run for a stream that is not its first. */
+    keptBase?: number;
   }): Promise<AgentToolEventMessage[]> {
     const child = await this.subAgent(TestAgentToolStubChild, options.runId);
     await child.startAgentToolRun(
@@ -1853,6 +1855,14 @@ export class TestAgentToolReplayAgent extends Agent {
       )
     `;
     await this._agentTool._carryForwardAgentToolRuns();
+    if (options.keptBase !== undefined) {
+      this.sql`
+        UPDATE cf_agents_task_runs_2
+        SET checkpoint = json_set(coalesce(checkpoint, '{}'),
+                                  '$.agentToolPlaceBase', ${options.keptBase})
+        WHERE run_id = ${options.runId}
+      `;
+    }
     const between = await this._captureBroadcastsForTest(async () => {
       await this.tasks.runDue("__cf_agent_tool");
       await child.storeMoreForTest(options.runId, options.laterChunkBodies);
