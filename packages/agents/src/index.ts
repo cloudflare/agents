@@ -907,6 +907,9 @@ export class Agent<
     if (releaseKey) {
       if (storedAsFacet(this.ctx.storage.kv)) {
         this._releaseStepsOwed = true;
+        // PROBE ONLY (never a PR): an empty transaction in a sub-agent's
+        // constructor, as split (d) opened one.
+        this.ctx.storage.transactionSync(() => {});
       } else {
         migrateReleaseStorage(this.ctx.storage, [
           ...this._ownReleaseMigrationSteps(),
