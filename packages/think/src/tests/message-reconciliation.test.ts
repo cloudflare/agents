@@ -180,7 +180,7 @@ async function settled(agent: {
     if (Date.now() > deadline) throw new Error("the agent never settled");
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  // A continuation still to start, on either Think: the public wait (no
+  // A continuation still to start: the public wait (no
   // reply in this file waits on a client when it settles).
   if (!(await agent.waitUntilStableForTest({ timeout: 5000 }))) {
     throw new Error("the agent was not stable within 5 s");
