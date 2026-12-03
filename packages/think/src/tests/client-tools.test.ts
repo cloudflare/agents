@@ -5941,6 +5941,58 @@ describe("Think — messageConcurrency", () => {
     await closeWS(ws);
   });
 
+  it("a request delivered a second time under the same id while its reply streams starts no second reply", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    const ends: Array<Record<string, unknown>> = [];
+    ws.addEventListener("message", (event) => {
+      const frame = JSON.parse(event.data as string) as Record<string, unknown>;
+      if (frame.type === MSG_CHAT_RESPONSE && frame.done === true) {
+        ends.push(frame);
+      }
+    });
+
+    // The first delivery's reply is held mid-stream.
+    await agent.setSlowStreamMode(true, 30, 3);
+    await agent.holdSlowStreamForTest();
+    onTestFinished(() => agent.releaseSlowStreamForTest());
+    const id = crypto.randomUUID();
+    const message = makeUserMessage("Once");
+    const deliver = () =>
+      ws.send(
+        JSON.stringify({
+          type: MSG_CHAT_REQUEST,
+          id,
+          init: {
+            method: "POST",
+            body: JSON.stringify({ messages: [message] })
+          }
+        })
+      );
+    deliver();
+    await waitForActiveTurn(agent, 15_000);
+    // The same request again (a client that retried the send).
+    deliver();
+    await handled(agent, MSG_CHAT_REQUEST, 2);
+    await agent.releaseSlowStreamForTest();
+    await settled(agent);
+
+    // One turn ran and one reply is stored.
+    expect((await agent.getResponseLog()) as ChatResponseResult[]).toHaveLength(
+      1
+    );
+    const stored = (await agent.getMessages()) as UIMessage[];
+    expect(stored.map((m) => m.role)).toEqual(["user", "assistant"]);
+    // The socket is told the request ended once (one end per request per
+    // socket), and it completed.
+    expect(ends.map((frame) => [frame.id, frame.outcome])).toEqual([
+      [id, "completed"]
+    ]);
+    await closeWS(ws);
+  });
+
   it("latest: only newest overlapping submit runs", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
