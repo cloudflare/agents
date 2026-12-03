@@ -1,0 +1,1061 @@
+{
+  "build": "rel",
+  "source": "probes/audit-shell/rb/gh-fplain-rel.json (audit-shell; written by the release build of its probe, version dbd082c3: agents 0.34.0). The object was a sub-agent; its three facet keys (cf_agents_facet_name, cf_agents_is_facet, cf_agents_parent_path) are left out so a test can start it as a root.",
+  "rowsAreComplete": true,
+  "master": [
+    {
+      "type": "table",
+      "name": "cf_agent_tool_runs",
+      "tbl": "cf_agent_tool_runs",
+      "sql": "CREATE TABLE cf_agent_tool_runs (\n          run_id TEXT PRIMARY KEY,\n          parent_tool_call_id TEXT,\n          agent_type TEXT NOT NULL,\n          input_preview TEXT,\n          input_redacted INTEGER NOT NULL DEFAULT 1,\n          status TEXT NOT NULL,\n          summary TEXT,\n          output_json TEXT,\n          error_message TEXT,\n          interrupted_reason TEXT,\n          child_still_running INTEGER,\n          display_metadata TEXT,\n          display_order INTEGER NOT NULL DEFAULT 0,\n          started_at INTEGER NOT NULL,\n          completed_at INTEGER\n        , detached INTEGER NOT NULL DEFAULT 0, detached_on_finish TEXT, detached_notify_source TEXT, detached_max_budget_at INTEGER, finish_claimed_at INTEGER, finish_delivered_at INTEGER, give_up_claimed_at INTEGER, give_up_delivered_at INTEGER, detached_no_progress_budget_ms INTEGER, last_progress_at INTEGER, detached_on_milestones TEXT, event_delivery TEXT)"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_facet_runs",
+      "tbl": "cf_agents_facet_runs",
+      "sql": "CREATE TABLE cf_agents_facet_runs (\n          owner_path TEXT NOT NULL,\n          owner_path_key TEXT NOT NULL,\n          run_id TEXT NOT NULL,\n          created_at INTEGER NOT NULL,\n          PRIMARY KEY (owner_path_key, run_id)\n        )"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_fibers",
+      "tbl": "cf_agents_fibers",
+      "sql": "CREATE TABLE cf_agents_fibers (\n          fiber_id TEXT PRIMARY KEY,\n          idempotency_key TEXT UNIQUE,\n          name TEXT NOT NULL,\n          status TEXT NOT NULL,\n          snapshot TEXT,\n          metadata_json TEXT,\n          error_message TEXT,\n          created_at INTEGER NOT NULL,\n          started_at INTEGER,\n          completed_at INTEGER\n        )"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_jobs",
+      "tbl": "cf_agents_jobs",
+      "sql": "CREATE TABLE cf_agents_jobs (\n        id TEXT PRIMARY KEY NOT NULL,\n        capability TEXT NOT NULL,\n        fn TEXT NOT NULL,\n        time INTEGER NOT NULL,\n        payload TEXT,\n        retry_options TEXT,\n        singleflight INTEGER NOT NULL DEFAULT 0,\n        hung_timeout_seconds INTEGER,\n        exclusive INTEGER NOT NULL DEFAULT 0,\n        recovery_loop INTEGER NOT NULL DEFAULT 0,\n        running INTEGER NOT NULL DEFAULT 0,\n        execution_started_at INTEGER,\n        created_at INTEGER NOT NULL DEFAULT (unixepoch())\n      ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_mcp_servers",
+      "tbl": "cf_agents_mcp_servers",
+      "sql": "CREATE TABLE cf_agents_mcp_servers (\n      id TEXT PRIMARY KEY NOT NULL,\n      name TEXT NOT NULL,\n      server_url TEXT NOT NULL,\n      callback_url TEXT NOT NULL,\n      client_id TEXT,\n      auth_url TEXT,\n      server_options TEXT\n    )"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_runs",
+      "tbl": "cf_agents_runs",
+      "sql": "CREATE TABLE cf_agents_runs (\n          id TEXT PRIMARY KEY NOT NULL,\n          name TEXT NOT NULL,\n          snapshot TEXT,\n          created_at INTEGER NOT NULL,\n          completed_at INTEGER,\n          outcome TEXT,\n          error_message TEXT\n        )"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_state",
+      "tbl": "cf_agents_state",
+      "sql": "CREATE TABLE cf_agents_state (\n        id TEXT PRIMARY KEY NOT NULL,\n        state TEXT\n      )"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_task_runs",
+      "tbl": "cf_agents_task_runs",
+      "sql": "CREATE TABLE cf_agents_task_runs (\n        run_id TEXT PRIMARY KEY,\n        definition TEXT NOT NULL,\n        input TEXT,\n        state TEXT NOT NULL CHECK (state IN (\n          'pending', 'running', 'waiting',\n          'completed', 'failed', 'cancelled'\n        )),\n        result TEXT,\n        error_name TEXT,\n        error_message TEXT,\n        status_message TEXT,\n        metadata TEXT,\n        idempotency_key TEXT UNIQUE,\n        retain INTEGER NOT NULL DEFAULT 1,\n        attempt INTEGER NOT NULL DEFAULT 0,\n        generation TEXT,\n        next_at INTEGER,\n        wait_reason TEXT,\n        cancel_requested INTEGER NOT NULL DEFAULT 0,\n        cancel_reason TEXT,\n        created_at INTEGER NOT NULL,\n        started_at INTEGER,\n        updated_at INTEGER NOT NULL,\n        settled_at INTEGER\n      ) WITHOUT ROWID"
+    },
+    {
+      "type": "index",
+      "name": "cf_agents_task_runs_definition",
+      "tbl": "cf_agents_task_runs",
+      "sql": "CREATE INDEX cf_agents_task_runs_definition\n      ON cf_agents_task_runs (definition, created_at)\n    "
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_task_steps",
+      "tbl": "cf_agents_task_steps",
+      "sql": "CREATE TABLE cf_agents_task_steps (\n        run_id TEXT NOT NULL,\n        step_name TEXT NOT NULL,\n        kind TEXT NOT NULL CHECK (kind IN ('do', 'sleep')),\n        state TEXT NOT NULL CHECK (state IN (\n          'running', 'waiting', 'completed', 'failed'\n        )),\n        result TEXT,\n        error_name TEXT,\n        error_message TEXT,\n        attempt INTEGER NOT NULL DEFAULT 0,\n        next_at INTEGER,\n        created_at INTEGER NOT NULL,\n        started_at INTEGER,\n        updated_at INTEGER NOT NULL,\n        completed_at INTEGER,\n        PRIMARY KEY (run_id, step_name)\n      ) WITHOUT ROWID"
+    },
+    {
+      "type": "table",
+      "name": "cf_agents_workflows",
+      "tbl": "cf_agents_workflows",
+      "sql": "CREATE TABLE cf_agents_workflows (\n          id TEXT PRIMARY KEY NOT NULL,\n          workflow_id TEXT NOT NULL UNIQUE,\n          workflow_name TEXT NOT NULL,\n          status TEXT NOT NULL CHECK(status IN (\n            'queued', 'running', 'paused', 'errored',\n            'terminated', 'complete', 'waiting',\n            'waitingForPause', 'unknown'\n          )),\n          metadata TEXT,\n          error_name TEXT,\n          error_message TEXT,\n          created_at INTEGER NOT NULL DEFAULT (unixepoch()),\n          updated_at INTEGER NOT NULL DEFAULT (unixepoch()),\n          completed_at INTEGER\n        )"
+    },
+    {
+      "type": "index",
+      "name": "idx_agent_tool_runs_parent_tool_call_id",
+      "tbl": "cf_agent_tool_runs",
+      "sql": "CREATE INDEX idx_agent_tool_runs_parent_tool_call_id\n        ON cf_agent_tool_runs(parent_tool_call_id, display_order)\n      "
+    },
+    {
+      "type": "index",
+      "name": "idx_facet_runs_owner_path_key",
+      "tbl": "cf_agents_facet_runs",
+      "sql": "CREATE INDEX idx_facet_runs_owner_path_key\n        ON cf_agents_facet_runs(owner_path_key)\n      "
+    },
+    {
+      "type": "index",
+      "name": "idx_fibers_name_status_created",
+      "tbl": "cf_agents_fibers",
+      "sql": "CREATE INDEX idx_fibers_name_status_created\n        ON cf_agents_fibers(name, status, created_at, fiber_id)\n      "
+    },
+    {
+      "type": "index",
+      "name": "idx_fibers_status_completed",
+      "tbl": "cf_agents_fibers",
+      "sql": "CREATE INDEX idx_fibers_status_completed\n        ON cf_agents_fibers(status, completed_at, created_at)\n      "
+    },
+    {
+      "type": "index",
+      "name": "idx_fibers_status_created",
+      "tbl": "cf_agents_fibers",
+      "sql": "CREATE INDEX idx_fibers_status_created\n        ON cf_agents_fibers(status, created_at, fiber_id)\n      "
+    },
+    {
+      "type": "index",
+      "name": "idx_workflows_name",
+      "tbl": "cf_agents_workflows",
+      "sql": "CREATE INDEX idx_workflows_name ON cf_agents_workflows(workflow_name)\n      "
+    },
+    {
+      "type": "index",
+      "name": "idx_workflows_status",
+      "tbl": "cf_agents_workflows",
+      "sql": "CREATE INDEX idx_workflows_status ON cf_agents_workflows(status)\n      "
+    }
+  ],
+  "tables": {
+    "cf_agent_tool_runs": {
+      "cols": [
+        {
+          "name": "run_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "parent_tool_call_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "agent_type",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "input_preview",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "input_redacted",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "1",
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "summary",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "output_json",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "interrupted_reason",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "child_still_running",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "display_metadata",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "display_order",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "completed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "detached",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "detached_on_finish",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "detached_notify_source",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "detached_max_budget_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "finish_claimed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "finish_delivered_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "give_up_claimed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "give_up_delivered_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "detached_no_progress_budget_ms",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "last_progress_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "detached_on_milestones",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "event_delivery",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_facet_runs": {
+      "cols": [
+        {
+          "name": "owner_path",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "owner_path_key",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "run_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_fibers": {
+      "cols": [
+        {
+          "name": "fiber_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "idempotency_key",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "snapshot",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "metadata_json",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "completed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 4,
+      "rows": [
+        {
+          "fiber_id": "6wNBy4q9CTW9G0CVA2Hkl",
+          "idempotency_key": "k-running",
+          "name": "m-running",
+          "status": "running",
+          "snapshot": "{\"m\":1}",
+          "metadata_json": "{\"a\":1}",
+          "error_message": null,
+          "created_at": 1796318949398,
+          "started_at": 1796318949398,
+          "completed_at": null
+        },
+        {
+          "fiber_id": "4LNrxUAw6zxd8O4SXzIun",
+          "idempotency_key": "k-completed",
+          "name": "m-completed",
+          "status": "completed",
+          "snapshot": null,
+          "metadata_json": null,
+          "error_message": null,
+          "created_at": 1796318949398,
+          "started_at": 1796318949398,
+          "completed_at": 1796318949456
+        },
+        {
+          "fiber_id": "jPC6Lw9OEGGA6j0O27e_F",
+          "idempotency_key": "k-error",
+          "name": "m-error",
+          "status": "error",
+          "snapshot": null,
+          "metadata_json": null,
+          "error_message": "managed failed on purpose",
+          "created_at": 1796318949456,
+          "started_at": 1796318949456,
+          "completed_at": 1796318949512
+        },
+        {
+          "fiber_id": "-57fevVplhNlU7A6igV_1",
+          "idempotency_key": "k-aborted",
+          "name": "m-aborted",
+          "status": "aborted",
+          "snapshot": null,
+          "metadata_json": null,
+          "error_message": "stopped on purpose",
+          "created_at": 1796318949512,
+          "started_at": 1796318949512,
+          "completed_at": 1796318950012
+        }
+      ]
+    },
+    "cf_agents_jobs": {
+      "cols": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "capability",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "fn",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "time",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "payload",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "retry_options",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "singleflight",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "hung_timeout_seconds",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "exclusive",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "recovery_loop",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "running",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "execution_started_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "unixepoch()",
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_mcp_servers": {
+      "cols": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "server_url",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "callback_url",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "client_id",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "auth_url",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "server_options",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_runs": {
+      "cols": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "snapshot",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "completed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "outcome",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 3,
+      "rows": [
+        {
+          "id": "uU8yf8z-eg0XZ_x0GIwrW",
+          "name": "run-running",
+          "snapshot": "{\"step\":1,\"note\":\"running at the dump\"}",
+          "created_at": 1796318949123,
+          "completed_at": null,
+          "outcome": null,
+          "error_message": null
+        },
+        {
+          "id": "6wNBy4q9CTW9G0CVA2Hkl",
+          "name": "m-running",
+          "snapshot": "{\"m\":1}",
+          "created_at": 1796318949398,
+          "completed_at": null,
+          "outcome": null,
+          "error_message": null
+        },
+        {
+          "id": "-57fevVplhNlU7A6igV_1",
+          "name": "m-aborted",
+          "snapshot": null,
+          "created_at": 1796318949512,
+          "completed_at": null,
+          "outcome": null,
+          "error_message": null
+        }
+      ]
+    },
+    "cf_agents_state": {
+      "cols": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_task_runs": {
+      "cols": [
+        {
+          "name": "run_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "definition",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "input",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "result",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_name",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "status_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "metadata",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "idempotency_key",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "retain",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "1",
+          "pk": 0
+        },
+        {
+          "name": "attempt",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "generation",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "next_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "wait_reason",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "cancel_requested",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "cancel_reason",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "settled_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_task_steps": {
+      "cols": [
+        {
+          "name": "run_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "step_name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 2
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "state",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "result",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_name",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "attempt",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "0",
+          "pk": 0
+        },
+        {
+          "name": "next_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "started_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "completed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    },
+    "cf_agents_workflows": {
+      "cols": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 1
+        },
+        {
+          "name": "workflow_id",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "workflow_name",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "nn": 1,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "metadata",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_name",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "error_message",
+          "type": "TEXT",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "unixepoch()",
+          "pk": 0
+        },
+        {
+          "name": "updated_at",
+          "type": "INTEGER",
+          "nn": 1,
+          "d": "unixepoch()",
+          "pk": 0
+        },
+        {
+          "name": "completed_at",
+          "type": "INTEGER",
+          "nn": 0,
+          "d": null,
+          "pk": 0
+        }
+      ],
+      "n": 0,
+      "rows": []
+    }
+  },
+  "kv": {
+    "cf_agents:mcp_schema_version": 1,
+    "cf_agents:queue_schema_version": 1,
+    "cf_agents:schedules_schema_version": 2,
+    "cf_agents:schema_version": 14,
+    "cf_agents:state_schema_version": 1,
+    "cf_agents:tasks_schema_version": 1
+  },
+  "alarm": null
+}

@@ -34,6 +34,8 @@ import { armFacetWake } from "./lifecycle/durable-object-lifecycle";
 import { backoffDelay } from "./retries";
 import { withFiberStash } from "./fiber-stash";
 import type { Tasks } from "./tasks/tasks";
+import { importTaskRun, TaskStore, taskTables } from "./tasks/store";
+import { removeReleaseTable } from "./release-migration";
 import { TaskSettlement } from "./tasks/settlement";
 import type {
   TaskFrameworkDefinition,
@@ -818,7 +820,7 @@ export function legacyFiberOpen(
   storage: DurableObjectStorage,
   name: string
 ): boolean {
-  if (!legacyTables(storage).has(LEGACY_RUNS)) return false;
+  if (!legacyTables(storage.sql).has(LEGACY_RUNS)) return false;
   return storage.sql
     .exec(`SELECT * FROM ${LEGACY_RUNS} WHERE name = ? LIMIT 1`, name)
     .toArray()
@@ -833,7 +835,7 @@ export function legacyFiberSnapshot(
   storage: DurableObjectStorage,
   name: string
 ): TaskJson | undefined {
-  if (!legacyTables(storage).has(LEGACY_RUNS)) return undefined;
+  if (!legacyTables(storage.sql).has(LEGACY_RUNS)) return undefined;
   const row = storage.sql
     .exec(`SELECT * FROM ${LEGACY_RUNS} WHERE name = ? LIMIT 1`, name)
     .toArray()
@@ -850,7 +852,7 @@ export function legacyOpenFibers(
   storage: DurableObjectStorage,
   prefix: string
 ): { name: string; snapshot: TaskJson | undefined; createdAt: number }[] {
-  if (!legacyTables(storage).has(LEGACY_RUNS)) return [];
+  if (!legacyTables(storage.sql).has(LEGACY_RUNS)) return [];
   return storage.sql
     .exec(`SELECT * FROM ${LEGACY_RUNS}`)
     .toArray()
@@ -867,9 +869,9 @@ export function legacyOpenFibers(
 }
 
 /** Which of the old fiber tables exist, in one read of the schema. */
-function legacyTables(storage: DurableObjectStorage): Set<string> {
+function legacyTables(sql: SqlStorage): Set<string> {
   return new Set(
-    storage.sql
+    sql
       .exec(
         `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN
           ('cf_agents_runs', 'cf_agents_fibers', '${LEGACY_FACET_INDEX}')`
@@ -877,6 +879,17 @@ function legacyTables(storage: DurableObjectStorage): Set<string> {
       .toArray()
       .map((row) => String(row.name))
   );
+}
+
+/** The id of the run that holds an idempotency key, if one does. */
+function heldUnderKey(sql: SqlStorage, key: string): string | undefined {
+  // SAFETY: the store reads `sql` only on the paths used here.
+  const store = new TaskStore(
+    { sql } as unknown as DurableObjectStorage,
+    taskTables()
+  );
+  store.ensureTables();
+  return store.getRunByKey(key)?.run_id;
 }
 
 function parseJson(text: string | null): TaskJson | undefined {
@@ -889,47 +902,27 @@ function parseJson(text: string | null): TaskJson | undefined {
 }
 
 /**
- * @internal Carry `cf_agents_runs` and `cf_agents_fibers` rows from a
- * release before fibers ran on Tasks into fiber runs, once, then drop the
- * tables (empty them, in a facet). An unsettled body comes back
- * interrupted, so its next attempt is its recovery.
+ * A step of the migration of a previous release's storage: the fiber rows
+ * an Agent kept in its own tables, from a release before fibers ran on
+ * Tasks, become fiber runs, and the two tables and their schema key go. An
+ * unsettled body comes back interrupted, so its next attempt is its
+ * recovery.
  */
-export async function importLegacyFibers(
-  tasks: Tasks,
-  storage: DurableObjectStorage,
-  facet: boolean,
-  lifecycle: object
-): Promise<void> {
-  const tables = legacyTables(storage);
-  if (tables.size === 0) return;
-  // The tables are emptied, never dropped: the release still reads them
-  // after a rollback, and it makes them only once (its schema version
-  // says they exist). An empty table stays, and is skipped here.
-  if (
-    [...tables].every(
-      (table) =>
-        storage.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length ===
-        0
-    )
-  ) {
-    return;
-  }
-  const discard = (table: string) => storage.sql.exec(`DELETE FROM ${table}`);
-  if (tables.has(LEGACY_FACET_INDEX)) {
-    await moveLegacyFacetWakes(storage, lifecycle);
-    discard(LEGACY_FACET_INDEX);
-  }
+export function migrateReleasedFibers(storage: {
+  readonly sql: SqlStorage;
+  readonly kv: SyncKvStorage;
+}): void {
+  const { sql, kv } = storage;
+  const tables = legacyTables(sql);
   const hasRuns = tables.has(LEGACY_RUNS);
   const hasLedger = tables.has("cf_agents_fibers");
   if (!hasRuns && !hasLedger) return;
   const runs = hasRuns
-    ? (storage.sql
-        .exec("SELECT * FROM cf_agents_runs")
-        .toArray() as FiberRunRow[])
+    ? (sql.exec("SELECT * FROM cf_agents_runs").toArray() as FiberRunRow[])
     : [];
   const ledger = new Map<string, FiberLedgerRow>();
   if (hasLedger) {
-    for (const row of storage.sql
+    for (const row of sql
       .exec("SELECT * FROM cf_agents_fibers")
       .toArray() as FiberLedgerRow[]) {
       ledger.set(row.fiber_id, row);
@@ -950,7 +943,7 @@ export async function importLegacyFibers(
     const settledBody = completedAt !== null && outcome !== null;
     if (!managed) {
       if (completedAt !== null) continue;
-      await tasks.importRun({
+      importTaskRun(sql, {
         runId: run.id,
         definition: FIBER_TASK,
         status: "running",
@@ -964,7 +957,7 @@ export async function importLegacyFibers(
     }
     const terminal =
       managed.status !== "pending" && managed.status !== "running";
-    await importManaged(tasks, managed, checkpoint, {
+    importManaged(sql, managed, checkpoint, {
       status: terminal
         ? managed.status
         : settledBody
@@ -978,16 +971,31 @@ export async function importLegacyFibers(
     const snapshot = parseJson(managed.snapshot);
     const checkpoint: Record<string, TaskJson> =
       snapshot === undefined ? {} : { [SNAPSHOT]: snapshot };
-    await importManaged(tasks, managed, checkpoint, {
+    importManaged(sql, managed, checkpoint, {
       status: managed.status,
       error: managed.error_message,
       settledAt: managed.completed_at
     });
   }
 
-  if (hasRuns) discard(LEGACY_RUNS);
-  if (hasLedger) discard("cf_agents_fibers");
-  storage.kv.delete(LEGACY_SCHEMA_KEY);
+  if (hasRuns) removeReleaseTable(storage, LEGACY_RUNS);
+  if (hasLedger) removeReleaseTable(storage, "cf_agents_fibers");
+  kv.delete(LEGACY_SCHEMA_KEY);
+}
+
+/**
+ * The open work of that migration at a root: the index the release kept
+ * of its facets' fibers becomes one wake per facet, due now, and the
+ * table goes. The facet's own start migrates its rows.
+ */
+export async function carryReleasedFacetWakes(
+  storage: DurableObjectStorage,
+  lifecycle: object
+): Promise<void> {
+  if (!legacyTables(storage.sql).has(LEGACY_FACET_INDEX)) return;
+  await moveLegacyFacetWakes(storage, lifecycle);
+  // The index is a root's: a facet has none.
+  storage.sql.exec(`DROP TABLE ${LEGACY_FACET_INDEX}`);
 }
 
 /**
@@ -1013,8 +1021,8 @@ async function moveLegacyFacetWakes(
   }
 }
 
-async function importManaged(
-  tasks: Tasks,
+function importManaged(
+  sql: SqlStorage,
   row: FiberLedgerRow,
   checkpoint: Record<string, TaskJson>,
   state: {
@@ -1022,7 +1030,7 @@ async function importManaged(
     error: string | null;
     settledAt: number | null;
   }
-): Promise<void> {
+): void {
   const interrupted = state.status === "interrupted";
   // A ledger row with no live body (`pending`/`running` and no run row)
   // was interrupted before it ran: its next attempt is its recovery.
@@ -1042,10 +1050,10 @@ async function importManaged(
   // this fiber is not carried. Two runs under one key cannot be stored,
   // and the start must not fail on it.
   if (row.idempotency_key !== null) {
-    const held = tasks.peekByIdempotencyKey(KEY_PREFIX + row.idempotency_key);
-    if (held && held.runId !== row.fiber_id) return;
+    const held = heldUnderKey(sql, KEY_PREFIX + row.idempotency_key);
+    if (held !== undefined && held !== row.fiber_id) return;
   }
-  await tasks.importRun({
+  importTaskRun(sql, {
     runId: row.fiber_id,
     definition: MANAGED_FIBER_TASK,
     status,

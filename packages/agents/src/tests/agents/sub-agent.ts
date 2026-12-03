@@ -3,7 +3,7 @@ import {
   OPEN_FIBER_RUNS_SQL,
   storeAgentAsReleased
 } from "./legacy-fibers";
-import { importLegacyFibers } from "../../fiber-runs";
+import { migrateReleasedFibers } from "../../fiber-runs";
 import { Agent, callable, getCurrentAgent } from "../../index.ts";
 import type {
   Connection,
@@ -932,12 +932,9 @@ export class CounterSubAgent extends Agent {
     `;
     // Carried into an interrupted fiber run, as a restarted facet does; its
     // Task wake then reaches the root.
-    await importLegacyFibers(
-      this.tasks,
-      this.ctx.storage,
-      true,
-      async () => {}
-    );
+    migrateReleasedFibers(this.ctx.storage);
+    // Tasks' own start arms the wakes of the runs that step made.
+    await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
   }
 
   /**
@@ -945,12 +942,9 @@ export class CounterSubAgent extends Agent {
    * when it finds fibers an earlier isolate left behind.
    */
   async armOwnFiberWake(): Promise<void> {
-    await importLegacyFibers(
-      this.tasks,
-      this.ctx.storage,
-      true,
-      this.lifecycle
-    );
+    migrateReleasedFibers(this.ctx.storage);
+    // Tasks' own start arms the wakes of the runs that step made.
+    await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
   }
 
   async insertInterruptedManagedFiber(
@@ -1172,12 +1166,9 @@ export class InnerSubAgent extends Agent {
     `;
     // Carried into an interrupted fiber run, as a restarted facet does; its
     // Task wake then reaches the root.
-    await importLegacyFibers(
-      this.tasks,
-      this.ctx.storage,
-      true,
-      async () => {}
-    );
+    migrateReleasedFibers(this.ctx.storage);
+    // Tasks' own start arms the wakes of the runs that step made.
+    await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
   }
 
   /**
@@ -1185,12 +1176,9 @@ export class InnerSubAgent extends Agent {
    * when it finds fibers an earlier isolate left behind.
    */
   async armOwnFiberWake(): Promise<void> {
-    await importLegacyFibers(
-      this.tasks,
-      this.ctx.storage,
-      true,
-      this.lifecycle
-    );
+    migrateReleasedFibers(this.ctx.storage);
+    // Tasks' own start arms the wakes of the runs that step made.
+    await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
   }
 
   getRecoveredFibers(): Array<{
