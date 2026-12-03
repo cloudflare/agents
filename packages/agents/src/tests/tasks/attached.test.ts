@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { seedTaskRun, type TaskHarnessObject } from "../capabilities/tasks";
+import { importTaskRun } from "../../tasks/store";
 
 const attached = "__cf_test_attached" as unknown as "pipeline";
 
@@ -369,6 +370,48 @@ describe("Tasks attached definitions", () => {
           )
           .toArray();
         expect(job?.time).toBeLessThanOrEqual(Date.now());
+      }
+    );
+  });
+
+  it("importTaskRun writes a run from a bare sql handle: the instance holds it, a second import of its id is refused, and no wake is armed", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        const record = {
+          runId: "carried-1",
+          definition: "__cf_test_carried",
+          status: "pending" as const,
+          attempt: 0,
+          input: { n: 1 },
+          metadata: { from: "upgrade" },
+          createdAt: Date.now() - 1000
+        };
+        // No job table yet reads as no job.
+        const jobs = () => {
+          try {
+            return jobIds(state.storage);
+          } catch {
+            return [];
+          }
+        };
+        const before = jobs();
+        expect(importTaskRun(state.storage.sql, record)).toBe(true);
+        expect(importTaskRun(state.storage.sql, record)).toBe(false);
+        // Due at once, as an imported open run is; the start arms its wake.
+        expect(instance.tasks.peek("carried-1")).toMatchObject({
+          status: "pending",
+          definition: "__cf_test_carried",
+          metadata: { from: "upgrade" }
+        });
+        expect(instance.tasks.inputOf("carried-1")).toEqual({ n: 1 });
+        expect(jobs()).toEqual(before);
+        // The method form is the same write.
+        expect(
+          instance.tasks.importRunSync({ ...record, runId: "carried-2" })
+        ).toBe(true);
+        expect(instance.tasks.peek("carried-2")?.status).toBe("pending");
       }
     );
   });
