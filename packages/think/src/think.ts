@@ -768,6 +768,16 @@ const RELEASED_CHAT_TURN_DEFINITION = "__cf_internal_chat_turn";
  * for.
  */
 const ENDED_BY_RELEASE = "\u0000cf:ended-by-the-release";
+/**
+ * The status the release's row of a submission holds while THIS version is
+ * running it. The release acts on `pending` (it runs it) and on `running`
+ * (it ends it as interrupted when it finds no turn of its own for it): a
+ * row under this word it leaves alone, so a rollback in the middle of the
+ * run does not answer the submission a second time, and this version
+ * takes its own run up again after the roll-forward. The row gets its real
+ * end when the run ends here.
+ */
+const RELEASED_RUNNING_HERE = "carried";
 const RELEASED_FIBER_SUBMISSION_PREFIX = "cf_think_released_fiber_turn:";
 /**
  * What the release's turn of a submission had stashed for its recovery,
@@ -2939,6 +2949,15 @@ export class Think<
           const unfinished =
             !isTerminalSubmissionStatus(submissionInspection(mine).status) ||
             ("abortReason" in mine && mine.abortReason === ENDED_BY_RELEASE);
+          // The release left it alone: this version was running it when
+          // the rollback came. Its own run is taken up again, as any turn
+          // a reset cut; one that has ended since tells the row.
+          if ((row.status as string) === RELEASED_RUNNING_HERE) {
+            if (!unfinished) {
+              this.#tellReleaseOfEnd(submissionInspection(mine));
+            }
+            continue;
+          }
           const open = row.status === "pending" || row.status === "running";
           // The release's own turn for it: its recovery or its run during
           // the rollback, under whatever request it had renamed it to.
@@ -3334,6 +3353,23 @@ export class Think<
   #releasedSubmissionsTable: boolean | undefined;
 
   /**
+   * The release's row of a submission carried from it is told that this
+   * version is running it now ({@link RELEASED_RUNNING_HERE}). A submission
+   * made on this version has no row, and the statement changes nothing.
+   */
+  #tellReleaseOfStart(submissionId: string): void {
+    const sql = this.ctx.storage.sql;
+    this.#releasedSubmissionsTable ??= tableExists(sql, "cf_think_submissions");
+    if (!this.#releasedSubmissionsTable) return;
+    sql.exec(
+      `UPDATE cf_think_submissions
+       SET status = '${RELEASED_RUNNING_HERE}', request_id = NULL
+       WHERE submission_id = ? AND status IN ('pending', 'running')`,
+      submissionId
+    );
+  }
+
+  /**
    * The release's row of a submission carried from it is told how the
    * submission ended here, in the release's own words, so after a rollback
    * the release does not run it again. A submission made on this version
@@ -3353,7 +3389,8 @@ export class Think<
        SET status = ?, error_message = ?, completed_at = ?,
            message_id = COALESCE(?, message_id),
            result_status = NULL, output_json = NULL
-       WHERE submission_id = ? AND status IN ('pending', 'running')`,
+       WHERE submission_id = ?
+         AND status IN ('pending', 'running', '${RELEASED_RUNNING_HERE}')`,
       inspection.status,
       inspection.error ?? null,
       inspection.completedAt ?? Date.now(),
@@ -6532,6 +6569,7 @@ export class Think<
     // A workflow prompt that asks for structured output arms the turn's
     // final-answer tool before its tools are built.
     if (status.status === "running") {
+      this.#tellReleaseOfStart(submissionId);
       const schema = workflowPromptContext(inspection.metadata ?? null)?.output
         ?.schema;
       this.#finalAnswer =

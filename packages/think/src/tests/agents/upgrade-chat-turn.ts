@@ -769,6 +769,67 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     );
   }
 
+  /**
+   * A submission carried from the release (its row there says pending)
+   * that this version is RUNNING when a rollback comes; the release's key
+   * is back, as after it ran. Then the isolate ends.
+   */
+  async leaveSubmissionRunningHereForTest(): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const sql = this.ctx.storage.sql;
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_think_submissions (
+        submission_id TEXT PRIMARY KEY,
+        idempotency_key TEXT UNIQUE,
+        request_id TEXT,
+        stream_id TEXT,
+        status TEXT NOT NULL,
+        messages_json TEXT NOT NULL,
+        metadata_json TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        messages_applied_at INTEGER,
+        started_at INTEGER,
+        completed_at INTEGER,
+        result_status TEXT,
+        output_json TEXT,
+        message_id TEXT
+      )`);
+    const question = {
+      id: "u-running",
+      role: "user",
+      parts: [{ type: "text", text: "asked before the upgrade" }]
+    } as UIMessage;
+    const submissionId = "s-running-here";
+    sql.exec(
+      `INSERT INTO cf_think_submissions (
+         submission_id, status, messages_json, created_at
+       ) VALUES (?, 'pending', ?, ?)`,
+      submissionId,
+      JSON.stringify([question]),
+      Date.now() - 3_000
+    );
+    kv.put("test:hang-model", true);
+    await this.submitMessages([question], { submissionId });
+    while (kv.get("test:hang-started") !== true) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    kv.delete("test:hang-model");
+    kv.put("test:held", submissionId);
+    kv.put(
+      "test:during",
+      (await this.releasedRowForTest(submissionId))?.status ?? null
+    );
+    kv.put("cf_agents:schema_version", 14);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the rollback and the roll-forward");
+  }
+
+  /** What the release's row said while the submission ran here. */
+  async duringForTest(): Promise<string | null> {
+    return this.ctx.storage.kv.get("test:during") ?? null;
+  }
+
   /** The ids of the jobs in the job table. */
   async jobIdsForTest(): Promise<string[]> {
     return this.ctx.storage.sql

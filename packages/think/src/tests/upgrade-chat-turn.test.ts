@@ -488,6 +488,47 @@ describe("Think rolled forward over a submission it holds open that the release 
     30_000
   );
 
+  it("keeps a submission it is running out of the release's hands, and answers it once after a rollback in the middle of the run", async () => {
+    const name = `running-here-${crypto.randomUUID()}`;
+    const reachIt = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeChatTurnAgent,
+        name
+      )) as unknown as {
+        leaveSubmissionRunningHereForTest(): Promise<void>;
+        duringForTest(): Promise<string | null>;
+        inspectForTest(id: string): Promise<{ status: string } | null>;
+        releasedRowForTest(id: string): Promise<{ status: string } | null>;
+        statusesForTest(): Promise<string[]>;
+        promptsForTest(): Promise<string[][]>;
+      };
+    // While it runs here the release's row is under a status the release
+    // neither runs (pending) nor ends as interrupted (running).
+    await (await reachIt()).leaveSubmissionRunningHereForTest().catch(() => {});
+    expect(await (await reachIt()).duringForTest()).toBe("carried");
+    const held = "s-running-here";
+    await vi.waitFor(
+      async () => {
+        expect(await (await reachIt()).inspectForTest(held)).toMatchObject({
+          status: "completed"
+        });
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    // Its own run was taken up again: answered once, and the release's row
+    // has its end.
+    expect(await (await reachIt()).releasedRowForTest(held)).toMatchObject({
+      status: "completed"
+    });
+    const statuses = await (await reachIt()).statusesForTest();
+    expect(
+      statuses.filter((seen) => seen === `${held}:completed`)
+    ).toHaveLength(1);
+    expect(statuses).not.toContain(`${held}:aborted`);
+    expect(statuses).not.toContain(`${held}:error`);
+    expect(await (await reachIt()).promptsForTest()).toHaveLength(1);
+  }, 30_000);
+
   it("drops what the release's turn had stashed when the release ended the submission during another rollback", async () => {
     const reachIt = async () =>
       (await getAgentByName(
