@@ -3506,6 +3506,174 @@ describe("chat functions over a minimal host", () => {
     }
   );
 
+  /** The isolate that held the answers is gone; the next one's model. */
+  async function resetObject(name: string): Promise<void> {
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      (_instance, state) => {
+        try {
+          state.abort("reset");
+        } catch {
+          // The abort ends this isolate.
+        }
+      }
+    ).catch(() => undefined);
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        instance.reply = [
+          { type: "text-start", id: "t9" },
+          { type: "text-delta", id: "t9", delta: "Done" },
+          { type: "text-end", id: "t9" },
+          { type: "finish" }
+        ];
+      }
+    );
+  }
+
+  it("keeps the first decision held for a cut-off turn when another tab decides after a reset", async () => {
+    const name = crypto.randomUUID();
+    let requestId = "";
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        requestId = await cutOffAskingTheTab(instance, ["c1"], true);
+        expect(
+          await answerTool(instance.deps, instance.lane, {
+            kind: "approval",
+            toolCallId: "c1",
+            approved: false,
+            approvalId: "ap-c1"
+          })
+        ).toBe(true);
+      }
+    );
+    await resetObject(name);
+    const stub = env.ChatTurnHostObject.getByName(name);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      // Another tab, to the isolate that never saw the first decision.
+      expect(
+        await answerTool(instance.deps, instance.lane, {
+          kind: "approval",
+          toolCallId: "c1",
+          approved: true,
+          approvalId: "ap-c1"
+        })
+      ).toBe(false);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await stored(instance))).toContain(
+          '"approved":false'
+        )
+      );
+      expect(JSON.stringify(await stored(instance))).not.toContain(
+        '"approved":true'
+      );
+    });
+  });
+
+  it("keeps the first result held for a cut-off turn when another tab's result asks to continue after a reset", async () => {
+    const name = crypto.randomUUID();
+    let requestId = "";
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        requestId = await cutOffAskingTheTab(instance);
+        expect(
+          await answerTool(instance.deps, instance.lane, {
+            kind: "result",
+            toolCallId: "c1",
+            output: "red"
+          })
+        ).toBe(true);
+      }
+    );
+    await resetObject(name);
+    const stub = env.ChatTurnHostObject.getByName(name);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      const before = await cursorOf(instance, requestId);
+      expect(
+        await answerTool(
+          instance.deps,
+          instance.lane,
+          { kind: "result", toolCallId: "c1", output: "blue" },
+          { autoContinue: true }
+        )
+      ).toBe(false);
+      expect(await cursorOf(instance, requestId)).toBe(before);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await stored(instance))).toContain('"red"')
+      );
+      expect(JSON.stringify(await stored(instance))).not.toContain('"blue"');
+    });
+  });
+
+  it("keeps each of two large results held for a cut-off turn over a reset, in the order they came", async () => {
+    const name = crypto.randomUUID();
+    let requestId = "";
+    // Each fits a stored value; the two together do not.
+    const large = (mark: string) => mark + "x".repeat(4_500_000);
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        requestId = await cutOffAskingTheTab(instance, ["c1", "c2"]);
+        for (const toolCallId of ["c1", "c2"]) {
+          expect(
+            await answerTool(instance.deps, instance.lane, {
+              kind: "result",
+              toolCallId,
+              output: large(toolCallId)
+            })
+          ).toBe(true);
+        }
+        expect(
+          storedHeldAnswers(instance.deps.kv).map((held) => held.key)
+        ).toEqual(["c1", "c2"]);
+      }
+    );
+    await resetObject(name);
+    const stub = env.ChatTurnHostObject.getByName(name);
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () => {
+        const reply = JSON.stringify(await stored(instance));
+        expect(reply).toContain("c1xxx");
+        expect(reply).toContain("c2xxx");
+      });
+      await vi.waitFor(() =>
+        expect(storedHeldAnswers(instance.deps.kv)).toEqual([])
+      );
+    });
+  });
+
+  it("a clear removes the answers held for the chat's cut-off turn", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await cutOffAskingTheTab(instance);
+      expect(
+        await answerTool(instance.deps, instance.lane, {
+          kind: "result",
+          toolCallId: "c1",
+          output: "red"
+        })
+      ).toBe(true);
+      expect(storedHeldAnswers(instance.deps.kv)).toHaveLength(1);
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        JSON.stringify({ type: "cf_agent_chat_clear" })
+      );
+      expect(storedHeldAnswers(instance.deps.kv)).toEqual([]);
+    });
+  });
+
   it("holds one decision for a cut-off reply's approval when one tab names the approval and another does not", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     let requestId = "";

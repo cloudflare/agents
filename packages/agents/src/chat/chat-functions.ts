@@ -56,8 +56,10 @@ import {
   CHAT_REQUEST_CONTEXT_KEY as REQUEST_CONTEXT_KEY,
   heldAnswerRestorer,
   storableRequestContext,
+  dropHeldAnswers,
+  heldAnswerOf,
   storedHeldAnswers,
-  storeHeldAnswers,
+  storeHeldAnswer,
   type HeldAnswer
 } from "./chat-host";
 import { parseProtocolMessage } from "./parse-protocol";
@@ -540,9 +542,7 @@ export async function clearChat(deps: ChatDeps, lane: ChatLane): Promise<void> {
   continueRequestsOf(deps).clear();
   clearRecentChatTerminals(deps.kv);
   // The answers held for its turns go with the chat.
-  const held = storedHeldAnswers(deps.kv);
-  const others = held.filter((one) => one.session !== (deps.session ?? ""));
-  if (others.length < held.length) storeHeldAnswers(deps.kv, others);
+  dropHeldAnswers(deps.kv, (held) => held.session === (deps.session ?? ""));
 }
 
 /** A client's answer to a tool call. */
@@ -571,6 +571,8 @@ interface HeldAnswers {
   last: Promise<void>;
   /** The calls an answer is held for: the first answer is the one. */
   readonly calls: Set<string>;
+  /** The calls whose held answer is being applied now. */
+  readonly applying: Set<string>;
 }
 
 const heldAnswers = new WeakMap<object, Map<string, HeldAnswers>>();
@@ -581,7 +583,14 @@ function heldFor(deps: ChatDeps): HeldAnswers {
   const chat = deps.session ?? "";
   let held = chats.get(chat);
   if (!held) {
-    chats.set(chat, (held = { last: Promise.resolve(), calls: new Set() }));
+    chats.set(
+      chat,
+      (held = {
+        last: Promise.resolve(),
+        calls: new Set(),
+        applying: new Set()
+      })
+    );
   }
   return held;
 }
@@ -597,12 +606,36 @@ function heldKey(answer: ToolAnswer): string {
 }
 
 /**
+ * Whether an answer is already held for the call of this cut-off turn: by
+ * this isolate, or stored by one that is gone. A call's first answer is its
+ * answer, as for a stored reply.
+ */
+function alreadyHeld(
+  deps: ChatDeps,
+  requestId: string,
+  answer: ToolAnswer
+): boolean {
+  const held = heldFor(deps);
+  const key = heldKey(answer);
+  if (held.calls.has(key)) return true;
+  // The held answer itself, on its way to the reply.
+  if (held.applying.has(key)) return false;
+  const session = deps.session ?? "";
+  return storedHeldAnswers(deps.kv).some(
+    (other) =>
+      other.key === key &&
+      other.session === session &&
+      other.requestId === requestId
+  );
+}
+
+/**
  * Apply a held answer once `when` has settled, and after the answers of
  * this chat held before it: each reads the reply the one before stored, so
  * two answers of one batch both land and the batch is seen complete once.
+ * The answer is stored too, so a reset before then keeps it.
  *
- * @returns False when an answer is already held for the call: a call's
- * first answer is its answer, as for a stored reply.
+ * @returns False when an answer is already held for the call.
  */
 function applyLater(
   deps: ChatDeps,
@@ -612,29 +645,39 @@ function applyLater(
   answer: ToolAnswer,
   options: { autoContinue?: boolean },
   when: Promise<unknown>,
-  apply: () => Promise<unknown>
+  apply: () => Promise<unknown>,
+  /** The answer is one read back from storage. */
+  restored = false
 ): boolean {
   const held = heldFor(deps);
   const key = heldKey(answer);
-  if (held.calls.has(key)) return false;
+  if (restored ? held.calls.has(key) : alreadyHeld(deps, requestId, answer)) {
+    return false;
+  }
   held.calls.add(key);
-  // Stored too: a reset before the turn's end keeps it.
   const session = deps.session ?? "";
   const same = (other: HeldAnswer) =>
-    other.key === key && other.session === session;
-  const stored = storedHeldAnswers(deps.kv);
-  if (!stored.some(same)) {
-    storeHeldAnswers(deps.kv, [
-      ...stored,
+    other.key === key &&
+    other.session === session &&
+    other.requestId === requestId;
+  if (!storedHeldAnswers(deps.kv).some(same)) {
+    // What was held for a turn that is gone answers nothing.
+    dropHeldAnswers(
+      deps.kv,
+      (other) => other.session === session && other.requestId !== requestId
+    );
+    storeHeldAnswer(
+      deps.kv,
       {
         key,
         session,
         requestId,
         lane: { definition: lane.definition, lane: lane.lane },
-        answer,
-        ...(options.autoContinue && { autoContinue: true })
-      }
-    ]);
+        ...(options.autoContinue && { autoContinue: true }),
+        slot: crypto.randomUUID()
+      },
+      answer
+    );
   }
   const settled = when.then(
     () => undefined,
@@ -643,6 +686,7 @@ function applyLater(
   held.last = Promise.all([held.last, settled])
     .then(() => {
       held.calls.delete(key);
+      held.applying.add(key);
       return apply();
     })
     .then(
@@ -652,37 +696,28 @@ function applyLater(
       }
     )
     .then(() => {
+      held.applying.delete(key);
       // Applied, or refused: unless it is held again (the turn has not
       // ended yet), it is no longer kept.
-      if (held.calls.has(key)) return;
-      const kept = storedHeldAnswers(deps.kv);
-      if (kept.some(same)) {
-        storeHeldAnswers(
-          deps.kv,
-          kept.filter((other) => !same(other))
-        );
-      }
+      if (!held.calls.has(key)) dropHeldAnswers(deps.kv, same);
     });
   return true;
 }
 
 // The answers held for a turn, given back to the attempt that goes on from
-// its stored stream: after a reset no isolate holds them.
+// its stored stream: after a reset no isolate holds them. They are applied
+// in the order they came, once the turn has ended.
 heldAnswerRestorer.restore = (deps, turn) => {
   const session = deps.session ?? "";
-  const stored = storedHeldAnswers(deps.kv);
-  const mine = stored.filter((held) => held.session === session);
-  if (mine.length === 0) return;
-  // One held for a turn that is gone answers nothing.
-  const current = mine.filter((held) => held.requestId === turn.requestId);
-  if (current.length < mine.length) {
-    storeHeldAnswers(
-      deps.kv,
-      stored.filter((held) => !mine.includes(held) || current.includes(held))
-    );
-  }
-  for (const held of current) {
-    const answer = held.answer as ToolAnswer;
+  // What was held for a turn that is gone answers nothing.
+  dropHeldAnswers(
+    deps.kv,
+    (held) => held.session === session && held.requestId !== turn.requestId
+  );
+  for (const held of storedHeldAnswers(deps.kv)) {
+    if (held.session !== session) continue;
+    const answer = heldAnswerOf(deps.kv, held) as ToolAnswer | undefined;
+    if (answer === undefined) continue;
     const options = { autoContinue: held.autoContinue };
     applyLater(
       deps,
@@ -690,8 +725,9 @@ heldAnswerRestorer.restore = (deps, turn) => {
       turn.requestId,
       answer,
       options,
-      turn.ended,
-      () => answerTool(deps, held.lane, answer, options)
+      deps.tasks.wait(turn.requestId),
+      () => answerTool(deps, held.lane, answer, options),
+      true
     );
   }
 };
@@ -1062,7 +1098,7 @@ async function applyAnswer(
       return true;
     };
     // An answer already held for this call is its answer.
-    if (heldFor(deps).calls.has(heldKey(answer))) return false;
+    if (alreadyHeld(deps, run.runId, answer)) return false;
     if (answer.kind !== "result" || !options.autoContinue) {
       // A decision has no chunk of its own. And a result whose tab did
       // not ask to continue does not join the chunks: the recovery would

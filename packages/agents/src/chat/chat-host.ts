@@ -97,7 +97,7 @@ export interface ChatDeps {
    * keeps the ends of its last requests there, so a tab that was away when
    * its request ended learns how it ended.
    */
-  readonly kv: RecentTerminalsKv;
+  readonly kv: RecentTerminalsKv & { delete(key: string): unknown };
   /**
    * Publish an observability event where the hosts published it: the
    * `chat:*` events (`chat:transcript:repaired`, `chat:continuation:dropped`,
@@ -506,44 +506,76 @@ export interface ContinueRequests {
   clear(): void;
 }
 
-/** The storage key of the tool answers held for a cut-off turn. */
+/** The storage key of the list of tool answers held for cut-off turns. */
 const HELD_ANSWERS_KEY = "cf:chat:held-answers";
+/** The storage key of one held answer, by its slot. */
+const HELD_ANSWER_PREFIX = "cf:chat:held-answer:";
 
 /**
  * @internal A tab's answer to a tool call of a turn that was cut off, held
  * until the attempt that recovers the turn has stored its reply. Stored, so
- * that a reset before then keeps it: the tab does not send it twice.
+ * that a reset before then keeps it: the tab does not send it twice. The
+ * list is in the order the answers came; each answer is a value of its own.
  */
 export interface HeldAnswer {
-  /** The call (and approval) it answers. */
+  /** The call it answers. */
   readonly key: string;
   readonly session: string;
   /** The cut-off turn. */
   readonly requestId: string;
   readonly lane: { readonly definition: string; readonly lane: string };
-  readonly answer: unknown;
   readonly autoContinue?: boolean;
+  /** Where the answer itself is stored. */
+  readonly slot: string;
 }
 
-/** @internal The held answers this chat host stored. */
+/** @internal The held answers this chat host stored, oldest first. */
 export function storedHeldAnswers(kv: ChatDeps["kv"]): HeldAnswer[] {
   const stored = kv.get<HeldAnswer[]>(HELD_ANSWERS_KEY);
   return Array.isArray(stored) ? stored : [];
 }
 
+/** @internal The answer a stored entry holds. */
+export function heldAnswerOf(kv: ChatDeps["kv"], held: HeldAnswer): unknown {
+  return kv.get(HELD_ANSWER_PREFIX + held.slot);
+}
+
 /**
- * @internal Store the held answers. One too large for a stored value is
+ * @internal Store a held answer.
+ *
+ * @returns False when the answer is too large for a stored value: it is
  * held by this isolate only.
  */
-export function storeHeldAnswers(
+export function storeHeldAnswer(
   kv: ChatDeps["kv"],
-  held: readonly HeldAnswer[]
-): void {
+  held: HeldAnswer,
+  answer: unknown
+): boolean {
   try {
-    kv.put(HELD_ANSWERS_KEY, held);
+    kv.put(HELD_ANSWER_PREFIX + held.slot, answer);
   } catch {
-    // Not stored: applied if this isolate lives until the turn's end.
+    return false;
   }
+  kv.put(HELD_ANSWERS_KEY, [...storedHeldAnswers(kv), held]);
+  return true;
+}
+
+/** @internal Remove the stored held answers `drop` names. */
+export function dropHeldAnswers(
+  kv: ChatDeps["kv"],
+  drop: (held: HeldAnswer) => boolean
+): void {
+  const stored = storedHeldAnswers(kv);
+  const dropped = stored.filter(drop);
+  if (dropped.length === 0) return;
+  if (dropped.length === stored.length) kv.delete(HELD_ANSWERS_KEY);
+  else {
+    kv.put(
+      HELD_ANSWERS_KEY,
+      stored.filter((held) => !dropped.includes(held))
+    );
+  }
+  for (const held of dropped) kv.delete(HELD_ANSWER_PREFIX + held.slot);
 }
 
 /**
