@@ -144,6 +144,22 @@ export class ThinkUpgradeChatTurnAgent extends Think {
   }
 
   /** A new question, run to its end: every turn queued before it ran. */
+  /** The newest stored reply is rewritten in place, as an app may. */
+  async editLatestReplyForTest(text: string): Promise<void> {
+    const history = (await this.session.getHistory()) as UIMessage[];
+    const reply = [...history].reverse().find((m) => m.role === "assistant");
+    if (!reply) throw new Error("no reply to edit");
+    await this.session.updateMessage({
+      ...reply,
+      parts: [{ type: "text", text }]
+    } as never);
+  }
+
+  /** The chat is cleared, as an app's `clearMessages()` clears it. */
+  async clearForTest(): Promise<void> {
+    await this.clearMessages();
+  }
+
   async askAndWaitForTest(text: string): Promise<string> {
     const { submissionId } = await this.submitMessages([
       {
