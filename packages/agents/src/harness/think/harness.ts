@@ -4662,8 +4662,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           live.reply = reply;
           progressed = true;
           steps += 1;
+          // A call whose input the model began and did not finish was
+          // never made: nothing ran, so it is no reason for another step.
           pendingModel = lastStep(reply).some(
-            (part) => isToolCallPart(part) && !part.providerExecuted
+            (part) =>
+              isToolCallPart(part) &&
+              !part.providerExecuted &&
+              part.state !== "input-streaming"
           );
           // The answer, not a tool call: its structured output, if asked.
           // Parsed once the step is reported, as Think reports a step whose

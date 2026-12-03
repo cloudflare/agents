@@ -781,6 +781,18 @@ describe("ThinkHarness turns", () => {
     expect(await stub.multiplyRuns()).toBe(before);
   });
 
+  it("ends the turn at a reply that began a tool call's input and ended before it was whole: the model is not asked again", async () => {
+    // The start of a call the model did not finish is not a call: no
+    // tool ran, so there is nothing for a next step to answer.
+    const stub = fresh();
+    const before = await stub.multiplyRuns();
+    const answered = await stub.prompt("start a call and stop");
+    expect(answered.status).toBe("done");
+    expect(text(answered)).toBe("a plain answer");
+    expect(await stub.stepFinishes()).toEqual(["stop"]);
+    expect(await stub.multiplyRuns()).toBe(before);
+  });
+
   it("fails a reply that called another tool than the one its tool choice named, and does not run it", async () => {
     const stub = fresh();
     const before = await stub.multiplyRuns();
