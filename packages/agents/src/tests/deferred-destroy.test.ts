@@ -186,10 +186,8 @@ describe("deferred destroy (#1625)", () => {
   });
 
   it("a destroy agents 0.34 deferred before the upgrade still tears the object down", async () => {
-    const stub = await getAgentByName(
-      env.TestScheduleAgent,
-      crypto.randomUUID()
-    );
+    const name = crypto.randomUUID();
+    const stub = await getAgentByName(env.TestScheduleAgent, name);
     // As 0.34 leaves it (`_cf_scheduleDestroy`, index.ts:8545 at the tag):
     // the marker with the time, and its exclusive `host` / `destroy` job.
     // That job does nothing here; the marker is what tears down.
@@ -204,9 +202,11 @@ describe("deferred destroy (#1625)", () => {
       // Far ahead, so only runDurableObjectAlarm below runs it.
       await ctx.storage.setAlarm(Date.now() + 60_000);
     });
+    // The teardown ends by aborting the isolate: the stub is not used again.
     await runDurableObjectAlarm(stub).catch(() => {});
-    await runInDurableObject(stub, async (_instance, ctx) => {
-      expect(await ctx.storage.get(DESTROY_PENDING_KEY)).toBeUndefined();
+    await expectTeardownCompleted(scheduleAgentNs(), name);
+    const fresh = await getAgentByName(env.TestScheduleAgent, name);
+    await runInDurableObject(fresh, async (_instance, ctx) => {
       expect(await ctx.storage.get("app:kept")).toBeUndefined();
     });
   });
