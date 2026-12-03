@@ -1822,7 +1822,8 @@ describe("SubAgent", () => {
     );
     await agent.restartFibers();
 
-    expect(await agent.legacyFacetRunIndexExists()).toBe(false);
+    // The table stays, for a rollback: the release makes it only once.
+    expect(await agent.legacyFacetRunIndexExists()).toBe(true);
 
     // The index became a wake for the sub-agent's path, due now: the
     // sub-agent starts and recovers the fiber, and then the wake goes.

@@ -571,7 +571,7 @@ describe("detached agent-tool runs a released version left", () => {
     ).toEqual({ tableRows: 0, status: "completed" });
   });
 
-  it("carries every ledger state into task runs, drops the table, and cancels the backbone's schedule", async () => {
+  it("carries every ledger state into task runs, keeps the table for a rollback, and cancels the backbone's schedule", async () => {
     const agent = await parent("detached-carry");
     await agent.seedReleasedDetachedRowsForTest();
     const {
@@ -586,7 +586,8 @@ describe("detached agent-tool runs a released version left", () => {
       "released-torn-down": "completed",
       "released-may-run": "running"
     });
-    expect(tableLeft).toBe(false);
+    // The table stays, for a rollback: the release makes it only once.
+    expect(tableLeft).toBe(true);
     expect(legacySchedules).toBe(0);
 
     // What is owed is delivered once; what went out is not sent again.

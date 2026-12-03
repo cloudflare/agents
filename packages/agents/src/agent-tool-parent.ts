@@ -2218,7 +2218,7 @@ export class AgentToolParent {
   private _carryingForwardAgentToolRuns: Promise<void> | undefined;
 
   _carryForwardAgentToolRuns(): Promise<void> {
-    // One pass at a time: the pass drops the table it reads.
+    // One pass at a time: the pass empties the table it reads.
     this._carryingForwardAgentToolRuns ??=
       this._carryForwardAgentToolRunsOnce().finally(() => {
         this._carryingForwardAgentToolRuns = undefined;
@@ -2241,12 +2241,10 @@ export class AgentToolParent {
         event_delivery?: string | null;
       }
     >;
-    // A facet empties the table instead of dropping it: a facet dropping
-    // old indexed tables at its first start after an upgrade can reset its
-    // tree's storage on a deployment (RUNTIME-FACTS). An emptied table is
-    // skipped at the next start.
-    const facet = this.host.isFacet();
-    if (facet && rows.length === 0) return;
+    // The table is emptied, never dropped: the release still reads it
+    // after a rollback, and it makes it only once (its schema version says
+    // it exists). An emptied table is skipped at the next start.
+    if (rows.length === 0) return;
     for (const row of rows) {
       try {
         await this.host.tasks.importRun(this._agentToolRunFromLegacyRow(row));
@@ -2265,10 +2263,6 @@ export class AgentToolParent {
         await this.host.schedules.cancelSchedule(schedule.id);
       }
     }
-    const left = sql
-      .exec("SELECT COUNT(*) AS n FROM cf_agent_tool_runs")
-      .one() as { n: number };
-    if (left.n === 0 && !facet) sql.exec("DROP TABLE cf_agent_tool_runs");
   }
 
   /** The Task run a released `cf_agent_tool_runs` row becomes. */

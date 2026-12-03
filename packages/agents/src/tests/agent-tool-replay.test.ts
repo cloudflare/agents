@@ -232,8 +232,9 @@ describe("agent-tool runs from a released version", () => {
       "started",
       "interrupted"
     ]);
-    // Every row was carried, the detached one too, and the table is gone.
-    expect(tableLeft).toBe(false);
+    // Every row was carried, the detached one too. The table stays, for a
+    // rollback: the release makes it only once.
+    expect(tableLeft).toBe(true);
   });
 });
 
@@ -262,7 +263,7 @@ describe("agent-tool results the run's record cannot hold", () => {
       "released-big": "completed",
       "released-open-after": "running"
     });
-    expect(tableLeft).toBe(false);
+    expect(tableLeft).toBe(true);
     // Read from the run's input, with the child gone.
     expect(reissueBytes).toBeGreaterThan(1_200_000);
   });

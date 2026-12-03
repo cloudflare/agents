@@ -2863,7 +2863,7 @@ export class Think<
 
   /**
    * Move the submissions a release kept in `cf_think_submissions` into the
-   * harness's runs, once, and drop the table: a pending one runs in its
+   * harness's runs, once (the table stays, emptied): a pending one runs in its
    * turn, a settled one keeps its status, key, metadata and times. One the
    * release left running is recovered with its turn when the turn's run is
    * there (`#carryReleasedChatTurns`); with none, it is asked again from its
@@ -2872,9 +2872,9 @@ export class Think<
    * recover. The item the release queued to run each one goes with it.
    */
   async #carryReleasedSubmissions(): Promise<void> {
-    const sql = this.ctx.storage.sql;
     const rows = this.#releasedSubmissionRows();
-    if (rows === undefined) return;
+    // An emptied table stays (below): nothing to move.
+    if (rows === undefined || rows.length === 0) return;
     // The running one first: it holds the lane, and the pending ones follow.
     rows.sort(
       (a, b) => Number(b.status === "running") - Number(a.status === "running")
@@ -3062,11 +3062,9 @@ export class Think<
       }
       await this.#dropReleasedSubmission(row.submission_id);
     }
-    // Only the root drops the table. A facet that dropped a release's
-    // indexed table reset the storage of its whole tree on a deployment
-    // (as the fiber rows' carry found), so in a sub-agent it stays, empty.
-    if (failed === 0 && this.parentPath.length === 0) {
-      sql.exec("DROP TABLE cf_think_submissions");
+    // The table stays, empty: the release still reads it after a rollback.
+    if (failed > 0) {
+      console.error(`[Think] ${failed} submissions stay for the next start`);
     }
   }
 
@@ -8472,8 +8470,7 @@ export class Think<
       // A run whose turn the release kept as a fiber waits for that fiber's
       // recovery, which carries the turn on as the run's and comes here
       // again.
-      (requestId) => this.#releasedFiberTurnWaits(requestId),
-      () => this.parentPath.length === 0
+      (requestId) => this.#releasedFiberTurnWaits(requestId)
     );
   }
 
