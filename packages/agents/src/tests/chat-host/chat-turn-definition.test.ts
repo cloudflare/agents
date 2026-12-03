@@ -4908,7 +4908,15 @@ describe("chatTurnDefinition", () => {
       await instance.lifecycle.start();
       let release!: () => void;
       const held = new Promise<void>((resolve) => (release = resolve));
+      const written = () => {
+        const sync = instance.streams.__DO_NOT_USE_WILL_BREAK__sync();
+        return sync.readChunks(chatTurnStreamId("pf-1"), 0, 100).length;
+      };
       const sent: number[] = [];
+      // How many chunks were stored when each delta was sent, and when the
+      // first one was.
+      const storedAtEachDelta: number[] = [];
+      let firstDeltaAt = 0;
       const pending = chatTurnDefinition(
         {
           tasks: instance.tasks,
@@ -4928,6 +4936,8 @@ describe("chatTurnDefinition", () => {
                 if (i > 0) {
                   await new Promise((resolve) => setTimeout(resolve, 60));
                 }
+                if (i === 0) firstDeltaAt = Date.now();
+                storedAtEachDelta.push(written());
                 yield { type: "text-delta", id: "t1", delta: `${i}` } as never;
                 sent.push(i);
               }
@@ -4936,15 +4946,20 @@ describe("chatTurnDefinition", () => {
             })()
         }
       )({ trigger: "server" }, laterAttempt("pf-1", 1));
-      const written = () => {
-        const sync = instance.streams.__DO_NOT_USE_WILL_BREAK__sync();
-        return sync.readChunks(chatTurnStreamId("pf-1"), 0, 100).length;
-      };
       await vi.waitFor(() => expect(sent).toHaveLength(4));
       // The first pause wrote what there was (the start, the text's start
-      // and the first delta). The three deltas since are inside the window
-      // of that write: none of their pauses wrote again.
-      expect(written()).toBe(3);
+      // and the first delta). The deltas since wrote again only as often as
+      // the window allows: on a quick run they are all inside the window of
+      // that first write, so there is one write; a run slow enough to
+      // stretch the pauses past a window is allowed one more for each
+      // window that passed. A write per pause would be four in 180 ms.
+      const stored = written();
+      const elapsed = Date.now() - firstDeltaAt;
+      const writes = [...new Set([...storedAtEachDelta, stored])].filter(
+        (count) => count > 0
+      );
+      expect(writes[0]).toBe(3);
+      expect(writes.length).toBeLessThanOrEqual(1 + Math.floor(elapsed / 250));
       // Once the window passes, all of it is written.
       await vi.waitFor(() => expect(written()).toBe(6), { timeout: 2000 });
       release();
