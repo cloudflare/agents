@@ -2042,6 +2042,13 @@ describe("chatTurnDefinition", () => {
       // its run of failures; the event and the hook agree.
       expect(named).toEqual([1, 1, 1]);
       expect(hookAttempts).toEqual([1, 1]);
+      // The event that says the next attempt is scheduled carries the same
+      // number, as think 0.24 did (1 after progress, not the failure count).
+      expect(
+        instance.events
+          .filter((event) => event.type === "chat:recovery:scheduled")
+          .map((event) => event.payload.attempt)
+      ).toEqual([1, 1, 1]);
       // Detected once for the turn.
       expect(
         instance.events.filter(
