@@ -2278,21 +2278,21 @@ export function chatTurnDefinition(
       }
     }
     const earlier = await deps.streams.status(streamId);
+    // A request id delivered again after its turn ended is a new delivery
+    // (a new run's first attempt): whether it runs again or only reports
+    // how the kept stream ended, its end is told once more, to each socket
+    // once. An attempt that recovers a turn is the same delivery.
+    if (
+      step.attempt === 1 &&
+      step.checkpoint.get(FAILED_CHECKPOINT) === undefined
+    ) {
+      forgetToldEnd(deps.streams, requestId);
+    }
     if (earlier && earlier.state !== "streaming") {
       return report({
         requestId,
         status: earlier.state === "completed" ? "completed" : "error"
       });
-    }
-    // A request id delivered again after its turn ended is a new delivery:
-    // it runs again, and its end is told once more, to each socket once.
-    // An attempt that recovers a turn is the same delivery.
-    if (
-      !earlier &&
-      step.attempt === 1 &&
-      step.checkpoint.get(FAILED_CHECKPOINT) === undefined
-    ) {
-      forgetToldEnd(deps.streams, requestId);
     }
     let partial: UIMessage | undefined;
     // The cut-off reply holds a tool's result: the tool ran, so the reply

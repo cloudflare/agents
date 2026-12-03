@@ -132,3 +132,36 @@ describe("a request id delivered again on a new socket", () => {
     });
   });
 });
+
+describe("a request id delivered again after its turn failed", () => {
+  it("is told its end again on the same socket", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      // The reply fails once it has begun, with nothing of it to keep:
+      // its stream stays, ended by the error.
+      instance.host.respond = async () =>
+        new ReadableStream<UIMessageChunk>({
+          start(controller) {
+            controller.enqueue({ type: "start", messageId: "a1" });
+            controller.error(new Error("The model is unavailable"));
+          }
+        });
+      const sent: Frame[] = [];
+      const tab = {
+        id: "tab-a",
+        readyState: 1,
+        send: (text: string) => sent.push(JSON.parse(text))
+      } as unknown as Connection;
+      instance.tabs.push(tab);
+      await chatDispatch(instance.deps, instance.lane, tab, request);
+      await vi.waitFor(() => expect(ends(sent, "r1")).toHaveLength(1));
+      await chatDispatch(instance.deps, instance.lane, tab, request);
+      // However the second delivery is answered (run again, or told how
+      // the first ended), the socket is told an end for it.
+      await vi.waitFor(() => expect(ends(sent, "r1")).toHaveLength(2), {
+        timeout: 3000
+      });
+    });
+  });
+});
