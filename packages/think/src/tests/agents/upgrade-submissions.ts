@@ -169,7 +169,9 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       messageId: string | null;
     }) =>
       sql.exec(
-        `INSERT INTO cf_think_submissions (
+        // Over a row a start kept: the `again` seed puts the release's
+        // rows back as they were, open ones included.
+        `INSERT OR REPLACE INTO cf_think_submissions (
            submission_id, idempotency_key, request_id, stream_id, status,
            messages_json, metadata_json, error_message, created_at,
            messages_applied_at, started_at, completed_at, result_status,
@@ -526,6 +528,46 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     this.ctx.storage.kv.put("test:held", submissionId);
     await this.ctx.storage.sync();
     this.ctx.abort("test: a reset inside the carry");
+  }
+
+  /**
+   * A submission this version holds open that the release was recovering
+   * when the roll-forward came: its row says running under the request
+   * the release's recovery renamed it to, and the release's turn for that
+   * request is still open. The release's key is back. Then the isolate
+   * ends.
+   */
+  async leaveOpenOneTheReleaseWasRecoveringForTest(): Promise<void> {
+    const { submissionId } = await this.submitMessages([
+      user("u-twice", "asked once")
+    ]);
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO cf_think_submissions (
+         submission_id, status, request_id, messages_json, created_at,
+         started_at, messages_applied_at
+       ) VALUES (?, 'running', 'r-renamed', ?, ?, ?, ?)`,
+      submissionId,
+      JSON.stringify([user("u-twice", "asked once")]),
+      now - 50,
+      now - 40,
+      now - 40
+    );
+    await this.tasks.importRun({
+      runId: "chat_renamed",
+      definition: "__cf_internal_chat_turn",
+      status: "running",
+      attempt: 1,
+      input: { requestId: "r-renamed", continuation: false, nonce: "renamed" },
+      metadata: { requestId: "r-renamed" },
+      retain: false,
+      createdAt: now - 30,
+      startedAt: now - 30
+    });
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    this.ctx.storage.kv.put("test:held", submissionId);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the roll-forward");
   }
 
   async heldForTest(): Promise<string> {

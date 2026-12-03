@@ -608,6 +608,7 @@ describe("Think upgraded over the submissions a release kept", () => {
         name
       )) as unknown as {
         leaveReleasedSubmissionsForTest(as: "task" | "again"): Promise<void>;
+        releaseRowsForTest(): Promise<string[]>;
         inspectForTest(id: string): Promise<Record<string, unknown> | null>;
         transcriptForTest(): Promise<string[]>;
         submitAndWaitForTest(text: string): Promise<string>;
@@ -647,6 +648,11 @@ describe("Think upgraded over the submissions a release kept", () => {
     // The barrier: a submission sent after that start has run.
     expect(await (await agent()).submitAndWaitForTest("and once more")).toBe(
       "completed"
+    );
+    // The rows were put back open, and that start met them: each is told
+    // again how its submission ended here, so the release would not run it.
+    expect(await (await agent()).releaseRowsForTest()).toEqual(
+      expect.arrayContaining(["s-pending:completed", "s-running:completed"])
     );
     expect(
       await Promise.all(
@@ -765,6 +771,62 @@ describe("Think upgraded over the submissions a release kept", () => {
     // Deleting a submission deletes the release's row of it.
     expect(await (await agent()).deleteSettledForTest()).toBeGreaterThan(0);
     expect(await (await agent()).releaseRowsForTest()).toEqual([]);
+  }, 40_000);
+
+  it("answers once a submission it holds open that the release was recovering under another request", async () => {
+    const name = `renamed-${crypto.randomUUID()}`;
+    const agent = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeSubmissionsAgent,
+        name
+      )) as unknown as {
+        leaveReleasedSubmissionsForTest(as: "task"): Promise<void>;
+        leaveOpenOneTheReleaseWasRecoveringForTest(): Promise<void>;
+        heldForTest(): Promise<string>;
+        inspectForTest(id: string): Promise<{ status: string } | null>;
+        transcriptForTest(): Promise<string[]>;
+        submitAndWaitForTest(text: string): Promise<string>;
+      };
+    await (
+      await agent()
+    )
+      .leaveReleasedSubmissionsForTest("task")
+      .catch(() => {});
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).inspectForTest("s-pending")).toMatchObject(
+          { status: "completed" }
+        );
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    await (
+      await agent()
+    )
+      .leaveOpenOneTheReleaseWasRecoveringForTest()
+      .catch(() => {});
+    const held = await (await agent()).heldForTest();
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).inspectForTest(held)).toMatchObject({
+          status: "completed"
+        });
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    // The barrier: a submission sent after it has run, so anything the
+    // start took up has had its turn.
+    expect(await (await agent()).submitAndWaitForTest("and after")).toBe(
+      "completed"
+    );
+    const transcript = await (await agent()).transcriptForTest();
+    const at = transcript.indexOf("user: asked once");
+    // One answer to it: the release's renamed turn is not a second run.
+    expect(transcript.slice(at, at + 3)).toEqual([
+      "user: asked once",
+      "assistant: upgraded answer",
+      "user: and after"
+    ]);
   }, 40_000);
 
   it("reads the release's table only when the release ran since the last carry", async () => {

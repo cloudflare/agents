@@ -2448,6 +2448,9 @@ export class Think<
    * submission's own turn goes with its submission.
    */
   async #carryReleasedFiberTurnsAhead(): Promise<void> {
+    // Only when the release ran since the last carry: its kept rows are
+    // not a reason to look for its fibers at every start.
+    if (!this._releaseRanSince) return;
     const sql = this.ctx.storage.sql;
     if (
       !tableExists(sql, "cf_think_submissions") ||
@@ -2909,17 +2912,34 @@ export class Think<
         // ended it, without running; any other is left as it is.
         const mine = await this.harness.inspection(session, row.submission_id);
         if (mine !== undefined) {
+          // The release's own turn for it (its recovery during the
+          // rollback, under whatever request it had renamed it to) is not
+          // carried as a turn of its own: this version's run of the
+          // submission is the one that goes on, so it is answered once.
+          if (row.status === "running" && row.request_id !== null) {
+            const releasedTurn = turns.get(row.request_id);
+            if (releasedTurn) {
+              await this.#dropReleasedChatTurn(releasedTurn);
+            } else if (this.#releasedFiberTurnWaits(row.request_id)) {
+              this.ctx.storage.kv.put(
+                RELEASED_FIBER_SUBMISSION_PREFIX + row.request_id,
+                row.submission_id
+              );
+            }
+          }
           // Still open here, or stopped for this at a start that a reset
           // cut short before the record was replaced.
           const unfinished =
             !isTerminalSubmissionStatus(submissionInspection(mine).status) ||
             ("abortReason" in mine && mine.abortReason === ENDED_BY_RELEASE);
-          if (
-            unfinished &&
-            row.status !== "pending" &&
-            row.status !== "running"
-          ) {
+          const open = row.status === "pending" || row.status === "running";
+          if (unfinished && !open) {
             await this.#endAsTheReleaseEnded(session, row);
+          } else if (!unfinished && open) {
+            // Ended here, and the release's row never heard (a reset fell
+            // between the end and the write to the row): it is told now,
+            // so the release does not run it after a rollback.
+            this.#tellReleaseOfEnd(submissionInspection(mine));
           }
           continue;
         }
