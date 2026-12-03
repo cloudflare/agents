@@ -507,3 +507,30 @@ describe("a regenerate whose list still holds the old answer", () => {
     });
   });
 });
+
+describe("a clear, and a request delivered again that waits in another chat of the host", () => {
+  it("leaves the other chat's waiting delivery to run", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const sent: Frame[] = [];
+      instance.tabs.push({
+        id: "tab-a",
+        readyState: 1,
+        send: (text: string) => sent.push(JSON.parse(text))
+      } as unknown as Connection);
+      // Two deliveries wait for their earlier runs: one in this chat, one
+      // in another chat of the same host.
+      const here = { stopped: false, lane: instance.lane.lane };
+      const elsewhere = { stopped: false, lane: `${instance.lane.lane}:other` };
+      waitingDeliveriesIn(instance.streams).set("here", here);
+      waitingDeliveriesIn(instance.streams).set("elsewhere", elsewhere);
+      await clearChat(instance.deps, instance.lane);
+      expect(here.stopped).toBe(true);
+      expect(elsewhere.stopped).toBe(false);
+      // Only this chat's waiting delivery is told it ended.
+      expect(ends(sent, "here")).toHaveLength(1);
+      expect(ends(sent, "elsewhere")).toHaveLength(0);
+    });
+  });
+});

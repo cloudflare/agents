@@ -269,7 +269,11 @@ export async function submitTurn(
       before.definition === lane.definition &&
       !deps.tasks.isSettled(options.requestId)
     ) {
-      const waiting = { stopped: false, ...(metadata && { metadata }) };
+      const waiting = {
+        stopped: false,
+        lane: lane.lane,
+        ...(metadata && { metadata })
+      };
       waitingDeliveriesIn(deps.streams).set(options.requestId, waiting);
       try {
         // However long the host's hook takes: joining the old run would
@@ -559,7 +563,8 @@ export async function clearChat(deps: ChatDeps, lane: ChatLane): Promise<void> {
   // does not run into the cleared chat: it ends with the chat, as the
   // turns that had not started do.
   for (const [id, delivery] of waitingDeliveriesIn(deps.streams)) {
-    if (delivery.stopped) continue;
+    // Only this chat's: one sent to another chat of the host goes on.
+    if (delivery.stopped || delivery.lane !== lane.lane) continue;
     delivery.stopped = true;
     forgetToldEnd(deps.streams, id);
     endUnstarted(deps, id, "skipped", delivery.metadata);
