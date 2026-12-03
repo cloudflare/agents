@@ -3640,6 +3640,16 @@ describe("chat functions over a minimal host", () => {
       expect(replaced).toEqual([
         { type: "cf_agent_stream_resume_none", reason: "idle" }
       ]);
+      // The end is kept: another tab, which was not told, is offered it.
+      const other: Array<Record<string, unknown>> = [];
+      await resumeChat(
+        instance.deps,
+        instance.lane,
+        recordingTab("tab-other", other),
+        undefined,
+        ["r1"]
+      );
+      expect(other).toEqual([{ type: "cf_agent_stream_resuming", id: "r1" }]);
     });
   });
 
@@ -3677,6 +3687,18 @@ describe("chat functions over a minimal host", () => {
         reason: "idle"
       });
       expect(ends()).toHaveLength(1);
+      // The end is kept: a tab that was not told is offered the request.
+      const other: Array<Record<string, unknown>> = [];
+      await resumeChat(
+        instance.deps,
+        instance.lane,
+        recordingTab("tab-other-refused", other),
+        undefined,
+        ["r-bad"]
+      );
+      expect(other).toEqual([
+        { type: "cf_agent_stream_resuming", id: "r-bad" }
+      ]);
     });
   });
 
