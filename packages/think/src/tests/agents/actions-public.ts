@@ -1032,6 +1032,19 @@ export class ThinkActionsAgent extends Think {
     return typeof answer === "string" ? answer : JSON.stringify(answer);
   }
 
+  /**
+   * As `inSubAgentForTest`, one level further down: the method runs on
+   * sub-agent `name` of this agent's sub-agent `via`.
+   */
+  async inNestedSubAgentForTest(
+    via: string,
+    name: string,
+    method: Parameters<ThinkActionsAgent["inSubAgentForTest"]>[1]
+  ): Promise<string> {
+    const child = await this.subAgent(ThinkActionsAgent, via);
+    return child.inSubAgentForTest(name, method);
+  }
+
   /** Made when this instance was: another value after the isolate ended. */
   readonly #instanceId = crypto.randomUUID();
 
