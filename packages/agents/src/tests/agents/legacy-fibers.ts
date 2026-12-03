@@ -26,7 +26,7 @@ export function createLegacyFiberTables(sql: SqlStorage): void {
 
 /** Open fiber runs: a body running, or one awaiting its recovery. */
 export const OPEN_FIBER_RUNS_SQL = `
-  SELECT COUNT(*) AS count FROM cf_agents_task_runs_2
+  SELECT COUNT(*) AS count FROM cf_agents_task_runs
   WHERE definition IN ('__cf_fiber', '__cf_managed_fiber')
     AND (status = 'running'
       OR (status = 'pending' AND coalesce(wait_reason, '') != 'park'))

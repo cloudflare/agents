@@ -426,7 +426,7 @@ export interface Task<Input, Output extends TaskValue> {
   cancel(runId: string, reason?: string): Promise<boolean>;
 }
 
-/** @internal Raw `cf_agents_task_runs_2` SQLite row. */
+/** @internal Raw `cf_agents_task_runs` SQLite row. */
 export type TaskRunRow = {
   run_id: string;
   definition: string;

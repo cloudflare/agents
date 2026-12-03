@@ -325,7 +325,7 @@ describe("Tasks after a rollback to agents 0.34.0", () => {
         }
         // Carried once: a later start does not copy a row again.
         await instance.tasks.onStart();
-        expect(count("cf_agents_task_runs_2", "first-done")).toBe(1);
+        expect(count("cf_agents_task_runs", "first-done")).toBe(1);
         // And this version goes on: a new run completes, a carried one can
         // be stopped.
         const next = await instance.tasks.run("remembering", undefined);
@@ -490,7 +490,7 @@ describe("Tasks after a rollback to agents 0.34.0", () => {
           );
         await instance.lifecycle.start();
         // A step this version journaled for one of its runs.
-        step("cf_agents_task_steps_2", "shared-id", "mine");
+        step("cf_agents_task_steps", "shared-id", "mine");
         const old = release(sql);
         old.ensureTables();
         await state.storage.put("cf_agents:tasks_schema_version", 1);
@@ -502,9 +502,9 @@ describe("Tasks after a rollback to agents 0.34.0", () => {
 
         await instance.tasks.onStart();
 
-        expect(steps("cf_agents_task_steps_2", "carried")).toEqual(["theirs"]);
+        expect(steps("cf_agents_task_steps", "carried")).toEqual(["theirs"]);
         expect(steps("cf_agents_task_steps", "carried")).toEqual([]);
-        expect(steps("cf_agents_task_steps_2", "shared-id")).toEqual(["mine"]);
+        expect(steps("cf_agents_task_steps", "shared-id")).toEqual(["mine"]);
         await instance.tasks.cancel("carried");
       }
     );
