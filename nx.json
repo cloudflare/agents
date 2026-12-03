@@ -32,7 +32,11 @@
     },
     "test": {
       "dependsOn": ["build", "^build"],
-      "inputs": ["default", "^production"],
+      "inputs": [
+        "default",
+        "^production",
+        "{workspaceRoot}/design/models/traces/**/*"
+      ],
       "cache": true
     },
     "test:e2e": {

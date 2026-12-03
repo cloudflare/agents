@@ -1,0 +1,5 @@
+{"state":{"leaf":0,"role":["none","none","none","none","none","none"],"ops":0,"resets":0,"clears":0}}
+{"action":"Submit","params":[1]}
+{"state":{"role":["user","assistant","none","none","none","none"],"leaf":2,"ops":1,"resets":0,"clears":0}}
+{"action":"ContinueLast"}
+{"state":{"role":["user","assistant","assistant","none","none","none"],"leaf":3,"ops":2,"resets":0,"clears":0}}

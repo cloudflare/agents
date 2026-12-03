@@ -80,6 +80,8 @@ export {
   ThinkUpgradeTestAgent,
   ThinkUpgradeCustomStoreTestAgent,
   ThinkUpgradeResponseHookAgent,
+  ModelReplyPlacement,
+  ModelAdmission,
   ThinkProgressChild,
   ThinkProgressParent,
   ThinkUpgradeChatTurnAgent,
@@ -159,6 +161,8 @@ import type {
   ThinkUpgradeTestAgent,
   ThinkUpgradeCustomStoreTestAgent,
   ThinkUpgradeResponseHookAgent,
+  ModelReplyPlacement,
+  ModelAdmission,
   ThinkProgressChild,
   ThinkProgressParent,
   ThinkUpgradeChatTurnAgent,
@@ -340,6 +344,8 @@ export type Env = {
   ThinkUpgradeTestAgent: DurableObjectNamespace<ThinkUpgradeTestAgent>;
   ThinkUpgradeCustomStoreTestAgent: DurableObjectNamespace<ThinkUpgradeCustomStoreTestAgent>;
   ThinkUpgradeResponseHookAgent: DurableObjectNamespace<ThinkUpgradeResponseHookAgent>;
+  ModelReplyPlacement: DurableObjectNamespace<ModelReplyPlacement>;
+  ModelAdmission: DurableObjectNamespace<ModelAdmission>;
   ThinkProgressChild: DurableObjectNamespace<ThinkProgressChild>;
   ThinkProgressParent: DurableObjectNamespace<ThinkProgressParent>;
   ThinkUpgradeChatTurnAgent: DurableObjectNamespace<ThinkUpgradeChatTurnAgent>;

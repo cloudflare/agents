@@ -279,6 +279,8 @@
         "class_name": "ThinkUpgradeResponseHookAgent",
         "name": "ThinkUpgradeResponseHookAgent"
       },
+      { "class_name": "ModelReplyPlacement", "name": "ModelReplyPlacement" },
+      { "class_name": "ModelAdmission", "name": "ModelAdmission" },
       {
         "class_name": "ThinkProgressChild",
         "name": "ThinkProgressChild"
@@ -408,6 +410,8 @@
         "ThinkUpgradeTestAgent",
         "ThinkUpgradeCustomStoreTestAgent",
         "ThinkUpgradeResponseHookAgent",
+        "ModelReplyPlacement",
+        "ModelAdmission",
         "ThinkProgressChild",
         "ThinkProgressParent",
         "ThinkUpgradeChatTurnAgent",
