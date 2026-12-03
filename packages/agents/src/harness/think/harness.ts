@@ -86,7 +86,7 @@ import {
 import type { ChatLane } from "../../chat/chat-functions";
 import { frameText } from "../../chat/chat-frames";
 import { reconcileMessages } from "../../chat/message-reconciler";
-import { TURN_NOT_CONTINUED } from "./not-continued";
+import { GAVE_UP_TEXT_MAX, TURN_NOT_CONTINUED } from "./not-continued";
 import { keepStoredReplies } from "../../chat/stored-replies";
 import { sendIfOpen } from "../../chat/connection";
 import { CHAT_MESSAGE_TYPES } from "../../chat/protocol";
@@ -7156,12 +7156,9 @@ const OWN_REASONS: ReadonlySet<string> = new Set([
   TURN_NOT_CONTINUED
 ]);
 
-/** The longest failure text kept beside a given-up operation. */
-const FAILURE_TEXT_MAX = 2000;
-
 /** A model call's failure as the text kept for a turn that is given up. */
 function boundedFailure(failure: unknown): string {
-  return errorText(failure).slice(0, FAILURE_TEXT_MAX);
+  return errorText(failure).slice(0, GAVE_UP_TEXT_MAX);
 }
 
 /**

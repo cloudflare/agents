@@ -234,6 +234,7 @@ import {
   FIBER_TASK,
   legacyFiberOpen,
   SUPERSEDED_BY,
+  GAVE_UP_TEXT_MAX,
   TURN_NOT_CONTINUED,
   legacyFiberSnapshot,
   legacyOpenFibers,
@@ -953,7 +954,7 @@ function saveResult(result: ThinkOperationResult): SaveMessagesResult {
   return {
     requestId: result.operationId,
     status: "error",
-    ...(result.reason !== undefined && { error: result.reason })
+    ...(result.reason !== undefined && { error: saidOf(result) })
   };
 }
 
@@ -4895,7 +4896,7 @@ export class Think<
       await finished;
       if (result.status === "done") {
         if (!doneSent) await callbacks.onDone();
-      } else await callbacks.onError(result.reason ?? "unanswered");
+      } else await callbacks.onError(saidOf(result) ?? "unanswered");
     } finally {
       unsubscribe();
       this.harness.trackChatDelivery(session.id, operationId, undefined);
@@ -8025,7 +8026,10 @@ export class Think<
     const said = this.#chatErrorTexts.get(operationId);
     if (said !== undefined) return said;
     const error =
-      thrown !== undefined && errorText(thrown) === reason
+      thrown !== undefined &&
+      (errorText(thrown) === reason ||
+        // A long message, as a given-up turn's result keeps it: cut.
+        errorText(thrown).slice(0, GAVE_UP_TEXT_MAX) === reason)
         ? thrown
         : new Error(reason);
     let text = reason;
@@ -8783,7 +8787,7 @@ export class Think<
     return {
       ...base,
       status: "error",
-      error: unanswered.reason ?? "Agent tool run failed"
+      error: saidOf(unanswered) ?? "Agent tool run failed"
     };
   }
 

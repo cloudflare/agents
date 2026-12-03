@@ -49,6 +49,8 @@ function finish(controller: ReadableStreamDefaultController, reason: string) {
 /** Model calls to fail with a lost connection, and the calls made. */
 let lostConnections = 0;
 let providerUnavailable = 0;
+/** The message of the provider's 503. */
+let providerMessage = "Service Unavailable";
 /** Model calls that answer with a stream that never says anything. */
 let silentCalls = 0;
 let breaksMidway = 0;
@@ -74,7 +76,7 @@ function actionModel(): LanguageModel {
       }
       if (providerUnavailable > 0) {
         providerUnavailable--;
-        lastProviderError = Object.assign(new Error("Service Unavailable"), {
+        lastProviderError = Object.assign(new Error(providerMessage), {
           name: "AI_APICallError",
           statusCode: 503
         });
@@ -933,8 +935,40 @@ export class ThinkActionsAgent extends Think {
   }
 
   /** The next `count` model calls get the provider's 503. */
-  failWithProvider503ForTest(count: number): void {
+  failWithProvider503ForTest(
+    count: number,
+    message = "Service Unavailable"
+  ): void {
     providerUnavailable = count;
+    providerMessage = message;
+  }
+
+  /** A question through `chat()`: what its `onError` was told, if called. */
+  async chatErrorTextForTest(text: string): Promise<string | undefined> {
+    let told: string | undefined;
+    await this.chat(text, {
+      onStart() {},
+      onEvent() {},
+      onDone() {},
+      onError(error) {
+        told = error;
+      }
+    });
+    return told;
+  }
+
+  /** A question through `saveMessages`: what the call returns. */
+  async saveResultForTest(
+    text: string
+  ): Promise<{ status: string; error?: string }> {
+    const result = await this.saveMessages([
+      { id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text }] }
+    ]);
+    return {
+      status: result.status,
+      ...("error" in result &&
+        typeof result.error === "string" && { error: result.error })
+    };
   }
 
   /** How many assistant messages the conversation holds. */
