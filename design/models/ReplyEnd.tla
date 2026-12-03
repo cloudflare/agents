@@ -31,7 +31,7 @@ CONSTANTS
   GWipeTerminals,     \* clearChat(): the recorded ends go with the transcript
   GClearEndsRetrying, \* clearChat(): a request waiting out its retry is ended on every tab (#3611)
   ReplayInSteps,      \* TRUE in a sub-agent: the replay's reads cross to the parent, so the turn and a clear run between them; FALSE at the root (the reads are synchronous)
-  GReplayRechecks,    \* (not in the code yet) a replay that found the request streaming looks again when it is done, and sends the end it missed
+  GReplayRechecks,    \* a replay looks at the request again when it is done: it sends the recorded end it missed, or an end of its own when none is recorded any more (#3748)
   GToldOnce           \* tellEnd(): a socket is sent a request's end once, live or replayed (#3618)
 
 VARIABLES
@@ -347,9 +347,14 @@ AckFinish(t) ==
                                 /\ waits' = LetGo({t})
                                 /\ late' = (late \/ cleared)
                            ELSE \* the recorded end is gone (a clear wiped it): with
-                                \* the guard the page is told the chat is idle
-                                /\ waits' = IF GReplayRechecks THEN LetGo({t}) ELSE waits
-                                /\ UNCHANGED <<ends, late>>
+                                \* the guard the tab is sent an end of its own (done,
+                                \* aborted), once; it carries nothing of the cleared
+                                \* reply, so it is not counted as a late frame
+                                \* (only when the request is over: one waiting out
+                                \* a retry has an open run and will end itself)
+                                /\ waits' = IF GReplayRechecks /\ phase = "ended" THEN LetGo({t}) ELSE waits
+                                /\ ends' = IF GReplayRechecks /\ phase = "ended" /\ ~(GToldOnce /\ ends[t] > 0) THEN EndsTo({t}) ELSE ends
+                                /\ UNCHANGED late
                       /\ UNCHANGED <<last, bad, shown>>
                  ELSE IF t \notin offered
                    THEN UNCHANGED <<offered, cli, bad, late>>
@@ -360,8 +365,8 @@ AckFinish(t) ==
                         /\ bad' = (bad \/ (~cleared /\ last[t] >= 1))
                         /\ offered' = IF GRelease THEN offered \ {t} ELSE offered
                         /\ UNCHANGED late
-                        /\ IF GReplayRechecks /\ phase # "streaming"
-                             THEN /\ ends' = IF term = "none" \/ (GToldOnce /\ ends[t] > 0) THEN ends ELSE EndsTo({t})
+                        /\ IF GReplayRechecks /\ phase = "ended"
+                             THEN /\ ends' = IF GToldOnce /\ ends[t] > 0 THEN ends ELSE EndsTo({t})
                                   /\ waits' = LetGo({t})
                              ELSE UNCHANGED <<ends, waits>>
                         /\ UNCHANGED shown

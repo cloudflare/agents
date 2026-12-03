@@ -46,6 +46,7 @@ const BIG_RUNS_KEY = "test:big-runs";
 const DELTA_CHAR_KEY = "test:delta-char";
 const BIG_HOOK_KEY = "test:big-hook";
 const GATE_SIZE_KEY = "test:gate-size";
+const GATE_PROGRESS_KEY = "test:gate-progress";
 const MULTIPLY_RUNS_KEY = "test:multiply:runs";
 const STEP_FINISHES_KEY = "test:step-finishes";
 const WATCH_FINISH_KEY = "test:watch-finish";
@@ -339,7 +340,16 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         gate: tool({
           description: "Wait until released",
           inputSchema: z.object({}),
-          execute: () => this.#gate()
+          execute: () => {
+            if (!this.ctx.storage.kv.get(GATE_PROGRESS_KEY))
+              return this.#gate();
+            // Reports progress first, then returns its result.
+            const gate = () => this.#gate();
+            return (async function* () {
+              yield "preparing";
+              yield await gate();
+            })();
+          }
         }),
         // Offered to other tools' code only.
         tripled: {
@@ -1579,9 +1589,23 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return dropped;
   }
 
+  /** The gate tool reports progress before it returns. */
+  gateReportsProgress(): void {
+    this.ctx.storage.kv.put(GATE_PROGRESS_KEY, true);
+  }
+
   /** The gate tool returns a text of `size` characters. */
   gateReturns(size: number): void {
     this.ctx.storage.kv.put(GATE_SIZE_KEY, size);
+  }
+
+  /** Whether the last reply marks the gate tool's output as progress. */
+  async gateOutputIsProgress(): Promise<boolean> {
+    const reply = (await this.harness.session().messages()).at(-1);
+    const part = reply?.parts.find((p) => p.type === "tool-gate") as
+      | { preliminary?: boolean }
+      | undefined;
+    return part?.preliminary === true;
   }
 
   /** The length of what the last reply holds as the gate tool's result. */
@@ -3705,6 +3729,13 @@ export class ThinkCodemodeObject extends DurableObject<Cloudflare.Env> {
         inputSchema: z.object({ size: z.number() }),
         execute: async ({ size }) => "x".repeat(size)
       }),
+      // Characters of two code units each, after `pad` of one.
+      foxes: tool({
+        description: "Foxes",
+        inputSchema: z.object({ count: z.number(), pad: z.number() }),
+        execute: async ({ count, pad }) =>
+          "a".repeat(pad) + "\u{1F98A}".repeat(count)
+      }),
       count: tool({
         description: "Count the calls",
         inputSchema: z.object({}),
@@ -3775,6 +3806,33 @@ export class ThinkCodemodeObject extends DurableObject<Cloudflare.Env> {
     ]
   });
   readonly lifecycle = Lifecycle.install(this).use(this.harness);
+
+  /** Answer in a fork of the session, and wait for the turn that follows. */
+  async answerInFork(answer: ToolAnswer): Promise<ThinkOperationResult> {
+    const fork = await this.harness.fork(this.harness.session().id);
+    const receipt = await fork.submit(answer);
+    return fork.wait(receipt.operationId);
+  }
+
+  /**
+   * Overwrite the first piece of a parked record kept in pieces, as a reset
+   * part way through a later write of it leaves it. Returns how many rows.
+   */
+  spoilParkedPiece(): number {
+    const sql = this.ctx.storage.sql;
+    let spoiled = 0;
+    for (const { name } of sql
+      .exec<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%annotation%'"
+      )
+      .toArray()) {
+      spoiled += sql.exec(
+        `UPDATE ${name} SET value = 'not the text that was there' WHERE kind = ?`,
+        "think:parked-calls#1"
+      ).rowsWritten;
+    }
+    return spoiled;
+  }
 
   async prompt(text: string) {
     const response = await this.harness.session().prompt(text);

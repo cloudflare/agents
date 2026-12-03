@@ -282,6 +282,17 @@ export class TaskStore {
     this.sql`DELETE FROM ${this.tables.runs} WHERE run_id = ${runId}`;
   }
 
+  /** The recorded result of a run's completed step, or `undefined`. */
+  getStepResult(runId: string, stepName: string): TaskJson | undefined {
+    const rows = this.sql<{ result: string | null }>`
+      SELECT result FROM ${this.tables.steps}
+      WHERE run_id = ${runId} AND step_name = ${stepName}
+        AND state = 'completed'
+    `;
+    const result = rows[0]?.result;
+    return result == null ? undefined : (JSON.parse(result) as TaskJson);
+  }
+
   /** A checkpoint entry of a run, or `undefined`. */
   getCheckpoint(runId: string, key: string): TaskJson | undefined {
     const rows = this.sql<{ checkpoint: string | null }>`

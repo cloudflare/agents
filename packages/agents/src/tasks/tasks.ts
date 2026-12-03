@@ -2752,6 +2752,14 @@ export class Tasks<
     this.lifecycle.jobs.attemptsCounted(`${WAKE_JOB_PREFIX}${runId}`);
   }
 
+  /**
+   * @internal The recorded result of a run's completed step, read from host
+   * code that is not inside the run.
+   */
+  stepResultOf<T extends TaskJson>(runId: string, name: string): T | undefined {
+    return this.#store.getStepResult(runId, name) as T | undefined;
+  }
+
   /** @internal A checkpoint entry of a run, read from host code. */
   checkpointOf<T extends TaskJson>(runId: string, key: string): T | undefined {
     return this.#store.getCheckpoint(runId, key) as T | undefined;

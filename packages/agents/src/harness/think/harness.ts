@@ -31,7 +31,11 @@ import {
   LifecycleCapability
 } from "../../lifecycle/capability";
 import { capabilitySchema } from "../../lifecycle/schema";
-import { REPLAY_ITEM_BYTES } from "../../internal/platform-limits";
+import {
+  REPLAY_ITEM_BYTES,
+  ROW_PIECE_UNITS,
+  splitPieces
+} from "../../internal/platform-limits";
 import { Sessions } from "../../sessions/sessions";
 import { byteLength } from "../../sessions/sanitize";
 import { Streams } from "../../streams/streams";
@@ -760,6 +764,39 @@ function refusedFinish(error: unknown): string | undefined {
     typeof finishReason === "string"
     ? finishReason
     : undefined;
+}
+
+/**
+ * A call a person approved that still has no result when the model is
+ * asked (it runs elsewhere: a client's tool, approved and not yet
+ * answered) is left out of the request like any call still waiting. A
+ * request that holds a call without its result is not one a provider
+ * accepts.
+ */
+function withoutApprovedUnrun(message: UIMessage): UIMessage {
+  if (message.role !== "assistant") return message;
+  const waits = (part: UIMessage["parts"][number]): boolean =>
+    isToolCallPart(part) &&
+    // A tool its provider runs is run by the request that carries the
+    // approval: that one stays.
+    part.providerExecuted !== true &&
+    part.state === "approval-responded" &&
+    part.approval.approved;
+  if (!message.parts.some(waits)) return message;
+  return {
+    ...message,
+    parts: message.parts.map((part) =>
+      waits(part)
+        ? // SAFETY: a call waiting for its result, as it was before it
+          // asked for approval.
+          ({
+            ...part,
+            state: "input-available",
+            approval: undefined
+          } as UIMessage["parts"][number])
+        : part
+    )
+  };
 }
 
 /** An operation's run id: unique per session and operation id. */
@@ -1895,6 +1932,28 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // The turn's stream, open and empty, as an attempt that was cut off
     // before its first chunk leaves it: the definition asks `onRecovery`
     // only for a turn whose stream an earlier attempt opened.
+    await this.#streams.open(chatTurnStreamId(runId), { tag: runId });
+    return true;
+  }
+
+  /**
+   * @internal An operation still waiting here was begun elsewhere (a
+   * release of its host ran it during a rollback) and cut off: when its
+   * turn comes it is a recovery, not a first run. The host is asked
+   * `onRecovery` before the model is, as for a turn carried by
+   * {@link importInterruptedTurn}, and the operation keeps its place.
+   *
+   * @returns False when no such operation waits.
+   */
+  async markInterrupted(
+    session: ThinkSessionId,
+    operationId: string
+  ): Promise<boolean> {
+    await this.lifecycle.ready();
+    const runId = this.#runIdFor(session, operationId);
+    if ((await this.#tasks.get(runId))?.status !== "pending") return false;
+    // The turn's stream, open and empty: the definition asks `onRecovery`
+    // for a turn whose stream an earlier attempt opened.
     await this.#streams.open(chatTurnStreamId(runId), { tag: runId });
     return true;
   }
@@ -3054,14 +3113,31 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // next request opens with the same prompt as the session it came from.
     // And a tool parked for an approval keeps what it called, so the
     // fork's answer to it doesn't make those calls again.
-    for (const kind of [CONTEXT_RECORD_KIND, PARKED_KIND]) {
-      const records = await source.internal_annotations(
-        kind,
-        rows.map((row) => row.id)
+    const ids = rows.map((row) => row.id);
+    for (const [messageId, value] of await source.internal_annotations(
+      CONTEXT_RECORD_KIND,
+      ids
+    )) {
+      await target.internal_setAnnotation(
+        CONTEXT_RECORD_KIND,
+        messageId,
+        value
       );
-      for (const [messageId, value] of records) {
-        await target.internal_setAnnotation(kind, messageId, value);
-      }
+    }
+    for (const [messageId] of await source.internal_annotations(
+      PARKED_KIND,
+      ids
+    )) {
+      // Read as a turn reads it: a record that does not read whole is
+      // nothing kept, here too.
+      // After the record's writes in line (a call that settles late adds
+      // itself), so it is read whole.
+      let parked: Record<string, ParkedCall> = {};
+      await this.#parkedEdit(from, messageId, async () => {
+        parked = await this.#parkedCalls(from, messageId);
+      });
+      if (Object.keys(parked).length === 0) continue;
+      await this.#storeParked(fork.id, messageId, parked, target);
     }
     return fork;
   }
@@ -4812,10 +4888,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const asSent = this.#options.providerMessage;
     const convert = async (sent: UIMessage[]): Promise<ModelMessage[]> =>
       keep.cutResults(
-        await convertToModelMessages(asSent ? sent.map(asSent) : sent, {
-          tools: toolsForResults(tools, built.overrides, sent),
-          ignoreIncompleteToolCalls: true
-        }),
+        await convertToModelMessages(
+          (asSent ? sent.map(asSent) : sent).map(withoutApprovedUnrun),
+          {
+            tools: toolsForResults(tools, built.overrides, sent),
+            ignoreIncompleteToolCalls: true
+          }
+        ),
         sent
       );
     const shown = request;
@@ -5431,11 +5510,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   )
                 })
               };
-              await this.#handle(at.session).internal_setAnnotation(
-                PARKED_KIND,
-                at.messageId,
-                JSON.stringify(stored)
-              );
+              await this.#storeParked(at.session, at.messageId, stored);
             });
           }
           // The step keeps which call it ran, so a replay that reaches this
@@ -5480,11 +5555,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     await this.#parkedEdit(session, messageId, async () => {
       const stored = await this.#parkedCalls(session, messageId);
       stored[toolCallId] = call;
-      await this.#handle(session).internal_setAnnotation(
-        PARKED_KIND,
-        messageId,
-        JSON.stringify(stored)
-      );
+      await this.#storeParked(session, messageId, stored);
     });
   }
 
@@ -5525,16 +5596,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       const stored = await this.#parkedCalls(session, messageId);
       if (!Object.hasOwn(stored, toolCallId)) return;
       delete stored[toolCallId];
-      const handle = this.#handle(session);
-      if (Object.keys(stored).length === 0) {
-        await handle.internal_deleteAnnotation(PARKED_KIND, messageId);
-      } else {
-        await handle.internal_setAnnotation(
-          PARKED_KIND,
-          messageId,
-          JSON.stringify(stored)
-        );
-      }
+      await this.#storeParked(
+        session,
+        messageId,
+        Object.keys(stored).length === 0 ? undefined : stored
+      );
     });
   }
 
@@ -5543,10 +5609,83 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     session: ThinkSessionId,
     messageId: string
   ): Promise<Record<string, ParkedCall>> {
-    const stored = (
-      await this.#handle(session).internal_annotations(PARKED_KIND, [messageId])
+    const stored = await this.#parkedJson(this.#handle(session), messageId);
+    if (!stored) return {};
+    try {
+      return JSON.parse(stored) as Record<string, ParkedCall>;
+    } catch {
+      // Pieces of two writes (a reset part way through one): nothing was
+      // kept whole, as when a piece is missing.
+      return {};
+    }
+  }
+
+  /**
+   * What a message's parked tools kept, as stored: one annotation, or, when
+   * it is longer than one holds (a script that got large results before it
+   * parked), a count there and the text in further annotations.
+   */
+  async #parkedJson(
+    handle: Session,
+    messageId: string
+  ): Promise<string | undefined> {
+    const first = (
+      await handle.internal_annotations(PARKED_KIND, [messageId])
     ).get(messageId);
-    return stored ? (JSON.parse(stored) as Record<string, ParkedCall>) : {};
+    const pieces = parkedPieces(first);
+    if (first === undefined || pieces === 0) return first;
+    let json = "";
+    for (let piece = 1; piece <= pieces; piece++) {
+      const part = (
+        await handle.internal_annotations(parkedPieceKind(piece), [messageId])
+      ).get(messageId);
+      // A piece missing: nothing was kept whole.
+      if (part === undefined) return undefined;
+      json += part;
+    }
+    return json;
+  }
+
+  /** Store, or with `undefined` forget, what a message's parked tools kept. */
+  async #storeParked(
+    session: ThinkSessionId,
+    messageId: string,
+    stored: Record<string, ParkedCall> | undefined,
+    handle: Session = this.#handle(session)
+  ): Promise<void> {
+    const before = parkedPieces(
+      (await handle.internal_annotations(PARKED_KIND, [messageId])).get(
+        messageId
+      )
+    );
+    const json = stored === undefined ? undefined : JSON.stringify(stored);
+    // Never between the two halves of one character: a stored text cannot
+    // hold half of one.
+    const parts =
+      json === undefined || json.length <= ROW_PIECE_UNITS
+        ? []
+        : splitPieces(json, ROW_PIECE_UNITS);
+    const pieces = parts.length;
+    // The pieces first, then the annotation that says how many there are.
+    for (const [at, part] of parts.entries()) {
+      await handle.internal_setAnnotation(
+        parkedPieceKind(at + 1),
+        messageId,
+        part
+      );
+    }
+    if (json === undefined) {
+      await handle.internal_deleteAnnotation(PARKED_KIND, messageId);
+    } else {
+      await handle.internal_setAnnotation(
+        PARKED_KIND,
+        messageId,
+        pieces === 0 ? json : `${PARKED_PIECES_MARK}${pieces}`
+      );
+    }
+    for (let piece = pieces + 1; piece <= before; piece++) {
+      await handle.internal_deleteAnnotation(parkedPieceKind(piece), messageId);
+    }
   }
 
   /**
@@ -6145,6 +6284,45 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       );
       message = rebuilt && settledPartial(rebuilt);
     }
+    // A finished tool's result too large for the turn's stream is in its
+    // step: the rebuilt reply shows the call unanswered without it.
+    if (message && !live) {
+      const split = this.#tasks.checkpointOf<Record<string, true>>(
+        runId,
+        PIECES_KEY
+      );
+      for (const name of Object.keys(split ?? {})) {
+        const toolCallId = name.slice(name.indexOf(":", 5) + 1);
+        // Only a call the rebuilt reply shows unanswered, or answered by
+        // what the tool reported while it ran: its pieces are not read
+        // for a call that has its result.
+        const unanswered = (part: ToolCallPart) =>
+          part.state === "input-available" ||
+          part.state === "approval-responded" ||
+          (part.state === "output-available" && part.preliminary === true);
+        if (
+          !message.parts.some(
+            (part) =>
+              isToolCallPart(part) &&
+              part.toolCallId === toolCallId &&
+              unanswered(part)
+          )
+        ) {
+          continue;
+        }
+        const outcome = this.#journalledOutcome(runId, name);
+        if (!outcome) continue;
+        message = withToolPart(message, toolCallId, (part) =>
+          unanswered(part)
+            ? withOutcome(
+                // The progress is not part of the result.
+                { ...part, preliminary: undefined } as ToolCallPart,
+                outcome
+              )
+            : part
+        );
+      }
+    }
     const drop = () => {
       if (streamId !== undefined && streams.getStream(streamId)) {
         streams.deleteUnchecked(streamId);
@@ -6356,6 +6534,26 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   ): Promise<UIMessage | undefined> {
     const stored = await this.#handle(session).getMessage(messageId);
     return stored ? asUIMessage(stored) : undefined;
+  }
+
+  /**
+   * What a tool's step journalled in pieces, read from outside its run (a
+   * stop with no attempt running). `undefined` when a piece is missing.
+   */
+  #journalledOutcome(runId: string, name: string): ToolOutcome | undefined {
+    const recorded = this.#tasks.stepResultOf(runId, name);
+    const pieces =
+      typeof recorded === "object" && recorded !== null
+        ? (recorded as Record<string, unknown>)[PIECES_KEY]
+        : undefined;
+    if (typeof pieces !== "number") return undefined;
+    let json = "";
+    for (let piece = 0; piece < pieces; piece++) {
+      const part = this.#tasks.stepResultOf(runId, `${name}:piece:${piece}`);
+      if (typeof part !== "string") return undefined;
+      json += part;
+    }
+    return (JSON.parse(json) as { outcome?: ToolOutcome }).outcome;
   }
 
   /**
@@ -7122,6 +7320,21 @@ function asStored(message: UIMessage): UIMessage {
  * the reply's message.
  */
 const RESULT_TEXT_UNITS = 150_000;
+
+/** What the parked-calls annotation holds when its text is in pieces. */
+const PARKED_PIECES_MARK = "#pieces:";
+
+/** How many pieces a stored parked-calls annotation says its text is in. */
+function parkedPieces(stored: string | undefined): number {
+  return stored?.startsWith(PARKED_PIECES_MARK)
+    ? Number(stored.slice(PARKED_PIECES_MARK.length))
+    : 0;
+}
+
+/** The annotation kind of a piece of the parked calls (from 1). */
+function parkedPieceKind(piece: number): string {
+  return `${PARKED_KIND}#${piece}`;
+}
 
 /** A step's result in pieces: how many further steps hold its JSON. */
 const PIECES_KEY = "think:pieces";
