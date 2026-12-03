@@ -36,6 +36,7 @@ import { withFiberStash } from "./fiber-stash";
 import type { Tasks } from "./tasks/tasks";
 import { importTaskRun, TaskStore, taskTables } from "./tasks/store";
 import { removeReleaseTable } from "./release-migration";
+import { storedAsFacet } from "./dynamic-agents/facet-flag";
 import { TaskSettlement } from "./tasks/settlement";
 import type {
   TaskFrameworkDefinition,
@@ -978,8 +979,12 @@ export function migrateReleasedFibers(storage: {
     });
   }
 
-  if (hasRuns) removeReleaseTable(storage, LEGACY_RUNS);
-  if (hasLedger) removeReleaseTable(storage, "cf_agents_fibers");
+  // SPLIT (b), for verify: in a sub-agent the rows are imported and the
+  // release's tables are left as they are (no DELETE).
+  if (!storedAsFacet(kv)) {
+    if (hasRuns) removeReleaseTable(storage, LEGACY_RUNS);
+    if (hasLedger) removeReleaseTable(storage, "cf_agents_fibers");
+  }
   kv.delete(LEGACY_SCHEMA_KEY);
 }
 
