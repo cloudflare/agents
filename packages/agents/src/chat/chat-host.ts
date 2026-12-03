@@ -1238,13 +1238,16 @@ function unfinishedStream(
     // Stored as the turn would have stored it: through the host's rule
     // for what a reply keeps.
     const kept = deps.sanitizeForPersistence?.(built) ?? built;
+    // The rule may leave nothing of it: then nothing is stored, as for a
+    // reply the turn itself stores.
+    if (kept.parts.length === 0) return undefined;
     await session.upsertMessage(
       repairCutOffTools(kept, undefined, input?.clientTools ?? []) as never,
       input?.trigger === "regenerate-message" && input.questionId !== undefined
         ? { parentId: input.questionId }
         : {}
     );
-    return built.id;
+    return kept.id;
   };
   return {
     keep,
