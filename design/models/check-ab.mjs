@@ -21,43 +21,32 @@ const models = {
       "NothingAfterClear",
       "StopEndsTheStream"
     ],
-    real: [
-      // The code on main today: a stop during a retry ends a tab that
-      // acknowledges late twice (open; findings/stop-during-retry-double-end.test.ts).
-      {
-        cfg: "ReplyEnd.cfg",
-        breaks: ["AtMostOneEnd"],
-        finding: "double end after a stop during a retry"
-      },
-      // The same with the mark added: what the code must become.
-      { cfg: "ReplyEndFixed.cfg", breaks: [] }
-    ],
-    // Each on ReplyEndFixed.cfg with one guard set FALSE.
+    real: [{ cfg: "ReplyEnd.cfg", breaks: [] }],
+    // Each on ReplyEnd.cfg with one guard set FALSE.
     variants: {
       GHoldOffered: "ChunksInOrderOnce",
-      GEndMarksOffered: "AtMostOneEnd",
+      // Since #3618 a socket is told an end once (GToldOnce), which alone
+      // keeps AtMostOneEnd; the two older marks each keep it when that is off.
+      "GEndMarksOffered+GToldOnce": "AtMostOneEnd",
       GRelease: "EveryShownSocketEnds",
       GAbortStops: "StopEndsTheStream",
       GOneOffer: "EveryShownSocketEnds",
-      GReplayOnce: "AtMostOneEnd",
+      "GReplayOnce+GToldOnce": "AtMostOneEnd",
       GWipeTerminals: "NothingAfterClear",
       GClearEndsRetrying: "EveryShownSocketEnds",
-      GRetryEndMarks: "AtMostOneEnd"
+      GToldOnce: "AtMostOneEnd"
     },
-    base: "ReplyEndFixed.cfg",
+    base: "ReplyEnd.cfg",
     // Recorded runs of the real code (recorders/ReplyEnd.recorder.test.ts),
     // each with the exit status `everystate conform` must give per config:
     // 0 conforms, 12 the run breaks a rule, 20 not a behaviour of the spec.
     traces: {
-      "join-mid-stream": { "ReplyEnd.cfg": 0, "ReplyEndFixed.cfg": 0 },
-      "end-before-ack": { "ReplyEnd.cfg": 0, "ReplyEndFixed.cfg": 0 },
-      "clear-during-retry": { "ReplyEnd.cfg": 0, "ReplyEndFixed.cfg": 0 },
-      // The open finding's run: a behaviour of the code today that breaks AtMostOneEnd; not a
-      // behaviour of the fixed configuration until the code is fixed.
-      "stop-during-retry-late-ack": {
-        "ReplyEnd.cfg": 12,
-        "ReplyEndFixed.cfg": 20
-      }
+      "join-mid-stream": { "ReplyEnd.cfg": 0 },
+      "end-before-ack": { "ReplyEnd.cfg": 0 },
+      "clear-during-retry": { "ReplyEnd.cfg": 0 },
+      // A stop while the request waits out its retry, then the late
+      // acknowledgement: one end (the finding this model made, fixed in #3618).
+      "stop-during-retry-late-ack": { "ReplyEnd.cfg": 0 }
     }
   },
   RecoveryIncident: {
@@ -147,11 +136,17 @@ for (const [name, model] of Object.entries(models)) {
     if (!same) failed++;
   }
   const base = readFileSync(path.join(here, model.base), "utf8");
-  for (const [guard, rule] of Object.entries(model.variants)) {
-    const text = base.replace(
-      new RegExp(`${guard} = (TRUE|FALSE)`),
-      (m, v) => `${guard} = ${v === "TRUE" ? "FALSE" : "TRUE"}`
-    );
+  for (const [key, rule] of Object.entries(model.variants)) {
+    // "A+B": the two guards removed together (each alone is covered by the other).
+    const guards = key.split("+");
+    const guard = guards.join(" and ");
+    let text = base;
+    for (const g of guards) {
+      text = text.replace(
+        new RegExp(`${g} = (TRUE|FALSE)`),
+        (m, v) => `${g} = ${v === "TRUE" ? "FALSE" : "TRUE"}`
+      );
+    }
     const { broken } = run(name, only(text, [rule]));
     const ok = broken.includes(rule);
     console.log(

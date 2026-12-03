@@ -1,2 +1,2 @@
-{"action":"LiveFail","state":{"run":"backoff","events":["scheduled"],"reports":0}}
-{"action":"Complete","state":{"run":"ended","events":["scheduled","detected","attempt","completed"],"reports":1}}
+{"action":"LiveFail","state":{"run":"backoff","events":["detected","attempt","scheduled"],"reports":0}}
+{"action":"Complete","state":{"run":"ended","events":["detected","attempt","scheduled","completed"],"reports":1}}

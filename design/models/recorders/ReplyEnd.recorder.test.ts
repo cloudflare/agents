@@ -266,7 +266,7 @@ describe("ReplyEnd: recorded runs", () => {
       await run.fail();
       await run.clear("b");
     });
-    // 4. The open finding: a stop during the retry, then the late acknowledgement.
+    // 4. A stop during the retry, then the late acknowledgement (#3618's case).
     runs["stop-during-retry-late-ack"] = await scenario(async (run) => {
       await run.chunk();
       await run.resume("b");
