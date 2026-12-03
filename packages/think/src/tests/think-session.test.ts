@@ -722,22 +722,28 @@ describe("Think — error handling", () => {
     expect(result.interruptedCalls).toBe(0);
   });
 
-  it("tells a chat() caller once that its stalled reply was interrupted, and sends it nothing after: the recovered reply is stored", async () => {
-    const agent = await freshAgent(`stall-callback-${crypto.randomUUID()}`);
-    const result = await agent.testChatStalledOnce(3, 50);
+  it.each([
+    ["a new message", false],
+    ["a message already stored", true]
+  ] as const)(
+    "tells a chat() caller once that its stalled reply to %s was interrupted, and sends it nothing after: the recovered reply is stored",
+    async (_what, stored) => {
+      const agent = await freshAgent(`stall-callback-${crypto.randomUUID()}`);
+      const result = await agent.testChatStalledOnce(3, 50, stored);
 
-    // Exactly one of onDone, onError and onInterrupted ends the call.
-    expect(result.interruptedCalls).toBe(1);
-    expect(result.done).toBe(false);
-    expect(result.error).toBeUndefined();
-    // The retried attempt is not sent to the callback: one `start`, and no
-    // `finish`, since the attempt it was reading never finished.
-    expect(result.heard.filter((type) => type === "start")).toHaveLength(1);
-    expect(result.heard).not.toContain("finish");
-    // The recovered answer is stored, as one assistant message.
-    expect(result.assistantMessages).toBe(1);
-    expect(result.finalAssistantText.length).toBeGreaterThan(0);
-  });
+      // Exactly one of onDone, onError and onInterrupted ends the call.
+      expect(result.interruptedCalls).toBe(1);
+      expect(result.done).toBe(false);
+      expect(result.error).toBeUndefined();
+      // The retried attempt is not sent to the callback: one `start`, and no
+      // `finish`, since the attempt it was reading never finished.
+      expect(result.heard.filter((type) => type === "start")).toHaveLength(1);
+      expect(result.heard).not.toContain("finish");
+      // The recovered answer is stored, as one assistant message.
+      expect(result.assistantMessages).toBe(1);
+      expect(result.finalAssistantText.length).toBeGreaterThan(0);
+    }
+  );
 
   // Public successor of #2780: the recovery's continuation is itself cut
   // off by a reset, and recovered again.

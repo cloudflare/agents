@@ -4051,7 +4051,9 @@ export class ThinkTestAgent extends Think {
    */
   async testChatStalledOnce(
     afterChunks: number,
-    timeoutMs: number
+    timeoutMs: number,
+    /** Answer a message already stored: `chat()` is given none. */
+    stored = false
   ): Promise<{
     interruptedCalls: number;
     done: boolean;
@@ -4065,7 +4067,24 @@ export class ThinkTestAgent extends Think {
     this._stallAttemptsRemaining = 1;
     this.chatStreamStallTimeoutMs = timeoutMs;
     try {
-      const first = await this.testChat("stall once, then answer");
+      let first: TestChatResult;
+      if (stored) {
+        await this.session.appendMessage({
+          id: crypto.randomUUID(),
+          role: "user",
+          parts: [{ type: "text", text: "stall once, then answer" }]
+        });
+        const cb = new TestCollectingCallback();
+        await this.chat([], cb);
+        first = {
+          events: cb.events,
+          done: cb.doneCalled,
+          error: cb.errorMessage,
+          interruptedCalls: cb.interruptedCalls
+        };
+      } else {
+        first = await this.testChat("stall once, then answer");
+      }
       await this.waitUntilStable({ timeout: 10_000 });
       const assistant = (await this.getMessages()).filter(
         (m) => m.role === "assistant"

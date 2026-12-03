@@ -2255,6 +2255,18 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    */
   readonly #cut = new Set<string>();
 
+  /**
+   * Mark `operationId` as cut. The oldest mark goes past a bound: a turn
+   * given up after its cut has no next attempt to take its mark.
+   */
+  #markCut(operationId: string): void {
+    if (this.#cut.size >= 1024) {
+      const oldest = this.#cut.values().next().value;
+      if (oldest !== undefined) this.#cut.delete(oldest);
+    }
+    this.#cut.add(operationId);
+  }
+
   /** What each run names, once read (a read of the run's input each). */
   readonly #operations = new Map<string, [ThinkSessionId, string]>();
 
@@ -4151,7 +4163,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // app hears of it first, as Think publishes it, so a stop it
             // answers with is the turn's end.
             if (stalled) {
-              this.#cut.add(turn.operationId);
+              this.#markCut(turn.operationId);
               this.#chatHostDeps?.emit?.("chat:stream:stalled", {
                 requestId: turn.operationId,
                 timeoutMs: stallTimeoutMs
@@ -4205,7 +4217,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             }
             // A failure worth another try hands the reply to recovery, as
             // a stall does: the attempt that follows was not this one's.
-            if (kind === "retry") this.#cut.add(turn.operationId);
+            if (kind === "retry") this.#markCut(turn.operationId);
             throw new ModelCallError(kind, failure);
           }
           reply = await continued(reply, chunks);

@@ -4742,6 +4742,10 @@ export class Think<
       if (event.type === "chunk" && event.operationId === operationId) {
         deliver(() => callbacks.onEvent(JSON.stringify(event.chunk)));
       }
+      // As `ThinkSession.chat()` does for a turn with a new message.
+      if (event.type === "interrupted" && event.operationId === operationId) {
+        deliver(() => callbacks.onInterrupted?.());
+      }
       if (
         event.type === "operation" &&
         event.status.operationId === operationId &&
