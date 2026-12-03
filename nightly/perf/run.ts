@@ -115,13 +115,13 @@ export async function runScenarios(
    * Turns asked for by one tab, one after the other on one socket, each to
    * its end (bounded at 60 s). Like the chat transport, each request carries
    * the conversation the tab holds (the last list the server sent it) and
-   * the new message. `between` runs before every turn after the first.
+   * the new message. `beforeLast` runs before the last turn.
    */
   async function tabTurns(
     cls: string,
     room: string,
     texts: string[],
-    between?: () => Promise<unknown>
+    beforeLast?: () => Promise<unknown>
   ) {
     const ws = new WebSocket(wsUrl(cls, room));
     let held: unknown[] = [];
@@ -169,7 +169,7 @@ export async function runScenarios(
         };
       });
       for (const [index, text] of texts.entries()) {
-        if (index > 0) await between?.();
+        if (index > 0 && index === texts.length - 1) await beforeLast?.();
         const id = `req-${Math.random().toString(16).slice(2, 10)}`;
         current = id;
         await new Promise<void>((res, rej) => {
@@ -253,6 +253,19 @@ export async function runScenarios(
       );
       return run(cls, room, "noop", undefined, false);
     });
+    // A turn after 10 and after 50 turns on the same tab: its request
+    // carries the whole conversation, so this shows what grows with it.
+    for (const turns of [10, 50]) {
+      add(`turn-after-${turns}`, cls, async (room) => {
+        await tabTurns(
+          cls,
+          room,
+          [...Array.from({ length: turns }, () => "hi"), "hi again"],
+          () => run(cls, room, "noop")
+        );
+        return run(cls, room, "noop", undefined, false);
+      });
+    }
     add("turn-long-2000", cls, async (room) => {
       await run(cls, room, "noop");
       return run(cls, room, "long", 2000);
@@ -339,6 +352,17 @@ export async function runScenarios(
       );
       return run("direct", room, "noop", undefined, false);
     });
+    for (const turns of [10, 50]) {
+      add(`turn-after-${turns}`, "direct", async (room) => {
+        await tabTurns(
+          "direct",
+          room,
+          [...Array.from({ length: turns }, () => "hi"), "hi again"],
+          () => run("direct", room, "noop")
+        );
+        return run("direct", room, "noop", undefined, false);
+      });
+    }
     add("resume", "direct", async (room) => {
       await run("direct", room, "noop");
       // Its failure is kept until it is read below: the driver is waiting
