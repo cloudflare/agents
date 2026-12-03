@@ -277,6 +277,53 @@ describe("Tasks keepSettled", () => {
     );
   });
 
+  it("counts its window back from where the lane has finished, not from a run cancelled further back in the queue", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        await instance.lifecycle.start();
+        const sql = state.storage.sql;
+        const definition = "__cf_test_keep_cancel" as unknown as "pipeline";
+        let open!: () => void;
+        const gate = new Promise<void>((resolve) => (open = resolve));
+        instance.tasks.register(
+          definition,
+          async (input: unknown) => {
+            if (input === "hold") await gate;
+            return "x";
+          },
+          { keepSettled: { count: 4, every: 4 } }
+        );
+        const run = (place: number, input: string, start?: "now") =>
+          instance.tasks.run(definition, input as never, {
+            runId: `run-${place}`,
+            lane: LANE,
+            ...(start && { start })
+          });
+        for (let place = 1; place <= 4; place++) await run(place, "go", "now");
+        // Place 5 is running; 6, 7 and 8 wait behind it.
+        const held5 = run(5, "hold", "now");
+        for (let place = 6; place <= 8; place++) await run(place, "go");
+        // The run at place 8 is cancelled where it waits: eight is a place
+        // four divides, but the lane has finished through place 4 only.
+        await instance.tasks.cancel("run-8");
+        expect(held(sql)).toEqual([
+          "run-1",
+          "run-2",
+          "run-3",
+          "run-4",
+          "run-5",
+          "run-6",
+          "run-7",
+          "run-8"
+        ]);
+        open();
+        await held5;
+      }
+    );
+  });
+
   it("goes on at the next settle after a look that filled its batch", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
     await runInDurableObject(
@@ -407,6 +454,58 @@ describe("Tasks dropInput", () => {
           }
         ]);
         expect(pieces()).toBe(0);
+      }
+    );
+  });
+
+  it("leaves the pieces of a new run that took a deleted run's id while that run's report was under way", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        await instance.lifecycle.start();
+        const sql = state.storage.sql;
+        const definition = "__cf_test_drop_reused" as unknown as "pipeline";
+        let entered!: () => void;
+        const inReport = new Promise<void>((resolve) => (entered = resolve));
+        let open!: () => void;
+        const gate = new Promise<void>((resolve) => (open = resolve));
+        let reports = 0;
+        instance.tasks.register(definition, async () => "x", {
+          dropInput: true,
+          onStatus: async (record) => {
+            if (record.status !== "completed" || reports++ > 0) return;
+            entered();
+            await gate;
+          }
+        });
+        const pieces = () =>
+          sql
+            .exec<{ n: number }>(
+              "SELECT COUNT(*) AS n FROM cf_agents_task_parts WHERE run_id = 'same'"
+            )
+            .one().n;
+        const first = instance.tasks.run(
+          definition,
+          { text: "a".repeat(600_000) } as never,
+          { runId: "same", start: "now" }
+        );
+        await inReport;
+        // The first run is deleted while its report runs, and a new one
+        // with a large input takes its id; it has not started.
+        instance.tasks.deleteRun("same");
+        await instance.tasks.run(
+          definition,
+          { text: "b".repeat(600_000) } as never,
+          { runId: "same" }
+        );
+        expect(pieces()).toBe(2);
+        open();
+        await first;
+        // The first run's report ended: the new run's input is its own.
+        expect(pieces()).toBe(2);
+        // And it runs: an input whose pieces were gone could not be read.
+        expect((await instance.tasks.wait("same"))?.status).toBe("completed");
       }
     );
   });

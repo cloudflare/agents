@@ -2064,11 +2064,17 @@ export class Tasks<
     // ends (a cancel, a clear) leaves the head where it is.
     if (row?.lane != null && row.seq != null) {
       const head = this.#store.laneHead(row.lane);
+      // The place the lane has finished through: this run's, unless it
+      // ended behind an open one (a queued run that was cancelled), whose
+      // place then says nothing about how far the lane got.
+      this.#lookBehind(
+        row,
+        head?.seq != null && head.seq < row.seq ? head.seq - 1 : row.seq
+      );
       if (head?.seq != null && head.seq > row.seq) {
         await this.#wakeLane(row.lane, head);
       }
     }
-    if (row) this.#lookBehind(row);
     const reported =
       row !== undefined &&
       (this.#registeredOptions.get(row.definition)?.onStatus !== undefined ||
@@ -2137,17 +2143,20 @@ export class Tasks<
     }
     const options = this.#registeredOptions.get(row.definition);
     if (options?.dropInput) {
-      // Its input goes with the same write. One kept in pieces (a large
-      // one) has those deleted too.
-      if (row.input_parts !== null) {
+      // Its input goes with the same write, for the run that was reported
+      // and no other: one deleted during the report, and its id taken by
+      // a new run, is not this run any more.
+      const own = this.#store.write(
+        `UPDATE ${this.#tables.runs}
+         SET notified = ?, input = NULL, input_parts = NULL
+         WHERE run_id = ? AND status = ? AND created_at = ?`,
+        [row.status, runId, row.status, row.created_at]
+      );
+      // One kept in pieces (a large one) has those deleted too.
+      if (own > 0 && row.input_parts !== null) {
         this.#store
           .sql`DELETE FROM ${this.#tables.parts} WHERE run_id = ${runId}`;
       }
-      this.#store.sql`
-        UPDATE ${this.#tables.runs}
-        SET notified = ${row.status}, input = NULL, input_parts = NULL
-        WHERE run_id = ${runId} AND status = ${row.status}
-      `;
     } else {
       this.#store.sql`
         UPDATE ${this.#tables.runs} SET notified = ${row.status}
@@ -2575,15 +2584,18 @@ export class Tasks<
    * definition's `every` divides, whichever definition's run stands there
    * (a lane's places are shared), its older settled runs in that lane are
    * looked for; and again right after a look that filled its batch.
+   * The window is counted back from `finishedThrough`, the place the lane
+   * has finished through, so a run cancelled far back in the queue does
+   * not take the runs just ahead of the open ones.
    */
-  #lookBehind(row: TaskRunRow): void {
+  #lookBehind(row: TaskRunRow, finishedThrough: number): void {
     if (row.lane == null || row.seq == null) return;
     for (const [definition, { keepSettled: kept }] of this.#registeredOptions) {
       if (!kept) continue;
       const again = this.#trimAgain.delete(`${row.lane}\n${definition}`);
       if (row.seq % kept.every !== 0 && !again) continue;
       this.#trimBehind(
-        { lane: row.lane, seq: row.seq, definition },
+        { lane: row.lane, seq: finishedThrough, definition },
         kept.count,
         kept.spareMetadataKey
       );
