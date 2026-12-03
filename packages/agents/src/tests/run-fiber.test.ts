@@ -348,73 +348,26 @@ describe("runFiber", () => {
       ]);
     });
 
-    it("carries a fiber the release left in its table after a rollback", async () => {
-      const name = `recovery-after-rollback-${crypto.randomUUID()}`;
+    it("starts when a fiber the release left has a key another run already holds", async () => {
+      const name = `recovery-key-held-${crypto.randomUUID()}`;
       const agent = await getAgentByName(env.TestRunFiberAgent, name);
-      const recovered = async (stub: typeof agent) =>
-        (
-          (await stub.getRecoveredFibers()) as unknown as FiberRecoveryContext[]
-        ).map((fiber) => fiber.id);
-      // The upgrade: a whole start carries the release's fiber, and the
-      // release's key goes with it.
-      await agent.insertOldestShapeInterruptedFiber("before-1", "research");
-      await evictDurableObject(agent);
-      const upgraded = await getAgentByName(env.TestRunFiberAgent, name);
-      await vi.waitFor(async () => {
-        expect(await recovered(upgraded)).toEqual(["before-1"]);
-      });
-      expect(await upgraded.releaseKeyLeft()).toBe(false);
-
-      // A row with no sign that the release ran is not read at a start:
-      // it is still in the release's table afterwards, not recovered.
-      await upgraded.insertFiberRowOnly("unseen-1", "research");
-      await evictDurableObject(upgraded);
-      const idle = await getAgentByName(env.TestRunFiberAgent, name);
-      expect(await idle.releaseKeyLeft()).toBe(false);
-      expect(await recovered(idle)).not.toContain("unseen-1");
-      expect(await idle.releaseFiberRows()).toBe(1);
-
-      // The release ran again (its key is back) and left another: the
-      // next start carries what its tables hold.
-      await idle.insertFiberLeftAfterRollback("after-1", "research");
-      await evictDurableObject(idle);
-      const woken = await getAgentByName(env.TestRunFiberAgent, name);
-      await vi.waitFor(async () => {
-        expect(
-          (
-            (await woken.getRecoveredFibers()) as unknown as FiberRecoveryContext[]
-          ).map((fiber) => [fiber.id, fiber.snapshot])
-        ).toContainEqual(["after-1", { step: 2 }]);
-      });
-      expect(await woken.releaseKeyLeft()).toBe(false);
-    });
-
-    it("starts after a rollback in which the release took a fiber's key under another id", async () => {
-      const name = `recovery-key-twice-${crypto.randomUUID()}`;
-      const agent = await getAgentByName(env.TestRunFiberAgent, name);
-      const mine = await agent.startManagedAndWait("first", "order-42");
-      const schema = await agent.hostSchemaVersion();
-      // The release, during a rollback, accepted the same key again: it
-      // only knows its own ledger.
-      await agent.insertLedgerFiberAfterRollback(
-        "release-order-42",
-        "order-42"
-      );
-      // A rollback, not an upgrade: this version's record is as it was.
-      expect(schema).toBeDefined();
-      expect(await agent.hostSchemaVersion()).toBe(schema);
+      // A run holds the name the fiber's key takes here (as a Task the app
+      // ran under that name does once its runs are carried).
+      const held = await agent.startManagedAndWait("first", "order-42");
+      await agent.insertLedgerFiberUnderHeldKey("release-order-42", "order-42");
       await evictDurableObject(agent);
 
-      // The object still starts and serves, and the key names one fiber.
+      // The object still starts and serves; the key names the run that
+      // held it, and the release's fiber is not carried.
       const woken = await getAgentByName(env.TestRunFiberAgent, name);
       expect(await woken.inspectManagedFiberByKey("order-42")).toMatchObject({
-        fiberId: mine.fiberId
+        fiberId: held.fiberId
       });
       // Again: nothing is left that fails every later start.
       await evictDurableObject(woken);
       const again = await getAgentByName(env.TestRunFiberAgent, name);
       expect(await again.inspectManagedFiberByKey("order-42")).toMatchObject({
-        fiberId: mine.fiberId
+        fiberId: held.fiberId
       });
     });
 

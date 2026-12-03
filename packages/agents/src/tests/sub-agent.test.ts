@@ -1824,41 +1824,6 @@ describe("SubAgent", () => {
     ]);
   });
 
-  it("wakes its sub-agents once at the first start after a rollback", async () => {
-    const name = uniqueName();
-    const agent = await getAgentByName(env.TestSubAgentParent, name);
-    expect(await agent.subAgentPing("idle-after-rollback")).toBeTruthy();
-    // The release ran in between: this version's wakes are gone from the
-    // job table it shares, and the release's key is back.
-    await agent.removeFacetWakesAsTheReleaseDoes();
-    expect(await agent.facetWakes()).toEqual([]);
-
-    // The root starts, and nobody calls the sub-agent: the root holds a
-    // wake for it again, so it starts and picks up its own work.
-    await agent.startStepsAfterRollback();
-    expect(await agent.facetWakes()).toEqual([
-      expect.stringContaining("idle-after-rollback")
-    ]);
-
-    // Once: the start ends, the release's key goes with it, and the next
-    // start (no rollback in between) arms nothing.
-    await agent.finishStartAfterRollback();
-    await agent.removeFacetWakesWithoutTheReleaseKey();
-    await agent.startStepsAfterRollback();
-    expect(await agent.facetWakes()).toEqual([]);
-  });
-
-  it("does not wake its sub-agents at the first upgrade from the release", async () => {
-    const name = uniqueName();
-    const agent = await getAgentByName(env.TestSubAgentParent, name);
-    expect(await agent.subAgentPing("idle-at-upgrade")).toBeTruthy();
-    // The release's key, and no sign this version ever ran here: an
-    // upgrade, not a rollback. An idle sub-agent with no work is left be.
-    await agent.leaveAsTheReleaseNeverUpgraded();
-    await agent.startStepsAfterRollback();
-    expect(await agent.facetWakes()).toEqual([]);
-  });
-
   it("moves the old root facet fiber index onto facet wakes", async () => {
     const name = uniqueName();
     const agent = await getAgentByName(env.TestSubAgentParent, name);

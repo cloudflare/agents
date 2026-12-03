@@ -1037,11 +1037,10 @@ async function importManaged(
     if (state.settledAt !== null) checkpoint[INTERRUPTED_AT] = state.settledAt;
     if (state.error !== null) checkpoint[INTERRUPTED_REASON] = state.error;
   }
-  // The key already names a fiber here: this version accepted that request
-  // before a rollback, and the release, which only knows its own ledger,
-  // accepted it again under an id of its own. The one held here stands; the
-  // release's is the same request again and is not carried (two runs under
-  // one key cannot be stored, and the start must not fail on it).
+  // The key already names a run here under another id (a Task the app
+  // ran under the same name as this fiber's key): the one held stands and
+  // this fiber is not carried. Two runs under one key cannot be stored,
+  // and the start must not fail on it.
   if (row.idempotency_key !== null) {
     const held = tasks.peekByIdempotencyKey(KEY_PREFIX + row.idempotency_key);
     if (held && held.runId !== row.fiber_id) return;
