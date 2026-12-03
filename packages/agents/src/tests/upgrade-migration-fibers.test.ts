@@ -145,17 +145,32 @@ describe("Agent upgraded over a release's fibers", () => {
     ).toEqual(["m-aborted", "m-completed", "m-error", "m-running"]);
   }, 60_000);
 
-  it("does nothing in an object born on this version", async () => {
+  it("does nothing in an object born on this version, at its first start or a later one", async () => {
     const name = `fibers-born-here-${crypto.randomUUID()}`;
-    const { shape, fibers } = await atRest(name);
-    expect(fiberTables.filter((table) => table in shape.tables)).toEqual([]);
-    expect(fibers).toEqual({
+    // A fiber of its own, run to its end on this version.
+    const own = await (await agent(name)).completeManaged("own-key");
+    expect(own?.status).toBe("completed");
+    const before = await atRest(name);
+    expect(fiberTables.filter((table) => table in before.shape.tables)).toEqual(
+      []
+    );
+
+    await (await agent(name)).endIsolateForTest().catch(() => {});
+    const after = await atRest(name);
+
+    // The same storage, its own fiber as it ended, and nothing of the
+    // release's: no table, no fiber, no recovery.
+    expect(after.shape).toEqual(before.shape);
+    expect(after.fibers).toEqual({
       running: null,
       completed: null,
       error: null,
       aborted: null
     });
-    expect(await (await agent(name)).listManagedFibers()).toEqual([]);
+    const listed = await (await agent(name)).listManagedFibers();
+    expect(listed.map((fiber) => [fiber.fiberId, fiber.status])).toEqual([
+      [own?.fiberId, "completed"]
+    ]);
     expect(await (await agent(name)).getRecoveredFibers()).toEqual([]);
-  }, 40_000);
+  }, 60_000);
 });
