@@ -144,4 +144,46 @@ describe("EndedRequests", () => {
     // Only the broadcast that took it gets the report.
     expect(takeDeliveryReport()).toBeUndefined();
   });
+
+  it("does not count a socket the sub-agent took in while the end's broadcast waited (T-switch-taken-in)", () => {
+    // A sub-agent's queued broadcast leaves out every socket it takes in
+    // while the broadcast waits, and reports the time the broadcast was
+    // MADE, not the later time the root sent it: a socket taken in between
+    // the two got nothing, and its resume must be told the end.
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    const kv = new Map<string, unknown>();
+    let report: ((sentAt: number) => void) | undefined;
+    const frames = new ChatFrames({
+      broadcast: () => {
+        report = takeDeliveryReport();
+      },
+      connections: () => [],
+      reachesUnlisted: () => true,
+      kv: {
+        get: (key: string) => kv.get(key),
+        put: (key: string, value: unknown) => void kv.set(key, value),
+        delete: (key: string) => kv.delete(key)
+      },
+      resuming: new Set<string>(),
+      storedOriginIds: () => undefined,
+      recoveryOriginIds: () => undefined,
+      clientView: (messages: unknown) => ({ messages })
+    } as unknown as ConstructorParameters<typeof ChatFrames>[0]);
+    frames.broadcast({
+      type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
+      id: "req-1",
+      body: "",
+      done: true
+    } as Parameters<ChatFrames["broadcast"]>[0]);
+    // Taken in at 10,500, while the broadcast made at 10,000 waited; the
+    // root sent it at 11,000, and the sub-agent reports 10,000.
+    const takenInMeanwhile = { id: "late", acceptedAt: 10_500 };
+    report?.(Math.min(11_000, 10_000));
+    expect(frames.ended.has(takenInMeanwhile, "req-1")).toBe(false);
+    // A socket that was a recipient before the broadcast was made got it.
+    expect(frames.ended.has({ id: "early", acceptedAt: 9_000 }, "req-1")).toBe(
+      true
+    );
+  });
 });
