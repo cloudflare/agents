@@ -822,6 +822,11 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     if (failPost !== undefined) this.ctx.storage.kv.put("fail-post", failPost);
   }
 
+  /** The provider rejects the next post of exactly `text`, once. */
+  failPostOnceForTest(text: string): void {
+    this.ctx.storage.kv.put("fail-post", text);
+  }
+
   /** Reset the object, as the platform does: the next call starts it. */
   restartForTest(): void {
     this.ctx.abort("restart for test");
