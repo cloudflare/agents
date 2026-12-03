@@ -193,6 +193,9 @@ describe("a windowed agent's tabs are sent its window, not the whole chat", () =
           frame.done === true
       );
       back.ws.close();
+      // Two lists: the connect's, and the stored messages sent with the
+      // recorded end.
+      expect(lists(back.frames)).toHaveLength(2);
       for (const ids of lists(back.frames)) {
         expect(ids).not.toContain("seed-0");
         expect(ids.length).toBeLessThanOrEqual(window.length + 2);
