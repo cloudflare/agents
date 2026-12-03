@@ -998,8 +998,6 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 Rolling back to the previous release after this one has run is not supported.
 
-An agent that upgraded reads 36 more rows at each start than an agent created on this release, until a later release removes the previous release's tables; its first start after the upgrade carries the old rows over once.
-
 ### Upgrading from 0.17
 
 A subclass written against 0.17 keeps compiling and running. `configureSession(session)` still accepts the `withContext()` / `withCachedPrompt()` chain, and `this.session` still carries the context methods (`addContext`, `getContextBlock`, `replaceContextBlock`, `refreshSystemPrompt`, `freezeSystemPrompt`, `tools()`), which now forward to `this.context`. They are deprecated; move blocks into `configureContext()` and read `this.context` at your own pace. Blocks from both hooks are merged, `configureContext()` first.

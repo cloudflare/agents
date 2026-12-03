@@ -1889,8 +1889,6 @@ Upgrade `agents`, `@cloudflare/ai-chat` and `@cloudflare/think` together. What c
 
 Rolling back to the previous release after this one has run is not supported.
 
-An agent that upgraded reads 25 more rows at each start than an agent created on this release, until a later release removes the previous release's tables; its first start after the upgrade carries the old rows over once.
-
 ## Related Docs
 
 - [Client SDK](./client-sdk.md) — `useAgent` hook and `AgentClient` class
