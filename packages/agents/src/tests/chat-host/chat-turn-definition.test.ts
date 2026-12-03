@@ -4471,13 +4471,25 @@ describe("a chat turn the memory-limit breaker seals", () => {
             }
           }
         };
+        // A host that sends its frames through its own broadcast (as
+        // AIChatAgent does) is given the turn's end through it.
+        const broadcasts: Array<Record<string, unknown>> = [];
+        const sealedDeps = {
+          ...instance.deps,
+          webSockets: {
+            getConnections: () =>
+              instance.deps.webSockets?.getConnections() ?? [],
+            broadcast: (text: string) =>
+              void broadcasts.push(JSON.parse(text) as Record<string, unknown>)
+          }
+        };
         instance.tasks.register(
           "__cf_chat_turn_sealed",
           chatTurnDefinition(instance.deps, host, {
             name: "__cf_chat_turn_sealed"
           }),
           {
-            onSealed: (runId) => giveUpSealedTurn(instance.deps, host, runId)
+            onSealed: (runId) => giveUpSealedTurn(sealedDeps, host, runId)
           }
         );
 
@@ -4498,6 +4510,9 @@ describe("a chat turn the memory-limit breaker seals", () => {
         } as never);
 
         expect(exhausted).toEqual(["out_of_memory"]);
+        expect(broadcasts).toEqual([
+          expect.objectContaining({ id: "run-1", done: true, error: true })
+        ]);
         expect(
           instance.events.filter((event) => event.type.startsWith("chat:"))
         ).toMatchObject([

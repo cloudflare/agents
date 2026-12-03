@@ -3613,6 +3613,73 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("a socket that replaces a tab's old one, under the same id, is the same tab: asking again for an end the tab has offers nothing", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const old: Array<Record<string, unknown>> = [];
+      const replaced: Array<Record<string, unknown>> = [];
+      const oldSocket = recordingTab("tab-again", old);
+      instance.tabs.push(oldSocket);
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        oldSocket,
+        chatRequest("r1", "Hi")
+      );
+      await instance.resultFor("r1");
+      // Only the old socket was open when the request ended. Its
+      // replacement opens, and the old one closes after that.
+      const replacement = recordingTab("tab-again", replaced);
+      instance.tabs.push(replacement);
+      instance.tabs.splice(instance.tabs.indexOf(oldSocket), 1);
+      forgetTab(instance.deps, "tab-again");
+      await resumeChat(instance.deps, instance.lane, replacement, undefined, [
+        "r1"
+      ]);
+      expect(replaced).toEqual([
+        { type: "cf_agent_stream_resume_none", reason: "idle" }
+      ]);
+    });
+  });
+
+  it("a request refused at once is ended once on its tab: asking for it again replays nothing", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const sent: Array<Record<string, unknown>> = [];
+      const asker = recordingTab("tab-refused", sent);
+      instance.tabs.push(asker);
+      // A request with no body cannot run.
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        asker,
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: "r-bad",
+          init: { method: "POST" }
+        })
+      );
+      const ends = () =>
+        sent.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === "r-bad" &&
+            frame.done === true
+        );
+      expect(ends()).toEqual([expect.objectContaining({ error: true })]);
+      await resumeChat(instance.deps, instance.lane, asker, undefined, [
+        "r-bad"
+      ]);
+      expect(sent.at(-1)).toEqual({
+        type: "cf_agent_stream_resume_none",
+        reason: "idle"
+      });
+      expect(ends()).toHaveLength(1);
+    });
+  });
+
   it("a request ends once on a socket: a stop answered at once, sent twice, and then the turn's own end", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

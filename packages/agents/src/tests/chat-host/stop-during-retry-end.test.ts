@@ -18,10 +18,15 @@ function recordingTab(id: string, sent: Frame[]) {
     send: (text: string) => sent.push(JSON.parse(text))
   } as unknown as Connection;
 }
+// A turn handed to recovery says `done` with `outcome: "recovering"`: it
+// has not ended.
 const ends = (frames: Frame[], id: string) =>
   frames.filter(
     (f) =>
-      f.type === "cf_agent_use_chat_response" && f.id === id && f.done === true
+      f.type === "cf_agent_use_chat_response" &&
+      f.id === id &&
+      f.done === true &&
+      f.outcome !== "recovering"
   );
 
 // ReplyEnd.tla, the counterexample of the real configuration (AtMostOneEnd):
@@ -105,8 +110,12 @@ describe("a stop while a request waits out its retry", () => {
         tabA,
         JSON.stringify({ type: "cf_agent_chat_request_cancel", id: "r1" })
       );
-      expect(ends(a, "r1")).toHaveLength(1);
-      expect(ends(b, "r1")).toHaveLength(1);
+      expect(ends(a, "r1")).toEqual([
+        expect.objectContaining({ outcome: "aborted" })
+      ]);
+      expect(ends(b, "r1")).toEqual([
+        expect.objectContaining({ outcome: "aborted" })
+      ]);
       // b's acknowledgement of the offer arrives now.
       await replayTurn(instance.deps, tabB, "r1", instance.lane);
       expect(ends(b, "r1")).toHaveLength(1);
