@@ -97,6 +97,50 @@ describe("Think — a tab that watched a child's run and then reconnects", () =>
   });
 });
 
+describe("Think — a tab that reconnects when a child's first frame was a progress frame", () => {
+  it("shows the child's text once: a stored chunk is numbered by its place, not from the first stored chunk", async () => {
+    const parent = await getAgentByName(
+      env.ThinkProgressParent,
+      crypto.randomUUID()
+    );
+    const runId = crypto.randomUUID();
+    const { live, replay } = await parent.runChildThenReplayForTest(
+      runId,
+      true
+    );
+    const typeOf = (frame: AgentToolEventMessage) =>
+      frame.event.kind === "chunk"
+        ? (JSON.parse(frame.event.body) as { type: string }).type
+        : frame.event.kind;
+    // The progress frame was the first frame the parent's tail handed
+    // over: the stream's place 0, ahead of `start`.
+    const chunks = live.filter((frame) => frame.event.kind === "chunk");
+    expect(typeOf(chunks[0])).toBe("data-agent-progress");
+    // Every stored chunk has the number it had live.
+    const numbered = (frames: AgentToolEventMessage[]) =>
+      frames
+        .filter(
+          (frame) =>
+            frame.event.kind === "chunk" &&
+            !typeOf(frame).startsWith("data-agent-")
+        )
+        .map((frame) => `${frame.sequence}:${typeOf(frame)}`);
+    expect(numbered(replay)).toEqual(numbered(live));
+    // A tab that left right after the text started shows it whole.
+    const fresh = runText(reduceClient(replay), runId);
+    expect(fresh).not.toBe("");
+    const textStarted = live.findIndex(
+      (frame) => typeOf(frame) === "text-start"
+    );
+    expect(
+      runText(
+        reduceClient([...live.slice(0, textStarted + 1), ...replay]),
+        runId
+      )
+    ).toBe(fresh);
+  });
+});
+
 describe("Think — a tab that reconnects after a child's run was recovered", () => {
   it("shows the child's text as a replay alone does, whether the tab saw the run live or left before the child's reset", async () => {
     const parent = await getAgentByName(
