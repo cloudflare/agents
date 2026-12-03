@@ -264,6 +264,7 @@ import {
   submissionOutputTooLarge,
   SUBMISSION_PROGRESS_KEY,
   cancelReason,
+  legacySubmissionAnswer,
   legacySubmissionAppMetadata,
   isTerminalSubmissionStatus,
   SubmissionStatusQueue,
@@ -2972,6 +2973,19 @@ export class Think<
             // own copy stands, in its place in the queue, and answers after
             // it; the release's turn is not a second run.
             await this.#storeReleasedPartial(row.request_id, row.submission_id);
+            // Its turn here is then a recovery: the app's `onChatRecovery`
+            // decides, with what the release streamed, before the model
+            // is asked.
+            await this.harness.markInterrupted(session, row.submission_id);
+            // The release's row says what is true again: the submission
+            // waits. Left as running with its turn gone, the release would
+            // end it as an error at another rollback; waiting, it runs it.
+            this.ctx.storage.sql.exec(
+              `UPDATE cf_think_submissions
+               SET status = 'pending', started_at = NULL, request_id = NULL
+               WHERE submission_id = ? AND status = 'running'`,
+              row.submission_id
+            );
             if (releasedTurn) {
               await this.#dropReleasedChatTurn(releasedTurn);
             } else {
@@ -3031,6 +3045,10 @@ export class Think<
           (turn || fiber) && turnRequest !== null
             ? await this.#settleReleasedTurn(turnRequest, async (messageId) => {
                 const messages: unknown = JSON.parse(row.messages_json);
+                // The structured answer the release kept with its row when
+                // the turn ended goes with the submission, for the
+                // workflow that waits for it.
+                const answer = legacySubmissionAnswer(row, metadata);
                 await this.harness.importSubmission(session, {
                   operationId: row.submission_id,
                   state: "done",
@@ -3038,6 +3056,12 @@ export class Think<
                     ? (messages as UIMessage[])
                     : [],
                   ...submission,
+                  ...(answer !== undefined && {
+                    metadata: {
+                      ...metadata,
+                      [SUBMISSION_PROGRESS_KEY]: { output: answer }
+                    }
+                  }),
                   createdAt: row.created_at,
                   ...(row.started_at !== null && {
                     startedAt: row.started_at

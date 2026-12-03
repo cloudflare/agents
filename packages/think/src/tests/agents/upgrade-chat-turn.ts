@@ -471,14 +471,20 @@ export class ThinkUpgradeChatTurnAgent extends Think {
      * response hook was owed. "queue": another submission waits behind
      * this one here.
      */
-    shape: "streaming" | "finished" | "queue" = "streaming"
+    shape:
+      | "streaming"
+      | "finished"
+      | "finished-workflow"
+      | "queue" = "streaming",
+    /** How the release kept its turn: a sub-agent's is a fiber. */
+    turn: "task" | "fiber" = "task"
   ): Promise<void> {
     // What the release left of its turn: the question, the streamed part
     // (or the whole reply and the owed hook), the turn's run and stash.
-    if (shape === "finished") {
-      await this.leaveReleasedChatTurnForTest("task", true, 0, false);
+    if (shape === "finished" || shape === "finished-workflow") {
+      await this.leaveReleasedChatTurnForTest(turn, true, 0, false);
     } else {
-      await this.leaveReleasedStreamingTurnForTest("task", streamed, false);
+      await this.leaveReleasedStreamingTurnForTest(turn, streamed, false);
     }
     const sql = this.ctx.storage.sql;
     this.ctx.storage.kv.put("cf_agents:schema_version", 14);
@@ -505,19 +511,42 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       role: "user",
       parts: [{ type: "text", text: "asked before the upgrade" }]
     } as UIMessage;
+    // A workflow's prompt that asks for a structured answer: the release
+    // kept the answer with its row when the turn ended.
+    const metadata =
+      shape === "finished-workflow"
+        ? {
+            __thinkWorkflowPrompt: {
+              workflow: {
+                name: "ReportWorkflow",
+                id: "wf-1",
+                stepName: "draft",
+                eventType: "draft-done"
+              },
+              output: { schema: { type: "object" } }
+            }
+          }
+        : undefined;
     // This version's own copy of it, still waiting to run.
-    const { submissionId } = await this.submitMessages([question]);
+    const { submissionId } = await this.submitMessages(
+      [question],
+      metadata && { metadata }
+    );
     const now = Date.now();
     sql.exec(
       `INSERT INTO cf_think_submissions (
          submission_id, status, request_id, messages_json, created_at,
-         started_at, messages_applied_at
-       ) VALUES (?, 'running', 'req-open', ?, ?, ?, ?)`,
+         started_at, messages_applied_at, metadata_json, result_status,
+         output_json
+       ) VALUES (?, 'running', 'req-open', ?, ?, ?, ?, ?, ?, ?)`,
       submissionId,
       JSON.stringify([question]),
       now - 3_000,
       now - 2_000,
-      now - 2_000
+      now - 2_000,
+      metadata ? JSON.stringify(metadata) : null,
+      metadata ? "completed" : null,
+      metadata ? JSON.stringify({ draft: "the release's answer" }) : null
     );
     this.ctx.storage.kv.put("test:held", submissionId);
     if (shape === "queue") {
@@ -541,6 +570,35 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     const seen = kv.get<string[]>("test:statuses") ?? [];
     seen.push(`${submission.submissionId}:${submission.status}`);
     kv.put("test:statuses", seen);
+  }
+
+  override async sendWorkflowEvent(
+    _workflowName: string,
+    _workflowId: string,
+    event: { type: string; payload?: unknown }
+  ): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    kv.put("test:workflow-events", [
+      ...(kv.get<unknown[]>("test:workflow-events") ?? []),
+      event
+    ]);
+  }
+
+  /** The release's row of a submission, as the release would read it. */
+  async releasedRowForTest(
+    id: string
+  ): Promise<{ status: string; request_id: string | null } | null> {
+    const [row] = this.ctx.storage.sql
+      .exec<{ status: string; request_id: string | null }>(
+        "SELECT status, request_id FROM cf_think_submissions WHERE submission_id = ?",
+        id
+      )
+      .toArray();
+    return row ?? null;
+  }
+
+  async workflowEventsForTest(): Promise<unknown[]> {
+    return this.ctx.storage.kv.get("test:workflow-events") ?? [];
   }
 
   async statusesForTest(): Promise<string[]> {
