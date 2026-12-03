@@ -302,8 +302,11 @@ export class ReleasedRows {
   clearRequestContext(): void {
     try {
       this.host.storage.sql.exec("DELETE FROM cf_ai_chat_request_context");
-    } catch {
-      // No table: nothing kept by an earlier release.
+    } catch (error) {
+      // No table: nothing kept by an earlier release. Any other failure
+      // leaves the rows, and the mark that says they were carried with
+      // them, so a later start does not take them again.
+      if (!/no such table/i.test(String(error))) return;
     }
     this.host.storage.kv.delete(REQUEST_CONTEXT_CARRIED_KEY);
   }
