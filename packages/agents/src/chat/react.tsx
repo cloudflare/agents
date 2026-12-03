@@ -3243,20 +3243,23 @@ export function useAgentChat<
     if (!continued) return chatMessages;
     return chatMessages.map((message) => {
       if (message.id !== continued.messageId) return message;
-      const beginsWithHeld = beginsWithParts(message.parts, continued.parts);
+      // A message the server sent (a list, an update) is the stored one:
+      // shown as it is, and it says nothing of what the SDK does.
+      if (serverMessagesRef.current.has(message)) return message;
       // The SDK's own message for the continuation does not begin with
-      // the held parts when it first shows: from then on they go in front.
-      if (!continued.ended && !beginsWithHeld) continued.replaced = true;
+      // the held parts when it first shows: from then on they go in front
+      // (told by what the SDK shows first, not later: a continuation may
+      // repeat the held text and go on).
+      if (
+        !continued.ended &&
+        !beginsWithParts(message.parts, continued.parts)
+      ) {
+        continued.replaced = true;
+      }
       if (!continued.replaced) return message;
-      // Until the stored message has taken the continuation's place: a
-      // message the server sent, told by where it came from and not by its
-      // parts (a continuation may repeat the held text and go on). After
-      // the request's end, any message but the one the continuation left
-      // is shown as it is too (an app's edit, a reply written again).
-      const holdsThemItself =
-        serverMessagesRef.current.has(message) ||
-        (continued.ended && message !== continued.atEnd);
-      return holdsThemItself
+      // After the request's end, any message but the one the continuation
+      // left is shown as it is too (an app's edit, a reply written again).
+      return continued.ended && message !== continued.atEnd
         ? message
         : { ...message, parts: [...continued.parts, ...message.parts] };
     });

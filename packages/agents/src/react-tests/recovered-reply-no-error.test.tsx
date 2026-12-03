@@ -818,9 +818,14 @@ describe("a recovered reply keeps what the tab held of it", () => {
       // The stored message so far: what the tab held and what streamed.
       dispatch(h.target, {
         type: "cf_agent_message_updated",
-        message: reply("w1 w2 w3 ")
+        message: reply("w1 w2 w3 (as stored) ")
       });
-      await sleep(10);
+      // The update is drawn, as it is: the kept part once.
+      await vi.waitFor(() =>
+        expect(h.read("bubbles")).toBe(
+          JSON.stringify(["w1 w2 w3 (as stored) "])
+        )
+      );
     }
     for (const [index, chunk] of [
       delta("w4 "),
