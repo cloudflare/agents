@@ -2700,7 +2700,11 @@ export class Think<
    */
   async #settleReleasedTurn(
     requestId: string,
-    finish?: (messageId: string) => Promise<void>
+    finish?: (
+      messageId: string,
+      /** How the release recorded the turn's end, with its hook owed. */
+      ended: { status: "completed" | "error" | "aborted"; error?: string }
+    ) => Promise<void>
   ): Promise<string | undefined> {
     // One settling per request in an isolate: the key goes only after the
     // hook returned, so a second reader that finds it while the hook is
@@ -2750,7 +2754,10 @@ export class Think<
 
   async #settleReleasedTurnOnce(
     requestId: string,
-    finish?: (messageId: string) => Promise<void>
+    finish?: (
+      messageId: string,
+      ended: { status: "completed" | "error" | "aborted"; error?: string }
+    ) => Promise<void>
   ): Promise<string | undefined> {
     const key = RELEASED_OWED_RESPONSE_HOOK_PREFIX + requestId;
     const owed = await this.ctx.storage.get<{
@@ -2762,7 +2769,10 @@ export class Think<
     if (!owed?.messageId) return undefined;
     const message = await (await this.#rootHandle()).getMessage(owed.messageId);
     if (!message) return undefined;
-    await finish?.(owed.messageId);
+    await finish?.(owed.messageId, {
+      status: owed.status ?? "completed",
+      ...(owed.error !== undefined && { error: owed.error })
+    });
     const run = async () => {
       try {
         await this.onChatResponse({
@@ -3022,52 +3032,75 @@ export class Think<
         const turnRequest = row.request_id;
         const replied =
           (turn || fiber) && turnRequest !== null
-            ? await this.#settleReleasedTurn(turnRequest, async (messageId) => {
-                const messages: unknown = JSON.parse(row.messages_json);
-                // The structured answer the release kept with its row when
-                // the turn ended goes with the submission, for the
-                // workflow that waits for it.
-                const answer = legacySubmissionAnswer(row, metadata);
-                await this.harness.importSubmission(session, {
-                  operationId: row.submission_id,
-                  state: "done",
-                  messages: Array.isArray(messages)
-                    ? (messages as UIMessage[])
-                    : [],
-                  ...submission,
-                  ...(answer !== undefined && {
-                    metadata: {
-                      ...metadata,
-                      [SUBMISSION_PROGRESS_KEY]: { output: answer }
-                    }
-                  }),
-                  createdAt: row.created_at,
-                  ...(row.started_at !== null && {
-                    startedAt: row.started_at
-                  }),
-                  settledAt: Date.now(),
-                  messageId
-                });
-                if (turn) await this.#dropReleasedChatTurn(turn);
-                // Its fiber, taken up after this start, finds it carried.
-                if (fiber) {
-                  this.ctx.storage.kv.put(
-                    RELEASED_FIBER_SUBMISSION_PREFIX + turnRequest,
-                    row.submission_id
-                  );
+            ? await this.#settleReleasedTurn(
+                turnRequest,
+                async (messageId, ended) => {
+                  const messages: unknown = JSON.parse(row.messages_json);
+                  // The structured answer the release kept with its row when
+                  // the turn ended goes with the submission, for the
+                  // workflow that waits for it.
+                  const answer =
+                    ended.status === "completed"
+                      ? legacySubmissionAnswer(row, metadata)
+                      : undefined;
+                  await this.harness.importSubmission(session, {
+                    operationId: row.submission_id,
+                    // As the release's turn ended: a reply stored with the
+                    // turn's error (what it had streamed before the model
+                    // failed) is a failed submission, not an answered one.
+                    state:
+                      ended.status === "completed"
+                        ? "done"
+                        : ended.status === "error"
+                          ? "failed"
+                          : "aborted",
+                    ...(ended.status === "error" &&
+                      ended.error !== undefined && { reason: ended.error }),
+                    messages: Array.isArray(messages)
+                      ? (messages as UIMessage[])
+                      : [],
+                    ...submission,
+                    ...(answer !== undefined && {
+                      metadata: {
+                        ...metadata,
+                        [SUBMISSION_PROGRESS_KEY]: { output: answer }
+                      }
+                    }),
+                    createdAt: row.created_at,
+                    ...(row.started_at !== null && {
+                      startedAt: row.started_at
+                    }),
+                    settledAt: Date.now(),
+                    messageId
+                  });
+                  if (turn) await this.#dropReleasedChatTurn(turn);
+                  // Its fiber, taken up after this start, finds it carried.
+                  if (fiber) {
+                    this.ctx.storage.kv.put(
+                      RELEASED_FIBER_SUBMISSION_PREFIX + turnRequest,
+                      row.submission_id
+                    );
+                  }
+                  await this.#dropReleasedSubmission(row.submission_id);
                 }
-                await this.#dropReleasedSubmission(row.submission_id);
-              })
+              )
             : undefined;
         if (replied !== undefined) {
-          // Its end is reported here, once, as 0.24 reported the end of a
+          // Its end is reported once, as 0.24 reported the end of a
           // submission whose turn it had finished: the events, the
           // workflow that waits for it (with the answer), the app's hook.
-          const ended = await this.harness.inspection(
-            session,
-            row.submission_id
-          );
-          if (ended) await this.#submissionStatus(ended);
+          // After the app's `onStart`, and after the turn's owed response
+          // hook, as that hook is: the app's status hook finds what
+          // `onStart` set up.
+          const report = async () => {
+            const ended = await this.harness.inspection(
+              session,
+              row.submission_id
+            );
+            if (ended) await this.#submissionStatus(ended);
+          };
+          if (this.#appStarted) await report();
+          else this.#owedHooksAfterStart.push(report);
           continue;
         }
         if (fiber && row.request_id !== null) {
