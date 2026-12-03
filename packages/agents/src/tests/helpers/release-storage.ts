@@ -105,14 +105,22 @@ function userTables(sql: Sql): string[] {
  */
 export async function seedReleaseStorage(
   ctx: DurableObjectState,
-  dump: ReleaseDump
+  dump: ReleaseDump,
+  options: {
+    /**
+     * KV keys that stay the object's own: they are neither removed nor
+     * taken from the dump. A sub-agent's identity keys, for one: the dump's
+     * name another parent and child than the test's.
+     */
+    keepKey?: (key: string) => boolean;
+  } = {}
 ): Promise<{ tablesSeededEmpty: string[] }> {
   const sql = ctx.storage.sql;
   for (const table of userTables(sql)) {
     sql.exec(`DROP TABLE IF EXISTS ${quoted(table)}`);
   }
   for (const [key] of [...ctx.storage.kv.list()]) {
-    ctx.storage.kv.delete(key);
+    if (!options.keepKey?.(key)) ctx.storage.kv.delete(key);
   }
   for (const entry of sql
     .exec<{ type: string; name: string }>(
@@ -164,6 +172,7 @@ export async function seedReleaseStorage(
   }
 
   for (const [key, value] of Object.entries(dump.kv)) {
+    if (options.keepKey?.(key)) continue;
     ctx.storage.kv.put(key, dump.rowsAreComplete ? value : kvValue(value));
   }
   // No alarm yet: one set now could fire in THIS isolate, over the
