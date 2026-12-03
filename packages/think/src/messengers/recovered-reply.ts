@@ -33,6 +33,11 @@ export type RecoveredReplyPost = {
   text?: string;
   partialPosted: boolean;
   chunk: number;
+  /**
+   * Post the messenger's error text instead of the reply: a post of the
+   * reply failed and is not sent again.
+   */
+  notice?: true;
 };
 
 /** The sink recovered messenger replies are delivered through. @internal */
@@ -98,7 +103,9 @@ export function recoveredReplyOutcome(
  * The sink. Held until recovery releases it with an outcome. Each post goes
  * out at most once: the checkpoint's `posted` advances before it, because a
  * rejected post may still have landed (a timeout after the platform
- * accepted it), so a retry resumes with the next post. `connect` resolves
+ * accepted it), so a retry resumes with the next post. A reply that lost a
+ * post this way ends with the messenger's error text, once, so the thread
+ * is not left with part of an answer, or none, and no word. `connect` resolves
  * the messenger host first; failing to reach it fails the attempt without
  * spending a post.
  *
@@ -124,18 +131,63 @@ export function recoveredReplySink(
       let chunks: number | undefined;
       while (chunks === undefined || next < chunks) {
         attempt.checkpoint.set("posted", next + 1);
-        ({ chunks } = await post({
-          messengerId: claim.messengerId,
-          threadId: claim.threadId,
-          outcome,
-          ...(text !== undefined && { text }),
-          partialPosted: claim.partialText.trim().length > 0,
-          chunk: next
-        }));
+        try {
+          ({ chunks } = await post({
+            messengerId: claim.messengerId,
+            threadId: claim.threadId,
+            outcome,
+            ...(text !== undefined && { text }),
+            partialPosted: claim.partialText.trim().length > 0,
+            chunk: next
+          }));
+        } catch (error) {
+          attempt.checkpoint.set(LOST_A_POST, true);
+          throw error;
+        }
         next += 1;
       }
+      await tellOfLostPost(
+        claim,
+        attempt.checkpoint,
+        () => attempt.checkpoint.set(TOLD_OF_LOST_POST, true),
+        post
+      );
+    },
+    // Given up with posts still to send: the thread is told all the same.
+    onGiveUp: async (_error, claim, checkpoint) => {
+      await tellOfLostPost(claim, checkpoint, undefined, await connect());
     }
   };
+}
+
+const LOST_A_POST = "lostPost";
+const TOLD_OF_LOST_POST = "toldOfLostPost";
+
+/** Post the error text for a reply that lost a post, at most once. */
+async function tellOfLostPost(
+  claim: RecoveredReplyClaim,
+  checkpoint: Parameters<
+    NonNullable<DeliverySink<RecoveredReplyClaim>["onGiveUp"]>
+  >[2],
+  /** Remember that the thread was told. Not at a give-up, which comes once. */
+  told: (() => void) | undefined,
+  post: (input: RecoveredReplyPost) => Promise<{ chunks: number }>
+): Promise<void> {
+  if (checkpoint.get<boolean>(LOST_A_POST) !== true) return;
+  if (checkpoint.get<boolean>(TOLD_OF_LOST_POST) === true) return;
+  told?.();
+  try {
+    await post({
+      messengerId: claim.messengerId,
+      threadId: claim.threadId,
+      outcome: "interrupted",
+      partialPosted: true,
+      chunk: 0,
+      notice: true
+    });
+  } catch (error) {
+    console.error("[Think] Messenger failure notice failed", error);
+  }
 }
 
 /** Storage prefix of the replies the released version kept. */

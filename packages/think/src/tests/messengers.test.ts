@@ -1531,7 +1531,7 @@ describe("think messengers core", () => {
       ).toEqual(["two", "three"]);
     });
 
-    it("retries a recovered reply whose live delivery fails, never re-sending a rejected post", async () => {
+    it("retries a recovered reply whose live delivery fails, never re-sending a rejected post, and tells the thread once", async () => {
       const agent = await getAgentByName(
         env.ThinkMessengerDeliveryTestAgent,
         `split-live-${crypto.randomUUID()}`
@@ -1546,9 +1546,29 @@ describe("think messengers core", () => {
       expect(await agent.awaitRecoveredReplyForTest(result.incidentId)).toBe(
         true
       );
+      // "two" is not sent again (it may have landed): the thread is told,
+      // after the rest, that something could not be sent.
       expect(
         (await agent.getAdapterCalls()).map((call) => call.content)
-      ).toEqual(["one", "three"]);
+      ).toEqual(["one", "three", ERROR_MESSENGER_RESPONSE]);
+    });
+
+    it("tells the thread once when a recovered reply's only post fails", async () => {
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        `single-lost-${crypto.randomUUID()}`
+      );
+      const result = await agent.deliverSettledRecoveryForTest({
+        text: "one",
+        failPost: "one"
+      });
+
+      expect(await agent.awaitRecoveredReplyForTest(result.incidentId)).toBe(
+        true
+      );
+      expect(
+        (await agent.getAdapterCalls()).map((call) => call.content)
+      ).toEqual([ERROR_MESSENGER_RESPONSE]);
     });
 
     /** Seed a reply think@0.24.0 kept, restart, and wait for `expected`. */
@@ -1613,15 +1633,15 @@ describe("think messengers core", () => {
       expect(posted).toEqual([INTERRUPTED_MESSENGER_RESPONSE]);
     }, 30_000);
 
-    it("never posts again a part of a reply think@0.24.0 settled that was rejected", async () => {
+    it("never posts again a part of a reply think@0.24.0 settled that was rejected, and tells the thread once", async () => {
       expect(
         await afterRestart(
           `split-reject-${crypto.randomUUID()}`,
           { outcome: "completed", text: "one|two|three" },
-          ["one", "three"],
+          ["one", "three", ERROR_MESSENGER_RESPONSE],
           "two"
         )
-      ).toEqual(["one", "three"]);
+      ).toEqual(["one", "three", ERROR_MESSENGER_RESPONSE]);
     }, 30_000);
 
     it("posts each chunk once when overlapping deliveries share a recovered reply", async () => {
