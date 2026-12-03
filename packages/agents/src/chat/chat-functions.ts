@@ -48,7 +48,11 @@ import {
 } from "./recent-terminals";
 import { mergeUserMessages } from "./merge-user-messages";
 import { originMessageIds } from "./origin-message-ids";
-import { endedDeliveriesIn, messageIdsOf } from "./chat-host";
+import {
+  endedDeliveriesIn,
+  messageIdsOf,
+  waitingDeliveriesIn
+} from "./chat-host";
 import { sendIfOpen } from "./connection";
 import { CHAT_MESSAGE_TYPES, STREAM_RESUME_NONE_REASONS } from "./protocol";
 import { parseChatRequest } from "./parse-protocol";
@@ -264,7 +268,18 @@ export async function submitTurn(
       before.definition === lane.definition &&
       !deps.tasks.isSettled(options.requestId)
     ) {
-      await deps.tasks.wait(options.requestId, { timeoutMs: 60_000 });
+      const waiting = { stopped: false };
+      waitingDeliveriesIn(deps.streams).set(options.requestId, waiting);
+      try {
+        // However long the host's hook takes: joining the old run would
+        // leave this delivery with no reply and no end.
+        await deps.tasks.wait(options.requestId);
+      } finally {
+        waitingDeliveriesIn(deps.streams).delete(options.requestId);
+      }
+      // Stopped while it waited: it does not run. Its tab was told the
+      // request ended when it asked for the stop.
+      if (waiting.stopped) return { requestId: options.requestId };
     }
   }
   const receipt = await deps.tasks.run(lane.definition, run as never, {
@@ -360,6 +375,9 @@ export function endUnstarted(
     ...(messageIds && { messageIds })
   };
   recordRecentChatTerminal(deps.kv, frame);
+  // The delivery has ended, though its run may still be in place (a queued
+  // request stopped before its turn).
+  endedDeliveriesIn(deps.streams).add(requestId);
   const text = frameText(frame as { type: string });
   if (text === undefined || !deps.webSockets) return;
   const reached = (connection: Connection) =>
@@ -384,6 +402,10 @@ export async function cancelTurn(
   /** The tab that asked for the stop: it is told the request ended. */
   asker?: Connection
 ): Promise<boolean> {
+  // A delivery of this id that waits for the earlier one's run to be over
+  // is the one being stopped: it does not run when its wait ends.
+  const waitingDelivery = waitingDeliveriesIn(deps.streams).get(requestId);
+  if (waitingDelivery) waitingDelivery.stopped = true;
   // A turn stopped before it started keeps its place in the lane: when its
   // turn comes it stores its question, unanswered, and ends (the mark is on
   // its run, so a reset keeps it).
@@ -1719,7 +1741,10 @@ export async function chatDispatch(
             ...(question && { questionId: question.id }),
             // Messages follow the question in the tab's list: it was not
             // sent again with its replies taken off.
+            // Only a submit: a regenerate answers its question again
+            // whatever the tab's list still shows after it.
             ...(question &&
+              request.trigger === "submit-message" &&
               request.messages.at(-1)?.id !== question.id && {
                 questionIsLast: false
               }),

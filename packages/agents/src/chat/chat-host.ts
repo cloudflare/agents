@@ -789,6 +789,25 @@ export function endedDeliveriesIn(streams: Streams): Set<string> {
   return ended;
 }
 
+const waitingDeliveries = new WeakMap<
+  Streams,
+  Map<string, { stopped: boolean }>
+>();
+
+/**
+ * @internal The requests delivered again that wait, in this isolate, for
+ * their earlier delivery's run to be over before they run. A stop that
+ * arrives meanwhile is for the waiting delivery: it is marked, and does not
+ * run.
+ */
+export function waitingDeliveriesIn(
+  streams: Streams
+): Map<string, { stopped: boolean }> {
+  let waiting = waitingDeliveries.get(streams);
+  if (!waiting) waitingDeliveries.set(streams, (waiting = new Map()));
+  return waiting;
+}
+
 /**
  * @internal Forget that any tab was told how `requestId` ended: the request
  * was delivered again and runs again, and that delivery has an end of its
