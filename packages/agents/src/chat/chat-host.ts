@@ -143,7 +143,7 @@ export interface ChatDeps {
    * window cut at an older message would hold less than the stored path
    * to it does.
    */
-  readonly heldIsWhole?: () => boolean;
+  readonly heldIsWhole?: () => boolean | Promise<boolean>;
   /**
    * How a turn ended that ended without its handler running again (stopped
    * while it waited to be retried), as `hooks.onResponse` hears of every
@@ -3130,7 +3130,7 @@ export function chatTurnDefinition(
           // message on the active path is that path's beginning; a window
           // of the path, cut there, would hold less than storage does.
           const at = held.findIndex((message) => message.id === leaf.leafId);
-          if (at >= 0 && deps.heldIsWhole?.() === true) {
+          if (at >= 0 && (await deps.heldIsWhole?.()) === true) {
             return held.slice(0, at + 1);
           }
         }

@@ -555,6 +555,22 @@ export class AIChatAgent<
       // `messages` follows every stored write: a turn does not read the
       // stored messages again.
       heldMessages: () => this._stored(),
+      // Whether `messages` starts at the stored path's first message (it
+      // may be only the newest part that fits `hydrationByteBudget`): one
+      // probe for the first held message's parent.
+      heldIsWhole: async () => {
+        const first = this._stored().at(0);
+        return (
+          first !== undefined &&
+          (
+            await this.#session.internal_storedPathRows({
+              skip: 0,
+              limit: 1,
+              after: first.id
+            })
+          ).length === 0
+        );
+      },
       // A turn stopped while it waited to be retried ends here: the same
       // end every other turn reports (`onChatResponse`, its waiter).
       turnEnded: (result) => this._turns.host().hooks?.onResponse?.(result),

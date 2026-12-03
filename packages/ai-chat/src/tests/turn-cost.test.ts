@@ -234,12 +234,13 @@ describe("AIChatAgent warm turn cost", () => {
     ws.close(1000);
   });
 
-  it("a regenerate reads the transcript once: nothing more after 12 turns than after 2 but the messages it is given", async () => {
+  it("a regenerate after 12 turns reads no more stored messages than one after 2, and no transcript", async () => {
     const short = await readsOfTurnAfter(2, "regenerate");
     const long = await readsOfTurnAfter(12, "regenerate");
-    // One read of the path up to the regenerated question (the model's
-    // transcript), and no other whole-path read.
-    expect(long.getHistory + long.getRecentHistory).toBe(1);
+    // The messages up to the regenerated question are the held ones: the
+    // stored path is not read for the model, nor to learn whether a newer
+    // question overtook the regenerate.
+    expect([long.getHistory, long.getRecentHistory]).toEqual([0, 0]);
     expect(long).toEqual(short);
   });
 
