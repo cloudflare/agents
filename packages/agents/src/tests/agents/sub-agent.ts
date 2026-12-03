@@ -3224,6 +3224,63 @@ export class TestSubAgentParent extends Agent {
     )._recoverFibers();
   }
 
+  /**
+   * As after a rollback: the release shares the job table and removed the
+   * wakes this version's root held for its sub-agents, and it wrote its
+   * schema version key, as it does at every start.
+   */
+  removeFacetWakesAsTheReleaseDoes(): void {
+    this
+      .sql`DELETE FROM cf_agents_jobs WHERE capability LIKE 'cf:facet-wake:%'`;
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+  }
+
+  /**
+   * What a start does with the release's key: reads it, and wakes the
+   * sub-agents when it says the release ran after this version had.
+   */
+  async startStepsAfterRollback(): Promise<void> {
+    this._ensureSchema();
+    await (
+      this as unknown as { _wakeSubAgentsAfterRollback(): Promise<void> }
+    )._wakeSubAgentsAfterRollback();
+  }
+
+  /** The wakes removed, with no sign that the release ran. */
+  removeFacetWakesWithoutTheReleaseKey(): void {
+    this
+      .sql`DELETE FROM cf_agents_jobs WHERE capability LIKE 'cf:facet-wake:%'`;
+  }
+
+  /** The end of a start: the release's key goes once all was carried. */
+  finishStartAfterRollback(): void {
+    (this as unknown as { _releaseCarried(): void })._releaseCarried();
+  }
+
+  /**
+   * As the release left an object this version never ran on: its schema
+   * version under its own key, no entry in this version's record.
+   */
+  leaveAsTheReleaseNeverUpgraded(): void {
+    this
+      .sql`DELETE FROM cf_agents_jobs WHERE capability LIKE 'cf:facet-wake:%'`;
+    const kv = this.ctx.storage.kv;
+    const versions = {
+      ...kv.get<Record<string, number>>("cf_agents:schema_versions")
+    };
+    delete versions[" "];
+    kv.put("cf_agents:schema_versions", versions);
+    kv.put("cf_agents:schema_version", 14);
+  }
+
+  /** The sub-agent paths this root holds a wake for. */
+  facetWakes(): string[] {
+    return this.sql<{ capability: string }>`
+      SELECT capability FROM cf_agents_jobs
+      WHERE capability LIKE 'cf:facet-wake:%'
+    `.map((row) => row.capability.slice("cf:facet-wake:".length));
+  }
+
   legacyFacetRunIndexExists(): boolean {
     return (
       this.sql`
