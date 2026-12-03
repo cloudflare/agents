@@ -1259,6 +1259,12 @@ describe("useAgent ready and the initial state (#2268)", () => {
     });
     const initial = { count: 0, items: [], lastUpdated: null };
     expect(onReady).toHaveBeenCalledWith(initial);
+    // `ready` can resolve before React has rendered the identified agent:
+    // wait for that render, then judge every identified render there was.
+    await vi.waitFor(
+      () => expect(renders.some((snapshot) => snapshot.identified)).toBe(true),
+      { timeout: 10000 }
+    );
     const identified = renders.filter((snapshot) => snapshot.identified);
     expect(identified.length).toBeGreaterThan(0);
     for (const snapshot of identified) {
