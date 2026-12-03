@@ -236,6 +236,15 @@ export class DynamicAgentsInternal extends LifecycleCapability {
    */
   #queuedBroadcastTail?: Promise<void>;
   /**
+   * The sockets whose connect this sub-agent is handling and has not taken
+   * in yet (its tags are being read): a broadcast made now leaves them out.
+   */
+  readonly #connecting = new Set<string>();
+  /** How many connects this sub-agent has taken in, in this isolate. */
+  #takeIns = 0;
+  /** By socket: its place in that count, while the socket is open. */
+  readonly #takenInOrder = new Map<string, number>();
+  /**
    * By socket: the last queued broadcast the socket is a recipient of. A
    * send to a socket waits for that one only: a broadcast it is left out of
    * (it was taken in after the broadcast was made, or is named in its
@@ -1232,6 +1241,11 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     upstreamBridge?: DynamicAgentConnectionBridgeLike
   ): Promise<number | void> {
     const activeBridge = upstreamBridge ?? this.activeBridge();
+    // A socket whose connect is being handled is not taken in yet: what is
+    // broadcast now is not for it, whenever it reaches the root.
+    if (this.#connecting.size > 0) {
+      without = [...(without ?? []), ...this.#connecting];
+    }
     const previousOperations = new Set([
       ...(this.#broadcastOperationTail ? [this.#broadcastOperationTail] : []),
       ...this.#connectionOperationTails.values()
@@ -1255,13 +1269,15 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       known = this.#virtualConnectionsHydrated
         ? new Set(this.#virtualConnections.keys())
         : undefined;
-      const knownThen = known;
+      // How many sockets it had taken in then: one taken in while the
+      // broadcast waits is left out of it, whether or not this sub-agent
+      // has read its sockets from the root yet.
+      const takenInThen = this.#takeIns;
       pending = Promise.all(previousOperations).then(async () => {
-        const takenInSince = knownThen
-          ? [...this.#virtualConnections.keys()].filter(
-              (id) => !knownThen.has(id)
-            )
-          : [];
+        const takenInSince: string[] = [];
+        for (const [id, order] of this.#takenInOrder) {
+          if (order > takenInThen) takenInSince.push(id);
+        }
         // A stub, for the same order as the connection operations above.
         const root = this.rootStub();
         return root._cf_broadcastToSubAgent(
@@ -1956,6 +1972,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     // socket with an id this facet knew has no subscriptions.
     this.#ownFlags.delete(meta.id);
     this.#ownStates.delete(meta.id);
+    this.#connecting.add(meta.id);
     await this.runWithBridge(bridge, meta.id, async () => {
       const connection = this.createBridgeConnection(meta);
       const request = new Request(meta.uri ?? "http://placeholder/", {
@@ -1966,6 +1983,8 @@ export class DynamicAgentsInternal extends LifecycleCapability {
           gate: true
         })
       ) {
+        // A nested sub-agent's socket: not one of this sub-agent's.
+        this.#connecting.delete(meta.id);
         return;
       }
 
@@ -1986,6 +2005,8 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       // When this sub-agent took the socket in: its broadcasts reach the
       // socket from now, not from when the root accepted it. What records a
       // broadcast against that time (the chat's ends) compares with this.
+      this.#connecting.delete(connection.id);
+      this.#takenInOrder.set(connection.id, ++this.#takeIns);
       const takenInAt = Date.now();
       (connection as unknown as { acceptedAt?: number }).acceptedAt = takenInAt;
       this.#host._unsafe_setConnectionFlag(
@@ -2037,6 +2058,8 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       this.#host.onClose(connection, code, reason, wasClean)
     );
     this.#virtualConnections.delete(meta.id);
+    this.#takenInOrder.delete(meta.id);
+    this.#connecting.delete(meta.id);
     // A broadcast still queued for this id is kept: a socket that
     // reconnects with the same id must not be sent its connect frames
     // ahead of it.
