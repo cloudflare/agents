@@ -517,6 +517,8 @@ export function liveTurnsOf(streams: Streams): Map<string, LiveTurn> {
 
 /** A turn's attempt, from its start until it has returned. */
 interface RunningTurn {
+  /** The turn's request. */
+  readonly requestId: string;
   /** Aborted once the turn is stopped. */
   readonly signal: AbortSignal;
   /** Resolves when the attempt has stored what it keeps and returned. */
@@ -1097,6 +1099,27 @@ export function retryingTurn(
   const record = deps.tasks.peek(requestId);
   if (record?.status !== "pending" || record.waitReason !== "retry") {
     return undefined;
+  }
+  return unfinishedStream(deps, requestId);
+}
+
+/**
+ * @internal The turn `requestId` when a reset cut its attempt and none of
+ * its attempts runs in this isolate yet (it waits to be woken): cancelled
+ * now, its handler never runs again to say how it ended.
+ */
+export function interruptedTurn(
+  deps: ChatDeps,
+  requestId: string
+):
+  | {
+      keep(): Promise<string | undefined>;
+      settle(keep: boolean): Promise<void>;
+    }
+  | undefined {
+  if (deps.tasks.peek(requestId)?.status !== "running") return undefined;
+  for (const turn of runningTurnsOf(deps.streams).values()) {
+    if (turn.requestId === requestId) return undefined;
   }
   return unfinishedStream(deps, requestId);
 }
@@ -3174,6 +3197,7 @@ export function chatTurnDefinition(
     const running = runningTurnsOf(deps.streams);
     let end!: () => void;
     const mine: RunningTurn = {
+      requestId: step.id,
       signal: step.signal,
       ended: new Promise<void>((resolve) => (end = resolve))
     };
