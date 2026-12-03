@@ -348,6 +348,30 @@ describe("runFiber", () => {
       ]);
     });
 
+    it("carries a fiber the release left in its table after a rollback", async () => {
+      const name = `recovery-after-rollback-${crypto.randomUUID()}`;
+      const agent = await getAgentByName(env.TestRunFiberAgent, name);
+      await agent.insertOldestShapeInterruptedFiber("before-1", "research");
+      await agent.triggerRecoveryCheck();
+      expect(
+        (
+          (await agent.getRecoveredFibers()) as unknown as FiberRecoveryContext[]
+        ).map((fiber) => fiber.id)
+      ).toEqual(["before-1"]);
+
+      // The release ran again and left another; then this version starts.
+      await agent.insertFiberLeftAfterRollback("after-1", "research");
+      await evictDurableObject(agent);
+      const woken = await getAgentByName(env.TestRunFiberAgent, name);
+      await vi.waitFor(async () => {
+        expect(
+          (
+            (await woken.getRecoveredFibers()) as unknown as FiberRecoveryContext[]
+          ).map((fiber) => [fiber.id, fiber.snapshot])
+        ).toContainEqual(["after-1", { step: 2 }]);
+      });
+    });
+
     it("should pass snapshot data to recovery", async () => {
       const agent = await getAgentByName(
         env.TestRunFiberAgent,

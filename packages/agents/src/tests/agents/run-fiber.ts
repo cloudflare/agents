@@ -833,6 +833,19 @@ export class TestRunFiberAgent extends Agent {
     storeAgentAsReleased(this.ctx.storage);
   }
 
+  /**
+   * A fiber the release left in its own table during a rollback: the row,
+   * and the release's schema version key, which it writes at every start.
+   * This version's record of its own schema is left as it is.
+   */
+  async insertFiberLeftAfterRollback(id: string, name: string): Promise<void> {
+    this.sql`
+      INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
+      VALUES (${id}, ${name}, ${JSON.stringify({ step: 2 })}, ${Date.now()})
+    `;
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+  }
+
   /** Insert an unmanaged interrupted fiber row that already crashed recovery `crashes` times. */
   async insertCrashedRecoveryFiber(
     id: string,
