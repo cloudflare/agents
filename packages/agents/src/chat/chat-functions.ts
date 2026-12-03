@@ -194,10 +194,9 @@ export async function submitTurn(
   // one the host holds in memory is stored as it is: only the others are
   // read, so a long chat's request does not read every message again.
   const inMemory = new Map(
-    ((await deps.transcript?.(false)) ?? []).map((message) => [
-      message.id,
-      message
-    ])
+    (deps.heldMessages?.() ?? (await deps.transcript?.(false)) ?? []).map(
+      (message) => [message.id, message]
+    )
   );
   for (let i = 0; i < sent.length; i++) {
     const own = inMemory.get(sent[i].id);

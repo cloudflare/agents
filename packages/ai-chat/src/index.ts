@@ -552,8 +552,9 @@ export class AIChatAgent<
       },
       sanitizeForPersistence: (message) =>
         this._sanitizeMessageForPersistence(message),
-      // `messages` follows every stored write: it is never read again.
-      transcript: async () => this._stored(),
+      // `messages` follows every stored write: a turn does not read the
+      // stored messages again.
+      heldMessages: () => this._stored(),
       // A turn stopped while it waited to be retried ends here: the same
       // end every other turn reports (`onChatResponse`, its waiter).
       turnEnded: (result) => this._turns.host().hooks?.onResponse?.(result),

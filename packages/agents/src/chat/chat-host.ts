@@ -116,16 +116,22 @@ export interface ChatDeps {
    */
   readonly sanitizeForPersistence?: (message: UIMessage) => UIMessage;
   /**
-   * @internal The host's own view of the chat, when it keeps one in memory
-   * in step with every stored write (the whole stored path, or a window of
-   * it bounded in bytes): what a tab is sent as the message list, what a
-   * turn whose transcript ends at its newest message gives the model, and
-   * what a message a tab sends back is compared with, so none of these
-   * reads the stored messages again. `reread` reads storage first (for a
+   * @internal The host's own view of the chat, when it keeps one that is
+   * not the whole stored transcript (a window bounded in bytes): what a
+   * tab is sent as the message list. `reread` reads storage first (for a
    * write made outside a turn), which re-windows the view; without it the
-   * view is taken as it stands.
+   * view is sent as it stands.
    */
   readonly transcript?: (reread: boolean) => Promise<readonly UIMessage[]>;
+  /**
+   * @internal The messages the host holds in memory, in step with every
+   * stored write (the stored path to its newest message, whole or its
+   * newest part). A turn whose transcript ends at the newest of them gives
+   * the model these, and a message a tab sends back that equals the held
+   * one is known to be stored as it is: neither reads the stored messages
+   * again. The lists tabs are sent do not come from here.
+   */
+  readonly heldMessages?: () => readonly UIMessage[];
   /**
    * How a turn ended that ended without its handler running again (stopped
    * while it waited to be retried), as `hooks.onResponse` hears of every
@@ -325,6 +331,27 @@ export interface ChatHost {
   respond(call: ChatModelCall): Promise<ChatModelStream | undefined>;
   readonly hooks?: ChatHooks;
   readonly options?: ChatOptions;
+}
+
+/** The size of each message a host holds, measured once. */
+const heldSizes = new WeakMap<object, number>();
+
+/**
+ * How large the messages a host holds in memory are, as characters of
+ * JSON: what `hydrationByteBudget` is compared with before a turn takes
+ * them without reading storage. A message is measured once.
+ */
+function heldSize(messages: readonly UIMessage[]): number {
+  let total = 0;
+  for (const message of messages) {
+    let size = heldSizes.get(message);
+    if (size === undefined) {
+      size = JSON.stringify(message).length;
+      heldSizes.set(message, size);
+    }
+    total += size;
+  }
+  return total;
 }
 
 /**
@@ -3015,14 +3042,20 @@ export function chatTurnDefinition(
             : {};
       // The host's own list, when it ends where this transcript ends: the
       // whole of a long chat is then not read again for every turn.
-      const held = await deps.transcript?.(false);
+      const held = deps.heldMessages?.();
       const newest = held?.at(-1);
+      const limit = host.options?.hydrationByteBudget;
       if (
         held &&
         newest &&
         (leaf.leafId ??
           ((await session.getLatestLeaf()) as { id?: string } | null)?.id) ===
-          newest.id
+          newest.id &&
+        // A list that has outgrown the byte budget is read again, windowed.
+        (limit === undefined ||
+          !Number.isFinite(limit) ||
+          limit <= 0 ||
+          heldSize(held) <= limit)
       ) {
         return [...held];
       }
