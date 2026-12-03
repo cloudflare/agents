@@ -886,6 +886,8 @@ export class WebSocketChatTransport<
         transport._retryResumeProbe = retryResumeProbe;
 
         const onMessage = (event: MessageEvent) => {
+          // As for a resumed stream: once ended, it reads nothing more.
+          if (completed) return;
           try {
             const data = JSON.parse(
               event.data as string
@@ -1027,6 +1029,10 @@ export class WebSocketChatTransport<
         >(transport.appliedChunks, requestId);
 
         const onMessage = (event: MessageEvent) => {
+          // A stream that has ended reads nothing more: a later stream for
+          // the same request shares the record of applied chunks, and a
+          // frame this one counted would be dropped from that one.
+          if (completed) return;
           try {
             const data = JSON.parse(
               event.data as string

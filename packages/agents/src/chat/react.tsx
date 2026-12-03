@@ -1230,6 +1230,9 @@ export function useAgentChat<
     atEnd: ChatMessage | undefined;
   } | null>(null);
   const [continuedMessageTick, setContinuedMessageTick] = useState(0);
+  // Whether this AI SDK has been seen to start a resumed reply as a new
+  // message (it does not change while the page lives).
+  const resumeStartsNewMessageRef = useRef(false);
   // The message objects the server sent (a full list, a single-message
   // update as it is put into the list): one of them under the continued id is the stored message,
   // whatever its parts look like.
@@ -2418,6 +2421,26 @@ export function useAgentChat<
             // Rescue sends the transport buffered while the socket was down
             // that the reconnect replay would otherwise drop.
             next = restoreBufferedSends(next, currentMessages, bufferedSendIds);
+            // A reply whose resume this tab has accepted and not yet been
+            // replayed: if this list took the place of an assistant message
+            // the tab held, the chunks the tab had applied to it are gone
+            // with it (the stored message predates them) when the AI SDK
+            // starts a resumed reply as a new message. The replay is then
+            // applied whole, not from where the tab had got to. An AI SDK
+            // that resumes into the message it already has still holds
+            // those chunks, and skips them as before.
+            if (
+              resumeStartsNewMessageRef.current &&
+              pendingReplayResumeRequestIdsRef.current.size > 0 &&
+              currentMessages.some(
+                (message) =>
+                  message.role === "assistant" && !next.includes(message)
+              )
+            ) {
+              for (const requestId of pendingReplayResumeRequestIdsRef.current) {
+                customTransport.appliedChunks.forget(requestId);
+              }
+            }
             return queuedIds.size === 0
               ? next
               : next.filter((message) => !queuedIds.has(message.id));
@@ -3293,6 +3316,7 @@ export function useAgentChat<
         !beginsWithParts(message.parts, continued.parts)
       ) {
         continued.replaced = true;
+        resumeStartsNewMessageRef.current = true;
       }
       if (!continued.replaced) return message;
       // After the request's end, any message but the one the continuation
