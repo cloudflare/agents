@@ -3848,6 +3848,12 @@ describe("chat functions over a minimal host", () => {
         await vi.waitFor(async () =>
           expect(JSON.stringify(await stored(instance))).toContain("c1")
         );
+        // And its turn has ended: the run is settled, or gone.
+        await vi.waitFor(() =>
+          expect(instance.tasks.peek(requestId)?.status ?? "gone").not.toMatch(
+            /^(pending|running)$/
+          )
+        );
         storeHeldAnswer(
           instance.deps.kv,
           {
