@@ -199,6 +199,23 @@ describe("codemode as an extension", () => {
     expect(reply).toContain('Result: [1500000,"ran"]');
   });
 
+  it("asks for the approval a script reaches after results that add up to more than one stored row", async () => {
+    const stub = fresh();
+    await stub.prompt(
+      "async () => { const a = await tools.big({ size: 5000000 }); const b = await tools.big({ size: 5000001 }); return [a.length + b.length, await tools.dangerous({})]; }"
+    );
+    const [part] = await stub.lastParts();
+    expect(part).toMatch(/^tool-code approval-requested approval:/);
+
+    const receipt = await stub.answer({
+      type: "approval",
+      approvalId: part?.split(" ")[2] ?? "",
+      approved: true
+    });
+    const reply = text(await stub.wait(receipt.operationId)) ?? "";
+    expect(reply).toContain('Result: [10000001,"ran"]');
+  });
+
   it("runs a script a reset cut short again, answering the calls it made from their steps", async () => {
     const name = crypto.randomUUID();
     let stub = fresh(name);

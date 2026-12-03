@@ -3011,14 +3011,29 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // next request opens with the same prompt as the session it came from.
     // And a tool parked for an approval keeps what it called, so the
     // fork's answer to it doesn't make those calls again.
-    for (const kind of [CONTEXT_RECORD_KIND, PARKED_KIND]) {
-      const records = await source.internal_annotations(
-        kind,
-        rows.map((row) => row.id)
+    const ids = rows.map((row) => row.id);
+    for (const [messageId, value] of await source.internal_annotations(
+      CONTEXT_RECORD_KIND,
+      ids
+    )) {
+      await target.internal_setAnnotation(
+        CONTEXT_RECORD_KIND,
+        messageId,
+        value
       );
-      for (const [messageId, value] of records) {
-        await target.internal_setAnnotation(kind, messageId, value);
-      }
+    }
+    for (const [messageId] of await source.internal_annotations(
+      PARKED_KIND,
+      ids
+    )) {
+      const parked = await this.#parkedJson(source, messageId);
+      if (parked === undefined) continue;
+      await this.#storeParked(
+        fork.id,
+        messageId,
+        JSON.parse(parked) as Record<string, ParkedCall>,
+        target
+      );
     }
     return fork;
   }
@@ -5353,11 +5368,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   )
                 })
               };
-              await this.#handle(at.session).internal_setAnnotation(
-                PARKED_KIND,
-                at.messageId,
-                JSON.stringify(stored)
-              );
+              await this.#storeParked(at.session, at.messageId, stored);
             });
           }
           // The step keeps which call it ran, so a replay that reaches this
@@ -5402,11 +5413,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     await this.#parkedEdit(session, messageId, async () => {
       const stored = await this.#parkedCalls(session, messageId);
       stored[toolCallId] = call;
-      await this.#handle(session).internal_setAnnotation(
-        PARKED_KIND,
-        messageId,
-        JSON.stringify(stored)
-      );
+      await this.#storeParked(session, messageId, stored);
     });
   }
 
@@ -5447,16 +5454,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       const stored = await this.#parkedCalls(session, messageId);
       if (!Object.hasOwn(stored, toolCallId)) return;
       delete stored[toolCallId];
-      const handle = this.#handle(session);
-      if (Object.keys(stored).length === 0) {
-        await handle.internal_deleteAnnotation(PARKED_KIND, messageId);
-      } else {
-        await handle.internal_setAnnotation(
-          PARKED_KIND,
-          messageId,
-          JSON.stringify(stored)
-        );
-      }
+      await this.#storeParked(
+        session,
+        messageId,
+        Object.keys(stored).length === 0 ? undefined : stored
+      );
     });
   }
 
@@ -5465,10 +5467,76 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     session: ThinkSessionId,
     messageId: string
   ): Promise<Record<string, ParkedCall>> {
-    const stored = (
-      await this.#handle(session).internal_annotations(PARKED_KIND, [messageId])
-    ).get(messageId);
+    const stored = await this.#parkedJson(this.#handle(session), messageId);
     return stored ? (JSON.parse(stored) as Record<string, ParkedCall>) : {};
+  }
+
+  /**
+   * What a message's parked tools kept, as stored: one annotation, or, when
+   * it is longer than one holds (a script that got large results before it
+   * parked), a count there and the text in further annotations.
+   */
+  async #parkedJson(
+    handle: Session,
+    messageId: string
+  ): Promise<string | undefined> {
+    const first = (
+      await handle.internal_annotations(PARKED_KIND, [messageId])
+    ).get(messageId);
+    const pieces = parkedPieces(first);
+    if (first === undefined || pieces === 0) return first;
+    let json = "";
+    for (let piece = 1; piece <= pieces; piece++) {
+      const part = (
+        await handle.internal_annotations(parkedPieceKind(piece), [messageId])
+      ).get(messageId);
+      // A piece missing: nothing was kept whole.
+      if (part === undefined) return undefined;
+      json += part;
+    }
+    return json;
+  }
+
+  /** Store, or with `undefined` forget, what a message's parked tools kept. */
+  async #storeParked(
+    session: ThinkSessionId,
+    messageId: string,
+    stored: Record<string, ParkedCall> | undefined,
+    handle: Session = this.#handle(session)
+  ): Promise<void> {
+    const before = parkedPieces(
+      (await handle.internal_annotations(PARKED_KIND, [messageId])).get(
+        messageId
+      )
+    );
+    const json = stored === undefined ? undefined : JSON.stringify(stored);
+    const pieces =
+      json === undefined || json.length <= PARKED_PIECE_UNITS
+        ? 0
+        : Math.ceil(json.length / PARKED_PIECE_UNITS);
+    // The pieces first, then the annotation that says how many there are.
+    for (let piece = 1; piece <= pieces; piece++) {
+      await handle.internal_setAnnotation(
+        parkedPieceKind(piece),
+        messageId,
+        (json ?? "").slice(
+          (piece - 1) * PARKED_PIECE_UNITS,
+          piece * PARKED_PIECE_UNITS
+        )
+      );
+    }
+    if (json === undefined) {
+      await handle.internal_deleteAnnotation(PARKED_KIND, messageId);
+    } else {
+      await handle.internal_setAnnotation(
+        PARKED_KIND,
+        messageId,
+        pieces === 0 ? json : `${PARKED_PIECES_MARK}${pieces}`
+      );
+    }
+    for (let piece = pieces + 1; piece <= before; piece++) {
+      await handle.internal_deleteAnnotation(parkedPieceKind(piece), messageId);
+    }
   }
 
   /**
@@ -7044,6 +7112,28 @@ function asStored(message: UIMessage): UIMessage {
  * the reply's message.
  */
 const RESULT_TEXT_UNITS = 150_000;
+
+/**
+ * The longest text one parked-calls annotation holds, in UTF-16 code units
+ * (under a stored row whatever its characters are); a longer one is kept in
+ * pieces.
+ */
+const PARKED_PIECE_UNITS = 500_000;
+
+/** What the parked-calls annotation holds when its text is in pieces. */
+const PARKED_PIECES_MARK = "#pieces:";
+
+/** How many pieces a stored parked-calls annotation says its text is in. */
+function parkedPieces(stored: string | undefined): number {
+  return stored?.startsWith(PARKED_PIECES_MARK)
+    ? Number(stored.slice(PARKED_PIECES_MARK.length))
+    : 0;
+}
+
+/** The annotation kind of a piece of the parked calls (from 1). */
+function parkedPieceKind(piece: number): string {
+  return `${PARKED_KIND}#${piece}`;
+}
 
 /** A step's result in pieces: how many further steps hold its JSON. */
 const PIECES_KEY = "think:pieces";
