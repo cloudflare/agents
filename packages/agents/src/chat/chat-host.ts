@@ -3211,8 +3211,15 @@ export function chatTurnDefinition(
             // stored (the reader would reopen the settled part). Judged
             // against the reply as it was before this stream.
             if (!asked && host.hooks?.isReplay?.(replyBefore, next)) return;
-            for (const out of asked ? [next, asked] : deltasThatFit(next)) {
-              const seq = record(out);
+            const outs = asked ? [next, asked] : deltasThatFit(next);
+            // A delta stored as several is one delta of the model's: every
+            // piece is written before any is sent, so a reset keeps what
+            // the tabs were sent of it.
+            const split = !asked && outs.length > 1;
+            const seqs = split ? outs.map(record) : undefined;
+            if (split) sync.flush(streamId);
+            for (const [at, out] of outs.entries()) {
+              const seq = seqs ? seqs[at] : record(out);
               seen.push(out);
               checkAnswered();
               // A continuation's chunks name the message they go into (D70).

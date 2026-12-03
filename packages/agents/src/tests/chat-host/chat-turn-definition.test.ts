@@ -3826,6 +3826,23 @@ describe("chatTurnDefinition", () => {
     });
   });
 
+  it("a part's first delta too long for one chunk is written at once, whole", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      const turn = await heldTurn(instance, [
+        { type: "start", messageId: "a1" },
+        { type: "text-start", id: "t1" },
+        { type: "text-delta", id: "t1", delta: "x".repeat(400_000) }
+      ]);
+      // Stored as three deltas: all of them, not only the first, so a reset
+      // keeps what the tabs were sent.
+      expect(
+        (await turn.stored()).filter((type) => type === "text-delta")
+      ).toHaveLength(3);
+      await turn.finish();
+    });
+  });
+
   it("a finished step is written at once", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
