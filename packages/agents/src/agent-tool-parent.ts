@@ -892,7 +892,7 @@ export class AgentToolParent {
       const watch = this._watchAgentToolRunWhileTailing(() => adapter, runId);
       // How far the tail got, also when it breaks: what follows a re-attach
       // is numbered after it.
-      const cursor = { next: sequence };
+      const cursor: { next: number; delivered?: number } = { next: sequence };
       try {
         if (startFailure) throw startFailure.error;
         if (adapter.tailAgentToolRun) {
@@ -917,6 +917,7 @@ export class AgentToolParent {
             chunks,
             sequence
           );
+          cursor.delivered = chunks.at(-1)?.sequence;
         }
       } catch {
         if (signal.aborted) return aborted();
@@ -941,7 +942,13 @@ export class AgentToolParent {
         // with the failure, as before.
         if (startFailure !== undefined) throw error;
         adapter = await resolveAdapter();
-        return await this._reattachUntilGivenUp(adapter, meta, runId, sequence);
+        return await this._reattachUntilGivenUp(
+          adapter,
+          meta,
+          runId,
+          sequence,
+          cursor.delivered
+        );
       }
       if (
         tailBroke &&
@@ -950,7 +957,13 @@ export class AgentToolParent {
         // The child still has the run open: it is recovering the turn. Wait
         // for it the way a recovered parent does, within the same budgets.
         // Awaited here, so the abort relay above stays on until it ends.
-        return await this._reattachUntilGivenUp(adapter, meta, runId, sequence);
+        return await this._reattachUntilGivenUp(
+          adapter,
+          meta,
+          runId,
+          sequence,
+          cursor.delivered
+        );
       }
 
       const inspection = inspected ?? childStart;
@@ -1234,7 +1247,9 @@ export class AgentToolParent {
     adapter: AgentToolChildAdapter,
     meta: AgentToolTaskMeta,
     runId: string,
-    sequence: number
+    sequence: number,
+    /** The child's number of the last stored chunk the tail delivered. */
+    delivered?: number
   ): Promise<{ result: RunAgentToolResult; sequence: number }> {
     const reattach = await this._reattachAgentToolRunToTerminal(
       adapter,
@@ -1245,7 +1260,8 @@ export class AgentToolParent {
       },
       sequence,
       this.host.options().agentToolReattachNoProgressTimeoutMs,
-      this.host.options().agentToolReattachMaxWindowMs
+      this.host.options().agentToolReattachMaxWindowMs,
+      delivered
     );
     if (reattach.result) {
       return { result: reattach.result, sequence: reattach.sequence };
@@ -2624,9 +2640,10 @@ export class AgentToolParent {
     idleTimeoutMs?: number,
     /**
      * Kept at the next sequence as chunks are forwarded, so a caller whose
-     * stream breaks still knows how far it got.
+     * stream breaks still knows how far it got: `delivered` is the child's
+     * own number of the last stored chunk forwarded.
      */
-    cursor?: { next: number }
+    cursor?: { next: number; delivered?: number }
   ): Promise<{
     next: number;
     ended: "done" | "idle" | "aborted";
@@ -2705,7 +2722,12 @@ export class AgentToolParent {
         }
         const chunkSequence =
           lifecycle || unstoredId !== undefined ? next : next++;
-        if (cursor) cursor.next = next;
+        if (cursor) {
+          cursor.next = next;
+          if (unstoredId === undefined && typeof chunk.sequence === "number") {
+            cursor.delivered = chunk.sequence;
+          }
+        }
         forwarded = true;
         if (!terminalOnly || lifecycle) {
           this._broadcastAgentToolEvent(parentToolCallId, chunkSequence, {
@@ -3082,7 +3104,14 @@ export class AgentToolParent {
     >,
     sequence: number,
     noProgressTimeoutMs: number = DEFAULT_AGENT_TOOL_REATTACH_NO_PROGRESS_TIMEOUT_MS,
-    maxWindowMs: number = DEFAULT_AGENT_TOOL_REATTACH_MAX_WINDOW_MS
+    maxWindowMs: number = DEFAULT_AGENT_TOOL_REATTACH_MAX_WINDOW_MS,
+    /**
+     * The child's own number of the last stored chunk this parent has
+     * broadcast for the run (none: -1). What the child stored after it and
+     * before a tail opens is sent first: the tail that broke did not
+     * deliver it, and connected clients get no replay.
+     */
+    delivered = -1
   ): Promise<{
     sequence: number;
     result?: RunAgentToolResult<Output>;
@@ -3176,28 +3205,50 @@ export class AgentToolParent {
         // on reconnect, so replaying them here would duplicate parts (the client
         // reducer appends by arrival order). Forwarding only chunks produced
         // after this point keeps the live stream correct without dupes.
-        let afterSequence = -1;
+        let afterSequence = delivered;
         // Tailed chunks continue the stored-position numbering replay uses, so
         // clients that already saw the stored chunks don't dedupe new ones away.
         let storedCount = 0;
+        // Stored since this parent last broadcast one, and so not delivered
+        // by a tail: a recovered child can store its first chunks before
+        // the parent asks again.
+        let missed: AgentToolStoredChunk[] = [];
         try {
           const existing = await this._readAgentToolChunks(adapter, row.run_id);
           const last = existing[existing.length - 1];
           if (last) afterSequence = last.sequence;
           storedCount = existing.length;
+          missed = existing.filter((chunk) => chunk.sequence > delivered);
         } catch {
-          // Fall back to a full tail if the chunk probe fails.
+          // Fall back to a tail from the last chunk delivered if the chunk
+          // probe fails.
         }
         // Never below what this parent already broadcast for the run: a
         // recovered turn streams into a stream of its own, which can hold
         // fewer chunks than the first turn sent, and a client keys a chunk
         // by its sequence, so a reused one is dropped as a repeat.
-        nextSequence = Math.max(nextSequence, storedCount + 1);
+        nextSequence = Math.max(nextSequence, storedCount - missed.length + 1);
+        if (missed.length > 0) {
+          // Each takes the number of its place in the store, as a replay
+          // gives it.
+          nextSequence = this._broadcastAgentToolChunks(
+            row.parent_tool_call_id ?? undefined,
+            row.run_id,
+            missed,
+            nextSequence
+          );
+          delivered = afterSequence;
+        }
 
         // Defaults to a non-`done` end so a tail that throws below does NOT
         // re-arm (we only re-arm on a verified clean stream-close).
         let streamEnded: "done" | "idle" | "aborted" = "idle";
         let forwardedAny = false;
+        // How far this tail gets, also when it throws: the next one starts
+        // after it.
+        const tailed: { next: number; delivered?: number } = {
+          next: nextSequence
+        };
         try {
           // NOTE: the ceiling signal is NOT forwarded to `tailAgentToolRun` — an
           // AbortSignal can't be serialized across the child-facet DO RPC. We
@@ -3217,7 +3268,8 @@ export class AgentToolParent {
             row.run_id,
             nextSequence,
             ceilingController.signal,
-            noProgressTimeoutMs
+            noProgressTimeoutMs,
+            tailed
           );
           nextSequence = forwarded.next;
           streamEnded = forwarded.ended;
@@ -3225,7 +3277,9 @@ export class AgentToolParent {
         } catch {
           // Tail failures fall through to an inspect; the child remains
           // authoritative for terminal status and durable chunk replay.
+          nextSequence = tailed.next;
         }
+        delivered = tailed.delivered ?? delivered;
 
         const terminal = await collectTerminal(nextSequence);
         if (terminal) return terminal;

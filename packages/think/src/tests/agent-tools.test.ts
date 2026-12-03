@@ -159,6 +159,11 @@ type ThinkAgentToolParentStub = DurableObjectStub & {
     reason?: string;
     result: boolean;
   }>;
+  reattachAfterChunkStoredDuringBreakForTest(): Promise<{
+    status?: string;
+    events: Array<{ sequence: number; body?: string }>;
+    tailedAfter: number[];
+  }>;
   reattachScriptedAdapterForTest(
     scenario:
       | "rearm-then-complete"
@@ -1716,6 +1721,23 @@ describe("Think agent tools", () => {
     ]);
     // Teardown actually cancelled the child run (not just sealed the parent).
     expect(childStatus).toBe("aborted");
+  });
+
+  it("forwards a chunk the child stored between its tail breaking and the parent asking again, under the number of its place", async () => {
+    const parent = await freshParent();
+    const { status, events, tailedAfter } =
+      await parent.reattachAfterChunkStoredDuringBreakForTest();
+
+    expect(status).toBe("completed");
+    // The recovered attempt's first chunk (the child's 14) is the run's
+    // fourth stored chunk: event 4. It was counted and never sent.
+    expect(events).toEqual([
+      { sequence: 4, body: "chunk-14" },
+      { sequence: 5, body: "chunk-15" },
+      { sequence: 6, body: "chunk-16" }
+    ]);
+    // The tail still starts after the last stored chunk: nothing twice.
+    expect(tailedAfter).toEqual([14]);
   });
 
   it("re-arms across a clean mid-flight stream-close and follows an advancing child to completed (#1630)", async () => {
