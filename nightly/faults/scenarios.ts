@@ -1504,8 +1504,13 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     const chunks = (t: Tab) =>
       t.frames.filter((f) => isResp(f) && f.id === id && f.done !== true)
         .length;
-    const streamed = Date.now() + 20_000;
-    while (chunks(tab) < 1500 && Date.now() < streamed) await sleep(25);
+    // Enough of the reply for a replay worth interrupting. A sub-agent's
+    // tab is sent a fast reply several times slower than a root's (600 to
+    // 2,000 chunks in 20 s against 4,900, on the release too), so it waits
+    // for fewer.
+    const enough = cls.startsWith("f") ? 400 : 1500;
+    const streamed = Date.now() + 30_000;
+    while (chunks(tab) < enough && Date.now() < streamed) await sleep(25);
     const tab2 = await openTab(cls, room);
     tab2.send({ type: MT.RESUME_REQUEST });
     await sleep(5);
@@ -1532,7 +1537,7 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       streamedBeforeTheClear,
       secondTabDrained: drained()
     });
-    if (streamedBeforeTheClear < 1500 || endedBeforeTheClear) {
+    if (streamedBeforeTheClear < enough || endedBeforeTheClear) {
       run.checks.push(
         `the clear did not land mid-reply: ${streamedBeforeTheClear} chunks streamed, ended ${endedBeforeTheClear}`
       );
@@ -1548,6 +1553,10 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     }
     // A tab that was sent any of the request is told its end once, no more.
     const sentAny = second.some((f) => isResp(f) && f.id === id);
+    // Whether this run did interrupt a replay: the rule above is for a tab
+    // that was sent some of the request, and a run where the clear won the
+    // race to the second tab proves less. Recorded, so runs can be counted.
+    run.extra.replayInterrupted = sentAny;
     if (sentAny ? ends(second) !== 1 : ends(second) > 1) {
       run.checks.push(
         `the second tab was sent ${ends(second)} ends for ${id} (sent some of it: ${sentAny})`
