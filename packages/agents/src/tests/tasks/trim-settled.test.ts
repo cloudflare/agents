@@ -11,7 +11,9 @@ describe("Tasks trimSettled", () => {
     instance: TaskHarnessObject,
     sql: SqlStorage,
     count: number,
-    status: (place: number) => "completed" | "pending" = () => "completed"
+    status: (place: number) => "completed" | "pending" = () => "completed",
+    /** The metadata of the run at a place, as JSON; none by default. */
+    metadata: (place: number) => string | null = () => null
   ) {
     await instance.lifecycle.start();
     const definition = "__cf_test_trim" as unknown as "pipeline";
@@ -30,8 +32,9 @@ describe("Tasks trimSettled", () => {
         ...(state === "completed" && { settledAt: now - 1000 + place })
       });
       sql.exec(
-        "UPDATE cf_agents_task_runs SET seq = ? WHERE run_id = ?",
+        "UPDATE cf_agents_task_runs SET seq = ?, metadata = ? WHERE run_id = ?",
         place,
+        metadata(place),
         `run-${place}`
       );
     }
@@ -144,29 +147,46 @@ describe("Tasks trimSettled", () => {
     );
   });
 
-  it("reads a spared run once, not again at every later trim", async () => {
+  it("passes over spared runs without counting them in a batch", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
     await runInDurableObject(
       stub,
       async (instance: TaskHarnessObject, state) => {
-        const left = await seeded(instance, state.storage.sql, 60);
-        const spare = () => true;
-        // The first trim looks at everything behind the window.
+        // 120 runs to spare, more than a batch, then ordinary ones. A key
+        // held with a JSON null is there too.
+        const left = await seeded(
+          instance,
+          state.storage.sql,
+          150,
+          undefined,
+          (place) =>
+            place > 120
+              ? place === 121
+                ? JSON.stringify({ other: true })
+                : null
+              : place === 7
+                ? JSON.stringify({ kept: null })
+                : JSON.stringify({ kept: { id: place } })
+        );
+        // The first trim of this isolate reaches the ordinary runs behind
+        // the window (places 121 to 134), past every spared one.
         expect(
-          instance.tasks.trimSettled("run-40", { keep: 16, spare })
-        ).toEqual({ deleted: 0, read: 24 });
-        // The next run's trim reads the one place that left the window,
-        // not the 24 spared ones again.
+          instance.tasks.trimSettled("run-150", {
+            keep: 16,
+            spareMetadataKey: "kept"
+          })
+        ).toEqual({ deleted: 14, read: 14 });
+        expect(left().map((run) => run.run_id)).toEqual([
+          ...Array.from({ length: 120 }, (_, i) => `run-${1 + i}`),
+          ...Array.from({ length: 16 }, (_, i) => `run-${135 + i}`)
+        ]);
+        // Nothing is read again for the same place.
         expect(
-          instance.tasks.trimSettled("run-41", { keep: 16, spare })
-        ).toEqual({ deleted: 0, read: 1 });
-        expect(
-          instance.tasks.trimSettled("run-41", { keep: 16, spare })
+          instance.tasks.trimSettled("run-150", {
+            keep: 16,
+            spareMetadataKey: "kept"
+          })
         ).toEqual({ deleted: 0, read: 0 });
-        expect(
-          instance.tasks.trimSettled("run-60", { keep: 16, spare })
-        ).toEqual({ deleted: 0, read: 19 });
-        expect(left()).toHaveLength(60);
       }
     );
   });

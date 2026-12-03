@@ -2525,8 +2525,8 @@ export class Tasks<
    * @internal Cut down what a settled run leaves in storage. Its input goes:
    * a settled run is never run again, so nothing reads it. With `keep`, the
    * settled runs of its definition that stand more than `keep` places
-   * behind it in its lane are deleted too, except those `spare` answers
-   * true for. The window is counted in lane places, so a spared run takes
+   * behind it in its lane are deleted too, except those whose metadata has
+   * `spareMetadataKey`. The window is counted in lane places, so a spared run takes
    * one. Open runs are never touched.
    *
    * A lane's places are looked at once, and at most `TRIM_BATCH` runs in
@@ -2543,10 +2543,11 @@ export class Tasks<
     runId: string,
     options: {
       keep?: number;
-      spare?: (run: {
-        runId: string;
-        metadata?: Record<string, TaskJson>;
-      }) => boolean;
+      /**
+       * Runs whose metadata has this key are spared: left where they
+       * are, and not counted in a batch.
+       */
+      spareMetadataKey?: string;
     } = {}
   ): { deleted: number; read: number } {
     const none = { deleted: 0, read: 0 };
@@ -2573,16 +2574,18 @@ export class Tasks<
     // about the runs there now.
     const from = marked !== undefined && marked > through ? undefined : marked;
     if (from !== undefined && from >= through) return none;
-    const behind = this.#store.sql<{
-      run_id: string;
-      metadata: string | null;
-      seq: number;
-    }>`
-      SELECT run_id, metadata, seq FROM ${this.#tables.runs}
+    // A spared run is passed over in the statement, so a lane with many
+    // of them still gets a full batch of the others. A key that is there
+    // with a JSON null counts as there.
+    const spared = options.spareMetadataKey ?? null;
+    const behind = this.#store.sql<{ run_id: string; seq: number }>`
+      SELECT run_id, seq FROM ${this.#tables.runs}
       WHERE lane = ${row.lane} AND seq <= ${through}
         AND seq > ${from ?? Number.MIN_SAFE_INTEGER}
         AND definition = ${row.definition}
         AND status IN ('completed', 'error', 'aborted', 'skipped')
+        AND (${spared} IS NULL OR metadata IS NULL
+          OR json_type(metadata, '$.' || ${spared}) IS NULL)
       ORDER BY seq LIMIT ${TRIM_BATCH}
     `;
     // A full batch leaves the rest for the next call.
@@ -2593,13 +2596,6 @@ export class Tasks<
     );
     let deleted = 0;
     for (const old of behind) {
-      const spared = options.spare?.({
-        runId: old.run_id,
-        ...(old.metadata !== null && {
-          metadata: JSON.parse(old.metadata) as Record<string, TaskJson>
-        })
-      });
-      if (spared) continue;
       this.#store.deleteRun(old.run_id);
       this.#emit("task:deleted", {
         runId: old.run_id,

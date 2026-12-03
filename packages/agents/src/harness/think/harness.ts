@@ -5972,7 +5972,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       record.definition === OPERATION_DEFINITION
         ? {
             keep: SETTLED_OPERATIONS_KEPT,
-            spare: (old) => old.metadata?.agentTool !== undefined
+            spareMetadataKey: "agentTool"
           }
         : {}
     );
