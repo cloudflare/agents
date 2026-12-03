@@ -1,0 +1,107 @@
+import { readUIMessageStream, type UIMessage, type UIMessageChunk } from "ai";
+import { describe, expect, it } from "vitest";
+import { joinedDeltas } from "../joined-deltas";
+
+async function built(chunks: readonly UIMessageChunk[]): Promise<UIMessage> {
+  let last: UIMessage | undefined;
+  for await (const snapshot of readUIMessageStream({
+    stream: new ReadableStream<UIMessageChunk>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      }
+    })
+  })) {
+    last = snapshot;
+  }
+  if (!last) throw new Error("no message");
+  return last;
+}
+
+const text = (id: string, delta: string, extra: object = {}) =>
+  ({ type: "text-delta", id, delta, ...extra }) as UIMessageChunk;
+const reasoning = (id: string, delta: string) =>
+  ({ type: "reasoning-delta", id, delta }) as UIMessageChunk;
+
+describe("joinedDeltas", () => {
+  it("joins a run of one part's deltas into one, and builds the same message", async () => {
+    const chunks = [
+      { type: "start", messageId: "a1" },
+      { type: "text-start", id: "t1" },
+      text("t1", "one "),
+      text("t1", "two "),
+      text("t1", "three"),
+      { type: "text-end", id: "t1" },
+      { type: "finish" }
+    ] as UIMessageChunk[];
+    const joined = joinedDeltas(chunks);
+    expect(joined.map((chunk) => chunk.type)).toEqual([
+      "start",
+      "text-start",
+      "text-delta",
+      "text-end",
+      "finish"
+    ]);
+    expect(joined[2]).toEqual(text("t1", "one two three"));
+    expect(await built(joined)).toEqual(await built(chunks));
+  });
+
+  it("does not join a delta that carries provider metadata, and keeps the order around it", async () => {
+    const marked = text("t1", "three ", { providerMetadata: { p: { m: 1 } } });
+    const chunks = [
+      { type: "start", messageId: "a1" },
+      { type: "text-start", id: "t1" },
+      text("t1", "one "),
+      text("t1", "two "),
+      marked,
+      text("t1", "four "),
+      text("t1", "five"),
+      { type: "text-end", id: "t1" },
+      { type: "finish" }
+    ] as UIMessageChunk[];
+    const joined = joinedDeltas(chunks);
+    expect(joined.slice(2, 5)).toEqual([
+      text("t1", "one two "),
+      marked,
+      text("t1", "four five")
+    ]);
+    expect(await built(joined)).toEqual(await built(chunks));
+  });
+
+  it("ends a run when the part or the kind of delta changes", async () => {
+    const chunks = [
+      { type: "start", messageId: "a1" },
+      { type: "reasoning-start", id: "r1" },
+      reasoning("r1", "a"),
+      reasoning("r1", "b"),
+      { type: "text-start", id: "t1" },
+      { type: "text-start", id: "t2" },
+      text("t1", "c"),
+      text("t1", "d"),
+      text("t2", "e"),
+      reasoning("r1", "f"),
+      text("t2", "g"),
+      { type: "reasoning-end", id: "r1" },
+      { type: "text-end", id: "t1" },
+      { type: "text-end", id: "t2" },
+      { type: "finish" }
+    ] as UIMessageChunk[];
+    const joined = joinedDeltas(chunks);
+    expect(joined.filter((chunk) => chunk.type.endsWith("-delta"))).toEqual([
+      reasoning("r1", "ab"),
+      text("t1", "cd"),
+      text("t2", "e"),
+      reasoning("r1", "f"),
+      text("t2", "g")
+    ]);
+    expect(await built(joined)).toEqual(await built(chunks));
+  });
+
+  it("passes a list with no run through as it is", () => {
+    const chunks = [
+      { type: "start", messageId: "a1" },
+      { type: "finish" }
+    ] as UIMessageChunk[];
+    expect(joinedDeltas(chunks)).toEqual(chunks);
+  });
+});

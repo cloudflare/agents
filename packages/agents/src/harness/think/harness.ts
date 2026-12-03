@@ -46,6 +46,7 @@ import { Tasks } from "../../tasks/tasks";
 // (a partial reply being continued is a prefill, which some providers
 // reject or restart from): the chat module's one message, for every host.
 import { CONTINUE_CHECKPOINT_PROMPT } from "../../chat/continue-checkpoint";
+import { joinedDeltas } from "../../chat/joined-deltas";
 import { classifyProviderError } from "../../chat/provider-errors";
 import { MAX_FRAMEWORK_METADATA_BYTES } from "../../tasks/serialization";
 import { hasTable } from "../../lifecycle/schema";
@@ -1007,7 +1008,9 @@ async function continued(
   for await (const snapshot of readUIMessageStream({
     stream: new ReadableStream<UIMessageChunk>({
       start(controller) {
-        for (const chunk of chunks) controller.enqueue(chunk);
+        // Only the last snapshot is kept, and the reader copies the whole
+        // message for each chunk it reads: a run of deltas goes in as one.
+        for (const chunk of joinedDeltas(chunks)) controller.enqueue(chunk);
         controller.close();
       }
     }),

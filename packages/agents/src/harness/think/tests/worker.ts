@@ -1191,6 +1191,22 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         });
       } else if (text === "slow then multiply") {
         return this.#slow(3);
+      } else if (text.startsWith("many ")) {
+        // A reply of that many text deltas.
+        parts = [
+          { type: "stream-start", warnings: [] },
+          { type: "text-start", id: "t" },
+          ...Array.from(
+            { length: Number(text.slice(5)) },
+            (_unused, i): StreamPart => ({
+              type: "text-delta",
+              id: "t",
+              delta: `w${i} `
+            })
+          ),
+          { type: "text-end", id: "t" },
+          finish("stop")
+        ];
       } else if (text === "slow") {
         return this.#slow(12);
       } else if (text === "pulled") {
