@@ -653,3 +653,51 @@ export function migrateReleasedRequestContext(storage: {
   }
   removeReleaseTable(storage, RELEASED_REQUEST_CONTEXT);
 }
+
+/**
+ * @internal The step of the upgrade from ai-chat 0.12 that removes that
+ * release's agent-tool run tables once they hold no row. Their runs are
+ * carried by {@link ReleasedRows.carryForwardAgentToolChildRuns}, which
+ * waits for Tasks and for a turn that is itself still to be carried, so it
+ * cannot run here: it empties the tables, and this step removes them at
+ * the first start that finds them empty (this one, for an object that ran
+ * no agent tool).
+ */
+export function removeEmptiedAgentToolTables(storage: {
+  readonly sql: SqlStorage;
+  readonly kv: SyncKvStorage;
+}): void {
+  // Milestones first: they name runs.
+  for (const table of [
+    RELEASED_AI_CHAT_AGENT_TOOL_TABLES.milestones,
+    RELEASED_AI_CHAT_AGENT_TOOL_TABLES.runs
+  ]) {
+    if (releasedRowsIn(storage.sql, table) === 0) {
+      removeReleaseTable(storage, table);
+    }
+  }
+}
+
+/** How many rows a release's table holds; undefined when it is not there. */
+function releasedRowsIn(sql: SqlStorage, table: string): number | undefined {
+  try {
+    return sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`).one()
+      .n;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * @internal Whether a table of ai-chat 0.12 still holds a row after this
+ * start's migration: a carry that is not finished (an agent-tool run whose
+ * turn is still to be carried, a request context too large to store). The
+ * release's key then stays, and the next start migrates again.
+ */
+export function releasedChatRowsLeft(sql: SqlStorage): boolean {
+  return [
+    RELEASED_REQUEST_CONTEXT,
+    RELEASED_AI_CHAT_AGENT_TOOL_TABLES.runs,
+    RELEASED_AI_CHAT_AGENT_TOOL_TABLES.milestones
+  ].some((table) => (releasedRowsIn(sql, table) ?? 0) > 0);
+}

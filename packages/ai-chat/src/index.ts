@@ -27,6 +27,8 @@ import {
 import { TurnHost } from "./turn-host";
 import {
   migrateReleasedRequestContext,
+  releasedChatRowsLeft,
+  removeEmptiedAgentToolTables,
   ReleasedRows,
   type ChatRecoveryContinueData,
   type ChatRecoveryRetryData
@@ -431,7 +433,11 @@ export class AIChatAgent<
 
   /** @internal ai-chat 0.12's own tables, moved in the one migration. */
   protected override _releaseMigrationSteps() {
-    return [...super._releaseMigrationSteps(), migrateReleasedRequestContext];
+    return [
+      ...super._releaseMigrationSteps(),
+      migrateReleasedRequestContext,
+      removeEmptiedAgentToolTables
+    ];
   }
 
   /** The chat module's stored request context: the tools and body of the last request. */
@@ -757,6 +763,14 @@ export class AIChatAgent<
         // Rows an earlier release left, carried forward once, before any
         // turn runs: the request context, and (turn-task's step) a turn
         // that release left cut off.
+        // What the one migration could not move yet (a root ran it in the
+        // Agent's constructor): the release's key stays for the next start.
+        if (
+          this._releaseRanSince &&
+          releasedChatRowsLeft(this.ctx.storage.sql)
+        ) {
+          this._releaseCarryNotDone();
+        }
         this._released.upgrade();
 
         // A reply stream a release left: its legacy tables imported, and a
