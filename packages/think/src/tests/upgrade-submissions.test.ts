@@ -522,6 +522,7 @@ describe("Think upgraded over the submissions a release kept", () => {
           responsesForTest(): Promise<string[]>;
           recoveriesForTest(): Promise<unknown[]>;
           submitAndWaitForTest(text: string): Promise<string>;
+          answerKeptForTest(id: string): Promise<unknown>;
         };
       };
       await (await agent()).leaveReleasedSubmissionsForTest(as).catch(() => {});
@@ -539,6 +540,11 @@ describe("Think upgraded over the submissions a release kept", () => {
       expect(await (await agent()).inspectForTest("s-running")).toMatchObject({
         status: "completed",
         idempotencyKey: "order-3"
+      });
+      // The structured answer the release kept with its row goes with the
+      // submission.
+      expect(await (await agent()).answerKeptForTest("s-running")).toEqual({
+        draft: "the release's answer"
       });
       const transcript = await (await agent()).transcriptForTest();
       const asked = transcript.indexOf("user: a running question");

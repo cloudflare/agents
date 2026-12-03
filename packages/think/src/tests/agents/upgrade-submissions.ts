@@ -167,6 +167,8 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       settled: boolean;
       resultStatus: string | null;
       messageId: string | null;
+      /** The structured answer the release kept with the row. */
+      output?: string;
     }) =>
       sql.exec(
         // Over a row a start kept: the `again` seed puts the release's
@@ -176,7 +178,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
            messages_json, metadata_json, error_message, created_at,
            messages_applied_at, started_at, completed_at, result_status,
            output_json, message_id
-         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         row.id,
         row.key,
         // The release's own recovery renames a running submission's turn.
@@ -193,6 +195,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         row.applied ? now - row.ago + 5 : null,
         row.settled ? now - row.ago + 50 : null,
         row.resultStatus,
+        row.output ?? null,
         row.messageId
       );
     // The completed one's question and reply are in the transcript.
@@ -308,7 +311,12 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         applied: as !== "not-applied",
         settled: false,
         resultStatus: null,
-        messageId: null
+        messageId: null,
+        // `finished`: its turn had ended with a structured answer, which
+        // the release wrote to the row before the submission's end.
+        ...((as === "task-finished" || as === "legacy-fiber-finished") && {
+          output: JSON.stringify({ draft: "the release's answer" })
+        })
       });
     }
     // What the turn stashed, in the release's envelope (the plain
@@ -437,6 +445,14 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
 
   async inspectForTest(id: string) {
     return this.inspectSubmission(id);
+  }
+
+  /** The structured answer kept with a submission's run, if any. */
+  answerKeptForTest(id: string): unknown {
+    const progress = this.tasks.peek(id)?.metadata?.__cf_progress as
+      | { output?: unknown }
+      | undefined;
+    return progress?.output ?? null;
   }
 
   async submitAgainForTest(idempotencyKey: string) {
