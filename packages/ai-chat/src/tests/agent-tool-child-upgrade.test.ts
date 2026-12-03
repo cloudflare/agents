@@ -10,7 +10,7 @@ import type { ChatRecoveryTestAgent } from "./worker";
  * drops the tables, turns it into `it`.
  */
 describe("agent-tool child rows a released version left", () => {
-  it("inspect as they did, and the released tables are gone", async () => {
+  it("inspect as they did, and the released table stays, emptied", async () => {
     const agent = await getAgentByName(
       env.ChatRecoveryTestAgent as unknown as DurableObjectNamespace<ChatRecoveryTestAgent>,
       `child-upgrade-${crypto.randomUUID()}`
@@ -30,7 +30,8 @@ describe("agent-tool child rows a released version left", () => {
         }),
         "released-stopped": expect.objectContaining({ status: "aborted" })
       },
-      tablesLeft: []
+      // The table stays, emptied: the release reads it after a rollback.
+      tablesLeft: expect.arrayContaining(["cf_ai_chat_agent_tool_runs"])
     });
   });
 
@@ -44,7 +45,7 @@ describe("agent-tool child rows a released version left", () => {
     expect(result.beforeItsTurn).toBe("running");
     expect(result.status).toBe("completed");
     expect(result.summary).toBeTruthy();
-    expect(result.tablesLeft).toEqual([]);
+    expect(result.tablesLeft).toEqual(["cf_ai_chat_agent_tool_runs"]);
     // Its reply's stream is kept for the parent, as any agent-tool run's.
     expect(result.chunks).toBeGreaterThan(0);
   });
@@ -56,6 +57,6 @@ describe("agent-tool child rows a released version left", () => {
     );
     const result = await agent.inFlightAgentToolRunAcrossUpgradeForTest(true);
     expect(result.status).toBe("error");
-    expect(result.tablesLeft).toEqual([]);
+    expect(result.tablesLeft).toEqual(["cf_ai_chat_agent_tool_runs"]);
   });
 });

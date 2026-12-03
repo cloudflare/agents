@@ -470,12 +470,7 @@ export async function carryForwardAgentToolRuns(
    * carried: its run stays in the table until that step keys it under the
    * run's id (and calls this again).
    */
-  pendingTurn: (requestId: string) => boolean = () => false,
-  /**
-   * Not read: the tables are never dropped, in a root or a facet. The rows
-   * are deleted and the empty tables stay, which the next start skips.
-   */
-  _mayDrop?: () => boolean
+  pendingTurn: (requestId: string) => boolean = () => false
 ): Promise<void> {
   const exists = (name: string) =>
     sql

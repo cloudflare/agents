@@ -8297,8 +8297,7 @@ export class Think<
       // A run whose turn the release kept as a fiber waits for that fiber's
       // recovery, which carries the turn on as the run's and comes here
       // again.
-      (requestId) => this.#releasedFiberTurnWaits(requestId),
-      () => this.parentPath.length === 0
+      (requestId) => this.#releasedFiberTurnWaits(requestId)
     );
   }
 
