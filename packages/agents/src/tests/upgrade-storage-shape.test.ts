@@ -39,14 +39,19 @@ describe("Agent upgraded over a release's storage", () => {
     await (await agent(upgraded)).endIsolateForTest().catch(() => {});
     // Read once the work the upgrade continues has stopped making tables
     // and keys: the list is then the same on a slow machine.
-    const { shape: migrated } = await settledShape(async () =>
-      (await agent(upgraded)).storageShapeForTest()
+    const { shape: migrated } = await settledShape(
+      async () => (await agent(upgraded)).storageShapeForTest(),
+      { busy: async () => (await agent(upgraded)).workIsWaitingForTest() }
     );
     const bornHere = await (
       await agent(`shape-born-here-${crypto.randomUUID()}`)
     ).storageShapeForTest();
 
     // The work list. A migration unit deletes the lines it makes true.
+    // Two lines are this dump's, not the migration's: the parent's alarm
+    // (its housekeeping job; an object born here with no work has none)
+    // and the facet-drive key for the dump's child, which this test's
+    // worker does not have.
     expect(shapeDifferences(migrated, bornHere)).toEqual([
       "table cf_agent_tool_runs: only in the upgraded object",
       "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
@@ -57,5 +62,5 @@ describe("Agent upgraded over a release's storage", () => {
       "KV key cf_agents:tasks_carried_at: only in the upgraded object",
       "alarm: set in the upgraded object, none born here"
     ]);
-  });
+  }, 40_000);
 });

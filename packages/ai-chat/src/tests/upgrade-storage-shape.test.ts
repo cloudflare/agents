@@ -42,8 +42,9 @@ describe("AIChatAgent upgraded over a release's storage", () => {
     await (await agent(upgraded)).endIsolateForTest().catch(() => {});
     // Read once the work the upgrade continues has stopped making tables
     // and keys: the list is then the same on a slow machine.
-    const { shape: migrated } = await settledShape(async () =>
-      (await agent(upgraded)).storageShapeForTest()
+    const { shape: migrated } = await settledShape(
+      async () => (await agent(upgraded)).storageShapeForTest(),
+      { busy: async () => (await agent(upgraded)).workIsWaitingForTest() }
     );
     const bornHere = await (
       await agent(`shape-born-here-${crypto.randomUUID()}`)
@@ -64,5 +65,5 @@ describe("AIChatAgent upgraded over a release's storage", () => {
       "KV key cf:chat-recovery:progress: only in the upgraded object",
       "KV key cf_agents:tasks_carried_at: only in the upgraded object"
     ]);
-  });
+  }, 40_000);
 });
