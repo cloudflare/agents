@@ -2,7 +2,8 @@
 // replays it to a tab that connects afterwards, for
 // `everystate conform -trace <run>.jsonl -config ChildEvents.cfg ChildEvents.tla`.
 // Copy to packages/think/src/tests/ and run it with that directory's config:
-// it fails on purpose and prints the run as its 'Received' value (JSON Lines).
+// it fails on purpose and prints the run as its 'Received' value (the JSON
+// Lines text as one JSON string).
 // A place the tab was sent live and the replay also holds is a "chunk"; one
 // only sent live is a "progress" frame; one only in the replay is a "note".
 import { env } from "cloudflare:test";
@@ -62,6 +63,6 @@ describe("ChildEvents: a recorded run", () => {
         state: { phase: "replayed", replayNums: replayed, liveNums }
       })
     );
-    expect(lines.join("\n")).toBe("show");
+    expect(JSON.stringify(lines.join("\n"))).toBe("show");
   });
 });

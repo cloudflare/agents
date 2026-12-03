@@ -50,12 +50,26 @@ const models = {
     }
   },
   ChildEvents: {
-    rules: ["EveryStoredChunkShownOnce"],
-    real: [{ cfg: "ChildEvents.cfg", breaks: [] }],
-    variants: { GNumberByPlace: "EveryStoredChunkShownOnce" },
-    base: "ChildEvents.cfg",
-    // recorders/ChildEvents.recorder.test.ts
-    traces: { "progress-before-text": { "ChildEvents.cfg": 0 } }
+    rules: ["EveryStoredChunkShownOnce", "ChunksInOrder"],
+    real: [
+      // The code on main today: a socket accepted after a parent reset is
+      // sent live frames before its replay (open; measured on a deployment).
+      {
+        cfg: "ChildEvents.cfg",
+        breaks: ["ChunksInOrder"],
+        finding: "chunks out of order after a parent reset"
+      },
+      // With a socket's events held until its replay is out.
+      { cfg: "ChildEventsFixed.cfg", breaks: [] }
+    ],
+    variants: {
+      GNumberByPlace: "EveryStoredChunkShownOnce",
+      GHoldUntilReplay: "ChunksInOrder"
+    },
+    base: "ChildEventsFixed.cfg",
+    // recorders/ChildEvents.recorder.test.ts; the run has nine frames, so it
+    // is checked against a configuration with room for them.
+    traces: { "progress-before-text": { "ChildEventsTrace.cfg": 0 } }
   },
   RecoveryIncident: {
     rules: [
