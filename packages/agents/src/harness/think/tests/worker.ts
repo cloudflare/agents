@@ -1227,6 +1227,23 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             });
           }
         });
+      } else if (text === "fail late") {
+        // The provider's stream breaks after it gave some of the reply.
+        let sent = 0;
+        return new ReadableStream<StreamPart>({
+          pull(controller) {
+            sent++;
+            if (sent === 1) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+            } else if (sent === 2) {
+              controller.enqueue({ type: "text-start", id: "t" });
+            } else if (sent < 6) {
+              controller.enqueue({ type: "text-delta", id: "t", delta: "x" });
+            } else {
+              controller.error(new Error("model broke mid-stream"));
+            }
+          }
+        });
       } else if (text === "fail") {
         parts = [
           { type: "stream-start", warnings: [] },
@@ -1725,6 +1742,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   spans(): string {
     return JSON.stringify(
       this.#tracer.spans.map((span) => ({
+        name: span.name,
         operation: span.attributes["gen_ai.operation.name"],
         // The operation of the span it is under, if any.
         parent: span.parent?.attributes["gen_ai.operation.name"],

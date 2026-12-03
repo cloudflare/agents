@@ -3076,6 +3076,7 @@ describe("ThinkHarness sessions", () => {
 });
 
 type TracedSpan = {
+  name?: string;
   operation?: string;
   parent?: string;
   failed?: boolean;
@@ -3182,9 +3183,122 @@ describe("ThinkHarness: tracing", () => {
     ).toEqual([false, true]);
   });
 
+  for (const approved of [true, false]) {
+    it(`traces a tool that needs approval in the turn that asks and in the one that is ${approved ? "approved" : "refused"}`, async () => {
+      const stub = fresh();
+      await stub.prompt("approve");
+      const [call] = await stub.lastToolCalls();
+      const receipt = await stub.answer({
+        type: "approval",
+        approvalId: call?.approvalId ?? "",
+        approved
+      });
+      await stub.wait(receipt.operationId);
+      const spans = (JSON.parse(await stub.spans()) as TracedSpan[])
+        .filter((span) => span.operation !== "chat")
+        .map((span) => [
+          span.name,
+          span.parent,
+          span.attributes["cloudflare.agents.tool.approval.state"]
+        ]);
+      // Each turn is one operation; in each, the tool's span is under it
+      // and what became of its approval is under the tool's span. The
+      // approved call's span is the run itself.
+      expect(spans).toEqual([
+        ["invoke_agent TestAgent", undefined, undefined],
+        ["execute_tool dangerous", "invoke_agent", undefined],
+        ["tool_approval dangerous", "execute_tool", "requested"],
+        ["invoke_agent TestAgent", undefined, undefined],
+        ["execute_tool dangerous", "invoke_agent", undefined],
+        [
+          "tool_approval dangerous",
+          "execute_tool",
+          approved ? "approved" : "denied"
+        ]
+      ]);
+    });
+  }
+
+  it("does not trace a refusal again when the reply is continued later", async () => {
+    const stub = fresh();
+    await stub.prompt("approve");
+    const [call] = await stub.lastToolCalls();
+    const refused = await stub.answer({
+      type: "approval",
+      approvalId: call?.approvalId ?? "",
+      approved: false
+    });
+    await stub.wait(refused.operationId);
+    const later = await stub.continueLast();
+    await stub.wait(later.operationId);
+    const refusals = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+      (span) =>
+        span.attributes["cloudflare.agents.tool.approval.state"] === "denied"
+    );
+    // Once: in the turn the answer started.
+    expect(refusals).toHaveLength(1);
+  });
+
+  it("traces a refusal saved without a turn in the turn that continues it", async () => {
+    const stub = fresh();
+    await stub.prompt("approve");
+    const [call] = await stub.lastToolCalls();
+    const refusals = async () =>
+      (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+        (span) =>
+          span.attributes["cloudflare.agents.tool.approval.state"] === "denied"
+      ).length;
+    // The answer is stored and no turn runs.
+    const saved = await stub.answerAsClient(
+      { type: "approval", approvalId: call?.approvalId ?? "", approved: false },
+      false
+    );
+    await stub.wait(saved.operationId);
+    expect(await refusals()).toBe(0);
+    // The turn that tells the model of it.
+    const told = await stub.continueLast();
+    await stub.wait(told.operationId);
+    expect(await refusals()).toBe(1);
+    const later = await stub.continueLast();
+    await stub.wait(later.operationId);
+    expect(await refusals()).toBe(1);
+  });
+
+  it("traces the approval of a call a hook then answers for", async () => {
+    const stub = fresh();
+    await stub.prompt("approve");
+    const [call] = await stub.lastToolCalls();
+    // `beforeToolCall` blocks the tool: it does not run.
+    await stub.setBlock("dangerous");
+    const receipt = await stub.answer({
+      type: "approval",
+      approvalId: call?.approvalId ?? "",
+      approved: true
+    });
+    await stub.wait(receipt.operationId);
+    expect(await stub.dangerousRuns()).toBe(0);
+    const states = (JSON.parse(await stub.spans()) as TracedSpan[]).flatMap(
+      (span) => {
+        const state = span.attributes["cloudflare.agents.tool.approval.state"];
+        return state === undefined ? [] : [state];
+      }
+    );
+    expect(states).toEqual(["requested", "approved"]);
+  });
+
   it("ends the turn's span as failed when its model call fails", async () => {
     const stub = fresh();
     await stub.prompt("fail");
+    const [turn] = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+      (span) => span.operation === "invoke_agent"
+    );
+    expect(turn.failed).toBe(true);
+    expect(turn.attributes["error.type"]).toEqual(expect.any(String));
+  });
+
+  it("ends the turn's span as failed when the model's stream breaks part way", async () => {
+    const stub = fresh();
+    await stub.prompt("fail late");
     const [turn] = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
       (span) => span.operation === "invoke_agent"
     );

@@ -24,6 +24,7 @@ import type { ModelInfo } from "./extract";
 import { wrapModel } from "./model";
 import { finishWhenStreamCompletes } from "./streams";
 import {
+  recordApprovalSegment,
   recordDeniedApprovalResponses,
   wrapToolApprovalPolicy,
   wrapTools
@@ -86,6 +87,8 @@ export function createAISDKWrapper<T extends Record<string, unknown>>(
 
 /** One operation span over model calls its host makes one at a time. */
 export type AISDKOperationTrace = {
+  /** Whether anything is listening: a host can skip work only a span needs. */
+  readonly traced: boolean;
   /** Run `work` with the operation span active: what it traces is a child. */
   run<R>(work: () => R): R;
   /** `model` with each call traced as a `chat` span. */
@@ -95,8 +98,17 @@ export type AISDKOperationTrace = {
    * request settings): for a span opened before they were known.
    */
   describe(params: AISDKCallParams): void;
-  /** Record a tool's approval that was refused, under the span. */
-  denied(messages: unknown): void;
+  /**
+   * Record what became of a tool call that waits on an approval and did
+   * not run here: asked for, refused, or approved and answered by a hook.
+   * An `execute_tool` span with a `tool_approval` under it, as the wrapped
+   * call writes.
+   */
+  approval(
+    toolName: string,
+    toolCallId: string,
+    state: "requested" | "denied" | "approved"
+  ): void;
   /** End the span with the operation's totals: the AI SDK's result shape. */
   finish(result?: unknown): void;
   /**
@@ -130,10 +142,11 @@ export function openAISDKOperation(
       if (!operationSpan.isTraced) {
         operationSpan.finish();
         return {
+          traced: false,
           run: (work) => work(),
           model: (model) => model,
           describe() {},
-          denied() {},
+          approval() {},
           finish() {},
           fail() {}
         };
@@ -152,6 +165,7 @@ export function openAISDKOperation(
       // traced under it.
       const active = AsyncLocalStorage.snapshot();
       return {
+        traced: true,
         run: (work) => active(work),
         model: <M>(model: M): M =>
           // SAFETY: `wrapModel` returns the model it was given, wrapped.
@@ -173,11 +187,13 @@ export function openAISDKOperation(
               instrumentation.options
             ).attributes
           ),
-        denied: (messages) =>
+        approval: (toolName, toolCallId, state) =>
           active(() =>
-            recordDeniedApprovalResponses(
+            recordApprovalSegment(
               instrumentation.tracer,
-              messages,
+              toolName,
+              toolCallId,
+              state,
               context
             )
           ),
