@@ -100,13 +100,14 @@ export type AISDKOperationTrace = {
   describe(params: AISDKCallParams): void;
   /**
    * Record what became of a tool call that waits on an approval and did
-   * not run here: asked for, or refused. An `execute_tool` span with a
-   * `tool_approval` under it, as the wrapped call writes.
+   * not run here: asked for, refused, or approved and answered by a hook.
+   * An `execute_tool` span with a `tool_approval` under it, as the wrapped
+   * call writes.
    */
   approval(
     toolName: string,
     toolCallId: string,
-    state: "requested" | "denied"
+    state: "requested" | "denied" | "approved"
   ): void;
   /** End the span with the operation's totals: the AI SDK's result shape. */
   finish(result?: unknown): void;

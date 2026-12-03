@@ -3961,7 +3961,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const messageId = continuing?.id ?? crypto.randomUUID();
     // A call a person refused is traced as a wrapped call traces it: the
     // tool's span with the refusal under it, in the turn that learns of it.
-    for (const part of continuing?.parts ?? []) {
+    // Only in the turn an answer started: a refusal an earlier turn
+    // learned of is not traced again when the reply is continued later.
+    const answered = turn.placed.trigger === "tool-answer";
+    for (const part of answered && continuing ? lastStep(continuing) : []) {
       if (
         isToolCallPart(part) &&
         ((part.state === "approval-responded" && !part.approval.approved) ||
@@ -4740,7 +4743,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // Traced natively, as one multi-step call is: ONE operation span for
     // the attempt; each model call is a `chat` span under it, and so is
     // each tool run. It is described from the attempt's first model call.
-    const trace = this.#traceOf(turn);
+    // What `beforeTurn` set for telemetry names the span when the model
+    // call is the attempt's first use of it (the usual case).
+    const trace = this.#traceOf(turn, telemetry);
     if (!turn.live.described) {
       turn.live.described = true;
       // SAFETY: the call's arguments, as the span is described from.
@@ -5428,6 +5433,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 attempt,
                 ...around
               });
+              // A hook that answers for a call a person approved: the
+              // tool does not run, and its approval is still traced.
+              if (
+                (decision?.action === "block" ||
+                  decision?.action === "substitute") &&
+                part.state === "approval-responded" &&
+                part.approval.approved
+              ) {
+                this.#traceOf(turn).approval(toolName, toolCallId, "approved");
+              }
               if (decision?.action === "block") {
                 return {
                   ...keptInput(input, part.input),
@@ -6313,9 +6328,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * continuation starts with) is under it too. Named for the agent; its
    * model and request are written at the first model call.
    */
-  #traceOf(turn: TurnContext): AISDKOperationTrace {
+  #traceOf(
+    turn: TurnContext,
+    /** The telemetry settings of the model call that opens it, if one does. */
+    given?: Record<string, unknown>
+  ): AISDKOperationTrace {
     if (turn.live.trace) return turn.live.trace;
-    const { tracing, telemetry } = this.#telemetryOf(turn, undefined);
+    const { tracing, telemetry: own } = this.#telemetryOf(turn, undefined);
+    const telemetry = given ?? own;
     const trace = openAISDKOperation(
       { wrapLanguageModel },
       {

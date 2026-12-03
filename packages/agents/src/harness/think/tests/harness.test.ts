@@ -3219,9 +3219,61 @@ describe("ThinkHarness: tracing", () => {
     });
   }
 
+  it("does not trace a refusal again when the reply is continued later", async () => {
+    const stub = fresh();
+    await stub.prompt("approve");
+    const [call] = await stub.lastToolCalls();
+    const refused = await stub.answer({
+      type: "approval",
+      approvalId: call?.approvalId ?? "",
+      approved: false
+    });
+    await stub.wait(refused.operationId);
+    const later = await stub.continueLast();
+    await stub.wait(later.operationId);
+    const refusals = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+      (span) =>
+        span.attributes["cloudflare.agents.tool.approval.state"] === "denied"
+    );
+    // Once: in the turn the answer started.
+    expect(refusals).toHaveLength(1);
+  });
+
+  it("traces the approval of a call a hook then answers for", async () => {
+    const stub = fresh();
+    await stub.prompt("approve");
+    const [call] = await stub.lastToolCalls();
+    // `beforeToolCall` blocks the tool: it does not run.
+    await stub.setBlock("dangerous");
+    const receipt = await stub.answer({
+      type: "approval",
+      approvalId: call?.approvalId ?? "",
+      approved: true
+    });
+    await stub.wait(receipt.operationId);
+    expect(await stub.dangerousRuns()).toBe(0);
+    const states = (JSON.parse(await stub.spans()) as TracedSpan[]).flatMap(
+      (span) => {
+        const state = span.attributes["cloudflare.agents.tool.approval.state"];
+        return state === undefined ? [] : [state];
+      }
+    );
+    expect(states).toEqual(["requested", "approved"]);
+  });
+
   it("ends the turn's span as failed when its model call fails", async () => {
     const stub = fresh();
     await stub.prompt("fail");
+    const [turn] = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+      (span) => span.operation === "invoke_agent"
+    );
+    expect(turn.failed).toBe(true);
+    expect(turn.attributes["error.type"]).toEqual(expect.any(String));
+  });
+
+  it("ends the turn's span as failed when the model's stream breaks part way", async () => {
+    const stub = fresh();
+    await stub.prompt("fail late");
     const [turn] = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
       (span) => span.operation === "invoke_agent"
     );
