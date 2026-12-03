@@ -27,21 +27,23 @@ describe("legacy chat stream import", () => {
       ]);
     });
   });
-  it("moves the progress marker's durable part into Streams' counters, once", async () => {
-    const stub = env.StreamBenchObject.getByName(crypto.randomUUID());
-    await runInDurableObject(stub, async (instance: StreamBenchObject) => {
-      const root = await instance.probeLegacyProgressImport(false);
-      expect(root).toEqual({ marker: 7, tables: [], rowsLeft: 0 });
-    });
-    const facetStub = env.StreamBenchObject.getByName(crypto.randomUUID());
-    await runInDurableObject(facetStub, async (instance: StreamBenchObject) => {
-      const facet = await instance.probeLegacyProgressImport(true);
-      expect(facet).toEqual({
-        marker: 7,
-        tables: ["cf_agents_chat_progress"],
-        rowsLeft: 0
+  it("counts the progress marker's durable part into Streams' counters once, and leaves the table and its row", async () => {
+    for (const facet of [false, true]) {
+      const stub = env.StreamBenchObject.getByName(crypto.randomUUID());
+      await runInDurableObject(stub, async (instance: StreamBenchObject) => {
+        expect(await instance.probeLegacyProgressImport(facet)).toEqual({
+          marker: 7,
+          tables: ["cf_agents_chat_progress"],
+          rowsLeft: 1,
+          // What agents 0.34 reads back after a rollback, with its own
+          // statement: its row as it left it.
+          release: { retired: 5, legacy: 2 },
+          // And what it retires after a rollback is counted at the next
+          // start here, once.
+          afterRollback: 10
+        });
       });
-    });
+    }
   });
 
   it("makes no counters table until something is counted", async () => {

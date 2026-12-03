@@ -152,33 +152,39 @@ export const CHAT_RETIRED_COUNTER = "chat_retired";
 export const CHAT_LEGACY_COUNTER = "chat_legacy";
 
 /**
- * One-time move of the recovery progress marker's durable part from the
- * host-made `cf_agents_chat_progress` table into the Streams capability's
- * counters, then the table goes (emptied in a facet, as above). Probed with
- * a `LIMIT 0` read, so a start with no table reads nothing.
+ * @internal The Streams counter holding how much of the earlier release's
+ * retired total has been counted here.
+ */
+export const CHAT_RETIRED_CARRIED_COUNTER = "chat_retired_carried";
+
+/**
+ * Carry the recovery progress marker's durable part from the table an
+ * earlier release kept (`cf_agents_chat_progress`) into the Streams
+ * capability's counters. The table and its row stay: that release reads
+ * them again after a rollback. What was counted is remembered, so a later
+ * start counts only what that release added since (after a rollback), and
+ * nothing when it added nothing. One read, which fails when there is no
+ * table.
  */
 export function importLegacyChatProgress(
   sql: SqlTaggedTemplate,
-  ops: StreamsSyncInternal,
-  isFacet: () => boolean
+  ops: StreamsSyncInternal
 ): void {
-  if (!exists(() => sql`SELECT 1 FROM cf_agents_chat_progress LIMIT 0`)) {
-    return;
+  let row: { retired: number; legacy: number } | undefined;
+  try {
+    [row] = sql<{ retired: number; legacy: number }>`
+      SELECT retired, legacy FROM cf_agents_chat_progress WHERE key = 'chat'
+    `;
+  } catch {
+    return; // No table: nothing kept by an earlier release.
   }
-  const [row] = sql<{ retired: number; legacy: number }>`
-    SELECT retired, legacy FROM cf_agents_chat_progress WHERE key = 'chat'
-  `;
-  if (!row) {
-    if (!isFacet()) sql`DROP TABLE cf_agents_chat_progress`;
-    return;
+  if (!row) return;
+  const carried = ops.counter(CHAT_RETIRED_CARRIED_COUNTER);
+  if (row.retired > carried) {
+    ops.addToCounter(CHAT_RETIRED_COUNTER, row.retired - carried);
+    ops.setCounter(CHAT_RETIRED_CARRIED_COUNTER, row.retired);
   }
-  if (row.retired > 0) ops.addToCounter(CHAT_RETIRED_COUNTER, row.retired);
-  if (row.legacy > 0) {
-    ops.setCounter(
-      CHAT_LEGACY_COUNTER,
-      Math.max(row.legacy, ops.counter(CHAT_LEGACY_COUNTER))
-    );
+  if (row.legacy > 0 && row.legacy > ops.counter(CHAT_LEGACY_COUNTER)) {
+    ops.setCounter(CHAT_LEGACY_COUNTER, row.legacy);
   }
-  if (isFacet()) sql`DELETE FROM cf_agents_chat_progress`;
-  else sql`DROP TABLE cf_agents_chat_progress`;
 }

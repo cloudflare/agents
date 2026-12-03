@@ -509,9 +509,13 @@ export class StreamBenchObject extends DurableObject<Cloudflare.Env> {
    * Seed the host-made progress table an earlier version kept, start the
    * adapter as a root or a facet would, and report the marker and tables.
    */
-  async probeLegacyProgressImport(
-    facet: boolean
-  ): Promise<{ marker: number; tables: string[]; rowsLeft: number }> {
+  async probeLegacyProgressImport(facet: boolean): Promise<{
+    marker: number;
+    tables: string[];
+    rowsLeft: number;
+    release: { retired: number; legacy: number } | undefined;
+    afterRollback: number;
+  }> {
     await this.lifecycle.start();
     const sql = this.ctx.storage.sql;
     sql.exec(
@@ -531,7 +535,22 @@ export class StreamBenchObject extends DurableObject<Cloudflare.Env> {
       tables.length === 0
         ? 0
         : sql.exec("SELECT 1 FROM cf_agents_chat_progress").toArray().length;
-    return { marker: adapter.progressMarker(), tables, rowsLeft };
+    const marker = adapter.progressMarker();
+    // agents 0.34's own read of its row (resumable-stream.ts).
+    const [release] = sql
+      .exec<{ retired: number; legacy: number }>(
+        "SELECT retired, legacy FROM cf_agents_chat_progress WHERE key = 'chat'"
+      )
+      .toArray();
+    // Its own write when it retires three more segments after a rollback.
+    sql.exec(
+      `INSERT INTO cf_agents_chat_progress (key, retired, legacy)
+       VALUES ('chat', 3, 0)
+       ON CONFLICT(key) DO UPDATE SET retired = retired + excluded.retired`
+    );
+    this.#facetAdapter(facet);
+    const afterRollback = this.#facetAdapter(facet).progressMarker();
+    return { marker, tables, rowsLeft, release, afterRollback };
   }
 
   /** Whether a start with no counting yet made the counters table. */
