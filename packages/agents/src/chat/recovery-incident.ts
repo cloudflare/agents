@@ -872,11 +872,6 @@ export async function evaluateChatRecoveryIncident(
     !awaitingClientInteraction &&
     transientRetries >= config.maxAttempts;
 
-  const debounced =
-    existing != null &&
-    !madeProgress &&
-    now - existing.lastAttemptAt < CHAT_RECOVERY_ALARM_DEBOUNCE_MS;
-
   const attempt = chatRecoveryAttemptNumber(existing, currentProgress, now);
 
   // Consult the caller predicate only when no hard bound has already sealed the
