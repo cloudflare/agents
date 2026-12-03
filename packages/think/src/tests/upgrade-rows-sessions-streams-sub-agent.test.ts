@@ -17,10 +17,10 @@ import releasedThinkStorage from "../../../agents/src/tests/helpers/release-dump
  * the same release rows (a think@0.24.0 object's, with a reply streaming, a
  * compaction and a chunked message), in a sub-agent of an agent born here.
  *
- * A sub-agent's migration never drops, renames or rebuilds a table: it
- * copies what must move and empties the release's tables. So a release row
- * must be held exactly once across every table (a copy left in the table
- * it was copied from is a second copy), where the sub-agent reads it.
+ * However a sub-agent's storage is migrated (how is not settled when this
+ * was written), a release row must be held exactly once across every
+ * table, where the sub-agent reads it: a row copied to another table and
+ * left in the one it came from is a second copy.
  */
 describe(
   "a Think sub-agent upgraded over a release's Sessions and Streams rows",

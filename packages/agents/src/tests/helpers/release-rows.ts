@@ -215,7 +215,7 @@ export function releaseRowsNotKept(
     );
     // Where the class reads it, for "gone" and for what it holds; every
     // instance, for "held twice": a copy left where nobody reads it (a
-    // table the migration copied from and did not empty) is still a copy.
+    // table rows were copied from and not removed) is still a copy.
     const candidates = everywhere
       .filter(([name]) => readFrom(name))
       .flatMap(([, held]) => held);
