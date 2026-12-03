@@ -55,7 +55,8 @@ export function migrateReleaseStorage(
  * fibers at the root and in the sub-agent and the root aborted before the
  * upgrade); with the tables left in place, emptied, it never was.
  */
-const FACET_DROPS_RELEASE_TABLES = false;
+// PROBE HEAD (not for merge): a sub-agent DROPS, later in its start.
+const FACET_DROPS_RELEASE_TABLES = true;
 
 /**
  * Remove a table of the release once a step has moved its rows: dropped,
