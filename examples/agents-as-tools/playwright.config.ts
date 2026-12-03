@@ -72,7 +72,7 @@ export default defineConfig({
   // into a workerd-running dev server with the real `ai` binding
   // (`remote: true` in wrangler.jsonc).
   webServer: {
-    command: "rm -rf .wrangler/state .wrangler/tmp && npm start",
+    command: "rm -rf .cloudflare/state && npm start",
     url: `http://localhost:${PORT}`,
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
