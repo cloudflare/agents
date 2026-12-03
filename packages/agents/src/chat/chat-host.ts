@@ -770,6 +770,49 @@ export function tellEnd(
   return true;
 }
 
+const endedDeliveries = new WeakMap<Streams, Set<string>>();
+
+/**
+ * @internal The requests whose current delivery has sent its end in this
+ * isolate, while its run may still be finishing (the host's response hook,
+ * the run's report). A request delivered again then is a new delivery: it
+ * waits for that run, and runs.
+ */
+export function endedDeliveriesIn(streams: Streams): Set<string> {
+  let ended = endedDeliveries.get(streams);
+  if (!ended) endedDeliveries.set(streams, (ended = new Set()));
+  // The oldest goes: a delivery is looked up while its run finishes.
+  if (ended.size >= 1024) {
+    const oldest = ended.values().next().value;
+    if (oldest !== undefined) ended.delete(oldest);
+  }
+  return ended;
+}
+
+/** A request delivered again that waits for its earlier delivery's run. */
+interface WaitingDelivery {
+  /** Stopped, or its chat cleared, while it waited: it does not run. */
+  stopped: boolean;
+  /** What its run would have kept: the tab that sent it, its messages' ids. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+const waitingDeliveries = new WeakMap<Streams, Map<string, WaitingDelivery>>();
+
+/**
+ * @internal The requests delivered again that wait, in this isolate, for
+ * their earlier delivery's run to be over before they run. A stop that
+ * arrives meanwhile is for the waiting delivery: it is marked, and does not
+ * run.
+ */
+export function waitingDeliveriesIn(
+  streams: Streams
+): Map<string, WaitingDelivery> {
+  let waiting = waitingDeliveries.get(streams);
+  if (!waiting) waitingDeliveries.set(streams, (waiting = new Map()));
+  return waiting;
+}
+
 /**
  * @internal Forget that any tab was told how `requestId` ended: the request
  * was delivered again and runs again, and that delivery has an end of its
@@ -1070,6 +1113,13 @@ export interface ChatTurnInput {
    */
   readonly messages?: readonly UIMessage[];
   /** For a tool answer: the reply holding the answered call, to continue. */
+  /**
+   * @internal Whether the list the request brought ended at its question
+   * (`false`: messages follow it there, the replies the tab still shows).
+   * A question sent again with what followed it taken off starts a new
+   * branch under it; one sent with the whole list is answered at the end.
+   */
+  readonly questionIsLast?: boolean;
   readonly replyId?: string;
   /** A host turn that stores its tools and body as the request context. */
   readonly storeContext?: true;
@@ -1969,6 +2019,11 @@ export function chatTurnDefinition(
       if (fields.done === true && sockets) {
         recordRecentChatTerminal(deps.kv, frame);
       }
+      // The delivery has ended, whoever heard it: what the host still does
+      // for it (its response hook, the run's report) comes after its end.
+      if (fields.done === true && fields.outcome !== "recovering") {
+        endedDeliveriesIn(deps.streams).add(requestId);
+      }
     };
     // A regenerated reply is a new branch under its question.
     // So is the reply to a question a tab sent again with the replies after
@@ -1978,6 +2033,10 @@ export function chatTurnDefinition(
       run.trigger === "submit-message" &&
       run.questionId !== undefined &&
       !(run.messages ?? []).some((m) => m.id === run.questionId) &&
+      // The tab's list ended at that question: with the messages after it
+      // still in the list, nothing is taken off and the reply is added at
+      // the end.
+      run.questionIsLast !== false &&
       // Only compared: the id, without reading the message.
       (await session.internal_latestLeafId()) !== run.questionId &&
       (await session.getMessage(run.questionId)) !== null;
@@ -2467,11 +2526,19 @@ export function chatTurnDefinition(
     // (a new run's first attempt): whether it runs again or only reports
     // how the kept stream ended, its end is told once more, to each socket
     // once. An attempt that recovers a turn is the same delivery.
+    // Whether this request id was delivered before, as far as the chat
+    // still knows without a read of the transcript: a tab was told its
+    // end, or its end is among the last recorded.
+    const deliveredBefore =
+      [...toldEndsIn(deps.streams).values()].some((told) =>
+        told.has(requestId)
+      ) || recentChatTerminal(deps.kv, [requestId]) !== null;
     if (
       step.attempt === 1 &&
       step.checkpoint.get(FAILED_CHECKPOINT) === undefined
     ) {
       forgetToldEnd(deps.streams, requestId);
+      endedDeliveriesIn(deps.streams).delete(requestId);
     }
     if (earlier && earlier.state !== "streaming") {
       // How the request ended is what the chat recorded when it did (one
@@ -3016,7 +3083,10 @@ export function chatTurnDefinition(
           : run.questionId !== undefined &&
               !partial &&
               run.trigger !== "tool-answer" &&
-              run.mode !== "continue"
+              run.mode !== "continue" &&
+              // A question the tab sent with the messages that follow it
+              // still in its list is answered at the end of the transcript.
+              run.questionIsLast !== false
             ? { leafId: run.questionId }
             : {};
       // A byte budget reads only the newest messages that fit it.
@@ -3251,12 +3321,15 @@ export function chatTurnDefinition(
     if (fallbackId === undefined) {
       fallbackId = `${requestId}-reply`;
       if (
-        // Asked only for a question sent again (it is stored already, so
-        // the request does not carry it to store): a new question's turn
-        // reads nothing here.
-        run.trigger === "submit-message" &&
-        run.questionId !== undefined &&
-        !(run.messages ?? []).some((m) => m.id === run.questionId) &&
+        // Asked only when the request was delivered before, whatever asks
+        // again (a resend, a regenerate, a question retention removed and
+        // the tab sent again), or its question was sent again (it is stored
+        // already, so the request does not carry it): a first delivery of
+        // a new question reads nothing here.
+        (deliveredBefore ||
+          (run.trigger === "submit-message" &&
+            run.questionId !== undefined &&
+            !(run.messages ?? []).some((m) => m.id === run.questionId))) &&
         // Nothing of this delivery has streamed under an id yet: also true
         // for an attempt that takes over one that died before it chose.
         !earlier &&
