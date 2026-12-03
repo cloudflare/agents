@@ -1319,7 +1319,9 @@ describe("think messengers core", () => {
       ]);
       // Nor through another messenger.
       expect(await agent.getOtherPostsForTest()).toEqual([]);
-    });
+      // Two webhooks, each answered before it returns: 10.6 s once on a
+      // loaded runner, both posts right.
+    }, 30_000);
 
     it("leaves native streaming untouched", async () => {
       const streamed: string[] = [];
