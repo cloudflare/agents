@@ -353,6 +353,12 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             })();
           }
         }),
+        // The gate, with an input the model fills.
+        gate_padded: tool({
+          description: "Wait until released",
+          inputSchema: z.object({ pad: z.string() }),
+          execute: () => this.#gate()
+        }),
         // Offered to other tools' code only.
         tripled: {
           ...tool({
@@ -1222,7 +1228,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         // The call's input arrives whole (no deltas), larger than a stored
         // chunk holds.
         parts = callReply([
-          { name: "gate", input: { pad: "p".repeat(2_500_000) } }
+          { name: "gate_padded", input: { pad: "p".repeat(2_500_000) } }
         ]);
       } else if (text === "gate" || text === "gate-safe") {
         parts = callReply([{ name: text === "gate" ? "gate" : "gate_safe" }]);
@@ -1659,6 +1665,23 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       | { output?: unknown }
       | undefined;
     return typeof part?.output === "string" ? part.output.length : -1;
+  }
+
+  /** The padded gate's call in the last reply: its state and sizes. */
+  async paddedGate(): Promise<{
+    state: string | undefined;
+    input: number;
+    output: number;
+  }> {
+    const reply = (await this.harness.session().messages()).at(-1);
+    const part = reply?.parts.find((p) => p.type === "tool-gate_padded") as
+      | { state?: string; input?: { pad?: string }; output?: unknown }
+      | undefined;
+    return {
+      state: part?.state,
+      input: part?.input?.pad?.length ?? -1,
+      output: typeof part?.output === "string" ? part.output.length : -1
+    };
   }
 
   // ── RPC for the tests ────────────────────────────────────────────────────

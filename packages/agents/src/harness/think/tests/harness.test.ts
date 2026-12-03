@@ -2545,10 +2545,15 @@ describe("ThinkHarness durability", () => {
       const result = await stub.wait(receipt.operationId);
       expect(result.status).toBe("done");
       expect(await stub.gateRuns()).toBe(1);
-      if (size !== undefined) expect(await stub.gateOutputLength()).toBe(size);
-      const messages = await stub.messages();
-      expect(messages).toHaveLength(2);
-      expect(messages[1]).toMatch(/^assistant: \[gate output-available\]/);
+      // The call kept the input the model sent (which no stored chunk
+      // held) and the tool's result.
+      const call = await stub.paddedGate();
+      expect(call).toMatchObject({
+        state: "output-available",
+        input: 2_500_000
+      });
+      if (size !== undefined) expect(call.output).toBe(size);
+      expect(await stub.messages()).toHaveLength(2);
     }
   );
 
