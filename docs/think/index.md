@@ -991,7 +991,7 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 - **A request delivered twice while its reply streams is answered once.** Before, it was answered twice.
 
-- **The current AI SDK 7.x releases work.** On `ai` 7.0.187 and `@ai-sdk/react` 4.0.192 (the newest when this was measured), 0.24 left a paused `execute` execution `input-available` after an approval or a rejection, and `chat()` client tools failed over RPC. Both work on this release.
+- **The current AI SDK 7.x releases.** Think passes its test suite on `ai` 7.0.187 and `@ai-sdk/react` 4.0.192 (the newest when this was measured). On them 0.24 left a paused `execute` execution `input-available` after an approval or a rejection, and `chat()` client tools failed over RPC. Both work on this release.
 
 #### Rolling back
 
