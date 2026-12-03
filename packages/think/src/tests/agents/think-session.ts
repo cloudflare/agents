@@ -96,7 +96,11 @@ import {
   recordedValue,
   migrateLegacyActionRecords,
   pendingDecisions,
-  stableHash
+  createEffectState,
+  releasedActionRows,
+  runEffectOnce,
+  stableHash,
+  sweepEffects
 } from "../../action-ledger";
 import { z } from "zod";
 import { PASS_JOB_ID } from "../../media-eviction";
@@ -11334,6 +11338,43 @@ export class ThinkToolsTestAgent extends Think {
         ${now}, ${now}
       )
     `;
+  }
+
+  /**
+   * Run a keyed effect as a keyed action does, with `input` (a number
+   * `at` becomes a `Date`, as a schema that parses a timestamp gives one).
+   * Returns how it went.
+   */
+  async runKeyedEffectForTest(
+    key: string,
+    input: { at?: number; n?: number }
+  ): Promise<string> {
+    const outcome = await runEffectOnce(
+      this.tasks,
+      createEffectState(releasedActionRows(this.ctx.storage)),
+      {
+        key,
+        name: "keyed",
+        input:
+          input.at === undefined ? { n: input.n } : { at: new Date(input.at) },
+        run: async () => "ran",
+        reclaimAfterMs: false
+      }
+    );
+    return outcome.status;
+  }
+
+  /**
+   * Sweep the recorded effects as a start does, with every one of them
+   * past the retention: at most `limit`, the oldest first.
+   */
+  async sweepRecordedEffectsForTest(limit: number): Promise<number> {
+    const swept = await sweepEffects(
+      this.tasks,
+      { settledBefore: Date.now() + 1, pendingBefore: null, limit },
+      releasedActionRows(this.ctx.storage)
+    );
+    return swept.settled;
   }
 
   /**

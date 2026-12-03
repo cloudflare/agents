@@ -25,8 +25,16 @@ const MAX_RECORDED_CHARS = 1_000_000;
  * written as its ISO time.
  */
 export function stableStringify(value: unknown): string {
+  return stringifyStable(value, true);
+}
+
+/**
+ * `datesAsTimes: false` is think@0.24.0's form: it had no case for a
+ * `Date`, which it wrote as an object with no keys.
+ */
+function stringifyStable(value: unknown, datesAsTimes: boolean): string {
   if (value === undefined) return "undefined";
-  if (value instanceof Date) {
+  if (datesAsTimes && value instanceof Date) {
     return `Date(${Number.isNaN(value.getTime()) ? "Invalid" : value.toISOString()})`;
   }
   if (typeof value === "function" || typeof value === "symbol") {
@@ -37,12 +45,15 @@ export function stableStringify(value: unknown): string {
     return JSON.stringify(value) ?? "undefined";
   }
   if (Array.isArray(value)) {
-    return `[${value.map((item) => stableStringify(item)).join(",")}]`;
+    return `[${value.map((item) => stringifyStable(item, datesAsTimes)).join(",")}]`;
   }
   const record = value as Record<string, unknown>;
   return `{${Object.keys(record)
     .sort()
-    .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
+    .map(
+      (key) =>
+        `${JSON.stringify(key)}:${stringifyStable(record[key], datesAsTimes)}`
+    )
     .join(",")}}`;
 }
 
@@ -52,7 +63,19 @@ export function stableStringify(value: unknown): string {
  * version wrote still match.
  */
 export function stableHash(value: unknown): string {
-  const input = stableStringify(value);
+  return hashOf(stableStringify(value));
+}
+
+/**
+ * The hash think@0.24.0 gives the same value: equal to {@link stableHash}
+ * unless the value holds a `Date`. 0.24.0 checks a repeated keyed call
+ * against the hash in its own ledger row, and wrote its rows with it.
+ */
+export function releasedStableHash(value: unknown): string {
+  return hashOf(stringifyStable(value, false));
+}
+
+function hashOf(input: string): string {
   let h1 = 1779033703;
   let h2 = 3144134277;
   let h3 = 1013904242;
@@ -143,6 +166,15 @@ export type ReleasedActionRows = {
     result: unknown,
     effect: { name: string; inputHash: string }
   ): void;
+  /**
+   * A keyed action's recorded value was read again: its row is written if
+   * it is not there (a reset can fall between the run and its copy).
+   */
+  effectRecorded(
+    key: string,
+    result: unknown,
+    effect: { name: string; inputHash: string }
+  ): void;
   /** A keyed action's claim is gone: a later call runs it. */
   effectFreed(key: string): void;
   /**
@@ -150,7 +182,12 @@ export type ReleasedActionRows = {
    * of that age go too, as its own sweep deletes them, so the table does
    * not grow on an object that is never rolled back.
    */
-  effectsSwept(settledBefore: number, limit: number): void;
+  effectsSwept(
+    settledBefore: number,
+    limit: number,
+    /** Whether this version still holds the recorded action of `key`. */
+    kept: (key: string) => boolean
+  ): void;
 };
 
 export function releasedActionRows(
@@ -162,6 +199,41 @@ export function releasedActionRows(
       ledger: tableExists(storage.sql, RELEASED_LEDGER),
       approvals: tableExists(storage.sql, RELEASED_APPROVALS)
     });
+  /** 0.24.0's own row for a keyed action: its insert, or its settle. */
+  const write = (
+    key: string,
+    result: unknown,
+    effect: { name: string; inputHash: string },
+    overwrite: boolean
+  ): void => {
+    if (!has().ledger) return;
+    // As 0.24.0 encodes a recorded value: a void result is not a null.
+    const recorded =
+      typeof result === "object" && result !== null && "value" in result
+        ? { valuePresent: true, value: result.value }
+        : { valuePresent: false };
+    const now = Date.now();
+    storage.sql.exec(
+      `INSERT INTO ${RELEASED_LEDGER} (
+         key, action_name, request_id, tool_call_id, input_hash, status,
+         result_json, created_at, updated_at
+       ) VALUES (?, ?, NULL, NULL, ?, 'settled', ?, ?, ?)
+       ON CONFLICT (key) DO ${
+         overwrite
+           ? `UPDATE SET
+           status = 'settled',
+           result_json = excluded.result_json,
+           updated_at = excluded.updated_at`
+           : "NOTHING"
+       }`,
+      key,
+      effect.name,
+      effect.inputHash,
+      JSON.stringify(recorded),
+      now,
+      now
+    );
+  };
   return {
     approvalDecided(executionId) {
       if (!has().approvals) return;
@@ -171,46 +243,34 @@ export function releasedActionRows(
       );
     },
     effectSettled(key, result, effect) {
-      if (!has().ledger) return;
-      // As 0.24.0 encodes a recorded value: a void result is not a null.
-      const recorded =
-        typeof result === "object" && result !== null && "value" in result
-          ? { valuePresent: true, value: result.value }
-          : { valuePresent: false };
-      const now = Date.now();
-      // 0.24.0's own row: its insert, or its settle when it has the key.
-      storage.sql.exec(
-        `INSERT INTO ${RELEASED_LEDGER} (
-           key, action_name, request_id, tool_call_id, input_hash, status,
-           result_json, created_at, updated_at
-         ) VALUES (?, ?, NULL, NULL, ?, 'settled', ?, ?, ?)
-         ON CONFLICT (key) DO UPDATE SET
-           status = 'settled',
-           result_json = excluded.result_json,
-           updated_at = excluded.updated_at`,
-        key,
-        effect.name,
-        effect.inputHash,
-        JSON.stringify(recorded),
-        now,
-        now
-      );
+      write(key, result, effect, true);
+    },
+    effectRecorded(key, result, effect) {
+      write(key, result, effect, false);
     },
     effectFreed(key) {
       if (!has().ledger) return;
       storage.sql.exec(`DELETE FROM ${RELEASED_LEDGER} WHERE key = ?`, key);
     },
-    effectsSwept(settledBefore, limit) {
+    effectsSwept(settledBefore, limit, kept) {
       if (!has().ledger || limit <= 0) return;
-      storage.sql.exec(
-        `DELETE FROM ${RELEASED_LEDGER} WHERE key IN (
-           SELECT key FROM ${RELEASED_LEDGER}
+      // Only a copy whose recorded action is gone here: the two stores do
+      // not hold the same rows (a key recorded before the first rollback
+      // has none there), so the oldest rows there need not be the ones
+      // deleted here.
+      const candidates = storage.sql
+        .exec<{ key: string }>(
+          `SELECT key FROM ${RELEASED_LEDGER}
            WHERE status = 'settled' AND updated_at < ?
-           ORDER BY updated_at ASC LIMIT ?
-         )`,
-        settledBefore,
-        limit
-      );
+           ORDER BY updated_at ASC LIMIT ?`,
+          settledBefore,
+          limit
+        )
+        .toArray();
+      for (const { key } of candidates) {
+        if (kept(key)) continue;
+        storage.sql.exec(`DELETE FROM ${RELEASED_LEDGER} WHERE key = ?`, key);
+      }
     }
   };
 }
@@ -309,6 +369,10 @@ export async function runEffectOnce(
 ): Promise<EffectOutcome> {
   const runId = effectRunId(options.key);
   const inputHash = stableHash(options.input);
+  // 0.24.0's form of the same input (different only where it holds a
+  // `Date`): what a row carried from 0.24.0 has, and what a row written
+  // for 0.24.0 must have.
+  const releasedHash = releasedStableHash(options.input);
   const live = state.running.get(runId);
   if (live) {
     if (live.name !== options.name || live.inputHash !== inputHash) {
@@ -320,10 +384,19 @@ export async function runEffectOnce(
   const existing = tasks.peek(runId);
   if (existing) {
     const stored = tasks.inputOf<EffectInput>(runId);
-    if (stored?.name !== options.name || stored.inputHash !== inputHash) {
+    if (
+      stored?.name !== options.name ||
+      (stored.inputHash !== inputHash && stored.inputHash !== releasedHash)
+    ) {
       return { status: "conflict" };
     }
     if (existing.status === "completed") {
+      // A reset between the run's completion and its copy for 0.24.0
+      // leaves no copy: written here if it is missing.
+      state.released?.effectRecorded(options.key, existing.result, {
+        name: options.name,
+        inputHash: releasedHash
+      });
       return { status: "replayed", value: recordedValue(existing.result) };
     }
     if (existing.status === "pending" || existing.status === "running") {
@@ -353,7 +426,7 @@ export async function runEffectOnce(
       if (record?.status === "completed") {
         state.released?.effectSettled(options.key, record.result, {
           name: options.name,
-          inputHash
+          inputHash: releasedHash
         });
         return reclaimedAge === undefined
           ? { status: "ran", value: recordedValue(record.result) }
@@ -408,7 +481,11 @@ export async function sweepEffects(
   // Only when something was deleted here: a start that sweeps nothing
   // makes no statement for 0.24.0's table.
   if (settled > 0 && options.settledBefore !== null) {
-    released?.effectsSwept(options.settledBefore, options.limit);
+    released?.effectsSwept(
+      options.settledBefore,
+      options.limit,
+      (key) => tasks.peek(effectRunId(key)) !== undefined
+    );
   }
   let pending = 0;
   if (options.pendingBefore !== null && options.limit > settled) {
