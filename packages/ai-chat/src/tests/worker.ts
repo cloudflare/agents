@@ -367,6 +367,17 @@ async function recoverInterruptedTurnsForTest(
     agent.sql`DROP TRIGGER IF EXISTS cf_test_restore_checkpoint`;
     agent.sql`DROP TABLE IF EXISTS cf_test_checkpoints`;
   }
+  // As a start does first on storage the release left: the schema step
+  // (its migration imports the release's fibers), then Tasks' start,
+  // which arms the wakes of the runs it wrote.
+  if (
+    (agent as unknown as { ctx: DurableObjectState }).ctx.storage.kv.get(
+      "cf_agents:schema_version"
+    ) !== undefined
+  ) {
+    (agent as unknown as { _ensureSchema(): void })._ensureSchema();
+    await (agent.tasks as unknown as { onStart(): Promise<void> }).onStart();
+  }
   await (
     agent as unknown as { _recoverFibers(): Promise<void> }
   )._recoverFibers();
