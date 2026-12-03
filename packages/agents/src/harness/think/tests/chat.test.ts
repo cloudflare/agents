@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { abortAllDurableObjects, runDurableObjectAlarm } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
+import { readUIMessageStream, type UIMessage, type UIMessageChunk } from "ai";
 import type { ThinkHarnessTestObject } from "./worker";
 
 type Stub = DurableObjectStub<ThinkHarnessTestObject>;
@@ -417,7 +418,7 @@ describe("ThinkChat", () => {
     client.close();
   });
 
-  it("refuses a tab's request whose list adds an assistant message: it ends with an error and nothing is stored", async () => {
+  it("answers a tab's request whose list adds an assistant message, which is neither stored nor sent to the model", async () => {
     const stub = fresh();
     const client = await connect(stub);
     client.send({
@@ -443,12 +444,17 @@ describe("ThinkChat", () => {
       }
     });
     const end = await client.until((f) => f.done === true && f.id === "req-1");
-    expect(end.error).toBe(true);
-    expect(await stub.messages()).toEqual([]);
+    expect(end.error).toBeUndefined();
+    // The model was asked with the user's message alone: it echoes the
+    // last message it was sent.
+    expect(await stub.messages()).toEqual([
+      "user: hello",
+      "assistant: echo: hello"
+    ]);
     client.close();
   });
 
-  it("refuses a tab's request that sends a stored reply back changed: the reply stays as the server stored it", async () => {
+  it("answers a tab's request that sends a stored reply back changed, from the reply as the server stored it", async () => {
     const stub = fresh();
     const client = await connect(stub);
     client.send(chatRequest("req-1", "hello"));
@@ -481,10 +487,69 @@ describe("ThinkChat", () => {
       }
     });
     const end = await client.until((f) => f.done === true && f.id === "req-2");
-    expect(end.error).toBe(true);
+    // Answered, and the tab's copy changed nothing.
+    expect(end.error).toBeUndefined();
     expect(await stub.messages()).toEqual([
       "user: hello",
-      "assistant: echo: hello"
+      "assistant: echo: hello",
+      "user: again",
+      "assistant: echo: again"
+    ]);
+    client.close();
+  });
+
+  it("answers a second request whose list holds the reply as the client built it from the stream", async () => {
+    const stub = fresh();
+    const client = await connect(stub);
+    client.send(chatRequest("req-1", "hello"));
+    await client.until((f) => f.done === true && f.id === "req-1");
+    // The reply as a tab holds it: built by the AI SDK's own reader from
+    // the chunks it was sent, not read from the server's list.
+    const chunks = client.seen
+      .filter((f) => f.id === "req-1" && f.body)
+      .map((f) => JSON.parse(f.body ?? "{}") as UIMessageChunk);
+    let built: UIMessage | undefined;
+    for await (const message of readUIMessageStream({
+      stream: new ReadableStream<UIMessageChunk>({
+        start(controller) {
+          for (const chunk of chunks) controller.enqueue(chunk);
+          controller.close();
+        }
+      })
+    })) {
+      built = message;
+    }
+    expect(built?.role).toBe("assistant");
+    client.send({
+      type: "cf_agent_use_chat_request",
+      id: "req-2",
+      init: {
+        method: "POST",
+        body: JSON.stringify({
+          trigger: "submit-message",
+          messages: [
+            {
+              id: "user-req-1",
+              role: "user",
+              parts: [{ type: "text", text: "hello" }]
+            },
+            built,
+            {
+              id: "user-req-2",
+              role: "user",
+              parts: [{ type: "text", text: "again" }]
+            }
+          ]
+        })
+      }
+    });
+    const end = await client.until((f) => f.done === true && f.id === "req-2");
+    expect(end.error).toBeUndefined();
+    expect(await stub.messages()).toEqual([
+      "user: hello",
+      "assistant: echo: hello",
+      "user: again",
+      "assistant: echo: again"
     ]);
     client.close();
   });

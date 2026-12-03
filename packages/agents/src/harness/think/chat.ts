@@ -310,22 +310,12 @@ export class ThinkChat extends LifecycleCapability {
     ) {
       return true;
     }
-    // A tab adds user messages only: a request whose list holds anything
-    // else the transcript does not hold as sent is refused, whole.
-    if (event.type === "chat-request") {
-      const refused = await this.#refusal(raw);
-      if (refused !== undefined) {
-        send(connection, {
-          type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
-          id: event.id,
-          body: refused,
-          done: true,
-          error: true
-        });
-        return true;
-      }
-    }
-    if (!(await chatDispatch(deps, this.#lane(), connection, raw))) {
+    // A tab adds user messages only: its copies of the server's messages
+    // are replaced by the stored ones, and any other message the transcript
+    // does not hold is left out.
+    const frame =
+      event.type === "chat-request" ? await this.#serverOwned(raw) : raw;
+    if (!(await chatDispatch(deps, this.#lane(), connection, frame))) {
       return true;
     }
     // A clear drops the client tools the tabs declared and the records of
@@ -340,39 +330,51 @@ export class ThinkChat extends LifecycleCapability {
   }
 
   /**
-   * Why a tab's chat request is not taken, if it is not: its list holds a
-   * message that is not a user's and that the transcript does not hold as
-   * sent. A tab adds user messages; everything else is the server's.
+   * A tab's chat request as the chat module is given it: a tab adds user
+   * messages, and everything else in its list is the server's. So each
+   * message of the list that is not a user's is replaced by the stored
+   * message of that id (the tab's copy of it is never read: a copy rebuilt
+   * from the stream may differ from what was stored, and must neither
+   * change it nor be refused). The list keeps its ids and its order.
+   *
+   * One the transcript does not hold under its id is left out: nothing a
+   * tab sends but a user message is stored or sent to the model.
    */
-  async #refusal(raw: string): Promise<string | undefined> {
-    let messages: unknown;
+  async #serverOwned(raw: string): Promise<string> {
+    let frame: { init?: { body?: unknown } };
+    let body: { messages?: unknown };
     try {
-      const frame = JSON.parse(raw) as { init?: { body?: unknown } };
+      frame = JSON.parse(raw) as typeof frame;
       const text = frame.init?.body;
-      if (typeof text !== "string") return undefined;
-      messages = (JSON.parse(text) as { messages?: unknown }).messages;
+      if (typeof text !== "string") return raw;
+      body = JSON.parse(text) as typeof body;
     } catch {
-      return undefined;
+      return raw;
     }
-    if (!Array.isArray(messages)) return undefined;
-    const foreign = (messages as UIMessage[]).filter(
-      (message) => message.role !== "user" && typeof message.id === "string"
-    );
-    if (foreign.length === 0) return undefined;
+    if (!Array.isArray(body.messages)) return raw;
+    const messages = body.messages as UIMessage[];
+    if (messages.every((message) => message.role === "user")) return raw;
     // Read once, and only for a list that holds such messages.
     const stored = new Map(
       (await this.#messages()).map((message) => [message.id, message])
     );
-    for (const message of foreign) {
+    const owned: UIMessage[] = [];
+    for (const message of messages) {
+      if (message.role === "user") {
+        owned.push(message);
+        continue;
+      }
+      // One the transcript does not hold is not the server's: left out.
       const held = stored.get(message.id);
-      if (!held) {
-        return "A chat request may add user messages only.";
-      }
-      if (JSON.stringify(held.parts) !== JSON.stringify(message.parts)) {
-        return "A chat request may not change a stored message.";
-      }
+      if (held) owned.push(held);
     }
-    return undefined;
+    return JSON.stringify({
+      ...frame,
+      init: {
+        ...frame.init,
+        body: JSON.stringify({ ...body, messages: owned })
+      }
+    });
   }
 
   #onEvent(event: ThinkSessionEvent): void {
