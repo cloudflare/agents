@@ -433,8 +433,8 @@ describe("Think agent tools", () => {
     expect(sequences).toEqual(
       [...new Set(sequences)].sort((left, right) => left - right)
     );
-    // The recovered reply the child stored is what the parent forwarded,
-    // delta by delta, after the reply's last start.
+    // The reply the child stored is what the parent forwarded, delta by
+    // delta, over both attempts.
     const bodies = out.events
       .filter((event) => event.event.kind === "chunk")
       .map(
@@ -450,8 +450,12 @@ describe("Think agent tools", () => {
     expect(bodies.map((body) => body.type).indexOf("start")).toBeLessThan(
       lastStart
     );
+    // The child's stored reply is every delta the parent forwarded, in
+    // order. The reset can fall after the cut attempt's first text: the
+    // child's recovery keeps that text and goes on from it, so it is part
+    // of the reply, and it reached the parent before the reset, not after
+    // the reply's last start.
     const forwarded = bodies
-      .slice(lastStart)
       .filter((body) => body.type === "text-delta")
       .map((body) => body.delta)
       .join("");

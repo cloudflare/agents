@@ -30,6 +30,8 @@ CONSTANTS
   GReplayOnce,        \* replayTurn(): a second acknowledgement replays nothing
   GWipeTerminals,     \* clearChat(): the recorded ends go with the transcript
   GClearEndsRetrying, \* clearChat(): a request waiting out its retry is ended on every tab (#3611)
+  ReplayInSteps,      \* TRUE in a sub-agent: the replay's reads cross to the parent, so the turn and a clear run between them; FALSE at the root (the reads are synchronous)
+  GReplayRechecks,    \* (not in the code yet) a replay that found the request streaming looks again when it is done, and sends the end it missed
   GToldOnce           \* tellEnd(): a socket is sent a request's end once, live or replayed (#3618)
 
 VARIABLES
@@ -53,13 +55,14 @@ VARIABLES
   last,      \* per socket: highest chunk its reader received
   bad,       \* a reader got a chunk twice or out of order
   late,      \* a frame of R was sent after the clear was over
-  afterStop  \* a chunk was streamed after a stop or clear reached the turn
+  afterStop, \* a chunk was streamed after a stop or clear reached the turn
+  mid        \* per tab: its replay has read the request's state and is not finished: "no" | "live" (it saw it streaming) | "ended"
 
 srv == <<phase, started, retries, seq, term, abort, clearing, cleared>>
 tabsrv == <<offered, replayed, parked, toAck>>
 cli == <<waits, shown, ends, last>>
 flags == <<bad, late, afterStop>>
-vars == <<srv, tabsrv, cli, flags, reconns, resumes>>
+vars == <<srv, tabsrv, cli, flags, reconns, resumes, mid>>
 
 TypeOK ==
   /\ phase \in {"queued", "streaming", "retrying", "ended"}
@@ -86,6 +89,7 @@ Init ==
   /\ shown = [t \in Tabs |-> t = Origin]
   /\ ends = [t \in Tabs |-> 0] /\ last = [t \in Tabs |-> 0]
   /\ bad = FALSE /\ late = FALSE /\ afterStop = FALSE
+  /\ mid = [t \in Tabs |-> "no"]
 
 Min(x, y) == IF x < y THEN x ELSE y
 \* An end frame reaches the sockets in `to`.
@@ -99,6 +103,7 @@ Start ==
   /\ phase' = "streaming"
   /\ UNCHANGED <<started, retries, seq, term, abort, clearing, cleared,
                  tabsrv, cli, flags, reconns, resumes>>
+  /\ UNCHANGED mid
 
 \* The reply's next chunk: stored, then sent to every tab not held back.
 \* Before an attempt's first, offerStream() offers the stream to the tabs
@@ -122,6 +127,7 @@ Chunk ==
         /\ afterStop' = (afterStop \/ abort # "no")
   /\ UNCHANGED <<phase, retries, term, abort, clearing, cleared, replayed,
                  ends, reconns, resumes>>
+  /\ UNCHANGED mid
 
 \* send({ done: true }): the end, to every tab but one that is offered and
 \* replayed (a replay in flight); an offered tab that never acknowledged has
@@ -137,6 +143,7 @@ SendEnd(outcome) ==
      /\ late' = (late \/ cleared)
      /\ UNCHANGED <<started, retries, seq, abort, clearing, cleared, toAck,
                     shown, last, bad, afterStop, reconns, resumes>>
+  /\ UNCHANGED mid
 
 EndOk == phase = "streaming" /\ abort = "no" /\ seq = MaxChunks /\ SendEnd("done")
 EndError == AllowError /\ phase = "streaming" /\ abort = "no" /\ SendEnd("error")
@@ -149,12 +156,14 @@ RetryFail ==
   /\ phase' = "retrying" /\ retries' = retries + 1
   /\ UNCHANGED <<started, seq, term, abort, clearing, cleared, tabsrv, cli,
                  flags, reconns, resumes>>
+  /\ UNCHANGED mid
 
 RetryResume ==
   /\ phase = "retrying" /\ ~clearing
   /\ phase' = "streaming" /\ started' = FALSE
   /\ UNCHANGED <<retries, seq, term, abort, clearing, cleared, tabsrv, cli,
                  flags, reconns, resumes>>
+  /\ UNCHANGED mid
 
 \* ---- a tab's frames ------------------------------------------------------
 
@@ -200,13 +209,14 @@ Resume(t) ==
                         /\ waits' = [waits EXCEPT ![t] = FALSE]
                         /\ UNCHANGED <<tabsrv, shown, ends, last, late>>
   /\ UNCHANGED <<srv, bad, afterStop, reconns>>
+  /\ UNCHANGED mid
 
 \* replayTurn(): the tab acknowledged the offer. One step: every await in it
 \* (streams.status, readBatches up to the tail, the stored list) resolves
 \* without leaving the isolate's microtasks (streams.ts reads synchronous
 \* SQLite), so nothing of the turn runs in between.
 Ack(t) ==
-  /\ t \in toAck
+  /\ ~ReplayInSteps /\ t \in toAck
   /\ toAck' = toAck \ {t}
   /\ IF GReplayOnce /\ t \in replayed
        THEN \* a second acknowledgement replays nothing
@@ -233,6 +243,7 @@ Ack(t) ==
                         /\ late' = (late \/ cleared)
                         /\ UNCHANGED <<ends, waits, shown>>
   /\ UNCHANGED <<srv, parked, afterStop, reconns, resumes>>
+  /\ UNCHANGED mid
 
 \* endUnstarted(): an end sent outside the turn's own send(): to the sockets
 \* in `to`, recorded, with no mark on the tabs' offers: a tab that was
@@ -258,6 +269,7 @@ Stop(t) ==
               /\ UNCHANGED <<phase, term, ends, waits, offered, replayed>>
   /\ UNCHANGED <<started, retries, seq, clearing, cleared, parked, toAck,
                  shown, last, flags, reconns, resumes>>
+  /\ UNCHANGED mid
 
 \* clearChat(), up to tasks.clear(): the tabs that wait are told nothing
 \* streams; a request that has not started ends skipped (its tab is told);
@@ -283,6 +295,7 @@ ClearStart ==
               /\ UNCHANGED <<phase, term, ends, waits, offered, replayed, cleared>>
   /\ UNCHANGED <<started, retries, seq, toAck, shown, last, flags, reconns,
                  resumes>>
+  /\ UNCHANGED mid
 
 \* clearChat(), once the running turn stopped: the transcript and the
 \* recorded ends are wiped.
@@ -292,10 +305,12 @@ ClearFinish ==
   /\ term' = IF GWipeTerminals THEN "none" ELSE term
   /\ UNCHANGED <<phase, started, retries, seq, abort, tabsrv, cli, flags,
                  reconns, resumes>>
+  /\ UNCHANGED mid
 
 \* A tab's socket is replaced: the old one's records go (forgetTab), and the
 \* page asks again on the new socket.
 Reconnect(t) ==
+  /\ mid[t] = "no"
   /\ reconns < MaxReconnects
   /\ reconns' = reconns + 1
   /\ offered' = offered \ {t} /\ replayed' = replayed \ {t}
@@ -305,13 +320,59 @@ Reconnect(t) ==
   /\ ends' = [ends EXCEPT ![t] = 0]
   /\ last' = [last EXCEPT ![t] = 0]
   /\ UNCHANGED <<srv, waits, flags>>
+  /\ UNCHANGED mid
+
+\* In a sub-agent the replay is two moments with the turn, a stop and a
+\* clear free to run between them: it reads the request's state, and later
+\* it sends what that state called for.
+AckStart(t) ==
+  /\ ReplayInSteps /\ t \in toAck /\ mid[t] = "no"
+  /\ toAck' = toAck \ {t}
+  \* The tab is marked as replayed before the first read (replayedIn), so
+  \* the turn's own end skips it from here on: it is offered and replayed.
+  /\ IF GReplayOnce /\ t \in replayed
+       THEN UNCHANGED <<mid, replayed>>
+       ELSE /\ mid' = [mid EXCEPT ![t] = IF phase = "streaming" THEN "live" ELSE "ended"]
+            /\ replayed' = replayed \cup {t}
+  /\ UNCHANGED <<srv, offered, parked, cli, flags, reconns, resumes>>
+
+AckFinish(t) ==
+  /\ mid[t] # "no"
+  /\ mid' = [mid EXCEPT ![t] = "no"]
+  /\ UNCHANGED replayed
+  /\ IF mid[t] = "ended"
+                 THEN /\ offered' = offered \ {t}
+                      /\ IF term # "none"
+                           THEN /\ ends' = IF GToldOnce /\ ends[t] > 0 THEN ends ELSE EndsTo({t})
+                                /\ waits' = LetGo({t})
+                                /\ late' = (late \/ cleared)
+                           ELSE \* the recorded end is gone (a clear wiped it): with
+                                \* the guard the page is told the chat is idle
+                                /\ waits' = IF GReplayRechecks THEN LetGo({t}) ELSE waits
+                                /\ UNCHANGED <<ends, late>>
+                      /\ UNCHANGED <<last, bad, shown>>
+                 ELSE IF t \notin offered
+                   THEN UNCHANGED <<offered, cli, bad, late>>
+                   ELSE \* the chunks so far, then released to the live frames;
+                        \* by now the request may have ended, or been cleared
+                        \* (a clear that is over has wiped the stream: nothing to send)
+                        /\ last' = IF cleared THEN last ELSE [last EXCEPT ![t] = seq]
+                        /\ bad' = (bad \/ (~cleared /\ last[t] >= 1))
+                        /\ offered' = IF GRelease THEN offered \ {t} ELSE offered
+                        /\ UNCHANGED late
+                        /\ IF GReplayRechecks /\ phase # "streaming"
+                             THEN /\ ends' = IF term = "none" \/ (GToldOnce /\ ends[t] > 0) THEN ends ELSE EndsTo({t})
+                                  /\ waits' = LetGo({t})
+                             ELSE UNCHANGED <<ends, waits>>
+                        /\ UNCHANGED shown
+  /\ UNCHANGED <<srv, parked, toAck, afterStop, reconns, resumes>>
 
 Next ==
   \/ Start \/ Chunk \/ EndOk \/ EndError \/ EndAborted
   \/ RetryFail \/ RetryResume
   \/ ClearStart \/ ClearFinish
   \/ \E t \in Tabs : Resume(t) \/ Ack(t) \/ Stop(t) \/ Reconnect(t)
-
+  \/ \E t \in Tabs : AckStart(t) \/ AckFinish(t)
 Spec == Init /\ [][Next]_vars
 
 \* ---- the rules -------------------------------------------------------------
@@ -320,7 +381,7 @@ Spec == Init /\ [][Next]_vars
 AtMostOneEnd == \A t \in Tabs : ends[t] <= 1
 
 \* Nothing is in flight: the turn ended, the clear is over, no offer is unanswered.
-Quiet == phase = "ended" /\ ~clearing /\ toAck = {}
+Quiet == phase = "ended" /\ ~clearing /\ toAck = {} /\ \A t \in Tabs : mid[t] = "no"
 
 \* Once nothing is in flight, every socket that was shown the request has
 \* its end, or its page was told the chat is idle and let go of it.

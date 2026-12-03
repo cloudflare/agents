@@ -535,7 +535,12 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
           apiBaseUrl: "https://fake-telegram.test",
           token: this.name,
           userName: "probe_bot",
-          verifyWebhook: false
+          verifyWebhook: false,
+          // A `tg-self-…` agent answers in itself, not in the chat's
+          // sub-agent.
+          ...(this.name.startsWith("tg-self-") && {
+            conversation: "self" as const
+          })
         })
       };
     }

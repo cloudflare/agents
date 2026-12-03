@@ -352,6 +352,274 @@ describe("action-ledger rows think@0.24.0 left, and a rollback", () => {
     expect(await lastEchoOutput(agent)).toBe("ran on 0.24.0");
   });
 
+  it("writes a keyed action first run here into 0.24.0's ledger, so 0.24.0 replays it after a rollback", async () => {
+    const name = `rb-ledger-new-key-${crypto.randomUUID()}`;
+    // An object 0.24.0 ran: it has 0.24.0's ledger, with no row for this key.
+    const stub = env.ThinkToolsTestAgent.get(
+      env.ThinkToolsTestAgent.idFromName(name)
+    );
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS cf_think_action_ledger (
+          key TEXT PRIMARY KEY,
+          action_name TEXT NOT NULL,
+          request_id TEXT,
+          tool_call_id TEXT,
+          input_hash TEXT NOT NULL,
+          status TEXT NOT NULL,
+          result_json TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        )`);
+    });
+    const agent = await upgraded(name);
+
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+    expect((await agent.getActionProbe()).count).toBe(1);
+
+    // 0.24.0's lookup by key: the row it would replay from. Its name and
+    // input hash are the ones 0.24.0 checks a repeated call against.
+    const row = await runInDurableObject(
+      stub,
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{
+            action_name: string;
+            input_hash: string;
+            status: string;
+            result_json: string | null;
+          }>(
+            `SELECT key, action_name, request_id, tool_call_id, input_hash,
+                  status, result_json, created_at, updated_at
+           FROM cf_think_action_ledger WHERE key = ? LIMIT 1`,
+            KEY
+          )
+          .toArray()
+          .map((found) => ({
+            action_name: found.action_name,
+            input_hash: found.input_hash,
+            status: found.status,
+            result_json: found.result_json
+          }))[0]
+    );
+    expect(row).toEqual({
+      action_name: "echo",
+      input_hash: stableHash024(ECHO_INPUT),
+      status: "settled",
+      result_json: JSON.stringify({
+        valuePresent: true,
+        value: await lastEchoOutput(agent)
+      })
+    });
+  });
+
+  it("makes no ledger table on an object 0.24.0 never ran", async () => {
+    const name = `rb-ledger-born-here-${crypto.randomUUID()}`;
+    const agent = await upgraded(name);
+
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+    expect((await agent.getActionProbe()).count).toBe(1);
+
+    // No table: a keyed action of an object born on this version is not
+    // known to 0.24.0 after a rollback.
+    expect(await releasedLedgerRow(name)).toBeNull();
+  });
+
+  /** An object 0.24.0 ran: its ledger table, empty, and its schema key. */
+  async function withReleasedLedger(name: string) {
+    const stub = env.ThinkToolsTestAgent.get(
+      env.ThinkToolsTestAgent.idFromName(name)
+    );
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS cf_think_action_ledger (
+          key TEXT PRIMARY KEY,
+          action_name TEXT NOT NULL,
+          request_id TEXT,
+          tool_call_id TEXT,
+          input_hash TEXT NOT NULL,
+          status TEXT NOT NULL,
+          result_json TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        )`);
+    });
+    return stub;
+  }
+
+  /** 0.24.0's rows, by key: what it would replay from. */
+  const releasedRows = (stub: Awaited<ReturnType<typeof withReleasedLedger>>) =>
+    runInDurableObject(stub, (_instance, state) =>
+      Object.fromEntries(
+        state.storage.sql
+          .exec<{ key: string; input_hash: string; status: string }>(
+            "SELECT key, input_hash, status FROM cf_think_action_ledger"
+          )
+          .toArray()
+          .map((row) => [row.key, { hash: row.input_hash, status: row.status }])
+      )
+    );
+
+  it("writes 0.24.0's row with the hash 0.24.0 gives an input that holds a Date", async () => {
+    const name = `rb-ledger-date-${crypto.randomUUID()}`;
+    const stub = await withReleasedLedger(name);
+    const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
+
+    expect(await agent.runKeyedEffectForTest("dated", { at: 0 })).toBe("ran");
+
+    // 0.24.0 has no case for a Date and hashes it as an object with no
+    // keys: with any other hash it answers a repeated call 'conflict'.
+    expect(await releasedRows(stub)).toEqual({
+      dated: { hash: stableHash024({ at: new Date(0) }), status: "settled" }
+    });
+  });
+
+  it("replays a keyed action 0.24.0 recorded for an input that holds a Date", async () => {
+    const name = `rb-ledger-date-carried-${crypto.randomUUID()}`;
+    const stub = await withReleasedLedger(name);
+    await runInDurableObject(stub, (_instance, state) => {
+      const now = Date.now();
+      state.storage.sql.exec(
+        `INSERT INTO cf_think_action_ledger (
+           key, action_name, request_id, tool_call_id, input_hash, status,
+           result_json, created_at, updated_at
+         ) VALUES ('dated', 'keyed', NULL, NULL, ?, 'settled', ?, ?, ?)`,
+        stableHash024({ at: new Date(0) }),
+        JSON.stringify({ valuePresent: true, value: "ran on 0.24.0" }),
+        now,
+        now
+      );
+      state.storage.kv.put("cf_agents:schema_version", 14);
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      try {
+        state.abort("upgrade");
+      } catch {
+        // The abort ends this isolate; the next request starts a new one.
+      }
+    }).catch(() => undefined);
+
+    const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
+    expect(await agent.runKeyedEffectForTest("dated", { at: 0 })).toBe(
+      "replayed"
+    );
+  });
+
+  it("writes 0.24.0's row again on a replay when a reset left none", async () => {
+    const name = `rb-ledger-missing-copy-${crypto.randomUUID()}`;
+    const stub = await withReleasedLedger(name);
+    const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
+    expect(await agent.runKeyedEffectForTest("once", { n: 1 })).toBe("ran");
+    // A reset between the run and its copy: the run is recorded here, and
+    // 0.24.0's table has no row for it.
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        "DELETE FROM cf_think_action_ledger WHERE key = 'once'"
+      );
+    });
+
+    expect(await agent.runKeyedEffectForTest("once", { n: 1 })).toBe(
+      "replayed"
+    );
+
+    expect(Object.keys(await releasedRows(stub))).toEqual(["once"]);
+  });
+
+  it("does not take a Date for an object with no keys in a row this version wrote", async () => {
+    const name = `rb-ledger-date-own-${crypto.randomUUID()}`;
+    await withReleasedLedger(name);
+    const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
+    expect(await agent.runKeyedEffectForTest("k", { at: null })).toBe("ran");
+
+    // 0.24.0's hash of a Date equals its hash of `{}`: accepted only for
+    // a row 0.24.0 wrote.
+    expect(await agent.runKeyedEffectForTest("k", { at: 0 })).toBe("conflict");
+  });
+
+  it("holds 0.24.0's claim for a keyed action while it runs", async () => {
+    const name = `rb-ledger-claim-${crypto.randomUUID()}`;
+    const stub = await withReleasedLedger(name);
+    const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
+
+    // A reset while the action runs, or before its value is written for
+    // 0.24.0, leaves 0.24.0 this claim: after a rollback it answers
+    // 'pending' and does not run the action again.
+    expect(await agent.releasedRowWhileKeyedEffectRunsForTest("once")).toBe(
+      "pending"
+    );
+    expect(await releasedRows(stub)).toMatchObject({
+      once: { status: "settled" }
+    });
+  });
+
+  it("sweeps a copy written on a replay with its action, when nothing else is left here", async () => {
+    const name = `rb-ledger-sweep-late-${crypto.randomUUID()}`;
+    const stub = await withReleasedLedger(name);
+    const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
+    expect(await agent.runKeyedEffectForTest("A", { n: 1 })).toBe("ran");
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM cf_think_action_ledger");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(await agent.runKeyedEffectForTest("B", { n: 1 })).toBe("ran");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    // A's copy is written now, after B's.
+    expect(await agent.runKeyedEffectForTest("A", { n: 1 })).toBe("replayed");
+    expect(Object.keys(await releasedRows(stub)).sort()).toEqual(["A", "B"]);
+
+    expect(await agent.sweepRecordedEffectsForTest(1)).toBe(1);
+    expect(await agent.sweepRecordedEffectsForTest(1)).toBe(1);
+    expect(await agent.sweepRecordedEffectsForTest(1)).toBe(0);
+    expect(await releasedRows(stub)).toEqual({});
+  });
+
+  it("sweeps a copy whose action is no longer here, also when the sweep deletes nothing here", async () => {
+    const name = `rb-ledger-sweep-empty-${crypto.randomUUID()}`;
+    const stub = await withReleasedLedger(name);
+    const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
+    // A copy left behind: its action was swept here before.
+    await runInDurableObject(stub, (_instance, state) => {
+      const then = Date.now() - 1000;
+      state.storage.sql.exec(
+        `INSERT INTO cf_think_action_ledger (
+           key, action_name, request_id, tool_call_id, input_hash, status,
+           result_json, created_at, updated_at
+         ) VALUES ('left', 'keyed', NULL, NULL, 'h', 'settled', ?, ?, ?)`,
+        JSON.stringify({ valuePresent: false }),
+        then,
+        then
+      );
+    });
+
+    expect(await agent.sweepRecordedEffectsForTest(1)).toBe(0);
+
+    expect(await releasedRows(stub)).toEqual({});
+  });
+
+  it("sweeps 0.24.0's copy of a recorded action only when this version no longer holds it", async () => {
+    const name = `rb-ledger-sweep-${crypto.randomUUID()}`;
+    const stub = await withReleasedLedger(name);
+    const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
+    // A is recorded here only (as a key from before the first rollback
+    // is); B, newer, has its copy for 0.24.0.
+    expect(await agent.runKeyedEffectForTest("A", { n: 1 })).toBe("ran");
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM cf_think_action_ledger");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(await agent.runKeyedEffectForTest("B", { n: 1 })).toBe("ran");
+
+    // A sweep of one: A, the oldest here. B is still recorded here, so its
+    // copy for 0.24.0 stays: after a rollback 0.24.0 replays B.
+    expect(await agent.sweepRecordedEffectsForTest(1)).toBe(1);
+    expect(await agent.runKeyedEffectForTest("B", { n: 1 })).toBe("replayed");
+    expect(Object.keys(await releasedRows(stub))).toEqual(["B"]);
+
+    // The next sweep takes B here, and its copy goes with it.
+    expect(await agent.sweepRecordedEffectsForTest(1)).toBe(1);
+    expect(await releasedRows(stub)).toEqual({});
+  });
+
   it("keeps a claim 0.24.0 left cut off in its row while its lease holds", async () => {
     const name = `rb-ledger-held-${crypto.randomUUID()}`;
     await seedLedgerRow(name, { status: "pending", updatedAgoMs: 1_000 });

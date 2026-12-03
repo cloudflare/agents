@@ -86,7 +86,7 @@ import {
 import type { ChatLane } from "../../chat/chat-functions";
 import { frameText } from "../../chat/chat-frames";
 import { reconcileMessages } from "../../chat/message-reconciler";
-import { TURN_NOT_CONTINUED } from "./not-continued";
+import { GAVE_UP_TEXT_MAX, TURN_NOT_CONTINUED } from "./not-continued";
 import { keepStoredReplies } from "../../chat/stored-replies";
 import { sendIfOpen } from "../../chat/connection";
 import { CHAT_MESSAGE_TYPES } from "../../chat/protocol";
@@ -298,6 +298,17 @@ const MAX_OUTPUT_BYTES = 512 * 1024;
 /** How many schema-produced outputs wait in memory for their callers. */
 const MAX_OUTPUT_VALUES = 32;
 /**
+ * How many settled turns of a session keep their run: as many as the ends
+ * a chat keeps for a tab that asks late (`RECENT_TERMINALS_MAX`).
+ */
+const SETTLED_OPERATIONS_KEPT = 16;
+/**
+ * Runs past that window are looked for at every lane place this divides:
+ * a session holds up to one less than this many beyond the window, and a
+ * turn at any other place pays nothing for it.
+ */
+const SETTLED_OPERATIONS_LOOK_EVERY = 16;
+/**
  * The turn definition's run checkpoint naming the reply a turn continues,
  * read to rebuild what a turn streamed outside its attempt.
  */
@@ -307,6 +318,12 @@ const CHAT_BASE_CHECKPOINT = "chat:base";
  * turn that brought a body of its own ("continue the last turn").
  */
 const PINNED_CONTEXT_KEY = "think:pinned-context";
+/**
+ * A run's checkpoint for what its last model call failed with, as text:
+ * what a turn given up after a restart says, when the failure itself is no
+ * longer in memory.
+ */
+const FAILED_WITH_KEY = "think:failed-with";
 /** The turn definition's count of stream chunks recovery discarded. */
 const CHAT_DISCARDED_CHECKPOINT = "chat:discarded";
 const DEFAULT_MAX_STEPS = 10;
@@ -411,6 +428,12 @@ type SessionBuild = {
 
 /** The operation a session is running in this isolate. */
 type LiveRun = {
+  /**
+   * The reply as this attempt last stored it (what the turn definition
+   * handed to be stored): read here at the turn's end instead of read
+   * back from storage.
+   */
+  stored?: UIMessage;
   /** The server tool calls this attempt started running. */
   started?: Set<string>;
   /**
@@ -618,6 +641,8 @@ type OperationOutcome =
       readonly reason: string;
       readonly messageId?: string;
       readonly continuation?: true;
+      /** See `ThinkOperationResult.gaveUpWith`. */
+      readonly gaveUpWith?: string;
     };
 
 /**
@@ -782,7 +807,7 @@ function operationInputOf(input: unknown): OperationRunInput {
  * and observability. `observed` says the host reads the turns' frames
  * itself, so they are made with no tab connected.
  */
-type ChatHostDeps = Pick<ChatDeps, "kv" | "emit"> & {
+type ChatHostDeps = Pick<ChatDeps, "kv" | "emit" | "transcript"> & {
   readonly webSockets?: NonNullable<ChatDeps["webSockets"]> & {
     observed?(): boolean;
   };
@@ -1445,7 +1470,21 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           onStatus: (record) => this.#onStatus(record),
           // The terminal report of a run that ended outside its handler (an
           // abort, the memory-limit breaker) finishes it from its progress.
-          keepCheckpoint: true
+          keepCheckpoint: true,
+          // The user's messages, which the transcript holds.
+          dropInput: true,
+          // Of a session's settled turns only the most recent few keep
+          // their run, for a caller that waits on one just after it ended
+          // and for a request delivered twice. A submission stays until
+          // it is deleted, and an agent-tool turn's run stays for its
+          // parent.
+          ...(definition === OPERATION_DEFINITION && {
+            keepSettled: {
+              count: SETTLED_OPERATIONS_KEPT,
+              every: SETTLED_OPERATIONS_LOOK_EVERY,
+              spareMetadataKey: "agentTool"
+            }
+          })
         }
       );
     }
@@ -2316,6 +2355,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    */
   readonly #cut = new Set<string>();
 
+  /**
+   * By run: what the operation's last model call failed with in this
+   * isolate, while its turn is still to end. A turn that is then given up
+   * carries that failure beside its reason. A call that stalled, or one
+   * that finished, has no such failure.
+   */
+  readonly #failedWith = new Map<string, unknown>();
+
   /** What each run names, once read (a read of the run's input each). */
   readonly #operations = new Map<string, [ThinkSessionId, string]>();
 
@@ -3086,7 +3133,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               for (const _ of sockets.getConnections()) return sockets;
               return { getConnections: () => sockets.getConnections() };
             },
-            ...(host?.emit && { emit: host.emit })
+            ...(host?.emit && { emit: host.emit }),
+            // The list a turn sends with its end is the host's view of the
+            // chat too, when it keeps one (its window).
+            ...(host?.transcript && { transcript: host.transcript })
           },
           this.#chatHost(run, session, operationId, built, placed, live),
           // The transcript a turn sends names the waiting requests' messages.
@@ -3145,6 +3195,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
         if (result instanceof TaskSettlement) return result;
         const ended = await this.#outcome(run, session, result, live);
+        // The turn has ended: the failure kept for a give-up goes.
+        this.#forgetFailure(run);
         // Whether the turn continued a reply goes with its result, so a
         // report made again after a reset still says so.
         const outcome: OperationOutcome = live.continued
@@ -3169,6 +3221,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       if (endsAttempt(error, run)) throw error;
       console.error(`ThinkHarness operation ${operationId} failed`, error);
       const ended = await this.#giveUp(run, session, errorText(error), live);
+      this.#forgetFailure(run);
       // A failure before the turn started (building the session's tools
       // and prompt, say) framed nothing: the tab that asked is told.
       if (!turned) this.#endUnrunChatTurn(run.id, ended);
@@ -3238,10 +3291,18 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     live: LiveRun
   ): Promise<OperationOutcome> {
     if (result.status === "completed" || result.status === "skipped") {
-      const stored = result.messageId
-        ? await this.#handle(session).getMessage(result.messageId)
-        : null;
-      const outcome = outcomeOf({}, stored ? asUIMessage(stored) : undefined);
+      // The reply this attempt stored is at hand; one stored by an earlier
+      // attempt (a recovery that reused it) is read.
+      const reply =
+        result.messageId === undefined
+          ? undefined
+          : live.stored?.id === result.messageId &&
+              // Inline media is stored apart from its message: read back.
+              !live.stored.parts.some((part) => part.type === "file")
+            ? asStored(live.stored)
+            : await this.#storedReply(session, result.messageId);
+      if (reply) this.#repliesAtEnd.set(run.id, reply);
+      const outcome = outcomeOf({}, reply);
       // A recovery that reused the saved reply has the output its
       // placement kept.
       const placed = run.checkpoint.get<Placed>(PLACED_KEY);
@@ -3307,6 +3368,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
       }
       if (streams.getStream(streamId)) streams.deleteUnchecked(streamId);
+      // What the turn's last model call failed with: the failure itself
+      // while this isolate has it, its text after a restart. With neither
+      // (the last call stalled, or none was made), the sentence the
+      // definition ended the turn with, which is the one a tab is shown.
+      const failedWith = this.#failedWith.get(run.id);
+      const gaveUpWith =
+        (failedWith !== undefined
+          ? boundedFailure(failedWith)
+          : (run.checkpoint.get<string | null>(FAILED_WITH_KEY) ??
+            undefined)) ?? result.error;
       return {
         status: "unanswered",
         // A turn the app declined to continue says so; one recovery gave
@@ -3319,10 +3390,24 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               ? // The failure the run saw, as the tab's request reports it.
                 failureReason(result.error)
               : "interrupted",
+        // What recovery gave the turn up over, beside the reason.
+        ...(!live.abandoned &&
+          !live.declined &&
+          !live.declinedLive &&
+          result.error !== TURN_NOT_CONTINUED &&
+          gaveUpWith !== undefined && { gaveUpWith }),
         ...(stored && { messageId: stored.id })
       };
     }
     return this.#giveUp(run, session, result.error ?? result.status, live);
+  }
+
+  /** Drop what a run kept of its last failed model call. */
+  #forgetFailure(run: TaskStep): void {
+    this.#failedWith.delete(run.id);
+    if (run.checkpoint.get(FAILED_WITH_KEY) != null) {
+      run.checkpoint.set(FAILED_WITH_KEY, null);
+    }
   }
 
   /**
@@ -3404,10 +3489,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
       },
       hooks: {
-        ...(hooks?.storedReply && {
-          sanitizeForPersistence: (message: UIMessage) =>
-            hooks.storedReply?.(message) ?? message
-        }),
+        sanitizeForPersistence: (message: UIMessage) => {
+          const stored = hooks?.storedReply?.(message) ?? message;
+          live.stored = stored;
+          return stored;
+        },
         transformChunk: (chunk) => {
           live.partial.push(chunk);
           this.#events.emit(session, { type: "chunk", operationId, chunk });
@@ -4221,6 +4307,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           const failure = stalled
             ? stall.signal.reason
             : (model.error() ?? inBand);
+          if (failure === undefined || stalled) {
+            this.#failedWith.delete(turn.run.id);
+            if (turn.run.checkpoint.get(FAILED_WITH_KEY) != null) {
+              turn.run.checkpoint.set(FAILED_WITH_KEY, null);
+            }
+          } else {
+            this.#failedWith.set(turn.run.id, failure);
+            turn.run.checkpoint.set(FAILED_WITH_KEY, boundedFailure(failure));
+          }
           if (failure !== undefined) {
             // What the failed call streamed is part of the reply kept.
             const streamed = await continued(reply, chunks);
@@ -5982,17 +6077,23 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       return;
     }
     if (!TERMINAL.includes(record.status)) return;
+    const atEnd = this.#repliesAtEnd.get(record.runId);
+    this.#repliesAtEnd.delete(record.runId);
     this.#cutoffs.delete(record.runId);
     // A cut call whose next attempt never came (the turn ended instead).
     this.#cut.delete(operationId);
+    this.#failedWith.delete(record.runId);
     const result = this.#result(record);
     let message: UIMessage | undefined;
     if (record.status === "completed") {
       const outcome = record.result as OperationOutcome | undefined;
-      const stored = outcome?.messageId
-        ? await this.#handle(session).getMessage(outcome.messageId)
-        : null;
-      if (stored) message = asUIMessage(stored);
+      // At hand when the run settled in this isolate; read otherwise.
+      message =
+        outcome?.messageId === undefined
+          ? undefined
+          : atEnd?.id === outcome.messageId
+            ? atEnd
+            : await this.#storedReply(session, outcome.messageId);
     } else {
       // A stopped attempt still unwinding in this isolate keeps what it
       // streamed itself; anything it left is kept from the turn's stream.
@@ -6107,6 +6208,21 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    */
   readonly #outputValues = new Map<string, unknown>();
 
+  /**
+   * The reply each run ended with, from its settle to its status report,
+   * so the report does not read it back. In memory: a report in another
+   * isolate reads it.
+   */
+  readonly #repliesAtEnd = new Map<string, UIMessage>();
+
+  async #storedReply(
+    session: ThinkSessionId,
+    messageId: string
+  ): Promise<UIMessage | undefined> {
+    const stored = await this.#handle(session).getMessage(messageId);
+    return stored ? asUIMessage(stored) : undefined;
+  }
+
   #result(record: TaskRecord): ThinkOperationResult {
     const [session, operationId] = this.#operationOf(record.runId);
     const unanswered = (reason: string | undefined): ThinkOperationResult => ({
@@ -6131,6 +6247,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             }
           : {
               ...unanswered(outcome.reason),
+              ...(outcome.gaveUpWith !== undefined && {
+                gaveUpWith: outcome.gaveUpWith
+              }),
               // The partial it kept, as the type says: what it wrote.
               ...(outcome.messageId !== undefined && {
                 messageId: outcome.messageId
@@ -6221,6 +6340,23 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // clients see them too. The harness's own writes already emitted theirs.
     this.#sessions.subscribe((change) => {
       const session = change.sessionId;
+      // The reply a running turn holds to read at its end (`LiveRun.stored`)
+      // follows every write of that message: a later write replaces it, and
+      // a write that removes it, or one this cannot follow, drops it.
+      const held = this.#live.get(session);
+      if (held?.stored) {
+        if (
+          change.type === "append" ||
+          change.type === "update" ||
+          change.type === "import"
+        ) {
+          if (change.message.id === held.stored.id) {
+            held.stored = asUIMessage(change.message);
+          }
+        } else {
+          held.stored = undefined;
+        }
+      }
       switch (change.type) {
         case "append":
         case "update":
@@ -6818,6 +6954,14 @@ async function* untilAborted<T>(
  * rate limit (429), a provider's transient failure (408, 5xx, overloaded)
  * and a platform transient are tried again; everything else ends the turn.
  */
+/**
+ * A message as a read of its row returns it: what JSON keeps of it (a `Date`
+ * in its metadata is the string that was stored).
+ */
+function asStored(message: UIMessage): UIMessage {
+  return JSON.parse(JSON.stringify(message)) as UIMessage;
+}
+
 function defaultErrorClass(error: unknown): ThinkErrorClass {
   const provider = classifyProviderError(error);
   return provider === "rate_limit" ||
@@ -7113,6 +7257,11 @@ const OWN_REASONS: ReadonlySet<string> = new Set([
   "interrupted",
   TURN_NOT_CONTINUED
 ]);
+
+/** A model call's failure as the text kept for a turn that is given up. */
+function boundedFailure(failure: unknown): string {
+  return errorText(failure).slice(0, GAVE_UP_TEXT_MAX);
+}
 
 /**
  * A failure's message as an operation's reason. A reason is also how a

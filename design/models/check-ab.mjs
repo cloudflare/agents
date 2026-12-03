@@ -21,8 +21,22 @@ const models = {
       "NothingAfterClear",
       "StopEndsTheStream"
     ],
-    real: [{ cfg: "ReplyEnd.cfg", breaks: [] }],
-    // Each on ReplyEnd.cfg with one guard set FALSE.
+    real: [
+      // The root: the replay's reads are synchronous.
+      { cfg: "ReplyEnd.cfg", breaks: [] },
+      // A sub-agent, as the code is today: the turn and a clear run between
+      // the replay's reads, and a tab mid-replay is left without its end
+      // (open; measured on a deployment).
+      {
+        cfg: "ReplyEndFacet.cfg",
+        breaks: ["EveryShownSocketEnds"],
+        finding: "a tab mid-replay in a sub-agent is left without an end"
+      },
+      // The same with the replay looking again when it is done.
+      { cfg: "ReplyEndFacetFixed.cfg", breaks: [] }
+    ],
+    // Each on ReplyEnd.cfg with one guard set FALSE (the last on the
+    // sub-agent's fixed configuration).
     variants: {
       GHoldOffered: "ChunksInOrderOnce",
       // Since #3618 a socket is told an end once (GToldOnce), which alone
@@ -34,7 +48,8 @@ const models = {
       "GReplayOnce+GToldOnce": "AtMostOneEnd",
       GWipeTerminals: "NothingAfterClear",
       GClearEndsRetrying: "EveryShownSocketEnds",
-      GToldOnce: "AtMostOneEnd"
+      GToldOnce: "AtMostOneEnd",
+      GReplayRechecks: ["EveryShownSocketEnds", "ReplyEndFacetFixed.cfg"]
     },
     base: "ReplyEnd.cfg",
     // Recorded runs of the real code (recorders/ReplyEnd.recorder.test.ts),
@@ -48,6 +63,28 @@ const models = {
       // acknowledgement: one end (the finding this model made, fixed in #3618).
       "stop-during-retry-late-ack": { "ReplyEnd.cfg": 0 }
     }
+  },
+  ChildEvents: {
+    rules: ["EveryStoredChunkShownOnce", "ChunksInOrder"],
+    real: [
+      // The code on main today: a socket accepted after a parent reset is
+      // sent live frames before its replay (open; measured on a deployment).
+      {
+        cfg: "ChildEvents.cfg",
+        breaks: ["ChunksInOrder"],
+        finding: "chunks out of order after a parent reset"
+      },
+      // With a socket's events held until its replay is out.
+      { cfg: "ChildEventsFixed.cfg", breaks: [] }
+    ],
+    variants: {
+      GNumberByPlace: "EveryStoredChunkShownOnce",
+      GHoldUntilReplay: "ChunksInOrder"
+    },
+    base: "ChildEventsFixed.cfg",
+    // recorders/ChildEvents.recorder.test.ts; the run has nine frames, so it
+    // is checked against a configuration with room for them.
+    traces: { "progress-before-text": { "ChildEventsTrace.cfg": 0 } }
   },
   RecoveryIncident: {
     rules: [
@@ -142,11 +179,15 @@ for (const [name, model] of Object.entries(models)) {
     if (!same) failed++;
   }
   const base = readFileSync(path.join(here, model.base), "utf8");
-  for (const [key, rule] of Object.entries(model.variants)) {
+  for (const [key, spec] of Object.entries(model.variants)) {
+    // A variant is a rule, or [rule, the configuration it is built on].
+    const [rule, baseText] = Array.isArray(spec)
+      ? [spec[0], readFileSync(path.join(here, spec[1]), "utf8")]
+      : [spec, base];
     // "A+B": the two guards removed together (each alone is covered by the other).
     const guards = key.split("+");
     const guard = guards.join(" and ");
-    let text = base;
+    let text = baseText;
     for (const g of guards) {
       text = text.replace(
         new RegExp(`${g} = (TRUE|FALSE)`),

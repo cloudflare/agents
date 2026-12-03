@@ -15,7 +15,10 @@
 export { TaskSettlement } from "../tasks/settlement";
 export { RECENT_MESSAGE_LIMIT } from "../sessions/core";
 export { SUPERSEDED_BY } from "../tasks/tasks";
-export { TURN_NOT_CONTINUED } from "../harness/think/not-continued";
+export {
+  GAVE_UP_TEXT_MAX,
+  TURN_NOT_CONTINUED
+} from "../harness/think/not-continued";
 export { CONTEXT_REMINDER_MESSAGE_ID } from "../context/context";
 export {
   MAX_FRAMEWORK_METADATA_BYTES,

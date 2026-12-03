@@ -1613,6 +1613,69 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     }
     return run;
   },
+  // An approved action is cut off by a reset two seconds into its six, and
+  // the app stops offering it before the retry. The call is settled as an
+  // error that says so, and nothing stays pending. (The release left the
+  // call "awaiting human approval" with nothing to approve, for good.)
+  async approvedActionWithdrawnAfterReset(cls: Cls) {
+    const script = [
+      { kind: "tool", name: "pauseLong", args: { message: "hi" } },
+      TEXT(8),
+      TEXT(8),
+      TEXT(8)
+    ];
+    const { room, tab } = await setup(cls, { script });
+    const id = tab.request(rid("req"), [user("pause please")]);
+    await tab.done(id, 20000);
+    const pending = await untilPending(cls, room);
+    const execId = firstExecutionId(pending);
+    // Not awaited: the reset cuts the approval's own call.
+    const approvedP = execId
+      ? ctl(cls, room, "probeApprove", execId).catch((e): CtlResult => ({
+          ok: false,
+          error: String(e)
+        }))
+      : Promise.resolve<CtlResult>({ ok: false, error: "no pending" });
+    await until(cls, room, (s) => hasNote(s, "longStart"), "the action runs");
+    // The new config starts its script again: the turns after the reset
+    // only write text.
+    await ctl(cls, room, "probeSetConfig", {
+      script: [TEXT(8), TEXT(8), TEXT(8)],
+      hideActions: true
+    });
+    await ctl(cls, room, "probeAbort");
+    tab.close();
+    await approvedP;
+    const tab2 = await openTab(cls, room);
+    await until(cls, room, (s) => s.starts >= 2, "the restart");
+    const run = restarted(
+      await finish(cls, room, [tab2], {}, { maxMs: 90000 })
+    );
+    if (!execId) run.checks.push("the pause did not park");
+    const calls = run.state.messages
+      .flatMap((m) => m.parts)
+      .filter((part) => part.type === "tool-pauseLong") as Array<{
+      state?: string;
+      output?: { status?: string; error?: string };
+    }>;
+    // The call's outcome is the action's error result.
+    if (
+      calls.length !== 1 ||
+      calls[0].state !== "output-available" ||
+      calls[0].output?.status !== "error" ||
+      !calls[0].output.error?.includes("no longer registered")
+    ) {
+      run.checks.push(
+        `the withdrawn call is not settled as an error that says so: ${JSON.stringify(calls).slice(0, 240)}`
+      );
+    }
+    const left = await pendingCount(cls, room);
+    if (left !== 0) run.checks.push(`${left} approval(s) still pending`);
+    if (run.state.notes.filter((n) => "longEnd" in n).length !== 0) {
+      run.checks.push("the withdrawn action ran to its end");
+    }
+    return run;
+  },
   // A durable pause older than `actionPendingApprovalTtlMs` is gone after a
   // restart.
   async pauseTtlExpired(cls: Cls) {
@@ -1855,6 +1918,7 @@ export const THINK_ONLY = new Set(
       // A 429 is retried after its wait on Think only.
       k === "stopWaitingRunAfterReset" ||
       // Durable pauses are Think's.
+      k === "approvedActionWithdrawnAfterReset" ||
       k === "pauseTtlExpired" ||
       k === "pauseTtlKept" ||
       k === "approveRaceReset"

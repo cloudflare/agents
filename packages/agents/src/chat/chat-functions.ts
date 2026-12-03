@@ -277,7 +277,7 @@ export async function submitTurn(
         type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
         // The host's own view when it keeps one (a window of a long chat).
         messages: deps.transcript
-          ? await deps.transcript(true)
+          ? await deps.transcript(false)
           : await session.getHistory()
       } as { type: string });
       for (const connection of deps.webSockets.getConnections()) {
@@ -1106,13 +1106,13 @@ export async function replayTurn(
     } as { type: string });
   /**
    * The stored messages, as the list a tab is sent: the host's own view
-   * of the chat when it keeps one (a window of a long chat), else all of
-   * them.
+   * of the chat when it keeps one (a window of a long chat), as it
+   * stands, which is what the tab was sent at connect; else all of them.
    */
   const storedList = async (): Promise<string | undefined> =>
     listOf(
       deps.transcript
-        ? await deps.transcript(true)
+        ? await deps.transcript(false)
         : ((await deps.sessions
             .session(deps.session ?? "")
             .getHistory()) as unknown as UIMessage[])

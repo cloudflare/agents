@@ -116,8 +116,9 @@ export interface ChatDeps {
   /**
    * @internal The host's own view of the chat, when it keeps one that is
    * not the whole stored transcript (a window bounded in bytes): what a
-   * tab is sent as the message list. `reread` reads storage first, for a
-   * write made outside a turn.
+   * tab is sent as the message list. `reread` reads storage first (for a
+   * write made outside a turn), which re-windows the view; without it the
+   * view is sent as it stands.
    */
   readonly transcript?: (reread: boolean) => Promise<readonly UIMessage[]>;
   /**
@@ -1711,8 +1712,8 @@ export function chatTurnDefinition(
       run.trigger === "submit-message" &&
       run.questionId !== undefined &&
       !(run.messages ?? []).some((m) => m.id === run.questionId) &&
-      ((await session.getLatestLeaf()) as { id?: string } | null)?.id !==
-        run.questionId &&
+      // Only compared: the id, without reading the message.
+      (await session.internal_latestLeafId()) !== run.questionId &&
       (await session.getMessage(run.questionId)) !== null;
     const placement =
       (run.trigger === "regenerate-message" || resent) &&
@@ -1844,7 +1845,7 @@ export function chatTurnDefinition(
               ]
             : turnTranscript
           : deps.transcript
-            ? [...(await deps.transcript(true))]
+            ? [...(await deps.transcript(false))]
             : ((await session.getHistory()) as UIMessage[]);
         // With the messages the waiting requests hold, named as queued.
         const text = frameText({

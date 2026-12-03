@@ -145,6 +145,12 @@ export type ThinkReceipt = Receipt;
 export type ThinkOperationResult = OperationResult & {
   /** The assistant message the operation wrote, if it wrote one. */
   readonly messageId?: string;
+  /**
+   * @internal For an operation recovery gave up (`unanswered`, reason
+   * `"interrupted"`): what its last model call failed with, as text, or
+   * the turn definition's terminal sentence when no call failed.
+   */
+  readonly gaveUpWith?: string;
 };
 
 /** A prompt's result, with the transcript after it. @experimental */
