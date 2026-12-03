@@ -65,6 +65,7 @@ import {
 } from "../messengers/chat-sdk";
 import {
   deliverMessengerReply,
+  ERROR_MESSENGER_RESPONSE,
   INTERRUPTED_MESSENGER_RESPONSE,
   messengerReplyRecoveryMode,
   reviveMessengerEvent
@@ -380,29 +381,42 @@ export function messengerChannels(options: {
   });
 
   /** The Channel one messenger's replies are delivered through. */
-  const channelOfMessenger = (definition: NormalizedMessengerDefinition) =>
-    deliverToSurfaces(
-      chatSdkChannel({
-        adapter: definition.adapter,
-        name: definition.adapterName,
-        path: definition.path,
-        // The Chat below owns the adapter's webhooks and its chat
-        // instance; this Channel only sends.
-        initialize: () => chat().initialize(),
-        ...(definition.userName && { userName: definition.userName })
-      }),
-      {
-        tasks: options.tasks,
-        // Every thread shares the default session, as in Think: a reply
-        // goes to the thread whose message started its turn, only.
-        asker: (startedBy) =>
-          retried.has(startedBy)
-            ? undefined
-            : options.kv.get<ChannelMessageSurface>(askerKey(startedBy)),
-        sending: (startedBy, attempt) =>
-          attempts.get(startedBy)?.forEach((mine) => mine.push(attempt))
-      }
-    );
+  const channelOfMessenger = (definition: NormalizedMessengerDefinition) => {
+    const channel = chatSdkChannel({
+      adapter: definition.adapter,
+      name: definition.adapterName,
+      path: definition.path,
+      // The Chat below owns the adapter's webhooks and its chat
+      // instance; this Channel only sends.
+      initialize: () => chat().initialize(),
+      ...(definition.userName && { userName: definition.userName })
+    });
+    return deliverToSurfaces(channel, {
+      tasks: options.tasks,
+      // A reply whose post the provider failed is not posted again (part
+      // of it may be in the thread): the thread is told it could not be
+      // answered, as when the reply runs in the thread's sub-agent and
+      // as in 0.24.
+      onGiveUp: async (delivery) => {
+        await channel.deliver?.(
+          delivery.surface,
+          {
+            markdown:
+              definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE
+          },
+          { delivery: { deliveryId: `${delivery.responseId}:not-sent` } }
+        );
+      },
+      // Every thread shares the default session, as in Think: a reply
+      // goes to the thread whose message started its turn, only.
+      asker: (startedBy) =>
+        retried.has(startedBy)
+          ? undefined
+          : options.kv.get<ChannelMessageSurface>(askerKey(startedBy)),
+      sending: (startedBy, attempt) =>
+        attempts.get(startedBy)?.forEach((mine) => mine.push(attempt))
+    });
+  };
 
   /**
    * Answer one event the Chat routed here: it joins the default session,

@@ -1339,6 +1339,46 @@ describe("think messengers core", () => {
     });
   });
 
+  describe("a reply whose post the provider rejects once", () => {
+    for (const conversation of ["self", "thread"] as const) {
+      it(`tells the thread once that it could not be answered (conversation: ${conversation})`, async () => {
+        const name = `${conversation === "thread" ? "threads-" : ""}post-fails-${crypto.randomUUID()}`;
+        const agent = await getAgentByName(
+          env.ThinkMessengerDeliveryTestAgent,
+          name
+        );
+        await agent.failPostOnceForTest("Got");
+        const response = await agent.fetch(
+          "https://example.com/messengers/fake/webhook",
+          {
+            body: JSON.stringify({
+              id: "m1",
+              text: "hello",
+              threadId: "fake:dm-post-fails"
+            }),
+            method: "POST"
+          }
+        );
+        await expect(response.text()).resolves.toBe("ok");
+        // The reply's first post is rejected. It is not posted again (the
+        // provider may have taken it): the thread is told once, in the
+        // messenger's error text, wherever the reply ran.
+        const posts = async () =>
+          (await agent.getAdapterCalls()).map(
+            (call) => `${call.kind}:${call.content}`
+          );
+        await vi.waitFor(
+          async () =>
+            expect(await posts()).toEqual([`post:${ERROR_MESSENGER_RESPONSE}`]),
+          { timeout: 10_000, interval: 50 }
+        );
+        // And nothing follows it.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(await posts()).toEqual([`post:${ERROR_MESSENGER_RESPONSE}`]);
+      });
+    }
+  });
+
   describe("recovered replies reach the thread (#2106)", () => {
     async function sendAndSettle(name: string, expectedLast: string) {
       const agent = await getAgentByName(
