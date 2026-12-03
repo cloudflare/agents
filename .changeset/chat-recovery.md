@@ -26,3 +26,5 @@ Chat recovery.
 - A turn cut off before the upgrade is carried onto the new chat module under its request id, with the recovery budget of a new turn.
 - A stopped reply that was waiting to be retried is stored before the next request's question, and every tab is told the request ended.
 - A `Think` turn that makes no progress for `chatRecovery.noProgressTimeoutMs` during recovery is now given up with `no_progress_timeout`, as documented.
+- A clear while a request waits to be tried again ends that request on every tab, with outcome `aborted`.
+- A stop or a clear of a recovery attempt that never returns still ends the recovery, once.
