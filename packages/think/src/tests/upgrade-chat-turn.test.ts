@@ -364,10 +364,16 @@ describe("Think rolled forward over a submission it holds open that the release 
     )) as unknown as Upgraded & {
       leaveOpenSubmissionTheReleaseWasStreamingForTest(
         streamed: string,
-        shape: "streaming" | "finished" | "finished-workflow" | "queue",
+        shape:
+          | "streaming"
+          | "finished"
+          | "finished-workflow"
+          | "queue"
+          | "behind-a-cut-reply",
         turn?: "task" | "fiber"
       ): Promise<void>;
       workflowEventsForTest(): Promise<unknown[]>;
+      jobIdsForTest(): Promise<string[]>;
       releasedRowForTest(
         id: string
       ): Promise<{ status: string; request_id: string | null } | null>;
@@ -406,6 +412,11 @@ describe("Think rolled forward over a submission it holds open that the release 
         status: "completed",
         request_id: null
       });
+      // The item the release was running it from is gone: this version
+      // runs the submission itself.
+      expect(await (await agent()).jobIdsForTest()).not.toContain(
+        `submission:${held}`
+      );
       // The barrier: a submission sent after it has run.
       expect(await (await agent()).askAndWaitForTest("and after")).toBe(
         "completed"
@@ -476,6 +487,89 @@ describe("Think rolled forward over a submission it holds open that the release 
     },
     30_000
   );
+
+  it("keeps a submission it is running out of the release's hands, and answers it once after a rollback in the middle of the run", async () => {
+    const name = `running-here-${crypto.randomUUID()}`;
+    const reachIt = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeChatTurnAgent,
+        name
+      )) as unknown as {
+        leaveSubmissionRunningHereForTest(): Promise<void>;
+        duringForTest(): Promise<string | null>;
+        inspectForTest(id: string): Promise<{ status: string } | null>;
+        releasedRowForTest(id: string): Promise<{ status: string } | null>;
+        statusesForTest(): Promise<string[]>;
+        promptsForTest(): Promise<string[][]>;
+      };
+    // While it runs here the release's row is under a status the release
+    // neither runs (pending) nor ends as interrupted (running).
+    await (await reachIt()).leaveSubmissionRunningHereForTest().catch(() => {});
+    expect(await (await reachIt()).duringForTest()).toBe("carried");
+    const held = "s-running-here";
+    await vi.waitFor(
+      async () => {
+        expect(await (await reachIt()).inspectForTest(held)).toMatchObject({
+          status: "completed"
+        });
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    // Its own run was taken up again: answered once, and the release's row
+    // has its end.
+    expect(await (await reachIt()).releasedRowForTest(held)).toMatchObject({
+      status: "completed"
+    });
+    const statuses = await (await reachIt()).statusesForTest();
+    expect(
+      statuses.filter((seen) => seen === `${held}:completed`)
+    ).toHaveLength(1);
+    expect(statuses).not.toContain(`${held}:aborted`);
+    expect(statuses).not.toContain(`${held}:error`);
+    expect(await (await reachIt()).promptsForTest()).toHaveLength(1);
+  }, 30_000);
+
+  it("drops what the release's turn had stashed when the release ended the submission during another rollback", async () => {
+    const reachIt = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeChatTurnAgent,
+        name
+      )) as unknown as {
+        leaveStashedSubmissionTheReleaseEndedForTest(): Promise<void>;
+        heldForTest(): Promise<string>;
+        inspectForTest(id: string): Promise<{ status: string } | null>;
+        stashKeptForTest(id: string): Promise<boolean>;
+        promptsForTest(): Promise<string[][]>;
+      };
+    const name = `stash-ended-${crypto.randomUUID()}`;
+    await (
+      await reachIt()
+    )
+      .leaveStashedSubmissionTheReleaseEndedForTest()
+      .catch(() => {});
+    const held = await (await reachIt()).heldForTest();
+    await vi.waitFor(
+      async () => {
+        expect(await (await reachIt()).inspectForTest(held)).toMatchObject({
+          status: "completed"
+        });
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    expect(await (await reachIt()).stashKeptForTest(held)).toBe(false);
+    // It ended as the release ended it: the model was not asked for it.
+    expect(
+      (await (await reachIt()).promptsForTest()).flat().join("\n")
+    ).not.toContain("u-waits");
+  }, 30_000);
+
+  it("drops what the release's turn had stashed when the submission is cancelled before its turn", async () => {
+    const agent = (await getAgentByName(
+      env.ThinkUpgradeChatTurnAgent,
+      `stash-cancelled-${crypto.randomUUID()}`
+    )) as unknown as { stashKeptAfterCancelForTest(): Promise<boolean> };
+    expect(await agent.stashKeptAfterCancelForTest()).toBe(false);
+  }, 30_000);
 
   it("gives a waiting workflow the structured answer the release had kept", async () => {
     const agent = reach(`finished-answer-${crypto.randomUUID()}`);
