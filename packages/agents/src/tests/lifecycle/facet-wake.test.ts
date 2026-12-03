@@ -32,7 +32,9 @@ describe("facet wake", () => {
     // the wake row is read first, then whether the job ran.
     const jobs = await agent.rootJobs();
     const ranAlready = (await agent.middleRan("m")).length > 0;
-    if (!ranAlready) {
+    // Whatever the root holds is this facet's wake; it holds it unless the
+    // job has already run.
+    if (jobs.length > 0 || !ranAlready) {
       expect(jobs.map((job) => job.id)).toEqual([wakeId("FacetWakeMiddle:m")]);
     }
 
@@ -44,7 +46,8 @@ describe("facet wake", () => {
         // Nothing left in the facet: the root's wake job is gone.
         expect(await agent.rootJobs()).toEqual([]);
       },
-      { timeout: 10_000, interval: 20 }
+      // Inside the suite's own test timeout.
+      { timeout: 5000, interval: 20 }
     );
   });
 
