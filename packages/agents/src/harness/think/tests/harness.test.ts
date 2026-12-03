@@ -694,6 +694,15 @@ describe("ThinkHarness turns", () => {
     ]);
   });
 
+  it("fails a reply that called another tool than the one its tool choice named, and does not run it", async () => {
+    const stub = fresh();
+    const before = await stub.multiplyRuns();
+    const failed = await stub.prompt("call another tool than the one required");
+    expect(failed.status).toBe("unanswered");
+    expect(reason(failed)).toMatch(/required tool/);
+    expect(await stub.multiplyRuns()).toBe(before);
+  });
+
   it("ends a model call at an in-band error even when the provider leaves its stream open", async () => {
     const stub = fresh();
     const failed = await stub.prompt("fail and stay open");

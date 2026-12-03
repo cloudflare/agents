@@ -712,17 +712,26 @@ function carriedMetadata(
 }
 
 /**
- * The AI SDK's error for a model response that made no tool call although
- * the step's tool choice required one. Told by its name: not every 7.x
- * release has the class.
+ * Whether `error` is the AI SDK's refusal of a model response that made no
+ * tool call although the step's tool choice required one, for a reply that
+ * indeed called nothing. A reply that called another tool than the one it
+ * was told to is not kept: that call must not run. The error is told by
+ * its name: not every 7.x release has the class.
  */
-function answeredWithoutRequiredCall(error: unknown): boolean {
+function keptWithoutRequiredCall(
+  error: unknown,
+  streamed: readonly UIMessageChunk[]
+): boolean {
   if (typeof error !== "object" || error === null) return false;
   const { name, toolChoice } = error as {
     name?: unknown;
     toolChoice?: { type?: unknown };
   };
-  return name === "AI_ToolChoiceViolationError" && toolChoice?.type !== "none";
+  return (
+    name === "AI_ToolChoiceViolationError" &&
+    (toolChoice?.type === "required" || toolChoice?.type === "tool") &&
+    !streamed.some((chunk) => chunk.type.startsWith("tool-"))
+  );
 }
 
 /** An operation's run id: unique per session and operation id. */
@@ -4287,7 +4296,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 // The model's error is thrown below, out of band. Nothing
                 // after it is read: a provider may leave its stream open
                 // after an error, and leaving the loop cancels the read.
-                if (chunk.type === "error") inBand = new Error(chunk.errorText);
+                if (chunk.type === "error") {
+                  // A reply the SDK refused only for the call it did not
+                  // make is kept (below): what follows its error is the
+                  // step's finish, which is read.
+                  if (keptWithoutRequiredCall(model.error(), chunks)) continue;
+                  inBand = new Error(chunk.errorText);
+                }
                 break;
               }
               // A call the reply already held before this model call,
@@ -4335,7 +4350,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // to refuse it (newer 7.x releases throw at the step's end): it
           // is kept, and the turn's own rules judge it.
           const failure =
-            !stalled && answeredWithoutRequiredCall(thrown)
+            !stalled && keptWithoutRequiredCall(thrown, chunks)
               ? undefined
               : thrown;
           if (failure === undefined || stalled) {

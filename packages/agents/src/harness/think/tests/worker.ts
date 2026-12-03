@@ -1299,6 +1299,26 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             }
           }
         });
+      } else if (text === "call another tool than the one required") {
+        // The SDK's refusal of a reply that called a tool, but not the
+        // one its tool choice named.
+        parts = [
+          ...callReply([{ name: "multiply", input: { value: 2 } }]).filter(
+            (part) => part.type !== "finish"
+          ),
+          {
+            type: "error",
+            error: Object.assign(
+              new Error(
+                "Model response did not contain a tool call for the required tool."
+              ),
+              {
+                name: "AI_ToolChoiceViolationError",
+                toolChoice: { type: "tool", toolName: "weather" }
+              }
+            )
+          }
+        ];
       } else if (text === "answer without the call") {
         // What newer AI SDK 7 releases throw at the end of a step whose
         // tool choice required a call the model did not make.
@@ -1317,7 +1337,9 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
                 toolChoice: { type: "required" }
               }
             )
-          }
+          },
+          // The step's finish follows the refusal, as the SDK sends it.
+          finish("stop")
         ];
       } else if (text === "fail") {
         parts = [
