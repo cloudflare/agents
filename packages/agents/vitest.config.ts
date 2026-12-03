@@ -14,6 +14,7 @@ export default defineConfig({
       "src/harness/container/runtime/tests/vitest.config.ts",
       "src/experimental/channels/vitest.config.ts",
       "src/node-tests/vitest.config.ts",
+      "src/observability/pi/tests/vitest.config.ts",
       "src/x402-tests/vitest.config.ts",
       "src/chat/__tests__/vitest.config.ts",
       "src/webmcp-tests/vitest.config.ts"

@@ -3018,6 +3018,7 @@
     "PiHarnessContext",
     "PiHarnessFactory",
     "PiHarnessOptions",
+    "PiHarnessTracing",
     "PiModel",
     "PiOnAbort",
     "PiOperationResult",
@@ -3808,6 +3809,23 @@
     "Observability",
     "ObservabilityEvent",
     "subscribe"
+  ],
+  "agents/observability/pi": [
+    "ExportedSpan",
+    "InstrumentedOptions",
+    "MemoryExporter",
+    "OTLPSink",
+    "OTLPTraceRequest",
+    "PiRun",
+    "PiToolCall",
+    "PiTracing",
+    "PiTracingContent",
+    "PiTracingOptions",
+    "Recording",
+    "TracingWarning",
+    "TracingWarningName",
+    "memoryExporter",
+    "piTracing"
   ],
   "agents/observability/ai": [
     "AISDKInstrumentationOptions",
