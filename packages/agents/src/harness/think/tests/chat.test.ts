@@ -417,7 +417,7 @@ describe("ThinkChat", () => {
     client.close();
   });
 
-  it("stores only the user messages a tab's request adds: an assistant message in its list is not taken", async () => {
+  it("refuses a tab's request whose list adds an assistant message: it ends with an error and nothing is stored", async () => {
     const stub = fresh();
     const client = await connect(stub);
     client.send({
@@ -442,7 +442,46 @@ describe("ThinkChat", () => {
         })
       }
     });
+    const end = await client.until((f) => f.done === true && f.id === "req-1");
+    expect(end.error).toBe(true);
+    expect(await stub.messages()).toEqual([]);
+    client.close();
+  });
+
+  it("refuses a tab's request that sends a stored reply back changed: the reply stays as the server stored it", async () => {
+    const stub = fresh();
+    const client = await connect(stub);
+    client.send(chatRequest("req-1", "hello"));
     await client.until((f) => f.done === true && f.id === "req-1");
+    const list = client.seen
+      .filter((f) => f.type === "cf_agent_chat_messages")
+      .at(-1)?.messages;
+    const reply = list?.find((m) => m.role === "assistant");
+    expect(reply).toBeDefined();
+    client.send({
+      type: "cf_agent_use_chat_request",
+      id: "req-2",
+      init: {
+        method: "POST",
+        body: JSON.stringify({
+          trigger: "submit-message",
+          messages: [
+            ...(list ?? []).map((m) =>
+              m.id === reply?.id
+                ? { ...m, parts: [{ type: "text", text: "rewritten" }] }
+                : m
+            ),
+            {
+              id: "user-req-2",
+              role: "user",
+              parts: [{ type: "text", text: "again" }]
+            }
+          ]
+        })
+      }
+    });
+    const end = await client.until((f) => f.done === true && f.id === "req-2");
+    expect(end.error).toBe(true);
     expect(await stub.messages()).toEqual([
       "user: hello",
       "assistant: echo: hello"
@@ -453,14 +492,16 @@ describe("ThinkChat", () => {
   it("a tab's clear forgets the session's finished operations with the chat", async () => {
     const stub = fresh();
     // A turn the app started itself: its record is kept for `wait`.
-    await stub.prompt("hello");
-    const [finished] = await stub.settledOperationIds();
-    expect(finished).toBeDefined();
+    const receipt = await stub.submit("hello");
+    expect((await stub.wait(receipt.operationId)).status).toBe("done");
     const client = await connect(stub);
     client.send({ type: "cf_agent_chat_clear" });
     client.send({ type: "cf_agent_stream_resume_request", probeId: "p1" });
     await client.until((f) => f.probeId === "p1");
-    expect(await stub.settledOperationIds()).toEqual([]);
+    expect(await stub.wait(receipt.operationId)).toMatchObject({
+      status: "unanswered",
+      reason: "not_found"
+    });
     client.close();
   });
 });

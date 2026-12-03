@@ -310,11 +310,22 @@ export class ThinkChat extends LifecycleCapability {
     ) {
       return true;
     }
-    // A tab adds user messages only: anything else its list holds that
-    // the transcript does not is left out before the request is taken.
-    const frame =
-      event.type === "chat-request" ? await this.#ownMessagesOnly(raw) : raw;
-    if (!(await chatDispatch(deps, this.#lane(), connection, frame))) {
+    // A tab adds user messages only: a request whose list holds anything
+    // else the transcript does not hold as sent is refused, whole.
+    if (event.type === "chat-request") {
+      const refused = await this.#refusal(raw);
+      if (refused !== undefined) {
+        send(connection, {
+          type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
+          id: event.id,
+          body: refused,
+          done: true,
+          error: true
+        });
+        return true;
+      }
+    }
+    if (!(await chatDispatch(deps, this.#lane(), connection, raw))) {
       return true;
     }
     // A clear drops the client tools the tabs declared and the records of
@@ -329,41 +340,39 @@ export class ThinkChat extends LifecycleCapability {
   }
 
   /**
-   * A tab's chat request without the messages it may not add: every
-   * message of its list that is not a user's and that the transcript does
-   * not hold. The frame as it came when there is none.
+   * Why a tab's chat request is not taken, if it is not: its list holds a
+   * message that is not a user's and that the transcript does not hold as
+   * sent. A tab adds user messages; everything else is the server's.
    */
-  async #ownMessagesOnly(raw: string): Promise<string> {
-    let frame: { init?: { body?: unknown } };
-    let body: { messages?: unknown };
+  async #refusal(raw: string): Promise<string | undefined> {
+    let messages: unknown;
     try {
-      frame = JSON.parse(raw) as typeof frame;
+      const frame = JSON.parse(raw) as { init?: { body?: unknown } };
       const text = frame.init?.body;
-      if (typeof text !== "string") return raw;
-      body = JSON.parse(text) as typeof body;
+      if (typeof text !== "string") return undefined;
+      messages = (JSON.parse(text) as { messages?: unknown }).messages;
     } catch {
-      return raw;
+      return undefined;
     }
-    if (!Array.isArray(body.messages)) return raw;
-    const messages = body.messages as Array<{ id?: unknown; role?: unknown }>;
-    const foreign = messages.filter(
+    if (!Array.isArray(messages)) return undefined;
+    const foreign = (messages as UIMessage[]).filter(
       (message) => message.role !== "user" && typeof message.id === "string"
     );
-    if (foreign.length === 0) return raw;
-    const stored = await this.#harness.storedIds(
-      this.#session,
-      foreign.map((message) => message.id as string)
+    if (foreign.length === 0) return undefined;
+    // Read once, and only for a list that holds such messages.
+    const stored = new Map(
+      (await this.#messages()).map((message) => [message.id, message])
     );
-    const kept = messages.filter(
-      (message) =>
-        message.role === "user" ||
-        (typeof message.id === "string" && stored.has(message.id))
-    );
-    if (kept.length === messages.length) return raw;
-    return JSON.stringify({
-      ...frame,
-      init: { ...frame.init, body: JSON.stringify({ ...body, messages: kept }) }
-    });
+    for (const message of foreign) {
+      const held = stored.get(message.id);
+      if (!held) {
+        return "A chat request may add user messages only.";
+      }
+      if (JSON.stringify(held.parts) !== JSON.stringify(message.parts)) {
+        return "A chat request may not change a stored message.";
+      }
+    }
+    return undefined;
   }
 
   #onEvent(event: ThinkSessionEvent): void {
