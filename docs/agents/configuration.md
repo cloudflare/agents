@@ -597,6 +597,8 @@ Roll back to a previous version:
 npx wrangler rollback
 ```
 
+Rolling back to a version that ran `agents` 0.34, `@cloudflare/ai-chat` 0.12 or `@cloudflare/think` 0.24 (or earlier), after a version on this release has run, is not supported: the upgrade migrates an agent's storage in place. See [Upgrading from @cloudflare/ai-chat 0.12](./chat-agents.md#rolling-back) and [Upgrading Think from 0.24](../think/index.md#rolling-back).
+
 ## Multi-Environment Setup
 
 ### Environment Configuration
