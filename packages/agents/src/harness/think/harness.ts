@@ -2374,13 +2374,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
-   * The name a new run takes. In a session a host serves through the
-   * shared chat dispatch, a run is named by the operation id alone, as the
-   * dispatch names a tab's request: a turn's frames name it by its run, and
-   * a tab knows a turn by the request id the host reports.
+   * The name a new run takes. In the root session, when a host serves it
+   * through the shared chat dispatch, a run is named by the operation id
+   * alone, as the dispatch names a tab's request: a turn's frames name it
+   * by its run, and a tab knows a turn by the request id the host reports.
+   * Any other session's runs keep the session in their name, which is what
+   * says whose they are; the dispatch's own runs there say it in their
+   * metadata.
    */
   #newRunId(session: ThinkSessionId, operationId: string): string {
-    return this.#chatHosts.has(session)
+    return session === ROOT_SESSION && this.#chatHosts.has(session)
       ? operationId
       : runIdOf(session, operationId);
   }
@@ -2412,7 +2415,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         : undefined;
     // The name its session's runs take is tried first: one read for the
     // run that is there, which is nearly every lookup.
-    if (this.#chatHosts.has(session)) {
+    if (session === ROOT_SESSION && this.#chatHosts.has(session)) {
       const raw = this.#tasks.peek(operationId);
       const found = matches(raw);
       if (found) return { found, named: found };
@@ -2561,7 +2564,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       } catch {
         // Not a pair: a request id.
       }
-      return ["", runId];
+      // A dispatch run whose input is gone (it settled and is kept) still
+      // says whose it is in its metadata, when not the root's.
+      const chat = this.#tasks.peek(runId)?.metadata?.chat as
+        | { readonly session?: unknown }
+        | undefined;
+      return [typeof chat?.session === "string" ? chat.session : "", runId];
     })();
     return { operation, read };
   }

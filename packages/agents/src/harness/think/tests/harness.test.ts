@@ -4048,6 +4048,40 @@ describe("ThinkHarness: a run the shared chat dispatch submitted", () => {
     expect(await stub.hostFrameIds("side")).toEqual(["req-side"]);
   });
 
+  it("keeps a prompt the app makes in a hosted side session in that session", async () => {
+    const stub = fresh();
+    await stub.dispatchTurnIn("", "req-root", "to the root");
+    await stub.dispatchTurnIn("side", "req-side", "to the side");
+    await stub.wait("req-root");
+    await stub.wait("req-side", "side");
+    const answered = await stub.prompt("from the app", "side");
+    expect(text(answered)).toBe("echo: from the app");
+    expect(await stub.messages("side")).toEqual([
+      "user: to the side",
+      "assistant: echo: to the side",
+      "user: from the app",
+      "assistant: echo: from the app"
+    ]);
+    expect(await stub.messages()).toEqual([
+      "user: to the root",
+      "assistant: echo: to the root"
+    ]);
+  });
+
+  it("finds a kept side-session request in its session after the object is evicted", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    await stub.dispatchTurnIn("side", "req-side", "to the side");
+    await stub.wait("req-side", "side");
+    await evictDurableObject(stub);
+    stub = fresh(name);
+    expect(await stub.statusIn("side", "req-side")).toMatchObject({
+      operationId: "req-side",
+      status: "done"
+    });
+    expect(await stub.statusIn("", "req-side")).toBeUndefined();
+  });
+
   it("tells a session's observers of the turn's own messages when its host asks, and not otherwise", async () => {
     const quiet = fresh();
     await quiet.dispatchTurnIn("", "req-1", "hello");
