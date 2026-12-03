@@ -2901,9 +2901,10 @@ export class Think<
    * once into the session's request context, which turns read. The keys
    * stay: that release reads them again after a rollback (a continuation
    * pending there runs with its client tools). What marks them as carried
-   * is kept, so they are not carried twice. A clear leaves them, as it
-   * leaves this version's request context and as 0.24 left its own. One
-   * over the row budget is not kept.
+   * is kept, so the same values are not carried twice; values that release
+   * writes after a rollback are other values, and are carried. A clear
+   * leaves the keys, as 0.24 left them. One over the row budget is not
+   * kept.
    */
   async #carryReleasedRequestContext(): Promise<void> {
     const lastClientTools = this.#config.get("lastClientTools");
@@ -2915,16 +2916,16 @@ export class Think<
       return;
     }
     try {
+      // Not the values carried before: that release wrote them since (a
+      // request it took after a rollback), so they are the chat's newest.
       const handle = await this.#rootHandle();
-      if ((await handle.internal_config(CHAT_REQUEST_CONTEXT_KEY)) === null) {
-        const context = requestContextFromLegacy(lastClientTools, lastBody);
-        const storable = storableRequestContext(context);
-        await handle.internal_setConfig(CHAT_REQUEST_CONTEXT_KEY, storable);
-        // Too large to store: this isolate still runs with it, as 0.24
-        // kept what it read in memory.
-        if (storable === null && context !== null) {
-          this.harness.keepRequestContext(this.harness.session().id, context);
-        }
+      const context = requestContextFromLegacy(lastClientTools, lastBody);
+      const storable = storableRequestContext(context);
+      await handle.internal_setConfig(CHAT_REQUEST_CONTEXT_KEY, storable);
+      // Too large to store: this isolate still runs with it, as 0.24
+      // kept what it read in memory.
+      if (storable === null && context !== null) {
+        this.harness.keepRequestContext(this.harness.session().id, context);
       }
     } finally {
       kv.put(RELEASED_REQUEST_CONTEXT_CARRIED_KEY, carried);

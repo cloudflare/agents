@@ -64,7 +64,7 @@ describe("Think upgraded over the request context a release kept", () => {
       await releaseWrites("lastBody", JSON.stringify(body));
       await restart();
     };
-    return { agent, releaseReads, restart, serverTurn, seed };
+    return { agent, releaseWrites, releaseReads, restart, serverTurn, seed };
   }
 
   it("runs a server turn with the tab's client tools and body, and leaves the release's keys for a rollback", async () => {
@@ -97,5 +97,20 @@ describe("Think upgraded over the request context a release kept", () => {
     expect(
       JSON.parse((await releaseReads("lastClientTools")) ?? "null")
     ).toEqual([{ name: "pick", description: "Pick one" }]);
+  });
+
+  it("carries what that release wrote after a rollback, over the value carried before", async () => {
+    const { releaseWrites, restart, serverTurn, seed } = chat();
+    await seed({ theme: "dark" });
+    expect((await serverTurn()).body).toEqual({ theme: "dark" });
+    // Rolled back: the release takes a request with another body.
+    await releaseWrites("lastBody", JSON.stringify({ theme: "light" }));
+    await restart();
+    const turn = await serverTurn();
+    expect(turn.body).toEqual({ theme: "light" });
+    expect(turn.tools).toContain("pick");
+    // And not again at the start after that.
+    await restart();
+    expect((await serverTurn()).body).toEqual({ theme: "light" });
   });
 });
