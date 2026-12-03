@@ -1,6 +1,7 @@
 import {
   asSchema,
   convertToModelMessages,
+  gateway,
   NoOutputGeneratedError,
   readUIMessageStream,
   stepCountIs,
@@ -797,6 +798,42 @@ function withoutApprovedUnrun(message: UIMessage): UIMessage {
         : part
     )
   };
+}
+
+/**
+ * `model` with every call it makes stopped by `signal` too: the provider's
+ * request is aborted when the turn is, beside whatever stops it already
+ * (the SDK's own timeouts arrive on the signal it hands the model).
+ */
+function stoppedBy<Model>(given: Model, signal: AbortSignal): Model {
+  // A model named by its id is resolved here as the SDK resolves it (the
+  // app's default provider, else the gateway), so its call is stopped too.
+  const model =
+    typeof given === "string"
+      ? ((
+          (globalThis as { AI_SDK_DEFAULT_PROVIDER?: typeof gateway })
+            .AI_SDK_DEFAULT_PROVIDER ?? gateway
+        ).languageModel(given) as Model)
+      : given;
+  if (typeof model !== "object" || model === null) return model;
+  return new Proxy(model, {
+    get(target, property) {
+      const value: unknown = Reflect.get(target, property, target);
+      if (property !== "doStream" && property !== "doGenerate") return value;
+      // SAFETY: the provider's call, with the same options and both signals.
+      const call = value as (options: Record<string, unknown>) => unknown;
+      return (options: Record<string, unknown>) => {
+        const given = options.abortSignal;
+        return call.call(target, {
+          ...options,
+          abortSignal:
+            given instanceof AbortSignal
+              ? AbortSignal.any([given, signal])
+              : signal
+        });
+      };
+    }
+  });
 }
 
 /** An operation's run id: unique per session and operation id. */
@@ -5186,7 +5223,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // First, so none of the harness's own arguments below is overridden.
         ...config.callSettings,
         ...telemetry,
-        model: trace.model(model),
+        model: stoppedBy(trace.model(model), signal),
         ...(instructions !== undefined &&
           instructions.length > 0 && { system: instructions }),
         messages: sent,
@@ -5206,7 +5243,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // SAFETY: the AI SDK's own output spec, as `beforeTurn` gave it.
         ...(config.output !== undefined && { output: config.output as never }),
         stopWhen: stepCountIs(1),
-        abortSignal: signal,
+        // The stop goes to the provider's call (`stoppedBy`), not to the
+        // SDK: newer AI SDK 7 releases reject their result promises at an
+        // abort, one of them with nobody to handle it, which a deployed
+        // Worker logs as an exception at every stop. The harness stops
+        // reading the reply itself (`untilAborted`).
         onError: ({ error }) => {
           modelError ??= error;
           // The attempt's span ends failed unless a later call finishes.

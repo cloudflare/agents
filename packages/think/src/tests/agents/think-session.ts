@@ -16579,6 +16579,8 @@ export class ThinkRecoveryTestAgent extends Think {
         _cfConfig: { set(key: string, value: string): void };
       }
     )._cfConfig;
+    // As think 0.24 leaves an object it started on: its schema mark.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     config.set("lastClientTools", lastClientTools);
     config.set("lastBody", lastBody);
     await this.sessions

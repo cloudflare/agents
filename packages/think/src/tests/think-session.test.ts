@@ -1504,6 +1504,108 @@ describe("Think — error handling", () => {
     ]);
   }, 45_000);
 
+  it("keeps a client tool's result that arrives after the reply that asked for it stalled and before it is recovered", async () => {
+    const room = `stall-answer-between-${crypto.randomUUID()}`;
+    type Agent = {
+      stallSlowClientToolStreamOnceForTest(timeoutMs?: number): Promise<void>;
+      getSlowClientToolPromptTailsForTest(): Promise<string[]>;
+      waitUntilStable(options: { timeout: number }): Promise<boolean>;
+      getMessages(): Promise<UIMessage[]>;
+    };
+    const agent = (await getAgentByName(
+      env.ThinkClientToolsAgent,
+      room
+    )) as unknown as Agent;
+    await agent.stallSlowClientToolStreamOnceForTest(50);
+    const recovery: string[] = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.name === room && event.type.startsWith("chat:recovery:")) {
+        recovery.push(event.type);
+      }
+    });
+    const res = await exports.default.fetch(
+      `http://example.com/agents/think-client-tools-agent/${room}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    // The reply's call to the client tool reaches the tab.
+    const called = new Promise<void>((resolve) => {
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as { body?: string };
+        if (
+          frame.body?.includes('"tool-input-available"') &&
+          frame.body.includes("tc-client-1")
+        ) {
+          resolve();
+        }
+      });
+    });
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: crypto.randomUUID(),
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: crypto.randomUUID(),
+                role: "user",
+                parts: [{ type: "text", text: "do the thing" }]
+              }
+            ],
+            clientTools: [
+              { name: "client_action", description: "A client tool" }
+            ]
+          })
+        }
+      })
+    );
+    await called;
+    // The reply stalls and its attempt is cut: the turn waits to be tried
+    // again, with no attempt running. The tab's answer arrives then.
+    await vi.waitFor(
+      () => expect(recovery).toContain("chat:recovery:scheduled"),
+      { timeout: 15_000, interval: 5 }
+    );
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_tool_result",
+        toolCallId: "tc-client-1",
+        toolName: "client_action",
+        output: "mid-stream output",
+        autoContinue: true
+      })
+    );
+
+    // It comes to rest with the answer written after the tool's result.
+    await vi.waitFor(
+      async () => {
+        // Public signals only: a recovery attempt ran, the agent is
+        // stable, and the reply has its answer.
+        expect(recovery).toContain("chat:recovery:attempt");
+        expect(await agent.waitUntilStable({ timeout: 1000 })).toBe(true);
+        expect(assistantText(await agent.getMessages()).length).toBeGreaterThan(
+          0
+        );
+      },
+      // The stall, its recovery and the continuation, on a loaded runner:
+      // CI saw 15 s run out once with the agent still working.
+      { timeout: 30_000, interval: 50 }
+    );
+    ws.close();
+    unsubscribe();
+    // The reply did stall, and was recovered.
+    expect(recovery).toContain("chat:recovery:attempt");
+    // The model was asked twice: the reply that stalled, and ONE call that
+    // read the tool's result. A re-armed continuation would be a third.
+    expect(await agent.getSlowClientToolPromptTailsForTest()).toEqual([
+      "user",
+      "tool"
+    ]);
+  }, 45_000);
+
   // The successor of "should persist partial assistant message on error"
   // through public behaviour: the model reports the error in-band.
   it("tells a waiting chat, and the running one, that a clear cut them off", async () => {
@@ -5323,6 +5425,8 @@ describe("Think request context from an earlier release", () => {
     // Start it once, so the release's table is there to write into.
     await (await agent()).setTextOnlyMode(true);
     await runInDurableObject(stub(), (_instance, state) => {
+      // As think 0.24 leaves an object it started on: its schema mark.
+      state.storage.kv.put("cf_agents:schema_version", 14);
       const put = (key: string, value: string) =>
         state.storage.sql.exec(
           "INSERT OR REPLACE INTO think_config (key, value) VALUES (?, ?)",
@@ -5343,12 +5447,12 @@ describe("Think request context from an earlier release", () => {
   }
 
   // Public successor of the test below, through real restarts.
-  it("deletes the release's request context when it is over the row budget, and nothing brings it back", async () => {
+  it("does not bring back the release's request context when it is over the row budget; its keys stay for a rollback", async () => {
     const { first, later } = await upgradeOverBudgetRequestContext();
-    expect(first.oldKeys).toEqual([]);
+    expect(first.oldKeys).toHaveLength(2);
     // Too big to keep: after the next restart no turn is offered it.
     expect(later.tools).not.toContain("pick");
-    expect(later.oldKeys).toEqual([]);
+    expect(later.oldKeys).toHaveLength(2);
   }, 60_000);
 
   // The isolate that read the release's keys still runs with them, as on
@@ -5379,6 +5483,8 @@ describe("Think request context from an earlier release", () => {
       )) as unknown as Agent;
     await (await agent()).setTextOnlyMode(true);
     await runInDurableObject(stub(), (_instance, state) => {
+      // As think 0.24 leaves an object it started on: its schema mark.
+      state.storage.kv.put("cf_agents:schema_version", 14);
       const put = (key: string, value: string) =>
         state.storage.sql.exec(
           "INSERT OR REPLACE INTO think_config (key, value) VALUES (?, ?)",

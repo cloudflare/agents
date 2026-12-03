@@ -1230,6 +1230,86 @@ function cancelReason(reason: unknown): string {
 }
 
 /**
+ * @internal Says, by returning the reply's id, that the stored stream of the
+ * turn `requestId` is still open and holds the tool call `toolCallId` with
+ * no answer to it (`"result"`) or its approval request (`"approval"`): the
+ * reply of
+ * a turn whose attempt was cut (a stall, a reset) exists only there until
+ * an attempt rebuilds it. What a recovery declined to keep is not looked at.
+ */
+export async function storedStreamAwaits(
+  deps: ChatDeps,
+  requestId: string,
+  toolCallId: string,
+  kind: "result" | "approval",
+  /** The approval a decision names: one for another request is not this. */
+  approvalId?: string
+): Promise<{ replyId: string | undefined } | undefined> {
+  const streamId = chatTurnStreamId(requestId);
+  if ((await deps.streams.status(streamId))?.state !== "streaming") {
+    return undefined;
+  }
+  const discarded =
+    deps.tasks.checkpointOf<number>(requestId, DISCARDED_CHECKPOINT) ?? 0;
+  // A reply the turn continues is the one its chunks go into.
+  const base = deps.tasks.checkpointOf<{ id: string }>(
+    requestId,
+    BASE_CHECKPOINT
+  );
+  const chunks = (await storedChunks(deps.streams, streamId)).slice(discarded);
+  const of = (chunk: UIMessageChunk) =>
+    (chunk as { toolCallId?: unknown }).toolCallId === toolCallId;
+  const answered = chunks.some(
+    (chunk) =>
+      of(chunk) &&
+      ((chunk.type === "tool-output-available" &&
+        (chunk as { preliminary?: unknown }).preliminary !== true) ||
+        chunk.type === "tool-output-error" ||
+        chunk.type === "tool-output-denied")
+  );
+  if (answered) return undefined;
+  if (
+    !chunks.some(
+      (chunk) =>
+        of(chunk) &&
+        chunk.type ===
+          (kind === "result"
+            ? "tool-input-available"
+            : "tool-approval-request") &&
+        (kind === "result" ||
+          approvalId === undefined ||
+          (chunk as { approvalId?: unknown }).approvalId === approvalId)
+    )
+  ) {
+    return undefined;
+  }
+  const start = chunks.find((chunk) => chunk.type === "start");
+  return {
+    replyId:
+      base?.id ?? (start as { messageId?: string } | undefined)?.messageId
+  };
+}
+
+/**
+ * @internal Put a tab's answer to a tool call into the stored stream of the
+ * turn `requestId`, which no attempt is writing: the attempt that recovers
+ * the turn rebuilds its reply with the answer.
+ */
+export async function answerInStoredStream(
+  deps: ChatDeps,
+  requestId: string,
+  answer: Extract<
+    UIMessageChunk,
+    { type: "tool-output-available" | "tool-output-error" }
+  >
+): Promise<void> {
+  const writer = await deps.streams.open(chatTurnStreamId(requestId), {
+    tag: requestId
+  });
+  writer.append(answer as never);
+}
+
+/**
  * @internal A turn waiting out its retry backoff, read before a cancel or a
  * clear: its handler does not run again, so whoever ends it settles its
  * stream. A stop keeps what it streamed as a stored reply, as a stop while
@@ -2947,6 +3027,10 @@ export function chatTurnDefinition(
         reason: "awaiting-client"
       });
     }
+    // It goes on to the model with the reply's calls answered: a wish to
+    // continue that an answer of that batch left is met by this, and is
+    // not kept for a call the model makes next.
+    if (partial !== undefined) continueRequestsOf(deps).delete(partial.id);
     const emptied = new Set(repaired.emptyReplyIds);
     if (
       repaired.removedToolCalls > 0 ||

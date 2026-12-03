@@ -14,21 +14,21 @@ Think.
 - With `contextOverflow.proactive` on AI SDK 6, the steps after the guard compacted no longer send the whole history again.
 - `@cloudflare/think/extensions` no longer exports `createBridgeProvider`, `ExtensionContextBridge` or `ExtensionWritableBridge`, and `ExtensionManager.getHookSubscribers()` now throws an error telling the caller to delete the call, because Think runs an extension's hooks itself on every turn.
 - A durable-pause action whose async `approval` predicate takes longer than its `timeoutMs` no longer leaves an unhandled promise rejection behind.
-- A submission whose `onChatRecovery` throws after a restart ends `error` instead of staying `running`.
+- A submission whose `onChatRecovery` throws after a restart ends `error`.
 - New: a tool marked `recovery: "rerun"` runs again when a restart cut its call off. Without it a cut-off call is reported to the model as interrupted and is not run again, as in 0.24. See [A server tool a restart cut off](https://developers.cloudflare.com/agents/api-reference/think/#a-server-tool-a-restart-cut-off).
 - A reply that continued after a client tool result, an approval or a durable pause's outcome is stored as one assistant message; it was stored as two, and the text no longer moves to a second message when the turn ends.
 - A tool that finishes after the tab that started it closed keeps its result; it was stored as interrupted.
 - A recovered turn keeps its request id and ends once: a client is sent one final frame for it, under the id it sent.
 - A submission waiting behind a running turn reads `pending` until its own turn starts, as documented; it read `running`.
 - `cancelSubmission()` reports `messagesApplied: false` for a submission that wrote nothing, also when a message with the same id was already in the conversation.
-- After an upgrade in the middle of a streaming reply, Think keeps the text already streamed and continues the reply under the same request id; the request is no longer ended `aborted` and continued under a new id.
+- After an upgrade in the middle of a streaming reply, Think keeps the text already streamed and continues the reply under the same request id.
 - `StepConfig` (what `beforeStep` returns) is typed with every field of a step again: `providerOptions`, `toolChoice`, `activeTools`, `messages` and the rest. With AI SDK v7 the type held only `model`, so returning the others did not typecheck although they worked.
-- `beforeToolCall` is given the step's index as `stepNumber`; it was `undefined`.
+- `beforeToolCall` is given the step's index as `stepNumber`.
 - The upgrade path for the workflow-notification table that 0.20.0 had already retired is removed, as 0.24.0 planned. An agent last started before 0.20.0 must start once on a release from 0.20.0 to 0.24.0 before this one, or its undelivered workflow notifications are not sent.
 - A recovered turn's trace spans say `continuation: true` and carry the request id the client sent.
 - A chat that holds a stored system message answers again: the message is sent to the model with the agent's instructions (`saveMessages` with a system message on Think, `session.reset(handoff)` on `ThinkHarness`). A browser request that carries a system message is refused.
 - After a restart in the middle of a reply, the tab that sent the request shows the whole recovered reply; it lost the part streamed before the restart, and a sub-agent's tab stayed `streaming`.
-- `inspectSubmission()` reads `completed` or `aborted` as soon as the submission's turn has ended, also while `onChatResponse` still runs; it read `running` until the hook returned.
+- `inspectSubmission()` reads `completed` or `aborted` as soon as the submission's turn has ended, also while `onChatResponse` still runs.
 - A `chat()` call whose model call fails before it streams and is tried again inside the turn ends with `onDone` and the reply; it ended with `onInterrupted` and the caller never got the reply. `onInterrupted` still follows a reply cut after part of it was streamed. See [Sub-agents](https://developers.cloudflare.com/agents/api-reference/think/sub-agents/).
 - A chat request delivered a second time under the same request id while its reply still streams no longer starts a second reply. One delivered after the reply ended is answered again, as before.
 - When recovery gives a reply up, `onChatError` and `onChatResponse` are called, with the provider's last error or, when no model call failed, the configured `terminalMessage`. Before, neither was called.

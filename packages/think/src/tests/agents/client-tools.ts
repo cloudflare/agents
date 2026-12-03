@@ -583,7 +583,8 @@ function createSlowMockModel(
   delayMs: number,
   chunkCount: number,
   hold?: () => Promise<void>,
-  onPrompt?: (prompt: unknown[]) => void
+  onPrompt?: (prompt: unknown[]) => void,
+  holdAfterFirstChunk?: () => Promise<void>
 ): LanguageModel {
   return {
     specificationVersion: "v3",
@@ -609,6 +610,7 @@ function createSlowMockModel(
               id: "t-slow",
               delta: `chunk${chunkIndex} `
             });
+            if (i === 0) await holdAfterFirstChunk?.();
           }
           controller.enqueue({ type: "text-end", id: "t-slow" });
           controller.enqueue({
@@ -1257,7 +1259,10 @@ export class ThinkClientToolsAgent extends Think {
         (prompt) => {
           this._slowPrompts.push(prompt);
           this._slowCallTimes.push(Date.now());
-        }
+        },
+        this._slowStreamHoldAfterFirst
+          ? () => this._slowStreamHoldAfterFirst!.wait()
+          : undefined
       );
     if (this._useSlowClientToolStream) {
       // The call after the stalled one lets the abandoned stream end.
@@ -1499,6 +1504,14 @@ export class ThinkClientToolsAgent extends Think {
 
   async releaseSlowStreamForTest(): Promise<void> {
     this._slowStreamHold?.open();
+    this._slowStreamHoldAfterFirst?.open();
+  }
+
+  private _slowStreamHoldAfterFirst: LatchForTest | null = null;
+
+  /** Hold the slow model after its first text chunk, until released. */
+  async holdSlowStreamAfterFirstChunkForTest(): Promise<void> {
+    this._slowStreamHoldAfterFirst = new LatchForTest();
   }
 
   async setSlowStreamMode(
