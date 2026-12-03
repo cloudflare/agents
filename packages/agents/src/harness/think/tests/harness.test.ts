@@ -4068,6 +4068,20 @@ describe("ThinkHarness: a run the shared chat dispatch submitted", () => {
     ]);
   });
 
+  it("finds a kept request whose input named its session after the object is evicted", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    await stub.dispatchTurnNaming("side", "req-named", "to the side");
+    await stub.wait("req-named", "side");
+    await evictDurableObject(stub);
+    stub = fresh(name);
+    expect(await stub.statusIn("side", "req-named")).toMatchObject({
+      operationId: "req-named",
+      status: "done"
+    });
+    expect(await stub.statusIn("", "req-named")).toBeUndefined();
+  });
+
   it("finds a kept side-session request in its session after the object is evicted", async () => {
     const name = crypto.randomUUID();
     let stub = fresh(name);

@@ -2188,6 +2188,34 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     );
   }
 
+  /**
+   * Submit a turn through the root's host that names another session in
+   * its input, as a caller of the dispatch may.
+   */
+  async dispatchTurnNaming(
+    session: string,
+    requestId: string,
+    text: string
+  ): Promise<void> {
+    await this.harness.session(session).messages();
+    await submitTurn(
+      this.harness.chatDeps("", { kv: this.ctx.storage.kv }),
+      this.harness.chatLane(session),
+      {
+        session,
+        trigger: "submit-message",
+        messages: [
+          {
+            id: `u-${requestId}`,
+            role: "user",
+            parts: [{ type: "text", text }]
+          }
+        ]
+      },
+      { requestId, retain: true }
+    );
+  }
+
   /** The request ids the frames a session's host was handed name. */
   hostFrameIds(session: string): string[] {
     return [

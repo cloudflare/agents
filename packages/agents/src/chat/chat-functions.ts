@@ -242,8 +242,9 @@ export async function submitTurn(
   const chat: Record<string, TaskJson> = {
     ...((options.metadata?.chat as Record<string, TaskJson>) ?? {}),
     ...(origins && { messageIds: origins }),
-    // Kept with the run after its input is gone.
-    ...(deps.session && { session: deps.session }),
+    // Kept with the run after its input is gone: the session the turn
+    // runs in, as the input names it.
+    ...(placed.session && { session: placed.session }),
     ...(given.trigger === "regenerate-message" && {
       questions: ((await session.getHistory()) as UIMessage[])
         .filter((message) => message.role === "user")
