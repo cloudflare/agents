@@ -1,7 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName, getSubAgentByName } from "agents";
 import { subscribe } from "agents/observability";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { UIMessage } from "ai";
 import type { PendingApproval } from "../think";
 import { ThinkActionsAgent } from "./agents/actions-public";
@@ -111,6 +111,18 @@ async function agent(name = crypto.randomUUID()): Promise<ActionsStub> {
     name
   )) as unknown as ActionsStub;
 }
+
+// The failing provider is one counter shared by every object in the test
+// Worker. A test that turned it on and failed before turning it off would
+// leave it failing for the tests after it, so every test ends with it off:
+// through an object of its own, never one a test may have left mid-reset.
+afterEach(async () => {
+  const other = (await getAgentByName(
+    env.ThinkActionsAgent,
+    "provider-off"
+  )) as unknown as { failWithProvider503ForTest(count: number): Promise<void> };
+  await other.failWithProvider503ForTest(0);
+});
 
 describe("Think: actions that need a human, through its turns", () => {
   it("parks a durable-pause call from a turn, runs nothing while it waits, and lists it with its descriptor", async () => {

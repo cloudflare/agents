@@ -1,6 +1,6 @@
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PendingApproval } from "../think";
 
 type ActionsStub = {
@@ -46,6 +46,18 @@ async function agent(name = crypto.randomUUID()): Promise<ActionsStub> {
     name
   )) as unknown as ActionsStub;
 }
+
+// The failing provider is one counter shared by every object in the test
+// Worker. A test that turned it on and failed before turning it off would
+// leave it failing for the tests after it, so every test ends with it off:
+// through an object of its own, never one a test may have left mid-reset.
+afterEach(async () => {
+  const other = (await getAgentByName(
+    env.ThinkHarnessActionsAgent,
+    "provider-off"
+  )) as unknown as { failWithProvider503ForTest(count: number): Promise<void> };
+  await other.failWithProvider503ForTest(0);
+});
 
 describe("Think: actions that need a human", () => {
   it("lists an approval-gated call with its descriptor, and runs it once on approve", async () => {

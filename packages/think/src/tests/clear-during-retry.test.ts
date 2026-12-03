@@ -1,7 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { subscribe } from "agents/observability";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 type Frame = Record<string, unknown>;
 
@@ -37,6 +37,18 @@ async function tab(room: string) {
  * over, so every tab is told so, once, and the model is not asked again.
  * (think@0.24.0 had ended the tab's stream when the wait began.)
  */
+// The failing provider is one counter shared by every object in the test
+// Worker. A test that turned it on and failed before turning it off would
+// leave it failing for the tests after it, so every test ends with it off:
+// through an object of its own, never one a test may have left mid-reset.
+afterEach(async () => {
+  const other = (await getAgentByName(
+    env.ThinkActionsAgent,
+    "provider-off"
+  )) as unknown as { failWithProvider503ForTest(count: number): Promise<void> };
+  await other.failWithProvider503ForTest(0);
+});
+
 describe("Think: a clear while a request waits out a rate-limit retry", () => {
   it("ends the request once on every tab, and nothing is tried again", async () => {
     const room = crypto.randomUUID();
