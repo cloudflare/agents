@@ -247,11 +247,12 @@ describe("codemode as an extension", () => {
   it.each([0, 1])(
     "keeps every character of a result in a parked record kept in pieces (%i before them)",
     async (pad) => {
-      // 600,000 code units of two-unit characters: with one of the two
-      // paddings a piece boundary falls inside a character.
+      // 5,200,000 code units of two-unit characters, so the record is in
+      // three pieces (2,500,000 units each): with one of the two paddings
+      // both boundaries fall inside a character.
       const stub = fresh();
       await stub.prompt(
-        `async () => { const a = await tools.foxes({ count: 300000, pad: ${pad} }); await tools.dangerous({}); return [a.length, a === "a".repeat(${pad}) + "\u{1F98A}".repeat(300000)]; }`
+        `async () => { const a = await tools.foxes({ count: 2600000, pad: ${pad} }); await tools.dangerous({}); return [a.length, a === "a".repeat(${pad}) + "\u{1F98A}".repeat(2600000)]; }`
       );
       const [part] = await stub.lastParts();
       expect(part).toMatch(/^tool-code approval-requested approval:/);
@@ -261,7 +262,7 @@ describe("codemode as an extension", () => {
         approved: true
       });
       const reply = text(await stub.wait(receipt.operationId)) ?? "";
-      expect(reply).toContain(`Result: [${600000 + pad},true]`);
+      expect(reply).toContain(`Result: [${5200000 + pad},true]`);
     }
   );
 
