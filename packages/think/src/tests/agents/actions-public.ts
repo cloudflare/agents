@@ -1008,6 +1008,51 @@ export class ThinkActionsAgent extends Think {
     return { compacted, chunked };
   }
 
+  /**
+   * One of the fixture's upgrade methods on this agent's sub-agent `name`,
+   * its answer as JSON. A sub-agent has no alarm of its own: it is seeded
+   * with the release's rows and no alarm, and its isolate ends with its
+   * parent's (`endIsolateForTest` on the parent).
+   */
+  async inSubAgentForTest(
+    name: string,
+    method:
+      | "seedReleasedRowsInSubAgentForTest"
+      | "heldRowsForTest"
+      | "historyForTest"
+      | "instanceIdForTest"
+      | "say"
+  ): Promise<string> {
+    const child = await this.subAgent(ThinkActionsAgent, name);
+    if (method === "say") {
+      await child.say("hello");
+      return "null";
+    }
+    const answer = await child[method]();
+    return typeof answer === "string" ? answer : JSON.stringify(answer);
+  }
+
+  /** Made when this instance was: another value after the isolate ended. */
+  readonly #instanceId = crypto.randomUUID();
+
+  /** Which instance of the object answers: it changes when the isolate ends. */
+  async instanceIdForTest(): Promise<string> {
+    return this.#instanceId;
+  }
+
+  /** As `seedReleasedRowsForTest`, for a sub-agent: the dump without its alarm. */
+  async seedReleasedRowsInSubAgentForTest(): Promise<{
+    compacted: string[];
+    chunked: { id: string; content: string };
+  }> {
+    const { dump, compacted, chunked } = withSessionsExtras(
+      releasedThinkStorage as ReleaseDump
+    );
+    await seedReleaseStorage(this.ctx, { ...dump, alarm: null });
+    await this.ctx.storage.sync();
+    return { compacted, chunked };
+  }
+
   /** Every row of this object's Sessions and Streams tables. */
   async heldRowsForTest(): Promise<string> {
     // As JSON: a row's values are not all of a type a stub returns.
