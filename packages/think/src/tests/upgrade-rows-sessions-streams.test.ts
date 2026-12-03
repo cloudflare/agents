@@ -5,12 +5,10 @@ import {
   EXTRA_COMPACTION_ID,
   EXTRA_SUMMARY,
   releaseRowsNotKept,
+  settledRows,
   withSessionsExtras
 } from "../../../agents/src/tests/helpers/release-rows";
-import {
-  settledShape,
-  type ReleaseDump
-} from "../../../agents/src/tests/helpers/release-storage";
+import type { ReleaseDump } from "../../../agents/src/tests/helpers/release-storage";
 import releasedThinkStorage from "../../../agents/src/tests/helpers/release-dumps/think.json";
 
 /**
@@ -31,8 +29,8 @@ describe("Think upgraded over a release's Sessions and Streams rows", () => {
   type Rows = Record<string, Record<string, unknown>[]>;
   const held = async (name: string) =>
     JSON.parse(await (await agent(name)).heldRowsForTest()) as Rows;
-  const settled = (name: string) =>
-    settledShape(async () => (await agent(name)).storageShapeForTest());
+  // Rows, once the work the object continues has stopped writing them.
+  const settled = (name: string) => settledRows(() => held(name));
 
   const upgraded = async () => {
     const name = `rows-upgraded-${crypto.randomUUID()}`;
@@ -60,7 +58,7 @@ describe("Think upgraded over a release's Sessions and Streams rows", () => {
 
   it("keeps every message, chunk, compaction, block and stream row the release left", async () => {
     const { name } = await upgraded();
-    const rows = await held(name);
+    const rows = await settled(name);
     expect(releaseRowsNotKept(released, rows, OPEN_STREAM_MOVES)).toEqual([]);
   });
 
@@ -109,17 +107,18 @@ describe("Think upgraded over a release's Sessions and Streams rows", () => {
 
   it("writes nothing to Sessions or Streams at a second start", async () => {
     const { name } = await upgraded();
-    const before = await held(name);
+    const before = await settled(name);
     await (await agent(name)).endIsolateForTest().catch(() => {});
-    await settled(name);
-    expect(await held(name)).toEqual(before);
+    expect(await settled(name)).toEqual(before);
   });
 
   it("leaves an object born on this version as it is at a start", async () => {
     const name = `rows-born-here-${crypto.randomUUID()}`;
-    const before = await held(name);
+    // It has a transcript and a finished stream of its own to leave alone.
+    await (await agent(name)).say("hello");
+    const before = await settled(name);
+    expect(before.cf_agents_session_messages.length).toBeGreaterThan(0);
     await (await agent(name)).endIsolateForTest().catch(() => {});
-    await settled(name);
-    expect(await held(name)).toEqual(before);
+    expect(await settled(name)).toEqual(before);
   });
 });

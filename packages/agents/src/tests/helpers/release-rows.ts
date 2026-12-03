@@ -235,3 +235,35 @@ export function releaseRowsNotKept(
   }
   return lines;
 }
+
+/**
+ * The rows once they have stopped changing: reads them until `still` reads
+ * in a row are the same, `everyMs` apart, and returns that one. An upgraded
+ * object continues work after its start (the cut reply, a queued request),
+ * which writes rows without changing what the storage is made of: a
+ * comparison made while that runs would differ from run to run. Fails
+ * after `timeoutMs`.
+ */
+export async function settledRows(
+  read: () => Promise<Record<string, Row[]>>,
+  options: { still?: number; everyMs?: number; timeoutMs?: number } = {}
+): Promise<Record<string, Row[]>> {
+  const { still = 5, everyMs = 100, timeoutMs = 15_000 } = options;
+  const deadline = Date.now() + timeoutMs;
+  let last = await read();
+  let same = 1;
+  while (same < still) {
+    if (Date.now() > deadline) {
+      throw new Error(`the rows were still changing after ${timeoutMs} ms`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, everyMs));
+    const next = await read();
+    if (JSON.stringify(next) === JSON.stringify(last)) {
+      same += 1;
+    } else {
+      same = 1;
+      last = next;
+    }
+  }
+  return last;
+}
