@@ -14,6 +14,7 @@ import type { TaskJson } from "../tasks/types";
 import {
   CONTINUATION_COALESCE_MS,
   chatClientView,
+  answerInStoredStream,
   chatTurnStreamId,
   continueRequestsOf,
   runningTurnsOf,
@@ -837,6 +838,47 @@ async function applyAnswer(
       );
     }
     return true;
+  }
+  // No reply holds the call. A turn whose attempt was cut (a stall, a
+  // reset) and has not been tried again has its reply only as the chunks
+  // it stored: the answer joins them, so the attempt that recovers the
+  // turn rebuilds the reply with it and goes on from there. The tab does
+  // not send an answer twice.
+  if (answer.kind === "result") {
+    const chunk =
+      answer.state === "output-error"
+        ? ({
+            type: "tool-output-error",
+            toolCallId: answer.toolCallId,
+            errorText: answer.errorText ?? "The tool failed."
+          } as const)
+        : ({
+            type: "tool-output-available",
+            toolCallId: answer.toolCallId,
+            output: answer.output
+          } as const);
+    for (const run of deps.tasks.peekList({
+      definition: lane.definition,
+      lane: lane.lane,
+      status: ["running", "pending"]
+    })) {
+      if (!(await answerInStoredStream(deps, run.runId, chunk as never))) {
+        continue;
+      }
+      await storeTools();
+      // An attempt that is rebuilding the reply now may have read the
+      // chunks before this one: once it has returned, the answer is
+      // applied to the reply it stored, if that left the call open.
+      const attempt = runningTurnsOf(deps.streams).get(deps.session ?? "");
+      if (attempt?.requestId === run.runId) {
+        void attempt.ended
+          .then(() => answerTool(deps, lane, answer, options))
+          .catch((error: unknown) => {
+            console.error("[chat] could not apply a tool answer:", error);
+          });
+      }
+      return true;
+    }
   }
   return false;
 }

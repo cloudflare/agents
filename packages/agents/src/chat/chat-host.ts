@@ -1215,6 +1215,47 @@ function cancelReason(reason: unknown): string {
 }
 
 /**
+ * @internal Put a tab's answer to a tool call into the stored stream of the
+ * turn `requestId`, when that stream is still open, holds the call and holds
+ * no answer to it: the reply of a turn whose attempt was cut (a stall, a
+ * reset) exists only there until an attempt rebuilds it, and that attempt
+ * then rebuilds it with the answer.
+ *
+ * @returns Whether the answer was put there.
+ */
+export async function answerInStoredStream(
+  deps: ChatDeps,
+  requestId: string,
+  answer: Extract<
+    UIMessageChunk,
+    { type: "tool-output-available" | "tool-output-error" }
+  >
+): Promise<boolean> {
+  const streamId = chatTurnStreamId(requestId);
+  if ((await deps.streams.status(streamId))?.state !== "streaming") {
+    return false;
+  }
+  const chunks = await storedChunks(deps.streams, streamId);
+  const of = (chunk: UIMessageChunk) =>
+    (chunk as { toolCallId?: unknown }).toolCallId === answer.toolCallId;
+  const asked = chunks.some(
+    (chunk) => chunk.type === "tool-input-available" && of(chunk)
+  );
+  const answered = chunks.some(
+    (chunk) =>
+      of(chunk) &&
+      ((chunk.type === "tool-output-available" &&
+        (chunk as { preliminary?: unknown }).preliminary !== true) ||
+        chunk.type === "tool-output-error" ||
+        chunk.type === "tool-output-denied")
+  );
+  if (!asked || answered) return false;
+  const writer = await deps.streams.open(streamId, { tag: requestId });
+  writer.append(answer as never);
+  return true;
+}
+
+/**
  * @internal A turn waiting out its retry backoff, read before a cancel or a
  * clear: its handler does not run again, so whoever ends it settles its
  * stream. A stop keeps what it streamed as a stored reply, as a stop while
