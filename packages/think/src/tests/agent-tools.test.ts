@@ -6,7 +6,7 @@ import {
   createAgentToolEventState
 } from "../../../agents/src/chat/agent-tools";
 import type { UIMessage } from "ai";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, onTestFinished } from "vitest";
 import type { ThinkAgentToolParent, ThinkTestAgent } from "./agents";
 import type {
   AgentToolEventMessage,
@@ -1555,6 +1555,12 @@ describe("Think agent tools", () => {
           eventDelivery,
           runId
         );
+        // Whatever fails below, the held turn is let go and the run
+        // followed to its end: nothing is left waiting on this test.
+        onTestFinished(async () => {
+          await parent.releaseChildRecoveredTurnForTest(runId).catch(() => {});
+          await following.catch(() => {});
+        });
         await parent.childResetForTest();
         // The tab connects once the recovered turn is at its hold, its
         // stream open: a tab that connects before that is offered nothing
