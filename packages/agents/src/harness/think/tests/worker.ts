@@ -954,11 +954,14 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         const activeTools = this.ctx.storage.kv.get<string[]>(ACTIVE_TOOLS_KEY);
         if (!system && !activeTools) return undefined;
         return {
-          // "+text" extends the built prompt, as a profile hook does.
+          // "+text" extends the built prompt, as a profile hook does;
+          // "(none)" is a turn with no instructions of its own.
           ...(system && {
             system: system.startsWith("+")
               ? `${built}\n\n${system.slice(1)}`
-              : system
+              : system === "(none)"
+                ? ""
+                : system
           }),
           ...(activeTools && { activeTools })
         };

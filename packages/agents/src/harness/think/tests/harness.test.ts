@@ -3218,6 +3218,19 @@ describe("ThinkHarness context", () => {
     );
   });
 
+  it("hashes a stored system message under no instructions of the turn's own as it is sent: alone", async () => {
+    const stub = fresh();
+    await stub.setSystem("Only the note.");
+    await stub.prompt("hello", session);
+    // The same text, now from a stored system message, under a turn with
+    // no instructions of its own: the model is sent the same
+    // instructions, so the prefix holds.
+    await stub.appendSystemMessage("Only the note.", session);
+    await stub.setSystem("(none)");
+    await stub.prompt("noted", session);
+    expect(await stub.prefixChanges()).toEqual([]);
+  });
+
   it("reports no refresh a beforeTurn system prompt replaces", async () => {
     const stub = fresh();
     await stub.setSystem("Fixed.");
