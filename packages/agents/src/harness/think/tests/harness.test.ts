@@ -4073,6 +4073,25 @@ describe("ThinkHarness: a run the shared chat dispatch submitted", () => {
     expect(await stub.messages()).toHaveLength(18);
   });
 
+  it("still compares a tab's list with the host's view when the host's held list is not the whole path: no read per message", async () => {
+    const stub = fresh();
+    await stub.prompt("one");
+    const short = await stub.dispatchWholeListCountingPointReads(
+      "req-short",
+      "two",
+      "not the whole path"
+    );
+    for (const text of ["three", "four", "five", "six", "seven", "eight"]) {
+      await stub.prompt(text);
+    }
+    const long = await stub.dispatchWholeListCountingPointReads(
+      "req-long",
+      "nine",
+      "not the whole path"
+    );
+    expect(long).toBe(short);
+  });
+
   it("reads no more messages by id for a turn however many stored replies the tab sent back with it", async () => {
     const stub = fresh();
     await stub.prompt("one");

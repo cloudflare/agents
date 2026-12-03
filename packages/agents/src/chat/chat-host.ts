@@ -129,9 +129,12 @@ export interface ChatDeps {
    * newest part). A turn whose transcript ends at the newest of them gives
    * the model these, and a message a tab sends back that equals the held
    * one is known to be stored as it is: neither reads the stored messages
-   * again. The lists tabs are sent do not come from here.
+   * again. The lists tabs are sent do not come from here. A host whose
+   * list is not that path now (a window of it, or not current) answers
+   * `undefined`: the dispatch then compares a tab's list with the host's
+   * `transcript` view instead, and the turn reads the stored messages.
    */
-  readonly heldMessages?: () => readonly UIMessage[];
+  readonly heldMessages?: () => readonly UIMessage[] | undefined;
   /**
    * How a turn ended that ended without its handler running again (stopped
    * while it waited to be retried), as `hooks.onResponse` hears of every

@@ -954,7 +954,10 @@ function operationInputOf(input: unknown): OperationRunInput {
  * and observability. `observed` says the host reads the turns' frames
  * itself, so they are made with no tab connected.
  */
-type ChatHostDeps = Pick<ChatDeps, "kv" | "emit" | "transcript"> & {
+type ChatHostDeps = Pick<
+  ChatDeps,
+  "kv" | "emit" | "transcript" | "heldMessages"
+> & {
   readonly webSockets?: NonNullable<ChatDeps["webSockets"]> & {
     observed?(): boolean;
   };
@@ -3440,7 +3443,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             ...(host?.emit && { emit: host.emit }),
             // The list a turn sends with its end is the host's view of the
             // chat too, when it keeps one (its window).
-            ...(host?.transcript && { transcript: host.transcript })
+            ...(host?.transcript && { transcript: host.transcript }),
+            // What the host holds in memory: a turn whose transcript ends
+            // at the newest of those messages gives the model them, and
+            // does not read the stored path again.
+            ...(host?.heldMessages && { heldMessages: host.heldMessages })
           },
           this.#chatHost(run, session, operationId, built, placed, live),
           // The transcript a turn sends names the waiting requests' messages.
