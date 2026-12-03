@@ -292,7 +292,18 @@ class Run {
   instructions?: string;
   model?: string;
   provider?: string;
-  settled?: "done" | "unanswered";
+  /**
+   * The submissions pi settled in the run's phases, by ID. pi's event doesn't
+   * say a submission's type, so a write placed at the run's tool round is
+   * here until its commit shows it is one (`Tracer.commit()`).
+   */
+  readonly settlements = new Map<number, "done" | "unanswered">();
+  /** How the run's inputs settled, once they have. */
+  get settled(): "done" | "unanswered" | undefined {
+    let last: "done" | "unanswered" | undefined;
+    for (const status of this.settlements.values()) last = status;
+    return last;
+  }
   /** pi's submission the run answers (`PiRun.submissionId`). */
   submissionId?: number;
   /**
@@ -908,13 +919,23 @@ export class Tracer {
   /** pi settled a submission (`pi.durable.submission`) in a span of `run`. */
   submissionSettled(run: Run, attributes: SpanAttributes | undefined): void {
     const id = attributes?.["submission.id"];
-    if (typeof id === "number") {
-      // A resumed run learns its submission here; its first is the lowest.
-      if (run.submissionId === undefined || id < run.submissionId)
-        run.submissionId = id;
-    }
     const status = attributes?.status;
-    if (status === "done" || status === "unanswered") run.settled = status;
+    if (
+      typeof id !== "number" ||
+      (status !== "done" && status !== "unanswered")
+    )
+      return;
+    run.settlements.set(id, status);
+    // A resumed run learns its submission here; its first is the lowest.
+    if (run.submissionId === undefined || id < run.submissionId)
+      run.submissionId = id;
+  }
+
+  /** A submission settled in `run`'s phase was a write, not one of its inputs. */
+  private writeSettled(run: Run, id: number): void {
+    if (!run.settlements.delete(id) || run.submissionId !== id) return;
+    const ids = [...run.settlements.keys()];
+    run.submissionId = ids.length > 0 ? Math.min(...ids) : undefined;
   }
 
   /** Hold an admitted run until its task starts (`queued`). */
@@ -1441,6 +1462,10 @@ export class Tracer {
    * it, its carrier names the run, and the run's inputs settle with it.
    * The run is written once no phase of it runs in this process.
    *
+   * A write placed at a run's tool round settles in the run's phase too, and
+   * its event looks like an input's: its commit, which says it's a write,
+   * takes it back, so the run goes on.
+   *
    * A generation that ends with no input settling handed the run to another
    * task (a continuation, a tool round's next request): the run goes on.
    *
@@ -1459,6 +1484,11 @@ export class Tracer {
       // A commit of the run's own phase: the event settled it.
       const own = ourPart(context.telemetry);
       const phaseRun = own instanceof Phase ? own.run : undefined;
+      // Its event came before this, and the phase goes on after it.
+      if (phaseRun)
+        for (const change of publication.changes)
+          if (change.type === "submission" && change.value.type === "write")
+            this.writeSettled(phaseRun, change.value.id);
       const ended = new Map<number, CarrierRun>();
       const endedSpans = new Set<string>();
       for (const change of publication.changes) {

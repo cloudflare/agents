@@ -939,6 +939,53 @@ describe("inputs that arrive while a run is busy", () => {
     expect(new Set(spans.map((s) => s.traceId)).size).toBe(1);
   });
 
+  it("doesn't end a run at a write placed at its tool round", async () => {
+    const wait = gatedTool();
+    const a = await agent({
+      extensions: [wait.extension],
+      responses: [
+        fauxAssistantMessage(fauxToolCall("wait", { query: "x" }), {
+          stopReason: "toolUse"
+        }),
+        fauxAssistantMessage(fauxText("final answer"))
+      ]
+    });
+    const first = await a.root.submit(
+      { type: "input", content: "one" },
+      context
+    );
+    await wait.running;
+    await a.root.submit(
+      {
+        type: "write",
+        entry: {
+          kind: "note",
+          model: [
+            {
+              role: "user",
+              content: [{ type: "text", text: "a note" }],
+              timestamp: 0
+            }
+          ]
+        }
+      },
+      context
+    );
+    wait.release();
+    await first.wait(context);
+    await a.harness.waitForIdle(context);
+    const spans = await a.spans();
+
+    expect(openRuns(a.tracing)).toBe(0);
+    const run = one(spans, "invoke_agent test-agent");
+    expect(String(run.attributes["gen_ai.output.messages"])).toContain(
+      "final answer"
+    );
+    expect(
+      spans.filter((s) => s.name.startsWith("chat")).map((s) => s.parentSpanId)
+    ).toEqual([run.spanId, run.spanId]);
+  });
+
   it("traces a steered input the run didn't take before it ended as a run of its own", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
