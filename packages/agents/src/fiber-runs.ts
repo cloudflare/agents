@@ -36,6 +36,7 @@ import { withFiberStash } from "./fiber-stash";
 import type { Tasks } from "./tasks/tasks";
 import { importTaskRun, TaskStore, taskTables } from "./tasks/store";
 import { removeReleaseTable } from "./release-migration";
+import { storedAsFacet } from "./dynamic-agents/facet-flag";
 import { TaskSettlement } from "./tasks/settlement";
 import type {
   TaskFrameworkDefinition,
@@ -978,8 +979,13 @@ export function migrateReleasedFibers(storage: {
     });
   }
 
-  if (hasRuns) removeReleaseTable(storage, LEGACY_RUNS);
-  if (hasLedger) removeReleaseTable(storage, "cf_agents_fibers");
+  // SPLIT (c), for verify: in a sub-agent the rows are imported here and
+  // the release's tables are emptied LATER in the start, outside the
+  // transaction (`carryReleasedFacetWakes`).
+  if (!storedAsFacet(kv)) {
+    if (hasRuns) removeReleaseTable(storage, LEGACY_RUNS);
+    if (hasLedger) removeReleaseTable(storage, "cf_agents_fibers");
+  }
   kv.delete(LEGACY_SCHEMA_KEY);
 }
 
@@ -992,6 +998,14 @@ export async function carryReleasedFacetWakes(
   storage: DurableObjectStorage,
   lifecycle: object
 ): Promise<void> {
+  if (storedAsFacet(storage.kv)) {
+    for (const table of [LEGACY_RUNS, "cf_agents_fibers"]) {
+      if (legacyTables(storage.sql).has(table)) {
+        storage.sql.exec(`DELETE FROM ${table}`);
+      }
+    }
+    return;
+  }
   if (!legacyTables(storage.sql).has(LEGACY_FACET_INDEX)) return;
   await moveLegacyFacetWakes(storage, lifecycle);
   // The index is a root's: a facet has none.
