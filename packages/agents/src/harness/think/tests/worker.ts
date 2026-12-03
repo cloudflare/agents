@@ -1494,6 +1494,15 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     this.ctx.storage.kv.put(GATE_SIZE_KEY, size);
   }
 
+  /** Whether the last reply marks the gate tool's output as progress. */
+  async gateOutputIsProgress(): Promise<boolean> {
+    const reply = (await this.harness.session().messages()).at(-1);
+    const part = reply?.parts.find((p) => p.type === "tool-gate") as
+      | { preliminary?: boolean }
+      | undefined;
+    return part?.preliminary === true;
+  }
+
   /** The length of what the last reply holds as the gate tool's result. */
   async gateOutputLength(): Promise<number> {
     const reply = (await this.harness.session().messages()).at(-1);

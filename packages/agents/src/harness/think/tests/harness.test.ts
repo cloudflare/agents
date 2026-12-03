@@ -2534,6 +2534,8 @@ describe("ThinkHarness durability", () => {
       /^assistant: \[gate output-available\]/
     );
     expect(await stub.gateOutputLength()).toBe(5_000_000);
+    // The result, no longer marked as progress.
+    expect(await stub.gateOutputIsProgress()).toBe(false);
   });
 
   it("reports a tool as interrupted, and does not run it again, when a reset fell before the last piece of its large result was kept", async () => {
