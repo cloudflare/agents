@@ -535,6 +535,10 @@ bodies to message parts, and groups sibling runs by parent tool call id. Each
 run state carries `progress` and `milestones`, so a background-runs tray can
 render a live bar, phase, and milestone chips without drilling in.
 
+If the parent agent restarts while a sub-agent streams, a client that reconnects
+immediately can receive the sub-agent's chunks out of order. Reconnecting again
+shows the run in order.
+
 ```tsx
 import { useAgent, useAgentToolEvents } from "agents/react";
 import { useAgentChat } from "@cloudflare/ai-chat/react";
