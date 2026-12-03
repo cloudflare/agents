@@ -12,7 +12,7 @@ import { collectText } from "./stream";
 import type { ChannelMessageSurface } from "./surface";
 
 /** One response on its way to one surface: a delivery run's payload. */
-type SurfaceDelivery = {
+export type SurfaceDelivery = {
   conversationId: string;
   responseId: string;
   surface: ChannelMessageSurface;
@@ -43,6 +43,12 @@ export type DeliverToSurfacesOptions = {
    * (delivered, or failed and waiting to retry).
    */
   sending?(startedBy: string, firstAttempt: Promise<void>): void;
+  /**
+   * Told when a delivery is given up: it failed for good, or what reached
+   * the reader is not known, so it is not posted again. The response did
+   * not reach the surface whole; the owner can tell the reader so.
+   */
+  onGiveUp?(delivery: SurfaceDelivery, error: unknown): void | Promise<void>;
 };
 
 /** Checkpoint key: a provider call of this delivery may have started. */
@@ -128,6 +134,7 @@ export function deliverToSurfaces(
             `[channels] response ${delivery.responseId} was not delivered to ${delivery.surface.label}`,
             error
           );
+          return options.onGiveUp?.(delivery, error);
         }
       });
     },
