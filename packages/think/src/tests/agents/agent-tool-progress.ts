@@ -588,6 +588,42 @@ export class ThinkProgressParent extends Think {
   }
 
   /**
+   * Run the child as a tool, then replay the run as a tab that connects
+   * afterwards is sent it: the frames this agent broadcast while the run
+   * went on, and the replay's.
+   */
+  async runChildThenReplayForTest(runId: string): Promise<{
+    live: AgentToolEventMessage[];
+    replay: AgentToolEventMessage[];
+  }> {
+    this.events = [];
+    await this.runAgentTool(ThinkProgressChild, {
+      runId,
+      parentToolCallId: "progress-call",
+      input: "do the work",
+      inputPreview: "do the work"
+    });
+    const live = [...this.events];
+    const replay: AgentToolEventMessage[] = [];
+    const connection = {
+      id: "replay-capture",
+      send(body: string | ArrayBuffer | ArrayBufferView) {
+        if (typeof body !== "string") return;
+        const message = JSON.parse(body) as AgentToolEventMessage;
+        if (message.type === "agent-tool-event") replay.push(message);
+      }
+    };
+    await (
+      this as unknown as {
+        _agentTools: {
+          _replayAgentToolRuns(connection: unknown): Promise<void>;
+        };
+      }
+    )._agentTools._replayAgentToolRuns(connection);
+    return { live, replay };
+  }
+
+  /**
    * Run the child as a tool: how it ended, the types of the chunks this
    * agent forwarded to its clients, and what the child reports of the run.
    */

@@ -2476,11 +2476,20 @@ export class AgentToolParent {
   ): number {
     const terminalOnly = this._isTerminalOnlyAgentToolRun(runId);
     let next = sequence;
-    for (const chunk of chunks) {
-      // Stored chunks are numbered by store position (`started` is 0, stored
-      // chunk i is i + 1) on both the live and replay paths, so they dedupe
-      // against each other. A skipped chunk still takes its sequence.
-      const chunkSequence = next++;
+    const first = chunks[0]?.sequence;
+    for (const [index, chunk] of chunks.entries()) {
+      // A stored chunk is numbered by the child's own place for it, from
+      // the first of the list, as the live forward numbers it: a client
+      // drops a replayed chunk it already has by that number. The child's
+      // places can have gaps (a progress frame takes one and is not kept),
+      // so counting the chunks would number the ones after a gap one lower
+      // here than live. A skipped chunk still takes its number.
+      const chunkSequence =
+        sequence +
+        (typeof first === "number" && typeof chunk.sequence === "number"
+          ? Math.max(index, chunk.sequence - first)
+          : index);
+      next = chunkSequence + 1;
       if (terminalOnly && !isAgentToolLifecycleChunk(chunk.body)) continue;
       this._broadcastAgentToolEvent(
         parentToolCallId,
