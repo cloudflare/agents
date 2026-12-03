@@ -1,0 +1,3 @@
+{"state": {"leaf": 0, "ops": 0}}
+{"action": "Submit", "params": [1]}
+{"state": {"role": ["user", "assistant", "assistant", "none", "none", "none"], "leaf": 3, "ops": 1, "resets": 0, "clears": 0}}
