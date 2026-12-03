@@ -75,7 +75,8 @@ import {
   registerMessengerReplySink,
   releasedSnapshot,
   sendMessengerReply,
-  type RecordReplyStage
+  type RecordReplyStage,
+  postApology
 } from "../messengers/reply-task";
 import {
   messengerContextFromEvent,
@@ -514,7 +515,8 @@ export function messengerChannels(options: {
   // nothing more.
   options.tasks.register(RELEASED_REPLY_DEFINITION, async (_input, step) => {
     const key = `__cf_messenger_recovery:${step.id}`;
-    const snapshot = releasedSnapshot(await options.storage.get(key));
+    const kept = await options.storage.get(key);
+    const snapshot = releasedSnapshot(kept);
     const event = snapshot && reviveMessengerEvent(snapshot.event);
     const definition =
       event && definitions.find((d) => d.id === event.messengerId);
@@ -524,11 +526,24 @@ export function messengerChannels(options: {
         if (mode === "answer") await answer(definition, event);
         if (mode === "apologize") {
           await chat().initialize();
-          await definition.adapter.postMessage(event.thread.id, {
-            markdown:
-              definition.delivery?.interruptedResponseText ??
-              INTERRUPTED_MESSENGER_RESPONSE
-          });
+          const { adapter } = definition;
+          await postApology(
+            {
+              post: (markdown) =>
+                adapter.postMessage(event.thread.id, { markdown })
+            },
+            definition.delivery?.interruptedResponseText ??
+              INTERRUPTED_MESSENGER_RESPONSE,
+            definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE,
+            // The reply is over: a restart does not apologize again. The
+            // snapshot stays, as completed, so that restart still knows
+            // the thread whose queue it has to answer.
+            () =>
+              options.storage.put(key, {
+                ...(kept as object),
+                stage: "completed"
+              })
+          );
         }
       } finally {
         // As Think does after recovering a reply, even one that failed:
@@ -723,9 +738,12 @@ export function messengerChannels(options: {
       }
       if (mode === "apologize") {
         // As Think posts it: plain text.
-        await thread.post(
+        await postApology(
+          thread,
           definition.delivery?.interruptedResponseText ??
-            INTERRUPTED_MESSENGER_RESPONSE
+            INTERRUPTED_MESSENGER_RESPONSE,
+          definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE,
+          () => record("completed")
         );
         record("completed");
       }

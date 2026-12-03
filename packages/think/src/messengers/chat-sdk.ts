@@ -25,10 +25,11 @@ import { createChatSdkState, defaultKeyShard } from "agents/chat-sdk";
 import type { ChatSdkStateAdapterOptions } from "agents/chat-sdk";
 import { ChatSdkStateAgent } from "agents/chat-sdk";
 import type { StreamCallback } from "../think";
-import type {
-  LiveMessengerReply,
-  MessengerReplyPayload,
-  RecordReplyStage
+import {
+  postApology,
+  type LiveMessengerReply,
+  type MessengerReplyPayload,
+  type RecordReplyStage
 } from "./reply-task";
 import type {
   MessengerAttachment,
@@ -429,9 +430,12 @@ export class ThinkMessengerRuntime {
       return;
     }
     if (mode === "apologize") {
-      await thread.post(
+      await postApology(
+        thread,
         definition.delivery?.interruptedResponseText ??
-          INTERRUPTED_MESSENGER_RESPONSE
+          INTERRUPTED_MESSENGER_RESPONSE,
+        definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE,
+        () => record("completed")
       );
       record("completed");
     }
