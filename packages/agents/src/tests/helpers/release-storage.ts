@@ -96,8 +96,8 @@ function userTables(sql: Sql): string[] {
  * Replaces the object's storage with the dump: every table and KV key the
  * object has is removed, then the dump's tables, indexes, views and
  * triggers are created from the release's own DDL, its KV keys are
- * written, (for a complete dump) its rows are inserted, and its alarm is
- * set or cleared as the dump has it.
+ * written, and (for a complete dump) its rows are inserted. Its alarm is
+ * NOT set here (see `armReleaseAlarm`).
  *
  * Returns what it left out, so a test can say so: tables whose rows a sample
  * dump does not hold.
@@ -165,13 +165,34 @@ export async function seedReleaseStorage(
   for (const [key, value] of Object.entries(dump.kv)) {
     ctx.storage.kv.put(key, dump.rowsAreComplete ? value : kvValue(value));
   }
-  // The alarm as the release left it: set (for the dump's time) or none.
+  // No alarm yet: one set now could fire in THIS isolate, over the
+  // release's storage, before the restart. `armReleaseAlarm` sets the
+  // dump's alarm in the call that ends the isolate.
+  await ctx.storage.deleteAlarm();
+  return { tablesSeededEmpty: tablesSeededEmpty.sort() };
+}
+
+/**
+ * The alarm as the release left it: set (for the dump's time) or none.
+ * Call it last, in the call that ends the isolate (`ctx.abort()` right
+ * after), so the alarm fires in the version that starts next.
+ */
+export async function armReleaseAlarm(
+  ctx: DurableObjectState,
+  dump: ReleaseDump
+): Promise<void> {
   if (dump.alarm === null) {
     await ctx.storage.deleteAlarm();
   } else {
     await ctx.storage.setAlarm(dump.alarm);
   }
-  return { tablesSeededEmpty: tablesSeededEmpty.sort() };
+  await ctx.storage.sync();
+}
+
+/** Whether an alarm is set and its time has come: work is waiting to run. */
+export async function alarmIsDue(ctx: DurableObjectState): Promise<boolean> {
+  const alarm = await ctx.storage.getAlarm();
+  return alarm !== null && alarm <= Date.now();
 }
 
 function sqlValue(value: unknown): string | number | null | ArrayBuffer {
@@ -271,7 +292,11 @@ export function maskIds(key: string): string {
 /** What the object's storage is made of. Reads only. */
 export async function storageShape(
   ctx: DurableObjectState,
-  options: { ignoreTable?: (name: string) => boolean } = {}
+  options: {
+    ignoreTable?: (name: string) => boolean;
+    /** A fixture's own KV keys, by their real name. */
+    ignoreKey?: (key: string) => boolean;
+  } = {}
 ): Promise<StorageShape> {
   const sql = ctx.storage.sql;
   const tables: StorageShape["tables"] = {};
@@ -360,7 +385,12 @@ export async function storageShape(
         `${entry.type} ${entry.name}${entry.type === "trigger" ? ` on ${entry.tbl_name}` : ""}: ${readAsSqlite(entry.sql ?? "")}`
     );
   const kvKeys = [
-    ...new Set([...ctx.storage.kv.list()].map(([key]) => maskIds(key)))
+    ...new Set(
+      [...ctx.storage.kv.list()]
+        .map(([key]) => key)
+        .filter((key) => !options.ignoreKey?.(key))
+        .map(maskIds)
+    )
   ].sort();
   const alarm = (await ctx.storage.getAlarm()) === null ? "none" : "set";
   return { tables, others, kvKeys, alarm };
@@ -650,6 +680,52 @@ export function shapeDifferences(
     );
   }
   return differences;
+}
+
+/**
+ * The storage shape once the upgraded object is at rest: no work is
+ * waiting (`busy` says so: a due alarm, for one) and `still` reads in a
+ * row, `everyMs` apart, are the same. Returns that shape and how often it
+ * changed while it was watched.
+ *
+ * An upgraded object has work to continue after its start (a recovery, a
+ * queued turn), which makes tables and keys on first use; a list read
+ * while that runs would differ from run to run, and on a slow machine the
+ * work may not have begun when a short quiet spell ends. The time here is
+ * the subject: this waits for the object to come to rest, bounded by
+ * `timeoutMs`, and fails if it does not.
+ */
+export async function settledShape(
+  read: () => Promise<StorageShape>,
+  options: {
+    busy?: () => Promise<boolean>;
+    still?: number;
+    everyMs?: number;
+    timeoutMs?: number;
+  } = {}
+): Promise<{ shape: StorageShape; changes: number }> {
+  const { busy, still = 10, everyMs = 200, timeoutMs = 20_000 } = options;
+  const deadline = Date.now() + timeoutMs;
+  let last = await read();
+  let same = 1;
+  let changes = 0;
+  while (same < still || (busy !== undefined && (await busy()))) {
+    if (Date.now() > deadline) {
+      throw new Error(
+        `the storage shape was still changing after ${timeoutMs} ms (${changes} changes)`
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, everyMs));
+    const next = await read();
+    if (JSON.stringify(next) === JSON.stringify(last)) {
+      same += 1;
+    } else {
+      same = 1;
+      changes += 1;
+      last = next;
+    }
+  }
+  return { shape: last, changes };
 }
 
 /**
