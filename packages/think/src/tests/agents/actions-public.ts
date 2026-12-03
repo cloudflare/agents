@@ -48,6 +48,8 @@ function finish(controller: ReadableStreamDefaultController, reason: string) {
 /** Model calls to fail with a lost connection, and the calls made. */
 let lostConnections = 0;
 let providerUnavailable = 0;
+/** Model calls that answer with a stream that never says anything. */
+let silentCalls = 0;
 let breaksMidway = 0;
 let breaksByThrowing = false;
 /** The error object the model last threw for a 503 (this isolate). */
@@ -76,6 +78,10 @@ function actionModel(): LanguageModel {
           statusCode: 503
         });
         return Promise.reject(lastProviderError);
+      }
+      if (silentCalls > 0) {
+        silentCalls--;
+        return Promise.resolve({ stream: new ReadableStream({}) });
       }
       const last = options.prompt[options.prompt.length - 1];
       const prompt = JSON.stringify(options.prompt);
@@ -440,6 +446,38 @@ export class ThinkActionsAgent extends Think {
       : error;
   }
 
+  #chatResponses: { status: string; error?: string }[] = [];
+
+  override onChatResponse(result: { status: string; error?: string }): void {
+    this.#chatResponses.push({
+      status: result.status,
+      ...(result.error !== undefined && { error: result.error })
+    });
+  }
+
+  /** What `onChatResponse` was called with, in this isolate. */
+  chatResponsesForTest(): { status: string; error?: string }[] {
+    return this.#chatResponses;
+  }
+
+  /**
+   * From now on, a reply is given up after `maxAttempts` attempts, and its
+   * tab is told `terminalMessage`.
+   */
+  giveUpAfterForTest(maxAttempts: number, terminalMessage: string): void {
+    this.chatRecovery = { maxAttempts, terminalMessage };
+  }
+
+  /**
+   * The next `count` model calls say nothing, and a call that says nothing
+   * for `stallMs` is a stall. The time is the subject: a stall is a model
+   * call that stays silent that long.
+   */
+  staySilentForTest(count: number, stallMs: number): void {
+    silentCalls = count;
+    this.chatStreamStallTimeoutMs = stallMs;
+  }
+
   /** From now on, `onChatError` returns the error in the app's words. */
   rewordErrorsForTest(): void {
     this.ctx.storage.kv.put("test:reword-errors", true);
@@ -734,6 +772,42 @@ export class ThinkActionsAgent extends Think {
     }
     const { submissionId } = await this.submitMessages([message]);
     await this.waitForSubmission(submissionId);
+  }
+
+  /** A question as a submission, not waited for: its id. */
+  async submitForTest(text: string): Promise<string> {
+    const { submissionId } = await this.submitMessages([
+      { id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text }] }
+    ]);
+    return submissionId;
+  }
+
+  /** A submission's status and the error it reports. */
+  async submissionForTest(
+    submissionId: string
+  ): Promise<{ status?: string; error?: string }> {
+    const found = await this.inspectSubmission(submissionId);
+    return { status: found?.status, error: found?.error };
+  }
+
+  /**
+   * How old a running submission may be and still be recovered after a
+   * reset, for every agent of this class until set back (the class's own
+   * setting, which outlives a reset).
+   */
+  submissionsGoStaleAfterForTest(ms: number): number {
+    const before = ThinkActionsAgent.submissionRecoveryStaleMs;
+    ThinkActionsAgent.submissionRecoveryStaleMs = ms;
+    return before;
+  }
+
+  /** A question as a submission, run to its end: the error it reports. */
+  async submissionErrorForTest(text: string): Promise<string | undefined> {
+    const { submissionId } = await this.submitMessages([
+      { id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text }] }
+    ]);
+    await this.waitForSubmission(submissionId);
+    return (await this.inspectSubmission(submissionId))?.error;
   }
 
   /** From now on, each turn asks for telemetry under that spelling. */

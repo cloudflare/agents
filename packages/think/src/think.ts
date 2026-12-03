@@ -812,6 +812,14 @@ const DECISION_CONTINUATION_CALLBACK = "_cfRunConnectionlessContinuation";
 /** What Think reports for a submission interrupted and not recovered. */
 const SUBMISSION_INTERRUPTED =
   "Submission was interrupted after messages were applied.";
+/**
+ * An operation's reason as an app is told it: a turn that was cut and not
+ * taken up again says so in Think's released sentence, not in the
+ * harness's word for it.
+ */
+function saidOf(reason: string | undefined): string | undefined {
+  return reason === "interrupted" ? SUBMISSION_INTERRUPTED : reason;
+}
 /** The same, when only some of its messages had been stored. */
 const SUBMISSION_PARTLY_APPLIED =
   "Submission was interrupted after messages were partially applied.";
@@ -1857,7 +1865,7 @@ export class Think<
             // stream once the model streamed (a message error too, as the
             // reply pump reports one), in the turn before that. Its messages
             // were placed once it reached `beforeTurn`.
-            let error = end.reason ?? "unanswered";
+            let error = saidOf(end.reason) ?? "unanswered";
             const stage = streamed ? "stream" : "turn";
             // As in 0.24, the app's `onChatError` hears every failed turn
             // with the turn it failed in, a continuation's included, and
@@ -1889,7 +1897,9 @@ export class Think<
               // is reported through `onError` as well (its run failed).
               if (!streamed) {
                 try {
-                  await this.onError(new Error(end.reason ?? "unanswered"));
+                  await this.onError(
+                    new Error(saidOf(end.reason) ?? "unanswered")
+                  );
                 } catch {
                   // The default `onError` rethrows what it is given.
                 }
@@ -1985,7 +1995,7 @@ export class Think<
                       ? "aborted"
                       : "error",
                 ...(end.status === "unanswered" &&
-                  end.reason !== undefined && { error: end.reason }),
+                  end.reason !== undefined && { error: saidOf(end.reason) }),
                 // As in 0.24: a hook delivered after a restart for a turn
                 // whose reply was stored before it (no model call here).
                 ...(continued === undefined &&

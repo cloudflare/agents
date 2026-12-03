@@ -2273,6 +2273,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    */
   readonly #cut = new Set<string>();
 
+  /**
+   * What the last model call of an operation failed with in this isolate,
+   * while its turn is still to end: a turn that is then given up says that
+   * failure, not that it was interrupted. A call that stalled, or one that
+   * finished, has no such failure.
+   */
+  readonly #failedWith = new Map<string, unknown>();
+
   /** What each run names, once read (a read of the run's input each). */
   readonly #operations = new Map<string, [ThinkSessionId, string]>();
 
@@ -3259,10 +3267,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
       }
       if (streams.getStream(streamId)) streams.deleteUnchecked(streamId);
+      // What the turn's last model call failed with, while this isolate
+      // has it; after a reset, the sentence the definition ended the turn
+      // with, which is the one a tab is shown.
+      const failedWith = this.#failedWith.get(live.operationId);
       return {
         status: "unanswered",
-        // A turn the app declined to continue says so; one recovery gave
-        // up on, or the host abandoned, was interrupted.
+        // A turn the app declined to continue says so; one the host
+        // abandoned was interrupted; one recovery gave up on says what it
+        // failed with.
         reason:
           (live.declined || result.error === TURN_NOT_CONTINUED) &&
           !live.abandoned
@@ -3270,7 +3283,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             : live.declinedLive && result.error !== undefined
               ? // The failure the run saw, as the tab's request reports it.
                 failureReason(result.error)
-              : "interrupted",
+              : live.abandoned
+                ? "interrupted"
+                : failedWith !== undefined
+                  ? failureReason(errorText(failedWith))
+                  : (result.error ?? "interrupted"),
         ...(stored && { messageId: stored.id })
       };
     }
@@ -4173,6 +4190,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           const failure = stalled
             ? stall.signal.reason
             : (model.error() ?? inBand);
+          if (failure === undefined || stalled) {
+            this.#failedWith.delete(turn.operationId);
+          } else {
+            this.#failedWith.set(turn.operationId, failure);
+          }
           if (failure !== undefined) {
             // What the failed call streamed is part of the reply kept.
             const streamed = await continued(reply, chunks);
@@ -5922,6 +5944,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     this.#cutoffs.delete(record.runId);
     // A cut call whose next attempt never came (the turn ended instead).
     this.#cut.delete(operationId);
+    this.#failedWith.delete(operationId);
     const result = this.#result(record);
     let message: UIMessage | undefined;
     if (record.status === "completed") {
