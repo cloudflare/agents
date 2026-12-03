@@ -450,8 +450,12 @@ describe("Think agent tools", () => {
     expect(bodies.map((body) => body.type).indexOf("start")).toBeLessThan(
       lastStart
     );
+    // The child's stored reply is every delta the parent forwarded, in
+    // order. The reset can fall after the cut attempt's first text: the
+    // child's recovery keeps that text and goes on from it, so it is part
+    // of the reply, and it reached the parent before the reset, not after
+    // the reply's last start.
     const forwarded = bodies
-      .slice(lastStart)
       .filter((body) => body.type === "text-delta")
       .map((body) => body.delta)
       .join("");
