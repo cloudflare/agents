@@ -2134,6 +2134,80 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     );
   }
 
+  /** The frames each session's host was handed to send, in order. */
+  readonly #hostFrames = new Map<string, string[]>();
+  /** Each `message` event the harness's observers heard: session and text. */
+  readonly #heardMessages: string[] = [];
+  readonly unobserveMessages = this.harness.observe((session, event) => {
+    if (event.type === "message") {
+      this.#heardMessages.push(`${session}/${summarize([event.message])[0]}`);
+    }
+  });
+
+  /**
+   * Submit a turn as the shared chat dispatch does for a host that serves
+   * `session`, with sockets of its own: the frames it is handed are kept
+   * by session. `heard`: the session's observers still hear of the turn's
+   * own messages.
+   */
+  async dispatchTurnIn(
+    session: string,
+    requestId: string,
+    text: string,
+    heard = false
+  ): Promise<void> {
+    await this.harness.session(session).messages();
+    const frames = this.#hostFrames.get(session) ?? [];
+    this.#hostFrames.set(session, frames);
+    await submitTurn(
+      this.harness.chatDeps(
+        session,
+        {
+          kv: this.ctx.storage.kv,
+          webSockets: {
+            getConnections: () => [],
+            // A host that reads the frames itself: made with no tab.
+            observed: () => true,
+            broadcast: (frame: string) => void frames.push(frame)
+          }
+        },
+        heard
+      ),
+      this.harness.chatLane(session),
+      {
+        trigger: "submit-message",
+        messages: [
+          {
+            id: `u-${requestId}`,
+            role: "user",
+            parts: [{ type: "text", text }]
+          }
+        ]
+      },
+      { requestId, retain: true }
+    );
+  }
+
+  /** The request ids the frames a session's host was handed name. */
+  hostFrameIds(session: string): string[] {
+    return [
+      ...new Set(
+        (this.#hostFrames.get(session) ?? []).flatMap((frame) => {
+          const id = (JSON.parse(frame) as { id?: unknown }).id;
+          return typeof id === "string" ? [id] : [];
+        })
+      )
+    ];
+  }
+
+  heardMessages(): string[] {
+    return this.#heardMessages;
+  }
+
+  statusIn(session: string, operationId: string) {
+    return this.harness.session(session).inspect(operationId);
+  }
+
   /** An operation's status, by its id. */
   statusOf(operationId: string) {
     return this.harness.session().inspect(operationId);

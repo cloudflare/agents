@@ -4019,6 +4019,49 @@ describe("ThinkHarness: continuing the last reply", () => {
 });
 
 describe("ThinkHarness: a run the shared chat dispatch submitted", () => {
+  it("serves two sessions through the dispatch, each framed to its own host", async () => {
+    const stub = fresh();
+    await stub.dispatchTurnIn("", "req-root", "to the root");
+    await stub.dispatchTurnIn("side", "req-side", "to the side");
+    await stub.wait("req-root");
+    await stub.wait("req-side", "side");
+    // Each run is its session's operation, found by its request id.
+    expect(await stub.statusIn("", "req-root")).toMatchObject({
+      operationId: "req-root",
+      status: "done"
+    });
+    expect(await stub.statusIn("side", "req-side")).toMatchObject({
+      operationId: "req-side",
+      status: "done"
+    });
+    expect(await stub.statusIn("", "req-side")).toBeUndefined();
+    expect(await stub.messages("side")).toEqual([
+      "user: to the side",
+      "assistant: echo: to the side"
+    ]);
+    expect(await stub.messages()).toEqual([
+      "user: to the root",
+      "assistant: echo: to the root"
+    ]);
+    // Each host was handed its own session's frames, and no other's.
+    expect(await stub.hostFrameIds("")).toEqual(["req-root"]);
+    expect(await stub.hostFrameIds("side")).toEqual(["req-side"]);
+  });
+
+  it("tells a session's observers of the turn's own messages when its host asks, and not otherwise", async () => {
+    const quiet = fresh();
+    await quiet.dispatchTurnIn("", "req-1", "hello");
+    await quiet.wait("req-1");
+    // The reply is the turn's own: its lists carry it to the tabs.
+    expect(await quiet.heardMessages()).not.toContain(
+      "/assistant: echo: hello"
+    );
+    const heard = fresh();
+    await heard.dispatchTurnIn("", "req-1", "hello", true);
+    await heard.wait("req-1");
+    expect(await heard.heardMessages()).toContain("/assistant: echo: hello");
+  });
+
   it("is found by its request id, the operation's id", async () => {
     const stub = fresh();
     await stub.dispatchTurn("req-1", "hello");
