@@ -1627,8 +1627,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const byKey =
       key === undefined ? undefined : this.#tasks.peekByIdempotencyKey(key);
     const operationId = options.operationId ?? crypto.randomUUID();
-    const runId = this.#runIdFor(session, operationId);
-    const byId = this.#tasks.peek(runId);
+    // One lookup: the run that carries the operation, or the name a new
+    // one takes.
+    const byId = this.#recordFor(session, operationId);
+    const runId = byId?.runId ?? this.#newRunId(session, operationId);
     if (
       (byKey && byKey.runId !== runId) ||
       (key !== undefined &&
@@ -2152,12 +2154,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * its request id, which is the operation's id then.
    */
   #runIdFor(session: ThinkSessionId, operationId: string): string {
-    const found = this.#recordFor(session, operationId);
-    if (found) return found.runId;
-    // A new run. With a host on the shared chat dispatch, the dispatch's
-    // session names its runs by the operation id alone, as the dispatch
-    // names a tab's request: a turn's frames name it by its run, and a tab
-    // knows a turn by the request id the host reports.
+    return (
+      this.#recordFor(session, operationId)?.runId ??
+      this.#newRunId(session, operationId)
+    );
+  }
+
+  /**
+   * The name a new run takes. With a host on the shared chat dispatch, the
+   * dispatch's session names its runs by the operation id alone, as the
+   * dispatch names a tab's request: a turn's frames name it by its run, and
+   * a tab knows a turn by the request id the host reports.
+   */
+  #newRunId(session: ThinkSessionId, operationId: string): string {
     return this.#chatHostDeps !== undefined && session === ROOT_SESSION
       ? operationId
       : runIdOf(session, operationId);

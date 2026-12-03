@@ -146,6 +146,37 @@ describe("Tasks local and checkpoint", () => {
     );
   });
 
+  it("reads a settled run's row once to answer a wait", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        await instance.lifecycle.start();
+        const receipt = await instance.tasks.run("remembering", undefined);
+        await instance.tasks.wait(receipt.runId);
+        const queries: string[] = [];
+        const sql = state.storage.sql;
+        const exec = sql.exec.bind(sql);
+        sql.exec = ((query: string, ...rest: unknown[]) => {
+          queries.push(query);
+          return exec(query, ...(rest as never[]));
+        }) as typeof sql.exec;
+        try {
+          expect((await instance.tasks.wait(receipt.runId))?.status).toBe(
+            "completed"
+          );
+        } finally {
+          sql.exec = exec;
+        }
+        expect(
+          queries.filter((q) =>
+            /FROM cf_agents_task_runs_2\s+WHERE run_id/.test(q)
+          )
+        ).toHaveLength(1);
+      }
+    );
+  });
+
   it("drops a checkpoint write from an attempt a newer one superseded", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
     await runInDurableObject(
