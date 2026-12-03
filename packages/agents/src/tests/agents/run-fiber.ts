@@ -18,7 +18,37 @@ import type {
 /** How many more times the probe migration's second step throws. */
 let migrationThrowsLeft = 0;
 
+import {
+  seedReleaseStorage,
+  storageShape,
+  type ReleaseDump,
+  type StorageShape
+} from "../helpers/release-storage";
+import releasedFibers from "../helpers/release-dumps/plain-fibers.json";
+
 export class TestRunFiberAgent extends Agent {
+  /**
+   * Replaces this object's storage with what an agents@0.34 Agent left
+   * that had fibers running and settled (a dump the release wrote).
+   * Returns what the storage is made of then.
+   */
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
+    await seedReleaseStorage(this.ctx, releasedFibers as ReleaseDump);
+    // Written before the isolate ends, as a deploy finds it.
+    await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** What this object's storage is made of. */
+  async storageShapeForTest(): Promise<StorageShape> {
+    return storageShape(this.ctx);
+  }
+
   static options = { keepAliveIntervalMs: 2_000 };
   // Stands in for a chat host's turn-fiber name, whose recovery owns its
   // own budget.
