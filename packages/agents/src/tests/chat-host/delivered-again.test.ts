@@ -123,6 +123,12 @@ describe("a request id delivered again on a new socket", () => {
         await instance.sessions.session("s1").getHistory()
       );
       expect(stored).toContain("reply 2");
+      // One question, one reply: the second delivery's reply takes the
+      // place of the first (the reply's id is the request's).
+      expect(stored).not.toContain("reply 1");
+      expect(await instance.sessions.session("s1").getHistory()).toHaveLength(
+        2
+      );
     });
   });
 });
