@@ -20,6 +20,8 @@ describe("Think upgraded over the request context a release kept", () => {
     /** think@0.24.0's own write of a config key (`_configSet`). */
     const releaseWrites = (key: string, value: string) =>
       runInDurableObject(stub(), (_instance, state) => {
+        // As think 0.24 leaves an object it started on: its schema mark.
+        state.storage.kv.put("cf_agents:schema_version", 14);
         state.storage.sql.exec(
           "INSERT OR REPLACE INTO think_config (key, value) VALUES (?, ?)",
           key,

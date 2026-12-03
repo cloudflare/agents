@@ -5323,6 +5323,8 @@ describe("Think request context from an earlier release", () => {
     // Start it once, so the release's table is there to write into.
     await (await agent()).setTextOnlyMode(true);
     await runInDurableObject(stub(), (_instance, state) => {
+      // As think 0.24 leaves an object it started on: its schema mark.
+      state.storage.kv.put("cf_agents:schema_version", 14);
       const put = (key: string, value: string) =>
         state.storage.sql.exec(
           "INSERT OR REPLACE INTO think_config (key, value) VALUES (?, ?)",
@@ -5379,6 +5381,8 @@ describe("Think request context from an earlier release", () => {
       )) as unknown as Agent;
     await (await agent()).setTextOnlyMode(true);
     await runInDurableObject(stub(), (_instance, state) => {
+      // As think 0.24 leaves an object it started on: its schema mark.
+      state.storage.kv.put("cf_agents:schema_version", 14);
       const put = (key: string, value: string) =>
         state.storage.sql.exec(
           "INSERT OR REPLACE INTO think_config (key, value) VALUES (?, ?)",

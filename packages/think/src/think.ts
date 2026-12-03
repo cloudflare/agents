@@ -2907,6 +2907,9 @@ export class Think<
    * kept.
    */
   async #carryReleasedRequestContext(): Promise<void> {
+    // Only that release writes these keys, and it leaves its mark when it
+    // starts: an object it has not run on since has nothing new to carry.
+    if (!this._releaseRanSince) return;
     const lastClientTools = this.#config.get("lastClientTools");
     const lastBody = this.#config.get("lastBody");
     if (lastClientTools === undefined && lastBody === undefined) return;
