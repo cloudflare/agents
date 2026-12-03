@@ -306,6 +306,12 @@ const CHAT_BASE_CHECKPOINT = "chat:base";
  * turn that brought a body of its own ("continue the last turn").
  */
 const PINNED_CONTEXT_KEY = "think:pinned-context";
+/**
+ * A run's checkpoint for what its last model call failed with, as text:
+ * what a turn given up after a restart says, when the failure itself is no
+ * longer in memory.
+ */
+const FAILED_WITH_KEY = "think:failed-with";
 /** The turn definition's count of stream chunks recovery discarded. */
 const CHAT_DISCARDED_CHECKPOINT = "chat:discarded";
 const DEFAULT_MAX_STEPS = 10;
@@ -3267,10 +3273,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
       }
       if (streams.getStream(streamId)) streams.deleteUnchecked(streamId);
-      // What the turn's last model call failed with, while this isolate
-      // has it; after a reset, the sentence the definition ended the turn
-      // with, which is the one a tab is shown.
+      // What the turn's last model call failed with: the failure itself
+      // while this isolate has it, its text after a restart. With neither
+      // (the last call stalled, or none was made), the sentence the
+      // definition ended the turn with, which is the one a tab is shown.
       const failedWith = this.#failedWith.get(live.operationId);
+      const failedText =
+        failedWith !== undefined
+          ? failureReason(errorText(failedWith))
+          : (run.checkpoint.get<string | null>(FAILED_WITH_KEY) ?? undefined);
       return {
         status: "unanswered",
         // A turn the app declined to continue says so; one the host
@@ -3285,9 +3296,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 failureReason(result.error)
               : live.abandoned
                 ? "interrupted"
-                : failedWith !== undefined
-                  ? failureReason(errorText(failedWith))
-                  : (result.error ?? "interrupted"),
+                : (failedText ?? result.error ?? "interrupted"),
         ...(stored && { messageId: stored.id })
       };
     }
@@ -4192,8 +4201,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             : (model.error() ?? inBand);
           if (failure === undefined || stalled) {
             this.#failedWith.delete(turn.operationId);
+            if (turn.run.checkpoint.get(FAILED_WITH_KEY) != null) {
+              turn.run.checkpoint.set(FAILED_WITH_KEY, null);
+            }
           } else {
             this.#failedWith.set(turn.operationId, failure);
+            turn.run.checkpoint.set(
+              FAILED_WITH_KEY,
+              failureReason(errorText(failure))
+            );
           }
           if (failure !== undefined) {
             // What the failed call streamed is part of the reply kept.

@@ -1671,6 +1671,44 @@ describe("Think: what the app's hooks are told when a reply is given up", () => 
     ]);
   });
 
+  it("says the provider's error after a restart between the last failed call and the give-up", async () => {
+    const name = `give-up-${crypto.randomUUID()}`;
+    const think = await getAgentByName(env.ThinkActionsAgent, name);
+    await think.classifyErrorsAsForTest("transient");
+    await think.giveUpAfterForTest(2, SORRY);
+    const before = await think.modelCallsForTest();
+    await think.failWithProvider503ForTest(50);
+    onTestFinished(async () => {
+      const again = await getAgentByName(env.ThinkActionsAgent, name);
+      await again.failWithProvider503ForTest(0);
+    });
+    await think.submitForTest("just talk");
+    // Every call the budget allows has failed; the turn waits to be tried
+    // once more, which is where it is given up.
+    await vi.waitFor(
+      async () => expect((await think.modelCallsForTest()) - before).toBe(3),
+      { timeout: 5000, interval: 20 }
+    );
+    await think.resetStoredForTest().catch(() => undefined);
+
+    // The object that gives the turn up never saw a model call fail, and
+    // its settings are a new object's: it gives up at its first look.
+    const woken = await getAgentByName(env.ThinkActionsAgent, name);
+    await woken.classifyErrorsAsForTest("transient");
+    await woken.giveUpAfterForTest(2, SORRY);
+    await vi.waitFor(
+      async () =>
+        expect(await woken.chatResponsesForTest()).toEqual([
+          { status: "error", error: "Service Unavailable" }
+        ]),
+      { timeout: 4000, interval: 50 }
+    );
+    expect((await woken.modelCallsForTest()) - before).toBe(3);
+    expect(await woken.chatErrorsForTest()).toEqual([
+      expect.objectContaining({ error: "Service Unavailable" })
+    ]);
+  });
+
   it("says the sentence the tab is shown when no model call failed: every attempt stalled", async () => {
     const think = await givingUpAfterTwo();
     await think.staySilentForTest(50, 50);
