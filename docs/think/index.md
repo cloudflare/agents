@@ -1000,7 +1000,7 @@ You can roll back to the previous release (`agents` 0.34, `@cloudflare/ai-chat` 
 - **Nothing the previous release wrote is lost or offered twice.** An approval it asked for, a submission it accepted, a sub-agent's run it started, and a keyed action or a schedule it recorded: when this release answers, finishes or runs one of them, it is settled for the previous release too. No approval is offered twice and no approved tool runs twice.
 - **What only this release knows waits for it.** A durable pause or a submission made on this release is not seen by the previous one and is there again after the roll-forward. A turn that was running at the moment of the rollback is not continued or ended by the previous release, and a returning tab is told there is nothing to resume; after the roll-forward a turn that was running at the rollback is finished once: a reply that was streaming or waiting to retry, and a turn that was running an agent tool (its cut tool call is stored as an error). A turn that the previous release started during the rollback and that is running an agent tool at the roll-forward ends with an error; the user's message is kept.
 
-Six limits:
+Seven limits:
 
 - This release rebuilds the table that holds compactions; the previous release works with it.
 - On an agent that was created on this release, a keyed action that ran can run again if its key reaches the previous release after a rollback.
@@ -1008,6 +1008,7 @@ Six limits:
 - After a rollback and roll-forward, an idle agent whose only due work is a reply that was cut finishes that reply the next time it is used; an agent with other due work finishes it by itself. On an ordinary upgrade it is finished right after the deploy.
 - A schedule that a sub-agent made on this release does not run on the previous release. After the roll-forward it runs once, without a call to that sub-agent, once its parent agent has run again: a one-off that fell due runs once, and a recurring one catches up once and then runs on time. A root agent's schedules run on the previous release as usual.
 - A fiber that was started under a key on this release runs once more on the previous release if the same key is used there during a rollback. This release is not affected.
+- A submission that the previous release accepted and this release is running when you roll back stays with this release. On the previous release, `inspectSubmission()` reads its status as `carried` until the roll-forward, when it is answered once. `carried` is a status the previous release's types do not list. A `cancelSubmission()` made on the previous release for such a submission during the rollback is not acted on; after the roll-forward this release takes its run up again: cancel it there.
 
 An agent that upgraded reads 36 more rows at each start than an agent created on this release, until a later release removes the previous release's tables; its first start after the upgrade carries the old rows over once.
 
