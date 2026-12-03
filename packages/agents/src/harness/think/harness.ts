@@ -724,6 +724,49 @@ function carriedMetadata(
 }
 
 /**
+ * Whether `error` is the AI SDK's refusal of a model response that made no
+ * tool call although the step's tool choice required one, for a reply that
+ * indeed called nothing. A reply that called another tool than the one it
+ * was told to is not kept: that call must not run. The error is told by
+ * its name: not every 7.x release has the class.
+ */
+function keptWithoutRequiredCall(
+  error: unknown,
+  streamed: readonly UIMessageChunk[]
+): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { name, toolChoice } = error as {
+    name?: unknown;
+    toolChoice?: { type?: unknown };
+  };
+  return (
+    name === "AI_ToolChoiceViolationError" &&
+    (toolChoice?.type === "required" || toolChoice?.type === "tool") &&
+    // A call is one whose input arrived whole: the start of one that the
+    // model did not finish is not a call, to the SDK or here.
+    !streamed.some((chunk) => chunk.type === "tool-input-available")
+  );
+}
+
+/**
+ * The model's own finish reason, which the AI SDK's refusal of a reply
+ * that made no required tool call carries. `undefined` for any other error.
+ */
+function refusedFinish(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const { name, toolChoice, finishReason } = error as {
+    name?: unknown;
+    toolChoice?: { type?: unknown };
+    finishReason?: unknown;
+  };
+  return name === "AI_ToolChoiceViolationError" &&
+    (toolChoice?.type === "required" || toolChoice?.type === "tool") &&
+    typeof finishReason === "string"
+    ? finishReason
+    : undefined;
+}
+
+/**
  * A call a person approved that still has no result when the model is
  * asked (it runs elsewhere: a client's tool, approved and not yet
  * answered) is left out of the request like any call still waiting. A
@@ -4377,13 +4420,27 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 if (started) continue;
                 started = true;
               } else if (chunk.type === "finish") {
-                finish = chunk;
+                // After its refusal the SDK calls the step's finish an
+                // error; a kept reply's finish is the model's own.
+                const refused = keptWithoutRequiredCall(model.error(), chunks)
+                  ? refusedFinish(model.error())
+                  : undefined;
+                finish =
+                  refused !== undefined
+                    ? ({ ...chunk, finishReason: refused } as typeof chunk)
+                    : chunk;
                 continue;
               } else if (chunk.type === "error" || chunk.type === "abort") {
                 // The model's error is thrown below, out of band. Nothing
                 // after it is read: a provider may leave its stream open
                 // after an error, and leaving the loop cancels the read.
-                if (chunk.type === "error") inBand = new Error(chunk.errorText);
+                if (chunk.type === "error") {
+                  // A reply the SDK refused only for the call it did not
+                  // make is kept (below): what follows its error is the
+                  // step's finish, which is read.
+                  if (keptWithoutRequiredCall(model.error(), chunks)) continue;
+                  inBand = new Error(chunk.errorText);
+                }
                 break;
               }
               // A call the reply already held before this model call,
@@ -4423,9 +4480,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           }
           if (signal.aborted) return;
           const stalled = stall.signal.aborted;
-          const failure = stalled
+          const thrown = stalled
             ? stall.signal.reason
             : (model.error() ?? inBand);
+          // A reply without the tool call its tool choice asked for is the
+          // model's reply all the same, as it was before the AI SDK began
+          // to refuse it (newer 7.x releases throw at the step's end): it
+          // is kept, and the turn's own rules judge it.
+          const failure =
+            !stalled && keptWithoutRequiredCall(thrown, chunks)
+              ? undefined
+              : thrown;
           if (failure === undefined || stalled) {
             this.#failedWith.delete(turn.run.id);
             if (turn.run.checkpoint.get(FAILED_WITH_KEY) != null) {
@@ -5171,7 +5236,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // The start that went out ahead carried it: not asked twice.
         part.type === "start" && startSent?.()
           ? undefined
-          : this.#replyMetadata(turn, existing, part, config.messageMetadata)
+          : this.#replyMetadata(
+              turn,
+              existing,
+              // After its refusal of a reply that made no required call
+              // the SDK calls the finish an error: a kept reply's finish
+              // carries the model's own reason here too.
+              part.type === "finish" && refusedFinish(modelError) !== undefined
+                ? ({
+                    ...part,
+                    finishReason: refusedFinish(modelError)
+                  } as typeof part)
+                : part,
+              config.messageMetadata
+            )
     });
     return {
       hideReasoning: config.sendReasoning === false,

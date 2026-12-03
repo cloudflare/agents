@@ -48,6 +48,9 @@ const BIG_HOOK_KEY = "test:big-hook";
 const GATE_SIZE_KEY = "test:gate-size";
 const GATE_PROGRESS_KEY = "test:gate-progress";
 const MULTIPLY_RUNS_KEY = "test:multiply:runs";
+const STEP_FINISHES_KEY = "test:step-finishes";
+const WATCH_FINISH_KEY = "test:watch-finish";
+const METADATA_FINISH_KEY = "test:metadata-finish";
 const CONTINUE_CALLS_KEY = "test:continue-calls";
 const TOOL_ATTEMPTS_KEY = "test:tool-attempts";
 const THROW_AFTER_KEY = "test:throw-after";
@@ -123,13 +126,13 @@ type StreamPart =
   | { type: "tool-input-delta"; id: string; delta: string }
   | {
       type: "finish";
-      finishReason: { raw: string; unified: "stop" | "tool-calls" };
+      finishReason: { raw: string; unified: "stop" | "tool-calls" | "error" };
       logprobs: undefined;
       usage: typeof usage;
     }
   | { type: "error"; error: unknown };
 
-const finish = (reason: "stop" | "tool-calls"): StreamPart => ({
+const finish = (reason: "stop" | "tool-calls" | "error"): StreamPart => ({
   type: "finish",
   finishReason: { raw: reason, unified: reason },
   logprobs: undefined,
@@ -896,6 +899,20 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             callSettings: { experimental_telemetry: { functionId } }
           };
         }
+        // Asked to: the finish reason the reply's metadata callback is given.
+        if (this.ctx.storage.kv.get<boolean>(WATCH_FINISH_KEY)) {
+          return {
+            messageMetadata: ({ part }) => {
+              if (part.type === "finish") {
+                this.ctx.storage.kv.put(
+                  METADATA_FINISH_KEY,
+                  (part as { finishReason?: string }).finishReason ?? null
+                );
+              }
+              return undefined;
+            }
+          };
+        }
         const system = this.ctx.storage.kv.get<string>(SYSTEM_KEY);
         const activeTools = this.ctx.storage.kv.get<string[]>(ACTIVE_TOOLS_KEY);
         if (!system && !activeTools) return undefined;
@@ -940,6 +957,13 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
         kv.put(AFTER_KEY, "returned");
+      },
+      onStepFinish: ({ finishReason }) => {
+        const kv = this.ctx.storage.kv;
+        kv.put(STEP_FINISHES_KEY, [
+          ...(kv.get<unknown[]>(STEP_FINISHES_KEY) ?? []),
+          finishReason ?? null
+        ]);
       },
       onTurnEnd: ({ status }) => {
         this.turnEndProbe?.();
@@ -1348,6 +1372,87 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             }
           }
         });
+      } else if (text === "call another tool than the one required") {
+        // The SDK's refusal of a reply that called a tool, but not the
+        // one its tool choice named.
+        parts = [
+          ...callReply([{ name: "multiply", input: { value: 2 } }]).filter(
+            (part) => part.type !== "finish"
+          ),
+          {
+            type: "error",
+            error: Object.assign(
+              new Error(
+                "Model response did not contain a tool call for the required tool."
+              ),
+              {
+                name: "AI_ToolChoiceViolationError",
+                toolChoice: { type: "tool", toolName: "weather" }
+              }
+            )
+          }
+        ];
+      } else if (text === "answer without the call") {
+        // What newer AI SDK 7 releases throw at the end of a step whose
+        // tool choice required a call the model did not make.
+        parts = [
+          ...textReply("a plain answer").filter(
+            (part) => part.type !== "finish"
+          ),
+          {
+            type: "error",
+            error: Object.assign(
+              new Error(
+                "Model response did not contain a tool call even though tool choice was required."
+              ),
+              {
+                name: "AI_ToolChoiceViolationError",
+                toolChoice: { type: "required" },
+                // The model's own finish, which the SDK keeps with it.
+                finishReason: "stop"
+              }
+            )
+          },
+          // The step's finish follows the refusal, called an error.
+          finish("error")
+        ];
+      } else if (text === "start a call and stop") {
+        // The same reply as the next case, from an SDK that does not
+        // refuse it.
+        parts = [
+          { type: "stream-start", warnings: [] },
+          { type: "text-start", id: "t" },
+          { type: "text-delta", id: "t", delta: "a plain answer" },
+          { type: "text-end", id: "t" },
+          { type: "tool-input-start", id: "unfinished", toolName: "multiply" },
+          { type: "tool-input-delta", id: "unfinished", delta: '{"val' },
+          finish("stop")
+        ];
+      } else if (text === "start a call and stop without it") {
+        // The model wrote text, began a tool call's input and ended
+        // before the input was whole: no call was made.
+        parts = [
+          { type: "stream-start", warnings: [] },
+          { type: "text-start", id: "t" },
+          { type: "text-delta", id: "t", delta: "a plain answer" },
+          { type: "text-end", id: "t" },
+          { type: "tool-input-start", id: "unfinished", toolName: "multiply" },
+          { type: "tool-input-delta", id: "unfinished", delta: '{"val' },
+          {
+            type: "error",
+            error: Object.assign(
+              new Error(
+                "Model response did not contain a tool call even though tool choice was required."
+              ),
+              {
+                name: "AI_ToolChoiceViolationError",
+                toolChoice: { type: "required" },
+                finishReason: "length"
+              }
+            )
+          },
+          finish("error")
+        ];
       } else if (text === "fail") {
         parts = [
           { type: "stream-start", warnings: [] },
@@ -2516,6 +2621,20 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   /** Make `afterToolCall` throw for `toolName`. */
   throwAfterToolCall(toolName: string): void {
     this.ctx.storage.kv.put(THROW_AFTER_KEY, toolName);
+  }
+
+  /** Record the finish reason the reply's metadata callback is given. */
+  watchMetadataFinish(): void {
+    this.ctx.storage.kv.put(WATCH_FINISH_KEY, true);
+  }
+
+  metadataFinish(): unknown {
+    return this.ctx.storage.kv.get(METADATA_FINISH_KEY) ?? null;
+  }
+
+  /** The finish reason each model step ended with, oldest first. */
+  stepFinishes(): unknown[] {
+    return this.ctx.storage.kv.get(STEP_FINISHES_KEY) ?? [];
   }
 
   multiplyRuns(): number {

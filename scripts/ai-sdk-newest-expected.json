@@ -1,10 +1,5 @@
 [
   {
-    "file": "packages/think/src/tests/submissions.test.ts",
-    "test": "fails a structured workflow turn that ends without its final answer",
-    "why": "the SDK's own error text arrives before Think's"
-  },
-  {
     "file": "packages/agents/src/react-tests/resume-overlap-race.test.tsx",
     "test": "re-probes a real client error and clears only an explicitly idle result (#1914)",
     "why": "the hook's status after a resume differs"
