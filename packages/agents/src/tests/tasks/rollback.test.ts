@@ -433,6 +433,22 @@ describe("Tasks after a rollback to agents 0.34.0", () => {
           idempotencyKey: "report:42"
         });
         expect(again).toMatchObject({ runId: "mine-keyed", accepted: false });
+        // Under any other key it is a conflict, as for any run: it does
+        // not join whichever run holds that key.
+        seedTaskRun(state.storage, {
+          runId: "other",
+          definition: "remembering",
+          status: "pending",
+          nextAt: later,
+          idempotencyKey: "report:43"
+        });
+        await expect(
+          instance.tasks.run("remembering", undefined, {
+            runId: "theirs-keyed",
+            idempotencyKey: "report:43"
+          })
+        ).rejects.toThrow();
+        await instance.tasks.cancel("other");
         await instance.tasks.cancel("mine-keyed");
         await instance.tasks.cancel("same-id");
       }

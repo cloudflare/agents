@@ -18,6 +18,13 @@ import type {
 } from "./types";
 
 /**
+ * `error_name` of a run a carry folded into the run that held its
+ * idempotency key; its `error_message` is `{ key, into }` as JSON: the key
+ * it was accepted under and the run that holds it.
+ */
+export const FOLDED_BY_KEY = "__cf_folded_by_key";
+
+/**
  * Why a run is `skipped` when a carry found its idempotency key held by a
  * run accepted first here: that run answers for it.
  */
@@ -425,8 +432,15 @@ export class TaskStore {
         lane, seq, notified, input_parts, checkpoint
       )
       SELECT
-        run_id, definition, input, 'skipped', result, error_name,
-        error_message, status_message, metadata, NULL, retain,
+        run_id, definition, input, 'skipped', result, '${FOLDED_BY_KEY}',
+        json_object(
+          'key', idempotency_key,
+          'into', (
+            SELECT held.run_id FROM ${target} held
+            WHERE held.idempotency_key = ${earlier}.idempotency_key
+          )
+        ),
+        status_message, metadata, NULL, retain,
         attempt, NULL, NULL, NULL, cancel_requested,
         '${COALESCED_BY_KEY}',
         created_at, started_at, updated_at, updated_at,

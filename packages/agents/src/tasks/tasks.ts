@@ -24,7 +24,7 @@ import type {
 import { isDurableObjectMemoryLimitReset, isPlatformFailure } from "../retries";
 import { SqlError } from "../sql-error";
 import { SqlName } from "../sql-name";
-import { COALESCED_BY_KEY, RUN_LIST_COLUMNS, TaskStore } from "./store";
+import { FOLDED_BY_KEY, RUN_LIST_COLUMNS, TaskStore } from "./store";
 import { hasTable } from "../lifecycle/schema";
 import type { TaskTables } from "./store";
 import { createTaskStepEngine } from "./engine-port";
@@ -1153,12 +1153,8 @@ export class Tasks<
     // A run a carry folded into the one that holds its key (accepted first
     // here, while agents 0.34 accepted this one during a rollback) answers
     // by that run: a repeat under its own id and the key joins it.
-    const folded =
-      byRunId?.status === "skipped" &&
-      byRunId.idempotency_key === null &&
-      byRunId.cancel_reason === COALESCED_BY_KEY &&
-      options.idempotencyKey !== undefined;
-    const existing = (folded ? byKey() : undefined) ?? byRunId ?? byKey();
+    const existing =
+      this.#foldedInto(byRunId, options.idempotencyKey) ?? byRunId ?? byKey();
     if (existing) {
       if (existing.definition !== definition) {
         throw new Error(
@@ -2448,6 +2444,35 @@ export class Tasks<
     return (rows as TaskRunRow[]).map((row) =>
       this.#store.rowToRecord(row, withResults)
     );
+  }
+
+  /**
+   * The run that answers for `row` when a carry folded it into the holder
+   * of its idempotency key: only for a repeat under that same key, and
+   * while that run still holds it. Any other key is a conflict, as for
+   * any run.
+   */
+  #foldedInto(
+    row: TaskRunRow | undefined,
+    idempotencyKey: string | undefined
+  ): TaskRunRow | undefined {
+    if (
+      idempotencyKey === undefined ||
+      row?.status !== "skipped" ||
+      row.error_name !== FOLDED_BY_KEY ||
+      row.error_message === null
+    ) {
+      return undefined;
+    }
+    let fold: { key?: unknown; into?: unknown };
+    try {
+      fold = JSON.parse(row.error_message) as typeof fold;
+    } catch {
+      return undefined;
+    }
+    if (fold.key !== idempotencyKey) return undefined;
+    const holder = this.#store.getRunByKey(idempotencyKey);
+    return holder?.run_id === fold.into ? holder : undefined;
   }
 
   /**
