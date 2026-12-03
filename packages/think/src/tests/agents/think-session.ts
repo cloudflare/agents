@@ -11347,7 +11347,8 @@ export class ThinkToolsTestAgent extends Think {
    */
   async runKeyedEffectForTest(
     key: string,
-    input: { at?: number; n?: number }
+    /** `at: null`: an object with no keys where a Date could be. */
+    input: { at?: number | null; n?: number }
   ): Promise<string> {
     const outcome = await runEffectOnce(
       this.tasks,
@@ -11356,12 +11357,45 @@ export class ThinkToolsTestAgent extends Think {
         key,
         name: "keyed",
         input:
-          input.at === undefined ? { n: input.n } : { at: new Date(input.at) },
+          input.at === undefined
+            ? { n: input.n }
+            : { at: input.at === null ? {} : new Date(input.at) },
         run: async () => "ran",
         reclaimAfterMs: false
       }
     );
     return outcome.status;
+  }
+
+  /**
+   * Run a keyed action and answer the status of 0.24.0's row for its key
+   * as the action's own code sees it while it runs.
+   */
+  async releasedRowWhileKeyedEffectRunsForTest(
+    key: string
+  ): Promise<string | null> {
+    let seen: string | null = null;
+    await runEffectOnce(
+      this.tasks,
+      createEffectState(releasedActionRows(this.ctx.storage)),
+      {
+        key,
+        name: "keyed",
+        input: { n: 1 },
+        run: async () => {
+          seen =
+            this.ctx.storage.sql
+              .exec<{ status: string }>(
+                "SELECT status FROM cf_think_action_ledger WHERE key = ?",
+                key
+              )
+              .toArray()[0]?.status ?? null;
+          return "ran";
+        },
+        reclaimAfterMs: false
+      }
+    );
+    return seen;
   }
 
   /**

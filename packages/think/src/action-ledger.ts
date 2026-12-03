@@ -111,7 +111,15 @@ export type EffectOutcome =
   /** The effect ran but its value cannot be recorded; a later call runs it again. */
   | { status: "unrecorded"; value: unknown };
 
-type EffectInput = { name: string; inputHash: string };
+type EffectInput = {
+  name: string;
+  inputHash: string;
+  /**
+   * The row came from think@0.24.0's ledger: its hash is in 0.24.0's
+   * form, which a row this version wrote never is.
+   */
+  released?: true;
+};
 
 /** What a running effect carries in this isolate. */
 type Running = {
@@ -173,8 +181,15 @@ export type ReleasedActionRows = {
   effectRecorded(
     key: string,
     result: unknown,
-    effect: { name: string; inputHash: string }
+    /** `settledAt`: when the action was recorded, which its row's age is. */
+    effect: { name: string; inputHash: string; settledAt: number }
   ): void;
+  /**
+   * A keyed action is about to run: 0.24.0's own claim, so that a reset
+   * while it runs, or before its value is written there, leaves 0.24.0 a
+   * claim it does not run again.
+   */
+  effectClaimed(key: string, effect: { name: string; inputHash: string }): void;
   /** A keyed action's claim is gone: a later call runs it. */
   effectFreed(key: string): void;
   /**
@@ -204,7 +219,8 @@ export function releasedActionRows(
     key: string,
     result: unknown,
     effect: { name: string; inputHash: string },
-    overwrite: boolean
+    overwrite: boolean,
+    at = Date.now()
   ): void => {
     if (!has().ledger) return;
     // As 0.24.0 encodes a recorded value: a void result is not a null.
@@ -212,7 +228,7 @@ export function releasedActionRows(
       typeof result === "object" && result !== null && "value" in result
         ? { valuePresent: true, value: result.value }
         : { valuePresent: false };
-    const now = Date.now();
+    const now = at;
     storage.sql.exec(
       `INSERT INTO ${RELEASED_LEDGER} (
          key, action_name, request_id, tool_call_id, input_hash, status,
@@ -246,29 +262,52 @@ export function releasedActionRows(
       write(key, result, effect, true);
     },
     effectRecorded(key, result, effect) {
-      write(key, result, effect, false);
+      write(key, result, effect, false, effect.settledAt);
+    },
+    effectClaimed(key, effect) {
+      if (!has().ledger) return;
+      const now = Date.now();
+      // 0.24.0's claim, or its reclaim of a claim that is still open.
+      storage.sql.exec(
+        `INSERT INTO ${RELEASED_LEDGER} (
+           key, action_name, request_id, tool_call_id, input_hash, status,
+           result_json, created_at, updated_at
+         ) VALUES (?, ?, NULL, NULL, ?, 'pending', NULL, ?, ?)
+         ON CONFLICT (key) DO UPDATE SET updated_at = excluded.updated_at
+         WHERE status = 'pending'`,
+        key,
+        effect.name,
+        effect.inputHash,
+        now,
+        now
+      );
     },
     effectFreed(key) {
       if (!has().ledger) return;
       storage.sql.exec(`DELETE FROM ${RELEASED_LEDGER} WHERE key = ?`, key);
     },
     effectsSwept(settledBefore, limit, kept) {
-      if (!has().ledger || limit <= 0) return;
+      // Asked at each sweep, and not kept for the writes: one read a sweep.
+      if (limit <= 0 || !tableExists(storage.sql, RELEASED_LEDGER)) return;
       // Only a copy whose recorded action is gone here: the two stores do
       // not hold the same rows (a key recorded before the first rollback
       // has none there), so the oldest rows there need not be the ones
       // deleted here.
-      const candidates = storage.sql
-        .exec<{ key: string }>(
-          `SELECT key FROM ${RELEASED_LEDGER}
-           WHERE status = 'settled' AND updated_at < ?
-           ORDER BY updated_at ASC LIMIT ?`,
-          settledBefore,
-          limit
-        )
-        .toArray();
-      for (const { key } of candidates) {
+      // Every row of that age is looked at, oldest first, until `limit`
+      // are deleted: a row still held here does not use up the batch, or a
+      // row behind it would stay for good once nothing is left here.
+      const gone: string[] = [];
+      for (const { key } of storage.sql.exec<{ key: string }>(
+        `SELECT key FROM ${RELEASED_LEDGER}
+         WHERE status = 'settled' AND updated_at < ?
+         ORDER BY updated_at ASC`,
+        settledBefore
+      )) {
         if (kept(key)) continue;
+        gone.push(key);
+        if (gone.length >= limit) break;
+      }
+      for (const key of gone) {
         storage.sql.exec(`DELETE FROM ${RELEASED_LEDGER} WHERE key = ?`, key);
       }
     }
@@ -386,7 +425,10 @@ export async function runEffectOnce(
     const stored = tasks.inputOf<EffectInput>(runId);
     if (
       stored?.name !== options.name ||
-      (stored.inputHash !== inputHash && stored.inputHash !== releasedHash)
+      (stored.inputHash !== inputHash &&
+        // 0.24.0's form only for a row 0.24.0 wrote: for a row of this
+        // version it would take a `Date` for an object with no keys.
+        !(stored.released === true && stored.inputHash === releasedHash))
     ) {
       return { status: "conflict" };
     }
@@ -395,7 +437,8 @@ export async function runEffectOnce(
       // leaves no copy: written here if it is missing.
       state.released?.effectRecorded(options.key, existing.result, {
         name: options.name,
-        inputHash: releasedHash
+        inputHash: releasedHash,
+        settledAt: existing.settledAt ?? Date.now()
       });
       return { status: "replayed", value: recordedValue(existing.result) };
     }
@@ -416,6 +459,10 @@ export async function runEffectOnce(
       }
       // An ended run that recorded nothing frees the key.
       if (existing) tasks.deleteRun(runId);
+      state.released?.effectClaimed(options.key, {
+        name: options.name,
+        inputHash: releasedHash
+      });
       await tasks.run(
         EFFECT_TASK,
         { name: options.name, inputHash } satisfies EffectInput,
@@ -478,9 +525,9 @@ export async function sweepEffects(
           settledBefore: new Date(options.settledBefore),
           limit: options.limit
         });
-  // Only when something was deleted here: a start that sweeps nothing
-  // makes no statement for 0.24.0's table.
-  if (settled > 0 && options.settledBefore !== null) {
+  // Also when nothing was deleted here: a copy written late (a replay
+  // writes a missing one) can outlive the action it copies.
+  if (options.settledBefore !== null && options.limit > 0) {
     released?.effectsSwept(
       options.settledBefore,
       options.limit,
@@ -689,7 +736,11 @@ export async function migrateLegacyActionRecords(
         definition: EFFECT_TASK,
         status: row.status === "settled" ? "completed" : "running",
         attempt: 1,
-        input: { name: row.action_name, inputHash: row.input_hash },
+        input: {
+          name: row.action_name,
+          inputHash: row.input_hash,
+          released: true
+        } satisfies EffectInput,
         ...(row.status === "settled" && {
           result:
             recorded?.valuePresent === true

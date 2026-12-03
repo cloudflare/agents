@@ -525,6 +525,54 @@ describe("action-ledger rows think@0.24.0 left, and a rollback", () => {
     expect(Object.keys(await releasedRows(stub))).toEqual(["once"]);
   });
 
+  it("does not take a Date for an object with no keys in a row this version wrote", async () => {
+    const name = `rb-ledger-date-own-${crypto.randomUUID()}`;
+    await withReleasedLedger(name);
+    const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
+    expect(await agent.runKeyedEffectForTest("k", { at: null })).toBe("ran");
+
+    // 0.24.0's hash of a Date equals its hash of `{}`: accepted only for
+    // a row 0.24.0 wrote.
+    expect(await agent.runKeyedEffectForTest("k", { at: 0 })).toBe("conflict");
+  });
+
+  it("holds 0.24.0's claim for a keyed action while it runs", async () => {
+    const name = `rb-ledger-claim-${crypto.randomUUID()}`;
+    const stub = await withReleasedLedger(name);
+    const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
+
+    // A reset while the action runs, or before its value is written for
+    // 0.24.0, leaves 0.24.0 this claim: after a rollback it answers
+    // 'pending' and does not run the action again.
+    expect(await agent.releasedRowWhileKeyedEffectRunsForTest("once")).toBe(
+      "pending"
+    );
+    expect(await releasedRows(stub)).toMatchObject({
+      once: { status: "settled" }
+    });
+  });
+
+  it("sweeps a copy written on a replay with its action, when nothing else is left here", async () => {
+    const name = `rb-ledger-sweep-late-${crypto.randomUUID()}`;
+    const stub = await withReleasedLedger(name);
+    const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
+    expect(await agent.runKeyedEffectForTest("A", { n: 1 })).toBe("ran");
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM cf_think_action_ledger");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(await agent.runKeyedEffectForTest("B", { n: 1 })).toBe("ran");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    // A's copy is written now, after B's.
+    expect(await agent.runKeyedEffectForTest("A", { n: 1 })).toBe("replayed");
+    expect(Object.keys(await releasedRows(stub)).sort()).toEqual(["A", "B"]);
+
+    expect(await agent.sweepRecordedEffectsForTest(1)).toBe(1);
+    expect(await agent.sweepRecordedEffectsForTest(1)).toBe(1);
+    expect(await agent.sweepRecordedEffectsForTest(1)).toBe(0);
+    expect(await releasedRows(stub)).toEqual({});
+  });
+
   it("sweeps 0.24.0's copy of a recorded action only when this version no longer holds it", async () => {
     const name = `rb-ledger-sweep-${crypto.randomUUID()}`;
     const stub = await withReleasedLedger(name);
