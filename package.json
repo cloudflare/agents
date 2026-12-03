@@ -55,6 +55,7 @@
     "@vitest/runner": "^4.1.10",
     "agents": "workspace:*",
     "ai": "^7.0.0",
+    "cf": "1.0.0-rc.7",
     "evalite": "^0.19.0",
     "fast-glob": "^3.3.3",
     "nx": "^23.2.1",
