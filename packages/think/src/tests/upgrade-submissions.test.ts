@@ -523,6 +523,8 @@ describe("Think upgraded over the submissions a release kept", () => {
           recoveriesForTest(): Promise<unknown[]>;
           submitAndWaitForTest(text: string): Promise<string>;
           answerKeptForTest(id: string): Promise<unknown>;
+          workflowEventsForTest(): Promise<unknown[]>;
+          statusesForTest(): Promise<string[]>;
         };
       };
       await (await agent()).leaveReleasedSubmissionsForTest(as).catch(() => {});
@@ -546,6 +548,28 @@ describe("Think upgraded over the submissions a release kept", () => {
       expect(await (await agent()).answerKeptForTest("s-running")).toEqual({
         draft: "the release's answer"
       });
+      // Its end is reported here, once: the workflow that waits for it is
+      // told, with the answer, and the app's status hook hears it.
+      await vi.waitFor(
+        async () => {
+          expect(await (await agent()).workflowEventsForTest()).toEqual([
+            {
+              type: "draft-done",
+              payload: {
+                submissionId: "s-running",
+                status: "completed",
+                output: { draft: "the release's answer" }
+              }
+            }
+          ]);
+        },
+        { timeout: 10_000, interval: 100 }
+      );
+      expect(
+        (await (await agent()).statusesForTest()).filter(
+          (line) => line === "s-running:completed"
+        )
+      ).toHaveLength(1);
       const transcript = await (await agent()).transcriptForTest();
       const asked = transcript.indexOf("user: a running question");
       expect(transcript.slice(asked + 1, asked + 3)).toEqual([

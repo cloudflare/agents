@@ -3059,7 +3059,17 @@ export class Think<
                 await this.#dropReleasedSubmission(row.submission_id);
               })
             : undefined;
-        if (replied !== undefined) continue;
+        if (replied !== undefined) {
+          // Its end is reported here, once, as 0.24 reported the end of a
+          // submission whose turn it had finished: the events, the
+          // workflow that waits for it (with the answer), the app's hook.
+          const ended = await this.harness.inspection(
+            session,
+            row.submission_id
+          );
+          if (ended) await this.#submissionStatus(ended);
+          continue;
+        }
         if (fiber && row.request_id !== null) {
           // The fiber is named by the turn's request, which the release's
           // own recovery may have renamed since the submission began: it
