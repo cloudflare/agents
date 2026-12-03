@@ -525,11 +525,18 @@ export function messengerChannels(options: {
         if (mode === "answer") await answer(definition, event);
         if (mode === "apologize") {
           await chat().initialize();
-          await definition.adapter.postMessage(event.thread.id, {
-            markdown:
-              definition.delivery?.interruptedResponseText ??
-              INTERRUPTED_MESSENGER_RESPONSE
-          });
+          const { adapter } = definition;
+          await postApology(
+            {
+              post: (markdown) =>
+                adapter.postMessage(event.thread.id, { markdown })
+            },
+            definition.delivery?.interruptedResponseText ??
+              INTERRUPTED_MESSENGER_RESPONSE,
+            definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE,
+            // The reply is over: a restart does not apologize again.
+            () => options.storage.delete(key).then(() => undefined)
+          );
         }
       } finally {
         // As Think does after recovering a reply, even one that failed:
@@ -728,7 +735,8 @@ export function messengerChannels(options: {
           thread,
           definition.delivery?.interruptedResponseText ??
             INTERRUPTED_MESSENGER_RESPONSE,
-          definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE
+          definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE,
+          () => record("completed")
         );
         record("completed");
       }

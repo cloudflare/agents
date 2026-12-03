@@ -434,7 +434,8 @@ export class ThinkMessengerRuntime {
         thread,
         definition.delivery?.interruptedResponseText ??
           INTERRUPTED_MESSENGER_RESPONSE,
-        definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE
+        definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE,
+        () => record("completed")
       );
       record("completed");
     }

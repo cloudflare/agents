@@ -75,20 +75,24 @@ const isPlatformReset = (error: unknown) =>
  * Post the apology for a reply a reset cut off. A post the platform fails is
  * not sent again (it may have landed): the thread gets `errorText` once
  * instead, so it is not left without a word. A platform reset is thrown on,
- * for the retry.
+ * for the retry. `spent` records that the apology was tried, before the
+ * error text is posted: a reset while that is posted does not send the
+ * apology a second time.
  *
  * @internal
  */
 export async function postApology(
   thread: { post(message: string): Promise<unknown> },
   apology: string,
-  errorText: string
+  errorText: string,
+  spent: () => void | Promise<void>
 ): Promise<void> {
   try {
     await thread.post(apology);
   } catch (error) {
     if (isPlatformReset(error)) throw error;
     console.error("[Think] Messenger apology was not posted", error);
+    await spent();
     try {
       await thread.post(errorText);
     } catch (failure) {
