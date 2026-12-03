@@ -9,17 +9,17 @@ Think.
 - Experimental `agents/context`: `freezeSystemPrompt`, `refreshSystemPrompt` and `reminder` moved from `ContextBlocks` to the new `Context`, `ContextBlocks` no longer takes a prompt store, prompt stores are only read, turns keep their first system prompt, and `set_context` blocks are not echoed back. In Think, `this.context` is that `Context`: it takes every call `ContextBlocks` took, so code that annotated it as `ContextBlocks` changes the annotation to `Context`.
 - Messenger replies: `messengerReplySnapshot`, `parseMessengerReplySnapshot`, `MessengerReplySnapshot`, `MESSENGER_REPLY_FIBER_NAME`, `DeliveryTag` and `defaultDeliveryTag` are removed, `messengerReplyRecoveryMode()` takes a stage, `ThinkMessengerRuntime` no longer has `handleFiberRecovery()`, `hasLiveReply()`, `initialReplySnapshot()` or `executeLiveReply()`, and `deliverMessengerReply()` takes `onStage` instead of `checkpoint`, `fiber` and `snapshotThread`; a reply cut off by a reset answers again or apologizes, and replies a reset left open in think@0.24.0 are carried forward.
 - `submitMessages` stores messages whole up to 16 MiB.
-- `deliverNotice` before the first webhook no longer throws.
+- `deliverNotice` works before the first webhook.
 - Sandboxed extensions work in sub-agents and enforce `permissions.network` when the Worker re-exports `HostBridgeLoopback` (#3173).
-- With `contextOverflow.proactive` on AI SDK 6, the steps after the guard compacted no longer send the whole history again.
+- With `contextOverflow.proactive` on AI SDK 6, the steps after the guard compacted send the compacted history.
 - `@cloudflare/think/extensions` no longer exports `createBridgeProvider`, `ExtensionContextBridge` or `ExtensionWritableBridge`, and `ExtensionManager.getHookSubscribers()` now throws an error telling the caller to delete the call, because Think runs an extension's hooks itself on every turn.
-- A durable-pause action whose async `approval` predicate takes longer than its `timeoutMs` no longer leaves an unhandled promise rejection behind.
+- A durable-pause action whose async `approval` predicate takes longer than its `timeoutMs` leaves no unhandled promise rejection behind.
 - A submission whose `onChatRecovery` throws after a restart ends `error`.
 - New: a tool marked `recovery: "rerun"` runs again when a restart cut its call off. Without it a cut-off call is reported to the model as interrupted and is not run again, as in 0.24. See [A server tool a restart cut off](https://developers.cloudflare.com/agents/api-reference/think/#a-server-tool-a-restart-cut-off).
 - A reply that continued after a client tool result, an approval or a durable pause's outcome is stored as one assistant message; it was stored as two, and the text no longer moves to a second message when the turn ends.
 - A tool that finishes after the tab that started it closed keeps its result; it was stored as interrupted.
 - A recovered turn keeps its request id and ends once: a client is sent one final frame for it, under the id it sent.
-- A submission waiting behind a running turn reads `pending` until its own turn starts, as documented; it read `running`.
+- A submission waiting behind a running turn reads `pending` until its own turn starts, as documented.
 - `cancelSubmission()` reports `messagesApplied: false` for a submission that wrote nothing, also when a message with the same id was already in the conversation.
 - After an upgrade in the middle of a streaming reply, Think keeps the text already streamed and continues the reply under the same request id; a submission's reply continues under its submission id.
 - `StepConfig` (what `beforeStep` returns) is typed with every field of a step again: `providerOptions`, `toolChoice`, `activeTools`, `messages` and the rest. With AI SDK v7 the type held only `model`, so returning the others did not typecheck although they worked.
@@ -31,6 +31,6 @@ Think.
 - `inspectSubmission()` reads `completed` or `aborted` as soon as the submission's turn has ended, also while `onChatResponse` still runs.
 - A `chat()` call whose model call fails before it streams and is tried again inside the turn ends with `onDone` and the reply; it ended with `onInterrupted` and the caller never got the reply. `onInterrupted` still follows a reply cut after part of it was streamed. See [Sub-agents](https://developers.cloudflare.com/agents/api-reference/think/sub-agents/).
 - A chat request delivered a second time under the same request id while its reply still streams no longer starts a second reply. One delivered after the reply ended is answered again, as before.
-- When recovery gives a reply up, `onChatError` and `onChatResponse` are called, with the provider's last error or, when no model call failed, the configured `terminalMessage`. Before, neither was called.
+- When recovery gives a reply up, `onChatError` and `onChatResponse` are called, with the provider's last error or, when no model call failed, the configured `terminalMessage`.
 - A messenger reply posted after a restart (the rest of the answer, or the apology for an interrupted one) whose post the platform fails is still not sent again, but the thread now gets the messenger's error text once instead of nothing.
 - A restart of the agent in the middle of a `ThinkWorkflow` `step.prompt()` turn no longer leaves the workflow waiting: the turn finishes after the restart and the workflow is told. A workflow 0.24.0 already left waiting this way is not repaired by the upgrade.

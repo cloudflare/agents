@@ -13,15 +13,15 @@ Chat turns.
 - Waiting messages are dropped only by a clear, and a cancelled or superseded one stays so across a restart (#2928).
 - A stop also drops waiting auto-continuations, an `aborted` result carries `reason: "stopped"` or `"interrupted"`, and an `autoContinue` tool result answered just before a restart still continues the reply (#3101, #3142).
 - New events: `chat:request:failed`, `chat:stream:stalled`, `chat:continuation:dropped`, and Think's `tool:result`, `tool:approval`, `message:cancel`.
-- A tool answer that arrives while a continuation runs now schedules the next continuation, which starts one coalesce window after the running reply ends; a stop that drops it reports its own request id instead of `null`.
-- A tab that asks to resume right after answering a client tool is told to wait for the continuation, even when the answer is still being stored; it used to be told there was nothing to resume.
+- A tool answer that arrives while a continuation runs schedules the next continuation, which starts one coalesce window after the running reply ends; a stop that drops it reports its own request id.
+- A tab that asks to resume right after answering a client tool is told to wait for the continuation, even when the answer is still being stored.
 - A resume request that names several requests gets the end of each one that ended, not only the newest, also when the tab is parked on a continuation or offered a pending error.
 - A tab that answers a tool call is no longer sent its continuation's end a second time when the continuation ends before the tab acknowledges the offer.
-- After a tool answer or an approval, the continuation's chunks reach each tab once, live; the tab that answered is no longer also sent a replay of them.
+- After a tool answer or an approval, the continuation's chunks reach each tab once, live, the tab that answered included.
 - An `AIChatAgent` request whose `onChatMessage` returns no response ends with `outcome: "skipped"`.
 - An `AIChatAgent` turn that recovery gives up on reports its end to `onChatResponse` once, with `status: "error"` and the terminal message, after `onExhausted`.
 - `AIChatAgent` turns store their messages directly, so a `persistMessages` override no longer sees a turn's writes.
-- A request context over the row budget is no longer kept in memory.
+- A request context over the row budget is not kept in memory.
 - A tab that reconnects learns how a request ended by naming it in its resume request, as the client does; a tab that names none is told of the newest end only when it was an error.
 - A reply that completed is kept as stored, and `Think` leaves the reasoning it ends in out of the model request only; a reply cut off in its reasoning is still removed. See [Reasoning at the end of a reply](https://github.com/cloudflare/agents/blob/main/docs/agents/client-tools-continuation.md#reasoning-at-the-end-of-a-reply).
 - A client that reconnects after a reply ended in an error is sent the stored messages, which hold the partial reply, and then the error; the reply's chunks are not replayed.
