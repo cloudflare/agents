@@ -338,7 +338,12 @@ export class DynamicAgentsInternal extends LifecycleCapability {
    * its own, a facet the one it was handed.
    */
   #channelForChildren(): RootFacetRpcSurface | undefined {
-    if (this.#host._isFacet) return this.#rootChannel;
+    if (this.#host._isFacet) {
+      // Handing it on is a use of it: a facet that goes on starting
+      // sub-agents of its own keeps it while it does.
+      this.#holdRootChannel();
+      return this.#rootChannel;
+    }
     this.#rootChannel ??= new RootFacetChannel(
       this.#host as unknown as RootFacetRpcSurface,
       this.#host.ctx.id.toString(),
