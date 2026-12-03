@@ -141,13 +141,16 @@ describe("a request id delivered again after its turn failed", () => {
       await instance.lifecycle.start();
       // The reply fails once it has begun, with nothing of it to keep:
       // its stream stays, ended by the error.
-      instance.host.respond = async () =>
-        new ReadableStream<UIMessageChunk>({
+      let calls = 0;
+      instance.host.respond = async () => {
+        calls++;
+        return new ReadableStream<UIMessageChunk>({
           start(controller) {
             controller.enqueue({ type: "start", messageId: "a1" });
             controller.error(new Error("The model is unavailable"));
           }
         });
+      };
       const sent: Frame[] = [];
       const tab = {
         id: "tab-a",
@@ -168,6 +171,8 @@ describe("a request id delivered again after its turn failed", () => {
       await vi.waitFor(() => expect(ends(sent, "r1")).toHaveLength(2), {
         timeout: 3000
       });
+      // The model was not asked again: the kept stream answers.
+      expect(calls).toBe(1);
       // The second end says why, as the first did.
       expect(ends(sent, "r1").map((frame) => frame.body)).toEqual([
         "The model is unavailable",

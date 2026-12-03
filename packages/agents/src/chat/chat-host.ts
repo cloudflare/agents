@@ -68,6 +68,7 @@ import {
 } from "./request-context";
 export { CHAT_REQUEST_CONTEXT_KEY, storableRequestContext };
 import {
+  recentChatTerminal,
   recordRecentChatTerminal,
   type RecentTerminalsKv
 } from "./recent-terminals";
@@ -2289,12 +2290,28 @@ export function chatTurnDefinition(
       forgetToldEnd(deps.streams, requestId);
     }
     if (earlier && earlier.state !== "streaming") {
+      // How the request ended is what the chat recorded when it did (one
+      // source: a give-up's text, an abort); the stream's own state and
+      // error only when no end is recorded any more.
+      const recorded = recentChatTerminal(deps.kv, [requestId]);
+      const outcome =
+        recorded?.outcome === "completed" ||
+        recorded?.outcome === "error" ||
+        recorded?.outcome === "aborted"
+          ? recorded.outcome
+          : recorded?.error
+            ? "error"
+            : undefined;
+      const status =
+        outcome ?? (earlier.state === "completed" ? "completed" : "error");
+      const error =
+        recorded?.error === true && recorded.body !== ""
+          ? recorded.body
+          : earlier.error;
       return report({
         requestId,
-        status: earlier.state === "completed" ? "completed" : "error",
-        // What the stream ended with, for a tab told this end.
-        ...(earlier.state !== "completed" &&
-          earlier.error !== undefined && { error: earlier.error })
+        status,
+        ...(status === "error" && error !== undefined && { error })
       });
     }
     let partial: UIMessage | undefined;
