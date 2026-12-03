@@ -698,6 +698,17 @@ export class SessionsCore {
   }
 
   /**
+   * What the one migration of a previous release's storage does for
+   * Sessions: the rebuild and the overlays' continuation, when the
+   * release's compactions table is there. Nothing otherwise.
+   */
+  migrateReleaseStorage(): void {
+    if (!this.#tableExists(this.#t.compactions)) return;
+    this.rebuildCompactions();
+    this.resolveOverlays();
+  }
+
+  /**
    * Derive `resume_id` for overlays that have none: rows from before schema
    * version 2. Runs once, with the rebuild that adds the column. An overlay
    * is derived only when
