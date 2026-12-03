@@ -210,8 +210,12 @@ export class TurnHost {
   }
 
   /** How the chat module asks this agent for a reply and tells it the end. */
-  /** The errors `onChatMessage` threw, as opposed to its reply's stream. */
-  readonly #thrownByApp = new WeakSet<object>();
+  /**
+   * What `onChatMessage` last threw (an Error, or any value), as opposed to
+   * what its reply's stream failed with: the chat module classifies it right
+   * after the throw.
+   */
+  #thrownByApp: { error: unknown } | undefined;
 
   host(): ChatHost {
     const agent = this.agent;
@@ -321,9 +325,7 @@ export class TurnHost {
               this.#onErrorReplaced.set(call.requestId, replaced);
             }
           }
-          if (typeof error === "object" && error !== null) {
-            this.#thrownByApp.add(error);
-          }
+          this.#thrownByApp = { error };
           throw error;
         } finally {
           if (asked !== transcript) {
@@ -430,11 +432,7 @@ export class TurnHost {
         classifyError: (error, inBand) =>
           (!inBand && isRecoverableStreamReadError(error)) ||
           (isTransientProviderError(error) &&
-            !(
-              typeof error === "object" &&
-              error !== null &&
-              this.#thrownByApp.has(error)
-            ))
+            !(this.#thrownByApp && this.#thrownByApp.error === error))
             ? "transient"
             : "terminal"
       },

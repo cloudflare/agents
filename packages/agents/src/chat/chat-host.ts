@@ -2916,7 +2916,33 @@ export function chatTurnDefinition(
           return tryAgainAfter(error);
         }
         const text = error instanceof Error ? error.message : String(error);
-        if (writer) writer.error(text);
+        // The reply this continues (a tool answer's): a call it approved
+        // has no result and may have run before the app's reply threw. It
+        // is stored as interrupted, so the next turn does not tell the
+        // model it never ran.
+        const continued = step.checkpoint.get<{ id: string }>(BASE_CHECKPOINT);
+        const continuedReply = continued
+          ? ((await session.getMessage(
+              continued.id
+            )) as unknown as UIMessage | null)
+          : null;
+        if (continuedReply) {
+          const settledReply = settleApprovedCalls(
+            continuedReply,
+            run.clientTools ?? []
+          );
+          if (settledReply !== continuedReply) {
+            await session.upsertMessage(settledReply as never);
+          }
+        }
+        // A stream an earlier attempt left open ends with the error too:
+        // its readers are not left waiting.
+        const open =
+          writer ??
+          (earlier && earlier.state !== "completed"
+            ? await deps.streams.open(streamId, { tag: requestId })
+            : undefined);
+        open?.error(text);
         return report({ requestId, status: "error", error: text });
       }
       if (!source) {

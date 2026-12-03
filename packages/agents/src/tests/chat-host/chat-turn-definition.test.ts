@@ -1904,6 +1904,53 @@ describe("chatTurnDefinition", () => {
     });
   });
 
+  it("stores an approved call with no result as interrupted when its continuation ends with an error the app threw", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Hi" }]
+      } as never);
+      const approved = {
+        type: "tool-run",
+        toolCallId: "c2",
+        state: "approval-responded",
+        input: {},
+        approval: { id: "ap-1", approved: true }
+      };
+      await session.appendMessage({
+        id: "a1",
+        role: "assistant",
+        parts: [{ type: "text", text: "Let me." }, approved]
+      } as never);
+      // The error is not one to try again: the turn ends with it.
+      await definitionOf(instance, {
+        respond: async () => {
+          throw new Error("rate limited");
+        }
+      })({ trigger: "tool-answer", replyId: "a1" }, {
+        ...laterAttempt("cont-e", 1, undefined, new Map()),
+        createdAt: Date.now() - 1_000
+      } as never);
+      // The tool may have run before the throw: the next turn must not
+      // tell the model that it never did.
+      expect(
+        ((await session.getMessage("a1")) as { parts: unknown[] }).parts
+      ).toEqual([
+        { type: "text", text: "Let me." },
+        {
+          ...approved,
+          state: "output-error",
+          errorText:
+            "The tool call was interrupted before a result was recorded. The tool may still have run."
+        }
+      ]);
+    });
+  });
+
   it("numbers a recovery's attempt at the failure as the hook is then given it: 1 again after progress", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
