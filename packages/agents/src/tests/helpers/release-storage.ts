@@ -9,9 +9,11 @@
  *   columns, their indexes, and the KV keys with ids masked.
  * - `expectBornHereShape(migrated, bornHere)` lists what differs.
  *
- * The shape is read from `PRAGMA table_info` and the index pragmas, not from
- * `sqlite_master.sql`: `ALTER TABLE ... RENAME` rewrites that text, so two
- * tables with the same columns can carry different text.
+ * The shape is read from `PRAGMA table_info`, `table_list` and the index
+ * pragmas, not by comparing `sqlite_master.sql`: `ALTER TABLE ... RENAME`
+ * rewrites that text, so two tables with the same columns can carry
+ * different text. One thing no pragma gives is read from that text: a
+ * table's CHECK constraints.
  */
 import { expect } from "vitest";
 
@@ -161,6 +163,15 @@ export type StorageShape = {
   tables: Record<
     string,
     {
+      /** Whether the table has no rowid, and whether it is STRICT. */
+      withoutRowid: boolean;
+      strict: boolean;
+      /**
+       * The table's CHECK constraints, as written, spaces squeezed. No
+       * pragma lists them, so they are read from the table's SQL text;
+       * a renamed column reads under its new name there.
+       */
+      checks: string[];
       /** `PRAGMA table_info`, in column order. */
       columns: Array<{
         name: string;
@@ -250,7 +261,25 @@ export function storageShape(
           `${b.name} ${b.columns.join(",")}`
         )
       );
-    tables[table] = { columns, indexes };
+    const listed = sql
+      .exec<{ wr: number; strict: number }>(
+        `SELECT wr, strict FROM pragma_table_list(${quotedText(table)})`
+      )
+      .toArray()[0];
+    const text =
+      sql
+        .exec<{ sql: string | null }>(
+          "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+          table
+        )
+        .toArray()[0]?.sql ?? "";
+    tables[table] = {
+      withoutRowid: listed?.wr === 1,
+      strict: listed?.strict === 1,
+      checks: checkConstraints(text),
+      columns,
+      indexes
+    };
   }
   const kvKeys = [
     ...new Set([...ctx.storage.kv.list()].map(([key]) => maskIds(key)))
@@ -259,6 +288,34 @@ export function storageShape(
 }
 
 const quotedText = (text: string) => `'${text.replaceAll("'", "''")}'`;
+
+/** Every `CHECK (...)` of a table's SQL text, spaces squeezed, in order. */
+export function checkConstraints(tableSql: string): string[] {
+  const checks: string[] = [];
+  const pattern = /\bCHECK\s*\(/gi;
+  for (
+    let match = pattern.exec(tableSql);
+    match;
+    match = pattern.exec(tableSql)
+  ) {
+    let depth = 1;
+    let end = pattern.lastIndex;
+    while (end < tableSql.length && depth > 0) {
+      const character = tableSql[end];
+      if (character === "(") depth += 1;
+      if (character === ")") depth -= 1;
+      end += 1;
+    }
+    checks.push(
+      tableSql
+        .slice(pattern.lastIndex, end - 1)
+        .replace(/\s+/g, " ")
+        .trim()
+    );
+    pattern.lastIndex = end;
+  }
+  return checks.sort();
+}
 
 /**
  * What differs between an upgraded object's storage and that of an object
@@ -285,6 +342,30 @@ export function shapeDifferences(
     if (!ours) {
       differences.push(`table ${name}: only in the object born here`);
       continue;
+    }
+    if (ours.withoutRowid !== theirs.withoutRowid) {
+      differences.push(
+        `table ${name}: ${ours.withoutRowid ? "WITHOUT ROWID" : "has a rowid"} in the upgraded object, ${theirs.withoutRowid ? "WITHOUT ROWID" : "has a rowid"} born here`
+      );
+    }
+    if (ours.strict !== theirs.strict) {
+      differences.push(
+        `table ${name}: ${ours.strict ? "STRICT" : "not STRICT"} in the upgraded object, ${theirs.strict ? "STRICT" : "not STRICT"} born here`
+      );
+    }
+    for (const check of ours.checks) {
+      if (!theirs.checks.includes(check)) {
+        differences.push(
+          `table ${name}: CHECK (${check}) only in the upgraded object`
+        );
+      }
+    }
+    for (const check of theirs.checks) {
+      if (!ours.checks.includes(check)) {
+        differences.push(
+          `table ${name}: CHECK (${check}) only in the object born here`
+        );
+      }
     }
     const described = (shape: typeof ours) =>
       new Map(
