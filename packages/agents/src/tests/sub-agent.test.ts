@@ -135,6 +135,25 @@ describe("SubAgent", () => {
     expect(current).toBe(2);
   });
 
+  it("writes a sub-agent's identity to its storage once, not on every subAgent() call", async () => {
+    const name = uniqueName();
+    const agent = await getAgentByName(env.TestSubAgentParent, name);
+    const child = `identity-${name}`;
+
+    await agent.subAgentIncrement(child, "clicks");
+    await agent.subAgentIncrement(child, "clicks");
+    await agent.subAgentIncrement(child, "clicks");
+    expect(await agent.subAgentIdentityWrites(child)).toBe(1);
+  });
+
+  it("writes a sub-agent's identity again after the sub-agent wiped its own storage", async () => {
+    const name = uniqueName();
+    const agent = await getAgentByName(env.TestSubAgentParent, name);
+    const child = `wiped-${name}`;
+    await agent.subAgentIncrement(child, "clicks");
+    expect(await agent.subAgentNameAfterWipe(child)).toBe(child);
+  });
+
   it("should isolate storage between different named sub-agents", async () => {
     const name = uniqueName();
     const agent = await getAgentByName(env.TestSubAgentParent, name);

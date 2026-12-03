@@ -42,7 +42,29 @@ let failingAdoptGate:
     }
   | undefined;
 
+/** Writes of a facet's identity keys, by the facet's name. */
+const identityWrites = new Map<string, number>();
+const IDENTITY_KEYS = new Set([
+  "cf_agents_is_facet",
+  "cf_agents_facet_name",
+  "cf_agents_parent_path"
+]);
+
 export class CounterSubAgent extends Agent {
+  /** The facet wipes its own storage, as an app's reset might. */
+  async wipeStorageForTest(): Promise<void> {
+    await this.ctx.storage.deleteAll();
+  }
+
+  async storedFacetNameForTest(): Promise<string | undefined> {
+    return this.ctx.storage.get<string>("cf_agents_facet_name");
+  }
+
+  /** How often this facet's name was written to its storage. */
+  identityWritesForTest(): number {
+    return identityWrites.get(this.name) ?? 0;
+  }
+
   override async _cf_routeLifecycle(
     target: Parameters<Agent["_cf_routeLifecycle"]>[0],
     envelope: Parameters<Agent["_cf_routeLifecycle"]>[1]
@@ -120,6 +142,17 @@ export class CounterSubAgent extends Agent {
   constructor(...args: ConstructorParameters<typeof Agent>) {
     super(...args);
     this.lifecycle.use(this.imports).use(this.streams).use(this.audit);
+    const put = this.ctx.storage.put.bind(this.ctx.storage) as (
+      ...args: unknown[]
+    ) => Promise<void>;
+    (this.ctx.storage as unknown as { put: typeof put }).put = (...args) => {
+      if (typeof args[0] === "string" && IDENTITY_KEYS.has(args[0])) {
+        const name = String(args[0] === "cf_agents_facet_name" ? args[1] : "");
+        if (name) identityWrites.set(name, (identityWrites.get(name) ?? 0) + 1);
+      }
+      return put(...args);
+    };
+
     registerDeliverySink<{ n: number }>(this.tasks, "flaky", {
       deliver: () => {
         this.deliveryAttempts.push(this.deliveryAttempts.length + 1);
@@ -2116,6 +2149,21 @@ export class TestSubAgentParent extends Agent {
   ): Promise<number> {
     const child = await this.subAgent(CounterSubAgent, subAgentName);
     return child.increment(counterId);
+  }
+
+  /** The child wipes its storage; what a later subAgent() call leaves stored. */
+  async subAgentNameAfterWipe(
+    subAgentName: string
+  ): Promise<string | undefined> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    await child.wipeStorageForTest();
+    const again = await this.subAgent(CounterSubAgent, subAgentName);
+    return again.storedFacetNameForTest();
+  }
+
+  async subAgentIdentityWrites(subAgentName: string): Promise<number> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    return child.identityWritesForTest();
   }
 
   async subAgentGet(subAgentName: string, counterId: string): Promise<number> {
