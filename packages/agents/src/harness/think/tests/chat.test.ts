@@ -579,6 +579,52 @@ describe("ThinkChat", () => {
     client.close();
   });
 
+  it("keeps a reply a client tool's answer continued when the tab then sends its list", async () => {
+    const stub = fresh();
+    const client = await connect(stub);
+    const list = () =>
+      client.seen.filter((f) => f.type === "cf_agent_chat_messages").at(-1)
+        ?.messages ?? [];
+    client.send(chatRequest("req-1", "client"));
+    await client.until((f) => f.done === true && f.id === "req-1");
+    const [call] = await stub.lastToolCalls();
+    client.send({
+      type: "cf_agent_tool_result",
+      toolCallId: call?.toolCallId,
+      toolName: "ask",
+      output: "because",
+      autoContinue: true
+    });
+    const offer = await client.until(
+      (f) => f.type === "cf_agent_stream_resuming"
+    );
+    client.send({ type: "cf_agent_stream_resume_ack", id: offer.id });
+    await client.until((f) => f.done === true && f.id === offer.id);
+    const before = await stub.messages();
+    client.send({
+      type: "cf_agent_use_chat_request",
+      id: "req-2",
+      init: {
+        method: "POST",
+        body: JSON.stringify({
+          trigger: "submit-message",
+          messages: [
+            ...list(),
+            {
+              id: "user-req-2",
+              role: "user",
+              parts: [{ type: "text", text: "hello 2" }]
+            }
+          ]
+        })
+      }
+    });
+    await client.until((f) => f.done === true && f.id === "req-2");
+    const after = await stub.messages();
+    expect(after.slice(0, before.length)).toEqual(before);
+    client.close();
+  });
+
   it("reads no stored message by id for a tab's list once it holds the replies, however long the chat", async () => {
     const stub = fresh();
     const client = await connect(stub);
