@@ -77,7 +77,13 @@ export async function deploy(opts: {
     );
   }
   const version = out.match(/Current Version ID:\s*([0-9a-f-]{36})/)?.[1];
-  await waitLive(url, opts.key, opts.build);
+  try {
+    await waitLive(url, opts.key, opts.build);
+  } catch (error) {
+    throw new Error(
+      `${String(error)} (this deploy made version ${version ?? "unknown"})`
+    );
+  }
   // The version this deploy made, said once its build answers ten times in
   // a row: what follows is measured on it unless another deploy comes in.
   console.log(
