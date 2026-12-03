@@ -391,7 +391,7 @@ listed in the same diagnostic.
 
 ## Requirements
 
-This subpath needs `@earendil-works/pi-ai@~1.7.0`, an optional peer of `agents`. `agents`
+This subpath needs `@earendil-works/pi-ai@~1.8.0`, an optional peer of `agents`. `agents`
 takes no vendor package as a dependency, optional or otherwise. An unlisted `@cf/` id resolves with default metadata (a
 128k context window, 8192 output tokens, zero cost); pass overrides when you know better.
 

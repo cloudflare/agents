@@ -593,7 +593,7 @@ export function anthropicTextEvents(): { event: string; data: unknown }[] {
         message: {
           content: [],
           id: "msg_011CegXJ2PMnTsENC1z3qbFx",
-          model: "claude-sonnet-4-5-20250929",
+          model: "claude-haiku-4-5",
           role: "assistant",
           stop_reason: null,
           stop_sequence: null,
@@ -662,7 +662,7 @@ export function anthropicToolEvents(): { event: string; data: unknown }[] {
         message: {
           content: [],
           id: "msg_011CegXJHQVkUzmX21onvirW",
-          model: "claude-sonnet-4-5-20250929",
+          model: "claude-haiku-4-5",
           role: "assistant",
           stop_reason: null,
           type: "message",
