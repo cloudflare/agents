@@ -17,6 +17,11 @@ describe("Agent upgraded over a release's fibers", () => {
   const agent = (name: string) => getAgentByName(env.TestRunFiberAgent, name);
   const fiberTables = ["cf_agents_fibers", "cf_agents_runs"];
 
+  /** A fiber as the test reads it (an RPC stub's own type says less). */
+  type Listed = { fiberId: string; name: string; status: string };
+  const managed = async (name: string) =>
+    (await (await agent(name)).listManagedFibers()) as unknown as Listed[];
+
   /** An object started on this version over the release's storage. */
   async function upgraded(): Promise<string> {
     const name = `fibers-upgraded-${crypto.randomUUID()}`;
@@ -148,17 +153,20 @@ describe("Agent upgraded over a release's fibers", () => {
     // stays interrupted until the app resolves it.)
     expect((await recovered(name)).map((fiber) => fiber.name)).toEqual([]);
     // Each managed fiber is there once.
-    expect(
-      (await (await agent(name)).listManagedFibers())
-        .map((fiber) => fiber.name)
-        .sort()
-    ).toEqual(["m-aborted", "m-completed", "m-error", "m-running"]);
+    expect((await managed(name)).map((fiber) => fiber.name).sort()).toEqual([
+      "m-aborted",
+      "m-completed",
+      "m-error",
+      "m-running"
+    ]);
   }, 60_000);
 
   it("does nothing in an object born on this version, at its first start or a later one", async () => {
     const name = `fibers-born-here-${crypto.randomUUID()}`;
     // A fiber of its own, run to its end on this version.
-    const own = await (await agent(name)).completeManaged("own-key");
+    const own = (await (
+      await agent(name)
+    ).completeManaged("own-key")) as unknown as Listed | null;
     expect(own?.status).toBe("completed");
     const before = await atRest(name);
     expect(fiberTables.filter((table) => table in before.shape.tables)).toEqual(
@@ -177,7 +185,7 @@ describe("Agent upgraded over a release's fibers", () => {
       error: null,
       aborted: null
     });
-    const listed = await (await agent(name)).listManagedFibers();
+    const listed = await managed(name);
     expect(listed.map((fiber) => [fiber.fiberId, fiber.status])).toEqual([
       [own?.fiberId, "completed"]
     ]);
