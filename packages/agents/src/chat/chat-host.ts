@@ -1226,7 +1226,9 @@ export async function storedStreamAwaits(
   deps: ChatDeps,
   requestId: string,
   toolCallId: string,
-  kind: "result" | "approval"
+  kind: "result" | "approval",
+  /** The approval a decision names: one for another request is not this. */
+  approvalId?: string
 ): Promise<{ replyId: string | undefined } | undefined> {
   const streamId = chatTurnStreamId(requestId);
   if ((await deps.streams.status(streamId))?.state !== "streaming") {
@@ -1256,7 +1258,12 @@ export async function storedStreamAwaits(
       (chunk) =>
         of(chunk) &&
         chunk.type ===
-          (kind === "result" ? "tool-input-available" : "tool-approval-request")
+          (kind === "result"
+            ? "tool-input-available"
+            : "tool-approval-request") &&
+        (kind === "result" ||
+          approvalId === undefined ||
+          (chunk as { approvalId?: unknown }).approvalId === approvalId)
     )
   ) {
     return undefined;

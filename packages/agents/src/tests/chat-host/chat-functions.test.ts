@@ -3338,16 +3338,22 @@ describe("chat functions over a minimal host", () => {
           output: "red"
         })
       ).toBe(true);
-      // Another tab, asking to continue: refused, and not stored.
+      // Another tab, asking to continue: refused, and not stored; nor are
+      // the tools it declared with it.
       expect(
         await answerTool(
           instance.deps,
           instance.lane,
           { kind: "result", toolCallId: "c1", output: "blue" },
-          { autoContinue: true }
+          { autoContinue: true, clientTools: [{ name: "refused" }] }
         )
       ).toBe(false);
       expect(await cursorOf(instance, requestId)).toBe(before);
+      expect(
+        (await instance.sessions
+          .session("s1")
+          .internal_config(CHAT_REQUEST_CONTEXT_KEY)) ?? ""
+      ).not.toContain("refused");
     });
     await recover(stub, requestId);
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
@@ -3431,6 +3437,43 @@ describe("chat functions over a minimal host", () => {
         expect(JSON.stringify(await stored(instance))).toContain(
           "approval-responded"
         )
+      );
+    });
+  });
+
+  it("takes the decision for a cut-off reply's approval after a stale one for the same call id was refused", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    let requestId = "";
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      requestId = await cutOffAskingTheTab(instance, ["c1"], true);
+      // A tab that still shows an older approval of a call with this id
+      // (a provider may use an id again): not this reply's request.
+      expect(
+        await answerTool(instance.deps, instance.lane, {
+          kind: "approval",
+          toolCallId: "c1",
+          approved: false,
+          approvalId: "ap-old"
+        })
+      ).toBe(false);
+      expect(
+        await answerTool(instance.deps, instance.lane, {
+          kind: "approval",
+          toolCallId: "c1",
+          approved: true,
+          approvalId: "ap-c1"
+        })
+      ).toBe(true);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await stored(instance))).toContain(
+          "approval-responded"
+        )
+      );
+      expect(JSON.stringify(await stored(instance))).toContain(
+        '"approved":true'
       );
     });
   });
