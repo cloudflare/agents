@@ -612,6 +612,41 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     this.ctx.abort("test: the roll-forward");
   }
 
+  /** The isolate ends: the next call starts the object again. */
+  async restartForTest(): Promise<void> {
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: a restart");
+  }
+
+  /**
+   * The release's submissions table with no row in it, and the release's
+   * key: an app that never called `submitMessages()`. Then the isolate
+   * ends.
+   */
+  async leaveEmptyReleasedTableForTest(): Promise<void> {
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_think_submissions (
+        submission_id TEXT PRIMARY KEY,
+        idempotency_key TEXT UNIQUE,
+        request_id TEXT,
+        stream_id TEXT,
+        status TEXT NOT NULL,
+        messages_json TEXT NOT NULL,
+        metadata_json TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        messages_applied_at INTEGER,
+        started_at INTEGER,
+        completed_at INTEGER,
+        result_status TEXT,
+        output_json TEXT,
+        message_id TEXT
+      )`);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the upgrade");
+  }
+
   /** Whether the release's schema version key is still there. */
   async releaseKeyLeftForTest(): Promise<boolean> {
     return this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined;

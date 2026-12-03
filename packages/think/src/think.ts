@@ -234,6 +234,7 @@ import {
   CONTEXT_REMINDER_MESSAGE_ID,
   FIBER_TASK,
   legacyFiberOpen,
+  removeReleaseTable,
   SUPERSEDED_BY,
   GAVE_UP_TEXT_MAX,
   TURN_NOT_CONTINUED,
@@ -762,6 +763,13 @@ const RELEASED_CHAT_TURN_DEFINITION = "__cf_internal_chat_turn";
  * fiber's recovery has seen it.
  */
 const RELEASED_FIBER_SUBMISSION_PREFIX = "cf_think_released_fiber_turn:";
+/**
+ * TEMPORARY (the import): set when every row of the release's submissions
+ * table is carried, until the next start's migration step has removed the
+ * table.
+ */
+const RELEASED_SUBMISSIONS_CARRIED_KEY =
+  "cf_think_released_submissions_carried";
 /** The note's value for a turn that was found finished: no operation. */
 const RELEASED_FIBER_TURN_FINISHED = "\u0000finished";
 /** Where a release kept a response hook its turn still owed. */
@@ -3222,8 +3230,14 @@ export class Think<
     }
     if (failed > 0) {
       console.error(`[Think] ${failed} submissions stay for the next start`);
-      this._releaseCarryNotDone();
+    } else {
+      // Every row is carried: the table goes at the next start, in the
+      // migration's step (a table is removed there and nowhere else).
+      this.ctx.storage.kv.put(RELEASED_SUBMISSIONS_CARRIED_KEY, true);
     }
+    // The release's key stays while its table does: the start that finds
+    // the key runs the step that removes the table.
+    this._releaseCarryNotDone();
   }
 
   /**
@@ -3332,6 +3346,33 @@ export class Think<
       });
       return false;
     }
+  }
+
+  /**
+   * @internal Think's steps of the one migration of a previous release's
+   * storage. The release's submissions table goes once nothing in it is
+   * still to carry: at the first start when it is empty, else at the
+   * start after the one that carried its rows. A table is removed here,
+   * inside the migration's transaction, and nowhere else.
+   */
+  protected override _releaseMigrationSteps() {
+    return [
+      ...super._releaseMigrationSteps(),
+      (storage: { readonly sql: SqlStorage; readonly kv: SyncKvStorage }) => {
+        const { sql, kv } = storage;
+        if (!tableExists(sql, "cf_think_submissions")) {
+          kv.delete(RELEASED_SUBMISSIONS_CARRIED_KEY);
+          return;
+        }
+        const carried = kv.get(RELEASED_SUBMISSIONS_CARRIED_KEY) === true;
+        const empty =
+          sql.exec("SELECT 1 FROM cf_think_submissions LIMIT 1").toArray()
+            .length === 0;
+        if (!carried && !empty) return;
+        removeReleaseTable(storage, "cf_think_submissions");
+        kv.delete(RELEASED_SUBMISSIONS_CARRIED_KEY);
+      }
+    ];
   }
 
   // ── Overridable configuration ─────────────────────────────────────
