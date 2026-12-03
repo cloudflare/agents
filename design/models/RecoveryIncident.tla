@@ -27,6 +27,8 @@ CONSTANTS
   GInterruptedBudget, \* evaluate: attempts that died with their isolate are counted and bounded
   GTransientBudget,   \* evaluate / tryAgainAfter: failures the turn tried again after are bounded
   GHookThrowGivesUp,  \* a hook that throws ends the turn (recovery_error)
+  GOnlyStreamedIsCut, \* harness: only a model call that had streamed part of the reply is an interruption for its caller; one that failed before it streamed is tried again inside the turn
+  GSilentAfterInterrupted, \* Think.chat(): a caller told its reply was interrupted hears nothing more (no onDone, no onError)
   GDetectedAtFailure  \* (decided, not in the code yet) detected and attempt are published at the failure, before scheduled
 
 VARIABLES
@@ -44,10 +46,18 @@ VARIABLES
   events,     \* the recovery events published, in order
   reports,    \* results the turn reported (onResponse)
   lost,       \* nobody reports the turn's end: its last attempt never returned (it hung, or the isolate was reset under a stop), or it was stopped while it waited to be woken
-  wrong       \* the reply went on after the app's hook threw
+  wrong,      \* the reply went on after the app's hook threw
+  \* The caller of chat(): a callback object that lives in the isolate.
+  cb,         \* the ends its callback was given, in order: "done" | "error" | "interrupted"
+  caller,     \* "listening" | "gone" (the isolate that held the callback was reset)
+  streamedNow,\* the running model call has streamed part of the reply
+  cutMark,    \* the call was cut and the next attempt will tell the caller (the harness's #cut)
+  falseCut    \* the caller was told "interrupted" for a call that had streamed nothing
 
 vars == <<run, hung, recovering, progress, incident, failed, streak, said,
-          attemptSaid, abort, resets, events, reports, lost, wrong>>
+          attemptSaid, abort, resets, events, reports, lost, wrong,
+          cb, caller, streamedNow, cutMark, falseCut>>
+cvars == <<cb, caller, streamedNow, cutMark, falseCut>>
 
 NoIncident == [open |-> FALSE, attempt |-> 0, progress |-> 0, interrupted |-> 0, status |-> "none"]
 NoFailure == [failures |-> 0, retries |-> 0, live |-> FALSE]
@@ -63,12 +73,15 @@ TypeOK ==
   /\ abort \in {"no", "stop", "clear"}
   /\ resets \in 0..MaxResets
   /\ reports \in 0..2 /\ lost \in BOOLEAN /\ wrong \in BOOLEAN
+  /\ caller \in {"listening", "gone"}
+  /\ streamedNow \in BOOLEAN /\ cutMark \in BOOLEAN /\ falseCut \in BOOLEAN
 
 Init ==
   /\ run = "running" /\ hung = FALSE /\ recovering = FALSE
   /\ progress = 0 /\ incident = NoIncident /\ failed = NoFailure
   /\ streak = 0 /\ said = FALSE /\ attemptSaid = FALSE /\ abort = "no"
   /\ resets = 0 /\ events = <<>> /\ reports = 0 /\ lost = FALSE /\ wrong = FALSE
+  /\ cb = <<>> /\ caller = "listening" /\ streamedNow = FALSE /\ cutMark = FALSE /\ falseCut = FALSE
 
 \* Whether the turn is being recovered (recoveryOpen).
 Open == incident.open \/ failed.failures > 0
@@ -85,12 +98,20 @@ SaidAfter(type) == said \/ type \in Terminal
 Report(log, how) ==
   IF GReportEndsRecovery /\ Open /\ ~attemptSaid THEN Publish(log, how) ELSE log
 
+\* What the caller's callback hears when the turn ends with `word`: nothing
+\* once its isolate is gone, and nothing after "interrupted".
+Told == \E i \in 1..Len(cb) : cb[i] = "interrupted"
+End(word) ==
+  IF caller = "gone" \/ (GSilentAfterInterrupted /\ Told) THEN cb ELSE Append(cb, word)
+Quiet == UNCHANGED cvars
+
 \* ---- an attempt --------------------------------------------------------
 
 \* The model streams some of the reply.
 Chunk ==
   /\ run = "running" /\ ~hung /\ abort = "no" /\ progress < MaxProgress
   /\ progress' = progress + 1 /\ streak' = 0
+  /\ streamedNow' = TRUE /\ UNCHANGED <<cb, caller, cutMark, falseCut>>
   /\ UNCHANGED <<run, hung, recovering, incident, failed, said, attemptSaid,
                  abort, resets, events, reports, lost, wrong>>
 
@@ -101,6 +122,7 @@ Complete ==
   /\ events' = Report(events, "completed")
   /\ said' = (said \/ (Open /\ GReportEndsRecovery))
   /\ attemptSaid' = (attemptSaid \/ (Open /\ GReportEndsRecovery))
+  /\ cb' = End("done") /\ UNCHANGED <<caller, streamedNow, cutMark, falseCut>>
   /\ UNCHANGED <<hung, recovering, progress, incident, failed, streak, abort, resets, lost, wrong>>
 
 \* tryAgainAfter(): the model's call failed with an error the turn tries
@@ -114,8 +136,12 @@ LiveFail ==
           THEN /\ run' = "ended" /\ reports' = reports + 1
                /\ events' = Publish(events, "exhausted")
                /\ said' = TRUE /\ attemptSaid' = TRUE
+               /\ cb' = End("error") /\ UNCHANGED cutMark
                /\ UNCHANGED <<failed, incident, streak>>
           ELSE /\ run' = "backoff"
+               \* The harness marks the call as cut for its caller: only one that had streamed.
+               /\ cutMark' = (cutMark \/ streamedNow \/ ~GOnlyStreamedIsCut)
+               /\ UNCHANGED cb
                /\ failed' = [failures |-> n,
                              retries |-> failed.retries + (IF incident.open THEN 1 ELSE 0),
                              live |-> TRUE]
@@ -132,6 +158,7 @@ LiveFail ==
                             interrupted |-> 0, status |-> "attempting"]
                       ELSE incident
                /\ UNCHANGED <<reports, said, attemptSaid, streak>>
+  /\ UNCHANGED <<caller, streamedNow, falseCut>>
   /\ UNCHANGED <<hung, recovering, progress, abort, resets, lost, wrong>>
 
 \* The isolate is reset: a running attempt dies; what the isolate remembered goes.
@@ -142,6 +169,8 @@ Reset ==
   /\ run' = IF abort # "no" THEN "ended" ELSE IF run = "running" THEN "dead" ELSE run
   /\ lost' = (lost \/ (abort # "no" /\ run = "running"))
   /\ hung' = FALSE /\ said' = FALSE /\ attemptSaid' = FALSE
+  \* The callback and the harness's mark lived in the isolate.
+  /\ caller' = "gone" /\ cutMark' = FALSE /\ streamedNow' = FALSE /\ UNCHANGED <<cb, falseCut>>
   /\ UNCHANGED <<recovering, progress, incident, failed, streak, abort, events, reports, wrong>>
 
 \* The next attempt starts with its recovery block: the budget is asked
@@ -176,17 +205,23 @@ Recover(decision, quick) ==
              THEN /\ run' = "ended" /\ reports' = reports + 1
                   /\ events' = IF GTerminalOnce /\ said THEN log0 ELSE Append(log0, how)
                   /\ said' = TRUE
+                  /\ cb' = End("error") /\ UNCHANGED <<cutMark, falseCut, streamedNow>>
                   /\ UNCHANGED recovering
              ELSE /\ run' = "running" /\ recovering' = TRUE
                   /\ events' = log0
+                  \* The next attempt of a cut call tells the caller, once.
+                  /\ cb' = IF cutMark /\ caller = "listening" /\ ~Told THEN Append(cb, "interrupted") ELSE cb
+                  /\ falseCut' = (falseCut \/ (cutMark /\ caller = "listening" /\ ~Told /\ ~streamedNow))
+                  /\ cutMark' = FALSE /\ streamedNow' = FALSE
                   /\ UNCHANGED <<reports, said>>
         /\ wrong' = (wrong \/ (decision = "throw" /\ ~gaveUp))
+  /\ UNCHANGED caller
   /\ UNCHANGED <<hung, progress, abort, resets, lost>>
 
 \* The running attempt's model call stops answering (it ignores its signal too).
 Hang ==
   /\ AllowHang /\ run = "running" /\ ~hung
-  /\ hung' = TRUE
+  /\ hung' = TRUE /\ Quiet
   /\ UNCHANGED <<run, recovering, progress, incident, failed, streak, said,
                  attemptSaid, abort, resets, events, reports, lost, wrong>>
 
@@ -204,6 +239,7 @@ Cancel(kind) ==
        THEN /\ events' = IF GStopSaysEnd /\ Open /\ ~(GTerminalOnce /\ said)
                            THEN Append(events, "skipped") ELSE events
             /\ said' = (said \/ (GStopSaysEnd /\ Open))
+            /\ Quiet
             /\ UNCHANGED <<run, reports, attemptSaid, lost>>
        ELSE \* backoff or dead: the run does not run again. One that waited
             \* out its retry has its end told to the host (turnEnded); one
@@ -215,6 +251,9 @@ Cancel(kind) ==
             /\ events' = IF Open /\ ~(GTerminalOnce /\ said /\ run = "dead")
                            THEN Append(events, "skipped") ELSE events
             /\ said' = (said \/ Open)
+            \* A stop is heard as neither onDone nor onError; a clear as an error.
+            /\ cb' = IF kind = "clear" /\ run = "backoff" THEN End("error") ELSE cb
+            /\ UNCHANGED <<caller, streamedNow, cutMark, falseCut>>
             /\ UNCHANGED attemptSaid
   /\ UNCHANGED <<hung, recovering, progress, incident, failed, streak, resets, wrong>>
 
@@ -226,12 +265,14 @@ Aborted ==
   /\ events' = Report(events, "skipped")
   /\ said' = (said \/ (Open /\ GReportEndsRecovery))
   /\ attemptSaid' = (attemptSaid \/ (Open /\ GReportEndsRecovery))
+  /\ cb' = IF abort = "clear" THEN End("error") ELSE cb
+  /\ UNCHANGED <<caller, streamedNow, cutMark, falseCut>>
   /\ UNCHANGED <<hung, recovering, progress, incident, failed, streak, abort, resets, lost, wrong>>
 
 \* A stopped attempt that never returns is dropped with its run.
 Dropped ==
   /\ run = "running" /\ hung /\ abort # "no"
-  /\ run' = "ended" /\ lost' = TRUE
+  /\ run' = "ended" /\ lost' = TRUE /\ Quiet
   /\ UNCHANGED <<hung, recovering, progress, incident, failed, streak, said,
                  attemptSaid, abort, resets, events, reports, wrong>>
 
@@ -242,7 +283,7 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-Bounded == Len(events) <= MaxEvents /\ streak <= MaxAttempts + MaxInterrupted + 2
+Bounded == Len(cb) <= 3 /\ Len(events) <= MaxEvents /\ streak <= MaxAttempts + MaxInterrupted + 2
 
 \* ---- the rules -------------------------------------------------------------
 
@@ -272,5 +313,21 @@ OneResult == reports <= 1 /\ (run = "ended" /\ ~lost => reports = 1)
 
 \* A hook that throws ends the turn: the reply does not go on.
 HookThrowEndsTheTurn == ~wrong
+
+
+\* A caller of chat() hears exactly one end: onDone, onError or
+\* onInterrupted. (An app that waits on one of the three for a reply would
+\* wait for ever on none, and act twice on two.) Not owed an end: a caller
+\* whose isolate was reset (its callback is gone), a stopped turn (as in
+\* 0.24, a stop is heard as neither), and a turn whose attempt never returned.
+OneCallbackEnd ==
+  /\ Len(cb) <= 1
+  /\ (run = "ended" /\ caller = "listening" /\ abort # "stop" /\ ~lost) => Len(cb) = 1
+
+\* "interrupted" is said only of a call that had streamed part of the reply:
+\* a call that failed before it streamed anything is tried again inside the
+\* turn, and its caller hears that reply through to onDone. (Told
+\* "interrupted", a caller stops listening: it would miss a whole reply.)
+InterruptedMeansStreamed == ~falseCut
 
 =============================================================================

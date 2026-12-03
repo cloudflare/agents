@@ -56,7 +56,9 @@ const models = {
       "NoRecoveryLeftOpen",
       "AttemptsWithinBudget",
       "OneResult",
-      "HookThrowEndsTheTurn"
+      "HookThrowEndsTheTurn",
+      "OneCallbackEnd",
+      "InterruptedMeansStreamed"
     ],
     real: [{ cfg: "RecoveryIncident.cfg", breaks: [] }],
     variants: {
@@ -66,17 +68,23 @@ const models = {
       GInterruptedBudget: "AttemptsWithinBudget",
       GTransientBudget: "AttemptsWithinBudget",
       GHookThrowGivesUp: "HookThrowEndsTheTurn",
-      GDetectedAtFailure: "DetectedFirstAndOnce"
+      GDetectedAtFailure: "DetectedFirstAndOnce",
+      GOnlyStreamedIsCut: "InterruptedMeansStreamed",
+      GSilentAfterInterrupted: "OneCallbackEnd"
     },
     base: "RecoveryIncident.cfg",
-    // The recorder logs two steps of each run; up to three go unlogged between.
-    hidden: 3,
+    // The recorders log one or two steps of each run; up to six go unlogged between.
+    hidden: 6,
     traces: Object.fromEntries(
       [
         "fail-then-recover",
         "stop-in-backoff",
         "hook-declines",
-        "hook-throws"
+        "hook-throws",
+        // What a caller of chat() heard (recorders/RecoveryIncident.callback.recorder.test.ts).
+        "callback-interrupted",
+        "callback-error",
+        "callback-done"
       ].map((name) => [name, { "RecoveryIncident.cfg": 0 }])
     )
   }
