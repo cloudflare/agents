@@ -1,5 +1,10 @@
 import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
+import {
+  agentToolEventDedupeKey,
+  applyAgentToolEvent,
+  createAgentToolEventState
+} from "../../../agents/src/chat/agent-tools";
 import type { UIMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import type { ThinkAgentToolParent, ThinkTestAgent } from "./agents";
@@ -419,10 +424,14 @@ describe("Think agent tools", () => {
       }
     ).followThinkChildThroughResetForTest();
     expect(out.status).toBe("completed");
-    // Every event once, in order: no chunk is lost to, or repeated by, the
-    // re-attach after the reset.
-    expect(out.events.map((event) => event.sequence)).toEqual(
-      out.events.map((_event, index) => index)
+    // Every event once, in order: no chunk is repeated by the re-attach
+    // after the reset. A stored chunk's number is the child's own place
+    // for it, so the numbers rise without being dense: the recovered
+    // reply's places follow what the child's recovery discarded.
+    const sequences = out.events.map((event) => event.sequence);
+    expect(sequences[0]).toBe(0);
+    expect(sequences).toEqual(
+      [...new Set(sequences)].sort((left, right) => left - right)
     );
     // The recovered reply the child stored is what the parent forwarded,
     // delta by delta, after the reply's last start.
@@ -1078,6 +1087,156 @@ describe("Think agent tools", () => {
       const { givenUp, runs } = await resetWhileAwaiting("silent");
       expect({ givenUp, runs }).toEqual({ givenUp: true, runs: 2 });
     }, 120_000);
+
+    it("shows a tab every chunk of the child once when the parent is reset while the child streams and the tab reconnects", async () => {
+      const room = crypto.randomUUID();
+      type Parent = {
+        runChildThroughResetsForTest(options: {
+          child: "streams" | "silent";
+          maxAttempts: number;
+        }): Promise<string>;
+        childReplyStartedForTest(runId: string): Promise<void>;
+        turnCreditForTest(): Promise<number>;
+        resetIsolateForTest(): Promise<void>;
+        getMessages(): Promise<
+          Array<{ role: string; parts: Array<{ type: string }> }>
+        >;
+      };
+      // A fresh stub each time: a reset ends the old one.
+      const parent = async () =>
+        (await getAgentByName(
+          env.ThinkProgressParent,
+          room
+        )) as unknown as Parent;
+      const answered = async () => {
+        const last = (await (await parent()).getMessages()).at(-1);
+        return (
+          last?.role === "assistant" &&
+          last.parts.some((part) => part.type === "text")
+        );
+      };
+      /** A tab: every agent-tool frame it is sent, in order. */
+      const tab = async () => {
+        const res = await exports.default.fetch(
+          `http://example.com/agents/think-progress-parent/${room}`,
+          { headers: { Upgrade: "websocket" } }
+        );
+        const ws = res.webSocket as WebSocket;
+        const frames: AgentToolEventMessage[] = [];
+        ws.addEventListener("message", (event) => {
+          if (typeof event.data !== "string") return;
+          try {
+            const message = JSON.parse(event.data) as AgentToolEventMessage;
+            if (message.type === "agent-tool-event") frames.push(message);
+          } catch {
+            // Not JSON: not an agent-tool frame.
+          }
+        });
+        ws.accept();
+        return { ws, frames };
+      };
+      const runId = await (
+        await parent()
+      ).runChildThroughResetsForTest({ child: "streams", maxAttempts: 4 });
+      const first = await tab();
+      first.ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: crypto.randomUUID(),
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: crypto.randomUUID(),
+                  role: "user",
+                  parts: [{ type: "text", text: "run the child" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      const text = (frames: AgentToolEventMessage[]) =>
+        frames.filter(
+          (frame) =>
+            frame.event.kind === "chunk" &&
+            frame.event.body.includes('"text-delta"')
+        );
+      let second: Awaited<ReturnType<typeof tab>> | undefined;
+      let third: Awaited<ReturnType<typeof tab>> | undefined;
+      try {
+        await (await parent()).childReplyStartedForTest(runId);
+        // The tab has some of the child's text live, and the parent's turn
+        // is credited with it.
+        await vi.waitFor(
+          async () => {
+            expect(text(first.frames).length).toBeGreaterThan(1);
+            expect(await (await parent()).turnCreditForTest()).toBeGreaterThan(
+              0
+            );
+          },
+          { timeout: 15_000, interval: 20 }
+        );
+        await (await parent()).resetIsolateForTest().catch(() => undefined);
+        // The tab reconnects: it is sent a replay, then what the restarted
+        // parent forwards as it follows the child again.
+        second = await tab();
+        await vi.waitFor(async () => expect(await answered()).toBe(true), {
+          timeout: 60_000,
+          interval: 100
+        });
+        // What a tab that connects after the run is sent: the replay alone.
+        third = await tab();
+        const replayOnly = third.frames;
+        await vi.waitFor(
+          () =>
+            expect(
+              replayOnly.some((frame) => frame.event.kind === "finished")
+            ).toBe(true),
+          { timeout: 10_000, interval: 20 }
+        );
+
+        /** Reduce frames as `useAgentToolEvents` does. */
+        const shown = (frames: AgentToolEventMessage[]) => {
+          const seen = new Set<string>();
+          let state = createAgentToolEventState();
+          for (const frame of frames) {
+            const key = agentToolEventDedupeKey(frame);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            state = applyAgentToolEvent(state, frame);
+          }
+          return (state.runsById[runId]?.parts ?? [])
+            .map((part) => ("text" in part ? String(part.text) : ""))
+            .join("");
+        };
+        const whole = shown(replayOnly);
+        expect(whole).not.toBe("");
+        // The reconnecting tab shows the child's text once, whole.
+        expect(shown([...first.frames, ...second.frames])).toBe(whole);
+        // A stored chunk has ONE number: live before the reset, in the
+        // replay, and live after it.
+        const numbers = new Map<string, Set<number>>();
+        for (const frame of [
+          ...text(first.frames),
+          ...text(second.frames),
+          ...text(replayOnly)
+        ]) {
+          if (frame.event.kind !== "chunk") continue;
+          const of = numbers.get(frame.event.body) ?? new Set<number>();
+          of.add(frame.sequence);
+          numbers.set(frame.event.body, of);
+        }
+        expect([...numbers.values()].filter((of) => of.size > 1)).toHaveLength(
+          0
+        );
+      } finally {
+        first.ws.close();
+        second?.ws.close();
+        third?.ws.close();
+      }
+    }, 120_000);
   });
 
   describe("a child's reportProgress reaches the parent's clients live (LC-11)", () => {
@@ -1727,12 +1886,13 @@ describe("Think agent tools", () => {
       await parent.reattachAfterChunkStoredDuringBreakForTest();
 
     expect(status).toBe("completed");
-    // The recovered attempt's first chunk (the child's 14) is the run's
-    // fourth stored chunk: event 4. It was counted and never sent.
+    // The recovered attempt's first chunk is the child's 14: event 15, the
+    // number a replay of the child's store gives it (`started` is 0 and
+    // the store's first chunk, the child's 0, is 1). It was never sent.
     expect(events).toEqual([
-      { sequence: 4, body: "chunk-14" },
-      { sequence: 5, body: "chunk-15" },
-      { sequence: 6, body: "chunk-16" }
+      { sequence: 15, body: "chunk-14" },
+      { sequence: 16, body: "chunk-15" },
+      { sequence: 17, body: "chunk-16" }
     ]);
     // The tail still starts after the last stored chunk: nothing twice.
     expect(tailedAfter).toEqual([14]);

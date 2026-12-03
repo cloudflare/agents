@@ -28,6 +28,7 @@ import type {
   TurnConfig
 } from "@cloudflare/think";
 import { Agent, getAgentByName, routeAgentRequest } from "agents";
+import type { Connection, WSMessage } from "agents";
 import { genericObservability } from "agents/observability";
 import type { Observability, ObservabilityEvent } from "agents/observability";
 import { createOpenAI } from "@ai-sdk/openai";
@@ -172,6 +173,36 @@ function note(sql: SqlFn, value: unknown) {
   } catch {
     // storage may be gone
   }
+}
+
+/**
+ * Note each stop a tab sends at the moment it reaches the agent, before the
+ * agent handles it: the suite reads whether a stop came before its reply
+ * ended.
+ */
+function noteStops(
+  self: {
+    onMessage(connection: Connection, message: WSMessage): void | Promise<void>;
+  },
+  sql: SqlFn
+) {
+  const handle = self.onMessage.bind(self);
+  self.onMessage = (connection, message) => {
+    if (
+      typeof message === "string" &&
+      message.includes('"cf_agent_chat_request_cancel"')
+    ) {
+      try {
+        const frame = JSON.parse(message) as { type?: string; id?: string };
+        if (frame.type === "cf_agent_chat_request_cancel") {
+          note(sql, { stopReceived: frame.id ?? "" });
+        }
+      } catch {
+        // not JSON: not a stop
+      }
+    }
+    return handle(connection, message);
+  };
 }
 
 function eventSummary(event: ObservabilityEvent): Record<string, unknown> {
@@ -717,6 +748,8 @@ export class ProbeChat extends AIChatAgent<Env> {
     super(ctx, env);
     applyRuntimeConfig(this, readConfig(this.s), this.s);
     bump(this.s, "starts");
+    // AIChatAgent has installed its chat handler by now.
+    noteStops(this, this.s);
   }
   private get s(): SqlFn {
     return this.sql.bind(this) as SqlFn;
@@ -804,6 +837,10 @@ export class ProbeThink extends Think<Env> {
     }
     bump(this.s, "starts");
     this.contextOverflow = cfg.overflow ? { reactive: true } : undefined;
+  }
+  // Think installs its chat handler at start, before this hook.
+  override onStart(): void {
+    noteStops(this, this.s);
   }
   private get s(): SqlFn {
     return this.sql.bind(this) as SqlFn;

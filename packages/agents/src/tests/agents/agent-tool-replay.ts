@@ -550,7 +550,7 @@ export class TestAgentToolReplayAgent extends Agent {
       return { status: record.status };
     }
     const row = this.sql<{ next_at: number | null }>`
-      SELECT next_at FROM cf_agents_task_runs WHERE run_id = ${runId}
+      SELECT next_at FROM cf_agents_task_runs_2 WHERE run_id = ${runId}
     `[0];
     return {
       status: record.status,
@@ -1451,7 +1451,7 @@ export class TestAgentToolReplayAgent extends Agent {
   /** Put a recovered run's last progress `ms` in the past. */
   private ageReattachProgressForTest(runId: string, ms: number): void {
     this.sql`
-      UPDATE cf_agents_task_runs
+      UPDATE cf_agents_task_runs_2
       SET checkpoint = json_set(checkpoint, '$.reattachProgressAt',
                                 ${Date.now() - ms})
       WHERE run_id = ${runId}
@@ -1558,7 +1558,7 @@ export class TestAgentToolReplayAgent extends Agent {
   /** Make every waiting awaited run's next check due now. */
   makeAgentToolRunsDueForTest(): void {
     this.sql`
-      UPDATE cf_agents_task_runs SET next_at = ${Date.now() - 1}
+      UPDATE cf_agents_task_runs_2 SET next_at = ${Date.now() - 1}
       WHERE definition = '__cf_agent_tool' AND status = 'pending'
     `;
   }

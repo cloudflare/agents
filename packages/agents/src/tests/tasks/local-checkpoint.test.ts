@@ -7,7 +7,7 @@ import { seedTaskRun, type TaskHarnessObject } from "../capabilities/tasks";
 const checkpointRows = (storage: DurableObjectStorage, runId: string) =>
   storage.sql
     .exec(
-      "SELECT j.key AS key, j.value AS value FROM cf_agents_task_runs, json_each(checkpoint) j WHERE run_id = ?",
+      "SELECT j.key AS key, j.value AS value FROM cf_agents_task_runs_2, json_each(checkpoint) j WHERE run_id = ?",
       runId
     )
     .toArray()
@@ -63,7 +63,7 @@ describe("Tasks local and checkpoint", () => {
         // the caller gets to claim the run.
         for (let i = 0; i < 100; i++) {
           const written = state.storage.sql
-            .exec("SELECT 1 FROM cf_agents_task_runs WHERE run_id = 'raced'")
+            .exec("SELECT 1 FROM cf_agents_task_runs_2 WHERE run_id = 'raced'")
             .toArray().length;
           if (written) break;
           await Promise.resolve();
@@ -99,7 +99,7 @@ describe("Tasks local and checkpoint", () => {
           nextAt: Date.now() - 1000
         });
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs SET checkpoint = ? WHERE run_id = ?",
+          "UPDATE cf_agents_task_runs_2 SET checkpoint = ? WHERE run_id = ?",
           JSON.stringify({ note: { attempt: 1 } }),
           "reset-run"
         );
@@ -146,6 +146,37 @@ describe("Tasks local and checkpoint", () => {
     );
   });
 
+  it("reads a settled run's row once to answer a wait", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        await instance.lifecycle.start();
+        const receipt = await instance.tasks.run("remembering", undefined);
+        await instance.tasks.wait(receipt.runId);
+        const queries: string[] = [];
+        const sql = state.storage.sql;
+        const exec = sql.exec.bind(sql);
+        sql.exec = ((query: string, ...rest: unknown[]) => {
+          queries.push(query);
+          return exec(query, ...(rest as never[]));
+        }) as typeof sql.exec;
+        try {
+          expect((await instance.tasks.wait(receipt.runId))?.status).toBe(
+            "completed"
+          );
+        } finally {
+          sql.exec = exec;
+        }
+        expect(
+          queries.filter((q) =>
+            /FROM cf_agents_task_runs_2\s+WHERE run_id/.test(q)
+          )
+        ).toHaveLength(1);
+      }
+    );
+  });
+
   it("drops a checkpoint write from an attempt a newer one superseded", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
     await runInDurableObject(
@@ -162,7 +193,7 @@ describe("Tasks local and checkpoint", () => {
         ]);
         // A newer attempt claimed the run while this one was parked.
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs SET generation = 'newer' WHERE run_id = ?",
+          "UPDATE cf_agents_task_runs_2 SET generation = 'newer' WHERE run_id = ?",
           receipt.runId
         );
         open();
@@ -264,7 +295,7 @@ describe("Tasks schema 2", () => {
         expect(
           (await instance.tasks.getByIdempotencyKey("key-done"))?.runId
         ).toBe("done");
-        expect(tasksSchemaVersion(state.storage)).toBe(4);
+        expect(tasksSchemaVersion(state.storage)).toBe(5);
         expect(
           await state.storage.get("cf_agents:tasks_schema_version")
         ).toBeUndefined();
@@ -292,7 +323,7 @@ describe("Tasks checkpoint column", () => {
         ]);
         const [row] = state.storage.sql
           .exec<{ checkpoint: string | null }>(
-            "SELECT checkpoint FROM cf_agents_task_runs WHERE run_id = 'odd'"
+            "SELECT checkpoint FROM cf_agents_task_runs_2 WHERE run_id = 'odd'"
           )
           .toArray();
         expect(row.checkpoint).toBeNull();
@@ -367,7 +398,7 @@ describe("Tasks schema 4", () => {
             )
             .toArray()
         ).toEqual([]);
-        expect(tasksSchemaVersion(state.storage)).toBe(4);
+        expect(tasksSchemaVersion(state.storage)).toBe(5);
         expect(
           await state.storage.get("cf_agents:tasks_schema_version")
         ).toBeUndefined();
@@ -381,10 +412,36 @@ describe("Tasks schema 4", () => {
       stub,
       async (instance: TaskHarnessObject, state) => {
         await instance.lifecycle.start();
-        // As schema 3 left it: no column, a checkpoint table with rows.
-        state.storage.sql.exec(
-          "ALTER TABLE cf_agents_task_runs DROP COLUMN checkpoint"
-        );
+        // As schema 3 left it: the runs in the earlier table, without the
+        // column, and a checkpoint table with rows.
+        state.storage.sql.exec(`
+          CREATE TABLE cf_agents_task_runs (
+            run_id TEXT PRIMARY KEY,
+            definition TEXT NOT NULL,
+            input TEXT,
+            status TEXT NOT NULL,
+            result TEXT,
+            error_name TEXT,
+            error_message TEXT,
+            status_message TEXT,
+            metadata TEXT,
+            idempotency_key TEXT,
+            retain INTEGER NOT NULL DEFAULT 1,
+            attempt INTEGER NOT NULL DEFAULT 0,
+            generation TEXT,
+            next_at INTEGER,
+            wait_reason TEXT,
+            cancel_requested INTEGER NOT NULL DEFAULT 0,
+            cancel_reason TEXT,
+            created_at INTEGER NOT NULL,
+            started_at INTEGER,
+            updated_at INTEGER NOT NULL,
+            settled_at INTEGER,
+            lane TEXT,
+            seq INTEGER,
+            notified TEXT,
+            input_parts INTEGER
+          ) WITHOUT ROWID`);
         state.storage.sql.exec(`
           CREATE TABLE cf_agents_task_checkpoint (
             run_id TEXT NOT NULL,
@@ -423,14 +480,14 @@ describe("Tasks schema 4", () => {
         ).toEqual([]);
         const [row] = state.storage.sql
           .exec<{ checkpoint: string }>(
-            "SELECT checkpoint FROM cf_agents_task_runs WHERE run_id = 'old'"
+            "SELECT checkpoint FROM cf_agents_task_runs_2 WHERE run_id = 'old'"
           )
           .toArray();
         expect(JSON.parse(row.checkpoint)).toEqual({
           note: { attempt: 1 },
           'odd."key': [1, 2]
         });
-        expect(tasksSchemaVersion(state.storage)).toBe(4);
+        expect(tasksSchemaVersion(state.storage)).toBe(5);
         expect(
           await state.storage.get("cf_agents:tasks_schema_version")
         ).toBeUndefined();
@@ -456,7 +513,7 @@ describe("Tasks schema 4, started again", () => {
             PRIMARY KEY (run_id, key)
           ) WITHOUT ROWID`);
         state.storage.sql.exec(
-          `INSERT INTO cf_agents_task_runs
+          `INSERT INTO cf_agents_task_runs_2
              (run_id, definition, status, retain, attempt, cancel_requested,
               created_at, updated_at)
            VALUES ('again', 'remembering', 'pending', 1, 0, 0, 1, 1)`
@@ -472,11 +529,11 @@ describe("Tasks schema 4, started again", () => {
 
         const [row] = state.storage.sql
           .exec<{ checkpoint: string }>(
-            "SELECT checkpoint FROM cf_agents_task_runs WHERE run_id = 'again'"
+            "SELECT checkpoint FROM cf_agents_task_runs_2 WHERE run_id = 'again'"
           )
           .toArray();
         expect(JSON.parse(row.checkpoint)).toEqual({ note: 1 });
-        expect(tasksSchemaVersion(state.storage)).toBe(4);
+        expect(tasksSchemaVersion(state.storage)).toBe(5);
         expect(
           await state.storage.get("cf_agents:tasks_schema_version")
         ).toBeUndefined();
@@ -554,7 +611,7 @@ describe("Tasks step writes are fenced in their own statement", () => {
         for (let i = 0; i < 50; i++) {
           const [row] = state.storage.sql
             .exec(
-              "SELECT state FROM cf_agents_task_steps WHERE run_id = 'fenced'"
+              "SELECT state FROM cf_agents_task_steps_2 WHERE run_id = 'fenced'"
             )
             .toArray();
           if (row) break;
@@ -562,19 +619,19 @@ describe("Tasks step writes are fenced in their own statement", () => {
         }
         // A newer attempt took the run while this one was inside its step.
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs SET generation = 'newer' WHERE run_id = 'fenced'"
+          "UPDATE cf_agents_task_runs_2 SET generation = 'newer' WHERE run_id = 'fenced'"
         );
         open();
         await running;
         const [step] = state.storage.sql
           .exec<{ state: string }>(
-            "SELECT state FROM cf_agents_task_steps WHERE run_id = 'fenced'"
+            "SELECT state FROM cf_agents_task_steps_2 WHERE run_id = 'fenced'"
           )
           .toArray();
         expect(step.state).toBe("running");
         const [run] = state.storage.sql
           .exec<{ status: string; generation: string }>(
-            "SELECT status, generation FROM cf_agents_task_runs WHERE run_id = 'fenced'"
+            "SELECT status, generation FROM cf_agents_task_runs_2 WHERE run_id = 'fenced'"
           )
           .toArray();
         expect(run).toEqual({ status: "running", generation: "newer" });
@@ -648,14 +705,14 @@ describe("Tasks step cost", () => {
         }
         const stepWrites = queries.filter(
           (q) =>
-            /cf_agents_task_steps/.test(q) && /^\s*(INSERT|UPDATE)/i.test(q)
+            /cf_agents_task_steps_2/.test(q) && /^\s*(INSERT|UPDATE)/i.test(q)
         );
         expect(stepWrites.length).toBeGreaterThan(0);
         // Each journal write carries its own fence, so no run-row read is
         // issued for it: the reads left are the claim's, the reports' and
         // the settle's (12 when every step write read the row first).
         const runReads = queries.filter((q) =>
-          /SELECT \* FROM cf_agents_task_runs WHERE run_id/.test(q)
+          /SELECT \* FROM cf_agents_task_runs_2 WHERE run_id/.test(q)
         ).length;
         expect(runReads).toBeLessThanOrEqual(8);
       }

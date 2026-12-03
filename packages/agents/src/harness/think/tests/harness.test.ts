@@ -689,6 +689,37 @@ describe("ThinkHarness turns", () => {
     expect(text(await stub.prompt("after"))).toBe("echo: after");
   });
 
+  it("builds a reply without copying it once per delta: the copies do not grow with the reply", async () => {
+    // The AI SDK's message reader copies the whole message for each chunk
+    // it reads; the harness reads a model call's chunks again when the
+    // call ends (BIG-1).
+    const copies = (deltas: number) =>
+      runInDurableObject(fresh(), async (instance: ThinkHarnessTestObject) => {
+        const clone = globalThis.structuredClone;
+        let count = 0;
+        globalThis.structuredClone = ((value: unknown, options?: never) => {
+          count++;
+          return clone(value, options);
+        }) as typeof structuredClone;
+        try {
+          const result = await instance.harness.prompt(`many ${deltas}`);
+          expect(result.status).toBe("done");
+        } finally {
+          globalThis.structuredClone = clone;
+        }
+        const reply = (await instance.harness.session().messages()).at(-1);
+        expect(
+          ((reply?.parts ?? []) as Array<{ type: string; text?: string }>).find(
+            (part) => part.type === "text"
+          )?.text
+        ).toBe(
+          Array.from({ length: deltas }, (_unused, i) => `w${i} `).join("")
+        );
+        return count;
+      });
+    expect(await copies(400)).toBe(await copies(4));
+  });
+
   it("tries a turn again after a platform transient instead of failing it", async () => {
     const stub = fresh();
     const result = await stub.prompt("transient once");
@@ -2267,8 +2298,8 @@ describe("ThinkHarness's own Tasks", () => {
     const stub = env.THINK_WITH_STREAMS.getByName(crypto.randomUUID());
     expect(await stub.prompt("hello")).toBe("done");
     expect(await stub.taskRuns()).toEqual({
-      cf_agents_task_runs: 0,
-      cf_agents_task_runs__c_think_2dharness: 1
+      cf_agents_task_runs_2: 0,
+      cf_agents_task_runs_2__c_think_2dharness: 1
     });
     expect(await stub.ownRuns()).toBe(0);
   });

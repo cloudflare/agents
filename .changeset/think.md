@@ -30,4 +30,5 @@ Think.
 - After a restart in the middle of a reply, the tab that sent the request shows the whole recovered reply; it lost the part streamed before the restart, and a sub-agent's tab stayed `streaming`.
 - `inspectSubmission()` reads `completed` or `aborted` as soon as the submission's turn has ended, also while `onChatResponse` still runs; it read `running` until the hook returned.
 - A `chat()` call whose model call fails before it streams and is tried again inside the turn ends with `onDone` and the reply; it ended with `onInterrupted` and the caller never got the reply. `onInterrupted` still follows a reply cut after part of it was streamed. See [Sub-agents](https://developers.cloudflare.com/agents/api-reference/think/sub-agents/).
+- A chat request delivered a second time under the same request id while its reply still streams no longer starts a second reply. One delivered after the reply ended is answered again, as before.
 - When recovery gives a reply up, `onChatError` and `onChatResponse` are called, with the provider's last error or, when no model call failed, the configured `terminalMessage`. Before, neither was called.

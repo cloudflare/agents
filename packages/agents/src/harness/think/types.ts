@@ -494,6 +494,12 @@ export type ThinkTurnEndContext = ThinkOperationResult & {
    * (its run's `chat.origin`), when the shared chat dispatch started it.
    */
   readonly origin?: string;
+  /**
+   * @internal Whether the operation's last model call continued a reply,
+   * as `beforeTurn` was told. From the stored result, so a report made
+   * again after a reset says the same.
+   */
+  readonly continuation?: boolean;
 };
 
 /**

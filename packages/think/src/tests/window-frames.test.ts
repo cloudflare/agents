@@ -5,13 +5,16 @@
  */
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { getAgentByName } from "agents";
+import { getAgentByName, getSubAgentByName } from "agents";
+import { ThinkWindowedHydrationAgent } from "./agents/think-session";
 
 type Frame = Record<string, unknown>;
 
-async function tab(room: string) {
+async function tab(room: string, sub?: string) {
   const res = await exports.default.fetch(
-    `http://example.com/agents/think-windowed-hydration-agent/${room}`,
+    `http://example.com/agents/think-windowed-hydration-agent/${room}${
+      sub ? `/sub/think-windowed-hydration-agent/${sub}` : ""
+    }`,
     { headers: { Upgrade: "websocket" } }
   );
   const ws = res.webSocket;
@@ -117,55 +120,93 @@ describe("a windowed agent's tabs are sent its window, not the whole chat", () =
     );
   });
 
-  it("sends the window at connect and with a turn's lists", async () => {
-    // Ten stored messages of ~30 KB under a 64 KB budget: two fit.
-    const room = `seeded-window-frames-${crypto.randomUUID()}`;
-    const agent = await getAgentByName(env.ThinkWindowedHydrationAgent, room);
-    const window = await agent.getCachedMessageIdsForTest();
-    expect(window.length).toBeGreaterThan(0);
-    expect(window.length).toBeLessThan(10);
+  it.each(["at the root", "in a sub-agent"] as const)(
+    "sends the window at connect and with a turn's lists, %s",
+    async (where) => {
+      // Ten stored messages of ~30 KB under a 64 KB budget: two fit.
+      const room = `seeded-window-frames-${crypto.randomUUID()}`;
+      const sub = where === "in a sub-agent" ? "seeded-kid" : undefined;
+      const root = await getAgentByName(env.ThinkWindowedHydrationAgent, room);
+      const agent = sub
+        ? ((await getSubAgentByName(
+            root as never,
+            ThinkWindowedHydrationAgent,
+            sub
+          )) as unknown as typeof root)
+        : root;
+      const window = await agent.getCachedMessageIdsForTest();
+      expect(window.length).toBeGreaterThan(0);
+      expect(window.length).toBeLessThan(10);
 
-    const client = await tab(room);
-    const first = await client.next(
-      (frame) => frame.type === "cf_agent_chat_messages"
-    );
-    // At connect: the window, as the agent holds it.
-    expect(
-      (first.messages as Array<{ id: string }>).map((message) => message.id)
-    ).toEqual(window);
+      const client = await tab(room, sub);
+      const first = await client.next(
+        (frame) => frame.type === "cf_agent_chat_messages"
+      );
+      // At connect: the window, as the agent holds it.
+      expect(
+        (first.messages as Array<{ id: string }>).map((message) => message.id)
+      ).toEqual(window);
 
-    // A turn: every list the tab is sent with it stays inside the budget's
-    // window (the window's messages, the question and the reply).
-    client.send({
-      type: "cf_agent_use_chat_request",
-      id: "req-window",
-      init: {
-        method: "POST",
-        body: JSON.stringify({
-          messages: [
-            {
-              id: "u-window",
-              role: "user",
-              parts: [{ type: "text", text: "next" }]
-            }
-          ]
-        })
+      // A turn: every list the tab is sent with it stays inside the budget's
+      // window (the window's messages, the question and the reply).
+      client.send({
+        type: "cf_agent_use_chat_request",
+        id: "req-window",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "u-window",
+                role: "user",
+                parts: [{ type: "text", text: "next" }]
+              }
+            ]
+          })
+        }
+      });
+      await client.next(
+        (frame) =>
+          frame.type === "cf_agent_use_chat_response" && frame.done === true
+      );
+      client.ws.close();
+
+      // A tab that comes back and asks after that request, which ended
+      // while it was away: the list it is sent with the recorded end is the
+      // window too, never the whole chat.
+      const back = await tab(room, sub);
+      back.send({
+        type: "cf_agent_stream_resume_request",
+        requestIds: ["req-window"]
+      });
+      const offer = await back.next(
+        (frame) =>
+          frame.type === "cf_agent_stream_resuming" ||
+          frame.type === "cf_agent_stream_resume_none"
+      );
+      expect(offer.type).toBe("cf_agent_stream_resuming");
+      back.send({ type: "cf_agent_stream_resume_ack", id: offer.id });
+      await back.next(
+        (frame) =>
+          frame.type === "cf_agent_use_chat_response" &&
+          frame.id === "req-window" &&
+          frame.done === true
+      );
+      back.ws.close();
+      for (const ids of lists(back.frames)) {
+        expect(ids).not.toContain("seed-0");
+        expect(ids.length).toBeLessThanOrEqual(window.length + 2);
       }
-    });
-    await client.next(
-      (frame) =>
-        frame.type === "cf_agent_use_chat_response" && frame.done === true
-    );
-    client.ws.close();
 
-    const sent = lists(client.frames);
-    // The tab that asked is sent one list with its turn, as on Think: the
-    // connect's, then the turn's end.
-    expect(sent).toHaveLength(2);
-    for (const ids of sent) {
-      // Never the whole chat: the oldest seeds are in no list.
-      expect(ids).not.toContain("seed-0");
-      expect(ids.length).toBeLessThanOrEqual(window.length + 2);
+      const sent = lists(client.frames);
+      // The tab that asked is sent one list with its turn, as on Think: the
+      // connect's, then the turn's end.
+      expect(sent).toHaveLength(2);
+      for (const ids of sent) {
+        // Never the whole chat: the oldest seeds are in no list.
+        expect(ids).not.toContain("seed-0");
+        expect(ids.length).toBeLessThanOrEqual(window.length + 2);
+      }
     }
-  });
+  );
 });

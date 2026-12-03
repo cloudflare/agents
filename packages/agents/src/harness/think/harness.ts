@@ -46,6 +46,7 @@ import { Tasks } from "../../tasks/tasks";
 // (a partial reply being continued is a prefill, which some providers
 // reject or restart from): the chat module's one message, for every host.
 import { CONTINUE_CHECKPOINT_PROMPT } from "../../chat/continue-checkpoint";
+import { joinedDeltas } from "../../chat/joined-deltas";
 import { classifyProviderError } from "../../chat/provider-errors";
 import { MAX_FRAMEWORK_METADATA_BYTES } from "../../tasks/serialization";
 import { hasTable } from "../../lifecycle/schema";
@@ -432,6 +433,12 @@ type LiveRun = {
   trace?: AISDKOperationTrace;
   /** Whether the span was described from a model call yet. */
   described?: true;
+  /**
+   * What `beforeTurn` was last told of this turn: whether its model call
+   * continues a reply. Kept in the run's result, for a turn-end report
+   * that is made again after a reset.
+   */
+  continued?: boolean;
   /** What failed the attempt's latest model call, or the attempt itself. */
   failure?: unknown;
   /** What the attempt's model calls used, for the span's totals. */
@@ -609,11 +616,14 @@ type OperationOutcome =
       readonly text: string;
       readonly messageId?: string;
       readonly output?: TaskJson;
+      /** The turn's last model call continued a reply. */
+      readonly continuation?: true;
     }
   | {
       readonly status: "unanswered";
       readonly reason: string;
       readonly messageId?: string;
+      readonly continuation?: true;
       /** See `ThinkOperationResult.gaveUpWith`. */
       readonly gaveUpWith?: string;
     };
@@ -1015,7 +1025,9 @@ async function continued(
   for await (const snapshot of readUIMessageStream({
     stream: new ReadableStream<UIMessageChunk>({
       start(controller) {
-        for (const chunk of chunks) controller.enqueue(chunk);
+        // Only the last snapshot is kept, and the reader copies the whole
+        // message for each chunk it reads: a run of deltas goes in as one.
+        for (const chunk of joinedDeltas(chunks)) controller.enqueue(chunk);
         controller.close();
       }
     }),
@@ -1623,8 +1635,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const byKey =
       key === undefined ? undefined : this.#tasks.peekByIdempotencyKey(key);
     const operationId = options.operationId ?? crypto.randomUUID();
-    const runId = this.#runIdFor(session, operationId);
-    const byId = this.#tasks.peek(runId);
+    // One lookup: the run that carries the operation, or the name a new
+    // one takes.
+    const { found, named } = this.#lookup(session, operationId);
+    const runId = found?.runId ?? this.#newRunId(session, operationId);
+    // The row under that id, as a read of it gives: also one that is not
+    // this operation's.
+    const byId = found ?? named;
     if (
       (byKey && byKey.runId !== runId) ||
       (key !== undefined &&
@@ -2148,12 +2165,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * its request id, which is the operation's id then.
    */
   #runIdFor(session: ThinkSessionId, operationId: string): string {
-    const found = this.#recordFor(session, operationId);
-    if (found) return found.runId;
-    // A new run. With a host on the shared chat dispatch, the dispatch's
-    // session names its runs by the operation id alone, as the dispatch
-    // names a tab's request: a turn's frames name it by its run, and a tab
-    // knows a turn by the request id the host reports.
+    return (
+      this.#recordFor(session, operationId)?.runId ??
+      this.#newRunId(session, operationId)
+    );
+  }
+
+  /**
+   * The name a new run takes. With a host on the shared chat dispatch, the
+   * dispatch's session names its runs by the operation id alone, as the
+   * dispatch names a tab's request: a turn's frames name it by its run, and
+   * a tab knows a turn by the request id the host reports.
+   */
+  #newRunId(session: ThinkSessionId, operationId: string): string {
     return this.#chatHostDeps !== undefined && session === ROOT_SESSION
       ? operationId
       : runIdOf(session, operationId);
@@ -2164,25 +2188,44 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     session: ThinkSessionId,
     operationId: string
   ): TaskRecord | undefined {
-    const dispatched = (): TaskRecord | undefined => {
-      const record = this.#tasks.peek(operationId);
-      return record &&
-        (DEFINITIONS as readonly string[]).includes(record.definition) &&
-        this.#operationOf(operationId)[0] === session
+    return this.#lookup(session, operationId).found;
+  }
+
+  /**
+   * The run that carries the operation (`found`), and whatever run is
+   * stored under the name a new run of it would take (`named`): the same
+   * row when found under that name, and otherwise a row that is not this
+   * operation's (another session's, another definition's), which a new run
+   * would still collide with.
+   */
+  #lookup(
+    session: ThinkSessionId,
+    operationId: string
+  ): { found?: TaskRecord; named?: TaskRecord } {
+    const matches = (record: TaskRecord | undefined) =>
+      record &&
+      (DEFINITIONS as readonly string[]).includes(record.definition) &&
+      this.#operationOf(operationId)[0] === session
         ? record
         : undefined;
-    };
     // The name its session's runs take is tried first: one read for the
     // run that is there, which is nearly every lookup.
     const byRequest =
       this.#chatHostDeps !== undefined && session === ROOT_SESSION;
     if (byRequest) {
-      const found = dispatched();
-      if (found) return found;
+      const raw = this.#tasks.peek(operationId);
+      const found = matches(raw);
+      if (found) return { found, named: found };
+      const own = this.#tasks.peek(runIdOf(session, operationId));
+      return {
+        ...(own && { found: own }),
+        ...(raw && { named: raw })
+      };
     }
     const own = this.#tasks.peek(runIdOf(session, operationId));
-    if (own || byRequest) return own;
-    return dispatched();
+    if (own) return { found: own, named: own };
+    const found = matches(this.#tasks.peek(operationId));
+    return { ...(found && { found }) };
   }
 
   /**
@@ -3117,9 +3160,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           }
         }
         if (result instanceof TaskSettlement) return result;
-        const outcome = await this.#outcome(run, session, result, live);
+        const ended = await this.#outcome(run, session, result, live);
         // The turn has ended: the failure kept for a give-up goes.
-        if ("status" in outcome) this.#forgetFailure(run);
+        this.#forgetFailure(run);
+        // Whether the turn continued a reply goes with its result, so a
+        // report made again after a reset still says so.
+        const outcome: OperationOutcome = live.continued
+          ? { ...ended, continuation: true }
+          : ended;
         // A turn that ends unanswered without a throw (its reply could not
         // be stored, say) is a failed attempt for its span too. A stop is
         // read from the run's signal below.
@@ -4620,6 +4668,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         sent
       );
     const shown = request;
+    if (!ahead) turn.live.continued = existing !== undefined;
     const config =
       ahead?.config ??
       (await hooks?.beforeTurn?.({
@@ -6058,6 +6107,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         ?.origin;
       await this.#extensions.hook("onTurnEnd", {
         ...result,
+        ...((record.result as OperationOutcome | undefined)?.continuation && {
+          continuation: true
+        }),
         ...(message && { message }),
         ...(typeof origin === "string" && { origin })
       });

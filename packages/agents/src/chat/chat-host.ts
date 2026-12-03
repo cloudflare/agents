@@ -10,6 +10,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readUIMessageStream } from "ai";
+import { deltaJoiner } from "./joined-deltas";
 import type { UIMessage, UIMessageChunk } from "ai";
 import type { Sessions } from "../sessions/sessions";
 import type { Streams } from "../streams/streams";
@@ -113,6 +114,13 @@ export interface ChatDeps {
    */
   readonly sanitizeForPersistence?: (message: UIMessage) => UIMessage;
   /**
+   * @internal The host's own view of the chat, when it keeps one that is
+   * not the whole stored transcript (a window bounded in bytes): what a
+   * tab is sent as the message list. `reread` reads storage first, for a
+   * write made outside a turn.
+   */
+  readonly transcript?: (reread: boolean) => Promise<readonly UIMessage[]>;
+  /**
    * How a turn ended that ended without its handler running again (stopped
    * while it waited to be retried), as `hooks.onResponse` hears of every
    * other end: a turn ends once, and its host is told once.
@@ -197,10 +205,7 @@ export interface ChatHooks {
   /** Make room, and say whether to call the model again. */
   onContextOverflow?(call: ChatModelCall): Promise<boolean>;
   /** Rewrite a chunk before it is stored and sent. */
-  transformChunk?(
-    chunk: UIMessageChunk,
-    parts: readonly UIMessage["parts"][number][]
-  ): UIMessageChunk;
+  transformChunk?(chunk: UIMessageChunk): UIMessageChunk;
   /**
    * Whether a chunk repeats a call the reply already held before this
    * stream (a provider replaying an earlier tool round trip, #1404). Such a
@@ -969,8 +974,7 @@ const READER_SKIPPED_METADATA_KEYS = ["constructor", "prototype", "__proto__"];
 /** The message a list of chunks builds, continuing `message` when given. */
 async function messageOf(
   chunks: ReadableStream<UIMessageChunk>,
-  message?: UIMessage,
-  each?: (snapshot: UIMessage) => void
+  message?: UIMessage
 ): Promise<UIMessage | undefined> {
   let last = message;
   let failure: { error: unknown } | undefined;
@@ -981,6 +985,7 @@ async function messageOf(
   const shadowing = new Map<string, unknown>();
   // A stream error (and an in-band error chunk) ends the read, and is
   // rethrown here: the caller decides whether the turn recovers.
+  const joiner = deltaJoiner();
   const stream = chunks.pipeThrough(
     new TransformStream<UIMessageChunk, UIMessageChunk>({
       transform(chunk, controller) {
@@ -1003,7 +1008,13 @@ async function messageOf(
             descriptors.set(chunk.toolCallId, descriptor);
           }
         }
-        controller.enqueue(chunk);
+        // Only the last snapshot is read, and the reader copies the whole
+        // message for each chunk: a run of one part's deltas goes in as
+        // one delta, so building a reply costs its size once.
+        for (const out of joiner.push(chunk)) controller.enqueue(out);
+      },
+      flush(controller) {
+        for (const out of joiner.end()) controller.enqueue(out);
       }
     })
   );
@@ -1051,7 +1062,6 @@ async function messageOf(
       }
     })) {
       last = described(snapshot);
-      each?.(last);
     }
   } catch (error) {
     // The reader throws the error chunk's text as its own error: the
@@ -1833,7 +1843,9 @@ export function chatTurnDefinition(
                 finalReply
               ]
             : turnTranscript
-          : ((await session.getHistory()) as UIMessage[]);
+          : deps.transcript
+            ? [...(await deps.transcript(true))]
+            : ((await session.getHistory()) as UIMessage[]);
         // With the messages the waiting requests hold, named as queued.
         const text = frameText({
           type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
@@ -2198,11 +2210,11 @@ export function chatTurnDefinition(
       live?: boolean;
     }>(FAILED_CHECKPOINT);
     const endedItself = lastFailure?.live === true;
-    if (!earlier && lastFailure && endedItself) {
-      // Seen: an attempt after this one that dies is an interruption.
-      step.checkpoint.set(FAILED_CHECKPOINT, { ...lastFailure, live: false });
-    }
-    if (earlier || (step.attempt > 1 && !endedItself)) {
+    // Every recovery of a turn asks the app first, whatever path its
+    // failure took: an attempt that failed before it streamed and ended
+    // itself to be tried again is one too (the model call threw a
+    // provider's rate limit), as is one that died before it streamed.
+    if (earlier || step.attempt > 1 || endedItself) {
       // Chunks an earlier attempt streamed and recovery discarded are not
       // part of the reply.
       const stored = earlier
@@ -2240,20 +2252,30 @@ export function chatTurnDefinition(
       const baseMessage = base
         ? ((await session.getMessage(base.id)) as unknown as UIMessage | null)
         : null;
-      const built = await messageOf(
-        new ReadableStream({
-          start(controller) {
-            // An error the model sent is not part of the reply.
-            for (const chunk of stored) {
-              if (chunk.type !== "error") controller.enqueue(chunk);
-            }
-            controller.close();
-          }
-        }),
-        baseMessage && base
-          ? { ...baseMessage, parts: baseMessage.parts.slice(0, base.parts) }
-          : undefined
-      );
+      // An attempt that failed before it streamed, and ended itself to be
+      // tried again, left nothing of the reply: there is no partial, and
+      // the reply it continues (a tool answer's) is not touched: its
+      // calls are still to run.
+      const built =
+        !earlier && endedItself
+          ? undefined
+          : await messageOf(
+              new ReadableStream({
+                start(controller) {
+                  // An error the model sent is not part of the reply.
+                  for (const chunk of stored) {
+                    if (chunk.type !== "error") controller.enqueue(chunk);
+                  }
+                  controller.close();
+                }
+              }),
+              baseMessage && base
+                ? {
+                    ...baseMessage,
+                    parts: baseMessage.parts.slice(0, base.parts)
+                  }
+                : undefined
+            );
       // The partial is stored as a reply is: what the host keeps out of
       // the transcript stays out after a recovery too.
       const sanitized =
@@ -2824,7 +2846,6 @@ export function chatTurnDefinition(
     };
     const fallbackId = `${requestId}-reply`;
     let writer: StreamWriter | undefined;
-    let parts: UIMessage["parts"] = partial?.parts ?? [];
     let reply: UIMessage | undefined;
     let overflowTried = false;
     for (;;) {
@@ -3040,8 +3061,7 @@ export function chatTurnDefinition(
               // Stored and sent like the model's chunks, through the host's
               // chunk hook.
               inject: (chunk) => {
-                const next =
-                  host.hooks?.transformChunk?.(chunk, parts) ?? chunk;
+                const next = host.hooks?.transformChunk?.(chunk) ?? chunk;
                 record(next);
                 // An answer the tab gave is durable before it is acted on.
                 sync.flush(streamId);
@@ -3086,7 +3106,7 @@ export function chatTurnDefinition(
               // what the stream stores, in the same order.
               const start =
                 inTurn(requestId, step, () =>
-                  host.hooks?.transformChunk?.(synthetic, parts)
+                  host.hooks?.transformChunk?.(synthetic)
                 ) ?? synthetic;
               const startSeq = record(start);
               seen.push(start);
@@ -3116,7 +3136,7 @@ export function chatTurnDefinition(
             // chunk hook may stash.
             const next =
               inTurn(requestId, step, () =>
-                host.hooks?.transformChunk?.(own, parts)
+                host.hooks?.transformChunk?.(own)
               ) ?? own;
             // An in-band error is stored only if it ends the turn, and the
             // tabs get it as an error frame when the turn ends.
@@ -3200,9 +3220,7 @@ export function chatTurnDefinition(
         return storeReply(out, keep);
       };
       try {
-        reply = await messageOf(recorded, continuing, (snapshot) => {
-          parts = snapshot.parts;
-        });
+        reply = await messageOf(recorded, continuing);
         // A model stream that closed when the turn was stopped did not
         // finish: the turn ends stopped, as a thrown stop does.
         if (step.signal.aborted)

@@ -2377,6 +2377,28 @@ export function useAgentChat<
           if (!resumingToolContinuationRef.current) {
             pendingReplayResumeRequestIdsRef.current.add(data.id);
           }
+          // This tab may have been sent chunks of the stream live before
+          // this offer, from part-way in: a sub-agent's socket is reached by
+          // the agent's broadcast before the agent knows it. With no `start`
+          // they stand as a fragment under an id of the tab's own. The
+          // offer's replay sends the stream again from its first chunk, so
+          // the fragment goes, and the stream is followed from the replay.
+          const observed = streamStateRef.current;
+          if (
+            observed.status === "observing" &&
+            observed.streamId === data.id &&
+            observed.accumulator.isFragment
+          ) {
+            const fragmentId = observed.accumulator.messageId;
+            setMessages((current: ChatMessage[]) =>
+              current.some((message) => message.id === fragmentId)
+                ? current.filter((message) => message.id !== fragmentId)
+                : current
+            );
+            const cleared = broadcastTransition(observed, { type: "clear" });
+            streamStateRef.current = cleared.state;
+            setIsServerStreaming(cleared.isStreaming);
+          }
           // Let the transport handle it if reconnectToStream is waiting.
           // This is called synchronously — no addEventListener race.
           // The transport sends ACK, adds to activeRequestIds, and

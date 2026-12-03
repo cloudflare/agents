@@ -61,16 +61,16 @@ describe("Tasks instances", () => {
         .map((row) => row.name);
       expect(names).toEqual([
         "cf_agents_task_parts",
-        "cf_agents_task_runs",
-        "cf_agents_task_runs_definition",
-        "cf_agents_task_runs_idempotency_key",
-        "cf_agents_task_runs_lane",
-        "cf_agents_task_steps"
+        "cf_agents_task_runs_2",
+        "cf_agents_task_runs_2_definition",
+        "cf_agents_task_runs_2_idempotency_key",
+        "cf_agents_task_runs_2_lane",
+        "cf_agents_task_steps_2"
       ]);
       expect(
         storage.kv.get<Record<string, number>>("cf_agents:schema_versions")
           ?.tasks
-      ).toBe(4);
+      ).toBe(5);
     });
   });
 
@@ -101,8 +101,8 @@ describe("Tasks instances", () => {
       const record = storage.kv.get<Record<string, number>>(
         "cf_agents:schema_versions"
       );
-      expect(record?.tasks).toBe(4);
-      expect(record?.["tasks/probe"]).toBe(4);
+      expect(record?.tasks).toBe(5);
+      expect(record?.["tasks/probe"]).toBe(5);
       expect(storage.kv.get("cf_agents:tasks_schema_version")).toBeUndefined();
       expect(
         storage.kv.get("cf_agents:tasks/probe:tasks_schema_version")
@@ -211,7 +211,7 @@ describe("Tasks instances", () => {
       // A deploy without it: its rows stay.
       const without = install(tasks("default"));
       await without.lifecycle.start();
-      expect(count(storage, "cf_agents_task_runs__n_probe")).toBe(1);
+      expect(count(storage, "cf_agents_task_runs_2__n_probe")).toBe(1);
       expect(await without.capability.get("kept")).toBeNull();
       // Its due wake is driven while it is missing, and kept for it.
       await without.lifecycle.alarm();

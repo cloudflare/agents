@@ -1,6 +1,6 @@
 /**
  * Durable replayable execution for Lifecycle Objects. `Tasks` owns the
- * `cf_agents_task_runs` and `cf_agents_task_steps` tables, the definitions registry, run
+ * `cf_agents_task_runs_2` and `cf_agents_task_steps_2` tables, the definitions registry, run
  * acceptance, generation-fenced claiming, and due-run processing.
  *
  * Tasks consumes only the standard capability services: storage, the job
@@ -24,8 +24,8 @@ import type {
 import { isDurableObjectMemoryLimitReset, isPlatformFailure } from "../retries";
 import { SqlError } from "../sql-error";
 import { SqlName } from "../sql-name";
-import { RUN_LIST_COLUMNS, TaskStore } from "./store";
-import { hasColumn, hasTable } from "../lifecycle/schema";
+import { FOLDED_BY_KEY, RUN_LIST_COLUMNS, TaskStore } from "./store";
+import { hasTable } from "../lifecycle/schema";
 import type { TaskTables } from "./store";
 import { createTaskStepEngine } from "./engine-port";
 import { parseTaskDuration } from "./duration";
@@ -100,7 +100,7 @@ export function setTaskDefinitionResolver(
  * lanes and `skipped`; 4 moves the checkpoint into the run's `checkpoint`
  * column and drops that table.
  */
-const CURRENT_FIBER_SCHEMA_VERSION = 4;
+const CURRENT_FIBER_SCHEMA_VERSION = 5;
 
 const DEFAULT_STEP_POLICY: ResolvedStepPolicy = {
   retryLimit: 5,
@@ -315,6 +315,14 @@ export class Tasks<
   readonly #tables: TaskTables;
   /** This instance's schema version key. */
   readonly #schemaVersionKey: string;
+  /** Whether this instance carries agents 0.34's runs in (the default one). */
+  readonly #carriesReleased: boolean;
+  /** The table earlier versions kept this instance's runs in. */
+  readonly #earlierRuns: string;
+  /** And their steps. */
+  readonly #earlierSteps: string;
+  /** When the earlier tables were last carried from. */
+  readonly #carriedAtKey: string;
 
   /**
    * Create a Tasks capability.
@@ -328,15 +336,24 @@ export class Tasks<
   constructor(options: TasksOptions<Handlers> = {}) {
     super("tasks", options.name);
     const table = (name: string) => new SqlName(this.store.table(name));
+    // Runs are kept in a table of their own name: agents 0.34 reads and
+    // writes the earlier one in its own shape, and must find it as it left
+    // it after a rollback. Only the default instance has a table 0.34
+    // knows.
+    this.#carriesReleased = options.name === undefined;
+    this.#earlierRuns = this.store.table("task_runs");
+    this.#earlierSteps = this.store.table("task_steps");
+    this.#carriedAtKey = this.store.key("tasks_carried_at");
+    const runs = "task_runs_2";
     this.#tables = {
-      runs: table("task_runs"),
-      steps: table("task_steps"),
+      runs: table(runs),
+      steps: table("task_steps_2"),
       parts: table("task_parts"),
       // Tasks' index names predate `store.index()`; kept as they are.
       runsIndex: {
-        definition: table("task_runs_definition"),
-        idempotencyKey: table("task_runs_idempotency_key"),
-        lane: table("task_runs_lane")
+        definition: table(`${runs}_definition`),
+        idempotencyKey: table(`${runs}_idempotency_key`),
+        lane: table(`${runs}_lane`)
       }
     };
     this.#schemaVersionKey = this.store.key("tasks_schema_version");
@@ -571,31 +588,49 @@ export class Tasks<
     // Each step looks at what is there, so a step a reset repeats, or one
     // a newer table makes moot, does nothing.
     const sql = this.lifecycle.storage.sql;
-    const runs = this.#tables.runs.name;
-    const hasRuns = () => hasTable(sql, runs);
+    // Once a start: the tables are made, then the earlier table's runs
+    // are carried in.
+    let carried = false;
+    const carry = () => {
+      if (carried) return;
+      carried = true;
+      this.#store.ensureTables();
+      this.#store.carryEarlierRuns({
+        runs: this.#earlierRuns,
+        steps: this.#earlierSteps,
+        released: this.#carriesReleased,
+        carriedAtKey: this.#carriedAtKey
+      });
+    };
     this.lifecycle.schema.migrateSync({
       version: CURRENT_FIBER_SCHEMA_VERSION,
       legacyKey: this.#schemaVersionKey,
       steps: {
-        // 1 → 2 renamed the statuses, 2 → 3 added lanes: one rebuild.
-        3: () => {
-          if (
-            hasRuns() &&
-            (hasColumn(sql, runs, "state") || !hasColumn(sql, runs, "lane"))
-          ) {
-            this.#store.rebuildRuns();
-          }
-        },
-        // 3 → 4: the checkpoint moves into the run row.
+        // Every earlier schema kept its runs in the table this one
+        // carries them from, whatever its columns were.
+        3: carry,
+        // 3 → 4: the checkpoint moves into the run row (the runs' own
+        // table has the column from the start).
         4: () => {
-          if (hasRuns()) this.#store.addCheckpointColumn();
+          carry();
           if (hasTable(sql, this.store.table("task_checkpoint"))) {
             this.#store.moveCheckpointTable();
           }
-          this.#store.ensureTables();
-        }
+        },
+        // 4 → 5: the runs are in a table of their own name.
+        5: carry
       }
     });
+    // agents 0.34 writes its version key back when it starts (this version
+    // keeps one record instead), so the key being there says it has run
+    // since: what it wrote is carried in.
+    if (
+      this.#carriesReleased &&
+      this.lifecycle.storage.kv.get(this.#schemaVersionKey) !== undefined
+    ) {
+      this.lifecycle.storage.transactionSync(carry);
+      this.lifecycle.storage.kv.delete(this.#schemaVersionKey);
+    }
     this.#reconcile();
     await this.#syncAllWakes();
     await this.#handOverSoon();
@@ -1035,7 +1070,7 @@ export class Tasks<
       "skipped"
     ];
     if (states.length === 0) return 0;
-    let query = `SELECT run_id, definition FROM ${this.#tables.runs} WHERE status IN (${states.map(() => "?").join(", ")})`;
+    let query = `SELECT run_id, definition, created_at FROM ${this.#tables.runs} WHERE status IN (${states.map(() => "?").join(", ")})`;
     const params: (string | number)[] = [...states];
     if (options.definition !== undefined) {
       query += " AND definition = ?";
@@ -1053,8 +1088,13 @@ export class Tasks<
     } catch (cause) {
       throw new SqlError(query, cause);
     }
-    for (const row of rows as Array<{ run_id: string; definition: string }>) {
+    for (const row of rows as Array<{
+      run_id: string;
+      definition: string;
+      created_at: number;
+    }>) {
       this.#store.deleteRun(row.run_id);
+      this.#forgetEarlier(row);
       this.#emit("task:deleted", {
         runId: row.run_id,
         definition: row.definition
@@ -1106,11 +1146,15 @@ export class Tasks<
       options.runId !== undefined
         ? this.#store.getRun(options.runId)
         : undefined;
-    const existing =
-      byRunId ??
-      (options.idempotencyKey !== undefined
+    const byKey = () =>
+      options.idempotencyKey !== undefined
         ? this.#store.getRunByKey(options.idempotencyKey)
-        : undefined);
+        : undefined;
+    // A run a carry folded into the one that holds its key (accepted first
+    // here, while agents 0.34 accepted this one during a rollback) answers
+    // by that run: a repeat under its own id and the key joins it.
+    const existing =
+      this.#foldedInto(byRunId, options.idempotencyKey) ?? byRunId ?? byKey();
     if (existing) {
       if (existing.definition !== definition) {
         throw new Error(
@@ -2180,7 +2224,12 @@ export class Tasks<
    */
   isSettled(runId: string): boolean {
     const row = this.#store.getRun(runId);
-    if (!row || !TERMINAL_STATUSES.has(row.status)) return false;
+    return row !== undefined && this.#rowSettled(row);
+  }
+
+  /** {@link isSettled} for a row already read. */
+  #rowSettled(row: TaskRunRow): boolean {
+    if (!TERMINAL_STATUSES.has(row.status)) return false;
     const onStatus = this.#registeredOptions.get(row.definition)?.onStatus;
     return !onStatus || row.notified === row.status;
   }
@@ -2199,7 +2248,7 @@ export class Tasks<
     await this.lifecycle.ready();
     const row = this.#store.getRun(runId);
     if (!row) return null;
-    if (this.isSettled(runId)) return this.#store.rowToRecord(row);
+    if (this.#rowSettled(row)) return this.#store.rowToRecord(row);
     if (options.signal?.aborted) return null;
     return new Promise((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2403,6 +2452,50 @@ export class Tasks<
   }
 
   /**
+   * The run that answers for `row` when a carry folded it into the holder
+   * of its idempotency key: only for a repeat under that same key, and
+   * while that run still holds it. Any other key is a conflict, as for
+   * any run.
+   */
+  #foldedInto(
+    row: TaskRunRow | undefined,
+    idempotencyKey: string | undefined
+  ): TaskRunRow | undefined {
+    if (
+      idempotencyKey === undefined ||
+      row?.status !== "skipped" ||
+      row.error_name !== FOLDED_BY_KEY ||
+      row.error_message === null
+    ) {
+      return undefined;
+    }
+    let fold: { key?: unknown; into?: unknown };
+    try {
+      fold = JSON.parse(row.error_message) as typeof fold;
+    } catch {
+      return undefined;
+    }
+    if (fold.key !== idempotencyKey) return undefined;
+    const holder = this.#store.getRunByKey(idempotencyKey);
+    return holder?.run_id === fold.into ? holder : undefined;
+  }
+
+  /**
+   * A run deleted here is deleted where agents 0.34 keeps its copy too, so
+   * a rollback does not show it again (only a run it settled: this
+   * version holds every open one).
+   */
+  #forgetEarlier(row: { run_id: string; created_at: number }): void {
+    if (this.#carriesReleased) {
+      this.#store.deleteEarlierCopy(
+        { runs: this.#earlierRuns, steps: this.#earlierSteps },
+        row.run_id,
+        row.created_at
+      );
+    }
+  }
+
+  /**
    * @internal Delete one terminal run and what it kept.
    *
    * @returns False when the run is unknown or still open.
@@ -2411,6 +2504,7 @@ export class Tasks<
     const row = this.#store.getRun(runId);
     if (!row || !TERMINAL_STATUSES.has(row.status)) return false;
     this.#store.deleteRun(runId);
+    this.#forgetEarlier(row);
     this.#emit("task:deleted", { runId, definition: row.definition });
     // A report in flight resolves its waiters when it returns.
     if (!this.#reporting.has(runId)) {
