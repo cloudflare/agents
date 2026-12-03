@@ -506,6 +506,14 @@ export type UseAgentChatOptions<
    * **For SDKs and platforms** where tools are defined dynamically by the
    * embedding application at runtime, this option lets the client register
    * tools the server does not know about at deploy time.
+   *
+   * A tool's `execute` makes the hook send its schema; it does not make
+   * the hook run it. The app answers the call with `addToolOutput`: the one
+   * `onToolCall` is handed, or the one this hook returns (for an answer
+   * the user gives in the UI). An unanswered call stays `input-available`,
+   * and is stored as an error when the next message is sent. The hook
+   * calls `execute` itself only with the deprecated
+   * `experimental_automaticToolResolution`.
    */
   tools?: Record<string, AITool<unknown, unknown>>;
   /**
