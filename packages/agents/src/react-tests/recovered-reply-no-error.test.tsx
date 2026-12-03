@@ -704,6 +704,8 @@ describe("a recovered reply keeps what the tab held of it", () => {
       sameWords?: boolean;
       /** ... and then opens a second step before it goes on. */
       thenAnotherStep?: boolean;
+      /** The server updates the stored message while the replay streams. */
+      updateWhileStreaming?: boolean;
       /** The request ends and no completed list follows. */
       noFinalList?: boolean;
     }
@@ -812,6 +814,14 @@ describe("a recovered reply keeps what the tab held of it", () => {
       type: CHAT_RESPONSE
     });
     await sleep(10);
+    if (how.updateWhileStreaming) {
+      // The stored message so far: what the tab held and what streamed.
+      dispatch(h.target, {
+        type: "cf_agent_message_updated",
+        message: reply("w1 w2 w3 ")
+      });
+      await sleep(10);
+    }
     for (const [index, chunk] of [
       delta("w4 "),
       { id: "t0", type: "text-end" },
@@ -969,6 +979,14 @@ describe("a recovered reply keeps what the tab held of it", () => {
         .slice(from)
         .filter((bubbles) => (bubbles[0] ?? "").startsWith("w1 w2 "))
     ).toEqual([]);
+  });
+
+  it("once, when the server updates the stored message while the continuation streams", async () => {
+    const { h, held } = await recover("kept-updated-midway", {
+      updateWhileStreaming: true
+    });
+    // The update holds the kept part itself: nothing goes in front of it.
+    expectKept(h, held);
   });
 
   it("as a single-message update left it, when no full list follows the update", async () => {

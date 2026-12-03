@@ -1207,7 +1207,7 @@ export function useAgentChat<
   } | null>(null);
   const [continuedMessageTick, setContinuedMessageTick] = useState(0);
   // The message objects the server sent (a full list, a single-message
-  // update): one of them under the continued id is the stored message,
+  // update as it is put into the list): one of them under the continued id is the stored message,
   // whatever its parts look like.
   const serverMessagesRef = useRef(new WeakSet<object>());
   // Whether one is held: the status reads `submitted` only while it is.
@@ -2428,10 +2428,12 @@ export function useAgentChat<
             if (idx >= 0) {
               const updated = [...prevMessages];
               // Preserve the client's message ID but update the content
-              updated[idx] = {
+              const stored = {
                 ...updatedMessage,
                 id: prevMessages[idx].id
               };
+              serverMessagesRef.current.add(stored);
+              updated[idx] = stored;
               return updated;
             }
             // Message not found — don't append. CF_AGENT_MESSAGE_UPDATED is
