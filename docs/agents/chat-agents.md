@@ -694,10 +694,10 @@ export class ChatAgent extends AIChatAgent {
 
 **`ChatRecoveryOptions`:**
 
-| Field      | Default | Description                                       |
-| ---------- | ------- | ------------------------------------------------- |
-| `persist`  | `true`  | Save the partial response as an assistant message |
-| `continue` | `true`  | Schedule a continuation via `continueLastTurn()`  |
+| Field      | Default | Description                                        |
+| ---------- | ------- | -------------------------------------------------- |
+| `persist`  | `true`  | Save the partial response as an assistant message  |
+| `continue` | `true`  | Continue the reply, as another attempt of the turn |
 
 Common return values:
 
