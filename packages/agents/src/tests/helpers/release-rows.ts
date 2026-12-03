@@ -210,9 +210,16 @@ export function releaseRowsNotKept(
   const lines: string[] = [];
   for (const table of [...SESSIONS_TABLES, ...STREAMS_TABLES]) {
     const released = (dump.tables[table]?.rows ?? []) as Row[];
-    const candidates = Object.entries(rows)
-      .filter(([name]) => familyOf(name) === table && readFrom(name))
+    const everywhere = Object.entries(rows).filter(
+      ([name]) => familyOf(name) === table
+    );
+    // Where the class reads it, for "gone" and for what it holds; every
+    // instance, for "held twice": a copy left where nobody reads it (a
+    // table the migration copied from and did not empty) is still a copy.
+    const candidates = everywhere
+      .filter(([name]) => readFrom(name))
       .flatMap(([, held]) => held);
+    const copies = everywhere.flatMap(([, held]) => held);
     for (const row of released) {
       const key = KEYS[table];
       const name = key.map((column) => String(row[column])).join("/");
@@ -223,8 +230,11 @@ export function releaseRowsNotKept(
         lines.push(`${table} ${name}: gone`);
         continue;
       }
-      if (kept.length > 1) {
-        lines.push(`${table} ${name}: held ${kept.length} times`);
+      const held = copies.filter((candidate) =>
+        key.every((column) => same(candidate[column], row[column]))
+      ).length;
+      if (held > 1) {
+        lines.push(`${table} ${name}: held ${held} times`);
         continue;
       }
       for (const column of Object.keys(row)) {

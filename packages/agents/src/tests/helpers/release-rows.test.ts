@@ -99,6 +99,23 @@ describe("releaseRowsNotKept", () => {
     ).toEqual(["cf_agents_streams s1: gone"]);
   });
 
+  it("names a copy left in a table the class does not read as a second copy", () => {
+    const row = { stream_id: "s1", state: "streaming", chunk_count: 0 };
+    expect(
+      releaseRowsNotKept(
+        released,
+        {
+          cf_agents_session_messages: [message("a", 1), message("b", 2)],
+          cf_agents_streams: [row],
+          cf_agents_streams__c_think_2dharness: [row]
+        },
+        [],
+        (table) =>
+          table.endsWith("__c_think_2dharness") || !table.includes("stream")
+      )
+    ).toEqual(["cf_agents_streams s1: held 2 times"]);
+  });
+
   it("names a changed release column, unless the caller excepts it", () => {
     const rows = {
       cf_agents_session_messages: [
