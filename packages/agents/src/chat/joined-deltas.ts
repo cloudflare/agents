@@ -6,10 +6,10 @@ import type { UIMessageChunk } from "ai";
  * The AI SDK's `readUIMessageStream` copies the whole message for every
  * chunk it reads, so a reply fed to it a delta at a time costs the square
  * of its size. A caller that keeps only the last snapshot feeds it the
- * chunks through this: the message built is the same. A run ends at any
- * other chunk, at a delta of another part or kind, and at a delta that
- * carries anything but its text (provider metadata), which is passed on
- * as it is.
+ * chunks through this: the message built is the same. A run is deltas of
+ * one part and kind that carry the same fields beside their text (none,
+ * or the same provider metadata, as a provider that marks every delta
+ * sends); it ends at any other chunk and at a delta whose fields differ.
  *
  * @returns `push`, which returns the chunks to pass on for one more chunk
  *   (none while a run goes on), and `end`, the run still held.
@@ -20,25 +20,47 @@ export function deltaJoiner(): {
   end(): UIMessageChunk[];
 } {
   let run:
-    | { type: "text-delta" | "reasoning-delta"; id: string; deltas: string[] }
+    | {
+        type: "text-delta" | "reasoning-delta";
+        id: string;
+        deltas: string[];
+        /** What every delta of the run carries beside its text, as JSON. */
+        rest: string;
+        /** The run's last delta: the reader keeps the later fields. */
+        last: UIMessageChunk;
+      }
     | undefined;
   const end = (): UIMessageChunk[] => {
     if (!run) return [];
-    const joined = { type: run.type, id: run.id, delta: run.deltas.join("") };
+    // The last delta's fields, as the reader would hold them, with the
+    // run's text.
+    const joined = { ...run.last, delta: run.deltas.join("") };
     run = undefined;
-    return [joined];
+    return [joined as UIMessageChunk];
   };
   return {
     push(chunk) {
-      if (
-        (chunk.type === "text-delta" || chunk.type === "reasoning-delta") &&
-        Object.keys(chunk).length === 3
-      ) {
-        const before =
-          run && (run.type !== chunk.type || run.id !== chunk.id) ? end() : [];
-        run ??= { type: chunk.type, id: chunk.id, deltas: [] };
-        run.deltas.push(chunk.delta);
-        return before;
+      if (chunk.type === "text-delta" || chunk.type === "reasoning-delta") {
+        const { delta, ...others } = chunk;
+        let rest: string | undefined;
+        try {
+          rest = JSON.stringify(others);
+        } catch {
+          // Not plain data: passed on as it is, below.
+        }
+        if (rest !== undefined) {
+          const before = run && run.rest !== rest ? end() : [];
+          run ??= {
+            type: chunk.type,
+            id: chunk.id,
+            deltas: [],
+            rest,
+            last: chunk
+          };
+          run.deltas.push(delta);
+          run.last = chunk;
+          return before;
+        }
       }
       return [...end(), chunk];
     },

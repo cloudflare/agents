@@ -68,6 +68,63 @@ describe("joinedDeltas", () => {
     expect(await built(joined)).toEqual(await built(chunks));
   });
 
+  it("joins a run whose every delta carries the same provider metadata, keeping it", async () => {
+    // As a provider that marks each reasoning-summary delta sends them.
+    const meta = { providerMetadata: { openai: { itemId: "rs_1" } } };
+    const other = { providerMetadata: { openai: { itemId: "rs_2" } } };
+    const marked = (delta: string, extra: object) =>
+      ({
+        type: "reasoning-delta",
+        id: "r1",
+        delta,
+        ...extra
+      }) as UIMessageChunk;
+    const chunks = [
+      { type: "start", messageId: "a1" },
+      { type: "reasoning-start", id: "r1" },
+      marked("a", meta),
+      marked("b", meta),
+      marked("c", meta),
+      marked("d", other),
+      marked("e", other),
+      { type: "reasoning-end", id: "r1" },
+      { type: "finish" }
+    ] as UIMessageChunk[];
+    const joined = joinedDeltas(chunks);
+    expect(joined.filter((chunk) => chunk.type === "reasoning-delta")).toEqual([
+      marked("abc", meta),
+      marked("de", other)
+    ]);
+    expect(await built(joined)).toEqual(await built(chunks));
+  });
+
+  it("keeps the fields of a run's last delta, as the reader does for deltas read one by one", async () => {
+    // Equal as JSON, not the same object: a later delta leaves a key out
+    // that an earlier one carried as undefined.
+    const earlier = { providerMetadata: { p: { a: 1, b: undefined } } };
+    const later = { providerMetadata: { p: { a: 1 } } };
+    const chunks = [
+      { type: "start", messageId: "a1" },
+      { type: "text-start", id: "t1" },
+      text("t1", "one ", earlier),
+      text("t1", "two", later),
+      { type: "text-end", id: "t1" },
+      { type: "finish" }
+    ] as UIMessageChunk[];
+    const joined = joinedDeltas(chunks);
+    const delta = joined.find(
+      (chunk) => chunk.type === "text-delta"
+    ) as unknown as { providerMetadata: { p: object } };
+    expect(Object.keys(delta.providerMetadata.p)).toEqual(["a"]);
+    const part = (message: UIMessage) =>
+      message.parts.find((candidate) => candidate.type === "text") as {
+        providerMetadata?: { p: object };
+      };
+    expect(
+      Object.keys(part(await built(joined)).providerMetadata?.p ?? {})
+    ).toEqual(Object.keys(part(await built(chunks)).providerMetadata?.p ?? {}));
+  });
+
   it("ends a run when the part or the kind of delta changes", async () => {
     const chunks = [
       { type: "start", messageId: "a1" },
