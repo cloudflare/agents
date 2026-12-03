@@ -421,7 +421,10 @@ export async function runScenarios(
     let lists = 0;
     let offered = false;
     // What this tab was sent of replies it did not ask for (a resumed one).
-    const others = { chunks: 0, ends: 0 };
+    const others = { replayed: 0, ends: 0 };
+    // The server sent this tab no list for its last turn: the tab reads the
+    // stored one before its next request (see `settled`).
+    let stale = false;
     const waiting = new Map<
       string,
       { started: () => void; ended: (error?: Error, outcome?: string) => void }
@@ -435,6 +438,7 @@ export async function runScenarios(
         error?: boolean;
         outcome?: string;
         body?: string;
+        replay?: boolean;
         messages?: unknown[];
       };
       if (frame.type === "cf_agent_chat_messages" && frame.messages) {
@@ -450,7 +454,8 @@ export async function runScenarios(
       if (frame.type !== "cf_agent_use_chat_response" || !frame.id) return;
       const waiter = waiting.get(frame.id);
       if (!waiter) {
-        if (frame.body) others.chunks++;
+        // Stored chunks sent again, not ones that streamed while it watched.
+        if (frame.body && frame.replay === true) others.replayed++;
         if (frame.done === true) others.ends++;
         return;
       }
@@ -484,6 +489,12 @@ export async function runScenarios(
         signal: AbortSignal.timeout(60_000)
       });
       if (res.ok) held = (await res.json()) as unknown[];
+    };
+    /** The tab holds the conversation as stored: call it before the counts start. */
+    const settled = async () => {
+      if (!stale) return;
+      stale = false;
+      await fetchMessages();
     };
     /** Send a request; resolve `started` at its first chunk, `ended` at its end. */
     const request = (
@@ -534,13 +545,16 @@ export async function runScenarios(
       offered: () => offered,
       others: () => ({ ...others }),
       fetchMessages,
+      settled,
       /** A new message after the conversation the tab holds, to its end. */
       async turn(text: string) {
+        await settled();
         const before = lists;
         await request([...held, userMessage(text)], "submit-message").ended;
         // A host that sent this tab no list for the turn: the hook has the
-        // reply from the stream; this tab reads the stored list instead.
-        if (lists === before) await fetchMessages();
+        // reply from the stream; this tab reads the stored list instead,
+        // later, so the read is not counted with the turn.
+        stale = lists === before;
       },
       /** A reply of 300 chunks: when its first chunk arrived, and its end. */
       long() {
@@ -585,6 +599,7 @@ export async function runScenarios(
     const tab = await openTab(host, room);
     await tab.fetchMessages();
     await tab.turn("hi");
+    await tab.settled();
     return tab;
   }
 
@@ -596,6 +611,7 @@ export async function runScenarios(
     const tab = await openTab(host, room);
     try {
       for (let i = 0; i < 50; i++) await tab.turn("hi");
+      await tab.settled();
       await host.reset(room);
       await tab.turn("hi again");
       return await host.counts(room);
@@ -651,9 +667,9 @@ export async function runScenarios(
           const got = second.others();
           second.close();
           if (failure) throw failure;
-          if (!second.offered() || got.chunks === 0 || got.ends === 0) {
+          if (!second.offered() || got.replayed === 0 || got.ends === 0) {
             throw new Error(
-              `the second tab was not replayed the reply: offered ${second.offered()}, ${got.chunks} chunks, ${got.ends} ends`
+              `the second tab was not replayed the reply: offered ${second.offered()}, ${got.replayed} replayed chunks, ${got.ends} ends`
             );
           }
           return await host.counts(room);
