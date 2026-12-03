@@ -1,5 +1,5 @@
 /**
- * Storage layer for the Tasks capability: owns the `cf_agents_task_runs`,
+ * Storage layer for the Tasks capability: owns the `cf_agents_tasks`,
  * `cf_agents_task_steps` and `cf_agents_task_parts` tables — DDL, row access, generation-fenced writes,
  * and the snapshot projection. The engine in `tasks.ts` holds the state
  * machine; every byte that touches SQLite goes through here.
@@ -16,6 +16,7 @@ import {
   serializeTaskValue
 } from "./serialization";
 import { capabilityStore } from "../lifecycle/capability";
+import { storedAsFacet } from "../dynamic-agents/facet-flag";
 import type {
   TaskJson,
   TaskRecord,
@@ -25,7 +26,7 @@ import type {
   TaskValue
 } from "./types";
 
-/** Columns of `cf_agents_task_runs`. */
+/** Columns of `cf_agents_tasks`. */
 const RUNS_COLUMNS = `
         run_id TEXT PRIMARY KEY,
         definition TEXT NOT NULL,
@@ -91,9 +92,13 @@ export type TaskTables = {
 export function taskTables(instanceName?: string): TaskTables {
   const store = capabilityStore("tasks", instanceName);
   const table = (name: string) => new SqlName(store.table(name));
-  const runs = "task_runs";
+  // Not the name agents 0.34 used: its table cannot be made this version's
+  // in place, and a sub-agent may not drop or rename a table.
+  const runs = "tasks";
   return {
     runs: table(runs),
+    // 0.34's steps table is this version's, column for column: used as it
+    // is.
     steps: table("task_steps"),
     parts: table("task_parts"),
     // Tasks' index names predate `store.index()`; kept as they are.
@@ -105,23 +110,31 @@ export function taskTables(instanceName?: string): TaskTables {
   };
 }
 
+/** The table agents 0.34 kept the default Tasks instance's runs in. */
+export const RELEASED_TASK_RUNS = "cf_agents_task_runs";
+
 /**
- * @internal The step of an upgrade from agents 0.34 that makes the default
- * Tasks instance's runs table this version's (see
- * {@link TaskStore.rebuildReleasedRuns}) and makes the instance's other
- * tables and indexes, so the steps after it can import runs. First of the
- * steps: every step that writes a run comes after it.
+ * @internal The step of an upgrade from agents 0.34 that carries the
+ * default Tasks instance's runs into this version's table (see
+ * {@link TaskStore.carryReleasedRuns}), having made the instance's tables.
+ * First of the steps: every step that writes a run comes after it. A root
+ * drops 0.34's table; a sub-agent empties it.
  */
 export function migrateReleasedTaskRuns(storage: {
   readonly sql: SqlStorage;
+  readonly kv: { get(key: string): unknown };
 }): void {
+  // A sub-agent: nothing here, not a statement. Its Tasks' own start makes
+  // this version's tables as it does in a sub-agent born here, and carries
+  // the release's runs there (copied, then deleted; no table is dropped).
+  if (storedAsFacet(storage.kv)) return;
   // SAFETY: the store reads `sql` only on the paths used here.
   const store = new TaskStore(
     { sql: storage.sql } as unknown as DurableObjectStorage,
     taskTables()
   );
-  store.rebuildReleasedRuns();
   store.ensureTables();
+  store.carryReleasedRuns(RELEASED_TASK_RUNS, "drop");
 }
 
 /**
@@ -453,18 +466,21 @@ export class TaskStore {
   }
 
   /**
-   * The runs table agents 0.34 left, made this version's, once: the same
-   * table name, this version's columns and status words. 0.34's table
-   * cannot be altered into it (its `state` column has a CHECK of its own
-   * words and its key column a UNIQUE of its own), so its rows are copied
-   * into a table of this version's shape, which then takes its name. The
-   * steps table is the same in both versions and is left as it is.
+   * Carry the runs agents 0.34 left in its own table (`released`) into
+   * this version's, once, with its status words mapped. 0.34's table
+   * cannot be made this version's in place (its `state` column has a CHECK
+   * of its own words and its key column a UNIQUE of its own), so the rows
+   * are copied. Then 0.34's table is removed: dropped by a root, emptied
+   * by a sub-agent (`remove`: a sub-agent never drops a table). The steps
+   * table is the same in both versions and is left as it is.
    *
-   * Inside the caller's transaction. Does nothing when the table is not
-   * there or is already this version's.
+   * After {@link ensureTables}. A run already here under its id is left as
+   * it is: a copy that is repeated (a start cut short between the copy and
+   * the removal, outside a transaction) writes nothing twice, and a carried
+   * run that has moved on is kept. Does
+   * nothing when 0.34's table is not there or holds no row.
    */
-  rebuildReleasedRuns(): void {
-    const runs = this.tables.runs.name;
+  carryReleasedRuns(released: string, remove: "drop" | "empty"): void {
     const exec = (query: string) => {
       try {
         this.#storage.sql.exec(query);
@@ -472,21 +488,27 @@ export class TaskStore {
         throw new SqlError(query, cause);
       }
     };
-    const released = [
+    const columns = [
       ...this.#storage.sql.exec<{ name: string }>(
-        `SELECT name FROM pragma_table_info('${runs}')`
+        `SELECT name FROM pragma_table_info('${released}')`
       )
-    ].some((column) => column.name === "state");
-    if (!released) return;
-    const next = `${runs}_next`;
+    ].map((column) => column.name);
+    if (!columns.includes("state")) return;
+    // Nothing to move and nothing to drop: no statement that writes (a
+    // sub-agent's step with no row writes nothing).
+    if (
+      remove === "empty" &&
+      this.#storage.sql.exec(`SELECT 1 FROM ${released} LIMIT 1`).toArray()
+        .length === 0
+    ) {
+      return;
+    }
     const shared = `run_id, definition, input, STATUS, result, error_name,
           error_message, status_message, metadata, idempotency_key, retain,
           attempt, generation, next_at, wait_reason, cancel_requested,
           cancel_reason, created_at, started_at, updated_at, settled_at`;
-    exec(`DROP TABLE IF EXISTS ${next}`);
-    exec(`CREATE TABLE ${next} (${RUNS_COLUMNS}) WITHOUT ROWID`);
     exec(`
-      INSERT INTO ${next} (${shared.replace("STATUS", "status")})
+      INSERT OR IGNORE INTO ${this.tables.runs.name} (${shared.replace("STATUS", "status")})
       SELECT ${shared.replace(
         "STATUS",
         `CASE state
@@ -496,9 +518,10 @@ export class TaskStore {
            ELSE state
          END`
       )}
-      FROM ${runs}`);
-    exec(`DROP TABLE ${runs}`);
-    exec(`ALTER TABLE ${next} RENAME TO ${runs}`);
+      FROM ${released}`);
+    exec(
+      remove === "drop" ? `DROP TABLE ${released}` : `DELETE FROM ${released}`
+    );
   }
 
   ensureTables(): void {

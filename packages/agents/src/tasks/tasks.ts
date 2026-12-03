@@ -1,6 +1,6 @@
 /**
  * Durable replayable execution for Lifecycle Objects. `Tasks` owns the
- * `cf_agents_task_runs` and `cf_agents_task_steps` tables, the definitions registry, run
+ * `cf_agents_tasks` and `cf_agents_task_steps` tables, the definitions registry, run
  * acceptance, generation-fenced claiming, and due-run processing.
  *
  * Tasks consumes only the standard capability services: storage, the job
@@ -24,6 +24,7 @@ import type {
 import { isDurableObjectMemoryLimitReset, isPlatformFailure } from "../retries";
 import { SqlError } from "../sql-error";
 import {
+  RELEASED_TASK_RUNS,
   RUN_LIST_COLUMNS,
   TaskStore,
   taskTables,
@@ -328,6 +329,22 @@ export class Tasks<
   readonly #onError: ((error: unknown) => void | Promise<void>) | undefined;
   /** When this isolate's start began: runs accepted before it are older. */
   #isolateStartedAt = 0;
+  /** Whether this is the default instance: the one agents 0.34 had. */
+  readonly #defaultInstance: boolean;
+  /** Asked at each start: whether to carry agents 0.34's runs then. */
+  #releaseRanSince: (() => boolean) | undefined;
+
+  /**
+   * @internal The host says, at each start, whether agents 0.34 ran on
+   * this object since its runs were last carried and they are still to be
+   * carried here (an Agent that is a sub-agent: its migration's step does
+   * nothing). Asked before any wake is armed; with no run of that
+   * release's nothing is written.
+   */
+  carryReleasedRunsWhen(ask: () => boolean): void {
+    this.#releaseRanSince = ask;
+  }
+
   /** This instance's tables, resolved once. */
   readonly #tables: TaskTables;
   /** This instance's schema version key. */
@@ -344,6 +361,7 @@ export class Tasks<
   constructor(options: TasksOptions<Handlers> = {}) {
     super("tasks", options.name);
     this.#tables = taskTables(options.name);
+    this.#defaultInstance = options.name === undefined;
     this.#schemaVersionKey = this.store.key("tasks_schema_version");
     this.#definitions = options.definitions ?? {};
     this.#stepDefaults = {
@@ -590,8 +608,12 @@ export class Tasks<
     const make = () => {
       if (made) return;
       made = true;
-      this.#store.rebuildReleasedRuns();
       this.#store.ensureTables();
+      // Emptied, never dropped, from here: this may be a sub-agent, and
+      // only the migration's own frame knows a root.
+      if (this.#defaultInstance) {
+        this.#store.carryReleasedRuns(RELEASED_TASK_RUNS, "empty");
+      }
     };
     this.lifecycle.schema.migrateSync({
       version: CURRENT_FIBER_SCHEMA_VERSION,
@@ -609,6 +631,12 @@ export class Tasks<
         5: make
       }
     });
+    // A sub-agent of an Agent: the migration's step does nothing there, so
+    // the runs agents 0.34 left are carried here, before any wake is
+    // armed, at the starts the host says that release ran since.
+    if (this.#defaultInstance && this.#releaseRanSince?.()) {
+      this.#store.carryReleasedRuns(RELEASED_TASK_RUNS, "empty");
+    }
     this.#reconcile();
     await this.#syncAllWakes();
     await this.#handOverSoon();
