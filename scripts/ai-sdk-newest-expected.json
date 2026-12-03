@@ -1,10 +1,5 @@
 [
   {
-    "file": "packages/think/src/tests/actions-public.test.ts",
-    "test": "keeps what the model wrote before the call and the later step's tool and file, and drops only what it wrote while the call waited",
-    "why": "a file part written after a durable pause is not stored"
-  },
-  {
     "file": "packages/think/src/tests/client-tools.test.ts",
     "test": "holds the parallel barrier for an approval-requested sibling until it is approved (#1649)",
     "why": "the SDK no longer exempts an approved call from its missing-result check"
