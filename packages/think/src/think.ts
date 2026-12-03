@@ -2902,9 +2902,10 @@ export class Think<
    * stay: that release reads them again after a rollback (a continuation
    * pending there runs with its client tools). What marks them as carried
    * is kept, so the same values are not carried twice; values that release
-   * writes after a rollback are other values, and are carried. A clear
-   * leaves the keys, as 0.24 left them. One over the row budget is not
-   * kept.
+   * writes after a rollback are other values, and are carried.
+   * `clearMessages()` leaves the keys, as 0.24's left them; a tab's clear
+   * removes them and the mark, as 0.24's removed them. One over the row
+   * budget is not kept.
    */
   async #carryReleasedRequestContext(): Promise<void> {
     // Only that release writes these keys, and it leaves its mark when it

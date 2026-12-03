@@ -153,6 +153,19 @@ describe("Think upgraded over the request context a release kept", () => {
     expect(turn.tools).not.toContain("pick");
   });
 
+  it("carries the same values again when the release writes them after a tab cleared the chat", async () => {
+    const { serverTurn, seed, clearFromTab } = chat();
+    await seed({ theme: "dark" });
+    await serverTurn();
+    await clearFromTab();
+    // A rollback: 0.24.0 takes a request with the body and tools it had
+    // before. Then this version starts again.
+    await seed({ theme: "dark" });
+    const turn = await serverTurn();
+    expect(turn.body).toEqual({ theme: "dark" });
+    expect(turn.tools).toContain("pick");
+  });
+
   it("carries them at the first start on an object only that release ran on", async () => {
     const name = `request-context-first-${crypto.randomUUID()}`;
     const stub = env.ThinkClientToolsAgent.get(
