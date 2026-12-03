@@ -6962,7 +6962,10 @@ export class AIChatAgentToolParent extends Agent<Env> {
    * frame took place 2 and is not stored, and the turn goes on with a2 and
    * a3 at places 3 and 4. Returns what a tab is sent.
    */
-  async runChildCutAfterAProgressFrameForTest(): Promise<{
+  async runChildCutAfterAProgressFrameForTest(
+    /** False: the child gives its stream no name, as an adapter may. */
+    named = true
+  ): Promise<{
     status: string;
     runId: string;
     live: AgentToolEventMessage[];
@@ -6990,7 +6993,7 @@ export class AIChatAgentToolParent extends Agent<Env> {
         status: done ? "completed" : "running",
         startedAt: Date.now(),
         ...(done ? { summary: "ok" } : {}),
-        streamId: "s1"
+        ...(named ? { streamId: "s1" } : {})
       }) as AgentToolRunInspection;
     self._asAgentToolChildAdapter = () => ({
       startAgentToolRun: async () => inspection(),

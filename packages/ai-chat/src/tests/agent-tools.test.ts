@@ -464,35 +464,44 @@ describe("AIChatAgent as an agent-tool child", () => {
     );
   });
 
-  it("does not send a child's stored chunks again when its tail broke right after a progress frame", async () => {
-    const parent = await getAgentByName(
-      env.AIChatAgentToolParent,
-      crypto.randomUUID()
-    );
-    const { status, live } = await (
-      parent as unknown as {
-        runChildCutAfterAProgressFrameForTest(): Promise<{
-          status: string;
-          runId: string;
-          live: AgentToolEventMessage[];
-        }>;
-      }
-    ).runChildCutAfterAProgressFrameForTest();
-    expect(status).toBe("completed");
-    // A progress frame has a place in the stream and is not stored: it must
-    // not make the store look like another stream's, whose chunks would
-    // all be sent again under new numbers.
-    const deltas = live.flatMap((frame) =>
-      frame.event.kind === "chunk" && frame.event.body.includes("text-delta")
-        ? [
-            `${frame.sequence}:${(JSON.parse(frame.event.body) as { delta: string }).delta}`
-          ]
-        : []
-    );
-    // By place: a0 and a1 at 0 and 1, the progress frame at 2, a2 and a3
-    // at 3 and 4 (`started` is event 0).
-    expect(deltas).toEqual(["1:a0", "2:a1", "4:a2", "5:a3"]);
-  });
+  // With a name for its stream the child's names decide; with none, only
+  // the store's length against the last STORED chunk delivered does, and a
+  // progress frame must not count as one.
+  it.each([
+    ["names its stream", true],
+    ["gives its stream no name", false]
+  ] as const)(
+    "does not send a child's stored chunks again when its tail broke right after a progress frame (the child %s)",
+    async (_label, named) => {
+      const parent = await getAgentByName(
+        env.AIChatAgentToolParent,
+        crypto.randomUUID()
+      );
+      const { status, live } = await (
+        parent as unknown as {
+          runChildCutAfterAProgressFrameForTest(named: boolean): Promise<{
+            status: string;
+            runId: string;
+            live: AgentToolEventMessage[];
+          }>;
+        }
+      ).runChildCutAfterAProgressFrameForTest(named);
+      expect(status).toBe("completed");
+      // A progress frame has a place in the stream and is not stored: it must
+      // not make the store look like another stream's, whose chunks would
+      // all be sent again under new numbers.
+      const deltas = live.flatMap((frame) =>
+        frame.event.kind === "chunk" && frame.event.body.includes("text-delta")
+          ? [
+              `${frame.sequence}:${(JSON.parse(frame.event.body) as { delta: string }).delta}`
+            ]
+          : []
+      );
+      // By place: a0 and a1 at 0 and 1, the progress frame at 2, a2 and a3
+      // at 3 and 4 (`started` is event 0).
+      expect(deltas).toEqual(["1:a0", "2:a1", "4:a2", "5:a3"]);
+    }
+  );
 
   it("does not wait for good on a tail the child never closes: it asks the child, and returns the run's status", async () => {
     const parent = await getAgentByName(
