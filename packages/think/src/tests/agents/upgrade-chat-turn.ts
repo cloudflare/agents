@@ -465,11 +465,21 @@ export class ThinkUpgradeChatTurnAgent extends Think {
    * Then the isolate ends.
    */
   async leaveOpenSubmissionTheReleaseWasStreamingForTest(
-    streamed: string
+    streamed: string,
+    /**
+     * "finished": the release had stored the whole reply and only its
+     * response hook was owed. "queue": another submission waits behind
+     * this one here.
+     */
+    shape: "streaming" | "finished" | "queue" = "streaming"
   ): Promise<void> {
-    // What the release left of its turn: the question, the streamed part,
-    // the turn's run and stash.
-    await this.leaveReleasedStreamingTurnForTest("task", streamed, false);
+    // What the release left of its turn: the question, the streamed part
+    // (or the whole reply and the owed hook), the turn's run and stash.
+    if (shape === "finished") {
+      await this.leaveReleasedChatTurnForTest("task", true, 0, false);
+    } else {
+      await this.leaveReleasedStreamingTurnForTest("task", streamed, false);
+    }
     const sql = this.ctx.storage.sql;
     this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     sql.exec(`
@@ -510,8 +520,31 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       now - 2_000
     );
     this.ctx.storage.kv.put("test:held", submissionId);
+    if (shape === "queue") {
+      await this.submitMessages([
+        {
+          id: "u-behind",
+          role: "user",
+          parts: [{ type: "text", text: "queued behind it" }]
+        } as UIMessage
+      ]);
+    }
     await this.ctx.storage.sync();
     this.ctx.abort("test: the roll-forward");
+  }
+
+  protected override onSubmissionStatus(submission: {
+    submissionId: string;
+    status: string;
+  }): void {
+    const kv = this.ctx.storage.kv;
+    const seen = kv.get<string[]>("test:statuses") ?? [];
+    seen.push(`${submission.submissionId}:${submission.status}`);
+    kv.put("test:statuses", seen);
+  }
+
+  async statusesForTest(): Promise<string[]> {
+    return this.ctx.storage.kv.get("test:statuses") ?? [];
   }
 
   async heldForTest(): Promise<string> {

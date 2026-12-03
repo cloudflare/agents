@@ -2918,6 +2918,8 @@ export class Think<
       ])
     );
     let failed = 0;
+    /** Carried as done from the release in place of an open copy here. */
+    const reportWhenCarried = new Set<string>();
     for (const row of rows) {
       try {
         // The rows stay in the release's table, so a carry after a rollback
@@ -2943,12 +2945,42 @@ export class Think<
             row.status === "running" &&
             row.request_id !== null &&
             this.#releasedFiberTurnWaits(row.request_id);
-          if (unfinished && (releasedTurn || releasedFiber)) {
-            // The release was in the middle of it at the roll-forward: what
-            // it stored and streamed is what the user saw. This version's
-            // own copy, which never got that far, goes (told to nobody),
-            // and the release's turn is carried as the submission, below.
+          const finishedThere =
+            unfinished &&
+            (releasedTurn || releasedFiber) &&
+            row.request_id !== null &&
+            (
+              await this.ctx.storage.get<{ messageId?: string }>(
+                RELEASED_OWED_RESPONSE_HOOK_PREFIX + row.request_id
+              )
+            )?.messageId !== undefined;
+          if (finishedThere) {
+            // The release had stored the whole reply and only its response
+            // hook was owed. This version's own copy, which never ran, goes
+            // (told to nobody) and the release's is carried as done, below;
+            // its end is then reported here, once, so whoever waits for it
+            // (a workflow) hears it.
             await this.#dropOwnCopy(session, row.submission_id);
+            reportWhenCarried.add(row.submission_id);
+          } else if (
+            unfinished &&
+            (releasedTurn || releasedFiber) &&
+            row.request_id !== null
+          ) {
+            // The release was in the middle of it at the roll-forward. What
+            // it streamed is what the user saw: it is stored. This version's
+            // own copy stands, in its place in the queue, and answers after
+            // it; the release's turn is not a second run.
+            await this.#storeReleasedPartial(row.request_id, row.submission_id);
+            if (releasedTurn) {
+              await this.#dropReleasedChatTurn(releasedTurn);
+            } else {
+              this.ctx.storage.kv.put(
+                RELEASED_FIBER_SUBMISSION_PREFIX + row.request_id,
+                row.submission_id
+              );
+            }
+            continue;
           } else {
             // Ended here: the release's turn is not a second run of it.
             if (releasedTurn) {
@@ -3024,7 +3056,16 @@ export class Think<
                 await this.#dropReleasedSubmission(row.submission_id);
               })
             : undefined;
-        if (replied !== undefined) continue;
+        if (replied !== undefined) {
+          if (reportWhenCarried.has(row.submission_id)) {
+            const ended = await this.harness.inspection(
+              session,
+              row.submission_id
+            );
+            if (ended) await this.#submissionStatus(ended);
+          }
+          continue;
+        }
         if (fiber && row.request_id !== null) {
           // The fiber is named by the turn's request, which the release's
           // own recovery may have renamed since the submission began: it

@@ -356,26 +356,76 @@ describe.each(places)(
   }
 );
 
-describe("Think rolled forward over a submission it holds open that the release was streaming", () => {
-  it("continues what the release streamed, as that submission, once", async () => {
-    const name = `streamed-held-${crypto.randomUUID()}`;
-    const agent = async () =>
-      (await getAgentByName(
-        env.ThinkUpgradeChatTurnAgent,
-        name
-      )) as unknown as Upgraded & {
-        leaveOpenSubmissionTheReleaseWasStreamingForTest(
-          streamed: string
-        ): Promise<void>;
-        heldForTest(): Promise<string>;
-        inspectForTest(id: string): Promise<{ status: string } | null>;
-        promptsForTest(): Promise<string[][]>;
-      };
-    const streamed = `the release said ${crypto.randomUUID()}; `;
+describe("Think rolled forward over a submission it holds open that the release had taken up", () => {
+  const reach = (name: string) => async () =>
+    (await getAgentByName(
+      env.ThinkUpgradeChatTurnAgent,
+      name
+    )) as unknown as Upgraded & {
+      leaveOpenSubmissionTheReleaseWasStreamingForTest(
+        streamed: string,
+        shape: "streaming" | "finished" | "queue"
+      ): Promise<void>;
+      heldForTest(): Promise<string>;
+      inspectForTest(id: string): Promise<{ status: string } | null>;
+      promptsForTest(): Promise<string[][]>;
+      statusesForTest(): Promise<string[]>;
+      askAndWaitForTest(text: string): Promise<string>;
+    };
+
+  it.each(["streaming", "queue"] as const)(
+    "keeps what the release streamed and answers the submission once, in its place (%s)",
+    async (shape) => {
+      const agent = reach(`streamed-held-${crypto.randomUUID()}`);
+      const streamed = `the release said ${crypto.randomUUID()}; `;
+      await (
+        await agent()
+      )
+        .leaveOpenSubmissionTheReleaseWasStreamingForTest(streamed, shape)
+        .catch(() => {});
+      const held = await (await agent()).heldForTest();
+      await vi.waitFor(
+        async () => {
+          expect(await (await agent()).inspectForTest(held)).toMatchObject({
+            status: "completed"
+          });
+        },
+        { timeout: 10_000, interval: 100 }
+      );
+      // The barrier: a submission sent after it has run.
+      expect(await (await agent()).askAndWaitForTest("and after")).toBe(
+        "completed"
+      );
+      const transcript = await (await agent()).transcriptForTest();
+      // What the user saw the release write is kept, and the submission
+      // is answered once, right after it: nothing queued behind it here
+      // runs first.
+      expect(transcript.slice(0, 3)).toEqual([
+        "user: asked before the upgrade",
+        `assistant: ${streamed}`,
+        "assistant: answered after the upgrade"
+      ]);
+      if (shape === "queue") {
+        expect(transcript.slice(3, 5)).toEqual([
+          "user: queued behind it",
+          "assistant: answered after the upgrade"
+        ]);
+      }
+      expect(
+        (await (await agent()).statusesForTest()).filter(
+          (seen) => seen === `${held}:completed`
+        )
+      ).toHaveLength(1);
+    },
+    30_000
+  );
+
+  it("takes the release's finished reply as the submission's, reports its end once, and asks the model nothing", async () => {
+    const agent = reach(`finished-held-${crypto.randomUUID()}`);
     await (
       await agent()
     )
-      .leaveOpenSubmissionTheReleaseWasStreamingForTest(streamed)
+      .leaveOpenSubmissionTheReleaseWasStreamingForTest("", "finished")
       .catch(() => {});
     const held = await (await agent()).heldForTest();
     await vi.waitFor(
@@ -383,14 +433,23 @@ describe("Think rolled forward over a submission it holds open that the release 
         expect(await (await agent()).inspectForTest(held)).toMatchObject({
           status: "completed"
         });
+        // Whoever waits for the submission's end (a workflow) hears it.
+        expect(await (await agent()).statusesForTest()).toContain(
+          `${held}:completed`
+        );
       },
       { timeout: 10_000, interval: 100 }
     );
-    // One reply: what the release streamed, then what the model added.
-    expect(await (await agent()).repliesForTest()).toEqual([
-      { id: "a-partial", text: `${streamed}answered after the upgrade` }
+    expect(await (await agent()).transcriptForTest()).toEqual([
+      "user: asked before the upgrade",
+      "assistant: answered before the upgrade"
     ]);
-    expect(await (await agent()).promptsForTest()).toHaveLength(1);
+    expect(await (await agent()).promptsForTest()).toHaveLength(0);
+    const statuses = await (await agent()).statusesForTest();
+    expect(
+      statuses.filter((seen) => seen === `${held}:completed`)
+    ).toHaveLength(1);
+    expect(statuses).not.toContain(`${held}:aborted`);
   }, 30_000);
 });
 
