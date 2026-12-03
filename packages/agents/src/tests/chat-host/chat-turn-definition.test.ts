@@ -1,6 +1,7 @@
 import { recentChatTerminal } from "../../chat/recent-terminals";
 import { isReplayChunk } from "../../chat/message-builder";
 import { env, runInDurableObject } from "cloudflare:test";
+import { readUIMessageStream, type UIMessage, type UIMessageChunk } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatTurnHostObject } from "../capabilities/chat-turn";
 import {
@@ -87,6 +88,111 @@ describe("chatTurnDefinition", () => {
       expect(instance.results).toEqual([
         { requestId: runId, status: "completed", messageId: history[1].id }
       ]);
+    });
+  });
+
+  it("builds a reply without copying it once per delta: the copies do not grow with the reply", async () => {
+    // The AI SDK's message reader copies the whole message for each chunk
+    // it reads. Fed a delta at a time, a reply of n deltas was copied n
+    // times, so its cost grew with the square of its size (BIG-1).
+    const copies = async (deltas: number) => {
+      const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+      return runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        await instance.sessions.session("s1").appendMessage({
+          id: "u1",
+          role: "user",
+          parts: [{ type: "text", text: "Hi" }]
+        } as never);
+        instance.reply = [
+          { type: "start", messageId: "a1" },
+          { type: "text-start", id: "t1" },
+          ...Array.from({ length: deltas }, (_unused, i) => ({
+            type: "text-delta" as const,
+            id: "t1",
+            delta: `w${i} `
+          })),
+          { type: "text-end", id: "t1" },
+          { type: "finish" }
+        ];
+        const clone = globalThis.structuredClone;
+        let count = 0;
+        globalThis.structuredClone = ((value: unknown, options?: never) => {
+          count++;
+          return clone(value, options);
+        }) as typeof structuredClone;
+        try {
+          await runTurn(instance, {
+            trigger: "submit-message",
+            questionId: "u1"
+          });
+        } finally {
+          globalThis.structuredClone = clone;
+        }
+        const history = await instance.sessions.session("s1").getHistory();
+        // Every delta is in the stored reply, in order.
+        expect(
+          (history[1].parts as Array<{ type: string; text?: string }>).find(
+            (part) => part.type === "text"
+          )?.text
+        ).toBe(
+          Array.from({ length: deltas }, (_unused, i) => `w${i} `).join("")
+        );
+        return count;
+      });
+    };
+    const few = await copies(4);
+    const many = await copies(400);
+    expect(many).toBe(few);
+  });
+
+  it("builds the message the reader builds a chunk at a time, also when a delta in the middle of a run carries provider metadata", async () => {
+    const chunks = [
+      { type: "start", messageId: "a1" },
+      { type: "reasoning-start", id: "r1" },
+      { type: "reasoning-delta", id: "r1", delta: "think " },
+      { type: "reasoning-delta", id: "r1", delta: "hard" },
+      { type: "reasoning-end", id: "r1" },
+      { type: "text-start", id: "t1" },
+      { type: "text-delta", id: "t1", delta: "one " },
+      { type: "text-delta", id: "t1", delta: "two " },
+      {
+        type: "text-delta",
+        id: "t1",
+        delta: "three ",
+        providerMetadata: { test: { mark: 1 } }
+      },
+      { type: "text-delta", id: "t1", delta: "four " },
+      { type: "text-delta", id: "t1", delta: "five" },
+      { type: "text-end", id: "t1" },
+      { type: "finish" }
+    ] as UIMessageChunk[];
+    let expected: UIMessage | undefined;
+    for await (const snapshot of readUIMessageStream({
+      stream: new ReadableStream<UIMessageChunk>({
+        start(controller) {
+          for (const chunk of chunks) controller.enqueue(chunk);
+          controller.close();
+        }
+      })
+    })) {
+      expected = snapshot;
+    }
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      await instance.sessions.session("s1").appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Hi" }]
+      } as never);
+      instance.reply = chunks;
+      await runTurn(instance, { trigger: "submit-message", questionId: "u1" });
+      const history = await instance.sessions.session("s1").getHistory();
+      expect(history[1].parts).toEqual(expected?.parts);
+      expect(JSON.stringify(history[1].parts)).toContain(
+        "one two three four five"
+      );
     });
   });
 
