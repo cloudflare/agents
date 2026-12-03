@@ -560,6 +560,9 @@ function continueWanted(deps: ChatDeps): ContinueRequests {
 /** The last answer held for later, by chat: the next waits for it. */
 const laterAnswers = new WeakMap<object, Promise<void>>();
 
+/** The calls an answer is held for, by chat: the first answer is the one. */
+const heldCalls = new WeakMap<object, Set<string>>();
+
 /**
  * Apply a held answer once `when` has settled, and after the answers of
  * this chat held before it: each reads the reply the one before stored, so
@@ -567,16 +570,27 @@ const laterAnswers = new WeakMap<object, Promise<void>>();
  */
 function applyLater(
   deps: ChatDeps,
+  toolCallId: string,
   when: Promise<unknown>,
   apply: () => Promise<unknown>
-): void {
+): boolean {
+  let held = heldCalls.get(deps.streams);
+  if (!held) heldCalls.set(deps.streams, (held = new Set()));
+  // A call's first answer is its answer, as for a stored reply: a second
+  // one that comes while the first is held is refused.
+  if (held.has(toolCallId)) return false;
+  held.add(toolCallId);
+  const calls = held;
   const before = laterAnswers.get(deps.streams) ?? Promise.resolve();
   const settled = when.then(
     () => undefined,
     () => undefined
   );
   const applied = Promise.all([before, settled])
-    .then(apply)
+    .then(() => {
+      calls.delete(toolCallId);
+      return apply();
+    })
     .then(
       () => undefined,
       (error: unknown) => {
@@ -584,6 +598,7 @@ function applyLater(
       }
     );
   laterAnswers.set(deps.streams, applied);
+  return true;
 }
 
 /** Tool answers being applied now, by chat, in this isolate. */
@@ -730,10 +745,9 @@ async function applyAnswer(
     ))
   ) {
     await storeTools();
-    applyLater(deps, running.ended, () =>
+    return applyLater(deps, answer.toolCallId, running.ended, () =>
       answerTool(deps, lane, answer, options)
     );
-    return true;
   }
   // A decision on a call of the reply streaming now: the reply is stored
   // when its turn returns, and the decision is applied to it then.
@@ -918,15 +932,16 @@ async function applyAnswer(
     // has ended: as an answer to any stored reply is, the tab's wish to
     // continue with it.
     const afterTheTurn = () =>
-      applyLater(deps, deps.tasks.wait(run.runId), () =>
+      applyLater(deps, answer.toolCallId, deps.tasks.wait(run.runId), () =>
         answerTool(deps, lane, answer, options)
       );
+    // An answer already held for this call is its answer.
+    if (heldCalls.get(deps.streams)?.has(answer.toolCallId)) return false;
     if (answer.kind !== "result" || !options.autoContinue) {
       // A decision has no chunk of its own. And a result whose tab did
       // not ask to continue does not join the chunks: the recovery would
       // go on from it.
-      afterTheTurn();
-      return true;
+      return afterTheTurn();
     }
     // The tab asked to continue: the answer joins the stored chunks, so
     // the attempt that recovers the turn rebuilds the reply with it and
@@ -950,8 +965,7 @@ async function applyAnswer(
     } catch {
       // Larger than a stored chunk can be (the reply's message can hold
       // it): applied to the stored reply instead.
-      afterTheTurn();
-      return true;
+      return afterTheTurn();
     }
     // If the recovery stops for another call of the batch, the answer to
     // that one continues, as this tab asked.

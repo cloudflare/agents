@@ -3325,6 +3325,92 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("keeps the first answer to a call when a second tab answers it while the first is held", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    let requestId = "";
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      requestId = await cutOffAskingTheTab(instance);
+      const before = await cursorOf(instance, requestId);
+      expect(
+        await answerTool(instance.deps, instance.lane, {
+          kind: "result",
+          toolCallId: "c1",
+          output: "red"
+        })
+      ).toBe(true);
+      // Another tab, asking to continue: refused, and not stored.
+      expect(
+        await answerTool(
+          instance.deps,
+          instance.lane,
+          { kind: "result", toolCallId: "c1", output: "blue" },
+          { autoContinue: true }
+        )
+      ).toBe(false);
+      expect(await cursorOf(instance, requestId)).toBe(before);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await stored(instance))).toContain('"red"')
+      );
+      expect(JSON.stringify(await stored(instance))).not.toContain('"blue"');
+      expect(instance.calls).toHaveLength(1);
+    });
+  });
+
+  it("does not continue after a call the recovery's own model call made, when its tab did not ask to", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    let requestId = "";
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      requestId = await cutOffAskingTheTab(instance);
+      // The model, asked again with the first answer, asks the tab for
+      // another call.
+      instance.reply = [
+        {
+          type: "tool-input-available",
+          toolCallId: "c2",
+          toolName: "ask",
+          input: {}
+        },
+        { type: "finish" }
+      ];
+      expect(
+        await answerTool(
+          instance.deps,
+          instance.lane,
+          { kind: "result", toolCallId: "c1", output: "one" },
+          { autoContinue: true }
+        )
+      ).toBe(true);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await stored(instance))).toContain("c2")
+      );
+      expect(instance.calls).toHaveLength(2);
+      // Its tab answers without asking to continue: stored, nothing more.
+      expect(
+        await answerTool(instance.deps, instance.lane, {
+          kind: "result",
+          toolCallId: "c2",
+          output: "two"
+        })
+      ).toBe(true);
+      expect(JSON.stringify(await stored(instance))).toContain('"two"');
+      expect(
+        instance.tasks.peekList({
+          definition: instance.lane.definition,
+          lane: instance.lane.lane,
+          status: ["pending", "running"],
+          results: false
+        })
+      ).toHaveLength(0);
+      expect(instance.calls).toHaveLength(2);
+    });
+  });
+
   it("applies a tab's approval of a cut-off reply's call to the reply the recovery stores", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     let requestId = "";

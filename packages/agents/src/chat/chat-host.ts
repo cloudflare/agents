@@ -2946,6 +2946,10 @@ export function chatTurnDefinition(
         reason: "awaiting-client"
       });
     }
+    // It goes on to the model with the reply's calls answered: a wish to
+    // continue that an answer of that batch left is met by this, and is
+    // not kept for a call the model makes next.
+    if (partial !== undefined) continueRequestsOf(deps).delete(partial.id);
     const emptied = new Set(repaired.emptyReplyIds);
     if (
       repaired.removedToolCalls > 0 ||
