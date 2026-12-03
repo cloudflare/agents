@@ -9182,6 +9182,8 @@ export class ThinkAgentToolParent extends Agent {
     this.events = [];
     this.finishes = [];
     this.startupObservedStatuses = [];
+    // The upgrade's migration, then the start that follows it.
+    await migrateReleasedAgentToolRunsForTest(this);
     const startedAt = Date.now();
     await this.onStart();
     const startupElapsedMs = Date.now() - startedAt;
@@ -9223,6 +9225,8 @@ export class ThinkAgentToolParent extends Agent {
     this.finishes = [];
     this.startupObservedStatuses = [];
     this.insertRunDuringOnStartId = onStartRunId;
+    // The upgrade's migration, then the start that follows it.
+    await migrateReleasedAgentToolRunsForTest(this);
     try {
       await this.onStart();
     } finally {
