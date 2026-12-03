@@ -3890,13 +3890,23 @@ describe("chat functions over a minimal host", () => {
     const stub = env.ChatTurnHostObject.getByName(name);
     await recover(stub, requestId);
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      const call = async (toolCallId: string) => {
+        const parts = ((await stored(instance))?.parts ?? []) as Array<{
+          toolCallId?: string;
+          state?: string;
+          output?: unknown;
+        }>;
+        return parts.find((part) => part.toolCallId === toolCallId);
+      };
       await vi.waitFor(async () =>
-        expect(JSON.stringify(await stored(instance))).toContain('"two"')
+        expect(await call("c2")).toMatchObject({
+          state: "output-available",
+          output: "two"
+        })
       );
       // The one only the isolate held went with it: its call still waits.
-      const reply = JSON.stringify(await stored(instance));
-      expect(reply).not.toContain('"one"');
-      expect(reply).toContain("input-available");
+      expect(await call("c1")).toMatchObject({ state: "input-available" });
+      expect((await call("c1"))?.output).toBeUndefined();
       await vi.waitFor(() =>
         expect(storedHeldAnswers(instance.deps.kv)).toEqual([])
       );
