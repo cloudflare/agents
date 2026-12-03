@@ -2589,11 +2589,24 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   }
 
   /**
+   * The name of an operation's run: the harness's own pair, or the
+   * operation id alone in a session a host serves through the chat
+   * dispatch.
+   */
+  #runOf(operationId: string, session = ""): string {
+    const pair = JSON.stringify([session, operationId]);
+    return this.tasks.peek(pair) === undefined &&
+      this.tasks.peek(operationId) !== undefined
+      ? operationId
+      : pair;
+  }
+
+  /**
    * What the alarm memory-limit breaker does when it seals while an
    * operation's run is the job it was driving.
    */
   async sealMemoryLimit(operationId: string): Promise<void> {
-    const runId = JSON.stringify(["", operationId]);
+    const runId = this.#runOf(operationId);
     await this.tasks.onMemoryLimit({
       sealed: true,
       executing: {
@@ -2831,8 +2844,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   /** Whether an operation's run waits out a retry's backoff now. */
   waitsToRetry(operationId: string, session = ""): boolean {
     return (
-      this.tasks.peek(JSON.stringify([session, operationId]))?.waitReason ===
-      "retry"
+      this.tasks.peek(this.#runOf(operationId, session))?.waitReason === "retry"
     );
   }
 
@@ -3029,7 +3041,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
        WHERE run_id = ?`,
       now,
       now,
-      JSON.stringify(["", operationId])
+      this.#runOf(operationId)
     );
   }
 
@@ -3707,7 +3719,9 @@ function downgradeToStore(
   for (const run of runs) {
     // SAFETY: the harness names its runs [session, operation id] and
     // stores { input, source } with a `turn` checkpoint.
-    const [session, id] = JSON.parse(run.run_id) as [string, string];
+    const [session, id] = run.run_id.startsWith("[")
+      ? (JSON.parse(run.run_id) as [string, string])
+      : ["", run.run_id];
     const { input, source } = JSON.parse(run.input) as {
       input: JsonValue;
       source: string;
