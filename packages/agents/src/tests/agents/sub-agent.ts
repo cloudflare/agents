@@ -3289,6 +3289,7 @@ export class TestSubAgentParent extends Agent {
   }
 
   async nestedWorkIsWaiting(outer: string, inner: string): Promise<boolean> {
+    if (await this.treeWorkIsWaiting()) return true;
     return (await this.subAgent(OuterSubAgent, outer)).innerWorkIsWaiting(
       inner
     );
@@ -3309,7 +3310,19 @@ export class TestSubAgentParent extends Agent {
     return child.storageShapeForTest();
   }
 
+  /**
+   * Whether work is waiting here for a sub-agent: a sub-agent's wakes are
+   * this root's (its alarm, and the facet wakes it holds that are due), so
+   * the root says
+   * what the sub-agent's own storage cannot: a plain fiber left for its
+   * wake, for one.
+   */
+  async treeWorkIsWaiting(): Promise<boolean> {
+    return (await alarmIsDue(this.ctx)) || this.dueFiberWakeCount() > 0;
+  }
+
   async subAgentWorkIsWaiting(name: string): Promise<boolean> {
+    if (await this.treeWorkIsWaiting()) return true;
     const child = await this.subAgent(CounterSubAgent, name);
     return child.workIsWaitingForTest();
   }
