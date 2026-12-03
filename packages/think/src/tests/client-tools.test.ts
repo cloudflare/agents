@@ -3368,6 +3368,92 @@ describe("Think — auto-continuation", () => {
 
     await closeWS(ws);
   });
+  it("asks the model with the approval of a call its provider runs", async () => {
+    // A tool the provider runs is run by the request that carries its
+    // approval, so that approval is sent; an approved client call that
+    // still waits for its result is not.
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    await agent.setTextOnlyMode(true);
+
+    await agent.persistToolCallMessage([
+      makeUserMessage("look it up, and ask approval for both"),
+      {
+        id: "assistant-provider-approval",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-provider_lookup",
+            toolCallId: "tc-provider",
+            toolName: "provider_lookup",
+            state: "approval-requested",
+            providerExecuted: true,
+            input: { query: "x" },
+            approval: { id: "approval-provider" }
+          },
+          {
+            type: "tool-client_action",
+            toolCallId: "tc-client",
+            toolName: "client_action",
+            state: "approval-requested",
+            input: { action: "needs-approval" }
+          }
+        ]
+      } as unknown as UIMessage
+    ]);
+
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_APPROVAL,
+        toolCallId: "tc-client",
+        approved: true
+      })
+    );
+    await handled(agent, MSG_TOOL_APPROVAL);
+    const continuationDone = waitForDone(ws, 15000);
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_APPROVAL,
+        toolCallId: "tc-provider",
+        approved: true,
+        autoContinue: true
+      })
+    );
+    await continuationDone;
+    await settled(agent);
+
+    const prompts = (await agent.getTextOnlyPromptsForTest()) as Array<
+      Array<{ role: string; content: unknown }>
+    >;
+    expect(prompts).toHaveLength(1);
+    const parts = prompts[0].flatMap((message) =>
+      Array.isArray(message.content)
+        ? (message.content as Array<{
+            type: string;
+            toolCallId?: string;
+            approvalId?: string;
+            approved?: boolean;
+          }>)
+        : []
+    );
+    expect(
+      parts
+        .filter((part) => part.type === "tool-call")
+        .map((part) => part.toolCallId)
+    ).toEqual(["tc-provider"]);
+    expect(
+      parts.filter((part) => part.type === "tool-approval-response")
+    ).toEqual([
+      expect.objectContaining({
+        approvalId: "approval-provider",
+        approved: true
+      })
+    ]);
+
+    await closeWS(ws);
+  });
 });
 
 // The client tools a turn is offered, read through `beforeTurn`'s

@@ -722,6 +722,9 @@ function withoutApprovedUnrun(message: UIMessage): UIMessage {
   if (message.role !== "assistant") return message;
   const waits = (part: UIMessage["parts"][number]): boolean =>
     isToolCallPart(part) &&
+    // A tool its provider runs is run by the request that carries the
+    // approval: that one stays.
+    part.providerExecuted !== true &&
     part.state === "approval-responded" &&
     part.approval.approved;
   if (!message.parts.some(waits)) return message;
