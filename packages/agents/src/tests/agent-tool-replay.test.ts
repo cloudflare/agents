@@ -102,6 +102,43 @@ describe("a replay of a child whose chunk log carries its milestones", () => {
   });
 });
 
+describe("an awaited agent-tool run whose tail breaks, and whose child has ended", () => {
+  // The parent followed nothing live. A tab that is watching must still
+  // be shown the run: the stored chunks (held back under terminal
+  // delivery), and the milestone the child recorded, which is not in its
+  // chunk log.
+  it.each([
+    ["full", 1],
+    ["terminal", 0]
+  ] as const)(
+    "shows the run's milestone live, once, and its chunks as the delivery says (%s)",
+    async (eventDelivery, deltas) => {
+      const agent = await getAgentByName(
+        env.TestAgentToolReplayAgent,
+        `tail-breaks-${crypto.randomUUID()}`
+      );
+      const { live } = await agent.captureLiveAndReplayForTest({
+        runId: "run-tail-breaks",
+        chunkBodies: [textStart, textDelta("done")],
+        milestones: [{ beforeChunk: 1, name: "found" }],
+        tailBreaks: true,
+        eventDelivery
+      });
+      const bodies = live.flatMap((frame) =>
+        frame.event.kind === "chunk"
+          ? [(frame.event as { body: string }).body]
+          : []
+      );
+      expect(bodies.filter((body) => body === textDelta("done"))).toHaveLength(
+        deltas
+      );
+      expect(
+        bodies.filter((body) => body.includes("data-agent-milestone"))
+      ).toHaveLength(1);
+    }
+  );
+});
+
 describe("an awaited agent-tool run cleared while it runs", () => {
   it("resolves aborted as cleared, with its agent type, at the root", async () => {
     const agent = await getAgentByName(

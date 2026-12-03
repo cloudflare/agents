@@ -1061,6 +1061,16 @@ export class AgentToolParent {
               cursor.delivered ?? -1
             )
           ).next;
+          // And the milestones the child recorded: they are not in its
+          // chunk log, and the tail that would have carried them broke. A
+          // client that has one drops it by the milestone's own sequence.
+          // Read from the inspection in hand: nothing more is asked of
+          // the child, so the result does not wait on it.
+          this._broadcastAgentToolMilestoneList(
+            { run_id: runId, parent_tool_call_id: parentToolCallId ?? null },
+            sequence,
+            inspection.milestones ?? []
+          );
         } catch {
           // The result stands; a replay shows the run.
         }
@@ -2956,7 +2966,26 @@ export class AgentToolParent {
       adapter.inspectAgentToolRun(row.run_id, { reconcile: false }),
       timeoutMs
     );
-    const milestones: AgentToolMilestone[] = inspection?.milestones ?? [];
+    this._broadcastAgentToolMilestoneList(
+      row,
+      sequence,
+      inspection?.milestones ?? [],
+      replay,
+      connection,
+      replayed
+    );
+    return sequence;
+  }
+
+  /** Send `milestones` as chunks numbered `sequence`, which they do not use up. */
+  private _broadcastAgentToolMilestoneList(
+    row: Pick<AgentToolRunStorageRow, "run_id" | "parent_tool_call_id">,
+    sequence: number,
+    milestones: readonly AgentToolMilestone[],
+    replay?: true,
+    connection?: Connection,
+    replayed?: ReadonlySet<number>
+  ): void {
     for (const milestone of milestones) {
       if (replayed?.has(milestone.sequence)) continue;
       this._broadcastAgentToolEvent(
@@ -2979,7 +3008,6 @@ export class AgentToolParent {
         connection
       );
     }
-    return sequence;
   }
 
   private async _forwardAgentToolStream(
