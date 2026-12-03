@@ -489,7 +489,6 @@ export class TaskStore {
     exec(`ALTER TABLE ${next} RENAME TO ${runs}`);
   }
 
-
   ensureTables(): void {
     const rawSql = (query: string) => {
       try {
