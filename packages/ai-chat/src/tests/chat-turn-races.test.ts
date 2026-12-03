@@ -469,7 +469,15 @@ describe("chat turn races", () => {
       () => responses(seen, "req-again").filter((m) => m.done).length === 2
     );
     await agent.waitForIdleForTest();
-    expect(responses(seen, "req-again").filter((m) => m.done)).toHaveLength(2);
+    const all = responses(seen, "req-again");
+    const ended = all.filter((m) => m.done);
+    expect(ended).toHaveLength(2);
+    // Neither end is an error, and the second delivery streamed a reply of
+    // its own after the first end.
+    expect(ended.filter((m) => m.error)).toEqual([]);
+    expect(
+      all.slice(all.indexOf(ended[0]) + 1).some((m) => !m.done && m.body)
+    ).toBe(true);
     ws.close(1000);
   });
 
