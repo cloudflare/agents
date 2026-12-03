@@ -11336,6 +11336,17 @@ export class ThinkToolsTestAgent extends Think {
     `;
   }
 
+  /**
+   * Leave a keyed action's run as a reset would in the middle of the
+   * carry's replacement: cancelled under the carry's reason, not yet
+   * deleted and written again.
+   */
+  async cutClaimReplacementForTest(key: string): Promise<string | null> {
+    const runId = `__cf_effect:${key}`;
+    await this.tasks.cancel(runId, "settled-released");
+    return this.tasks.peek(runId)?.status ?? null;
+  }
+
   async migrateLegacyActionLedgerForTest(): Promise<boolean> {
     await migrateLegacyActionRecords(this.ctx.storage, this.tasks);
     // True when the old table still holds a row; the table itself stays.
