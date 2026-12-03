@@ -3067,7 +3067,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   abortWithReportOwed(operationId: string): void {
     const now = Date.now();
     this.ctx.storage.sql.exec(
-      `UPDATE cf_agents_task_runs
+      `UPDATE cf_agents_tasks
        SET status = 'aborted', cancel_requested = 1, cancel_reason = 'aborted',
            generation = NULL, next_at = NULL, settled_at = ?, updated_at = ?,
            notified = NULL
@@ -3468,7 +3468,7 @@ export class ThinkWithStreamsObject extends DurableObject<Cloudflare.Env> {
     const tables = sql
       .exec<{ name: string }>(
         `SELECT name FROM sqlite_master
-         WHERE type = 'table' AND name LIKE 'cf_agents_task_runs%'`
+         WHERE type = 'table' AND name LIKE 'cf_agents_tasks%'`
       )
       .toArray()
       .map((row) => row.name);
@@ -3627,7 +3627,7 @@ export class ThinkHarnessFacetChild extends Agent<Cloudflare.Env> {
     const table = sql
       .exec<{ name: string }>(
         `SELECT name FROM sqlite_master
-         WHERE type = 'table' AND name LIKE 'cf_agents_task_runs%'`
+         WHERE type = 'table' AND name LIKE 'cf_agents_tasks%'`
       )
       .toArray()
       .map((row) => row.name)
@@ -3646,7 +3646,7 @@ export class ThinkHarnessFacetChild extends Agent<Cloudflare.Env> {
       this.lifecycle,
       this.harness,
       null,
-      table.slice("cf_agents_task_runs".length)
+      table.slice("cf_agents_tasks".length)
     );
   }
 
@@ -3743,7 +3743,7 @@ function downgradeToStore(
       status: string;
       checkpoint: string | null;
     }>(
-      `SELECT run_id, input, status, checkpoint FROM cf_agents_task_runs${tasks}
+      `SELECT run_id, input, status, checkpoint FROM cf_agents_tasks${tasks}
        WHERE definition = '__cf_think_harness_operation'
          AND status IN ('pending', 'running')
        ORDER BY seq`
@@ -3808,7 +3808,7 @@ function downgradeToStore(
       run.run_id
     );
     sql.exec(
-      `DELETE FROM cf_agents_task_runs${tasks} WHERE run_id = ?`,
+      `DELETE FROM cf_agents_tasks${tasks} WHERE run_id = ?`,
       run.run_id
     );
   }

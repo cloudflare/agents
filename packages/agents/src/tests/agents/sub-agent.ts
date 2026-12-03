@@ -120,7 +120,7 @@ export class CounterSubAgent extends Agent {
 
   checkpointRowCount(): number {
     return this.sql<{ n: number }>`
-      SELECT COUNT(*) AS n FROM cf_agents_task_runs WHERE checkpoint IS NOT NULL
+      SELECT COUNT(*) AS n FROM cf_agents_tasks WHERE checkpoint IS NOT NULL
     `[0].n;
   }
 
@@ -841,7 +841,7 @@ export class CounterSubAgent extends Agent {
   ): Promise<string> {
     this.sql`
       CREATE TRIGGER fail_run_fiber_cleanup
-      BEFORE DELETE ON cf_agents_task_runs
+      BEFORE DELETE ON cf_agents_tasks
       WHEN json_extract(OLD.input, '$.name') = 'cleanup-failure'
       BEGIN
         SELECT RAISE(FAIL, 'simulated fiber cleanup failure');

@@ -3,6 +3,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { TaskHarnessObject } from "../capabilities/tasks";
 import { migrateReleasedTaskRuns } from "../../tasks/store";
+import { FACET_FLAG_KEY } from "../../dynamic-agents/facet-flag";
 
 /**
  * An upgrade: this version starting over a database agents 0.34.0 used.
@@ -266,23 +267,31 @@ describe("Tasks upgraded from agents 0.34.0", () => {
       .toArray()
       .map((row) => row.name);
 
-  it("makes 0.34.0's runs table this version's, under its own name, with every run under this version's words", async () => {
+  const count = (state: DurableObjectState, table: string) =>
+    state.storage.sql
+      .exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`)
+      .one().n;
+
+  it("carries 0.34.0's runs into this version's table under this version's words, and leaves its table empty", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
     await runInDurableObject(
       stub,
       async (instance: TaskHarnessObject, state) => {
         seeded(state);
-        expect(columns(state, "cf_agents_task_runs")).toContain("state");
         await instance.lifecycle.start();
-        // One runs table, the release's name, this version's columns.
+        // This host is not an Agent: it may be a sub-agent, so 0.34's table
+        // is emptied, not dropped. (An Agent that is a root drops it.)
         expect(tables(state)).toEqual([
           "cf_agents_task_parts",
           "cf_agents_task_runs",
-          "cf_agents_task_steps"
+          "cf_agents_task_steps",
+          "cf_agents_tasks"
         ]);
-        const now = columns(state, "cf_agents_task_runs");
-        expect(now).not.toContain("state");
-        expect(now).toEqual(
+        expect(count(state, "cf_agents_task_runs")).toBe(0);
+        expect(count(state, "cf_agents_tasks")).toBe(4);
+        const ours = columns(state, "cf_agents_tasks");
+        expect(ours).not.toContain("state");
+        expect(ours).toEqual(
           expect.arrayContaining(["status", "lane", "seq", "checkpoint"])
         );
         expect(
@@ -297,15 +306,38 @@ describe("Tasks upgraded from agents 0.34.0", () => {
           failed: "error",
           stopped: "aborted"
         });
-        // This version's words can be written into it.
-        state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs SET status = 'skipped' WHERE run_id = 'stopped'"
-        );
-        // A later start finds nothing to do.
+        // A later start finds nothing to carry.
         await instance.tasks.onStart();
-        expect(tables(state)).toHaveLength(3);
+        expect(count(state, "cf_agents_tasks")).toBe(4);
       }
     );
+  });
+
+  it.each([
+    ["a root drops 0.34.0's table", false],
+    ["a sub-agent empties it and drops nothing", true]
+  ] as const)("in the Agent's migration, %s", async (_what, facet) => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, (_instance, state) => {
+      seeded(state);
+      const sql = state.storage.sql;
+      // The step alone, as an Agent's one migration runs it; the flag is
+      // the one a sub-agent's storage carries.
+      const kv = {
+        get: (key: string) => (facet ? key === FACET_FLAG_KEY : undefined)
+      };
+      state.storage.transactionSync(() => migrateReleasedTaskRuns({ sql, kv }));
+      expect(count(state, "cf_agents_tasks")).toBe(4);
+      if (facet) {
+        expect(columns(state, "cf_agents_task_runs")).toContain("state");
+        expect(count(state, "cf_agents_task_runs")).toBe(0);
+      } else {
+        expect(tables(state)).not.toContain("cf_agents_task_runs");
+      }
+      // Run again (a start that repeats the migration): nothing twice.
+      state.storage.transactionSync(() => migrateReleasedTaskRuns({ sql, kv }));
+      expect(count(state, "cf_agents_tasks")).toBe(4);
+    });
   });
 
   it("runs a run 0.34.0 left open exactly once, and not again at a later start", async () => {
@@ -386,14 +418,14 @@ describe("Tasks upgraded from agents 0.34.0", () => {
         attempt: 1
       });
       // The step alone, as the Agent's migration runs it.
-      migrateReleasedTaskRuns({ sql });
+      migrateReleasedTaskRuns({ sql, kv: state.storage.kv });
       const rows = Object.fromEntries(
         sql
           .exec<Record<string, string | number | null>>(
             `SELECT run_id, status, result, error_name, error_message,
                     idempotency_key, next_at, wait_reason, attempt,
                     generation, started_at, settled_at, lane, seq, notified
-             FROM cf_agents_task_runs`
+             FROM cf_agents_tasks`
           )
           .toArray()
           .map((row) => [row.run_id, row])
@@ -426,13 +458,51 @@ describe("Tasks upgraded from agents 0.34.0", () => {
       });
       // The key is still one run's: a second under it is refused.
       expect(() =>
-        insert({
-          ...base,
-          run_id: "keyed-2",
-          status: "pending",
-          idempotency_key: "k1"
-        })
+        sql.exec(
+          `INSERT INTO cf_agents_tasks
+             (run_id, definition, status, idempotency_key, created_at, updated_at)
+           VALUES ('keyed-2', 'remembering', 'pending', 'k1', 1, 2)`
+        )
       ).toThrow();
     });
+  });
+
+  it("leaves 0.34.0's table, its rows and the version key when the copy throws, names the table, and carries once when the cause is gone", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        const sql = state.storage.sql;
+        const old = release(sql);
+        old.ensureTables();
+        state.storage.kv.put("cf_agents:tasks_schema_version", 1);
+        old.insert("kept", Date.now());
+        // Something the copy cannot get past: this version's table is
+        // there already in a shape the rows do not fit.
+        sql.exec("CREATE TABLE cf_agents_tasks (run_id TEXT PRIMARY KEY)");
+        let thrown: unknown;
+        try {
+          await instance.lifecycle.start();
+        } catch (error) {
+          thrown = error;
+        }
+        // The start failed and says which table.
+        expect((thrown as { query?: string })?.query).toContain(
+          "cf_agents_tasks"
+        );
+        // Nothing of the release's was removed or changed.
+        expect(columns(state, "cf_agents_task_runs")).toContain("state");
+        expect(old.get("kept")).toBeDefined();
+        expect(state.storage.kv.get("cf_agents:tasks_schema_version")).toBe(1);
+        // The cause removed: the rows are carried at the next run, once.
+        sql.exec("DROP TABLE cf_agents_tasks");
+        const step = () =>
+          migrateReleasedTaskRuns({ sql, kv: state.storage.kv });
+        state.storage.transactionSync(step);
+        expect(count(state, "cf_agents_tasks")).toBe(1);
+        state.storage.transactionSync(step);
+        expect(count(state, "cf_agents_tasks")).toBe(1);
+      }
+    );
   });
 });

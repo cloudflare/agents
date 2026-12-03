@@ -47,7 +47,7 @@ describe("Tasks instances", () => {
     smoke
   });
 
-  it("keeps the default instance on the released table and index names", async () => {
+  it("keeps the default instance on its own table and index names", async () => {
     await withCapabilityHarness(async ({ install, storage }) => {
       const { lifecycle, capability } = install(tasks("default"));
       await lifecycle.start();
@@ -61,11 +61,11 @@ describe("Tasks instances", () => {
         .map((row) => row.name);
       expect(names).toEqual([
         "cf_agents_task_parts",
-        "cf_agents_task_runs",
-        "cf_agents_task_runs_definition",
-        "cf_agents_task_runs_idempotency_key",
-        "cf_agents_task_runs_lane",
-        "cf_agents_task_steps"
+        "cf_agents_task_steps",
+        "cf_agents_tasks",
+        "cf_agents_tasks_definition",
+        "cf_agents_tasks_idempotency_key",
+        "cf_agents_tasks_lane"
       ]);
       expect(
         storage.kv.get<Record<string, number>>("cf_agents:schema_versions")
@@ -211,7 +211,7 @@ describe("Tasks instances", () => {
       // A deploy without it: its rows stay.
       const without = install(tasks("default"));
       await without.lifecycle.start();
-      expect(count(storage, "cf_agents_task_runs__n_probe")).toBe(1);
+      expect(count(storage, "cf_agents_tasks__n_probe")).toBe(1);
       expect(await without.capability.get("kept")).toBeNull();
       // Its due wake is driven while it is missing, and kept for it.
       await without.lifecycle.alarm();
