@@ -1246,7 +1246,7 @@ describe("Think agent tools", () => {
   describe("a child's reportProgress reaches the parent's clients live (LC-11)", () => {
     for (const from of ["execute", "onChunk"] as const) {
       for (const eventDelivery of ["full", "terminal"] as const) {
-        it(`forwards its progress and milestone once each, reported from ${from === "execute" ? "a tool's execute" : "onChunk"} (eventDelivery: ${eventDelivery})`, async () => {
+        it(`forwards its milestone once and its progress at most once, reported from ${from === "execute" ? "a tool's execute" : "onChunk"} (eventDelivery: ${eventDelivery})`, async () => {
           const room = crypto.randomUUID();
           const parent = await getAgentByName(env.ThinkProgressParent, room);
           const out = await (
@@ -1260,8 +1260,14 @@ describe("Think agent tools", () => {
           expect(out.status).toBe("completed");
           const count = (type: string) =>
             out.chunkTypes.filter((chunkType) => chunkType === type).length;
-          expect(count("data-agent-progress")).toBe(1);
+          // A milestone is stored: it reaches the parent's clients once,
+          // even when the parent's tail of the run broke and it caught up
+          // from what the child stored. Progress is a passing frame, never
+          // stored: once, or not at all when the tail broke before it.
+          // (That progress is forwarded live at all is asserted in
+          // agent-tool-progress.test.ts.)
           expect(count("data-agent-milestone")).toBe(1);
+          expect(count("data-agent-progress")).toBeLessThanOrEqual(1);
           // Under terminal delivery the reply's own chunks stay back.
           if (eventDelivery === "terminal") {
             expect(count("text-delta")).toBe(0);
