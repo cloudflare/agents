@@ -1810,6 +1810,23 @@ describe("SubAgent", () => {
     ]);
   });
 
+  it("wakes its sub-agents once at the first start after a rollback", async () => {
+    const name = uniqueName();
+    const agent = await getAgentByName(env.TestSubAgentParent, name);
+    expect(await agent.subAgentPing("idle-after-rollback")).toBeTruthy();
+    // The release ran in between: this version's wakes are gone from the
+    // job table it shares, and the release's key is back.
+    await agent.removeFacetWakesAsTheReleaseDoes();
+    expect(await agent.facetWakes()).toEqual([]);
+
+    // The root starts, and nobody calls the sub-agent: the root holds a
+    // wake for it again, so it starts and picks up its own work.
+    await agent.startStepsAfterRollback();
+    expect(await agent.facetWakes()).toEqual([
+      expect.stringContaining("idle-after-rollback")
+    ]);
+  });
+
   it("moves the old root facet fiber index onto facet wakes", async () => {
     const name = uniqueName();
     const agent = await getAgentByName(env.TestSubAgentParent, name);

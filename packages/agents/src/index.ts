@@ -38,7 +38,10 @@ import {
   SUB_AGENT_OUTER_URL_HEADER,
   rejectSubAgentWebSocket
 } from "./dynamic-agents/dynamic-agents";
-import { logicalNameFromPathV2Identity } from "./dynamic-agents/identity";
+import {
+  agentPathKey,
+  logicalNameFromPathV2Identity
+} from "./dynamic-agents/identity";
 import { DynamicAgentsInternal } from "./dynamic-agents/dynamic-agents";
 import { DynamicAgents as DynamicAgentsApi } from "./dynamic-agents/api";
 import type { DynamicAgentHostPort } from "./dynamic-agents/host";
@@ -73,6 +76,7 @@ import {
   type Connection,
   type ConnectionContext,
   Lifecycle,
+  armFacetWake,
   setLifecycleEventSink,
   setLifecycleHostInvoker,
   setLifecycleRouteTransport,
@@ -901,6 +905,9 @@ export class Agent<
     });
 
     this._releaseRanSince = releaseKey || schemaVersion < TABLES_SCHEMA_VERSION;
+    // The release ran on an object this version had already run on: a
+    // rollback, then this start.
+    this._rolledForward = releaseKey && schemaVersion >= TABLES_SCHEMA_VERSION;
     this._releaseKeyLeft = releaseKey;
 
     this._schemaInitialization = {
@@ -918,6 +925,32 @@ export class Agent<
    */
   protected _releaseRanSince = false;
   private _releaseKeyLeft = false;
+  private _rolledForward = false;
+
+  /**
+   * After a rollback this version's root holds no wake for its sub-agents:
+   * the release shares the job table and removes the wake rows, which it
+   * does not know. A sub-agent has no alarm of its own, so an idle one
+   * would not start, and its due work (a declared task, a turn a reset
+   * cut) would wait until somebody called it. Each sub-agent this agent
+   * registered is woken once: it starts, and picks up its own work.
+   */
+  private async _wakeSubAgentsAfterRollback(): Promise<void> {
+    if (!this._rolledForward || this._isFacet) return;
+    for (const entry of this.dynamicAgents.list()) {
+      const path = [
+        ...this.selfPath,
+        { className: entry.className, name: entry.name }
+      ];
+      const key = agentPathKey(path);
+      if (!key) continue;
+      await armFacetWake(
+        this.lifecycle,
+        { key, data: JSON.stringify(path) },
+        Date.now()
+      );
+    }
+  }
   private _releaseCarryOpen = false;
 
   /**
@@ -1528,6 +1561,7 @@ export class Agent<
               () => _onStart(props)
             );
             // Every carrier ran, the subclass's included.
+            await this._wakeSubAgentsAfterRollback();
             this._releaseCarried();
 
             const chatRecoveryAfter = (this as { chatRecovery?: unknown })
