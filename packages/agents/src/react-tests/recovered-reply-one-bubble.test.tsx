@@ -206,15 +206,10 @@ describe("a reply recovered after a restart, on the tab that asked", () => {
       .map((m) => JSON.parse(m) as { type?: string; probeId?: string })
       .filter((m) => m.type === RESUME_REQUEST)
       .at(-1)?.probeId;
-    dispatch(h.target, { id: requestId, type: RESUMING });
-    await sleep(12);
-    dispatch(h.target, { id: requestId, type: RESUMING, probeId });
-    await sleep(15);
-    await vi.waitFor(() =>
-      expect(countType(h.sentMessages, RESUME_ACK)).toBeGreaterThan(0)
-    );
-    const before = h.renders.length;
-    // The stored transcript: the reply as far as it was stored (two words).
+    // As measured on a deployment: the offer at the connect, the stored
+    // messages, the offer again in answer to the tab's own question, the
+    // stored messages again and, in the same instant, the recovered
+    // attempt's replay.
     const stored = {
       type: CHAT_MESSAGES,
       messages: [
@@ -226,16 +221,20 @@ describe("a reply recovered after a restart, on the tab that asked", () => {
         }
       ]
     };
+    dispatch(h.target, { id: requestId, type: RESUMING });
+    await sleep(43);
+    const before = h.renders.length;
     dispatch(h.target, stored);
-    await sleep(26);
+    await sleep(57);
+    dispatch(h.target, { id: requestId, type: RESUMING, probeId });
+    dispatch(h.target, stored);
     // The recovered attempt, replayed: it continues that message, in a new
     // step, and its text part has the first attempt's id again.
     const continued = { continuation: true, messageId: "reply-1" };
     for (const [index, chunk] of [
       { type: "start" },
       { type: "start-step" },
-      { id: "t0", type: "text-start" },
-      delta("w3 ")
+      { id: "t0", type: "text-start" }
     ].entries()) {
       dispatch(
         h.target,
@@ -251,6 +250,11 @@ describe("a reply recovered after a restart, on the tab that asked", () => {
       continuation: true,
       type: CHAT_RESPONSE
     });
+    await sleep(8);
+    dispatch(
+      h.target,
+      frame(requestId, delta("w3 "), { seq: 29, ...continued })
+    );
     await sleep(25);
     // And live from there, to its end.
     dispatch(
