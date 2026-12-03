@@ -28,3 +28,4 @@ Chat recovery.
 - A `Think` turn that makes no progress for `chatRecovery.noProgressTimeoutMs` during recovery is now given up with `no_progress_timeout`, as documented.
 - A clear while a request waits to be tried again ends that request on every tab, with outcome `aborted`.
 - A message queued behind a streaming `AIChatAgent` reply is answered after a deploy or restart cuts that reply; on 0.12 it was stored and never got a reply of its own. A message queued on 0.12 at the moment the upgrade lands is still stored without a reply.
+- Think: a client tool's result that the tab sends just after its reply stalled is kept, and the recovered reply continues with it, where the call stayed open and the reply was not continued.

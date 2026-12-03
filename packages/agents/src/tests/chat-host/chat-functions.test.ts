@@ -862,39 +862,6 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
-  it("applies a tab's approval of a call of a cut-off reply once the turn has stored the reply", async () => {
-    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
-    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
-      await instance.lifecycle.start();
-      const turn = await turnWaitingOnTab(instance, true);
-      // As after a stall cut the attempt: none runs, none streams, and the
-      // reply is only the chunks the turn stored.
-      liveTurnsOf(instance.streams).delete("s1");
-      runningTurnsOf(instance.streams).delete("s1");
-      expect(
-        await answerTool(
-          instance.deps,
-          instance.lane,
-          {
-            kind: "approval",
-            toolCallId: "c1",
-            approved: true,
-            approvalId: "ap1"
-          },
-          { autoContinue: true }
-        )
-      ).toBe(true);
-      await turn.finish();
-      const session = instance.sessions.session("s1");
-      await vi.waitFor(async () =>
-        expect(JSON.stringify(await session.getMessage("a1"))).toContain(
-          "approval-responded"
-        )
-      );
-      turn.restore();
-    });
-  });
-
   /** As after a stall cut the attempt: none runs and none streams. */
   function cutOff(instance: ChatTurnHostObject): void {
     liveTurnsOf(instance.streams).delete("s1");
@@ -906,6 +873,8 @@ describe("chat functions over a minimal host", () => {
     toolCallId: "c1",
     output: { ok: true }
   } as const;
+  /** The tab asked to continue with its answer. */
+  const asked = { autoContinue: true };
 
   it("puts a tab's answer into a cut-off turn's stored chunks once: a second copy of it is not stored", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
@@ -915,11 +884,13 @@ describe("chat functions over a minimal host", () => {
       cutOff(instance);
       const cursor = async () =>
         (await instance.streams.status(chatTurnStreamId("r1")))?.cursor;
-      expect(await answerTool(instance.deps, instance.lane, answer)).toBe(true);
+      expect(
+        await answerTool(instance.deps, instance.lane, answer, asked)
+      ).toBe(true);
       expect(await cursor()).toBe(3);
-      expect(await answerTool(instance.deps, instance.lane, answer)).toBe(
-        false
-      );
+      expect(
+        await answerTool(instance.deps, instance.lane, answer, asked)
+      ).toBe(false);
       expect(await cursor()).toBe(3);
       await turn.finish();
       turn.restore();
@@ -938,7 +909,9 @@ describe("chat functions over a minimal host", () => {
         chatRequestWith("r2", "u2", "Next")
       );
       cutOff(instance);
-      expect(await answerTool(instance.deps, instance.lane, answer)).toBe(true);
+      expect(
+        await answerTool(instance.deps, instance.lane, answer, asked)
+      ).toBe(true);
       expect(
         (await instance.streams.status(chatTurnStreamId("r1")))?.cursor
       ).toBe(3);
@@ -3080,6 +3053,246 @@ describe("chat functions over a minimal host", () => {
     });
     return requestId;
   }
+
+  /**
+   * A turn whose reply asked the tab for `ask` (each id of `calls`; with
+   * `approval`, for its approval instead) and then failed transiently: it
+   * waits out its retry with no attempt running, its reply only the
+   * chunks it stored.
+   */
+  async function cutOffAskingTheTab(
+    instance: ChatTurnHostObject,
+    calls: string[] = ["c1"],
+    approval = false
+  ): Promise<string> {
+    await instance.lifecycle.start();
+    instance.reply = [
+      { type: "start", messageId: "a1" },
+      ...calls.flatMap((toolCallId): UIMessageChunk[] => [
+        {
+          type: "tool-input-available",
+          toolCallId,
+          toolName: "ask",
+          input: {}
+        },
+        ...(approval
+          ? [
+              {
+                type: "tool-approval-request",
+                approvalId: `ap-${toolCallId}`,
+                toolCallId
+              } as UIMessageChunk
+            ]
+          : [])
+      ]),
+      { type: "error", errorText: "overloaded" }
+    ];
+    const hooks = instance.host.hooks;
+    (instance.host as { hooks?: ChatHooks }).hooks = {
+      ...hooks,
+      classifyError: () => "transient"
+    };
+    await instance.sessions.session("s1").appendMessage({
+      id: "u1",
+      role: "user",
+      parts: [{ type: "text", text: "Hi" }]
+    } as never);
+    const { runId } = await instance.tasks.run(
+      instance.lane.definition,
+      {
+        trigger: "submit-message",
+        questionId: "u1",
+        // The tab declared the tool: its call waits for the tab.
+        ...(approval ? {} : { clientTools: [{ name: "ask" }] })
+      } as never,
+      { lane: instance.lane.lane, start: "now", retain: false }
+    );
+    expect(instance.tasks.peek(runId)).toMatchObject({
+      status: "pending",
+      waitReason: "retry"
+    });
+    // What the attempt that recovers it, and any continuation, streams.
+    instance.reply = [
+      { type: "text-start", id: "t9" },
+      { type: "text-delta", id: "t9", delta: "Done" },
+      { type: "text-end", id: "t9" },
+      { type: "finish" }
+    ];
+    return runId;
+  }
+
+  /** Run the attempt that recovers the cut-off turn, now. */
+  async function recover(
+    stub: DurableObjectStub<ChatTurnHostObject>,
+    requestId: string
+  ): Promise<void> {
+    await runInDurableObject(stub, async (_instance, state) => {
+      backdateTaskWake(state.storage, requestId);
+      await state.storage.setAlarm(Date.now());
+    });
+    await runDurableObjectAlarm(stub);
+  }
+
+  const stored = (instance: ChatTurnHostObject) =>
+    instance.sessions.session("s1").getMessage("a1");
+  const cursorOf = async (instance: ChatTurnHostObject, requestId: string) =>
+    (await instance.streams.status(chatTurnStreamId(requestId)))?.cursor;
+
+  it("recovers a cut-off turn with the answer its tab sent meanwhile, and goes on from it when the tab asked to continue", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    let requestId = "";
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      requestId = await cutOffAskingTheTab(instance);
+      const before = await cursorOf(instance, requestId);
+      expect(
+        await answerTool(
+          instance.deps,
+          instance.lane,
+          { kind: "result", toolCallId: "c1", output: "yes" },
+          { autoContinue: true }
+        )
+      ).toBe(true);
+      // Kept with the turn's chunks: a reset before the retry keeps it.
+      expect(await cursorOf(instance, requestId)).toBe((before ?? 0) + 1);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await stored(instance))).toContain("Done")
+      );
+      expect(await stored(instance)).toMatchObject({
+        parts: expect.arrayContaining([
+          expect.objectContaining({
+            toolCallId: "c1",
+            state: "output-available",
+            output: "yes"
+          })
+        ])
+      });
+      // The model was asked once more, with the answer.
+      expect(instance.calls).toHaveLength(2);
+    });
+  });
+
+  it("stores the answer and asks the model nothing more when the tab did not ask to continue", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    let requestId = "";
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      requestId = await cutOffAskingTheTab(instance);
+      const before = await cursorOf(instance, requestId);
+      expect(
+        await answerTool(instance.deps, instance.lane, {
+          kind: "result",
+          toolCallId: "c1",
+          output: "yes"
+        })
+      ).toBe(true);
+      // Not among the chunks: the recovery does not go on from it.
+      expect(await cursorOf(instance, requestId)).toBe(before);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await stored(instance))).toContain(
+          "output-available"
+        )
+      );
+      expect(instance.calls).toHaveLength(1);
+      expect(
+        instance.tasks.peekList({
+          definition: instance.lane.definition,
+          lane: instance.lane.lane,
+          status: ["pending", "running"],
+          results: false
+        })
+      ).toHaveLength(0);
+    });
+  });
+
+  it("keeps an answer too large for a stored chunk, and continues from it", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    let requestId = "";
+    const output = "x".repeat(1_200_000);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      requestId = await cutOffAskingTheTab(instance);
+      expect(
+        await answerTool(
+          instance.deps,
+          instance.lane,
+          { kind: "result", toolCallId: "c1", output },
+          { autoContinue: true }
+        )
+      ).toBe(true);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await stored(instance))).toContain("Done")
+      );
+      expect(await stored(instance)).toMatchObject({
+        parts: expect.arrayContaining([
+          expect.objectContaining({ toolCallId: "c1", output })
+        ])
+      });
+      expect(instance.calls).toHaveLength(2);
+    });
+  });
+
+  it("continues, as the first answer's tab asked, when the recovery stopped for another call of the batch", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    let requestId = "";
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      requestId = await cutOffAskingTheTab(instance, ["c1", "c2"]);
+      expect(
+        await answerTool(
+          instance.deps,
+          instance.lane,
+          { kind: "result", toolCallId: "c1", output: "one" },
+          { autoContinue: true }
+        )
+      ).toBe(true);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      // Recovered with the first answer, and waiting for the second.
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await stored(instance))).toContain('"one"')
+      );
+      expect(instance.calls).toHaveLength(1);
+      expect(
+        await answerTool(instance.deps, instance.lane, {
+          kind: "result",
+          toolCallId: "c2",
+          output: "two"
+        })
+      ).toBe(true);
+      await vi.waitFor(() => expect(instance.calls).toHaveLength(2));
+    });
+  });
+
+  it("applies a tab's approval of a cut-off reply's call to the reply the recovery stores", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    let requestId = "";
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      requestId = await cutOffAskingTheTab(instance, ["c1"], true);
+      expect(
+        await answerTool(instance.deps, instance.lane, {
+          kind: "approval",
+          toolCallId: "c1",
+          approved: true,
+          approvalId: "ap-c1"
+        })
+      ).toBe(true);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await stored(instance))).toContain(
+          "approval-responded"
+        )
+      );
+    });
+  });
 
   it("a tab's stop names only a chat turn: another Task run of the agent is left alone", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());

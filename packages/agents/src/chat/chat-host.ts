@@ -1215,9 +1215,10 @@ function cancelReason(reason: unknown): string {
 }
 
 /**
- * @internal Whether the stored stream of the turn `requestId` is still open
- * and holds the tool call `toolCallId` with no answer to it (`"result"`) or
- * its approval request with no decision stored (`"approval"`): the reply of
+ * @internal Says, by returning the reply's id, that the stored stream of the
+ * turn `requestId` is still open and holds the tool call `toolCallId` with
+ * no answer to it (`"result"`) or its approval request (`"approval"`): the
+ * reply of
  * a turn whose attempt was cut (a stall, a reset) exists only there until
  * an attempt rebuilds it. What a recovery declined to keep is not looked at.
  */
@@ -1226,13 +1227,18 @@ export async function storedStreamAwaits(
   requestId: string,
   toolCallId: string,
   kind: "result" | "approval"
-): Promise<boolean> {
+): Promise<{ replyId: string | undefined } | undefined> {
   const streamId = chatTurnStreamId(requestId);
   if ((await deps.streams.status(streamId))?.state !== "streaming") {
-    return false;
+    return undefined;
   }
   const discarded =
     deps.tasks.checkpointOf<number>(requestId, DISCARDED_CHECKPOINT) ?? 0;
+  // A reply the turn continues is the one its chunks go into.
+  const base = deps.tasks.checkpointOf<{ id: string }>(
+    requestId,
+    BASE_CHECKPOINT
+  );
   const chunks = (await storedChunks(deps.streams, streamId)).slice(discarded);
   const of = (chunk: UIMessageChunk) =>
     (chunk as { toolCallId?: unknown }).toolCallId === toolCallId;
@@ -1244,13 +1250,22 @@ export async function storedStreamAwaits(
         chunk.type === "tool-output-error" ||
         chunk.type === "tool-output-denied")
   );
-  if (answered) return false;
-  return chunks.some(
-    (chunk) =>
-      of(chunk) &&
-      chunk.type ===
-        (kind === "result" ? "tool-input-available" : "tool-approval-request")
-  );
+  if (answered) return undefined;
+  if (
+    !chunks.some(
+      (chunk) =>
+        of(chunk) &&
+        chunk.type ===
+          (kind === "result" ? "tool-input-available" : "tool-approval-request")
+    )
+  ) {
+    return undefined;
+  }
+  const start = chunks.find((chunk) => chunk.type === "start");
+  return {
+    replyId:
+      base?.id ?? (start as { messageId?: string } | undefined)?.messageId
+  };
 }
 
 /**

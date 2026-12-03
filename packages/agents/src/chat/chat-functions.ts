@@ -877,26 +877,38 @@ async function applyAnswer(
       console.error("[chat] could not apply a tool answer:", error);
     });
   };
-  for (const run of deps.tasks.peekList({
+  // The cut-off turn is the lane's oldest open run: the turns queued
+  // behind it have streamed nothing.
+  const [run] = deps.tasks.peekList({
     definition: lane.definition,
     lane: lane.lane,
-    status: ["running", "pending"]
-  })) {
-    if (
-      !(await storedStreamAwaits(
-        deps,
-        run.runId,
-        answer.toolCallId,
-        answer.kind
-      ))
-    ) {
-      continue;
-    }
+    status: ["running", "pending"],
+    order: "oldest",
+    limit: 1,
+    results: false
+  });
+  const held =
+    run &&
+    (await storedStreamAwaits(deps, run.runId, answer.toolCallId, answer.kind));
+  if (run && held) {
     await storeTools();
-    if (answer.kind === "result") {
-      // No attempt runs (one that does was waited for above): the answer
-      // joins the stored chunks, so the attempt that recovers the turn
-      // rebuilds the reply with it and goes on from there.
+    // Applied to the reply the recovering attempt stores, once the turn
+    // has ended: as an answer to any stored reply is, the tab's wish to
+    // continue with it.
+    const afterTheTurn = () => {
+      void deps.tasks.wait(run.runId).then(again, again);
+    };
+    if (answer.kind !== "result" || !options.autoContinue) {
+      // A decision has no chunk of its own. And a result whose tab did
+      // not ask to continue does not join the chunks: the recovery would
+      // go on from it.
+      afterTheTurn();
+      return true;
+    }
+    // The tab asked to continue: the answer joins the stored chunks, so
+    // the attempt that recovers the turn rebuilds the reply with it and
+    // goes on from there (and a reset before then keeps it).
+    try {
       await answerInStoredStream(
         deps,
         run.runId,
@@ -912,11 +924,15 @@ async function applyAnswer(
               output: answer.output
             }) as never
       );
-    } else {
-      // A decision has no chunk of its own: it is applied to the reply the
-      // recovering attempt stores, once the turn has ended.
-      void deps.tasks.wait(run.runId).then(again, again);
+    } catch {
+      // Larger than a stored chunk can be (the reply's message can hold
+      // it): applied to the stored reply instead.
+      afterTheTurn();
+      return true;
     }
+    // If the recovery stops for another call of the batch, the answer to
+    // that one continues, as this tab asked.
+    if (held.replyId !== undefined) continueWanted(deps).add(held.replyId);
     return true;
   }
   return false;
