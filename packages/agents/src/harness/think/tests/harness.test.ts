@@ -727,6 +727,7 @@ describe("ThinkHarness turns", () => {
     // Newer AI SDK 7 releases throw for it at the step's end; older ones
     // let the reply stand. It stands on both.
     const stub = fresh();
+    await stub.watchMetadataFinish();
     const answered = await stub.prompt("answer without the call");
     expect(answered.status).toBe("done");
     expect(text(answered)).toBe("a plain answer");
@@ -737,6 +738,8 @@ describe("ThinkHarness turns", () => {
     // The step's finish is the model's own, not the error the SDK calls
     // it after its refusal.
     expect(await stub.stepFinishes()).toEqual(["stop"]);
+    // The reply's metadata callback is given the same reason.
+    expect(await stub.metadataFinish()).toBe("stop");
   });
 
   it("treats a reply that began a required call's input and ended before it was whole as it does without the SDK's refusal", async () => {

@@ -48,6 +48,8 @@ const BIG_HOOK_KEY = "test:big-hook";
 const GATE_SIZE_KEY = "test:gate-size";
 const MULTIPLY_RUNS_KEY = "test:multiply:runs";
 const STEP_FINISHES_KEY = "test:step-finishes";
+const WATCH_FINISH_KEY = "test:watch-finish";
+const METADATA_FINISH_KEY = "test:metadata-finish";
 const CONTINUE_CALLS_KEY = "test:continue-calls";
 const TOOL_ATTEMPTS_KEY = "test:tool-attempts";
 const THROW_AFTER_KEY = "test:throw-after";
@@ -885,6 +887,20 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         if (functionId) {
           return {
             callSettings: { experimental_telemetry: { functionId } }
+          };
+        }
+        // Asked to: the finish reason the reply's metadata callback is given.
+        if (this.ctx.storage.kv.get<boolean>(WATCH_FINISH_KEY)) {
+          return {
+            messageMetadata: ({ part }) => {
+              if (part.type === "finish") {
+                this.ctx.storage.kv.put(
+                  METADATA_FINISH_KEY,
+                  (part as { finishReason?: string }).finishReason ?? null
+                );
+              }
+              return undefined;
+            }
           };
         }
         const system = this.ctx.storage.kv.get<string>(SYSTEM_KEY);
@@ -2581,6 +2597,15 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   /** Make `afterToolCall` throw for `toolName`. */
   throwAfterToolCall(toolName: string): void {
     this.ctx.storage.kv.put(THROW_AFTER_KEY, toolName);
+  }
+
+  /** Record the finish reason the reply's metadata callback is given. */
+  watchMetadataFinish(): void {
+    this.ctx.storage.kv.put(WATCH_FINISH_KEY, true);
+  }
+
+  metadataFinish(): unknown {
+    return this.ctx.storage.kv.get(METADATA_FINISH_KEY) ?? null;
   }
 
   /** The finish reason each model step ended with, oldest first. */

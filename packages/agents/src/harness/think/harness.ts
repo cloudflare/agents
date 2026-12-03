@@ -744,6 +744,24 @@ function keptWithoutRequiredCall(
   );
 }
 
+/**
+ * The model's own finish reason, which the AI SDK's refusal of a reply
+ * that made no required tool call carries. `undefined` for any other error.
+ */
+function refusedFinish(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const { name, toolChoice, finishReason } = error as {
+    name?: unknown;
+    toolChoice?: { type?: unknown };
+    finishReason?: unknown;
+  };
+  return name === "AI_ToolChoiceViolationError" &&
+    (toolChoice?.type === "required" || toolChoice?.type === "tool") &&
+    typeof finishReason === "string"
+    ? finishReason
+    : undefined;
+}
+
 /** An operation's run id: unique per session and operation id. */
 function runIdOf(session: ThinkSessionId, operationId: string): string {
   return JSON.stringify([session, operationId]);
@@ -4329,10 +4347,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 // After its refusal the SDK calls the step's finish an
                 // error; a kept reply's finish is the model's own.
                 const refused = keptWithoutRequiredCall(model.error(), chunks)
-                  ? (model.error() as { finishReason?: unknown }).finishReason
+                  ? refusedFinish(model.error())
                   : undefined;
                 finish =
-                  typeof refused === "string"
+                  refused !== undefined
                     ? ({ ...chunk, finishReason: refused } as typeof chunk)
                     : chunk;
                 continue;
@@ -5139,7 +5157,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // The start that went out ahead carried it: not asked twice.
         part.type === "start" && startSent?.()
           ? undefined
-          : this.#replyMetadata(turn, existing, part, config.messageMetadata)
+          : this.#replyMetadata(
+              turn,
+              existing,
+              // After its refusal of a reply that made no required call
+              // the SDK calls the finish an error: a kept reply's finish
+              // carries the model's own reason here too.
+              part.type === "finish" && refusedFinish(modelError) !== undefined
+                ? ({
+                    ...part,
+                    finishReason: refusedFinish(modelError)
+                  } as typeof part)
+                : part,
+              config.messageMetadata
+            )
     });
     return {
       hideReasoning: config.sendReasoning === false,
