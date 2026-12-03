@@ -16,6 +16,7 @@ type Agent = {
   clearForTest(): Promise<void>;
   resetIsolateForTest(): Promise<void>;
   compactForTest(): Promise<unknown>;
+  regenerateForTest(nth?: number): Promise<void>;
 };
 
 const agentNamed = async (name: string) =>
@@ -84,5 +85,23 @@ describe("Think: the model is sent what the transcript stores", () => {
     await agent.compactForTest();
     expect(await agent.askAndWaitForTest("four")).toBe("completed");
     await sentWhatIsStored(agent);
+  });
+
+  it("for a regenerate of an earlier question, and for the turns after it on the new branch", async () => {
+    const agent = await agentNamed(`held-regen-${crypto.randomUUID()}`);
+    for (const text of ["one", "two", "three"]) {
+      expect(await agent.askAndWaitForTest(text)).toBe("completed");
+    }
+    // The first question again: the model is sent that question alone,
+    // and the chat goes on from its new reply.
+    await agent.regenerateForTest(0);
+    expect(await sentWhatIsStored(agent)).toEqual(["user: one"]);
+    expect(await agent.transcriptForTest()).toHaveLength(2);
+    // A turn while that branch is the latest: what is stored on it.
+    expect(await agent.askAndWaitForTest("four")).toBe("completed");
+    expect(await sentWhatIsStored(agent)).toHaveLength(3);
+    // And the last question again, on that branch.
+    await agent.regenerateForTest();
+    expect(await sentWhatIsStored(agent)).toHaveLength(3);
   });
 });
