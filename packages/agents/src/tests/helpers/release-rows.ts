@@ -196,18 +196,22 @@ const same = (a: unknown, b: unknown) =>
  * no longer holds with the same values, one line a row, in a fixed order.
  * Only the release's columns are compared: a column this version adds is
  * not a difference. `except` names columns a unit is allowed to rewrite
- * (`"table.column"`); say why at the call.
+ * (`"table.column"`); say why at the call. `readFrom` says which tables the
+ * class under test reads (the default ones and its own instance's): a row
+ * held only in another instance's table is stored but never read, and
+ * counts as gone. Without it every instance counts.
  */
 export function releaseRowsNotKept(
   dump: ReleaseDump,
   rows: Record<string, Row[]>,
-  except: readonly string[] = []
+  except: readonly string[] = [],
+  readFrom: (table: string) => boolean = () => true
 ): string[] {
   const lines: string[] = [];
   for (const table of [...SESSIONS_TABLES, ...STREAMS_TABLES]) {
     const released = (dump.tables[table]?.rows ?? []) as Row[];
     const candidates = Object.entries(rows)
-      .filter(([name]) => familyOf(name) === table)
+      .filter(([name]) => familyOf(name) === table && readFrom(name))
       .flatMap(([, held]) => held);
     for (const row of released) {
       const key = KEYS[table];
