@@ -40,6 +40,17 @@ describe("codemode as an extension", () => {
     expect(reply).toContain("Calls: tools.multiply");
   });
 
+  it("gives a script the whole result of a tool that returns more than a step holds", async () => {
+    const stub = fresh();
+    const reply =
+      text(
+        await stub.prompt(
+          "async () => (await tools.big({ size: 1500000 })).length"
+        )
+      ) ?? "";
+    expect(reply).toContain("Result: 1500000");
+  });
+
   it("runs a script in the sandbox object the same way", async () => {
     const stub = fresh();
     await stub.useSandbox();
@@ -169,6 +180,23 @@ describe("codemode as an extension", () => {
     expect(reply).toContain('Result: [1,"ran"]');
     // count was answered from what the parked call kept.
     expect(await stub.counted()).toBe(1);
+  });
+
+  it("keeps a large result a script got before it parked for an approval, and gives it on the run that follows", async () => {
+    const stub = fresh();
+    await stub.prompt(
+      "async () => { const big = await tools.big({ size: 1500000 }); return [big.length, await tools.dangerous({})]; }"
+    );
+    const [part] = await stub.lastParts();
+    expect(part).toMatch(/^tool-code approval-requested approval:/);
+
+    const receipt = await stub.answer({
+      type: "approval",
+      approvalId: part?.split(" ")[2] ?? "",
+      approved: true
+    });
+    const reply = text(await stub.wait(receipt.operationId)) ?? "";
+    expect(reply).toContain('Result: [1500000,"ran"]');
   });
 
   it("runs a script a reset cut short again, answering the calls it made from their steps", async () => {
