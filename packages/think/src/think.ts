@@ -2310,18 +2310,34 @@ export class Think<
         "The request context an earlier version stored was not carried " +
           "forward on this wake; the next successful wake will carry it."
       );
+      // A reply the release was in the middle of comes first: it holds
+      // the lane, and the submissions queued behind it follow it, as they
+      // did on the release. A running submission's own turn is carried
+      // with its submission.
+      let withSubmissions = false;
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        async () => {
+          withSubmissions = await this.#carryReleasedChatTurns("unowned");
+        },
+        "Chat turns an earlier version was running were not carried " +
+          "forward on this wake; the next successful wake will carry them."
+      );
       await this.#bestEffortStartStep(
         "durable-work-recovery",
         () => this.#carryReleasedSubmissions(),
         "Submissions an earlier version stored were not carried forward on " +
           "this wake; the next successful wake will carry them."
       );
-      await this.#bestEffortStartStep(
-        "durable-work-recovery",
-        () => this.#carryReleasedChatTurns(),
-        "Chat turns an earlier version was running were not carried " +
-          "forward on this wake; the next successful wake will carry them."
-      );
+      if (withSubmissions) {
+        // A turn whose submission was not moved is carried on its own.
+        await this.#bestEffortStartStep(
+          "durable-work-recovery",
+          () => this.#carryReleasedChatTurns("all"),
+          "Chat turns an earlier version was running were not carried " +
+            "forward on this wake; the next successful wake will carry them."
+        );
+      }
       await this.#bestEffortStartStep(
         "durable-work-recovery",
         () => this.#fireReleasedOwedHooks(),
@@ -2378,9 +2394,29 @@ export class Think<
    * asked, with the stash, and the question is answered. The release's run
    * and stash go.
    */
-  async #carryReleasedChatTurns(): Promise<void> {
-    for (const run of this.#releasedChatTurns()) {
+  /**
+   * @param which - "unowned": every turn but a running submission's (that
+   * one is carried with its submission). "all": what is left.
+   * @returns Whether a turn was left for its submission.
+   */
+  async #carryReleasedChatTurns(which: "unowned" | "all"): Promise<boolean> {
+    const runs = this.#releasedChatTurns();
+    if (runs.length === 0) return false;
+    const owned = new Set<string>();
+    if (which === "unowned") {
+      for (const row of this.#releasedSubmissionRows() ?? []) {
+        if (row.status === "running" && row.request_id !== null) {
+          owned.add(row.request_id);
+        }
+      }
+    }
+    let left = false;
+    for (const run of runs) {
       const requestId = this.#releasedRequestOf(run);
+      if (requestId !== undefined && owned.has(requestId)) {
+        left = true;
+        continue;
+      }
       if (requestId !== undefined) {
         await this.#importReleasedTurn(requestId, {
           persisted: await this.ctx.storage.get(
@@ -2393,6 +2429,7 @@ export class Think<
       }
       await this.#dropReleasedChatTurn(run);
     }
+    return left;
   }
 
   /**

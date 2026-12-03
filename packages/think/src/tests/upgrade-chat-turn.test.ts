@@ -178,6 +178,47 @@ describe.each(places)(
   }
 );
 
+describe("Think upgraded over a reply a release was streaming with submissions queued behind it (U29-1)", () => {
+  it("continues the cut reply first, then runs the submissions in their order", async () => {
+    const name = `cut-first-${crypto.randomUUID()}`;
+    const agent = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeChatTurnAgent,
+        name
+      )) as unknown as Upgraded & {
+        leaveReleasedStreamingTurnWithQueuedSubmissionsForTest(
+          streamed: string
+        ): Promise<void>;
+      };
+    const streamed = `the release said ${crypto.randomUUID()}; `;
+    await (
+      await agent()
+    )
+      .leaveReleasedStreamingTurnWithQueuedSubmissionsForTest(streamed)
+      .catch(() => {});
+
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).transcriptForTest()).toEqual([
+          "user: asked before the upgrade",
+          `assistant: ${streamed}answered after the upgrade`,
+          "user: submitted 1",
+          "assistant: answered after the upgrade",
+          "user: submitted 2",
+          "assistant: answered after the upgrade"
+        ]);
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    // The cut request's hook is the first, for the reply it continued.
+    expect((await (await agent()).responsesForTest())[0]).toMatchObject({
+      requestId: "req-open",
+      messageId: "a-partial",
+      continuation: true
+    });
+  }, 25_000);
+});
+
 describe("Think upgraded over a chat turn a release left running with questions queued behind it (F33)", () => {
   it("answers the latest question: the release's queue was in memory and is gone", async () => {
     const name = `chat-turn-queue-${crypto.randomUUID()}`;

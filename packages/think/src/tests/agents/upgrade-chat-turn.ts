@@ -190,6 +190,68 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     return this.leaveReleasedChatTurnForTest(as);
   }
 
+  /**
+   * A reply the release was streaming to a tab, with two submissions
+   * queued behind it as think@0.24.0 kept them: pending rows in
+   * `cf_think_submissions` (their messages not stored yet) and the queue
+   * item it ran each from. Then the isolate ends.
+   */
+  async leaveReleasedStreamingTurnWithQueuedSubmissionsForTest(
+    streamed: string
+  ): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_think_submissions (
+        submission_id TEXT PRIMARY KEY,
+        idempotency_key TEXT UNIQUE,
+        request_id TEXT,
+        stream_id TEXT,
+        status TEXT NOT NULL,
+        messages_json TEXT NOT NULL,
+        metadata_json TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        messages_applied_at INTEGER,
+        started_at INTEGER,
+        completed_at INTEGER,
+        result_status TEXT,
+        output_json TEXT,
+        message_id TEXT
+      )`);
+    sql.exec(`
+      CREATE INDEX IF NOT EXISTS cf_think_submissions_status_created_idx
+      ON cf_think_submissions (status, created_at, submission_id)`);
+    // The release's method stands in for the seed only: the restart drops
+    // it, as the upgrade does.
+    Object.defineProperty(this, "_cfRunSubmission", {
+      value: () => {},
+      configurable: true
+    });
+    const now = Date.now();
+    for (const n of [1, 2]) {
+      sql.exec(
+        `INSERT INTO cf_think_submissions (
+           submission_id, status, messages_json, created_at
+         ) VALUES (?, 'pending', ?, ?)`,
+        `s-queued-${n}`,
+        JSON.stringify([
+          {
+            id: `u-submitted-${n}`,
+            role: "user",
+            parts: [{ type: "text", text: `submitted ${n}` }]
+          }
+        ]),
+        now - 1_000 + n
+      );
+      await this.queue(
+        "_cfRunSubmission" as keyof this,
+        { submissionId: `s-queued-${n}` },
+        { id: `submission:s-queued-${n}` }
+      );
+    }
+    return this.leaveReleasedStreamingTurnForTest("task", streamed);
+  }
+
   async repliesForTest(): Promise<{ id: string; text: string }[]> {
     return ((await this.session.getHistory()) as UIMessage[])
       .filter((message) => message.role === "assistant")
