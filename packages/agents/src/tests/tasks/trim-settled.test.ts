@@ -73,6 +73,77 @@ describe("Tasks trimSettled", () => {
     );
   });
 
+  it("works through a long lane a batch at a time, without reading inputs", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        const left = await seeded(instance, state.storage.sql, 266);
+        // 250 runs stand behind the window: 100 a call.
+        expect(instance.tasks.trimSettled("run-266", { keep: 16 })).toEqual({
+          deleted: 100,
+          read: 100
+        });
+        expect(left()).toHaveLength(166);
+        expect(instance.tasks.trimSettled("run-266", { keep: 16 })).toEqual({
+          deleted: 100,
+          read: 100
+        });
+        expect(instance.tasks.trimSettled("run-266", { keep: 16 })).toEqual({
+          deleted: 50,
+          read: 50
+        });
+        expect(instance.tasks.trimSettled("run-266", { keep: 16 })).toEqual({
+          deleted: 0,
+          read: 0
+        });
+        expect(left().map((run) => run.run_id)).toEqual(
+          Array.from({ length: 16 }, (_, i) => `run-${251 + i}`)
+        );
+      }
+    );
+  });
+
+  it("trims a lane again after it was emptied and numbers its places from one", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        const sql = state.storage.sql;
+        const left = await seeded(instance, sql, 40);
+        expect(instance.tasks.trimSettled("run-40", { keep: 16 }).deleted).toBe(
+          24
+        );
+        // A cleared chat: every run of the lane goes, and the next ones
+        // take the places from one.
+        for (const run of left()) instance.tasks.deleteRun(run.run_id);
+        expect(left()).toHaveLength(0);
+        const now = Date.now();
+        for (let place = 1; place <= 30; place++) {
+          await instance.tasks.importRun({
+            runId: `again-${place}`,
+            definition: "__cf_test_trim" as unknown as "pipeline",
+            status: "completed",
+            attempt: 1,
+            lane: LANE,
+            createdAt: now + place,
+            settledAt: now + place
+          });
+          sql.exec(
+            "UPDATE cf_agents_task_runs SET seq = ? WHERE run_id = ?",
+            place,
+            `again-${place}`
+          );
+        }
+        expect(instance.tasks.trimSettled("again-30", { keep: 16 })).toEqual({
+          deleted: 14,
+          read: 14
+        });
+        expect(left()).toHaveLength(16);
+      }
+    );
+  });
+
   it("reads a spared run once, not again at every later trim", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
     await runInDurableObject(
