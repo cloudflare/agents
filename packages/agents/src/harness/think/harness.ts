@@ -3961,10 +3961,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const messageId = continuing?.id ?? crypto.randomUUID();
     // A call a person refused is traced as a wrapped call traces it: the
     // tool's span with the refusal under it, in the turn that learns of it.
-    // Only in the turn an answer started: a refusal an earlier turn
-    // learned of is not traced again when the reply is continued later.
-    const answered = turn.placed.trigger === "tool-answer";
-    for (const part of answered && continuing ? lastStep(continuing) : []) {
+    // Only a refusal in the reply's last step: the model has not answered
+    // it yet, whichever turn this is (the one its answer started, or a
+    // later one when the answer was saved without a turn). Once the model
+    // replied the refusal is in an earlier step and is not traced again.
+    for (const part of continuing ? lastStep(continuing) : []) {
       if (
         isToolCallPart(part) &&
         ((part.state === "approval-responded" && !part.approval.approved) ||

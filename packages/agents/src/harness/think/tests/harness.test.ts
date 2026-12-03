@@ -3239,6 +3239,31 @@ describe("ThinkHarness: tracing", () => {
     expect(refusals).toHaveLength(1);
   });
 
+  it("traces a refusal saved without a turn in the turn that continues it", async () => {
+    const stub = fresh();
+    await stub.prompt("approve");
+    const [call] = await stub.lastToolCalls();
+    const refusals = async () =>
+      (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+        (span) =>
+          span.attributes["cloudflare.agents.tool.approval.state"] === "denied"
+      ).length;
+    // The answer is stored and no turn runs.
+    const saved = await stub.answerAsClient(
+      { type: "approval", approvalId: call?.approvalId ?? "", approved: false },
+      false
+    );
+    await stub.wait(saved.operationId);
+    expect(await refusals()).toBe(0);
+    // The turn that tells the model of it.
+    const told = await stub.continueLast();
+    await stub.wait(told.operationId);
+    expect(await refusals()).toBe(1);
+    const later = await stub.continueLast();
+    await stub.wait(later.operationId);
+    expect(await refusals()).toBe(1);
+  });
+
   it("traces the approval of a call a hook then answers for", async () => {
     const stub = fresh();
     await stub.prompt("approve");
