@@ -238,6 +238,56 @@ describe("agent-tool runs from a released version", () => {
   });
 });
 
+describe("agent-tool runs from a released version, and a rollback", () => {
+  it("keeps the release's rows, and writes into a row how its run ended here", async () => {
+    const agent = await getAgentByName(
+      env.TestAgentToolReplayAgent,
+      `rollback-rows-${crypto.randomUUID()}`
+    );
+    await agent.carryForwardSettledReleasedRowsForTest();
+
+    // What the release reads after a rollback. The runs it had settled are
+    // as it left them; the one it had given up on, which was re-attached
+    // and finished here, reads as finished, so the release does not follow
+    // it again.
+    expect(await agent.releasedRowsForTest()).toMatchObject({
+      "released-completed": { status: "completed", summary: "done" },
+      "released-error": { status: "error" },
+      "released-interrupted": {
+        status: "completed",
+        summary: "finished later"
+      }
+    });
+  });
+
+  it("carries nothing twice when the carry runs again over the rows it kept", async () => {
+    const agent = await getAgentByName(
+      env.TestAgentToolReplayAgent,
+      `rollback-again-${crypto.randomUUID()}`
+    );
+    await agent.carryForwardSettledReleasedRowsForTest();
+
+    // Four rows, four runs: one `started` each in a replay.
+    expect(await agent.carryForwardAgainForTest()).toBe(4);
+    expect(await agent.carryForwardAgainForTest()).toBe(4);
+  });
+
+  it("clears a carried run in the release's table too", async () => {
+    const agent = await getAgentByName(
+      env.TestAgentToolReplayAgent,
+      `rollback-clear-${crypto.randomUUID()}`
+    );
+    await agent.carryForwardSettledReleasedRowsForTest();
+
+    await agent.clearAgentToolRuns();
+
+    // Cleared here, a run is not listed again by the release, and the next
+    // carry has nothing to bring back.
+    expect(await agent.releasedRowsForTest()).toEqual({});
+    expect(await agent.carryForwardAgainForTest()).toBe(0);
+  });
+});
+
 describe("agent-tool results the run's record cannot hold", () => {
   it("hands a result too large for the record to the caller, and reads it back from the child on a re-issue", async () => {
     const agent = await getAgentByName(

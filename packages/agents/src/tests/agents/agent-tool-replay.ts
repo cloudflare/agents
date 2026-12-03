@@ -766,6 +766,50 @@ export class TestAgentToolReplayAgent extends Agent {
   }
 
   /** Whether the released `cf_agent_tool_runs` table still exists. */
+  /**
+   * The release's own table, as it would read it after a rollback: each
+   * run's row, with whether its delivery is recorded.
+   */
+  releasedRowsForTest(): Record<
+    string,
+    { status: string; summary: string | null; delivered: boolean }
+  > {
+    const rows = this.ctx.storage.sql
+      .exec(
+        `SELECT run_id, status, summary, finish_delivered_at,
+                give_up_delivered_at
+         FROM cf_agent_tool_runs ORDER BY started_at ASC`
+      )
+      .toArray() as Array<{
+      run_id: string;
+      status: string;
+      summary: string | null;
+      finish_delivered_at: number | null;
+      give_up_delivered_at: number | null;
+    }>;
+    return Object.fromEntries(
+      rows.map((row) => [
+        row.run_id,
+        {
+          status: row.status,
+          summary: row.summary,
+          delivered:
+            row.finish_delivered_at !== null ||
+            row.give_up_delivered_at !== null
+        }
+      ])
+    );
+  }
+
+  /** Run the carry of the release's rows again, as a later start does. */
+  async carryForwardAgainForTest(): Promise<number> {
+    await this._agentTool._carryForwardAgentToolRuns();
+    const started = (await this._captureReplayForTest()).filter(
+      (frame) => frame.event.kind === "started"
+    );
+    return started.length;
+  }
+
   releasedTableLeftForTest(): boolean {
     return (
       this.sql<{ n: number }>`
