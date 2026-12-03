@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { getAgentByName } from "agents";
 import type { AgentToolEventMessage } from "agents";
 import {
@@ -95,6 +95,47 @@ describe("Think — a tab that watched a child's run and then reconnects", () =>
     ).toBe(fresh);
     expect(runText(reduceClient([...live, ...replay]), runId)).toBe(fresh);
   });
+});
+
+describe("Think — a tab that watched a DETACHED child's run and then reconnects", () => {
+  it.each([undefined, "tailed", "early"] as const)(
+    "shows the child's text once, numbered alike live and in a replay (progress before the reply: %s)",
+    async (progressFirst) => {
+      const parent = await getAgentByName(
+        env.ThinkProgressParent,
+        crypto.randomUUID()
+      );
+      const runId = crypto.randomUUID();
+      await parent.startDetachedChildForTest(runId, progressFirst);
+      // The run goes on after the call returned: wait for its end.
+      const { live, replay } = await vi.waitFor(
+        async () => {
+          const frames = await parent.liveAndReplayForTest();
+          expect(
+            frames.replay.some((frame) => frame.event.kind === "finished")
+          ).toBe(true);
+          return frames;
+        },
+        { timeout: 20_000, interval: 50 }
+      );
+
+      const positions = (frames: AgentToolEventMessage[]) =>
+        frames.flatMap((frame) =>
+          frame.event.kind === "chunk" &&
+          (JSON.parse(frame.event.body) as { type: string }).type ===
+            "text-delta"
+            ? [frame.sequence]
+            : []
+        );
+      const fresh = runText(reduceClient(replay), runId);
+      expect(fresh).not.toBe("");
+      // The detached follow numbers a stored chunk by its place, as a
+      // replay does: a tab drops what it already has by that number.
+      expect(positions(live)).toEqual(positions(replay));
+      expect(runText(reduceClient([...live, ...replay]), runId)).toBe(fresh);
+    },
+    30_000
+  );
 });
 
 describe("Think — a tab that reconnects when a child's first frame was a progress frame", () => {
