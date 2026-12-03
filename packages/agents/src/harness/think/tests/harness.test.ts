@@ -4054,6 +4054,28 @@ describe("ThinkHarness: continuing the last reply", () => {
 });
 
 describe("ThinkHarness: a run the shared chat dispatch submitted", () => {
+  it("answers an earlier question again from the host's list only when the host says the list is the whole stored path", async () => {
+    // A host that does not say so (AIChatAgent, whose list may be a
+    // window): the stored path to that question is read.
+    const windowed = fresh();
+    for (const text of ["one", "two", "three"]) await windowed.prompt(text);
+    expect(await windowed.regenerateFirstCountingWalks(false)).toBeGreaterThan(
+      0
+    );
+    expect(await windowed.messages()).toEqual([
+      "user: one",
+      "assistant: echo: one"
+    ]);
+    // A host that does: nothing is read, and the answer is the same.
+    const whole = fresh();
+    for (const text of ["one", "two", "three"]) await whole.prompt(text);
+    expect(await whole.regenerateFirstCountingWalks(true)).toBe(0);
+    expect(await whole.messages()).toEqual([
+      "user: one",
+      "assistant: echo: one"
+    ]);
+  });
+
   it("reads no more messages by id for a turn however long the list its tab sends, on a host that keeps the chat in memory", async () => {
     const stub = fresh();
     await stub.prompt("one");
