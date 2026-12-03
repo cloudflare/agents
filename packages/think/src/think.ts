@@ -197,6 +197,7 @@ import {
   parkDecision,
   pendingDecisions,
   migrateLegacyActionRecords,
+  releasedActionRows,
   registerDecisionTask,
   registerEffectTask,
   stableStringify,
@@ -1291,7 +1292,7 @@ export class Think<
   /** The latest turn's reply attachments, as in 0.24. */
   readonly #replyAttachments = new ReplyAttachments();
   /** The action ledger's coalescing, as in 0.24. */
-  readonly #effects = createEffectState();
+  readonly #effects = createEffectState(releasedActionRows(this.ctx.storage));
   /** Each approval-gated action's summary, permissions and risk. */
   readonly #actionMetadata = new Map<string, CompiledActionMetadata>();
   /**
@@ -3337,13 +3338,17 @@ export class Think<
   async #sweepActionLedger(): Promise<void> {
     const now = Date.now();
     const retention = this.actionLedgerRetention;
-    const swept = await sweepEffects(this.tasks, {
-      settledBefore:
-        retention.settledMs === false ? null : now - retention.settledMs,
-      pendingBefore:
-        retention.pendingMs === false ? null : now - retention.pendingMs,
-      limit: Math.max(0, Math.floor(retention.maxSweepRows))
-    });
+    const swept = await sweepEffects(
+      this.tasks,
+      {
+        settledBefore:
+          retention.settledMs === false ? null : now - retention.settledMs,
+        pendingBefore:
+          retention.pendingMs === false ? null : now - retention.pendingMs,
+        limit: Math.max(0, Math.floor(retention.maxSweepRows))
+      },
+      this.#effects.released
+    );
     (
       this._emit as unknown as (
         type: string,
@@ -3352,7 +3357,14 @@ export class Think<
     ).call(this, "action:ledger:swept", { ...swept });
     const ttl = this.actionPendingApprovalTtlMs;
     const decisions =
-      ttl === false ? 0 : await sweepDecisions(this.tasks, now - ttl, 500);
+      ttl === false
+        ? 0
+        : await sweepDecisions(
+            this.tasks,
+            now - ttl,
+            500,
+            this.#effects.released
+          );
     if (decisions > 0) {
       (
         this._emit as unknown as (
@@ -4092,6 +4104,9 @@ export class Think<
     const toolCallId = this.tasks.inputOf<{ toolCallId?: string }>(
       runId
     )?.toolCallId;
+    // Decided in 0.24.0's own row too, in the same write: after a rollback
+    // it does not offer the approval again.
+    this.#effects.released?.approvalDecided(executionId);
     await this.tasks.settle(runId, {
       approved,
       ...(reason !== undefined && { reason }),
