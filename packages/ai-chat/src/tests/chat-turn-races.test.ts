@@ -749,6 +749,63 @@ describe("chat turn races", () => {
     30_000
   );
 
+  it.each(["root", "sub-agent"] as const)(
+    "a tab that comes back after a reset and stops its request at once is told one end, whichever of the stop and the recovery is first (%s)",
+    async (where) => {
+      const parent = crypto.randomUUID();
+      const room =
+        where === "root"
+          ? parent
+          : `${parent}/sub/slow-stream-agent/${crypto.randomUUID()}`;
+      const asker = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+      const asked = record(asker.ws);
+      sendChatRequest(asker.ws, "req-cold-stop", [user1], {
+        format: "plaintext",
+        chunkCount: 50,
+        chunkDelayMs: 30
+      });
+      await waitUntil(() =>
+        responses(asked, "req-cold-stop").some((m) => m.body)
+      );
+      const root = await getAgentByName(env.SlowStreamAgent, parent);
+      await root.resetIsolateForTest().catch(() => {});
+
+      // The tab is back: it asks what streams (naming no request) and stops
+      // the request it still shows, at once. The stop may reach the agent
+      // before the cut turn's recovery has begun, while it runs, or after
+      // the recovered reply has ended: the request ends on this tab, once.
+      const back = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+      const seen = record(back.ws);
+      send(back.ws, { type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST });
+      send(back.ws, {
+        type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+        id: "req-cold-stop"
+      });
+      const ends = () =>
+        responses(seen, "req-cold-stop").filter(
+          (m) => m.done && m.outcome !== "recovering"
+        );
+      await waitUntil(() => ends().length > 0, 15_000);
+      // A barrier: the agent has answered a frame sent after that end, so
+      // a second end sent with or after the first has arrived too.
+      const answers = () =>
+        seen.filter(
+          (m) =>
+            m.type === MessageType.CF_AGENT_STREAM_RESUME_NONE ||
+            m.type === MessageType.CF_AGENT_STREAM_RESUMING
+        ).length;
+      const before = answers();
+      send(back.ws, {
+        type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST,
+        requestIds: ["req-cold-stop"]
+      });
+      await waitUntil(() => answers() > before, 15_000);
+      expect(ends()).toHaveLength(1);
+      back.ws.close(1000);
+    },
+    40_000
+  );
+
   it("a request from a tab a chunk behind does not shorten the stored reply", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
