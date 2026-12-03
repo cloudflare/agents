@@ -76,6 +76,13 @@ describe("a parked approval think@0.24.0 left, after the upgrade", () => {
     expect(await releasedApprovals(name)).toBeNull();
   });
 
+  it("is waiting when the app's own onStart runs", async () => {
+    const name = `up-pause-onstart-${crypto.randomUUID()}`;
+    const agent = await carriedApproval(name, "actpause_onstart");
+
+    expect(await agent.pendingAtStartForTest()).toEqual(["actpause_onstart"]);
+  });
+
   it("runs its action once when it is approved here", async () => {
     const name = `up-pause-approved-${crypto.randomUUID()}`;
     const agent = await carriedApproval(name, "actpause_approved");

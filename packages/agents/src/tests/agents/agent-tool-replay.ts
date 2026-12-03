@@ -1331,6 +1331,40 @@ export class TestAgentToolReplayAgent extends Agent {
   }
 
   /**
+   * A released detached row whose finish was delivered, with an output too
+   * large for a Task value: what its run is here, and how much of the
+   * output it kept.
+   */
+  async carryOversizedDeliveredDetachedRowForTest(): Promise<{
+    status: string | null;
+    keptBytes: number;
+    tableLeft: boolean;
+  }> {
+    const output = { blob: "z".repeat(1_200_000) };
+    const runId = "released-big-delivered";
+    const now = Date.now();
+    ensureReleasedAgentToolTable(this.ctx.storage.sql);
+    this.sql`
+      INSERT INTO cf_agent_tool_runs (
+        run_id, agent_type, status, summary, output_json, display_order,
+        started_at, completed_at, detached, detached_on_finish,
+        detached_max_budget_at, finish_delivered_at
+      ) VALUES (
+        ${runId}, 'TestAgentToolStubChild', 'completed', 'big',
+        ${JSON.stringify(output)}, 0, ${now}, ${now}, 1, 'onDetachedDone',
+        ${now + 3_600_000}, ${now}
+      )
+    `;
+    await migrateReleasedAgentToolRunsForTest(this);
+    const kept = this.tasks.inputOf<{ output?: unknown }>(runId);
+    return {
+      status: this.tasks.peek(runId)?.status ?? null,
+      keptBytes: JSON.stringify(kept?.output ?? "").length,
+      tableLeft: this.releasedTableLeftForTest()
+    };
+  }
+
+  /**
    * A released completed row whose output is too large for a Task value,
    * then an open row after it. The large row stays on the table, its only
    * copy; the open one is carried. A re-issue returns the large output from

@@ -43,7 +43,6 @@ describe("AIChatAgent upgraded over a release's storage", () => {
 
     // The work list. A migration unit deletes the lines it makes true.
     expect(shapeDifferences(migrated, bornHere)).toEqual([
-      "table cf_agent_tool_runs: only in the upgraded object",
       "table cf_agents_chat_progress: only in the upgraded object",
       "table cf_agents_facet_runs: only in the upgraded object",
       "table cf_agents_fibers: only in the upgraded object",

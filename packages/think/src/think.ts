@@ -2395,19 +2395,19 @@ export class Think<
         "Agent-tool runs an earlier version stored were not carried forward " +
           "on this wake; the next successful wake will carry them."
       );
-      await onStart(props);
-      await this.#runOwedHooksAfterStart();
-      // Best-effort, as in 0.24: a getScheduledTasks() that throws must
-      // not stop the agent from starting.
       // The approvals 0.24 had parked came over in the migration as
-      // decisions due at once: each parks now, so it is offered and can
-      // be decided from this start on.
+      // decisions due at once: each parks now, before `onStart`, so the
+      // app's own start sees them as 0.24's did.
       await this.#bestEffortStartStep(
         "durable-work-recovery",
         async () =>
           this._releaseRanSince && (await this.tasks.runDue(DECISION_TASK)),
         "Approvals an earlier version parked were not parked again."
       );
+      await onStart(props);
+      await this.#runOwedHooksAfterStart();
+      // Best-effort, as in 0.24: a getScheduledTasks() that throws must
+      // not stop the agent from starting.
       // As 0.24 did at the next interaction: the durable pauses a release
       // had resolved but not yet written into the transcript.
       await this.#bestEffortStartStep(

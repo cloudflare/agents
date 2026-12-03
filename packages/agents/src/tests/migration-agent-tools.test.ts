@@ -41,4 +41,18 @@ describe("the migration of the released version's agent-tool rows", () => {
     expect(statuses["released-owed"]).toBe("running");
     expect(tableLeft).toBe(false);
   });
+
+  it("keeps a delivered detached run whose output is too large for a run's record", async () => {
+    const agent = await getAgentByName(
+      env.TestAgentToolReplayAgent,
+      `m3-big-delivered-${crypto.randomUUID()}`
+    );
+    const { status, keptBytes, tableLeft } =
+      await agent.carryOversizedDeliveredDetachedRowForTest();
+
+    // The run is here, settled, with its whole output (as its input).
+    expect(status).toBe("completed");
+    expect(keptBytes).toBeGreaterThan(1_200_000);
+    expect(tableLeft).toBe(false);
+  });
 });

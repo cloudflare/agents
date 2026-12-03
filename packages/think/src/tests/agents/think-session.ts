@@ -11693,6 +11693,18 @@ export class ThinkToolsTestAgent extends Think {
     ]);
   }
 
+  /** The approvals waiting when the app's own `onStart` ran. */
+  override async onStart(): Promise<void> {
+    this.ctx.storage.kv.put(
+      "test:pending-at-start",
+      (await this.pendingApprovals()).map((entry) => entry.executionId)
+    );
+  }
+
+  async pendingAtStartForTest(): Promise<string[]> {
+    return this.ctx.storage.kv.get<string[]>("test:pending-at-start") ?? [];
+  }
+
   /**
    * Leave the release's schema key, as it does at each of its starts: the
    * next start of this version runs the one migration over what the

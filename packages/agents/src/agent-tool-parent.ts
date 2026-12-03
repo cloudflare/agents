@@ -2432,12 +2432,24 @@ export class AgentToolParent {
       ...(input !== undefined ? { input } : {}),
       settledAt: row.completed_at ?? row.started_at
     });
+    // A settled run with its whole result. One too large for a Task value
+    // keeps the result as its input, and its record says so.
+    const settledWhole = (marks: { delivered?: true }) => {
+      if (this._fitsAgentToolRecord(result)) {
+        return settled({ ...result, ...marks } as unknown as TaskJson);
+      }
+      const { output: _output, ...rest } = result;
+      return settled(
+        { ...rest, ...marks, outputInInput: true } as unknown as TaskJson,
+        result as unknown as TaskJson
+      );
+    };
     if (detached) {
       const gaveUp = row.give_up_delivered_at != null;
       if (row.status === "interrupted") {
         // The give-up went out and the child was torn down: settled.
         if (gaveUp && row.child_still_running === 0) {
-          return settled({ ...result, delivered: true } as unknown as TaskJson);
+          return settledWhole({ delivered: true });
         }
         // Still owed, or the child may still finish: run it again.
         return rerun(
@@ -2445,21 +2457,14 @@ export class AgentToolParent {
         );
       }
       if (row.finish_delivered_at != null) {
-        return settled({ ...result, delivered: true } as unknown as TaskJson);
+        return settledWhole({ delivered: true });
       }
       // A terminal whose delivery is owed: the next attempt delivers the
       // recorded outcome (kept as the run's input), whether or not the
       // child is still there to ask.
       return rerun({ owedInInput: true }, result as unknown as TaskJson);
     }
-    if (!this._fitsAgentToolRecord(result)) {
-      // Too large for a Task value: the whole result is the run's input.
-      const { output: _output, ...rest } = result;
-      return settled(
-        { ...rest, outputInInput: true } as unknown as TaskJson,
-        result as unknown as TaskJson
-      );
-    }
+    if (!this._fitsAgentToolRecord(result)) return settledWhole({});
     return settled({
       ...result,
       // An older version may have kept no output: ask the child.
