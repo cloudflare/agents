@@ -4,7 +4,7 @@ Status: the engine the Inbox, Fibers and the Outbox fold into (see the one-engin
 
 ## Statuses
 
-`pending | running | completed | error | aborted`. A run that ran and now sleeps or backs off is `pending` with `wait_reason` and `next_at`; there is no separate `waiting` status. Schema 2 renamed the stored values (`failed` to `error`, `cancelled` to `aborted`, `waiting` to `pending`) and the column (`state` to `status`) in one transaction.
+`pending | running | completed | error | aborted`. A run that ran and now sleeps or backs off is `pending` with `wait_reason` and `next_at`; there is no separate `waiting` status. Schema 2 renamed the stored values (`failed` to `error`, `cancelled` to `aborted`, `waiting` to `pending`) and the column (`state` to `status`) in one transaction. Schema 5 moved the runs into a table of their own name (`cf_agents_task_runs_2`, and the same with an instance's suffix): agents 0.34 reads and writes `cf_agents_task_runs` in its own shape, so that table is never rebuilt. Its rows are carried in (settled rows copied, open rows moved, so no run is open in both), again at any start that finds 0.34's version key back, which says a rollback happened; a rollback then starts and serves, sees none of this version's runs, and nothing runs twice.
 
 ## Starting a run
 

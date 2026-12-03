@@ -68,7 +68,7 @@ const EXPECTED_SCHEMA_DDL = [
         data TEXT NOT NULL,
         PRIMARY KEY (run_id, piece)
       ) WITHOUT ROWID`,
-  `CREATE TABLE cf_agents_task_runs (
+  `CREATE TABLE cf_agents_task_runs_2 (
         run_id TEXT PRIMARY KEY,
         definition TEXT NOT NULL,
         input TEXT,

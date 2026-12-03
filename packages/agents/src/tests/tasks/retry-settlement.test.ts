@@ -12,7 +12,7 @@ type Row = { status: string; wait_reason: string | null; next_at: number };
 function runRow(storage: DurableObjectStorage, runId: string): Row {
   return storage.sql
     .exec<Row>(
-      "SELECT status, wait_reason, next_at FROM cf_agents_task_runs WHERE run_id = ?",
+      "SELECT status, wait_reason, next_at FROM cf_agents_task_runs_2 WHERE run_id = ?",
       runId
     )
     .one();

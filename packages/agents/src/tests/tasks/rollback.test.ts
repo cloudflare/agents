@@ -1,0 +1,469 @@
+import { env } from "cloudflare:workers";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import { forgetSchemaVersion } from "../../lifecycle/durable-object-lifecycle";
+import { seedTaskRun, type TaskHarnessObject } from "../capabilities/tasks";
+
+/**
+ * A rollback: agents 0.34.0 running over a database this version has
+ * started and used, then this version again over what 0.34.0 wrote.
+ *
+ * The statements below are 0.34.0's own, copied from the tag
+ * (`git show agents@0.34.0:packages/agents/src/tasks/tasks.ts`, and
+ * `store.ts`); the line of each is beside it. That version creates its
+ * tables only when its version key is missing or below 1, with `IF NOT
+ * EXISTS`, and reads `cf_agents_task_runs.state` from then on.
+ */
+const release = (sql: SqlStorage) => {
+  const exec = (query: string, ...params: Array<string | number | null>) =>
+    sql.exec(query, ...params).toArray();
+  return {
+    /** store.ts:88 `ensureTables()`. */
+    ensureTables() {
+      exec(`
+      CREATE TABLE IF NOT EXISTS cf_agents_task_runs (
+        run_id TEXT PRIMARY KEY,
+        definition TEXT NOT NULL,
+        input TEXT,
+        state TEXT NOT NULL CHECK (state IN (
+          'pending', 'running', 'waiting',
+          'completed', 'failed', 'cancelled'
+        )),
+        result TEXT,
+        error_name TEXT,
+        error_message TEXT,
+        status_message TEXT,
+        metadata TEXT,
+        idempotency_key TEXT UNIQUE,
+        retain INTEGER NOT NULL DEFAULT 1,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        generation TEXT,
+        next_at INTEGER,
+        wait_reason TEXT,
+        cancel_requested INTEGER NOT NULL DEFAULT 0,
+        cancel_reason TEXT,
+        created_at INTEGER NOT NULL,
+        started_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        settled_at INTEGER
+      ) WITHOUT ROWID`);
+      exec(`
+      CREATE INDEX IF NOT EXISTS cf_agents_task_runs_definition
+      ON cf_agents_task_runs (definition, created_at)
+    `);
+      exec(`
+      CREATE TABLE IF NOT EXISTS cf_agents_task_steps (
+        run_id TEXT NOT NULL,
+        step_name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('do', 'sleep')),
+        state TEXT NOT NULL CHECK (state IN (
+          'running', 'waiting', 'completed', 'failed'
+        )),
+        result TEXT,
+        error_name TEXT,
+        error_message TEXT,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        next_at INTEGER,
+        created_at INTEGER NOT NULL,
+        started_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        PRIMARY KEY (run_id, step_name)
+      ) WITHOUT ROWID`);
+    },
+    /** tasks.ts:1451 `#reconcile()`, at every start. */
+    reconcile(now: number) {
+      exec(
+        `
+      UPDATE cf_agents_task_runs SET next_at = ?, updated_at = ?
+      WHERE state = 'running' AND generation IS NOT NULL
+    `,
+        now,
+        now
+      );
+      exec(
+        `
+      UPDATE cf_agents_task_runs SET next_at = ?, updated_at = ?
+      WHERE state IN ('pending', 'waiting') AND next_at IS NULL
+    `,
+        now,
+        now
+      );
+    },
+    /** tasks.ts:851 `#syncAllWakes()`, at every start. */
+    open(): string[] {
+      return exec(`
+      SELECT run_id FROM cf_agents_task_runs
+      WHERE state IN ('pending', 'waiting', 'running')
+        AND next_at IS NOT NULL
+    `).map((row) => String(row.run_id));
+    },
+    /** store.ts:69 `getRun()`. */
+    get(runId: string) {
+      return exec(
+        `
+      SELECT * FROM cf_agents_task_runs WHERE run_id = ?
+    `,
+        runId
+      )[0];
+    },
+    /** tasks.ts:888 `list()` with a status filter. */
+    list(states: string[]) {
+      return exec(
+        `SELECT * FROM cf_agents_task_runs WHERE 1 = 1 AND state IN (${states.map(() => "?").join(", ")})`,
+        ...states
+      );
+    },
+    /** tasks.ts:1066, a run accepted. */
+    insert(runId: string, now: number) {
+      exec(
+        `
+      INSERT INTO cf_agents_task_runs
+        (run_id, definition, input, state, metadata, idempotency_key, retain,
+         attempt, next_at, cancel_requested, created_at, updated_at)
+      VALUES
+        (?, ?, ?, 'pending', ?,
+         ?, ?,
+         0, ?, 0, ?, ?)
+    `,
+        runId,
+        "remembering",
+        null,
+        null,
+        null,
+        1,
+        now,
+        now,
+        now
+      );
+    },
+    /** tasks.ts:1134, an attempt claims the run. */
+    claim(runId: string, generation: string, now: number) {
+      exec(
+        `
+      UPDATE cf_agents_task_runs
+      SET state = 'running', attempt = ?, generation = ?,
+          started_at = coalesce(started_at, ?),
+          next_at = ?, wait_reason = NULL,
+          updated_at = ?
+      WHERE run_id = ?
+        AND state IN ('pending', 'waiting', 'running')
+    `,
+        1,
+        generation,
+        now,
+        now + 1000,
+        now,
+        runId
+      );
+    },
+    /** tasks.ts:1337, the step an interrupted attempt was in. */
+    interruptedStep(runId: string) {
+      return exec(
+        `
+      SELECT step_name, attempt FROM cf_agents_task_steps
+      WHERE run_id = ? AND state = 'running'
+      ORDER BY started_at DESC
+      LIMIT 1
+    `,
+        runId
+      );
+    },
+    /** tasks.ts:1212, settled completed. */
+    complete(runId: string, generation: string, now: number) {
+      exec(
+        `UPDATE cf_agents_task_runs
+         SET state = 'completed', result = ?, generation = NULL, next_at = NULL,
+             settled_at = ?, updated_at = ?
+         WHERE run_id = ? AND generation = ? AND state = 'running'`,
+        '"fin"',
+        now,
+        now,
+        runId,
+        generation
+      );
+    },
+    /** tasks.ts:1272, suspended to wait. */
+    wait(runId: string, generation: string, now: number) {
+      exec(
+        `UPDATE cf_agents_task_runs
+         SET state = 'waiting', wait_reason = ?, next_at = ?, generation = NULL,
+             updated_at = ?
+         WHERE run_id = ? AND generation = ? AND state = 'running'`,
+        "sleep",
+        now + 3_600_000,
+        now,
+        runId,
+        generation
+      );
+    },
+    /** tasks.ts:1371, cancelled before it ran. */
+    cancel(runId: string, now: number) {
+      exec(
+        `UPDATE cf_agents_task_runs
+         SET state = 'cancelled', cancel_requested = 1, cancel_reason = ?,
+             generation = NULL, next_at = NULL, settled_at = ?, updated_at = ?
+         WHERE run_id = ?
+           AND state IN ('pending', 'waiting', 'running')`,
+        "stop",
+        now,
+        now,
+        runId
+      );
+    },
+    /** tasks.ts:1406, settled failed. */
+    fail(runId: string, generation: string, now: number) {
+      exec(
+        `UPDATE cf_agents_task_runs
+         SET state = 'failed', error_name = ?, error_message = ?,
+             generation = NULL, next_at = NULL, settled_at = ?, updated_at = ?
+         WHERE run_id = ? AND generation = ?
+           AND state = 'running'`,
+        "Error",
+        "boom",
+        now,
+        now,
+        runId,
+        generation
+      );
+    }
+  };
+};
+
+describe("Tasks after a rollback to agents 0.34.0", () => {
+  it("lets 0.34.0 start and serve over a database this version used, keeps this version's runs out of its sight, and carries in what it wrote", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        const sql = state.storage.sql;
+        const count = (table: string, runId: string) =>
+          sql
+            .exec(`SELECT run_id FROM ${table} WHERE run_id = ?`, runId)
+            .toArray().length;
+        await instance.lifecycle.start();
+        // What this version has: a run that completed and one still open.
+        const done = await instance.tasks.run("remembering", undefined);
+        await instance.tasks.wait(done.runId);
+        seedTaskRun(state.storage, {
+          runId: "mine-open",
+          definition: "remembering",
+          status: "pending",
+          nextAt: Date.now() + 3_600_000
+        });
+
+        for (const round of ["first", "second"]) {
+          // 0.34.0 starts: its version key is gone (this version keeps one
+          // record for every capability), so it creates what is missing.
+          const old = release(sql);
+          const now = Date.now();
+          old.ensureTables();
+          await state.storage.put("cf_agents:tasks_schema_version", 1);
+          old.reconcile(now);
+          // It sees no run of this version: none to fail for a definition
+          // it does not know, none to run a second time.
+          expect(old.open()).toEqual([]);
+          expect(old.get("mine-open")).toBeUndefined();
+          // It accepts runs and settles them each way it can; one is still
+          // open and one waits when this version comes back.
+          const id = (name: string) => `${round}-${name}`;
+          for (const name of ["done", "wait", "fail", "stop", "open"]) {
+            old.insert(id(name), now);
+          }
+          for (const name of ["done", "wait", "fail"]) {
+            old.claim(id(name), `g-${name}`, now);
+            expect(old.interruptedStep(id(name))).toEqual([]);
+          }
+          old.complete(id("done"), "g-done", now);
+          old.wait(id("wait"), "g-wait", now);
+          old.fail(id("fail"), "g-fail", now);
+          old.cancel(id("stop"), now);
+          expect(old.list(["completed"]).map((row) => row.run_id)).toContain(
+            id("done")
+          );
+          expect(old.open().sort()).toEqual([id("open"), id("wait")].sort());
+
+          // This version again: what 0.34.0 wrote is carried in.
+          await instance.tasks.onStart();
+          expect(await instance.tasks.get(id("done"))).toMatchObject({
+            status: "completed",
+            result: "fin"
+          });
+          expect(await instance.tasks.get(id("fail"))).toMatchObject({
+            status: "error",
+            error: { name: "Error", message: "boom" }
+          });
+          expect(await instance.tasks.get(id("stop"))).toMatchObject({
+            status: "aborted",
+            reason: "stop"
+          });
+          expect(await instance.tasks.get(id("wait"))).toMatchObject({
+            status: "pending",
+            waitReason: "sleep"
+          });
+          expect((await instance.tasks.get(id("open")))?.status).toBe(
+            "pending"
+          );
+          // No run is open in both tables: the open ones were moved, the
+          // settled ones are still where 0.34.0 reads them.
+          expect(old.open()).toEqual([]);
+          expect(old.get(id("open"))).toBeUndefined();
+          expect(old.get(id("wait"))).toBeUndefined();
+          expect(old.get(id("done"))?.state).toBe("completed");
+          expect(old.get(id("fail"))?.state).toBe("failed");
+          // Its key is gone again, so the next start reads nothing.
+          expect(
+            await state.storage.get("cf_agents:tasks_schema_version")
+          ).toBeUndefined();
+          // This version's own runs are as they were.
+          expect((await instance.tasks.get("mine-open"))?.status).toBe(
+            "pending"
+          );
+          expect((await instance.tasks.get(done.runId))?.status).toBe(
+            "completed"
+          );
+        }
+        // Carried once: a later start does not copy a row again.
+        await instance.tasks.onStart();
+        expect(count("cf_agents_task_runs_2", "first-done")).toBe(1);
+        // And this version goes on: a new run completes, a carried one can
+        // be stopped.
+        const next = await instance.tasks.run("remembering", undefined);
+        expect((await instance.tasks.wait(next.runId))?.status).toBe(
+          "completed"
+        );
+        await instance.tasks.cancel("first-wait");
+        expect((await instance.tasks.get("first-wait"))?.status).toBe(
+          "aborted"
+        );
+        await instance.tasks.cancel("first-open");
+        await instance.tasks.cancel("second-open");
+        await instance.tasks.cancel("second-wait");
+        await instance.tasks.cancel("mine-open");
+      }
+    );
+  });
+
+  it("runs a run 0.34.0 accepted during a rollback exactly once: here, after the roll-forward, and not again after a second rollback", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        await instance.lifecycle.start();
+        const old = release(state.storage.sql);
+        old.ensureTables();
+        await state.storage.put("cf_agents:tasks_schema_version", 1);
+        old.insert("accepted", Date.now());
+        // This version again: the open run is its to run.
+        await instance.tasks.onStart();
+      }
+    );
+    await runDurableObjectAlarm(stub);
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        for (let i = 0; i < 100; i++) {
+          if ((await instance.tasks.get("accepted"))?.status === "completed")
+            break;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect((await instance.tasks.get("accepted"))?.status).toBe(
+          "completed"
+        );
+        expect(instance.rememberingSeen).toHaveLength(1);
+        // A second rollback: 0.34.0 has nothing of it left to run.
+        const old = release(state.storage.sql);
+        old.ensureTables();
+        old.reconcile(Date.now());
+        expect(old.open()).toEqual([]);
+        expect(old.get("accepted")).toBeUndefined();
+      }
+    );
+  });
+
+  it("puts `cf_agents_task_runs` back as 0.34.0 reads it when an unreleased build had rebuilt it, keeping every run", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        const sql = state.storage.sql;
+        await instance.lifecycle.start();
+        // As that build left the table: `status` stored, under its words,
+        // with its own columns.
+        sql.exec(`
+          CREATE TABLE cf_agents_task_runs (
+            run_id TEXT PRIMARY KEY,
+            definition TEXT NOT NULL,
+            input TEXT,
+            status TEXT NOT NULL CHECK (status IN (
+              'pending', 'running', 'completed', 'error', 'aborted', 'skipped'
+            )),
+            result TEXT,
+            error_name TEXT,
+            error_message TEXT,
+            status_message TEXT,
+            metadata TEXT,
+            idempotency_key TEXT,
+            retain INTEGER NOT NULL DEFAULT 1,
+            attempt INTEGER NOT NULL DEFAULT 0,
+            generation TEXT,
+            next_at INTEGER,
+            wait_reason TEXT,
+            cancel_requested INTEGER NOT NULL DEFAULT 0,
+            cancel_reason TEXT,
+            created_at INTEGER NOT NULL,
+            started_at INTEGER,
+            updated_at INTEGER NOT NULL,
+            settled_at INTEGER,
+            lane TEXT,
+            seq INTEGER,
+            notified TEXT,
+            input_parts INTEGER,
+            checkpoint TEXT
+          ) WITHOUT ROWID`);
+        for (const status of ["completed", "error", "aborted", "skipped"]) {
+          sql.exec(
+            `INSERT INTO cf_agents_task_runs
+               (run_id, definition, status, retain, attempt, cancel_requested,
+                created_at, updated_at, settled_at, notified)
+             VALUES (?, 'remembering', ?, 1, 1, 0, 1, 1, 1, ?)`,
+            status,
+            status,
+            status
+          );
+        }
+        sql.exec(
+          `INSERT INTO cf_agents_task_runs
+             (run_id, definition, status, wait_reason, next_at, retain, attempt,
+              cancel_requested, created_at, updated_at, checkpoint)
+           VALUES ('parked', 'remembering', 'pending', 'park', NULL, 1, 1, 0, 1, 1, '{"note":1}')`
+        );
+        // Its version, from before this one.
+        forgetSchemaVersion(instance.lifecycle, "tasks");
+        await state.storage.put("cf_agents:tasks_schema_version", 4);
+
+        await instance.tasks.onStart();
+
+        for (const status of ["completed", "error", "aborted", "skipped"]) {
+          expect((await instance.tasks.get(status))?.status).toBe(status);
+        }
+        expect(await instance.tasks.get("parked")).toMatchObject({
+          status: "pending",
+          waitReason: "park"
+        });
+        // 0.34.0 starts over it and reads the settled runs; the parked one
+        // is not in its sight.
+        const old = release(sql);
+        old.ensureTables();
+        old.reconcile(Date.now());
+        expect(old.open()).toEqual([]);
+        expect(old.get("completed")?.state).toBe("completed");
+        expect(old.get("error")?.state).toBe("failed");
+        expect(old.get("aborted")?.state).toBe("cancelled");
+        expect(old.get("parked")).toBeUndefined();
+        old.insert("after", Date.now());
+        await instance.tasks.cancel("parked");
+      }
+    );
+  });
+});

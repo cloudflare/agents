@@ -1,5 +1,5 @@
 /**
- * Storage layer for the Tasks capability: owns the `cf_agents_task_runs`,
+ * Storage layer for the Tasks capability: owns the `cf_agents_task_runs_2`,
  * `cf_agents_task_steps` and `cf_agents_task_parts` tables — DDL, row access, generation-fenced writes,
  * and the snapshot projection. The engine in `tasks.ts` holds the state
  * machine; every byte that touches SQLite goes through here.
@@ -17,7 +17,7 @@ import type {
   TaskValue
 } from "./types";
 
-/** Columns of `cf_agents_task_runs`. */
+/** Columns of `cf_agents_task_runs_2`. */
 const RUNS_COLUMNS = `
         run_id TEXT PRIMARY KEY,
         definition TEXT NOT NULL,
@@ -297,63 +297,116 @@ export class TaskStore {
   }
 
   /**
-   * Rebuild `cf_agents_task_runs` in the current shape (inside the migration's transaction),
-   * keeping every run. From schema 1 the `state` column becomes `status`,
-   * with `waiting` folded into `pending` (its `wait_reason` says why),
-   * `failed` renamed `error` and `cancelled` renamed `aborted`. From 1 or 2
-   * the table gains lanes (`lane`, `seq`) and the `skipped` status, and
-   * the idempotency key's index becomes partial (keyless runs write none).
+   * Carry the runs of `earlier`, the table earlier versions kept them in,
+   * into this instance's own (inside the caller's transaction). A row
+   * already carried is skipped, so this can run at any start.
+   *
+   * `released`: the table is `cf_agents_task_runs`, which agents 0.34
+   * reads and writes. It is left as 0.34 reads it, so a rollback starts and
+   * serves: its settled rows are copied and stay; its open rows are MOVED,
+   * so no run is open in both tables and none runs twice. If an unreleased
+   * build had rebuilt it in its own shape (`status` in place of `state`),
+   * it is emptied into this instance's table and put back in 0.34's shape,
+   * with the settled rows under 0.34's words.
+   *
+   * A named instance's earlier table was never released: it is carried
+   * whole and dropped.
    */
-  rebuildRuns(): void {
+  carryEarlierRuns(earlier: string, released: boolean): void {
+    if (this.tables.runs.name === earlier) return;
+    const exec = (query: string) => {
+      try {
+        this.#storage.sql.exec(query);
+      } catch (cause) {
+        throw new SqlError(query, cause);
+      }
+    };
     const columns = new Set(
-      this.sql<{ name: string }>`
-        SELECT name FROM pragma_table_info('${this.tables.runs}')
-      `.map((row) => row.name)
+      [
+        ...this.#storage.sql.exec<{ name: string }>(
+          `SELECT name FROM pragma_table_info('${earlier}')`
+        )
+      ].map((row) => row.name)
     );
     if (columns.size === 0) return;
-    const status = columns.has("state")
-      ? `CASE state
+    const rebuilt = columns.has("status");
+    const status = rebuilt
+      ? "status"
+      : `CASE state
            WHEN 'waiting' THEN 'pending'
            WHEN 'failed' THEN 'error'
            WHEN 'cancelled' THEN 'aborted'
            ELSE state
-         END`
-      : "status";
-    const lane = columns.has("lane") ? "lane, seq" : "NULL, NULL";
-    const notified = columns.has("notified") ? "notified" : "NULL";
-    const parts = columns.has("input_parts") ? "input_parts" : "NULL";
-    const checkpoint = columns.has("checkpoint") ? "checkpoint" : "NULL";
-    {
-      const exec = (query: string) => {
-        try {
-          this.#storage.sql.exec(query);
-        } catch (cause) {
-          throw new SqlError(query, cause);
-        }
-      };
-      exec(
-        `CREATE TABLE ${this.tables.runs}_next (${RUNS_COLUMNS}) WITHOUT ROWID`
-      );
-      exec(`
-        INSERT INTO ${this.tables.runs}_next (
-          run_id, definition, input, status, result, error_name,
+         END`;
+    const own = (name: string) => (columns.has(name) ? name : "NULL");
+    const shared = `run_id, definition, input, STATUS, result, error_name,
           error_message, status_message, metadata, idempotency_key, retain,
           attempt, generation, next_at, wait_reason, cancel_requested,
-          cancel_reason, created_at, started_at, updated_at, settled_at,
-          lane, seq, notified, input_parts, checkpoint
-        )
-        SELECT
-          run_id, definition, input, ${status},
-          result, error_name, error_message, status_message, metadata,
-          idempotency_key, retain, attempt, generation, next_at, wait_reason,
-          cancel_requested, cancel_reason, created_at, started_at, updated_at,
-          settled_at, ${lane}, ${notified}, ${parts}, ${checkpoint}
-        FROM ${this.tables.runs}`);
-      exec(`DROP TABLE ${this.tables.runs}`);
-      exec(
-        `ALTER TABLE ${this.tables.runs}_next RENAME TO ${this.tables.runs}`
-      );
+          cancel_reason, created_at, started_at, updated_at, settled_at`;
+    exec(`
+      INSERT OR IGNORE INTO ${this.tables.runs.name} (
+        ${shared.replace("STATUS", "status")},
+        lane, seq, notified, input_parts, checkpoint
+      )
+      SELECT
+        ${shared.replace("STATUS", status)},
+        ${own("lane")}, ${own("seq")}, ${own("notified")},
+        ${own("input_parts")}, ${own("checkpoint")}
+      FROM ${earlier}`);
+    if (!released) {
+      exec(`DROP TABLE ${earlier}`);
+      return;
     }
+    if (!rebuilt) {
+      exec(
+        `DELETE FROM ${earlier} WHERE state IN ('pending', 'waiting', 'running')`
+      );
+      return;
+    }
+    exec(`
+      CREATE TABLE ${earlier}_released (
+        run_id TEXT PRIMARY KEY,
+        definition TEXT NOT NULL,
+        input TEXT,
+        state TEXT NOT NULL CHECK (state IN (
+          'pending', 'running', 'waiting',
+          'completed', 'failed', 'cancelled'
+        )),
+        result TEXT,
+        error_name TEXT,
+        error_message TEXT,
+        status_message TEXT,
+        metadata TEXT,
+        idempotency_key TEXT UNIQUE,
+        retain INTEGER NOT NULL DEFAULT 1,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        generation TEXT,
+        next_at INTEGER,
+        wait_reason TEXT,
+        cancel_requested INTEGER NOT NULL DEFAULT 0,
+        cancel_reason TEXT,
+        created_at INTEGER NOT NULL,
+        started_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        settled_at INTEGER
+      ) WITHOUT ROWID`);
+    exec(`
+      INSERT OR IGNORE INTO ${earlier}_released (
+        ${shared.replace("STATUS", "state")}
+      )
+      SELECT
+        ${shared.replace(
+          "STATUS",
+          `CASE status
+             WHEN 'error' THEN 'failed'
+             WHEN 'completed' THEN 'completed'
+             ELSE 'cancelled'
+           END`
+        )}
+      FROM ${earlier}
+      WHERE status IN ('completed', 'error', 'aborted', 'skipped')`);
+    exec(`DROP TABLE ${earlier}`);
+    exec(`ALTER TABLE ${earlier}_released RENAME TO ${earlier}`);
   }
 
   ensureTables(): void {

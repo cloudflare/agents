@@ -2267,8 +2267,8 @@ describe("ThinkHarness's own Tasks", () => {
     const stub = env.THINK_WITH_STREAMS.getByName(crypto.randomUUID());
     expect(await stub.prompt("hello")).toBe("done");
     expect(await stub.taskRuns()).toEqual({
-      cf_agents_task_runs: 0,
-      cf_agents_task_runs__c_think_2dharness: 1
+      cf_agents_task_runs_2: 0,
+      cf_agents_task_runs_2__c_think_2dharness: 1
     });
     expect(await stub.ownRuns()).toBe(0);
   });

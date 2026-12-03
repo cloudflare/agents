@@ -1,6 +1,6 @@
 /**
  * Durable replayable execution for Lifecycle Objects. `Tasks` owns the
- * `cf_agents_task_runs` and `cf_agents_task_steps` tables, the definitions registry, run
+ * `cf_agents_task_runs_2` and `cf_agents_task_steps` tables, the definitions registry, run
  * acceptance, generation-fenced claiming, and due-run processing.
  *
  * Tasks consumes only the standard capability services: storage, the job
@@ -25,7 +25,7 @@ import { isDurableObjectMemoryLimitReset, isPlatformFailure } from "../retries";
 import { SqlError } from "../sql-error";
 import { SqlName } from "../sql-name";
 import { RUN_LIST_COLUMNS, TaskStore } from "./store";
-import { hasColumn, hasTable } from "../lifecycle/schema";
+import { hasTable } from "../lifecycle/schema";
 import type { TaskTables } from "./store";
 import { createTaskStepEngine } from "./engine-port";
 import { parseTaskDuration } from "./duration";
@@ -100,7 +100,7 @@ export function setTaskDefinitionResolver(
  * lanes and `skipped`; 4 moves the checkpoint into the run's `checkpoint`
  * column and drops that table.
  */
-const CURRENT_FIBER_SCHEMA_VERSION = 4;
+const CURRENT_FIBER_SCHEMA_VERSION = 5;
 
 const DEFAULT_STEP_POLICY: ResolvedStepPolicy = {
   retryLimit: 5,
@@ -315,6 +315,10 @@ export class Tasks<
   readonly #tables: TaskTables;
   /** This instance's schema version key. */
   readonly #schemaVersionKey: string;
+  /** Whether this instance carries agents 0.34's runs in (the default one). */
+  readonly #carriesReleased: boolean;
+  /** The table earlier versions kept this instance's runs in. */
+  readonly #earlierRuns: string;
 
   /**
    * Create a Tasks capability.
@@ -328,15 +332,22 @@ export class Tasks<
   constructor(options: TasksOptions<Handlers> = {}) {
     super("tasks", options.name);
     const table = (name: string) => new SqlName(this.store.table(name));
+    // Runs are kept in a table of their own name: agents 0.34 reads and
+    // writes the earlier one in its own shape, and must find it as it left
+    // it after a rollback. Only the default instance has a table 0.34
+    // knows.
+    this.#carriesReleased = options.name === undefined;
+    this.#earlierRuns = this.store.table("task_runs");
+    const runs = "task_runs_2";
     this.#tables = {
-      runs: table("task_runs"),
+      runs: table(runs),
       steps: table("task_steps"),
       parts: table("task_parts"),
       // Tasks' index names predate `store.index()`; kept as they are.
       runsIndex: {
-        definition: table("task_runs_definition"),
-        idempotencyKey: table("task_runs_idempotency_key"),
-        lane: table("task_runs_lane")
+        definition: table(`${runs}_definition`),
+        idempotencyKey: table(`${runs}_idempotency_key`),
+        lane: table(`${runs}_lane`)
       }
     };
     this.#schemaVersionKey = this.store.key("tasks_schema_version");
@@ -573,29 +584,40 @@ export class Tasks<
     const sql = this.lifecycle.storage.sql;
     const runs = this.#tables.runs.name;
     const hasRuns = () => hasTable(sql, runs);
+    const carry = () => {
+      this.#store.ensureTables();
+      this.#store.carryEarlierRuns(this.#earlierRuns, this.#carriesReleased);
+    };
     this.lifecycle.schema.migrateSync({
       version: CURRENT_FIBER_SCHEMA_VERSION,
       legacyKey: this.#schemaVersionKey,
       steps: {
-        // 1 → 2 renamed the statuses, 2 → 3 added lanes: one rebuild.
-        3: () => {
-          if (
-            hasRuns() &&
-            (hasColumn(sql, runs, "state") || !hasColumn(sql, runs, "lane"))
-          ) {
-            this.#store.rebuildRuns();
-          }
-        },
+        // Every earlier schema kept its runs in the table this one
+        // carries them from, whatever its columns were.
+        3: carry,
         // 3 → 4: the checkpoint moves into the run row.
         4: () => {
+          carry();
           if (hasRuns()) this.#store.addCheckpointColumn();
           if (hasTable(sql, this.store.table("task_checkpoint"))) {
             this.#store.moveCheckpointTable();
           }
           this.#store.ensureTables();
-        }
+        },
+        // 4 → 5: the runs are in a table of their own name.
+        5: carry
       }
     });
+    // agents 0.34 writes its version key back when it starts (this version
+    // keeps one record instead), so the key being there says it has run
+    // since: what it wrote is carried in.
+    if (
+      this.#carriesReleased &&
+      this.lifecycle.storage.kv.get(this.#schemaVersionKey) !== undefined
+    ) {
+      this.lifecycle.storage.transactionSync(carry);
+      this.lifecycle.storage.kv.delete(this.#schemaVersionKey);
+    }
     this.#reconcile();
     await this.#syncAllWakes();
     await this.#handOverSoon();

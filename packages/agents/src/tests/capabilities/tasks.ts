@@ -626,7 +626,7 @@ export function seedTaskRun(
 ): void {
   const now = Date.now();
   storage.sql.exec(
-    `INSERT INTO cf_agents_task_runs
+    `INSERT INTO cf_agents_task_runs_2
        (run_id, definition, input, status, wait_reason, generation, attempt,
         next_at, idempotency_key, retain, cancel_requested, created_at,
         updated_at)
@@ -713,7 +713,7 @@ export function backdateTaskWake(
 ): void {
   const past = Date.now() - 1000;
   storage.sql.exec(
-    "UPDATE cf_agents_task_runs SET next_at = ? WHERE run_id = ?",
+    "UPDATE cf_agents_task_runs_2 SET next_at = ? WHERE run_id = ?",
     past,
     runId
   );
