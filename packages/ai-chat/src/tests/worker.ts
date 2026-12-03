@@ -621,6 +621,43 @@ async function runAgentToolChecksForTest(agent: unknown): Promise<void> {
 }
 
 /**
+ * What the upgrade does with the released version's agent-tool rows, for
+ * an agent that is already running: the migration's step (rows to runs,
+ * the table dropped), with the runs written through Tasks so each is
+ * woken, then the start's cancel of the released schedule rows.
+ */
+async function migrateReleasedAgentToolRunsForTest(
+  agent: unknown
+): Promise<void> {
+  type Run = Parameters<Agent["tasks"]["importRun"]>[0];
+  const host = agent as {
+    ctx: DurableObjectState;
+    tasks: Agent["tasks"];
+    _resolvedOptions: { detachedMaxBudgetMs: number };
+    _agentTools: {
+      constructor: {
+        releasedRunsMigration(
+          budget: () => number,
+          importRun: (sql: SqlStorage, run: Run) => boolean
+        ): (storage: { sql: SqlStorage }) => void;
+      };
+      _cancelReleasedAgentToolSchedules(): Promise<void>;
+    };
+  };
+  const runs: Run[] = [];
+  const step = host._agentTools.constructor.releasedRunsMigration(
+    () => host._resolvedOptions.detachedMaxBudgetMs,
+    (_sql, run) => {
+      runs.push(run);
+      return true;
+    }
+  );
+  host.ctx.storage.transactionSync(() => step({ sql: host.ctx.storage.sql }));
+  for (const run of runs) await host.tasks.importRun(run);
+  await host._agentTools._cancelReleasedAgentToolSchedules();
+}
+
+/**
  * The `cf_agent_tool_runs` table a released version kept, for tests that
  * seed its rows; the next start carries them into Task runs.
  */
@@ -7588,9 +7625,7 @@ export class AIChatAgentToolParent extends Agent<Env> {
         options.reattachTimeoutMs;
     }
     try {
-      await (
-        agentToolsOf(this) as { _carryForwardAgentToolRuns(): Promise<void> }
-      )._carryForwardAgentToolRuns();
+      await migrateReleasedAgentToolRunsForTest(this);
       options?.afterStartup?.();
       await runAgentToolChecksForTest(this);
     } finally {
@@ -7851,9 +7886,7 @@ export class AIChatAgentToolParent extends Agent<Env> {
     // Startup carried the row into its task, then the user's onStart
     // threw. The job driver dispatches no job of an object whose start
     // failed, so the run's wake does not run: nothing settles, no hook.
-    await (
-      agentToolsOf(this) as { _carryForwardAgentToolRuns(): Promise<void> }
-    )._carryForwardAgentToolRuns();
+    await migrateReleasedAgentToolRunsForTest(this);
     this.lifecycleOrder.push("on-start-error");
     const statusAfterFailedStart = this.getParentAgentToolStatusForTest(runId);
     const finishesAfterFailedStart = this.finishes.length;

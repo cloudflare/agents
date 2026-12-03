@@ -333,14 +333,13 @@ describe("agent-tool runs from a released version", () => {
       "started",
       "interrupted"
     ]);
-    // Every row was carried, the detached one too. The table stays, for a
-    // rollback: the release makes it only once.
-    expect(tableLeft).toBe(true);
+    // Every row was carried, the detached one too, and the table is gone.
+    expect(tableLeft).toBe(false);
   });
 });
 
 describe("agent-tool runs from a released version, when the carry runs again", () => {
-  it("carries nothing twice when the carry runs again over the rows it kept", async () => {
+  it("carries nothing twice when the carry runs again", async () => {
     const agent = await getAgentByName(
       env.TestAgentToolReplayAgent,
       `rollback-again-${crypto.randomUUID()}`
@@ -350,21 +349,6 @@ describe("agent-tool runs from a released version, when the carry runs again", (
     // Four rows, four runs: one `started` each in a replay.
     expect(await agent.carryForwardAgainForTest()).toBe(4);
     expect(await agent.carryForwardAgainForTest()).toBe(4);
-  });
-
-  it("clears a carried run in the release's table too", async () => {
-    const agent = await getAgentByName(
-      env.TestAgentToolReplayAgent,
-      `rollback-clear-${crypto.randomUUID()}`
-    );
-    await agent.carryForwardSettledReleasedRowsForTest();
-
-    await agent.clearAgentToolRuns();
-
-    // Cleared here, a run is not listed again by the release, and the next
-    // carry has nothing to bring back.
-    expect(await agent.releasedRowsForTest()).toEqual({});
-    expect(await agent.carryForwardAgainForTest()).toBe(0);
   });
 });
 
@@ -397,7 +381,7 @@ describe("the release's agent-tool rows at a start", () => {
     ).toEqual({ key: false, run: "completed" });
   });
 
-  it("keep the release's key when a row could not be carried, so the next start tries again", async () => {
+  it("do not stop the upgrade when one row cannot become a run: the row is left out, and the key goes", async () => {
     const name = `gate-not-carried-${crypto.randomUUID()}`;
     await (
       await getAgentByName(env.TestAgentToolReplayAgent, name)
@@ -408,7 +392,7 @@ describe("the release's agent-tool rows at a start", () => {
       await (
         await getAgentByName(env.TestAgentToolReplayAgent, name)
       ).releaseKeyAndRunForTest()
-    ).toEqual({ key: true, run: null });
+    ).toEqual({ key: false, run: null });
   });
 });
 
@@ -457,7 +441,7 @@ describe("agent-tool results the run's record cannot hold", () => {
       "released-big": "completed",
       "released-open-after": "running"
     });
-    expect(tableLeft).toBe(true);
+    expect(tableLeft).toBe(false);
     // Read from the run's input, with the child gone.
     expect(reissueBytes).toBeGreaterThan(1_200_000);
   });
