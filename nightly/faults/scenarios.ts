@@ -1692,6 +1692,11 @@ function stoppedOnce(run: Run, id: string, modelCalls?: number): Run {
         `a stop received before the reply ended: the app's response hook ran ${JSON.stringify(told)}, not once aborted`
       );
     }
+  } else if (told.length !== 1 || told[0] === "aborted") {
+    // The reply had ended: its own end stands, and the app is told once.
+    run.checks.push(
+      `a stop received after the reply ended: the app's response hook ran ${JSON.stringify(told)}, not once with the reply's own outcome`
+    );
   }
   if (modelCalls !== undefined) {
     const made = run.state.calls.filter((c) => c.step !== undefined).length;
