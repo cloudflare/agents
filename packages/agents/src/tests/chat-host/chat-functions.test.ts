@@ -3815,6 +3815,94 @@ describe("chat functions over a minimal host", () => {
     );
   });
 
+  /**
+   * A cut-off turn asking the tab for "c1" and "c2", both answered while
+   * the store refuses the value of c1's answer (one too large for it).
+   */
+  async function heldWithOneRefused(
+    instance: ChatTurnHostObject
+  ): Promise<string> {
+    const requestId = await cutOffAskingTheTab(instance, ["c1", "c2"]);
+    const kv = instance.deps.kv;
+    const deps = {
+      ...instance.deps,
+      kv: {
+        get: <T>(key: string) => kv.get<T>(key),
+        put: <T>(key: string, value: T) => {
+          if (
+            key.startsWith("cf:chat:held-answer:") &&
+            (value as { toolCallId?: string }).toolCallId === "c1"
+          ) {
+            throw new Error("string or blob too big: SQLITE_TOOBIG");
+          }
+          kv.put(key, value);
+        },
+        delete: (key: string) => kv.delete(key)
+      }
+    };
+    for (const [toolCallId, output] of [
+      ["c1", "one"],
+      ["c2", "two"]
+    ]) {
+      // Taken, and nothing thrown.
+      expect(
+        await answerTool(deps, instance.lane, {
+          kind: "result",
+          toolCallId,
+          output
+        })
+      ).toBe(true);
+    }
+    // No entry for the one that was not stored.
+    expect(storedHeldAnswers(kv).map((held) => held.key)).toEqual(["c2"]);
+    return requestId;
+  }
+
+  it("an answer the store refuses is still applied by the isolate that holds it", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    let requestId = "";
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      requestId = await heldWithOneRefused(instance);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () => {
+        const reply = JSON.stringify(await stored(instance));
+        expect(reply).toContain('"one"');
+        expect(reply).toContain('"two"');
+      });
+      await vi.waitFor(() =>
+        expect(storedHeldAnswers(instance.deps.kv)).toEqual([])
+      );
+    });
+  });
+
+  it("an answer the store refuses does not cost the other answers of its turn a reset", async () => {
+    const name = crypto.randomUUID();
+    let requestId = "";
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        requestId = await heldWithOneRefused(instance);
+      }
+    );
+    await resetObject(name);
+    const stub = env.ChatTurnHostObject.getByName(name);
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await stored(instance))).toContain('"two"')
+      );
+      // The one only the isolate held went with it: its call still waits.
+      const reply = JSON.stringify(await stored(instance));
+      expect(reply).not.toContain('"one"');
+      expect(reply).toContain("input-available");
+      await vi.waitFor(() =>
+        expect(storedHeldAnswers(instance.deps.kv)).toEqual([])
+      );
+    });
+  });
+
   it("a clear removes the answers held for the chat's cut-off turn", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
