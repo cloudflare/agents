@@ -335,6 +335,47 @@ describe("a message queued behind a reply", () => {
     expect(view.messages.map((m) => m.id)).not.toContain("u2");
   });
 
+  it("a chat opened with the same initial messages array as the one before shows none of its messages", async () => {
+    const first = fakeAgent("switch-shared-a");
+    const second = fakeAgent("switch-shared-b");
+    // One array for every chat and every render, as an app's constant is.
+    const none: UIMessage[] = [];
+    const view: { messages: UIMessage[] } = { messages: [] };
+    const TestComponent = ({
+      agent
+    }: {
+      agent: ReturnType<typeof useAgent>;
+    }) => {
+      const chat = useAgentChat({
+        agent,
+        getInitialMessages: null,
+        messages: none,
+        resume: false
+      });
+      view.messages = chat.messages;
+      return <div>{chat.messages.length}</div>;
+    };
+    const screen = await act(async () =>
+      render(<TestComponent agent={first.agent} />, {
+        wrapper: ({ children }) => (
+          <StrictMode>
+            <Suspense fallback="Loading...">{children}</Suspense>
+          </StrictMode>
+        )
+      })
+    );
+    await act(async () => {
+      first.list([u1]);
+      await sleep(30);
+    });
+    expect(view.messages.map((m) => m.id)).toEqual(["u1"]);
+    await act(async () => {
+      screen.rerender(<TestComponent agent={second.agent} />);
+      await sleep(30);
+    });
+    expect(view.messages).toEqual([]);
+  });
+
   it("goes when the server says it will not join", async () => {
     const { agent, list } = fakeAgent("queued-dropped");
     const view = await mount(agent);

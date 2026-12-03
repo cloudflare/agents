@@ -1236,16 +1236,23 @@ export function useAgentChat<
   // rendered yet when the SDK and then the hook write again in the same
   // task. That render is one throttle window behind, as every render of a
   // streaming reply is. With an AI SDK whose `useChat` reads the chat's
-  // messages on every render (before `@ai-sdk/react` 4.0.20) the list is
-  // never one a write replaced.
+  // messages on every render (`@ai-sdk/react` 4.0.19, for one) the list is
+  // already the write's. A write belongs to the chat it was made in:
+  // another chat may start from the very array this one replaced (an app's
+  // constant for its initial messages), and shows none of this one's.
   const publishedMessagesRef = useRef(publishedMessages);
   publishedMessagesRef.current = publishedMessages;
-  const writtenMessagesRef = useRef<ChatMessage[] | null>(null);
-  const replacedMessagesRef = useRef(new WeakSet<ChatMessage[]>());
+  const writtenMessagesRef = useRef<{
+    chatId: string | null;
+    messages: ChatMessage[];
+    replaced: WeakSet<ChatMessage[]>;
+  } | null>(null);
   const written = writtenMessagesRef.current;
   const chatMessages =
-    written && replacedMessagesRef.current.has(publishedMessages)
-      ? written
+    written &&
+    written.chatId === stableChatIdRef.current &&
+    written.replaced.has(publishedMessages)
+      ? written.messages
       : publishedMessages;
   const setMessages = useCallback(
     (messagesOrUpdater: Parameters<typeof setChatMessages>[0]) => {
@@ -1254,11 +1261,17 @@ export function useAgentChat<
           typeof messagesOrUpdater === "function"
             ? messagesOrUpdater(current)
             : messagesOrUpdater;
-        replacedMessagesRef.current.add(current);
-        replacedMessagesRef.current.add(publishedMessagesRef.current);
+        const chatId = stableChatIdRef.current;
+        const before = writtenMessagesRef.current;
+        const replaced =
+          before && before.chatId === chatId
+            ? before.replaced
+            : new WeakSet<ChatMessage[]>();
+        replaced.add(current);
+        replaced.add(publishedMessagesRef.current);
         // The list the SDK keeps may be this one; it is not one it replaced.
-        replacedMessagesRef.current.delete(next);
-        writtenMessagesRef.current = next;
+        replaced.delete(next);
+        writtenMessagesRef.current = { chatId, messages: next, replaced };
         return next;
       });
     },
