@@ -3,6 +3,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { TaskHarnessObject } from "../capabilities/tasks";
 import { migrateReleasedTaskRuns } from "../../tasks/store";
+import { FACET_FLAG_KEY } from "../../dynamic-agents/facet-flag";
 
 /**
  * An upgrade: this version starting over a database agents 0.34.0 used.
@@ -266,47 +267,55 @@ describe("Tasks upgraded from agents 0.34.0", () => {
       .toArray()
       .map((row) => row.name);
 
-  it("makes 0.34.0's runs table this version's, under its own name, with every run under this version's words", async () => {
-    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
-    await runInDurableObject(
-      stub,
-      async (instance: TaskHarnessObject, state) => {
-        seeded(state);
-        expect(columns(state, "cf_agents_task_runs")).toContain("state");
-        await instance.lifecycle.start();
-        // One runs table, the release's name, this version's columns.
-        expect(tables(state)).toEqual([
-          "cf_agents_task_parts",
-          "cf_agents_task_runs",
-          "cf_agents_task_steps"
-        ]);
-        const now = columns(state, "cf_agents_task_runs");
-        expect(now).not.toContain("state");
-        expect(now).toEqual(
-          expect.arrayContaining(["status", "lane", "seq", "checkpoint"])
-        );
-        expect(
-          Object.fromEntries(
-            ["open", "done", "failed", "stopped"].map((runId) => [
-              runId,
-              instance.tasks.peek(runId)?.status
-            ])
-          )
-        ).toMatchObject({
-          done: "completed",
-          failed: "error",
-          stopped: "aborted"
-        });
-        // This version's words can be written into it.
-        state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs SET status = 'skipped' WHERE run_id = 'stopped'"
-        );
-        // A later start finds nothing to do.
-        await instance.tasks.onStart();
-        expect(tables(state)).toHaveLength(3);
-      }
-    );
-  });
+  it.each([
+    ["a root", false],
+    ["a sub-agent holding the same rows", true]
+  ] as const)(
+    "in %s, makes 0.34.0's runs table this version's, under its own name, with every run under this version's words",
+    async (_where, facet) => {
+      const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+      await runInDurableObject(
+        stub,
+        async (instance: TaskHarnessObject, state) => {
+          // The flag a sub-agent's storage carries: the step is the same.
+          if (facet) state.storage.kv.put(FACET_FLAG_KEY, true);
+          seeded(state);
+          expect(columns(state, "cf_agents_task_runs")).toContain("state");
+          await instance.lifecycle.start();
+          // One runs table, the release's name, this version's columns.
+          expect(tables(state)).toEqual([
+            "cf_agents_task_parts",
+            "cf_agents_task_runs",
+            "cf_agents_task_steps"
+          ]);
+          const now = columns(state, "cf_agents_task_runs");
+          expect(now).not.toContain("state");
+          expect(now).toEqual(
+            expect.arrayContaining(["status", "lane", "seq", "checkpoint"])
+          );
+          expect(
+            Object.fromEntries(
+              ["open", "done", "failed", "stopped"].map((runId) => [
+                runId,
+                instance.tasks.peek(runId)?.status
+              ])
+            )
+          ).toMatchObject({
+            done: "completed",
+            failed: "error",
+            stopped: "aborted"
+          });
+          // This version's words can be written into it.
+          state.storage.sql.exec(
+            "UPDATE cf_agents_task_runs SET status = 'skipped' WHERE run_id = 'stopped'"
+          );
+          // A later start finds nothing to do.
+          await instance.tasks.onStart();
+          expect(tables(state)).toHaveLength(3);
+        }
+      );
+    }
+  );
 
   it("runs a run 0.34.0 left open exactly once, and not again at a later start", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());

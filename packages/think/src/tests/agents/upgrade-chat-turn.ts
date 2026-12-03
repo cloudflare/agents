@@ -412,6 +412,9 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     // `waiting` on the sleep. This version carries the release's open runs
     // from that table at its next start.
     const sql = this.ctx.storage.sql;
+    // This version has started on the object and holds a runs table of
+    // that name in its own shape: the release's storage has the release's.
+    sql.exec("DROP TABLE IF EXISTS cf_agents_task_runs");
     sql.exec(`
       CREATE TABLE IF NOT EXISTS cf_agents_task_runs (
         run_id TEXT PRIMARY KEY,
@@ -462,6 +465,9 @@ export class ThinkUpgradeChatTurnAgent extends Think {
         PRIMARY KEY (run_id, step_name)
       ) WITHOUT ROWID`);
     await this.ctx.storage.put("cf_agents:tasks_schema_version", 1);
+    // And the key the release writes at each of its starts: what tells
+    // this version the release ran here, so its storage is migrated.
+    await this.ctx.storage.put("cf_agents:schema_version", 14);
     const runId = `chatrec_${crypto.randomUUID()}`;
     const now = Date.now();
     const data = {
