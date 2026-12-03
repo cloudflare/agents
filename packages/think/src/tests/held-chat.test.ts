@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { getAgentByName } from "agents";
+import { getAgentByName, getSubAgentByName } from "agents";
+import { ThinkUpgradeChatTurnAgent } from "./agents/upgrade-chat-turn";
 
 /**
  * A turn is given the chat this agent holds in memory, not a read of the
@@ -19,11 +20,26 @@ type Agent = {
   regenerateForTest(nth?: number): Promise<void>;
 };
 
-const agentNamed = async (name: string) =>
-  (await getAgentByName(
+/** The agent itself, or a sub-agent of it: each keeps its own chat. */
+const places = ["at the root", "in a sub-agent"] as const;
+type Place = (typeof places)[number];
+
+const agentNamed = async (
+  name: string,
+  where: Place = "at the root"
+): Promise<Agent> => {
+  const root: unknown = await getAgentByName(
     env.ThinkUpgradeChatTurnAgent,
     name
-  )) as unknown as Agent;
+  );
+  if (where === "at the root") return root as Agent;
+  const kid: unknown = await getSubAgentByName(
+    root as never,
+    ThinkUpgradeChatTurnAgent,
+    "kid"
+  );
+  return kid as Agent;
+};
 
 /**
  * The last model call was sent exactly what the transcript stored before
@@ -39,8 +55,8 @@ async function sentWhatIsStored(agent: Agent): Promise<string[]> {
 }
 
 describe("Think: the model is sent what the transcript stores", () => {
-  it("turn after turn", async () => {
-    const agent = await agentNamed(`held-turns-${crypto.randomUUID()}`);
+  it.each(places)("turn after turn (%s)", async (where) => {
+    const agent = await agentNamed(`held-turns-${crypto.randomUUID()}`, where);
     for (const text of ["one", "two", "three"]) {
       expect(await agent.askAndWaitForTest(text)).toBe("completed");
       await sentWhatIsStored(agent);
@@ -48,15 +64,18 @@ describe("Think: the model is sent what the transcript stores", () => {
     expect(await sentWhatIsStored(agent)).toHaveLength(5);
   });
 
-  it("after a stored reply was rewritten in place between turns", async () => {
-    const agent = await agentNamed(`held-edit-${crypto.randomUUID()}`);
-    expect(await agent.askAndWaitForTest("one")).toBe("completed");
-    await agent.editLatestReplyForTest("rewritten by the app");
-    expect(await agent.askAndWaitForTest("two")).toBe("completed");
-    expect(await sentWhatIsStored(agent)).toContain(
-      "assistant: rewritten by the app"
-    );
-  });
+  it.each(places)(
+    "after a stored reply was rewritten in place between turns (%s)",
+    async (where) => {
+      const agent = await agentNamed(`held-edit-${crypto.randomUUID()}`, where);
+      expect(await agent.askAndWaitForTest("one")).toBe("completed");
+      await agent.editLatestReplyForTest("rewritten by the app");
+      expect(await agent.askAndWaitForTest("two")).toBe("completed");
+      expect(await sentWhatIsStored(agent)).toContain(
+        "assistant: rewritten by the app"
+      );
+    }
+  );
 
   it("after a clear", async () => {
     const agent = await agentNamed(`held-clear-${crypto.randomUUID()}`);
@@ -87,21 +106,27 @@ describe("Think: the model is sent what the transcript stores", () => {
     await sentWhatIsStored(agent);
   });
 
-  it("for a regenerate of an earlier question, and for the turns after it on the new branch", async () => {
-    const agent = await agentNamed(`held-regen-${crypto.randomUUID()}`);
-    for (const text of ["one", "two", "three"]) {
-      expect(await agent.askAndWaitForTest(text)).toBe("completed");
+  it.each(places)(
+    "for a regenerate of an earlier question, and for the turns after it on the new branch (%s)",
+    async (where) => {
+      const agent = await agentNamed(
+        `held-regen-${crypto.randomUUID()}`,
+        where
+      );
+      for (const text of ["one", "two", "three"]) {
+        expect(await agent.askAndWaitForTest(text)).toBe("completed");
+      }
+      // The first question again: the model is sent that question alone,
+      // and the chat goes on from its new reply.
+      await agent.regenerateForTest(0);
+      expect(await sentWhatIsStored(agent)).toEqual(["user: one"]);
+      expect(await agent.transcriptForTest()).toHaveLength(2);
+      // A turn while that branch is the latest: what is stored on it.
+      expect(await agent.askAndWaitForTest("four")).toBe("completed");
+      expect(await sentWhatIsStored(agent)).toHaveLength(3);
+      // And the last question again, on that branch.
+      await agent.regenerateForTest();
+      expect(await sentWhatIsStored(agent)).toHaveLength(3);
     }
-    // The first question again: the model is sent that question alone,
-    // and the chat goes on from its new reply.
-    await agent.regenerateForTest(0);
-    expect(await sentWhatIsStored(agent)).toEqual(["user: one"]);
-    expect(await agent.transcriptForTest()).toHaveLength(2);
-    // A turn while that branch is the latest: what is stored on it.
-    expect(await agent.askAndWaitForTest("four")).toBe("completed");
-    expect(await sentWhatIsStored(agent)).toHaveLength(3);
-    // And the last question again, on that branch.
-    await agent.regenerateForTest();
-    expect(await sentWhatIsStored(agent)).toHaveLength(3);
-  });
+  );
 });
