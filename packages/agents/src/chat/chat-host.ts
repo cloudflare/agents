@@ -1253,6 +1253,12 @@ function unfinishedStream(
         | { keepStream?: unknown }
         | undefined
     )?.keepStream === true;
+  // What a recovery declined to keep stays out of that reader's replay:
+  // the run's end clears its checkpoints, the count among them, so it is
+  // kept with the run now.
+  if (keepStream && discarded > 0) {
+    deps.tasks.patchMetadata(requestId, "agentTool", { discarded });
+  }
   // What the turn streamed, as its stored reply.
   // The id of the reply it stored, if it stored one.
   const keep = async (): Promise<string | undefined> => {

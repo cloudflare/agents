@@ -3241,6 +3241,51 @@ describe("chat functions over a minimal host", () => {
     );
   });
 
+  it("a stop of an agent-tool child's turn keeps what its recovery discarded out of its parent's replay", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        await instance.lifecycle.start();
+        const cut = await instance.streams.open(chatTurnStreamId("run-d"), {
+          tag: "run-d"
+        });
+        cut.append({ type: "start", messageId: "a1" } as never);
+        cut.append({ type: "text-start", id: "t1" } as never);
+        cut.append({ type: "text-delta", id: "t1", delta: "Hel" } as never);
+        seedTaskRun(state.storage, {
+          runId: "run-d",
+          definition: instance.lane.definition,
+          input: { trigger: "submit-message", session: "s1" },
+          status: "running",
+          generation: "dead",
+          attempt: 1,
+          nextAt: Date.now() + 60_000,
+          // An agent-tool child's run is kept after it ends.
+          retain: true
+        });
+        // A recovery declined to keep the first two chunks the run streamed.
+        state.storage.sql.exec(
+          `UPDATE cf_agents_task_runs_2
+           SET checkpoint = json_object('chat:discarded', 2)
+           WHERE run_id = 'run-d'`
+        );
+        expect(instance.tasks.checkpointOf("run-d", "chat:discarded")).toBe(2);
+        instance.tasks.patchMetadata("run-d", "chat", { keepStream: true });
+        expect(await cancelTurn(instance.deps, "run-d")).toBe(true);
+        // The run's end cleared its checkpoints: the count is kept with the
+        // run, where the parent's replay reads it.
+        expect(
+          (
+            instance.tasks.peek("run-d")?.metadata?.agentTool as
+              | { discarded?: number }
+              | undefined
+          )?.discarded
+        ).toBe(2);
+      }
+    );
+  });
+
   it("a stop while a turn waits out its retry backoff tells every tab the request ended", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
