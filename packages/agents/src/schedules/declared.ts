@@ -9,7 +9,7 @@
  */
 
 import { hasTable } from "../lifecycle/schema";
-import { armFacetWake } from "../lifecycle/durable-object-lifecycle";
+import { armFacetWake } from "../lifecycle/facet-wake";
 import type { LifecycleServices } from "../lifecycle/capability";
 import type {
   LifecycleJob,

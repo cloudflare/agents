@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DurableObject } from "cloudflare:workers";
+import { armFacetWake, registerFacetWakeArmer } from "./facet-wake";
 
 import { publishDiagnosticsEvent } from "../observability/diagnostics";
 import {
@@ -253,25 +254,7 @@ const facetWakeForgetters = new WeakMap<
   (key: string) => Promise<void>
 >();
 
-const facetWakeArmers = new WeakMap<
-  object,
-  (address: LifecycleRouteAddress, time: number) => Promise<void>
->();
-
-/**
- * @internal At the root: hold a wake job for a facet path at `time`. For a
- * capability moving a wake it used to mirror for a facet onto the facet
- * wake, once, when the root starts. `lifecycle` is the Lifecycle or a
- * capability's services object. It carries the lowest stamp, so any report
- * from the facet itself wins over it.
- */
-export function armFacetWake(
-  lifecycle: object,
-  address: LifecycleRouteAddress,
-  time: number
-): Promise<void> {
-  return facetWakeArmers.get(lifecycle)?.(address, time) ?? Promise.resolve();
-}
+export { armFacetWake };
 
 /**
  * @internal At the root: drop the wake jobs of a facet path and every path
@@ -486,7 +469,7 @@ export class Lifecycle<
     facetWakeForgetters.set(this, (key) => this.#forgetFacetWakes(key));
     instanceListers.set(this, (stored) => this.#instances(stored));
     schemaForgetters.set(this, (id) => this.#schemaVersions.forget(id));
-    facetWakeArmers.set(this, (address, time) =>
+    registerFacetWakeArmer(this, (address, time) =>
       this.#holdFacetWake(address, time, 0)
     );
     this.#jobDriver = new JobDriver({
@@ -779,7 +762,7 @@ export class Lifecycle<
       })
     });
     // A capability reaches the facet wake through its services object.
-    facetWakeArmers.set(services, (address, time) =>
+    registerFacetWakeArmer(services, (address, time) =>
       this.#holdFacetWake(address, time, 0)
     );
     registerSchemaHandles(services, (id) =>
