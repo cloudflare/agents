@@ -573,6 +573,29 @@ describe("action-ledger rows think@0.24.0 left, and a rollback", () => {
     expect(await releasedRows(stub)).toEqual({});
   });
 
+  it("sweeps a copy whose action is no longer here, also when the sweep deletes nothing here", async () => {
+    const name = `rb-ledger-sweep-empty-${crypto.randomUUID()}`;
+    const stub = await withReleasedLedger(name);
+    const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
+    // A copy left behind: its action was swept here before.
+    await runInDurableObject(stub, (_instance, state) => {
+      const then = Date.now() - 1000;
+      state.storage.sql.exec(
+        `INSERT INTO cf_think_action_ledger (
+           key, action_name, request_id, tool_call_id, input_hash, status,
+           result_json, created_at, updated_at
+         ) VALUES ('left', 'keyed', NULL, NULL, 'h', 'settled', ?, ?, ?)`,
+        JSON.stringify({ valuePresent: false }),
+        then,
+        then
+      );
+    });
+
+    expect(await agent.sweepRecordedEffectsForTest(1)).toBe(0);
+
+    expect(await releasedRows(stub)).toEqual({});
+  });
+
   it("sweeps 0.24.0's copy of a recorded action only when this version no longer holds it", async () => {
     const name = `rb-ledger-sweep-${crypto.randomUUID()}`;
     const stub = await withReleasedLedger(name);

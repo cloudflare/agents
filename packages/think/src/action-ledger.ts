@@ -146,6 +146,8 @@ export function createEffectState(released?: ReleasedActionRows): EffectState {
 }
 
 const RELEASED_LEDGER = "cf_think_action_ledger";
+/** How many of 0.24.0's rows a sweep looks at for each one it may delete. */
+const SWEEP_LOOKAHEAD = 4;
 const RELEASED_APPROVALS = "cf_think_action_pending_approvals";
 
 /**
@@ -300,8 +302,12 @@ export function releasedActionRows(
       for (const { key } of storage.sql.exec<{ key: string }>(
         `SELECT key FROM ${RELEASED_LEDGER}
          WHERE status = 'settled' AND updated_at < ?
-         ORDER BY updated_at ASC`,
-        settledBefore
+         ORDER BY updated_at ASC LIMIT ?`,
+        settledBefore,
+        // Bounded: a row still held here is as old as its action, which
+        // the sweep here deletes oldest first, so the rows in front go
+        // with the next sweeps.
+        limit * SWEEP_LOOKAHEAD
       )) {
         if (kept(key)) continue;
         gone.push(key);
