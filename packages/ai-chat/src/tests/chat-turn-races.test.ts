@@ -476,7 +476,14 @@ describe("chat turn races", () => {
     // its own after the first end.
     expect(ended.filter((m) => m.error)).toEqual([]);
     expect(
-      all.slice(all.indexOf(ended[0]) + 1).some((m) => !m.done && m.body)
+      all.slice(all.indexOf(ended[0]) + 1).some(
+        (m) =>
+          !m.done &&
+          typeof m.body === "string" &&
+          m.body.length > 0 &&
+          // Text of the reply, not only the chunks that frame it.
+          !/"type":"(start|finish|start-step|finish-step)"/.test(m.body)
+      )
     ).toBe(true);
     ws.close(1000);
   });
