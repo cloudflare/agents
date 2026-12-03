@@ -228,6 +228,9 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     settled = false
   ): Promise<void> {
     const sql = this.ctx.storage.sql;
+    // The release's schema version key, which it writes at every start:
+    // this version reads the release's tables only when it finds it.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     sql.exec(`
       CREATE TABLE IF NOT EXISTS cf_think_submissions (
         submission_id TEXT PRIMARY KEY,
