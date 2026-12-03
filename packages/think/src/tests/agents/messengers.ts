@@ -837,6 +837,20 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     this.ctx.storage.kv.put("reset-post", text);
   }
 
+  /** Whether the reset armed by `resetOnPostForTest` is still to come. */
+  resetOnPostArmedForTest(): boolean {
+    return this.ctx.storage.kv.get("reset-post") !== undefined;
+  }
+
+  /** Run the released reply runs that wait to be tried again, now. */
+  async retryReleasedRepliesForTest(): Promise<void> {
+    this.sql`
+      UPDATE cf_agents_task_runs_2 SET next_at = ${Date.now()}
+      WHERE definition = '__cf_internal_messenger_reply'
+    `;
+    await this.tasks.runDue("__cf_internal_messenger_reply");
+  }
+
   /** The stages of the reply snapshots think@0.24.0 left that are still kept. */
   async releasedReplyStagesForTest(): Promise<unknown[]> {
     const kept = await this.ctx.storage.list<{ stage?: unknown }>({
@@ -1069,15 +1083,18 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
         }
       }
     );
+    // Only a test that armed a reset expects the run to be cut: it is
+    // tried again by Tasks, and the test reads what the cut left.
+    const cutExpected = this.ctx.storage.kv.get("reset-post") !== undefined;
     await this.tasks
       .run(
         "__cf_internal_messenger_reply",
         { nonce },
         { runId: `msgr_${nonce}`, start: "now" }
       )
-      // A run cut by a reset is tried again by Tasks; the test reads what
-      // the cut left.
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        if (!cutExpected) throw error;
+      });
     return (await this.ctx.storage.get(key)) === undefined;
   }
 

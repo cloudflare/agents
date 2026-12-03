@@ -2028,6 +2028,13 @@ describe("think messengers core", () => {
       // below this group's "completed" case).
       expect(await agent.releasedReplyStagesForTest()).toEqual(["completed"]);
       expect(await agent.getAdapterCalls()).toEqual([]);
+      // The cut was the armed reset, at the error text's post.
+      expect(await agent.resetOnPostArmedForTest()).toBe(false);
+
+      // The retry: no second apology, and the snapshot goes at its end.
+      await agent.retryReleasedRepliesForTest();
+      expect(await agent.releasedReplyStagesForTest()).toEqual([]);
+      expect(await agent.getAdapterCalls()).toEqual([]);
     }, 20_000);
 
     it("answers a reply run think@0.24.0 left interrupted, from its stored snapshot", async () => {
