@@ -348,6 +348,29 @@ describe("runFiber", () => {
       ]);
     });
 
+    it("starts when a fiber the release left has a key another run already holds", async () => {
+      const name = `recovery-key-held-${crypto.randomUUID()}`;
+      const agent = await getAgentByName(env.TestRunFiberAgent, name);
+      // A run holds the name the fiber's key takes here (as a Task the app
+      // ran under that name does once its runs are carried).
+      const held = await agent.startManagedAndWait("first", "order-42");
+      await agent.insertLedgerFiberUnderHeldKey("release-order-42", "order-42");
+      await evictDurableObject(agent);
+
+      // The object still starts and serves; the key names the run that
+      // held it, and the release's fiber is not carried.
+      const woken = await getAgentByName(env.TestRunFiberAgent, name);
+      expect(await woken.inspectManagedFiberByKey("order-42")).toMatchObject({
+        fiberId: held.fiberId
+      });
+      // Again: nothing is left that fails every later start.
+      await evictDurableObject(woken);
+      const again = await getAgentByName(env.TestRunFiberAgent, name);
+      expect(await again.inspectManagedFiberByKey("order-42")).toMatchObject({
+        fiberId: held.fiberId
+      });
+    });
+
     it("should pass snapshot data to recovery", async () => {
       const agent = await getAgentByName(
         env.TestRunFiberAgent,

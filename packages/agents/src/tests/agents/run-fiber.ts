@@ -767,6 +767,25 @@ export class TestRunFiberAgent extends Agent {
     return rows[0]?.value != null ? JSON.parse(rows[0].value) : null;
   }
 
+  /**
+   * The release's fiber ledger with a managed fiber under `key` and an id
+   * of its own, on an object whose runs already hold a run under that
+   * key's name here; the object as the release left it, so this version's
+   * next start imports the ledger as at a first upgrade.
+   */
+  async insertLedgerFiberUnderHeldKey(id: string, key: string): Promise<void> {
+    this._legacyFiberTables();
+    const now = Date.now();
+    this.sql`
+      INSERT INTO cf_agents_fibers
+        (fiber_id, idempotency_key, name, status, snapshot, metadata_json,
+         error_message, created_at, started_at, completed_at)
+      VALUES
+        (${id}, ${key}, ${"managed"}, 'completed', NULL, NULL, NULL,
+         ${now}, ${now}, ${now})
+    `;
+  }
+
   private _legacyFiberTables(): void {
     createLegacyFiberTables(this.ctx.storage.sql);
     storeAgentAsReleased(this.ctx.storage);
