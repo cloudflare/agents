@@ -1271,6 +1271,21 @@ export class AgentToolParent {
           last !== undefined && base !== undefined
             ? last.sequence + base + 1
             : 1;
+        // What the child stored while this parent was away reached no
+        // client: one that connected before those chunks were stored was
+        // replayed the store as it was then, and the polls below send only
+        // what comes after them. Sent now, under the numbers a replay
+        // gives them, so a client that has them drops them.
+        if (last !== undefined && !this._isTerminalOnlyAgentToolRun(runId)) {
+          await this._broadcastAgentToolStoredChunksFromAdapter(
+            adapter,
+            {
+              run_id: runId,
+              parent_tool_call_id: meta.parentToolCallId ?? null
+            },
+            1
+          );
+        }
       } else {
         const fresh = await adapter.getAgentToolChunks(
           runId,

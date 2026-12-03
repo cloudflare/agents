@@ -198,6 +198,32 @@ describe("agent-tool live/replay sequencing", () => {
     expect(runText(state, runId)).toBe("AB");
     expect(state.runsById[runId]?.status).toBe("completed");
   });
+  it("sends the chunks the child stored while the parent was away before the ones that follow them", async () => {
+    const agent = await getAgentByName(
+      env.TestAgentToolReplayAgent,
+      `reattach-missed-${crypto.randomUUID()}`
+    );
+    const sent = await agent.captureReattachWhileRunningForTest({
+      runId: "run-reattach-missed",
+      storedChunkBodies: [textStart, textDelta("A")],
+      laterChunkBodies: [textDelta("B")]
+    });
+
+    // A tab whose connect replay ran before the child stored "A" gets it
+    // only from here, and a client applies chunks as they come: "A"
+    // before "B", while the run goes on.
+    expect(
+      sent.flatMap((message) =>
+        message.event.kind === "chunk"
+          ? [[message.sequence, message.event.body]]
+          : []
+      )
+    ).toEqual([
+      [1, textStart],
+      [2, textDelta("A")],
+      [3, textDelta("B")]
+    ]);
+  });
 });
 
 describe("agent-tool runs from a released version", () => {
