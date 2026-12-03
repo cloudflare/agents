@@ -2537,7 +2537,8 @@ export class Tasks<
    * that was open when its place was passed stays until the next
    * isolate's trims.
    *
-   * @returns How many runs were deleted, and how many the scan read.
+   * @returns How many runs were deleted, and how many the statement
+   * returned (`read`): spared runs it passed over are not in that count.
    */
   trimSettled(
     runId: string,
@@ -2578,6 +2579,9 @@ export class Tasks<
     // of them still gets a full batch of the others. A key that is there
     // with a JSON null counts as there.
     const spared = options.spareMetadataKey ?? null;
+    // The key as one quoted path step: a dot in it is part of the name.
+    const sparedPath =
+      spared === null ? null : `$."${spared.replaceAll('"', '\\"')}"`;
     const behind = this.#store.sql<{ run_id: string; seq: number }>`
       SELECT run_id, seq FROM ${this.#tables.runs}
       WHERE lane = ${row.lane} AND seq <= ${through}
@@ -2585,7 +2589,7 @@ export class Tasks<
         AND definition = ${row.definition}
         AND status IN ('completed', 'error', 'aborted', 'skipped')
         AND (${spared} IS NULL OR metadata IS NULL
-          OR json_type(metadata, '$.' || ${spared}) IS NULL)
+          OR json_type(metadata, ${sparedPath}) IS NULL)
       ORDER BY seq LIMIT ${TRIM_BATCH}
     `;
     // A full batch leaves the rest for the next call.

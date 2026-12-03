@@ -153,7 +153,8 @@ describe("Tasks trimSettled", () => {
       stub,
       async (instance: TaskHarnessObject, state) => {
         // 120 runs to spare, more than a batch, then ordinary ones. A key
-        // held with a JSON null is there too.
+        // held with a JSON null is there too, and a dot in the key is part
+        // of its name.
         const left = await seeded(
           instance,
           state.storage.sql,
@@ -162,18 +163,19 @@ describe("Tasks trimSettled", () => {
           (place) =>
             place > 120
               ? place === 121
-                ? JSON.stringify({ other: true })
+                ? // Not the key: a `kept` object with a `for` inside.
+                  JSON.stringify({ kept: { for: true } })
                 : null
               : place === 7
-                ? JSON.stringify({ kept: null })
-                : JSON.stringify({ kept: { id: place } })
+                ? JSON.stringify({ "kept.for": null })
+                : JSON.stringify({ "kept.for": { id: place } })
         );
         // The first trim of this isolate reaches the ordinary runs behind
         // the window (places 121 to 134), past every spared one.
         expect(
           instance.tasks.trimSettled("run-150", {
             keep: 16,
-            spareMetadataKey: "kept"
+            spareMetadataKey: "kept.for"
           })
         ).toEqual({ deleted: 14, read: 14 });
         expect(left().map((run) => run.run_id)).toEqual([
@@ -184,7 +186,7 @@ describe("Tasks trimSettled", () => {
         expect(
           instance.tasks.trimSettled("run-150", {
             keep: 16,
-            spareMetadataKey: "kept"
+            spareMetadataKey: "kept.for"
           })
         ).toEqual({ deleted: 0, read: 0 });
       }
