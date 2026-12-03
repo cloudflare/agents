@@ -1,5 +1,9 @@
 import { hasTable } from "./lifecycle/schema";
 import {
+  migrateReleaseStorage,
+  type ReleaseMigrationStep
+} from "./release-migration";
+import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   type AgentEmail
 } from "./internal_context";
@@ -892,6 +896,15 @@ export class Agent<
     // state.
     const releaseKey =
       this.ctx.storage.kv.get(SCHEMA_VERSION_KEY) !== undefined;
+    // The release's storage is reshaped into this version's, once, before
+    // anything of this version reads or makes a table: every step in one
+    // transaction. An object the release never ran on runs none.
+    if (releaseKey) {
+      migrateReleaseStorage(this.ctx.storage, [
+        ...this._ownReleaseMigrationSteps(),
+        ...this._releaseMigrationSteps()
+      ]);
+    }
     const schemaVersion = this.lifecycle.hostSchema.migrateSync({
       version: TABLES_SCHEMA_VERSION,
       legacyKey: SCHEMA_VERSION_KEY,
@@ -909,6 +922,27 @@ export class Agent<
       currentVersion: CURRENT_SCHEMA_VERSION,
       migrated: schemaVersion < CURRENT_SCHEMA_VERSION
     };
+  }
+
+  /**
+   * The Agent's own steps of that migration, in the order they run: the
+   * one that reshapes Tasks' table first, then those that make runs.
+   */
+  private _ownReleaseMigrationSteps(): readonly ReleaseMigrationStep[] {
+    return [];
+  }
+
+  /**
+   * @internal A subclass's steps of the one migration of a previous
+   * release's storage (see `release-migration.ts`), run after the Agent's
+   * own in the same transaction. Called from the constructor: it reads
+   * nothing of the instance.
+   */
+  protected _releaseMigrationSteps(): readonly ((storage: {
+    readonly sql: SqlStorage;
+    readonly kv: SyncKvStorage;
+  }) => void)[] {
+    return [];
   }
 
   /**
