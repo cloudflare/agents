@@ -3447,6 +3447,8 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
    */
   async seedReleasedAgentToolChildRowsForTest(): Promise<void> {
     const now = Date.now();
+    // The key that release writes at each of its starts.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     this.sql`
       CREATE TABLE IF NOT EXISTS cf_ai_chat_agent_tool_runs (
         run_id TEXT PRIMARY KEY, request_id TEXT, status TEXT NOT NULL,
@@ -3477,6 +3479,41 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       INSERT INTO cf_ai_chat_agent_tool_runs (run_id, request_id, status, started_at, completed_at)
       VALUES ('released-stopped', 'req-stopped', 'aborted', ${now}, ${now})
     `;
+  }
+
+  /**
+   * `count` more settled runs that release kept, each older than the one
+   * after it and all older than the three above, with a milestone each.
+   */
+  seedOlderReleasedAgentToolRunsForTest(count: number): void {
+    const now = Date.now();
+    for (let i = 0; i < count; i++) {
+      const at = now - (count - i) * 1000;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_ai_chat_agent_tool_runs (run_id, request_id, status, summary, started_at, completed_at)
+         VALUES (?, ?, 'completed', 'old', ?, ?)`,
+        `older-${i}`,
+        `req-older-${i}`,
+        at,
+        at
+      );
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_ai_chat_agent_tool_milestones (run_id, sequence, name, data_json, at)
+         VALUES (?, 0, 'found', NULL, ?)`,
+        `older-${i}`,
+        at
+      );
+    }
+  }
+
+  /** Which of `runIds` inspect as runs here, after the carry. */
+  async carriedAgentToolRunsForTest(runIds: string[]): Promise<string[]> {
+    await this["_released"].carryForwardAgentToolChildRuns();
+    const carried: string[] = [];
+    for (const runId of runIds) {
+      if (await this.inspectAgentToolRun(runId)) carried.push(runId);
+    }
+    return carried;
   }
 
   /**
@@ -4923,6 +4960,9 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     await this.sessions
       .session()
       .internal_setConfig("transcript:chat:request", null);
+    // The key that release writes at each of its starts: what tells this
+    // version the release ran here, so its storage is migrated.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
   }
 
   /** Reset this agent's isolate, as an eviction does. */
@@ -4944,25 +4984,6 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
         .toArray()
         .map((row) => [row.key, row.value])
     );
-  }
-
-  /**
-   * What ai-chat 0.12.3 writes when a request brings a new body, after a
-   * rollback (its own statement), with this version's value gone as a clear
-   * leaves it.
-   */
-  async releaseWritesBodyForTest(
-    body: string,
-    keepOwnValue = false
-  ): Promise<void> {
-    this.ctx.storage.sql.exec(
-      "insert or replace into cf_ai_chat_request_context (key, value) values ('lastBody', ?)",
-      body
-    );
-    if (keepOwnValue) return;
-    await this.sessions
-      .session()
-      .internal_setConfig("transcript:chat:request", null);
   }
 
   /** This version's request context cleared, as a chat clear leaves it. */
@@ -5753,6 +5774,8 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
     await this.sessions
       .session()
       .internal_setConfig("transcript:chat:request", null);
+    // The key that release writes at each of its starts.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
   }
 
   /** Whether the old request-context table is left, the rows in it, and the stored value. */

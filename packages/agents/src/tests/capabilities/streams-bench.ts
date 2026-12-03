@@ -1,3 +1,5 @@
+import { migrateReleasedChatProgress } from "../../chat/release-progress";
+import { FACET_FLAG_KEY } from "../../dynamic-agents/facet-flag";
 import { DurableObject } from "cloudflare:workers";
 import { Lifecycle } from "../../lifecycle";
 import { createChatStreams, type ReplyStreams } from "../../chat";
@@ -513,18 +515,20 @@ export class StreamBenchObject extends DurableObject<Cloudflare.Env> {
     marker: number;
     tables: string[];
     rowsLeft: number;
-    release: { retired: number; legacy: number } | undefined;
-    afterRollback: number;
   }> {
     await this.lifecycle.start();
     const sql = this.ctx.storage.sql;
+    const kv = this.ctx.storage.kv;
     sql.exec(
-      "CREATE TABLE cf_agents_chat_progress (key TEXT PRIMARY KEY, retired INTEGER NOT NULL, legacy INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID"
+      "CREATE TABLE cf_agents_chat_progress (key TEXT PRIMARY KEY, retired INTEGER NOT NULL, legacy INTEGER NOT NULL)"
     );
     sql.exec("INSERT INTO cf_agents_chat_progress VALUES ('chat', 5, 2)");
-    const adapter = this.#facetAdapter(facet);
-    // A second start must not count the moved total again.
-    this.#facetAdapter(facet);
+    // The flag a sub-agent's storage carries.
+    if (facet) kv.put(FACET_FLAG_KEY, true);
+    // The migration's step, and again: a second run must not count the
+    // moved total twice.
+    migrateReleasedChatProgress({ sql, kv });
+    migrateReleasedChatProgress({ sql, kv });
     const tables = sql
       .exec<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cf_agents_chat_progress'"
@@ -535,22 +539,8 @@ export class StreamBenchObject extends DurableObject<Cloudflare.Env> {
       tables.length === 0
         ? 0
         : sql.exec("SELECT 1 FROM cf_agents_chat_progress").toArray().length;
-    const marker = adapter.progressMarker();
-    // agents 0.34's own read of its row (resumable-stream.ts).
-    const [release] = sql
-      .exec<{ retired: number; legacy: number }>(
-        "SELECT retired, legacy FROM cf_agents_chat_progress WHERE key = 'chat'"
-      )
-      .toArray();
-    // Its own write when it retires three more segments after a rollback.
-    sql.exec(
-      `INSERT INTO cf_agents_chat_progress (key, retired, legacy)
-       VALUES ('chat', 3, 0)
-       ON CONFLICT(key) DO UPDATE SET retired = retired + excluded.retired`
-    );
-    this.#facetAdapter(facet);
-    const afterRollback = this.#facetAdapter(facet).progressMarker();
-    return { marker, tables, rowsLeft, release, afterRollback };
+    const marker = this.#facetAdapter(facet).progressMarker();
+    return { marker, tables, rowsLeft };
   }
 
   /** Whether a start with no counting yet made the counters table. */
