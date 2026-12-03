@@ -1070,6 +1070,13 @@ export interface ChatTurnInput {
    */
   readonly messages?: readonly UIMessage[];
   /** For a tool answer: the reply holding the answered call, to continue. */
+  /**
+   * @internal Whether the list the request brought ended at its question
+   * (`false`: messages follow it there, the replies the tab still shows).
+   * A question sent again with what followed it taken off starts a new
+   * branch under it; one sent with the whole list is answered at the end.
+   */
+  readonly questionIsLast?: boolean;
   readonly replyId?: string;
   /** A host turn that stores its tools and body as the request context. */
   readonly storeContext?: true;
@@ -1978,6 +1985,10 @@ export function chatTurnDefinition(
       run.trigger === "submit-message" &&
       run.questionId !== undefined &&
       !(run.messages ?? []).some((m) => m.id === run.questionId) &&
+      // The tab's list ended at that question: with the messages after it
+      // still in the list, nothing is taken off and the reply is added at
+      // the end.
+      run.questionIsLast !== false &&
       // Only compared: the id, without reading the message.
       (await session.internal_latestLeafId()) !== run.questionId &&
       (await session.getMessage(run.questionId)) !== null;
@@ -3023,7 +3034,10 @@ export function chatTurnDefinition(
           : run.questionId !== undefined &&
               !partial &&
               run.trigger !== "tool-answer" &&
-              run.mode !== "continue"
+              run.mode !== "continue" &&
+              // A question the tab sent with the messages that follow it
+              // still in its list is answered at the end of the transcript.
+              run.questionIsLast !== false
             ? { leafId: run.questionId }
             : {};
       // A byte budget reads only the newest messages that fit it.

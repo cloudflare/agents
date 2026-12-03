@@ -580,6 +580,47 @@ describe("chat turn races", () => {
     ws.close(1000);
   });
 
+  it("adds a reply at the end when the first request is delivered again with the tab's whole list (INT-1 b2)", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.TestChatAgent, room);
+    const user = (n: number): ChatMessage => ({
+      id: `late-user-${n}`,
+      role: "user",
+      parts: [{ type: "text", text: `question ${n}` }]
+    });
+    const ask = async (id: string, list: ChatMessage[], ends: number) => {
+      sendChatRequest(ws, id, list);
+      await waitUntil(
+        () => responses(seen, id).filter((m) => m.done).length === ends
+      );
+      await agent.waitForIdleForTest();
+      return (await agent.getMessagesForTest()) as ChatMessage[];
+    };
+    let held = await ask("late-1", [user(1)], 1);
+    held = await ask("late-2", [...held, user(2)], 1);
+    held = await ask("late-3", [...held, user(3)], 1);
+    expect(held.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+      "assistant"
+    ]);
+    const before = JSON.stringify(held);
+
+    // The first request's id again, with the list as the tab has it.
+    const after = await ask("late-1", held, 2);
+    // As in 0.12: one more reply at the end, nothing else touched.
+    expect(after).toHaveLength(7);
+    expect(JSON.stringify(after.slice(0, 6))).toBe(before);
+    expect(after[6].role).toBe("assistant");
+    expect(after[6].id).not.toBe(held[1].id);
+    ws.close(1000);
+  });
+
   it("a request whose onChatMessage throws gets an error frame", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(

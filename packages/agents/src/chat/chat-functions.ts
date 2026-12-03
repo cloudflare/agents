@@ -1696,6 +1696,12 @@ export async function chatDispatch(
             trigger: request.trigger,
             messages: request.messages,
             ...(question && { questionId: question.id }),
+            // Messages follow the question in the tab's list: it was not
+            // sent again with its replies taken off.
+            ...(question &&
+              request.messages.at(-1)?.id !== question.id && {
+                questionIsLast: false
+              }),
             ...(request.clientTools && { clientTools: request.clientTools }),
             body: request.body
           },
