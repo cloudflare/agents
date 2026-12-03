@@ -3284,8 +3284,8 @@ describe("Think — auto-continuation", () => {
   });
 });
 
-// Successors of "Think — client tool schemas", through the tools each turn
-// is offered (`beforeTurn`'s `ctx.tools`), not the class's stored registry.
+// The client tools a turn is offered, read through `beforeTurn`'s
+// `ctx.tools`.
 describe("Think — the client tools a turn is offered", () => {
   async function chatTurn(
     ws: WebSocket,
@@ -3869,9 +3869,8 @@ describe("resume coordination during pending continuation", () => {
     await closeWS(ws);
   });
 
-  // The test above holds the answer's apply with a latch on the class's
-  // apply queue. This one is the same moment as a tab meets it: the answer
-  // and the resume request sent one after the other.
+  // The moment as a tab meets it: the answer and the resume request sent
+  // one after the other.
   it("tells a tab that answers a tool call and asks to resume in the same breath to wait for the continuation, never that nothing streams", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
@@ -4846,8 +4845,7 @@ describe("Think — the continuation turn", () => {
   });
 
   // One reply is one assistant message (Matt, 30 Nov): the continuation
-  // goes into the reply that asked. The class Think still splits it in two,
-  // which goes with the class.
+  // goes into the reply that asked.
   it("names the message a continuation is stored in on its chunk frames", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
@@ -5027,9 +5025,8 @@ describe("Think — stop means stop for continuations", () => {
     await closeWS(ws);
   }, 25000);
 
-  // The two tests around this one hold the class's turn queue. Through
-  // public steps: the continuation is held in `beforeTurn`, and the tab
-  // stops it there.
+  // Through public steps: the continuation is held in `beforeTurn`, and
+  // the tab stops it there.
   it.each([
     ["stops it", true],
     ["leaves it", false]
@@ -5722,8 +5719,7 @@ describe("Think — regeneration", () => {
     await closeWS(ws);
   });
 
-  // The test above also reads the class's stream rows; this one is what an
-  // app sees.
+  // What an app sees.
   it("regeneration prompts the model from the parent user message, and its reply replaces the old one under that message (#2028)", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
@@ -6132,8 +6128,7 @@ describe("Think — messageConcurrency", () => {
     await closeWS(ws);
   });
 
-  // The test above reads the class's stored client tools. This one shows
-  // them by what the next turn's model is offered.
+  // The client tools are shown by what the next turn's model is offered.
   it("a request cancelled while it waits its turn leaves the client tools of the request before it for the next turn", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
@@ -6193,8 +6188,7 @@ describe("Think — messageConcurrency", () => {
     await closeWS(otherTab);
   });
 
-  // The test above counts the class's queued task runs. This one orders the
-  // same steps by what the agent has taken in.
+  // The steps are ordered by what the agent has taken in.
   it("a saveMessages call made after a request that waits its turn runs with that request's body", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);

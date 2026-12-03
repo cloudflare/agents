@@ -866,8 +866,7 @@ describe("Think durable submissions", () => {
     });
   });
 
-  // Through a real eviction, as an app sees it: the successors of the tests
-  // below that seed a `running` row with the class's own recovery facts.
+  // Through a real eviction, as an app sees it.
   describe("a submission whose isolate is evicted while it runs", () => {
     /** Submit, hold the reply after its first chunk, and evict. */
     async function evictedMidReply(submissionId: string) {
@@ -3802,8 +3801,7 @@ describe("Think durable submissions", () => {
   });
 
   // The retired table's rows as a release left them, carried by a real
-  // restart (not the class's start-up step run by hand), so these run on
-  // both Thinks.
+  // restart (not a start-up step run by hand).
   describe("the retired table's rows, carried by a real restart", () => {
     type LegacyRows = Parameters<
       ThinkSubmissionTestStub["seedLegacySubmissionTableForTest"]

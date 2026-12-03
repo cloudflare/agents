@@ -349,8 +349,7 @@ describe("chat frames with no client (#2724)", () => {
 /**
  * The resume protocol through real turns: a reply held mid-stream by the
  * test's gate (`holdChunksAfterForTest`), tabs that really connect, at the
- * root and in a sub-agent. Successors of the tests above that start, feed
- * and end a resumable stream through the class's stream store.
+ * root and in a sub-agent.
  */
 describe("Think — resume offers through real turns", () => {
   type Frame = Record<string, unknown>;

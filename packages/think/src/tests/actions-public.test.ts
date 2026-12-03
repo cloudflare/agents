@@ -814,9 +814,8 @@ describe("Think: approvals of calls parked in separate steps of one reply", () =
       interval: 20
     });
 
-  // The class Think waits for every pause before it continues (one call in
-  // total, which think@0.24.0 does not do); the lead ruled the release's
-  // rule, which the class takes with the flip.
+  // As think@0.24.0: Think continues after each approval; it does not wait
+  // for every pause first.
   it("continues after each approval, with the outcomes so far", async () => {
     const think = await agent();
     await think.say("pause in two steps");
