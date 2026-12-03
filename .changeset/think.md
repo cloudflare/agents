@@ -15,7 +15,7 @@ Think.
 - `@cloudflare/think/extensions` no longer exports `createBridgeProvider`, `ExtensionContextBridge` or `ExtensionWritableBridge`, and `ExtensionManager.getHookSubscribers()` now throws an error telling the caller to delete the call, because Think runs an extension's hooks itself on every turn.
 - A durable-pause action whose async `approval` predicate takes longer than its `timeoutMs` no longer leaves an unhandled promise rejection behind.
 - A submission whose `onChatRecovery` throws after a restart ends `error` instead of staying `running`.
-- A tool that is safe to repeat can be marked `recovery: "rerun"` to run again after a restart cut its call off; without it the call is reported to the model as interrupted and is not run again, as before.
+- New: a tool marked `recovery: "rerun"` runs again when a restart cut its call off. Without it a cut-off call is reported to the model as interrupted and is not run again, as in 0.24.
 - A reply that continued after a client tool result, an approval or a durable pause's outcome is stored as one assistant message; it was stored as two, and the text no longer moves to a second message when the turn ends.
 - A tool that finishes after the tab that started it closed keeps its result; it was stored as interrupted.
 - A recovered turn keeps its request id and ends once: a client is sent one final frame for it, under the id it sent.
