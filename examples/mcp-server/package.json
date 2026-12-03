@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit",
-    "types": "wrangler types env.d.ts --include-runtime false"
+    "dev": "cf dev",
+    "deploy": "cf deploy",
+    "typecheck": "cf workers types --no-include-runtime && tsc --noEmit",
+    "types": "cf workers types --no-include-runtime"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",
@@ -15,6 +15,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261014.1",
+    "cf": "1.0.0-rc.7",
     "typescript": "^6.0.3",
     "wrangler": "^4.170.0"
   }

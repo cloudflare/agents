@@ -1783,6 +1783,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
         version: 5.20261014.1
+      cf:
+        specifier: 1.0.0-rc.7
+        version: 1.0.0-rc.7(@types/node@26.4.0)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
