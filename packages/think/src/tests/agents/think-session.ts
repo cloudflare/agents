@@ -2263,6 +2263,13 @@ export class ThinkTestAgent extends Think {
     this.onRecoveredTurnReleased?.();
   }
 
+  /** The turn held after a reset has reached its hold (this isolate). */
+  private recoveredTurnHeld = false;
+
+  async recoveredTurnHeldForTest(): Promise<boolean> {
+    return this.recoveredTurnHeld;
+  }
+
   async waitForTailAfterResetForTest(): Promise<void> {
     this.ctx.storage.kv.put("test:wait-for-tail", true);
     // Not this isolate's turn: the one after the reset.
@@ -3673,6 +3680,7 @@ export class ThinkTestAgent extends Think {
     }
     if (this.ctx.storage.kv.get<boolean>("test:wait-for-release") === true) {
       if (!this.recoveredTurnReleased) {
+        this.recoveredTurnHeld = true;
         await new Promise<void>((resolve) => {
           this.onRecoveredTurnReleased = resolve;
         });
@@ -7684,6 +7692,13 @@ export class ThinkAgentToolParent extends Agent {
   }
 
   /** Let the child's recovered turn, held for a tab, go on. */
+  /** Whether the child's turn held after its reset has reached its hold. */
+  async childRecoveredTurnHeldForTest(runId: string): Promise<boolean> {
+    return (
+      await this.subAgent(ThinkTestAgent, runId)
+    ).recoveredTurnHeldForTest();
+  }
+
   async releaseChildRecoveredTurnForTest(runId: string): Promise<void> {
     await (
       await this.subAgent(ThinkTestAgent, runId)

@@ -1548,6 +1548,7 @@ describe("Think agent tools", () => {
             heldRun: string
           ): Promise<{ status: string }>;
           childResetForTest(): Promise<void>;
+          childRecoveredTurnHeldForTest(runId: string): Promise<boolean>;
           releaseChildRecoveredTurnForTest(runId: string): Promise<void>;
         };
         const following = parent.followThinkChildThroughResetForTest(
@@ -1555,6 +1556,16 @@ describe("Think agent tools", () => {
           runId
         );
         await parent.childResetForTest();
+        // The tab connects once the recovered turn is at its hold, its
+        // stream open: a tab that connects before that is offered nothing
+        // to take up, and the turn is held until this tab is on the stream.
+        await vi.waitFor(
+          async () =>
+            expect(await parent.childRecoveredTurnHeldForTest(runId)).toBe(
+              true
+            ),
+          { timeout: 15_000, interval: 20 }
+        );
         // The child's new isolate: its recovered turn is held for this tab.
         const res = await exports.default.fetch(
           `http://example.com/agents/think-agent-tool-parent/${room}/sub/think-test-agent/${runId}`,
