@@ -2291,18 +2291,29 @@ export class AgentToolParent {
       ) as Iterable<ReleasedAgentToolRow>;
       const budget = detachedMaxBudgetMs();
       for (const row of rows) {
-        try {
-          // The conversion reads the row alone, so it needs no parent.
+        // The conversion reads the row alone, so it needs no parent.
+        const carry = (released: ReleasedAgentToolRow) =>
           importRun(
             sql,
-            AgentToolParent.prototype._agentToolRunFromLegacyRow(row, budget)
+            AgentToolParent.prototype._agentToolRunFromLegacyRow(
+              released,
+              budget
+            )
           );
-        } catch (error) {
-          // A row that cannot become a run does not stop the others.
-          console.error(
-            `[Agent] The agent-tool run "${row.run_id}" of the previous release was not carried over`,
-            error
-          );
+        try {
+          carry(row);
+        } catch {
+          try {
+            // What a run's metadata cannot hold is what the row kept for
+            // display: the run itself is carried without it.
+            carry({ ...row, display_metadata: null, input_preview: null });
+          } catch (error) {
+            // A row that cannot become a run does not stop the others.
+            console.error(
+              `[Agent] The agent-tool run "${row.run_id}" of the previous release was not carried over`,
+              error
+            );
+          }
         }
       }
       sql.exec("DROP TABLE cf_agent_tool_runs");

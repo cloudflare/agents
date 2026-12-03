@@ -381,7 +381,7 @@ describe("the release's agent-tool rows at a start", () => {
     ).toEqual({ key: false, run: "completed" });
   });
 
-  it("do not stop the upgrade when one row cannot become a run: the row is left out, and the key goes", async () => {
+  it("are carried without what they kept for display when that is too large for a run, and the key goes", async () => {
     const name = `gate-not-carried-${crypto.randomUUID()}`;
     await (
       await getAgentByName(env.TestAgentToolReplayAgent, name)
@@ -392,7 +392,7 @@ describe("the release's agent-tool rows at a start", () => {
       await (
         await getAgentByName(env.TestAgentToolReplayAgent, name)
       ).releaseKeyAndRunForTest()
-    ).toEqual({ key: false, run: null });
+    ).toEqual({ key: false, run: "completed" });
   });
 });
 
