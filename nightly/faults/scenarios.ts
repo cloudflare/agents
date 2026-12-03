@@ -1553,6 +1553,10 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
     }
     // A tab that was sent any of the request is told its end once, no more.
     const sentAny = second.some((f) => isResp(f) && f.id === id);
+    // Whether this run did interrupt a replay: the rule above is for a tab
+    // that was sent some of the request, and a run where the clear won the
+    // race to the second tab proves less. Recorded, so runs can be counted.
+    run.extra.replayInterrupted = sentAny;
     if (sentAny ? ends(second) !== 1 : ends(second) > 1) {
       run.checks.push(
         `the second tab was sent ${ends(second)} ends for ${id} (sent some of it: ${sentAny})`
