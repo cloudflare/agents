@@ -27,13 +27,25 @@ describe("facet wake", () => {
     const pending = await agent.middlePush("m", "job-1", 0);
     expect(pending).toEqual(["job-1"]);
 
+    // The job is due at once, so the root's own alarm can run it before
+    // these reads. The root holds the facet's wake until the wake has run:
+    // the wake row is read first, then whether the job ran.
     const jobs = await agent.rootJobs();
-    expect(jobs.map((job) => job.id)).toEqual([wakeId("FacetWakeMiddle:m")]);
+    const ranAlready = (await agent.middleRan("m")).length > 0;
+    if (!ranAlready) {
+      expect(jobs.map((job) => job.id)).toEqual([wakeId("FacetWakeMiddle:m")]);
+    }
 
     await runDurableObjectAlarm(agent);
-    expect(await agent.middleRan("m")).toEqual(["job-1"]);
-    // Nothing left in the facet: the root's wake job is gone.
-    expect(await agent.rootJobs()).toEqual([]);
+    // The alarm that runs it may be the root's own, still in flight.
+    await vi.waitFor(
+      async () => {
+        expect(await agent.middleRan("m")).toEqual(["job-1"]);
+        // Nothing left in the facet: the root's wake job is gone.
+        expect(await agent.rootJobs()).toEqual([]);
+      },
+      { timeout: 10_000, interval: 20 }
+    );
   });
 
   it("runs a job two levels down and keeps one wake per facet path", async () => {
