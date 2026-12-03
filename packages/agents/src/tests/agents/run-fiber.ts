@@ -493,6 +493,30 @@ export class TestRunFiberAgent extends Agent {
     `;
   }
 
+  /**
+   * A fiber row in the release's table and nothing else: no release key,
+   * and this version's record of its schema left as it is.
+   */
+  async insertFiberRowOnly(id: string, name: string): Promise<void> {
+    this.sql`
+      INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
+      VALUES (${id}, ${name}, NULL, ${Date.now()})
+    `;
+  }
+
+  /** How many rows the release's fiber table holds. */
+  releaseFiberRows(): number {
+    return this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM cf_agents_runs`[0]
+      .n;
+  }
+
+  /** What this version's record says of the host's schema. */
+  hostSchemaVersion(): number | undefined {
+    return this.ctx.storage.kv.get<Record<string, number>>(
+      "cf_agents:schema_versions"
+    )?.[" "];
+  }
+
   /** Whether the release's schema version key is still there. */
   releaseKeyLeft(): boolean {
     return this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined;
@@ -504,7 +528,9 @@ export class TestRunFiberAgent extends Agent {
    * release's schema version key is back.
    */
   async insertLedgerFiberAfterRollback(id: string, key: string): Promise<void> {
-    this._legacyFiberTables();
+    // The release's tables, as the release makes them; this version's own
+    // record of its schema is left as it is (a rollback, not an upgrade).
+    createLegacyFiberTables(this.ctx.storage.sql);
     const now = Date.now();
     this.sql`
       INSERT INTO cf_agents_fibers

@@ -365,11 +365,14 @@ describe("runFiber", () => {
       });
       expect(await upgraded.releaseKeyLeft()).toBe(false);
 
-      // A row with no sign that the release ran is not read at a start.
-      await upgraded.insertInterruptedFiber("unseen-1", "research");
+      // A row with no sign that the release ran is not read at a start:
+      // it is still in the release's table afterwards, not recovered.
+      await upgraded.insertFiberRowOnly("unseen-1", "research");
       await evictDurableObject(upgraded);
       const idle = await getAgentByName(env.TestRunFiberAgent, name);
-      expect(await idle.schemaReadsDuringRecovery()).toEqual([]);
+      expect(await idle.releaseKeyLeft()).toBe(false);
+      expect(await recovered(idle)).not.toContain("unseen-1");
+      expect(await idle.releaseFiberRows()).toBe(1);
 
       // The release ran again (its key is back) and left another: the
       // next start carries what its tables hold.
@@ -377,9 +380,11 @@ describe("runFiber", () => {
       await evictDurableObject(idle);
       const woken = await getAgentByName(env.TestRunFiberAgent, name);
       await vi.waitFor(async () => {
-        expect(await recovered(woken)).toEqual(
-          expect.arrayContaining(["after-1"])
-        );
+        expect(
+          (
+            (await woken.getRecoveredFibers()) as unknown as FiberRecoveryContext[]
+          ).map((fiber) => [fiber.id, fiber.snapshot])
+        ).toContainEqual(["after-1", { step: 2 }]);
       });
       expect(await woken.releaseKeyLeft()).toBe(false);
     });
@@ -388,12 +393,16 @@ describe("runFiber", () => {
       const name = `recovery-key-twice-${crypto.randomUUID()}`;
       const agent = await getAgentByName(env.TestRunFiberAgent, name);
       const mine = await agent.startManagedAndWait("first", "order-42");
+      const schema = await agent.hostSchemaVersion();
       // The release, during a rollback, accepted the same key again: it
       // only knows its own ledger.
       await agent.insertLedgerFiberAfterRollback(
         "release-order-42",
         "order-42"
       );
+      // A rollback, not an upgrade: this version's record is as it was.
+      expect(schema).toBeDefined();
+      expect(await agent.hostSchemaVersion()).toBe(schema);
       await evictDurableObject(agent);
 
       // The object still starts and serves, and the key names one fiber.
