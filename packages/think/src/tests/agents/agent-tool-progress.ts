@@ -246,6 +246,7 @@ export class ThinkProgressChild extends Think {
   ): ReturnType<Think["tailAgentToolRun"]> {
     const tail = await super.tailAgentToolRun(...args);
     this.tailOpens++;
+    this.tailFollowed.resolve();
     if (this.reportGate) {
       this.reportsPublished ??= gate();
       this.reportGate.resolve();
@@ -268,6 +269,25 @@ export class ThinkProgressChild extends Think {
    * recovery budget on a slow machine: a reset, the restart and the rerun
    * can take seconds each.
    */
+  /**
+   * Report progress before the reply's first chunk: the progress frame is
+   * then the first frame of the run's stream, ahead of `start`.
+   */
+  async reportBeforeTheReplyForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:progress-first", true);
+  }
+
+  /** Opens when a parent has opened its tail of a run here. */
+  private readonly tailFollowed = gate();
+
+  override async beforeTurn(): Promise<void> {
+    if (!this.ctx.storage.kv.get("test:progress-first")) return;
+    // Once the parent follows the run: the frame reaches it through the
+    // tail, as the first frame of the stream.
+    await this.tailFollowed.promise;
+    await this.reportProgress({ message: "starting", fraction: 0 });
+  }
+
   /** Its replies take about a second, so a test can reset it mid-reply. */
   async streamToBeResetForTest(): Promise<void> {
     this.ctx.storage.kv.put("test:reset-reply", true);
@@ -663,11 +683,20 @@ export class ThinkProgressParent extends Think {
    * afterwards is sent it: the frames this agent broadcast while the run
    * went on, and the replay's.
    */
-  async runChildThenReplayForTest(runId: string): Promise<{
+  async runChildThenReplayForTest(
+    runId: string,
+    /** The child reports progress before its reply's first chunk. */
+    progressFirst?: boolean
+  ): Promise<{
     live: AgentToolEventMessage[];
     replay: AgentToolEventMessage[];
   }> {
     this.events = [];
+    if (progressFirst) {
+      await (
+        await this.subAgent(ThinkProgressChild, runId)
+      ).reportBeforeTheReplyForTest();
+    }
     await this.runAgentTool(ThinkProgressChild, {
       runId,
       parentToolCallId: "progress-call",

@@ -942,7 +942,11 @@ export class AgentToolParent {
             sequence,
             AbortSignal.any([signal, watch.ended]),
             undefined,
-            cursor
+            cursor,
+            // By place from the start: the first frame the tail hands over
+            // need not be the stream's first (a progress frame sent before
+            // the tail opened took place 0).
+            this._agentToolPlaceBase()
           );
           sequence = cursor.next;
         } else {
@@ -1225,7 +1229,7 @@ export class AgentToolParent {
         // A stored chunk's number is its place plus the stream's base, as
         // a replay numbers it: the one kept with the run when a recovered
         // turn's stream took later numbers, else from the store's first.
-        base ??= this._agentToolPlaceBase(stored);
+        base ??= this._agentToolPlaceBase();
         nextEvent =
           last !== undefined && base !== undefined
             ? last.sequence + base + 1
@@ -2574,17 +2578,14 @@ export class AgentToolParent {
   }
 
   /**
-   * What added to a stored chunk's place in the child's stream gives its
-   * event number: `started` is 0 and the store's first chunk is 1. Not
-   * known while the store is empty: the first chunk kept can have any
-   * place (a recovery discards chunks and the places stay), so nothing is
-   * assumed and the tail meets the numbers at the first chunk it gets.
+   * What added to a chunk's place in the child's stream gives its event
+   * number, for a run's first stream: `started` is 0 and the stream's
+   * place 0 is 1. A place, not a count of the stored chunks: a frame that
+   * is not kept (a progress frame) takes a place too, wherever it falls,
+   * the first place included, and the live forward numbers by place.
    */
-  private _agentToolPlaceBase(
-    stored: AgentToolStoredChunk[]
-  ): number | undefined {
-    const first = stored[0];
-    return first === undefined ? undefined : 1 - first.sequence;
+  private _agentToolPlaceBase(): number {
+    return 1;
   }
 
   private _isTerminalOnlyAgentToolRun(runId: string): boolean {
@@ -2664,8 +2665,14 @@ export class AgentToolParent {
           row.parent_tool_call_id ?? undefined,
           row.run_id,
           chunks,
-          typeof kept === "number" && first
-            ? Math.max(sequence, first.sequence + kept)
+          // By place, as the live forward numbered it: the first stored
+          // chunk need not be the stream's first frame.
+          first
+            ? Math.max(
+                sequence,
+                first.sequence +
+                  (typeof kept === "number" ? kept : this._agentToolPlaceBase())
+              )
             : sequence,
           replay,
           connection
@@ -3252,7 +3259,7 @@ export class AgentToolParent {
     // can stream into a stream of its own, whose places start again, and
     // a client keys a chunk by its number, so a reused one is dropped as
     // a repeat.
-    const base = ahead ?? this._agentToolPlaceBase(stored);
+    const base = ahead ?? this._agentToolPlaceBase();
     const before = stored[stored.length - missed.length - 1];
     let next = Math.max(
       sequence,
