@@ -216,7 +216,7 @@ describe("codemode as an extension", () => {
     expect(reply).toContain('Result: [10000001,"ran"]');
   });
 
-  it("reads a parked record whose pieces are of two writes as nothing kept, and still takes the approval", async () => {
+  it("reads a parked record whose pieces are of two writes as nothing kept: the script asks again, and that approval is used", async () => {
     const stub = fresh();
     await stub.prompt(
       "async () => { const a = await tools.big({ size: 5000000 }); return [a.length, await tools.dangerous({})]; }"
@@ -225,15 +225,61 @@ describe("codemode as an extension", () => {
     expect(part).toMatch(/^tool-code approval-requested approval:/);
     expect(await stub.spoilParkedPiece()).toBe(1);
 
-    // The approval is used: the script runs again from its start.
     const receipt = await stub.answer({
       type: "approval",
       approvalId: part?.split(" ")[2] ?? "",
       approved: true
     });
-    expect((await stub.wait(receipt.operationId)).status).not.toBe(
-      "unanswered"
+    // Nothing was kept, the approval with it: the script runs again from
+    // its start and asks again; the second answer is used.
+    expect((await stub.wait(receipt.operationId)).status).toBe("done");
+    const [again] = await stub.lastParts();
+    expect(again).toMatch(/^tool-code approval-requested approval:/);
+    const second = await stub.answer({
+      type: "approval",
+      approvalId: again?.split(" ")[2] ?? "",
+      approved: true
+    });
+    const reply = text(await stub.wait(second.operationId)) ?? "";
+    expect(reply).toContain('Result: [5000000,"ran"]');
+  });
+
+  it.each([0, 1])(
+    "keeps every character of a result in a parked record kept in pieces (%i before them)",
+    async (pad) => {
+      // 600,000 code units of two-unit characters: with one of the two
+      // paddings a piece boundary falls inside a character.
+      const stub = fresh();
+      await stub.prompt(
+        `async () => { const a = await tools.foxes({ count: 300000, pad: ${pad} }); await tools.dangerous({}); return [a.length, a === "a".repeat(${pad}) + "\u{1F98A}".repeat(300000)]; }`
+      );
+      const [part] = await stub.lastParts();
+      expect(part).toMatch(/^tool-code approval-requested approval:/);
+      const receipt = await stub.answer({
+        type: "approval",
+        approvalId: part?.split(" ")[2] ?? "",
+        approved: true
+      });
+      const reply = text(await stub.wait(receipt.operationId)) ?? "";
+      expect(reply).toContain(`Result: [${600000 + pad},true]`);
+    }
+  );
+
+  it("gives a fork the parked record kept in pieces: its approval answers the calls made before", async () => {
+    const stub = fresh();
+    await stub.prompt(
+      "async () => { const n = await tools.count({}); const a = await tools.big({ size: 5000000 }); return [n, a.length, await tools.dangerous({})]; }"
     );
+    const [part] = await stub.lastParts();
+    expect(part).toMatch(/^tool-code approval-requested approval:/);
+    const result = await stub.answerInFork({
+      type: "approval",
+      approvalId: part?.split(" ")[2] ?? "",
+      approved: true
+    });
+    expect(text(result) ?? "").toContain('Result: [1,5000000,"ran"]');
+    // The count was answered from what the fork was given, not made again.
+    expect(await stub.counted()).toBe(1);
   });
 
   it("runs a script a reset cut short again, answering the calls it made from their steps", async () => {

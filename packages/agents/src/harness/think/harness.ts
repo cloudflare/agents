@@ -31,7 +31,11 @@ import {
   LifecycleCapability
 } from "../../lifecycle/capability";
 import { capabilitySchema } from "../../lifecycle/schema";
-import { REPLAY_ITEM_BYTES } from "../../internal/platform-limits";
+import {
+  REPLAY_ITEM_BYTES,
+  ROW_PIECE_UNITS,
+  splitPieces
+} from "../../internal/platform-limits";
 import { Sessions } from "../../sessions/sessions";
 import { byteLength } from "../../sessions/sanitize";
 import { Streams } from "../../streams/streams";
@@ -3028,7 +3032,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     )) {
       // Read as a turn reads it: a record that does not read whole is
       // nothing kept, here too.
-      const parked = await this.#parkedCalls(from, messageId);
+      // After the record's writes in line (a call that settles late adds
+      // itself), so it is read whole.
+      let parked: Record<string, ParkedCall> = {};
+      await this.#parkedEdit(from, messageId, async () => {
+        parked = await this.#parkedCalls(from, messageId);
+      });
       if (Object.keys(parked).length === 0) continue;
       await this.#storeParked(fork.id, messageId, parked, target);
     }
@@ -5514,19 +5523,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       )
     );
     const json = stored === undefined ? undefined : JSON.stringify(stored);
-    const pieces =
-      json === undefined || json.length <= PARKED_PIECE_UNITS
-        ? 0
-        : Math.ceil(json.length / PARKED_PIECE_UNITS);
+    // Never between the two halves of one character: a stored text cannot
+    // hold half of one.
+    const parts =
+      json === undefined || json.length <= ROW_PIECE_UNITS
+        ? []
+        : splitPieces(json, ROW_PIECE_UNITS);
+    const pieces = parts.length;
     // The pieces first, then the annotation that says how many there are.
-    for (let piece = 1; piece <= pieces; piece++) {
+    for (const [at, part] of parts.entries()) {
       await handle.internal_setAnnotation(
-        parkedPieceKind(piece),
+        parkedPieceKind(at + 1),
         messageId,
-        (json ?? "").slice(
-          (piece - 1) * PARKED_PIECE_UNITS,
-          piece * PARKED_PIECE_UNITS
-        )
+        part
       );
     }
     if (json === undefined) {
@@ -7116,13 +7125,6 @@ function asStored(message: UIMessage): UIMessage {
  * the reply's message.
  */
 const RESULT_TEXT_UNITS = 150_000;
-
-/**
- * The longest text one parked-calls annotation holds, in UTF-16 code units
- * (under a stored row whatever its characters are); a longer one is kept in
- * pieces.
- */
-const PARKED_PIECE_UNITS = 500_000;
 
 /** What the parked-calls annotation holds when its text is in pieces. */
 const PARKED_PIECES_MARK = "#pieces:";

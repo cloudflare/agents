@@ -3586,6 +3586,13 @@ export class ThinkCodemodeObject extends DurableObject<Cloudflare.Env> {
         inputSchema: z.object({ size: z.number() }),
         execute: async ({ size }) => "x".repeat(size)
       }),
+      // Characters of two code units each, after `pad` of one.
+      foxes: tool({
+        description: "Foxes",
+        inputSchema: z.object({ count: z.number(), pad: z.number() }),
+        execute: async ({ count, pad }) =>
+          "a".repeat(pad) + "\u{1F98A}".repeat(count)
+      }),
       count: tool({
         description: "Count the calls",
         inputSchema: z.object({}),
@@ -3656,6 +3663,13 @@ export class ThinkCodemodeObject extends DurableObject<Cloudflare.Env> {
     ]
   });
   readonly lifecycle = Lifecycle.install(this).use(this.harness);
+
+  /** Answer in a fork of the session, and wait for the turn that follows. */
+  async answerInFork(answer: ToolAnswer): Promise<ThinkOperationResult> {
+    const fork = await this.harness.fork(this.harness.session().id);
+    const receipt = await fork.submit(answer);
+    return fork.wait(receipt.operationId);
+  }
 
   /**
    * Overwrite the first piece of a parked record kept in pieces, as a reset
