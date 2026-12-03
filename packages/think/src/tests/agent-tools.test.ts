@@ -720,8 +720,7 @@ describe("Think agent tools", () => {
       const { done } = await reader.read();
       if (done) break;
     }
-    // And the run has ended: carried on and finished by the harness-backed
-    // Think; an error on the class, whose seed leaves no stream behind.
+    // And the run has ended: Think carried it on and finished it.
     const ended = await (await child()).inspectAgentToolRun("run-tail");
     expect(["completed", "error"]).toContain(ended?.status);
     expect(ended?.status).toBe("completed");
@@ -830,8 +829,7 @@ describe("Think agent tools", () => {
     });
   }
 
-  // Successors of the 'left open for recovery' cases above, through the
-  // public API on both configs.
+  // The 'left open for recovery' cases, through the public API.
   for (const how of [
     "cancelChat",
     "abortRequest",
@@ -933,7 +931,7 @@ describe("Think agent tools", () => {
       summary: "one two three "
     });
     // Following it reads the run's state a few times, not in a loop (a tail
-    // with nothing to wait on backs off instead of spinning). 0 on the class.
+    // with nothing to wait on backs off instead of spinning).
     expect(result.reads).toBeLessThan(50);
   });
 

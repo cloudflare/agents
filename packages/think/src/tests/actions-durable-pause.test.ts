@@ -135,8 +135,7 @@ describe("durable-pause actions", () => {
 
 /**
  * The parked calls an app lists (`pendingApprovals()`), by the id it decides
- * them with; the shape the class's own pending rows had, so the assertions
- * read the same.
+ * them with.
  */
 async function pendingOf(agent: {
   pendingApprovals(): Promise<unknown>;
@@ -383,7 +382,6 @@ describe("a resolved pause continues like any other result", () => {
 
   // think@0.24.0 continues after every approval: a person's decision gets
   // a reply, whatever was said since.
-  // The class Think on main drops this continuation; it is not shipped.
   it("continues an approval that arrives over RPC after the conversation moved on", async () => {
     const room = `dp-moved-on-${crypto.randomUUID()}`;
     const dropped = droppedFor(room);
@@ -421,7 +419,6 @@ describe("a resolved pause continues like any other result", () => {
     ]);
   });
 
-  // The class Think on main drops this continuation; it is not shipped.
   it("continues an approval on an open connection after the conversation moved on", async () => {
     const room = `dp-moved-on-ws-${crypto.randomUUID()}`;
     const dropped = droppedFor(room);

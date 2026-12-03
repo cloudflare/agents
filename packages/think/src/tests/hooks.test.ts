@@ -2378,8 +2378,7 @@ describe("Think — host bridge methods", () => {
   });
 
   it("sends a client the transcript addMessages changes outside a turn, before and after one", async () => {
-    // What the class's `_insideInferenceLoop` flag decides, through public
-    // behaviour: outside a turn, `addMessages` broadcasts the transcript.
+    // Outside a turn, `addMessages` broadcasts the transcript.
     const room = `host-loop-broadcast-${crypto.randomUUID()}`;
     const agent = await freshAgent(room);
     const ws = await connectWS("ThinkTestAgent", room);

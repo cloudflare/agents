@@ -1955,9 +1955,7 @@ describe("Think — pre-Sessions session API keeps working", () => {
 
 // ── Context blocks ───────────────────────────────────────────────
 
-// Successors of the "context blocks" tests that read the base prompt
-// through the class's `_buildBaseSystemPrompt` seam: these read the system
-// prompt a turn actually sends, so they run on both test configs.
+// These read the system prompt a turn actually sends.
 describe("Think — the system prompt a turn sends", () => {
   it("sends the context blocks, loaded on their own", async () => {
     const agent = await freshSessionAgent("sys-ctx-blocks");
@@ -2482,9 +2480,8 @@ describe("Think — onChatResponse", () => {
     expect(log[0].error).toContain("Terminal in-band error");
   });
 
-  // The successor of the test above through public behaviour: what the
-  // caller, the response hook and observability see, without the class's
-  // stream records.
+  // Through public behaviour: what the caller, the response hook and
+  // observability see.
   it("reports an in-band stream error to the RPC caller, the response hook and observability", async () => {
     const room = "hook-rpc-inband-error-public";
     const observed: Array<{ type: string; error?: unknown }> = [];
@@ -3750,7 +3747,7 @@ describe("Think — chatRecovery", () => {
         // The turn is older than the window by the time the isolate resets:
         // a submission cut off MID-turn would not be recovered any more, but
         // this one's reply is stored.
-        // The window is the class's static: put it back however the test
+        // The window is a static of Think: put it back however the test
         // ends, or it stays 30 ms for the rest of this worker.
         onTestFinished(async () => {
           await (await agent()).keepSubmissionStaleWindowForTest(null);

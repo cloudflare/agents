@@ -886,7 +886,7 @@ function captureModelCallSettings(options: unknown): CapturedModelCallSettings {
 
 /**
  * A mock model that tells `record` the system prompt each call is sent:
- * what a turn actually sends, read the same way on both test configs.
+ * what a turn actually sends.
  */
 function systemRecordingModel(
   response: () => string,
@@ -2335,7 +2335,7 @@ export class ThinkTestAgent extends Think {
   }
 
   // A stale window a test kept for this object, applied as each isolate
-  // constructs it (the window is the class's static: the test puts it back).
+  // constructs it (the window is a static of Think: the test puts it back).
   private readonly _staleWindowApplied = ((): boolean => {
     const ms = this.ctx.storage.kv.get<number>("test:stale-window");
     if (ms === undefined) return false;
@@ -7118,7 +7118,7 @@ export class ThinkTestAgent extends Think {
         this._stallAttemptsRemaining--;
         return true;
       },
-      // As `_transformInferenceResult` does on the class: the stalled call
+      // The stalled call
       // had begun the model's internal final-answer call, and nothing else.
       () =>
         this._stallWithFinalAnswerOnlyForTest
@@ -13257,7 +13257,7 @@ export class ThinkProgrammaticTestAgent extends Think {
   }
 
   /**
-   * The stale window for this object, kept across a reset (the class's own
+   * The stale window for this object, kept across a reset (Think's own
    * value is in memory): `onStart` puts it back.
    */
   async keepSubmissionRecoveryStaleMsForTest(ms: number): Promise<void> {
@@ -17192,7 +17192,7 @@ export class ThinkWindowedHydrationAgent extends Think {
    * The socket successors' seam: when a test has asked for it, the next
    * reconciliation is handed to the test, which sends `incoming` as a
    * client's chat request; the fixture goes on once the test says the
-   * request ended. Otherwise the class's own reconciliation runs.
+   * request ended. Otherwise Think's own reconciliation runs.
    */
   private _deliverOverSocket: {
     incoming?: UIMessage[];
@@ -18105,7 +18105,7 @@ export class ThinkMediaEvictionAgent extends Think {
 
   /**
    * Count, from now on, the stored-path rows the media-eviction passes read
-   * (through the session's public row read), on both test configs.
+   * (through the session's public row read).
    */
   async countStoredPathRowsForTest(): Promise<void> {
     const session = this.session as unknown as {

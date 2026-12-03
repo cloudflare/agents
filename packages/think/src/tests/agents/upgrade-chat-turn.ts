@@ -59,7 +59,7 @@ export class ThinkUpgradeChatTurnAgent extends Think {
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
-    // The class Think's own `streams` are those tables already.
+    // The stream tables as think@0.24.0 named them.
     if (this.#onTheHarness()) this.lifecycle.use(this.#releasedStreams);
   }
 
