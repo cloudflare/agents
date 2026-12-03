@@ -46,11 +46,14 @@ export function migrateReleaseStorage(
 }
 
 /**
- * Whether a facet (a sub-agent) drops a table of the release. False: a
- * facet only empties it, and the empty table stays. The one switch for
- * every step.
+ * Whether a facet (a sub-agent) drops a table of the release. It does
+ * not: a sub-agent that dropped a table at its first start after the
+ * upgrade made the next start in its tree fail with a storage reset, on
+ * a deployment (10 of 10 trees; never at a root, never locally). So a
+ * facet only empties the table, and the empty table stays. The one
+ * switch for every step.
  */
-const FACET_DROPS_RELEASE_TABLES = true;
+const FACET_DROPS_RELEASE_TABLES = false;
 
 /**
  * Remove a table of the release once a step has moved its rows: dropped,
