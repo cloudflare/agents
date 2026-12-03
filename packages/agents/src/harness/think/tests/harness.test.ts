@@ -2526,6 +2526,32 @@ describe("ThinkHarness durability", () => {
     }
   );
 
+  it.each([
+    ["small", undefined],
+    ["large", 5_000_000]
+  ] as const)(
+    "does not run a tool whose call's input is larger than a stored chunk again after a reset in the model call that follows it (a %s result)",
+    async (_what, size) => {
+      const name = crypto.randomUUID();
+      let stub = fresh(name);
+      if (size !== undefined) await stub.gateReturns(size);
+      const receipt = await stub.submit("gate with a large input then slow");
+      await stub.gateStarted(1);
+      await stub.release();
+      await stub.streamed("text-delta");
+
+      stub = await crash(name);
+      await runDurableObjectAlarm(stub);
+      const result = await stub.wait(receipt.operationId);
+      expect(result.status).toBe("done");
+      expect(await stub.gateRuns()).toBe(1);
+      if (size !== undefined) expect(await stub.gateOutputLength()).toBe(size);
+      const messages = await stub.messages();
+      expect(messages).toHaveLength(2);
+      expect(messages[1]).toMatch(/^assistant: \[gate output-available\]/);
+    }
+  );
+
   it("keeps a finished tool's large result when the recovery says not to keep what was streamed", async () => {
     const name = crypto.randomUUID();
     let stub = fresh(name);

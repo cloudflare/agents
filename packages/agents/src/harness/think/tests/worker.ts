@@ -1106,7 +1106,8 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     const first = prompt.find((m) => m.role === "user");
     if (
       last?.role === "tool" &&
-      contentText(first?.content) === "gate then slow"
+      (contentText(first?.content) === "gate then slow" ||
+        contentText(first?.content) === "gate with a large input then slow")
     ) {
       // The model call after the tool's step streams, then holds.
       return this.#slow(12);
@@ -1217,6 +1218,12 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         ]);
       } else if (text === "gate then slow") {
         parts = callReply([{ name: "gate" }]);
+      } else if (text === "gate with a large input then slow") {
+        // The call's input arrives whole (no deltas), larger than a stored
+        // chunk holds.
+        parts = callReply([
+          { name: "gate", input: { pad: "p".repeat(2_500_000) } }
+        ]);
       } else if (text === "gate" || text === "gate-safe") {
         parts = callReply([{ name: text === "gate" ? "gate" : "gate_safe" }]);
       } else if (text === "formatted" || text === "formatted again") {
