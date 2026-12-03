@@ -35,6 +35,7 @@ import { backoffDelay } from "./retries";
 import { withFiberStash } from "./fiber-stash";
 import type { Tasks } from "./tasks/tasks";
 import { importTaskRun, TaskStore, taskTables } from "./tasks/store";
+import { FACET_FLAG_KEY } from "./dynamic-agents/facet-flag";
 import { TaskSettlement } from "./tasks/settlement";
 import type {
   TaskFrameworkDefinition,
@@ -919,6 +920,16 @@ export function migrateReleasedFibers(storage: {
   const runs = hasRuns
     ? (sql.exec("SELECT * FROM cf_agents_runs").toArray() as FiberRunRow[])
     : [];
+  // A sub-agent's emptied tables, met again: nothing to do.
+  if (
+    runs.length === 0 &&
+    (!hasLedger ||
+      sql.exec("SELECT 1 FROM cf_agents_fibers LIMIT 1").toArray().length ===
+        0) &&
+    kv.get(FACET_FLAG_KEY) === true
+  ) {
+    return;
+  }
   const ledger = new Map<string, FiberLedgerRow>();
   if (hasLedger) {
     for (const row of sql
@@ -977,8 +988,17 @@ export function migrateReleasedFibers(storage: {
     });
   }
 
-  if (hasRuns) sql.exec(`DROP TABLE ${LEGACY_RUNS}`);
-  if (hasLedger) sql.exec("DROP TABLE cf_agents_fibers");
+  // In a sub-agent the tables are emptied and stay: a sub-agent that
+  // dropped them at its first start after the upgrade reset its tree's
+  // storage on a deployment. Only a root drops them.
+  const discard = (table: string) =>
+    sql.exec(
+      kv.get(FACET_FLAG_KEY) === true
+        ? `DELETE FROM ${table}`
+        : `DROP TABLE ${table}`
+    );
+  if (hasRuns) discard(LEGACY_RUNS);
+  if (hasLedger) discard("cf_agents_fibers");
   kv.delete(LEGACY_SCHEMA_KEY);
 }
 
