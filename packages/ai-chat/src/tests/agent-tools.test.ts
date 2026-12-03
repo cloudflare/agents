@@ -1,4 +1,9 @@
 import { env } from "cloudflare:workers";
+import {
+  agentToolEventDedupeKey,
+  applyAgentToolEvent,
+  createAgentToolEventState
+} from "../../../agents/src/chat/agent-tools";
 import { evictDurableObject, runDurableObjectAlarm } from "cloudflare:test";
 import type {
   AgentToolEventMessage,
@@ -401,12 +406,61 @@ describe("AIChatAgent as an agent-tool child", () => {
       }
     ).runChildRecoveredOnAShorterStreamForTest();
     expect(outcome.status).toBe("completed");
-    // Five chunks before the break, two after. A client keys a chunk by its
-    // sequence, so each of the seven needs its own.
-    expect(outcome.sequences).toHaveLength(7);
-    expect(new Set(outcome.sequences).size).toBe(7);
+    // Five chunks before the break, the two the recovered turn had stored
+    // when the parent asked again, and two after. A client keys a chunk by
+    // its sequence, so each of the nine needs its own.
+    expect(outcome.sequences).toHaveLength(9);
+    expect(new Set(outcome.sequences).size).toBe(9);
     expect(outcome.sequences).toEqual(
       [...outcome.sequences].sort((a, b) => a - b)
+    );
+  });
+
+  it("shows a tab every chunk of a child's recovered reply once, when the reply was recovered into a new stream", async () => {
+    const parent = await getAgentByName(
+      env.AIChatAgentToolParent,
+      crypto.randomUUID()
+    );
+    const { status, runId, live, replay } = await (
+      parent as unknown as {
+        runChildRecoveredOnANewStreamThenReplayForTest(): Promise<{
+          status: string;
+          runId: string;
+          live: AgentToolEventMessage[];
+          replay: AgentToolEventMessage[];
+        }>;
+      }
+    ).runChildRecoveredOnANewStreamThenReplayForTest();
+    expect(status).toBe("completed");
+
+    /** Reduce frames as `useAgentToolEvents` does. */
+    const shown = (frames: AgentToolEventMessage[]) => {
+      const seen = new Set<string>();
+      let state = createAgentToolEventState();
+      for (const frame of frames) {
+        const key = agentToolEventDedupeKey(frame);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        state = applyAgentToolEvent(state, frame);
+      }
+      return (state.runsById[runId]?.parts ?? [])
+        .map((part) => ("text" in part ? String(part.text) : ""))
+        .join("");
+    };
+    // Live, a tab is sent the recovered reply whole: also the two chunks
+    // the child stored before the parent asked again.
+    expect(shown(live)).toBe("a0a1a2a3a4r0r1r2r3");
+    // A tab that saw it all and reconnects shows nothing twice.
+    expect(shown([...live, ...replay])).toBe("a0a1a2a3a4r0r1r2r3");
+    // A tab that left after a2 and reconnects has the recovered reply
+    // whole, after what it had seen.
+    const left = live.findIndex(
+      (frame) =>
+        frame.event.kind === "chunk" && frame.event.body.includes('"a2"')
+    );
+    expect(left).toBeGreaterThan(0);
+    expect(shown([...live.slice(0, left + 1), ...replay])).toBe(
+      "a0a1a2r0r1r2r3"
     );
   });
 
