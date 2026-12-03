@@ -995,13 +995,13 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 You can roll back to 0.24 and forward again, more than once; roll `agents`, `@cloudflare/ai-chat` and `@cloudflare/think` back together. The previous release starts and serves each time.
 
-- **Nothing the previous release wrote is lost or offered twice.** An approval it asked for, a submission it accepted, a sub-agent's run it started and a schedule it recorded: when this release answers, finishes or runs one of them, it is settled for the previous release too. No approval is offered twice and no approved tool runs twice.
-- **What only this release knows waits for it.** A durable pause or a submission made on this release is not seen by the previous one and is there again after the roll-forward. A turn that was running at the moment of the rollback is not continued or ended by the previous release, and a returning tab is told there is nothing to resume; after the roll-forward a reply that was streaming or waiting to retry is answered once, and a turn that was running an agent tool (a sub-agent) ends with an error.
+- **Nothing the previous release wrote is lost or offered twice.** An approval it asked for, a submission it accepted, a sub-agent's run it started, and a keyed action or a schedule it recorded: when this release answers, finishes or runs one of them, it is settled for the previous release too. No approval is offered twice and no approved tool runs twice.
+- **What only this release knows waits for it.** A durable pause or a submission made on this release is not seen by the previous one and is there again after the roll-forward. A turn that was running at the moment of the rollback is not continued or ended by the previous release, and a returning tab is told there is nothing to resume; after the roll-forward a reply that was streaming or waiting to retry is answered once, and at the root a turn that was running an agent tool (a sub-agent) ends with an error.
 
 Three limits:
 
 - This release rebuilds the table that holds compactions; the previous release works with it.
-- An action keyed and run on this release can run again if the same key reaches the previous release after a rollback.
+- On an agent that was created on this release, a keyed action that ran can run again if its key reaches the previous release after a rollback.
 - After a rollback, a sub-agent's scheduled tasks (`getScheduledTasks()`) resume on the previous release the next time that sub-agent is used; until then an idle sub-agent's tasks do not fire there. The root's own tasks carry on, nothing is lost and nothing runs twice, and after the roll-forward they carry on without a call.
 
 An agent that upgraded reads 36 more rows at each start until a later release removes the previous release's tables; its first start after the upgrade carries the old rows over once.
