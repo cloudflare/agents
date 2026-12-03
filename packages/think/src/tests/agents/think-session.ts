@@ -14041,6 +14041,9 @@ export class ThinkProgrammaticTestAgent extends Think {
       outputJson?: string;
     }>
   ): Promise<void> {
+    // The release's schema version key, which it writes at every start:
+    // this version reads the release's tables only when it finds it.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS cf_think_submissions (
         submission_id TEXT PRIMARY KEY,
@@ -14148,14 +14151,13 @@ export class ThinkProgrammaticTestAgent extends Think {
     patchSubmissionProgressForTest(this, submissionId, progress);
   }
 
+  /**
+   * Whether the release's submissions are still to be carried: its schema
+   * version key is there until a start has carried them. (The table
+   * itself stays, for a rollback.)
+   */
   async hasLegacySubmissionTableForTest(): Promise<boolean> {
-    return (
-      this.ctx.storage.sql
-        .exec(
-          "SELECT name FROM sqlite_master WHERE type='table' AND name='cf_think_submissions'"
-        )
-        .toArray().length > 0
-    );
+    return this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined;
   }
 
   async recoverSubmissionsForTest(): Promise<void> {
