@@ -809,26 +809,40 @@ describe("ThinkHarness: what a settled turn leaves in storage", () => {
         .toArray()
     );
 
-  it("keeps the runs of the last 16 turns, without their inputs, however many turns ran", async () => {
+  it("keeps the runs of a session's last 16 to 31 turns, without their inputs, however many turns ran", async () => {
     const stub = fresh();
     const ids: string[] = [];
-    for (let turn = 0; turn < 40; turn++) {
-      const { operationId } = await stub.submit(`turn ${turn}`);
+    const turn = async () => {
+      const { operationId } = await stub.submit(`turn ${ids.length}`);
       await stub.wait(operationId);
       ids.push(operationId);
-    }
-    const left = await runs(stub);
-    expect(left).toHaveLength(16);
+    };
+    for (let n = 0; n < 40; n++) await turn();
+    // Older runs are looked for at every sixteenth turn of the session
+    // (turns 16 and 32 here), so a turn at any other place pays nothing
+    // for it: turn 32 left turns 17 to 32, and eight more ran since.
+    let left = await runs(stub);
+    expect(left).toHaveLength(24);
     expect(left.every((run) => run.status === "completed")).toBe(true);
     expect(left.filter((run) => run.input !== null)).toEqual([]);
     expect(left.filter((run) => run.input_parts !== null)).toEqual([]);
     // The newest are the ones kept: a turn inside the window still answers
     // by its id, one behind it is no longer known.
     expect(await stub.inspect(ids[39])).toMatchObject({ status: "done" });
-    expect(await stub.inspect(ids[24])).toMatchObject({ status: "done" });
-    expect(await stub.inspect(ids[23])).toBeUndefined();
+    expect(await stub.inspect(ids[16])).toMatchObject({ status: "done" });
+    expect(await stub.inspect(ids[15])).toBeUndefined();
+
+    // Through turn 47 nothing goes (31 runs); turn 48 leaves the window.
+    for (let n = 40; n < 47; n++) await turn();
+    expect(await runs(stub)).toHaveLength(31);
+    await turn();
+    left = await runs(stub);
+    expect(left).toHaveLength(16);
+    expect(left.filter((run) => run.input !== null)).toEqual([]);
+    expect(await stub.inspect(ids[32])).toMatchObject({ status: "done" });
+    expect(await stub.inspect(ids[31])).toBeUndefined();
     // Every turn's messages are in the transcript all the same.
-    expect(await stub.messages()).toHaveLength(80);
+    expect(await stub.messages()).toHaveLength(96);
   });
 
   it("answers a wait that is registered after the turn ended", async () => {
@@ -892,7 +906,10 @@ describe("ThinkHarness: what a settled turn leaves in storage", () => {
     ).toHaveLength(1);
     // Its input went when it settled, as every run's does.
     expect(left.filter((run) => run.input !== null)).toEqual([]);
-    expect(left).toHaveLength(17);
+    // Beside it, the turns since the last look (see the first test): the
+    // submission took the session's first place, so the turn at place 32
+    // left places 17 to 32, and nine more ran since.
+    expect(left).toHaveLength(26);
   });
 
   it("keeps an agent-tool turn's run for its parent, however many turns follow", async () => {
@@ -915,7 +932,15 @@ describe("ThinkHarness: what a settled turn leaves in storage", () => {
       status: "done",
       metadata: { agentTool: { runId: "run-1" } }
     });
-    // It is kept beside the window, not in place of one of its turns.
+    // It is kept beside the window, not in place of one of its turns: at
+    // the session's 32nd turn the fifteen before the window go, and it
+    // stays.
+    for (let turn = 20; turn < 31; turn++) {
+      await stub.wait((await stub.submit(`turn ${turn}`)).operationId);
+    }
+    expect(
+      JSON.parse(await stub.inspectRecord("agent-tool:run-1"))
+    ).toMatchObject({ status: "done" });
     expect(await runs(stub)).toHaveLength(17);
   });
 });

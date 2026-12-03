@@ -69,10 +69,8 @@ describe("Tasks trimSettled", () => {
           "run-3",
           ...Array.from({ length: 16 }, (_, i) => `run-${25 + i}`)
         ]);
-        // Only the run that was trimmed lost its input.
-        expect(after.filter((run) => run.input === null)).toEqual([
-          { run_id: "run-40", input: null }
-        ]);
+        // A trim deletes runs; it does not touch what the others hold.
+        expect(after.filter((run) => run.input === null)).toEqual([]);
         expect(instance.tasks.peek("run-3")?.status).toBe("pending");
       }
     );
@@ -193,5 +191,209 @@ describe("Tasks trimSettled", () => {
         ).toEqual({ deleted: 0, read: 0 });
       }
     );
+  });
+});
+
+describe("Tasks keepSettled", () => {
+  /** The runs a lane holds, by run id, in lane order. */
+  const held = (sql: SqlStorage) =>
+    sql
+      .exec<{ run_id: string }>(
+        "SELECT run_id FROM cf_agents_task_runs WHERE lane = ? ORDER BY seq",
+        LANE
+      )
+      .toArray()
+      .map((run) => run.run_id);
+
+  it("looks for older runs when a run settles at a lane place `every` divides, and at no other", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        await instance.lifecycle.start();
+        const sql = state.storage.sql;
+        const definition = "__cf_test_keep_settled" as unknown as "pipeline";
+        instance.tasks.register(definition, async () => "x", {
+          attached: true,
+          onStatus: () => {},
+          keepSettled: { count: 4, every: 4 }
+        });
+        const counts: number[] = [];
+        for (let place = 1; place <= 13; place++) {
+          await instance.tasks.run(definition, undefined as never, {
+            runId: `run-${place}`,
+            lane: LANE,
+            start: "now"
+          });
+          counts.push(held(sql).length);
+        }
+        // Nothing goes until place 8 (place 4's window reaches back to
+        // before the lane); then four go at every fourth place, and a lane
+        // never holds as many as count + every.
+        expect(counts).toEqual([1, 2, 3, 4, 5, 6, 7, 4, 5, 6, 7, 4, 5]);
+        expect(held(sql)).toEqual([
+          "run-9",
+          "run-10",
+          "run-11",
+          "run-12",
+          "run-13"
+        ]);
+      }
+    );
+  });
+
+  it("goes on at the next settle after a look that filled its batch", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        await instance.lifecycle.start();
+        const sql = state.storage.sql;
+        const definition = "__cf_test_keep_backlog" as unknown as "pipeline";
+        instance.tasks.register(definition, async () => "x", {
+          attached: true,
+          onStatus: () => {},
+          keepSettled: { count: 16, every: 16 }
+        });
+        // A lane that grew before anything trimmed it: 159 settled runs.
+        const now = Date.now();
+        for (let place = 1; place <= 159; place++) {
+          await instance.tasks.importRun({
+            runId: `old-${place}`,
+            definition,
+            status: "completed",
+            attempt: 1,
+            lane: LANE,
+            createdAt: now - 1000 + place,
+            settledAt: now - 1000 + place
+          });
+          sql.exec(
+            "UPDATE cf_agents_task_runs SET seq = ? WHERE run_id = ?",
+            place,
+            `old-${place}`
+          );
+        }
+        const run = (runId: string) =>
+          instance.tasks.run(definition, undefined as never, {
+            runId,
+            lane: LANE,
+            start: "now"
+          });
+        // Place 160: a look, which fills its batch of 100.
+        await run("new-160");
+        expect(held(sql)).toHaveLength(60);
+        // Place 161 is not one sixteen divides, and looks all the same:
+        // the 45 that were left behind its window go.
+        await run("new-161");
+        expect(held(sql)).toHaveLength(16);
+        // Place 162: nothing to go on with, no look.
+        await run("new-162");
+        expect(held(sql)).toHaveLength(17);
+      }
+    );
+  });
+});
+
+describe("Tasks dropInput", () => {
+  it("drops a settled run's input in the write that records its report, pieces and all", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        await instance.lifecycle.start();
+        const sql = state.storage.sql;
+        const dropping = "__cf_test_drop_input" as unknown as "pipeline";
+        const keeping = "__cf_test_keep_input" as unknown as "pipeline";
+        const reported: string[] = [];
+        const pieces = () =>
+          sql
+            .exec<{ n: number }>(
+              "SELECT COUNT(*) AS n FROM cf_agents_task_parts"
+            )
+            .one().n;
+        instance.tasks.register(dropping, async () => "x", {
+          attached: true,
+          dropInput: true,
+          onStatus: (record) => {
+            // The pieces a large input is kept in, while the report runs.
+            if (record.status === "completed") {
+              reported.push(`${record.runId}: ${pieces()} pieces`);
+            }
+          }
+        });
+        instance.tasks.register(keeping, async () => "x", {
+          attached: true,
+          onStatus: () => {}
+        });
+        // More than a row's room: kept in pieces.
+        const large = { text: "x".repeat(600_000) };
+        const run = (definition: "pipeline", runId: string, input: unknown) =>
+          instance.tasks.run(definition, input as never, {
+            runId,
+            start: "now"
+          });
+        await run(dropping, "small", { text: "hello" });
+        await run(dropping, "large", large);
+        await run(keeping, "kept", { text: "hello" });
+
+        expect(reported).toEqual(["small: 0 pieces", "large: 2 pieces"]);
+        const stored = sql
+          .exec<{
+            run_id: string;
+            status: string;
+            notified: string | null;
+            input: string | null;
+            input_parts: number | null;
+          }>(
+            "SELECT run_id, status, notified, input, input_parts FROM cf_agents_task_runs ORDER BY run_id"
+          )
+          .toArray();
+        expect(stored).toEqual([
+          {
+            run_id: "kept",
+            status: "completed",
+            notified: "completed",
+            input: JSON.stringify({ text: "hello" }),
+            input_parts: null
+          },
+          {
+            run_id: "large",
+            status: "completed",
+            notified: "completed",
+            input: null,
+            input_parts: null
+          },
+          {
+            run_id: "small",
+            status: "completed",
+            notified: "completed",
+            input: null,
+            input_parts: null
+          }
+        ]);
+        expect(pieces()).toBe(0);
+      }
+    );
+  });
+
+  it("is refused, like keepSettled, for a definition with no onStatus: both follow the terminal report", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: TaskHarnessObject) => {
+      await instance.lifecycle.start();
+      expect(() =>
+        instance.tasks.register(
+          "__cf_test_drop_no_report" as unknown as "pipeline",
+          async () => "x",
+          { attached: true, dropInput: true }
+        )
+      ).toThrow(/need onStatus/);
+      expect(() =>
+        instance.tasks.register(
+          "__cf_test_keep_no_report" as unknown as "pipeline",
+          async () => "x",
+          { attached: true, keepSettled: { count: 4, every: 4 } }
+        )
+      ).toThrow(/need onStatus/);
+    });
   });
 });

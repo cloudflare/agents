@@ -306,6 +306,11 @@ export class Tasks<
    * through in this isolate.
    */
   readonly #trimmedThrough = new Map<string, number>();
+  /**
+   * The lanes and definitions (as in `#trimmedThrough`) whose last look
+   * filled its batch: their next settle looks again, wherever it stands.
+   */
+  readonly #trimAgain = new Set<string>();
   /** Lanes {@link holdLane} holds in this isolate. */
   readonly #heldLanes = new Set<string>();
   /**
@@ -473,12 +478,19 @@ export class Tasks<
         `Task definition "${name}" is already registered on this Tasks capability`
       );
     }
+    if ((options.dropInput || options.keepSettled) && !options.onStatus) {
+      throw new Error(
+        `Task definition "${name}": dropInput and keepSettled need onStatus (they follow the terminal report)`
+      );
+    }
     this.#registered.set(name, definition);
     if (
       options.onStatus ||
       options.onSealed ||
       options.maxAttempts !== undefined ||
       options.keepCheckpoint ||
+      options.dropInput ||
+      options.keepSettled ||
       options.claimMs !== undefined ||
       options.attached
     ) {
@@ -2122,10 +2134,34 @@ export class Tasks<
     } finally {
       this.#reporting.delete(runId);
     }
-    this.#store.sql`
-      UPDATE ${this.#tables.runs} SET notified = ${row.status}
-      WHERE run_id = ${runId} AND status = ${row.status}
-    `;
+    const options = this.#registeredOptions.get(row.definition);
+    if (options?.dropInput) {
+      // Its input goes with the same write. One kept in pieces (a large
+      // one) has those deleted too.
+      if (row.input_parts !== null) {
+        this.#store
+          .sql`DELETE FROM ${this.#tables.parts} WHERE run_id = ${runId}`;
+      }
+      this.#store.sql`
+        UPDATE ${this.#tables.runs}
+        SET notified = ${row.status}, input = NULL, input_parts = NULL
+        WHERE run_id = ${runId} AND status = ${row.status}
+      `;
+    } else {
+      this.#store.sql`
+        UPDATE ${this.#tables.runs} SET notified = ${row.status}
+        WHERE run_id = ${runId} AND status = ${row.status}
+      `;
+    }
+    const kept = options?.keepSettled;
+    if (kept && row.lane != null && row.seq != null) {
+      // At a lane place `every` divides, and again right after a look
+      // that filled its batch.
+      const scope = `${row.lane}\n${row.definition}`;
+      if (row.seq % kept.every === 0 || this.#trimAgain.delete(scope)) {
+        this.#trimBehind(row, kept.count, kept.spareMetadataKey);
+      }
+    }
     return record;
   }
 
@@ -2522,52 +2558,48 @@ export class Tasks<
   }
 
   /**
-   * @internal Cut down what a settled run leaves in storage. Its input goes:
-   * a settled run is never run again, so nothing reads it. With `keep`, the
-   * settled runs of its definition that stand more than `keep` places
-   * behind it in its lane are deleted too, except those whose metadata has
-   * `spareMetadataKey`. The window is counted in lane places, so a spared run takes
-   * one. Open runs are never touched.
-   *
-   * A lane's places are looked at once, and at most `TRIM_BATCH` runs in
-   * one call, read without their inputs and results: the first trims of
-   * an isolate work through everything behind the window, a batch each
-   * (so a lane that grew before trims existed is cut down then), and
-   * later ones read only the places that left the window since. A run
-   * that was open when its place was passed stays until the next
-   * isolate's trims.
+   * @internal Delete the settled runs of a run's definition that stand
+   * more than `keep` places behind it in its lane, except those whose
+   * metadata has `spareMetadataKey`: what a definition's `keepSettled`
+   * does when a run settles at a place its `every` divides, here for any
+   * settled run.
    *
    * @returns How many runs were deleted, and how many the statement
    * returned (`read`): spared runs it passed over are not in that count.
    */
   trimSettled(
     runId: string,
-    options: {
-      keep?: number;
-      /**
-       * Runs whose metadata has this key are spared: left where they
-       * are, and not counted in a batch.
-       */
-      spareMetadataKey?: string;
-    } = {}
+    options: { keep: number; spareMetadataKey?: string }
+  ): { deleted: number; read: number } {
+    const row = this.#store.getRun(runId);
+    if (!row || !TERMINAL_STATUSES.has(row.status)) {
+      return { deleted: 0, read: 0 };
+    }
+    return this.#trimBehind(row, options.keep, options.spareMetadataKey);
+  }
+
+  /**
+   * Delete the settled runs of `row`'s definition more than `keep` lane
+   * places behind it. The window is counted in lane places, so a spared
+   * run takes one. Open runs are never touched.
+   *
+   * A lane's places are looked at once in an isolate, and at most
+   * `TRIM_BATCH` runs in one look, read without their inputs and results:
+   * the first look works through everything behind the window, a batch
+   * each (a look that filled its batch is followed by one at the next
+   * settle, so a lane that grew before trims existed is cut down then),
+   * and later ones read only the places that left the window since. A
+   * run that was open when its place was passed stays until the next
+   * isolate's looks.
+   */
+  #trimBehind(
+    row: TaskRunRow,
+    keep: number,
+    spareMetadataKey: string | undefined
   ): { deleted: number; read: number } {
     const none = { deleted: 0, read: 0 };
-    const row = this.#store.getRun(runId);
-    if (!row || !TERMINAL_STATUSES.has(row.status)) return none;
-    if (row.input !== null || row.input_parts !== null) {
-      if (row.input_parts !== null) {
-        this.#store
-          .sql`DELETE FROM ${this.#tables.parts} WHERE run_id = ${runId}`;
-      }
-      this.#store.sql`
-        UPDATE ${this.#tables.runs} SET input = NULL, input_parts = NULL
-        WHERE run_id = ${runId}
-      `;
-    }
-    if (options.keep === undefined || row.lane == null || row.seq == null) {
-      return none;
-    }
-    const through = row.seq - options.keep;
+    if (row.lane == null || row.seq == null) return none;
+    const through = row.seq - keep;
     const scope = `${row.lane}\n${row.definition}`;
     const marked = this.#trimmedThrough.get(scope);
     // A mark past this run's window is from before the lane was emptied
@@ -2578,7 +2610,7 @@ export class Tasks<
     // A spared run is passed over in the statement, so a lane with many
     // of them still gets a full batch of the others. A key that is there
     // with a JSON null counts as there.
-    const spared = options.spareMetadataKey ?? null;
+    const spared = spareMetadataKey ?? null;
     // The key is compared as a value, not written into a JSON path: a dot,
     // a quote or a backslash in it is part of the name.
     const behind = this.#store.sql<{ run_id: string; seq: number }>`
@@ -2593,12 +2625,11 @@ export class Tasks<
           ))
       ORDER BY seq LIMIT ${TRIM_BATCH}
     `;
-    // A full batch leaves the rest for the next call.
+    // A full batch leaves the rest for the next settle's look.
     const last = behind[behind.length - 1];
-    this.#trimmedThrough.set(
-      scope,
-      last !== undefined && behind.length === TRIM_BATCH ? last.seq : through
-    );
+    const full = last !== undefined && behind.length === TRIM_BATCH;
+    this.#trimmedThrough.set(scope, full ? last.seq : through);
+    if (full) this.#trimAgain.add(scope);
     let deleted = 0;
     for (const old of behind) {
       this.#store.deleteRun(old.run_id);
