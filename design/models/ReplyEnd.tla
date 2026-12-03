@@ -30,7 +30,7 @@ CONSTANTS
   GReplayOnce,        \* replayTurn(): a second acknowledgement replays nothing
   GWipeTerminals,     \* clearChat(): the recorded ends go with the transcript
   GClearEndsRetrying, \* clearChat(): a request waiting out its retry is ended on every tab (#3611)
-  GRetryEndMarks      \* (not in the code yet) an end sent outside send() marks the tabs as send() does
+  GToldOnce           \* tellEnd(): a socket is sent a request's end once, live or replayed (#3618)
 
 VARIABLES
   phase,     \* "queued" | "streaming" | "retrying" | "ended"
@@ -217,7 +217,8 @@ Ack(t) ==
                       \* recorded end, if there is one
                       /\ offered' = offered \ {t}
                       /\ IF term # "none"
-                           THEN /\ ends' = EndsTo({t})
+                           THEN \* tellEnd(): not to a socket that was sent it
+                                /\ ends' = IF GToldOnce /\ ends[t] > 0 THEN ends ELSE EndsTo({t})
                                 /\ waits' = LetGo({t})
                                 /\ late' = (late \/ cleared)
                            ELSE UNCHANGED <<ends, waits, late>>
@@ -234,12 +235,13 @@ Ack(t) ==
   /\ UNCHANGED <<srv, parked, afterStop, reconns, resumes>>
 
 \* endUnstarted(): an end sent outside the turn's own send(): to the sockets
-\* in `to`, recorded, with no mark on the tabs' offers.
+\* in `to`, recorded, with no mark on the tabs' offers: a tab that was
+\* offered the stream and acknowledges later is kept from a second end by
+\* what its socket was told (GToldOnce).
 EndOutside(outcome, to) ==
   /\ phase' = "ended" /\ term' = outcome
   /\ ends' = EndsTo(to) /\ waits' = LetGo(to)
-  /\ offered' = IF GRetryEndMarks THEN offered \ (offered \ replayed) ELSE offered
-  /\ replayed' = IF GRetryEndMarks THEN replayed \cup (offered \ replayed) ELSE replayed
+  /\ UNCHANGED <<offered, replayed>>
 
 \* A tab presses stop (cancelTurn): a request that has not started ends at
 \* once (its tab and the one that asked are told); one waiting out a retry
