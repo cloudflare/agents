@@ -13,6 +13,8 @@ import { z } from "zod";
 import { action, type Action } from "../../actions";
 import { Think } from "../../think";
 import {
+  alarmIsDue,
+  armReleaseAlarm,
   seedReleaseStorage,
   storageShape,
   type ReleaseDump,
@@ -974,7 +976,15 @@ export class ThinkActionsAgent extends Think {
 
   /** Ends the isolate as a deploy does: the next call starts this version. */
   async endIsolateForTest(): Promise<void> {
+    // The release's alarm, set in the call that ends the isolate: it
+    // fires in the version that starts next, not in this one.
+    await armReleaseAlarm(this.ctx, releasedThinkStorage as ReleaseDump);
     this.ctx.abort("test: the upgrade");
+  }
+
+  /** Whether work is waiting to run: an alarm whose time has come. */
+  async workIsWaitingForTest(): Promise<boolean> {
+    return alarmIsDue(this.ctx);
   }
 
   /**

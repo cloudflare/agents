@@ -28,6 +28,8 @@ import {
 } from "agents";
 import { MessageType } from "../types";
 import {
+  alarmIsDue,
+  armReleaseAlarm,
   seedReleaseStorage,
   storageShape,
   type ReleaseDump,
@@ -2944,7 +2946,15 @@ export class ResponseAgent extends AIChatAgent<Env> {
 
   /** Ends the isolate as a deploy does: the next call starts this version. */
   async endIsolateForTest(): Promise<void> {
+    // The release's alarm, set in the call that ends the isolate: it
+    // fires in the version that starts next, not in this one.
+    await armReleaseAlarm(this.ctx, releasedChatStorage as ReleaseDump);
     this.ctx.abort("test: the upgrade");
+  }
+
+  /** Whether work is waiting to run: an alarm whose time has come. */
+  async workIsWaitingForTest(): Promise<boolean> {
+    return alarmIsDue(this.ctx);
   }
 
   /** What this object's storage is made of. */
