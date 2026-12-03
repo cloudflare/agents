@@ -580,6 +580,12 @@ describe("Think rolled forward over a submission it holds open that the release 
           "assistant: answered on the release"
         ]
       );
+      // And every note stored after it is still there.
+      expect(
+        (await (await reachIt()).transcriptForTest()).filter((line) =>
+          line.startsWith("system: note ")
+        )
+      ).toHaveLength(notes);
     },
     40_000
   );
