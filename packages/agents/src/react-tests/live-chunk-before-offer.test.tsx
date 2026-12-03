@@ -110,6 +110,7 @@ async function mount(name: string, resume: boolean) {
       <div>
         <div data-testid="status">{chat.status}</div>
         <div data-testid="bubbles">{JSON.stringify(bubbles)}</div>
+        <div data-testid="count">{bubbles.length}</div>
       </div>
     );
   }
@@ -228,5 +229,55 @@ describe("a chunk sent live before the stream is offered", () => {
 
     await sleep(100);
     expect(h.read("bubbles")).toBe(JSON.stringify(["w1 w2 w3 "]));
+  });
+  it("leaves no empty message when the live chunk held no content", async () => {
+    // The chunk that slipped through can be one that adds no part, such as
+    // the end of a text part: the hook then held an empty message.
+    const h = await mount("live-empty-before-offer", true);
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_REQUEST)).toBe(1)
+    );
+    dispatch(h.target, { type: "cf_agent_stream_resume_none" });
+    await sleep(20);
+
+    dispatch(
+      h.target,
+      chunk("req-3", { id: "t0", type: "text-end" }, { seq: 5 })
+    );
+    await sleep(20);
+    dispatch(h.target, { id: "req-3", type: RESUMING });
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_ACK)).toBe(1)
+    );
+    // No message of the tab's own is left from the moment of the offer.
+    await vi.waitFor(() => expect(h.read("count")).toBe("0"));
+    for (const [seq, body] of [
+      { messageId: "reply-3", type: "start" },
+      { type: "start-step" },
+      { id: "t0", type: "text-start" },
+      delta("w1 "),
+      delta("w2 "),
+      { id: "t0", type: "text-end" }
+    ].entries()) {
+      dispatch(h.target, chunk("req-3", body, { replay: true, seq }));
+    }
+    dispatch(h.target, {
+      body: "",
+      done: false,
+      id: "req-3",
+      replay: true,
+      replayComplete: true,
+      type: CHAT_RESPONSE
+    });
+    dispatch(h.target, {
+      body: "",
+      done: true,
+      id: "req-3",
+      type: CHAT_RESPONSE
+    });
+
+    await sleep(100);
+    expect(h.read("bubbles")).toBe(JSON.stringify(["w1 w2 "]));
+    expect(h.read("count")).toBe("1");
   });
 });
