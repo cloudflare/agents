@@ -114,6 +114,13 @@ export interface ChatDeps {
    */
   readonly sanitizeForPersistence?: (message: UIMessage) => UIMessage;
   /**
+   * @internal The host's own view of the chat, when it keeps one that is
+   * not the whole stored transcript (a window bounded in bytes): what a
+   * tab is sent as the message list. `reread` reads storage first, for a
+   * write made outside a turn.
+   */
+  readonly transcript?: (reread: boolean) => Promise<readonly UIMessage[]>;
+  /**
    * How a turn ended that ended without its handler running again (stopped
    * while it waited to be retried), as `hooks.onResponse` hears of every
    * other end: a turn ends once, and its host is told once.
@@ -1836,7 +1843,9 @@ export function chatTurnDefinition(
                 finalReply
               ]
             : turnTranscript
-          : ((await session.getHistory()) as UIMessage[]);
+          : deps.transcript
+            ? [...(await deps.transcript(true))]
+            : ((await session.getHistory()) as UIMessage[]);
         // With the messages the waiting requests hold, named as queued.
         const text = frameText({
           type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,

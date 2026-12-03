@@ -275,7 +275,10 @@ export async function submitTurn(
     if (origin !== undefined && deps.webSockets) {
       const text = frameText({
         type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
-        messages: await session.getHistory()
+        // The host's own view when it keeps one (a window of a long chat).
+        messages: deps.transcript
+          ? await deps.transcript(true)
+          : await session.getHistory()
       } as { type: string });
       for (const connection of deps.webSockets.getConnections()) {
         if (connection.id === origin && text !== undefined) {
@@ -1101,12 +1104,18 @@ export async function replayTurn(
           )
         : { messages })
     } as { type: string });
-  /** The stored messages, as the list a tab is sent. */
+  /**
+   * The stored messages, as the list a tab is sent: the host's own view
+   * of the chat when it keeps one (a window of a long chat), else all of
+   * them.
+   */
   const storedList = async (): Promise<string | undefined> =>
     listOf(
-      (await deps.sessions
-        .session(deps.session ?? "")
-        .getHistory()) as unknown as UIMessage[]
+      deps.transcript
+        ? await deps.transcript(true)
+        : ((await deps.sessions
+            .session(deps.session ?? "")
+            .getHistory()) as unknown as UIMessage[])
     );
   // The stream is replayed to a tab once: a second acknowledgement of it
   // (the tab was offered it twice, or answered twice) replays nothing.
