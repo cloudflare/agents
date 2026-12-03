@@ -253,7 +253,7 @@ export class ThinkExecuteHitlAgent extends Think {
       createdAt: Date.now()
     });
     this
-      .sql`UPDATE cf_agents_task_runs_2 SET notified = NULL WHERE run_id = ${runId}`;
+      .sql`UPDATE cf_agents_task_runs SET notified = NULL WHERE run_id = ${runId}`;
   }
 
   /** Record a codemode outcome as an approval does, through its run. */

@@ -248,7 +248,7 @@ export class ThinkToolRollbackE2EAgent extends Think<Env> {
       SELECT idx, COUNT(*) as count FROM tool_ledger GROUP BY idx ORDER BY idx
     `;
     const fiberRows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs_2 WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     return {
       totalExecutions: rows.reduce((n, r) => n + r.count, 0),
@@ -338,7 +338,7 @@ export class ThinkPersistFalseE2EAgent extends Think<Env> {
       SELECT idx, COUNT(*) as count FROM tool_ledger GROUP BY idx ORDER BY idx
     `;
     const fiberRows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs_2 WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     const assistant = this.messages.filter((m) => m.role === "assistant");
     const settledToolPartsInTranscript = assistant.reduce((n, m) => {
@@ -568,11 +568,11 @@ export class ThinkRecoveryE2EAgent extends Think<Env> {
 
   @callable()
   async hasFiberRows(): Promise<boolean> {
-    // Chat turns run on the Tasks capability (cf_agents_task_runs_2); facet
+    // Chat turns run on the Tasks capability (cf_agents_task_runs); facet
     // turns an older release ran as fibers are fiber runs. An in-flight
     // durable turn exists if either engine holds a row.
     const rows = this.sql<{ count: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs_2 WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as count
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as count
     `;
     return rows[0].count > 0;
   }
@@ -663,7 +663,7 @@ export class ThinkStallRecoveryE2EAgent extends Think<Env> {
           .join("")
       : "";
     const fiberRows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs_2 WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     return {
       assistantMessages: assistant.length,
@@ -814,7 +814,7 @@ export class ThinkTaskParentE2EAgent extends Think<Env> {
       this.sql<{ c: number }>`SELECT COUNT(*) as c FROM parent_task_log`[0]
         ?.c ?? 0;
     const fiberRows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs_2 WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     let child: {
       totalExecutions: number;
@@ -916,7 +916,7 @@ export class ThinkAgentToolNaturalParentE2EAgent extends Think<Env> {
       (row) => row.run_id === NATURAL_CHILD_TASK_RUN_ID
     );
     const fiberRows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs_2 WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     let child: {
       totalExecutions: number;
@@ -1034,7 +1034,7 @@ export class ThinkSlowChildE2EAgent extends Think<Env> {
       SELECT idx, COUNT(*) as count FROM tool_ledger GROUP BY idx ORDER BY idx
     `;
     const fiberRows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs_2 WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     return {
       totalExecutions: rows.reduce((n, r) => n + r.count, 0),
@@ -1101,7 +1101,7 @@ export class ThinkSlowChildParentE2EAgent extends Think<Env> {
       (row) => row.run_id === NATURAL_CHILD_TASK_RUN_ID
     );
     const fiberRows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs_2 WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     let child: {
       maxIndex: number;
@@ -1940,7 +1940,7 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
   async hasFiberRows(): Promise<boolean> {
     // Either durable engine may hold the in-flight turn (see hasFiberRows above).
     const rows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs_2 WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     return (rows[0]?.c ?? 0) > 0;
   }
@@ -2121,7 +2121,7 @@ export class ThinkMessengerRecoveryE2EAgent extends Think<Env> {
   async hasFiberRows(): Promise<boolean> {
     // Either durable engine may hold the in-flight turn (see hasFiberRows above).
     const rows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs_2 WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     return (rows[0]?.c ?? 0) > 0;
   }
@@ -2286,7 +2286,7 @@ export class ThinkWorkflowRecoveryE2EAgent extends Think<Env> {
       (await this.ctx.storage.get<number>("e2e:delivered_notifications")) ?? 0;
     const pending =
       this.sql<{ c: number }>`
-        SELECT COUNT(*) as c FROM cf_agents_task_runs_2
+        SELECT COUNT(*) as c FROM cf_agents_task_runs
         WHERE definition = '__cf_delivery:think-workflow-notification'
           AND status IN ('pending', 'running')
       `[0]?.c ?? 0;
@@ -2297,7 +2297,7 @@ export class ThinkWorkflowRecoveryE2EAgent extends Think<Env> {
   async hasFiberRows(): Promise<boolean> {
     // Either durable engine may hold the in-flight turn (see hasFiberRows above).
     const rows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs_2 WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     return (rows[0]?.c ?? 0) > 0;
   }
@@ -2481,7 +2481,7 @@ export class ThinkActionPauseRecoveryE2EAgent extends Think<Env> {
   async hasFiberRows(): Promise<boolean> {
     // Either durable engine may hold the in-flight turn (see hasFiberRows above).
     const rows = this.sql<{ c: number }>`
-      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs_2 WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
+      SELECT (SELECT COUNT(*) FROM cf_agents_task_runs WHERE status IN ('pending', 'running') AND coalesce(wait_reason, '') != 'park') as c
     `;
     return (rows[0]?.c ?? 0) > 0;
   }

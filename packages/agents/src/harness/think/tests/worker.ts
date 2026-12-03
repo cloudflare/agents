@@ -3176,7 +3176,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   abortWithReportOwed(operationId: string): void {
     const now = Date.now();
     this.ctx.storage.sql.exec(
-      `UPDATE cf_agents_task_runs_2
+      `UPDATE cf_agents_task_runs
        SET status = 'aborted', cancel_requested = 1, cancel_reason = 'aborted',
            generation = NULL, next_at = NULL, settled_at = ?, updated_at = ?,
            notified = NULL
@@ -3577,7 +3577,7 @@ export class ThinkWithStreamsObject extends DurableObject<Cloudflare.Env> {
     const tables = sql
       .exec<{ name: string }>(
         `SELECT name FROM sqlite_master
-         WHERE type = 'table' AND name LIKE 'cf_agents_task_runs_2%'`
+         WHERE type = 'table' AND name LIKE 'cf_agents_task_runs%'`
       )
       .toArray()
       .map((row) => row.name);
@@ -3736,7 +3736,7 @@ export class ThinkHarnessFacetChild extends Agent<Cloudflare.Env> {
     const table = sql
       .exec<{ name: string }>(
         `SELECT name FROM sqlite_master
-         WHERE type = 'table' AND name LIKE 'cf_agents_task_runs_2%'`
+         WHERE type = 'table' AND name LIKE 'cf_agents_task_runs%'`
       )
       .toArray()
       .map((row) => row.name)
@@ -3755,7 +3755,7 @@ export class ThinkHarnessFacetChild extends Agent<Cloudflare.Env> {
       this.lifecycle,
       this.harness,
       null,
-      table.slice("cf_agents_task_runs_2".length)
+      table.slice("cf_agents_task_runs".length)
     );
   }
 
@@ -3852,7 +3852,7 @@ function downgradeToStore(
       status: string;
       checkpoint: string | null;
     }>(
-      `SELECT run_id, input, status, checkpoint FROM cf_agents_task_runs_2${tasks}
+      `SELECT run_id, input, status, checkpoint FROM cf_agents_task_runs${tasks}
        WHERE definition = '__cf_think_harness_operation'
          AND status IN ('pending', 'running')
        ORDER BY seq`
@@ -3897,7 +3897,7 @@ function downgradeToStore(
     if (run.status === "running") store.start(session, id);
     const started = sql
       .exec<{ step_name: string }>(
-        `SELECT step_name FROM cf_agents_task_steps_2${tasks}
+        `SELECT step_name FROM cf_agents_task_steps${tasks}
          WHERE run_id = ? AND state = 'running'`,
         run.run_id
       )
@@ -3913,11 +3913,11 @@ function downgradeToStore(
       )
     });
     sql.exec(
-      `DELETE FROM cf_agents_task_steps_2${tasks} WHERE run_id = ?`,
+      `DELETE FROM cf_agents_task_steps${tasks} WHERE run_id = ?`,
       run.run_id
     );
     sql.exec(
-      `DELETE FROM cf_agents_task_runs_2${tasks} WHERE run_id = ?`,
+      `DELETE FROM cf_agents_task_runs${tasks} WHERE run_id = ?`,
       run.run_id
     );
   }
