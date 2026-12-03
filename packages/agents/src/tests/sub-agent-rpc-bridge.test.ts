@@ -617,6 +617,87 @@ describe("facet connection operations after frame completion (issue #2055)", () 
     }
   });
 
+  it("does not hold a send to a socket behind queued broadcasts that socket is left out of (LAG-1)", async () => {
+    const parent = uniqueName();
+    const child = uniqueName();
+    const caller = await connectWS(parent, child);
+    const other = await connectWS(parent, child);
+    try {
+      const tag = `others-${crypto.randomUUID()}`;
+      const direct = `direct-${crypto.randomUUID()}`;
+      // What arrives, on either socket, in the order it arrives.
+      const arrived: string[] = [];
+      const note = (event: MessageEvent) => {
+        if (typeof event.data === "string") arrived.push(event.data);
+      };
+      caller.addEventListener("message", note);
+      other.addEventListener("message", note);
+      const count = 40;
+      const last = waitForTextMessage(other, `${tag}-${count - 1}`, 5000);
+      // Observed below; a failure before then must not leave it unhandled.
+      last.catch(() => {});
+      const response = await callRPC(caller, "sendBroadcastsToOthersSendNow", [
+        count,
+        tag,
+        direct
+      ]);
+      expectSuccessfulResult(response, "sent");
+      await last;
+      // The caller's own frame did not wait for the other socket's
+      // broadcasts, each a round trip through the root.
+      expect(arrived.indexOf(direct)).toBeGreaterThanOrEqual(0);
+      expect(arrived.indexOf(direct)).toBeLessThan(
+        arrived.indexOf(`${tag}-${count - 1}`)
+      );
+    } finally {
+      caller.close();
+      other.close();
+    }
+  });
+
+  it("leaves a socket the sub-agent takes in while broadcasts wait out of those broadcasts", async () => {
+    // A socket's connect can land while earlier broadcasts are still queued
+    // for the root. They were made before the sub-agent knew the socket:
+    // it gets none of them, whenever its connect lands.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const parent = uniqueName();
+      const child = uniqueName();
+      const caller = await connectWS(parent, child);
+      const tag = `all-${crypto.randomUUID()}`;
+      const count = 200;
+      const done = waitForTextMessage(caller, `${tag}-${count - 1}`, 10_000);
+      done.catch(() => {});
+      const sent = callRPC(caller, "sendThenBroadcastToAll", [count, tag]);
+      const response = await exports.default.fetch(
+        `http://example.com/agents/test-sub-agent-parent/${parent}` +
+          `/sub/slow-reply-sub-agent/${child}?mark=1`,
+        { headers: { Upgrade: "websocket" } }
+      );
+      const late = response.webSocket as WebSocket;
+      const got: string[] = [];
+      late.addEventListener("message", (event) => {
+        if (typeof event.data === "string") got.push(event.data);
+      });
+      late.accept();
+      try {
+        expectSuccessfulResult(await sent, "sent");
+        await done;
+        const mark = got.find((frame) => frame.startsWith("taken-in-at:"));
+        expect(mark).toBeDefined();
+        const takenInAt = Number(mark?.slice("taken-in-at:".length));
+        // Every broadcast it got was made after it was taken in.
+        const stale = got
+          .filter((frame) => frame.startsWith(`${tag}-`))
+          .map((frame) => Number(frame.slice(tag.length + 1)))
+          .filter((made) => made < takenInAt);
+        expect(stale).toEqual([]);
+      } finally {
+        caller.close();
+        late.close();
+      }
+    }
+  });
+
   it("keeps a send after a queued broadcast out of an older open send batch (#2055)", async () => {
     const ws = await connectWS(uniqueName(), uniqueName());
     try {

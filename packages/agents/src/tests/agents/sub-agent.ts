@@ -4109,6 +4109,63 @@ export class SlowReplySubAgent extends Agent {
     return "sent";
   }
 
+  /** How many broadcasts {@link sendThenBroadcastToAll} has made. */
+  broadcastsMade = 0;
+
+  /**
+   * A socket that connects with `?mark=1` is told how many of those
+   * broadcasts had been made when this sub-agent took it in.
+   */
+  onConnect(connection: Connection, ctx: { request: Request }): void {
+    if (new URL(ctx.request.url).searchParams.get("mark") === "1") {
+      connection.send(`taken-in-at:${this.broadcastsMade}`);
+    }
+  }
+
+  /**
+   * A send to the caller, then `count` broadcasts to every socket: they
+   * queue behind the send, one round trip through the root each.
+   */
+  @callable()
+  sendThenBroadcastToAll(count: number, tag: string): string {
+    const { connection } = getCurrentAgent();
+    if (!connection) {
+      throw new Error(
+        "SlowReplySubAgent.sendThenBroadcastToAll requires an active connection"
+      );
+    }
+    connection.send(`${tag}-first`);
+    for (let i = 0; i < count; i++) {
+      this.broadcastsMade = i + 1;
+      this.broadcast(`${tag}-${i}`);
+    }
+    return "sent";
+  }
+
+  /**
+   * A send, then `count` broadcasts that leave the caller out, then a send
+   * to the caller: that send is not a broadcast's recipient's.
+   */
+  @callable()
+  sendBroadcastsToOthersSendNow(
+    count: number,
+    tag: string,
+    direct: string
+  ): string {
+    const { connection } = getCurrentAgent();
+    if (!connection) {
+      throw new Error(
+        "SlowReplySubAgent.sendBroadcastsToOthersSendNow requires an active connection"
+      );
+    }
+    connection.send(`${tag}-first`);
+    for (let i = 0; i < count; i++) {
+      this.broadcast(`${tag}-${i}`, [connection.id]);
+    }
+    connection.send(direct);
+    return "sent";
+  }
+
   /**
    * Two sends (the second waits in an open batch), a broadcast, then a
    * send that must not join the batch ahead of the broadcast (#2055).
