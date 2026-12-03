@@ -600,6 +600,35 @@ describe("ThinkHarness turns", () => {
     });
   });
 
+  it("ends a stopped turn whose model ignores its abort signal, and cancels the model's stream", async () => {
+    // The turn does not wait for a provider that takes no notice of the
+    // stop: it ends aborted, keeps what was streamed, and the provider's
+    // stream is cancelled so nothing is left reading it.
+    const stub = fresh();
+    await stub.submit("ignore the stop", { operationId: "ignored" });
+    await vi.waitFor(async () =>
+      expect(await stub.ignoresStopState()).toBe("started")
+    );
+    // The text the provider gave has reached the reply before the stop.
+    await vi.waitFor(async () =>
+      expect(await stub.inFlightText()).toBe("part")
+    );
+    await stub.abort("ignored");
+    expect(JSON.parse(await stub.inspectRecord("ignored"))).toMatchObject({
+      reason: "aborted"
+    });
+    await vi.waitFor(async () =>
+      expect(await stub.ignoresStopState()).toBe("cancelled")
+    );
+    // What was streamed before the stop is kept in the transcript.
+    expect((await stub.messages()).slice(0, 2)).toEqual([
+      "user: ignore the stop",
+      "assistant: part"
+    ]);
+    // The lane is free: the next operation is answered.
+    expect(text(await stub.prompt("after"))).toBe("echo: after");
+  });
+
   it("stops the provider's call of a model named by its id", async () => {
     // A model given as an id is resolved by the app's default provider (or
     // the gateway): its call is stopped at the turn's stop like any other.
@@ -4019,6 +4048,97 @@ describe("ThinkHarness: continuing the last reply", () => {
 });
 
 describe("ThinkHarness: a run the shared chat dispatch submitted", () => {
+  it("serves two sessions through the dispatch, each framed to its own host", async () => {
+    const stub = fresh();
+    await stub.dispatchTurnIn("", "req-root", "to the root");
+    await stub.dispatchTurnIn("side", "req-side", "to the side");
+    await stub.wait("req-root");
+    await stub.wait("req-side", "side");
+    // Each run is its session's operation, found by its request id.
+    expect(await stub.statusIn("", "req-root")).toMatchObject({
+      operationId: "req-root",
+      status: "done"
+    });
+    expect(await stub.statusIn("side", "req-side")).toMatchObject({
+      operationId: "req-side",
+      status: "done"
+    });
+    expect(await stub.statusIn("", "req-side")).toBeUndefined();
+    expect(await stub.messages("side")).toEqual([
+      "user: to the side",
+      "assistant: echo: to the side"
+    ]);
+    expect(await stub.messages()).toEqual([
+      "user: to the root",
+      "assistant: echo: to the root"
+    ]);
+    // Each host was handed its own session's frames, and no other's.
+    expect(await stub.hostFrameIds("")).toEqual(["req-root"]);
+    expect(await stub.hostFrameIds("side")).toEqual(["req-side"]);
+  });
+
+  it("keeps a prompt the app makes in a hosted side session in that session", async () => {
+    const stub = fresh();
+    await stub.dispatchTurnIn("", "req-root", "to the root");
+    await stub.dispatchTurnIn("side", "req-side", "to the side");
+    await stub.wait("req-root");
+    await stub.wait("req-side", "side");
+    const answered = await stub.prompt("from the app", "side");
+    expect(text(answered)).toBe("echo: from the app");
+    expect(await stub.messages("side")).toEqual([
+      "user: to the side",
+      "assistant: echo: to the side",
+      "user: from the app",
+      "assistant: echo: from the app"
+    ]);
+    expect(await stub.messages()).toEqual([
+      "user: to the root",
+      "assistant: echo: to the root"
+    ]);
+  });
+
+  it("finds a kept request whose input named its session after the object is evicted", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    await stub.dispatchTurnNaming("side", "req-named", "to the side");
+    await stub.wait("req-named", "side");
+    await evictDurableObject(stub);
+    stub = fresh(name);
+    expect(await stub.statusIn("side", "req-named")).toMatchObject({
+      operationId: "req-named",
+      status: "done"
+    });
+    expect(await stub.statusIn("", "req-named")).toBeUndefined();
+  });
+
+  it("finds a kept side-session request in its session after the object is evicted", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    await stub.dispatchTurnIn("side", "req-side", "to the side");
+    await stub.wait("req-side", "side");
+    await evictDurableObject(stub);
+    stub = fresh(name);
+    expect(await stub.statusIn("side", "req-side")).toMatchObject({
+      operationId: "req-side",
+      status: "done"
+    });
+    expect(await stub.statusIn("", "req-side")).toBeUndefined();
+  });
+
+  it("tells a session's observers of the turn's own messages when its host asks, and not otherwise", async () => {
+    const quiet = fresh();
+    await quiet.dispatchTurnIn("", "req-1", "hello");
+    await quiet.wait("req-1");
+    // The reply is the turn's own: its lists carry it to the tabs.
+    expect(await quiet.heardMessages()).not.toContain(
+      "/assistant: echo: hello"
+    );
+    const heard = fresh();
+    await heard.dispatchTurnIn("", "req-1", "hello", true);
+    await heard.wait("req-1");
+    expect(await heard.heardMessages()).toContain("/assistant: echo: hello");
+  });
+
   it("is found by its request id, the operation's id", async () => {
     const stub = fresh();
     await stub.dispatchTurn("req-1", "hello");

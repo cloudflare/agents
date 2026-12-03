@@ -50,6 +50,7 @@ const GATE_PROGRESS_KEY = "test:gate-progress";
 const MULTIPLY_RUNS_KEY = "test:multiply:runs";
 const STEP_FINISHES_KEY = "test:step-finishes";
 const WATCH_FINISH_KEY = "test:watch-finish";
+const IGNORES_STOP_KEY = "test:ignores-stop";
 const MODEL_BY_ID_KEY = "test:model-by-id";
 const MODEL_BY_ID_STATE_KEY = "test:model-by-id:state";
 const METADATA_FINISH_KEY = "test:metadata-finish";
@@ -1373,6 +1374,21 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             });
           }
         });
+      } else if (text === "ignore the stop") {
+        // A provider that takes no notice of its abort signal: the reply
+        // has begun and never ends by itself.
+        const kv = this.ctx.storage.kv;
+        return new ReadableStream<StreamPart>({
+          start(controller) {
+            controller.enqueue({ type: "stream-start", warnings: [] });
+            controller.enqueue({ type: "text-start", id: "t" });
+            controller.enqueue({ type: "text-delta", id: "t", delta: "part" });
+            kv.put(IGNORES_STOP_KEY, "started");
+          },
+          cancel() {
+            kv.put(IGNORES_STOP_KEY, "cancelled");
+          }
+        });
       } else if (text === "fail late") {
         // The provider's stream breaks after it gave some of the reply.
         let sent = 0;
@@ -2134,6 +2150,108 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     );
   }
 
+  /** The frames each session's host was handed to send, in order. */
+  readonly #hostFrames = new Map<string, string[]>();
+  /** Each `message` event the harness's observers heard: session and text. */
+  readonly #heardMessages: string[] = [];
+  readonly unobserveMessages = this.harness.observe((session, event) => {
+    if (event.type === "message") {
+      this.#heardMessages.push(`${session}/${summarize([event.message])[0]}`);
+    }
+  });
+
+  /**
+   * Submit a turn as the shared chat dispatch does for a host that serves
+   * `session`, with sockets of its own: the frames it is handed are kept
+   * by session. `heard`: the session's observers still hear of the turn's
+   * own messages.
+   */
+  async dispatchTurnIn(
+    session: string,
+    requestId: string,
+    text: string,
+    heard = false
+  ): Promise<void> {
+    await this.harness.session(session).messages();
+    const frames = this.#hostFrames.get(session) ?? [];
+    this.#hostFrames.set(session, frames);
+    await submitTurn(
+      this.harness.chatDeps(
+        session,
+        {
+          kv: this.ctx.storage.kv,
+          webSockets: {
+            getConnections: () => [],
+            // A host that reads the frames itself: made with no tab.
+            observed: () => true,
+            broadcast: (frame: string) => void frames.push(frame)
+          }
+        },
+        heard
+      ),
+      this.harness.chatLane(session),
+      {
+        trigger: "submit-message",
+        messages: [
+          {
+            id: `u-${requestId}`,
+            role: "user",
+            parts: [{ type: "text", text }]
+          }
+        ]
+      },
+      { requestId, retain: true }
+    );
+  }
+
+  /**
+   * Submit a turn through the root's host that names another session in
+   * its input, as a caller of the dispatch may.
+   */
+  async dispatchTurnNaming(
+    session: string,
+    requestId: string,
+    text: string
+  ): Promise<void> {
+    await this.harness.session(session).messages();
+    await submitTurn(
+      this.harness.chatDeps("", { kv: this.ctx.storage.kv }),
+      this.harness.chatLane(session),
+      {
+        session,
+        trigger: "submit-message",
+        messages: [
+          {
+            id: `u-${requestId}`,
+            role: "user",
+            parts: [{ type: "text", text }]
+          }
+        ]
+      },
+      { requestId, retain: true }
+    );
+  }
+
+  /** The request ids the frames a session's host was handed name. */
+  hostFrameIds(session: string): string[] {
+    return [
+      ...new Set(
+        (this.#hostFrames.get(session) ?? []).flatMap((frame) => {
+          const id = (JSON.parse(frame) as { id?: unknown }).id;
+          return typeof id === "string" ? [id] : [];
+        })
+      )
+    ];
+  }
+
+  heardMessages(): string[] {
+    return this.#heardMessages;
+  }
+
+  statusIn(session: string, operationId: string) {
+    return this.harness.session(session).inspect(operationId);
+  }
+
   /** An operation's status, by its id. */
   statusOf(operationId: string) {
     return this.harness.session().inspect(operationId);
@@ -2515,11 +2633,24 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   }
 
   /**
+   * The name of an operation's run: the harness's own pair, or the
+   * operation id alone in a session a host serves through the chat
+   * dispatch.
+   */
+  #runOf(operationId: string, session = ""): string {
+    const pair = JSON.stringify([session, operationId]);
+    return this.tasks.peek(pair) === undefined &&
+      this.tasks.peek(operationId) !== undefined
+      ? operationId
+      : pair;
+  }
+
+  /**
    * What the alarm memory-limit breaker does when it seals while an
    * operation's run is the job it was driving.
    */
   async sealMemoryLimit(operationId: string): Promise<void> {
-    const runId = JSON.stringify(["", operationId]);
+    const runId = this.#runOf(operationId);
     await this.tasks.onMemoryLimit({
       sealed: true,
       executing: {
@@ -2663,6 +2794,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     this.ctx.storage.kv.put(THROW_AFTER_KEY, toolName);
   }
 
+  /** Where the model that ignores its stop is: started, or cancelled. */
+  ignoresStopState(): string | null {
+    return this.ctx.storage.kv.get(IGNORES_STOP_KEY) ?? null;
+  }
+
   /** The next calls name their model by an id. */
   useModelById(): void {
     this.ctx.storage.kv.put(MODEL_BY_ID_KEY, true);
@@ -2757,8 +2893,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   /** Whether an operation's run waits out a retry's backoff now. */
   waitsToRetry(operationId: string, session = ""): boolean {
     return (
-      this.tasks.peek(JSON.stringify([session, operationId]))?.waitReason ===
-      "retry"
+      this.tasks.peek(this.#runOf(operationId, session))?.waitReason === "retry"
     );
   }
 
@@ -2878,6 +3013,14 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   }
 
   /** How many chunks a client joining now is sent for the running call. */
+  /** The text the running operation's reply has been sent so far. */
+  async inFlightText(): Promise<string> {
+    const chunks = (await this.harness.session().inFlight())?.chunks ?? [];
+    return chunks
+      .flatMap((chunk) => (chunk.type === "text-delta" ? [chunk.delta] : []))
+      .join("");
+  }
+
   async inFlightChunks(): Promise<number> {
     return (await this.harness.session().inFlight())?.chunks.length ?? 0;
   }
@@ -2955,7 +3098,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
        WHERE run_id = ?`,
       now,
       now,
-      JSON.stringify(["", operationId])
+      this.#runOf(operationId)
     );
   }
 
@@ -3633,7 +3776,9 @@ function downgradeToStore(
   for (const run of runs) {
     // SAFETY: the harness names its runs [session, operation id] and
     // stores { input, source } with a `turn` checkpoint.
-    const [session, id] = JSON.parse(run.run_id) as [string, string];
+    const [session, id] = run.run_id.startsWith("[")
+      ? (JSON.parse(run.run_id) as [string, string])
+      : ["", run.run_id];
     const { input, source } = JSON.parse(run.input) as {
       input: JsonValue;
       source: string;

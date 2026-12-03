@@ -174,6 +174,7 @@ import {
   type ToolCallPart,
   isSettled
 } from "./turn";
+import { cancelledAt } from "./cancelled-at";
 import type {
   ThinkTracing,
   ThinkTurnConfig,
@@ -825,13 +826,30 @@ function stoppedBy<Model>(given: Model, signal: AbortSignal): Model {
       const call = value as (options: Record<string, unknown>) => unknown;
       return (options: Record<string, unknown>) => {
         const given = options.abortSignal;
-        return call.call(target, {
+        const made = call.call(target, {
           ...options,
           abortSignal:
             given instanceof AbortSignal
               ? AbortSignal.any([given, signal])
               : signal
         });
+        // A stream the provider keeps open after the stop (one that takes
+        // no notice of its signal) is cancelled here: nobody reads it.
+        return property === "doStream"
+          ? Promise.resolve(made).then((result) =>
+              result !== null &&
+              typeof result === "object" &&
+              (result as { stream?: unknown }).stream instanceof ReadableStream
+                ? {
+                    ...result,
+                    stream: cancelledAt(
+                      (result as { stream: ReadableStream<unknown> }).stream,
+                      signal
+                    )
+                  }
+                : result
+            )
+          : made;
       };
     }
   });
@@ -1693,9 +1711,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         const runId = runIdOf(session, operationId);
         // A version rolled back to before this one may have reused the id of
         // a settled run: the open operation is the newer.
-        const existing = this.#tasks.peek(runId);
+        // Under either name: a session a host serves through the chat
+        // dispatch names its runs by the operation id alone.
+        const existing = this.#lookup(session, operationId).found;
         if (existing && TERMINAL.includes(existing.status)) {
-          this.#tasks.deleteRun(runId);
+          this.#tasks.deleteRun(existing.runId);
         }
         const state: TurnState = {
           ...progress,
@@ -1874,22 +1894,6 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
-   * Where the turns carried behind other work stood when they were carried
-   * (the message their exchange ended at), in this isolate.
-   */
-  readonly #carriedLeaves = new Set<string>();
-
-  /**
-   * @internal Messages an earlier release of the host stored for work the
-   * host carried from it (a submission's questions, whatever its end): a
-   * turn of this host's own that was cut before them is not taken up past
-   * them. For this isolate.
-   */
-  noteCarriedMessages(ids: readonly string[]): void {
-    for (const id of ids) this.#carriedLeaves.add(id);
-  }
-
-  /**
    * @internal Write a chat turn its host was running under older code as
    * this harness's operation, cut off: its next attempt answers the latest
    * question again, or continues a reply stored after it, and asks
@@ -1934,9 +1938,6 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const carriedAt = busy
       ? ((await this.#handle(session).getLatestLeaf())?.id ?? "")
       : undefined;
-    // Its exchange is the conversation's latest: a turn of this host's own
-    // that was cut before it is not taken up past it (in this isolate).
-    if (carriedAt) this.#carriedLeaves.add(carriedAt);
     const stored: OperationRunInput = {
       input: { kind: "continue" },
       source: "server",
@@ -2179,7 +2180,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       });
       if (wanted.size > 0) {
         wanted.clear();
-        this.#chatHostDeps?.emit?.("chat:continuation:dropped", {
+        this.#chatHosts.get(session)?.emit?.("chat:continuation:dropped", {
           requestId: null,
           reason: "stopped"
         });
@@ -2217,7 +2218,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           isQueued(record) &&
           record.idempotencyKey?.startsWith("continue:")
         ) {
-          this.#chatHostDeps?.emit?.("chat:continuation:dropped", {
+          this.#chatHosts.get(session)?.emit?.("chat:continuation:dropped", {
             requestId: this.#operationOf(record.runId)[1],
             reason: "stopped"
           });
@@ -2238,7 +2239,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           )
         ) {
           await this.#tasks.cancel(queued.runId, "withdrawn");
-          this.#chatHostDeps?.emit?.("chat:continuation:dropped", {
+          this.#chatHosts.get(session)?.emit?.("chat:continuation:dropped", {
             requestId: this.#operationOf(queued.runId)[1],
             reason: "stopped"
           });
@@ -2372,13 +2373,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
-   * The name a new run takes. With a host on the shared chat dispatch, the
-   * dispatch's session names its runs by the operation id alone, as the
-   * dispatch names a tab's request: a turn's frames name it by its run, and
-   * a tab knows a turn by the request id the host reports.
+   * The name a new run takes. In the root session, when a host serves it
+   * through the shared chat dispatch, a run is named by the operation id
+   * alone, as the dispatch names a tab's request: a turn's frames name it
+   * by its run, and a tab knows a turn by the request id the host reports.
+   * Any other session's runs keep the session in their name, which is what
+   * says whose they are; the dispatch's own runs there say it in their
+   * metadata.
    */
   #newRunId(session: ThinkSessionId, operationId: string): string {
-    return this.#chatHostDeps !== undefined && session === ROOT_SESSION
+    return session === ROOT_SESSION && this.#chatHosts.has(session)
       ? operationId
       : runIdOf(session, operationId);
   }
@@ -2410,9 +2414,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         : undefined;
     // The name its session's runs take is tried first: one read for the
     // run that is there, which is nearly every lookup.
-    const byRequest =
-      this.#chatHostDeps !== undefined && session === ROOT_SESSION;
-    if (byRequest) {
+    if (session === ROOT_SESSION && this.#chatHosts.has(session)) {
       const raw = this.#tasks.peek(operationId);
       const found = matches(raw);
       if (found) return { found, named: found };
@@ -2437,7 +2439,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     session: ThinkSessionId,
     runId: string
   ): Promise<string | null> {
-    if (this.#chatHostDeps === undefined) return null;
+    if (!this.#chatHosts.has(session)) return null;
     const read = this.#contextRead;
     this.#contextRead = undefined;
     if (read?.runId === runId) return read.context;
@@ -2561,7 +2563,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       } catch {
         // Not a pair: a request id.
       }
-      return ["", runId];
+      // A dispatch run whose input is gone (it settled and is kept) still
+      // says whose it is in its metadata, when not the root's.
+      const chat = this.#tasks.peek(runId)?.metadata?.chat as
+        | { readonly session?: unknown }
+        | undefined;
+      return [typeof chat?.session === "string" ? chat.session : "", runId];
     })();
     return { operation, read };
   }
@@ -2643,7 +2650,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * as the turn's own end would tell it, and the end is kept for a resume.
    */
   #endUnrunChatTurn(runId: string, ended: OperationOutcome): void {
-    const webSockets = this.#chatHostDeps?.webSockets;
+    const webSockets = this.#chatHosts.get(
+      this.#operationOf(runId)[0]
+    )?.webSockets;
     if (!webSockets || isOperationRunInput(this.#tasks.inputOf(runId))) {
       return;
     }
@@ -2702,7 +2711,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const given = tools;
     let context: string | null = null;
     if (tools === undefined) {
-      if (this.#chatHostDeps === undefined) return;
+      if (!this.#chatHosts.has(session)) return;
       context = await this.#storedRequestContext(session);
       if (runId !== undefined) this.#contextRead = { runId, context };
       tools = context
@@ -2762,8 +2771,32 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     return attempt - 1 - seen.attempt;
   }
 
-  /** The host the shared chat dispatch runs for, once it has (H2c). */
-  #chatHostDeps: ChatHostDeps | undefined;
+  /**
+   * The host the shared chat dispatch runs for, by the session it serves,
+   * once it has (H2c). In memory: the host names itself at each start.
+   */
+  readonly #chatHosts = new Map<ThinkSessionId, ChatHostDeps>();
+
+  /**
+   * The sessions whose observers still hear of a running turn's own
+   * messages while a host frames it (`chatDeps`' `heard`).
+   */
+  readonly #heardSessions = new Set<ThinkSessionId>();
+
+  /**
+   * @internal Whether a stored message is the running turn's own question
+   * or reply in a session a host serves through the shared chat dispatch:
+   * the turn's own lists carry it to the tabs, so whoever sends tabs the
+   * transcript on a `message` event leaves it out.
+   */
+  framedByTurn(session: ThinkSessionId, messageId: string): boolean {
+    const live = this.#live.get(session);
+    return (
+      this.#chatHosts.has(session) &&
+      live !== undefined &&
+      (live.placed?.has(messageId) === true || live.reply?.id === messageId)
+    );
+  }
 
   /** Tools lent to one operation, by run: in memory, gone with a reset. */
   readonly #lentTools = new Map<string, ToolSet>();
@@ -2834,9 +2867,21 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * (H2c): the harness's own Tasks, Streams and Sessions, with the host's
    * key-value store, sockets and observability.
    */
-  chatDeps(session: ThinkSessionId, host: ChatHostDeps): ChatDeps {
-    // The host that dispatches tabs' frames is the one the turns frame to.
-    this.#chatHostDeps = host;
+  chatDeps(
+    session: ThinkSessionId,
+    host: ChatHostDeps,
+    /**
+     * Whether the session's observers are still told of a running turn's
+     * own question and reply (a `message` event each). Think's shell
+     * follows the session's change feed instead and passes nothing.
+     */
+    heard = false
+  ): ChatDeps {
+    // The host that dispatches a session's tabs' frames is the one that
+    // session's turns frame to.
+    this.#chatHosts.set(session, host);
+    if (heard) this.#heardSessions.add(session);
+    else this.#heardSessions.delete(session);
     return {
       tasks: this.#tasks,
       streams: this.#streams,
@@ -3317,7 +3362,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         continuation: placed.continues || live.partial.length > live.discarded
       });
       try {
-        const host = this.#chatHostDeps;
+        const host = this.#chatHosts.get(session);
         const turn = chatTurnDefinition(
           {
             tasks: this.#tasks,
@@ -3690,14 +3735,6 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // and sends its tabs that, not the whole chat.
         ...(this.#options.hydrationByteBudget && {
           hydrationByteBudget: this.#options.hydrationByteBudget()
-        }),
-        // Where the turns carried from an earlier release stood: a cut
-        // turn of this version's own is not taken up past one of them.
-        ...(this.#options.releaseRanSince && {
-          afterRollback: {
-            ranSince: this.#options.releaseRanSince,
-            carried: (id: string) => this.#carriedLeaves.has(id)
-          }
         }),
         recovery: {
           ...recovery?.chatRecovery,
@@ -4579,7 +4616,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // answers with is the turn's end.
             if (stalled) {
               this.#cut.add(turn.operationId);
-              this.#chatHostDeps?.emit?.("chat:stream:stalled", {
+              this.#chatHosts.get(turn.session)?.emit?.("chat:stream:stalled", {
                 requestId: turn.operationId,
                 timeoutMs: stallTimeoutMs
               });
@@ -6797,14 +6834,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // The running turn's own question or reply: the chat turn stores
           // them through the session, and its own lists carry them to the
           // tabs, once.
-          // Only for a host on the shared chat dispatch: with none, a
-          // listener (a channel) hears of the reply from this event alone.
-          const live = this.#live.get(session);
+          // Only in a session a host serves through the shared chat
+          // dispatch: with none, a listener (a channel) hears of the reply
+          // from this event alone, and a host may ask that its session's
+          // listeners still do (`chatDeps`).
           if (
-            this.#chatHostDeps !== undefined &&
-            live &&
-            (live.placed?.has(change.message.id) ||
-              live.reply?.id === change.message.id)
+            !this.#heardSessions.has(session) &&
+            this.framedByTurn(session, change.message.id)
           ) {
             return;
           }
