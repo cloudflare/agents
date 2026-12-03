@@ -133,6 +133,14 @@ export interface ChatDeps {
    */
   readonly heldMessages?: () => readonly UIMessage[];
   /**
+   * @internal Whether those held messages are the WHOLE stored path, not
+   * its newest part within a byte budget. Only then may a transcript that
+   * ends at an older message be taken from them (the list cut there): a
+   * window cut at an older message would hold less than the stored path
+   * to it does.
+   */
+  readonly heldIsWhole?: () => boolean;
+  /**
    * How a turn ended that ended without its handler running again (stopped
    * while it waited to be retried), as `hooks.onResponse` hears of every
    * other end: a turn ends once, and its host is told once.
