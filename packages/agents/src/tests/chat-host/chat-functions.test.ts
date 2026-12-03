@@ -3427,6 +3427,194 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it.each([
+    ["the clear stops the reply", false],
+    ["the reply was stopped just before the clear", true]
+  ] as const)(
+    "a clear that finishes while a tab is being replayed the reply still tells that tab the request ended: %s (CDR-1)",
+    async (_how, stoppedFirst) => {
+      // In a sub-agent the replay's reads leave the microtask queue, so a
+      // clear can run to its end between two of them. The replaying tab was
+      // left out of the turn's own end (its replay tells it), and the clear
+      // forgets the recorded end the replay would read.
+      const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+      await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        // A reply that stays open until its turn is stopped.
+        instance.host.respond = async (call) =>
+          new ReadableStream({
+            async start(controller) {
+              controller.enqueue({ type: "start", messageId: "a1" } as never);
+              controller.enqueue({ type: "text-start", id: "t1" } as never);
+              controller.enqueue({
+                type: "text-delta",
+                id: "t1",
+                delta: "Part"
+              } as never);
+              await new Promise<void>((resolve) =>
+                call.signal.addEventListener("abort", () => resolve())
+              );
+              controller.close();
+            }
+          });
+        const asker: Array<Record<string, unknown>> = [];
+        const first = recordingTab("tab-asker", asker);
+        instance.tabs.push(first);
+        await chatDispatch(
+          instance.deps,
+          instance.lane,
+          first,
+          chatRequest("r1", "Hi")
+        );
+        await vi.waitFor(() =>
+          expect(
+            asker.some((frame) => String(frame.body).includes("Part"))
+          ).toBe(true)
+        );
+
+        const sent: Array<Record<string, unknown>> = [];
+        const back = recordingTab("tab-back", sent);
+        instance.tabs.push(back);
+        await resumeChat(instance.deps, instance.lane, back, undefined, ["r1"]);
+        expect(sent.at(-1)).toMatchObject({
+          type: "cf_agent_stream_resuming",
+          id: "r1"
+        });
+
+        // The clear runs to its end inside the replay: at the replay's first
+        // read of the stream.
+        const streams = instance.streams as unknown as {
+          readBatches: (...args: unknown[]) => AsyncIterable<unknown>;
+        };
+        const readBatches = streams.readBatches.bind(streams);
+        let cleared = false;
+        streams.readBatches = (...args: unknown[]) => {
+          const batches = readBatches(...args);
+          if (cleared) return batches;
+          cleared = true;
+          return (async function* () {
+            // Stopped first, the reply's end is recorded before the clear
+            // forgets it; else the clear itself stops the reply.
+            if (stoppedFirst) {
+              await cancelTurn(instance.deps, "r1");
+              // The reply's end is recorded and the other tab has it.
+              await vi.waitFor(() =>
+                expect(asker.some((frame) => frame.done === true)).toBe(true)
+              );
+            }
+            await clearChat(instance.deps, instance.lane);
+            yield* batches;
+          })();
+        };
+        await replayTurn(instance.deps, back, "r1");
+        streams.readBatches = readBatches;
+
+        const ends = (frames: Array<Record<string, unknown>>) =>
+          frames.filter(
+            (frame) =>
+              frame.type === "cf_agent_use_chat_response" &&
+              frame.id === "r1" &&
+              frame.done === true
+          );
+        // The tab that asked heard the end from the turn; the tab that was
+        // mid-replay hears it too, once.
+        await vi.waitFor(() => expect(ends(asker)).toHaveLength(1));
+        await vi.waitFor(() => expect(ends(sent)).toHaveLength(1));
+      });
+    }
+  );
+
+  it("a tab that acknowledges its offer after the reply ended and the chat was cleared is told the request is over (CDR-1)", async () => {
+    // Measured on a deployment: under load a sub-agent's second tab is sent
+    // its offer late; by the time it acknowledges, the reply has ended and
+    // another tab has cleared the chat, which forgot the recorded end.
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      let finish!: () => void;
+      const finished = new Promise<void>((resolve) => (finish = resolve));
+      instance.host.respond = async () =>
+        new ReadableStream({
+          async start(controller) {
+            controller.enqueue({ type: "start", messageId: "a1" } as never);
+            controller.enqueue({ type: "text-start", id: "t1" } as never);
+            controller.enqueue({
+              type: "text-delta",
+              id: "t1",
+              delta: "Part"
+            } as never);
+            await finished;
+            controller.enqueue({ type: "text-end", id: "t1" } as never);
+            controller.enqueue({ type: "finish" } as never);
+            controller.close();
+          }
+        });
+      const asker: Array<Record<string, unknown>> = [];
+      const first = recordingTab("tab-asker", asker);
+      instance.tabs.push(first);
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        first,
+        chatRequest("r1", "Hi")
+      );
+      await vi.waitFor(() =>
+        expect(asker.some((frame) => String(frame.body).includes("Part"))).toBe(
+          true
+        )
+      );
+      // The second tab is offered the stream while it streams.
+      const sent: Array<Record<string, unknown>> = [];
+      const back = recordingTab("tab-back", sent);
+      instance.tabs.push(back);
+      await resumeChat(instance.deps, instance.lane, back, undefined, ["r1"]);
+      expect(sent.at(-1)).toMatchObject({
+        type: "cf_agent_stream_resuming",
+        id: "r1"
+      });
+      // The reply ends, then another tab clears the chat.
+      finish();
+      await instance.resultFor("r1");
+      await clearChat(instance.deps, instance.lane);
+      // Only now does the second tab's acknowledgement arrive.
+      await replayTurn(instance.deps, back, "r1");
+      expect(
+        sent.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === "r1" &&
+            frame.done === true
+        )
+      ).toHaveLength(1);
+    });
+  });
+
+  it("a tab replayed a turn that waits out its retry backoff is not told the request ended (CDR-1)", async () => {
+    // Nothing streams and no end is recorded, but the request is not over:
+    // its run waits to be tried again, and its end comes with that.
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      const requestId = await cutOffIntoBackoff(instance);
+      const sent: Array<Record<string, unknown>> = [];
+      const back = recordingTab("tab-back", sent);
+      instance.tabs.push(back);
+      // The tab was offered the stream while the first attempt streamed.
+      offeredIn(instance.streams).set(back.id, requestId);
+      await replayTurn(instance.deps, back, requestId);
+      expect(
+        sent.filter(
+          (frame) =>
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === requestId &&
+            frame.done === true
+        )
+      ).toEqual([]);
+      expect(instance.tasks.peek(requestId)).toMatchObject({
+        status: "pending"
+      });
+    });
+  });
+
   it("a clear while a turn waits out its retry backoff keeps nothing and settles its stream", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
