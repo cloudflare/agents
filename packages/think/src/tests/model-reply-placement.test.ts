@@ -51,8 +51,7 @@ describe("ReplyPlacement: recorded runs", () => {
     await agent.ask("q1", "one");
     r.step("Submit", [r.num("q1")], await agent.snap());
     await agent.ask("q2", "two");
-    const snap = await agent.snap();
-    r.step("Submit", [snap.roles.length - 1], snap);
+    r.step("Submit", [r.num("q2")], await agent.snap());
     await recorded("ReplyPlacement.two-questions", r.done());
   });
   it("continue-last", async () => {

@@ -37,12 +37,18 @@ async function observe(
     }
   };
 }
-const outcome = (result: unknown) =>
-  (result as { status?: string } | null)?.status === "rejected"
-    ? "denied"
-    : (result as { status?: string } | null)?.status === "error"
-      ? undefined
-      : "ran";
+/** What a decision did: the action ran and returned something, or it was denied. */
+const outcome = (result: unknown) => {
+  if (result === undefined || result === null) return undefined;
+  const status = (result as { status?: string }).status;
+  if (status === "rejected") return "denied";
+  return status === "error" ? undefined : "ran";
+};
+/** The user messages stored after the one that parked the pause. */
+const laterMessages = async (agent: Awaited<ReturnType<typeof open>>) =>
+  ((await agent.getMessages()) as Array<{ role: string }>).filter(
+    (message) => message.role === "user"
+  ).length - 1;
 
 describe("DurablePause: recorded runs", () => {
   const start = async (text: string) => {
@@ -106,11 +112,23 @@ describe("DurablePause: recorded runs", () => {
     r.trace.push(await observe(r.agent, r.ids, r.decided, 0, 0));
     await r.agent.say("just talk, one");
     r.trace.push(
-      await observe(r.agent, r.ids, r.decided, 1, await r.agent.charged())
+      await observe(
+        r.agent,
+        r.ids,
+        r.decided,
+        await laterMessages(r.agent),
+        await r.agent.charged()
+      )
     );
     await decide(r, r.ids[0], true);
     r.trace.push(
-      await observe(r.agent, r.ids, r.decided, 1, await r.agent.charged())
+      await observe(
+        r.agent,
+        r.ids,
+        r.decided,
+        await laterMessages(r.agent),
+        await r.agent.charged()
+      )
     );
     await recorded("DurablePause.later-message-then-approve", r.trace);
   }, 30_000);
