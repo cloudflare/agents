@@ -4688,9 +4688,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // What this request sends, now that `beforeTurn` chose it: a change
       // in the tools from the last turn's reaches the model once, as a
       // notice after the user message. The blocks were prepared above.
+      // A stored system message is sent with the instructions (below), so
+      // it is part of the prefix: a new one is a changed system prompt. A
+      // session with none hashes as before.
+      const stored = (config.messages ?? request).flatMap((message) => {
+        if (message.role !== "system") return [];
+        const text =
+          "parts" in message
+            ? message.parts
+                .flatMap((part) => (part.type === "text" ? [part.text] : []))
+                .join("")
+            : message.content;
+        return text.length > 0 ? [text] : [];
+      });
       const tooled = await recordSent(
         await toolFingerprint(tools, Object.keys(offered)),
-        await textHash(effectiveSystem ?? "")
+        await textHash([effectiveSystem ?? "", ...stored].join("\n\n"))
       );
       if (tooled.changed) {
         request = keep.cut(
