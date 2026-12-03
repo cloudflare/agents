@@ -4662,7 +4662,7 @@ describe("chat functions over a minimal host", () => {
         });
         // A recovery declined to keep the first two chunks the run streamed.
         state.storage.sql.exec(
-          `UPDATE cf_agents_task_runs_2
+          `UPDATE cf_agents_tasks
            SET checkpoint = json_object('chat:discarded', 2)
            WHERE run_id = 'agent-tool:child-d'`
         );

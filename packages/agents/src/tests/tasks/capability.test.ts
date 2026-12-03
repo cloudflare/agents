@@ -634,7 +634,7 @@ describe("Tasks capability", () => {
         await waitFor(() => {
           const [row] = state.storage.sql
             .exec(
-              "SELECT attempt, status, wait_reason FROM cf_agents_task_runs_2 WHERE run_id = ?",
+              "SELECT attempt, status, wait_reason FROM cf_agents_tasks WHERE run_id = ?",
               runId
             )
             .toArray();
@@ -692,7 +692,7 @@ describe("Tasks capability", () => {
         await waitForState(instance.tasks, receipt.runId, ["pending"]);
         const [row] = state.storage.sql
           .exec(
-            "SELECT status_message FROM cf_agents_task_runs_2 WHERE run_id = ?",
+            "SELECT status_message FROM cf_agents_tasks WHERE run_id = ?",
             receipt.runId
           )
           .toArray();
@@ -716,7 +716,7 @@ describe("Tasks capability", () => {
         expect(instance.statusCounter).toBe(4);
         const [row] = state.storage.sql
           .exec(
-            "SELECT status_message FROM cf_agents_task_runs_2 WHERE run_id = ?",
+            "SELECT status_message FROM cf_agents_tasks WHERE run_id = ?",
             runId
           )
           .toArray();

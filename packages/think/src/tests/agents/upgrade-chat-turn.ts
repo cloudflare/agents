@@ -462,6 +462,9 @@ export class ThinkUpgradeChatTurnAgent extends Think {
         PRIMARY KEY (run_id, step_name)
       ) WITHOUT ROWID`);
     await this.ctx.storage.put("cf_agents:tasks_schema_version", 1);
+    // And the key the release writes at each of its starts: what tells
+    // this version the release ran here, so its storage is migrated.
+    await this.ctx.storage.put("cf_agents:schema_version", 14);
     const runId = `chatrec_${crypto.randomUUID()}`;
     const now = Date.now();
     const data = {

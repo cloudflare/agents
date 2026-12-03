@@ -12,7 +12,7 @@ type Row = { status: string; wait_reason: string | null; next_at: number };
 function runRow(storage: DurableObjectStorage, runId: string): Row {
   return storage.sql
     .exec<Row>(
-      "SELECT status, wait_reason, next_at FROM cf_agents_task_runs_2 WHERE run_id = ?",
+      "SELECT status, wait_reason, next_at FROM cf_agents_tasks WHERE run_id = ?",
       runId
     )
     .one();
@@ -51,7 +51,7 @@ describe("Tasks retry settlement", () => {
         expect(await state.storage.getAlarm()).toBe(at);
         expect(
           state.storage.sql
-            .exec("SELECT 1 FROM cf_agents_task_steps_2 WHERE run_id = 'r'")
+            .exec("SELECT 1 FROM cf_agents_task_steps WHERE run_id = 'r'")
             .toArray()
         ).toEqual([]);
       }
