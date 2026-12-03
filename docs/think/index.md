@@ -1004,7 +1004,7 @@ Five limits:
 - On an agent that was created on this release, a keyed action that ran can run again if its key reaches the previous release after a rollback.
 - After a rollback, a sub-agent's scheduled tasks (`getScheduledTasks()`) resume on the previous release the next time that sub-agent is used; until then an idle sub-agent's tasks do not fire there. The root's own tasks carry on, nothing is lost and nothing runs twice, and after the roll-forward they carry on without a call.
 - After a rollback and roll-forward, a reply that was being written in an agent nobody then calls is finished the next time that agent is used (its scheduled tasks resume by themselves within a minute or two); on an ordinary upgrade it is finished right after the deploy.
-- A schedule that a sub-agent made on this release does not run on the previous release. After the roll-forward it runs once, the next time that sub-agent is used: a one-off that fell due runs once, and a recurring one runs once for the times it missed and then on time. A root agent's schedules run on the previous release as usual.
+- A schedule that a sub-agent made on this release does not run on the previous release. After the roll-forward it runs once, with no call needed: a one-off that fell due runs once, and a recurring one catches up once and then runs on time. A root agent's schedules run on the previous release as usual.
 
 An agent that upgraded reads 36 more rows at each start than an agent created on this release, until a later release removes the previous release's tables; its first start after the upgrade carries the old rows over once.
 
