@@ -7,7 +7,7 @@
 Chat recovery.
 
 - Recovery work units (`maxRecoveryWork`, `ctx.work`) now count ten stored chunks each. See [Recovery work units](https://developers.cloudflare.com/agents/api-reference/chat-agents/#recovery-work-units).
-- Rate-limit, transient and overflow errors are recognised without `classifyChatError`, and recovery honours `Retry-After` (up to 60 s).
+- Rate-limit, transient and overflow errors are recognised without `classifyChatError`, and recovery honours `Retry-After` (up to 60 s). This applies to an error that reaches the agent with its HTTP status: `Think` gets it as is; an `AIChatAgent` that returns `toUIMessageStreamResponse()` gets it only when `onError` rethrows the provider's error, because by default that call replaces the error with text. See [Stream recovery](https://developers.cloudflare.com/agents/api-reference/chat-agents/#stream-recovery).
 - An interrupted turn is skipped if the conversation moved on, else answered or continued once, and requests behind it run afterwards in order (#2922).
 - An interrupted turn that left no reply answers the latest question when later questions were stored behind its own, where recovery skipped it and left every one of them unanswered.
 - A reply `AIChatAgent` continues after a mid-stream cut is no longer repeated from the start by OpenAI and Workers AI models, or refused by Claude 4.6 and later: for that turn `this.messages` ends in a user message (id `cf_continue_checkpoint`) asking the model to carry on, which is never stored or sent to a tab.
