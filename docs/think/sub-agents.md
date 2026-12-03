@@ -41,6 +41,8 @@ interface StreamCallback {
 
 Each call ends with exactly one of `onDone`, `onError`, or `onInterrupted`. If you bridge `chat()` to an HTTP response (for example, a server-sent events stream), close the response in `onInterrupted` as well. Otherwise a stalled turn leaves the response open. The recovered answer is persisted and broadcast to WebSocket clients, not sent to this callback.
 
+That holds while the parent's isolate lives. If the parent restarts in the middle of a call (a deploy, an eviction), the call ends with the parent and no callback follows; the child's turn is still continued once and stored. A parent that must know how it ended asks the child after its own restart.
+
 ### ChatOptions
 
 ```typescript
