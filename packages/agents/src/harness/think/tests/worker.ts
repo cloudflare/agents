@@ -1267,6 +1267,28 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             }
           }
         });
+      } else if (
+        text === "breaks once, tried again" &&
+        !this.#transientThrown
+      ) {
+        // The provider's stream breaks after it gave some of the reply,
+        // once, with a failure the app's classifier has tried again.
+        this.#transientThrown = true;
+        let sent = 0;
+        return new ReadableStream<StreamPart>({
+          pull(controller) {
+            sent++;
+            if (sent === 1) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+            } else if (sent === 2) {
+              controller.enqueue({ type: "text-start", id: "t" });
+            } else if (sent < 6) {
+              controller.enqueue({ type: "text-delta", id: "t", delta: "x" });
+            } else {
+              controller.error(new Error("aborted"));
+            }
+          }
+        });
       } else if (text === "fail") {
         parts = [
           { type: "stream-start", warnings: [] },

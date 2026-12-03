@@ -4963,6 +4963,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           for await (const chunk of stream) yield chunk;
         } catch (error) {
           modelError ??= error;
+          // A stream that breaks part way fails the attempt's span: also
+          // when the turn is then tried again in a new attempt, which has
+          // a span of its own.
+          turn.live.failure = modelError;
         }
       })(),
       error: () => modelError,
@@ -5085,11 +5089,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           })) ||
           (await toolNeedsApproval(tool, input, { toolCallId, messages }));
         if (needsApproval) {
+          // The call that needs the approval is this one, made inside
+          // another tool: its own name and id are what is traced.
+          this.#traceOf(turn).approval(toolName, toolCallId, "requested");
           scope.parked = { toolCallId, toolName, input };
           scope.park();
           scope.parking.abort(new Error(PARKED_ERROR));
           throw new Error(PARKED_ERROR);
         }
+      } else {
+        // The approval a person gave was for this call.
+        this.#traceOf(turn).approval(toolName, toolCallId, "approved");
       }
       const step = run.do(
         `tool:${stepIndex}:${toolCallId}`,
@@ -5609,7 +5619,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   toolName,
                   tool,
                   this.#traceOf(turn),
-                  part.state === "approval-responded" && part.approval.approved
+                  // Its own approval, not one for a call it made (that
+                  // call's span says so, when the rerun reaches it).
+                  part.state === "approval-responded" &&
+                    part.approval.approved &&
+                    kept === undefined
                     ? toolCallId
                     : undefined
                 ),

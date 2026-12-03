@@ -3262,6 +3262,32 @@ describe("ThinkHarness: tracing", () => {
     });
   }
 
+  it("traces the approval of a call made inside a tool against that call, not the tool", async () => {
+    const stub = fresh();
+    await stub.prompt("compose approve");
+    const [call] = await stub.lastToolCalls();
+    const receipt = await stub.answer({
+      type: "approval",
+      approvalId: call?.approvalId ?? "",
+      approved: true
+    });
+    await stub.wait(receipt.operationId);
+    const approvals = (JSON.parse(await stub.spans()) as TracedSpan[])
+      .filter(
+        (span) =>
+          span.attributes["cloudflare.agents.tool.approval.state"] !== undefined
+      )
+      .map((span) => [
+        span.name,
+        span.attributes["cloudflare.agents.tool.approval.state"]
+      ]);
+    // Asked for the call inside `compose`, and approved for it.
+    expect(approvals).toEqual([
+      ["tool_approval dangerous", "requested"],
+      ["tool_approval dangerous", "approved"]
+    ]);
+  });
+
   it("does not trace a refusal again when the reply is continued later", async () => {
     const stub = fresh();
     await stub.prompt("approve");
@@ -3360,6 +3386,21 @@ describe("ThinkHarness: tracing", () => {
     );
     expect(turn.failed).toBe(true);
     expect(turn.attributes["error.type"]).toEqual(expect.any(String));
+  });
+
+  it("ends the span of an attempt whose stream broke as failed, though the turn is then tried again and answers", async () => {
+    const stub = fresh();
+    await stub.answerRecovery({});
+    expect(await stub.prompt("breaks once, tried again")).toMatchObject({
+      status: "done"
+    });
+    const turns = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+      (span) => span.operation === "invoke_agent"
+    );
+    // One span an attempt: the one that broke is failed, the one that
+    // answered is not.
+    expect(turns.map((turn) => turn.failed === true)).toEqual([true, false]);
+    expect(turns[0].attributes["error.type"]).toEqual(expect.any(String));
   });
 
   it("ends the turn's span as cancelled when the turn is stopped", async () => {
