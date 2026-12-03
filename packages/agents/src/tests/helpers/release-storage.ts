@@ -26,6 +26,11 @@
  * NOT COMPARED: the rows (what a table holds is each migration unit's own
  * test); the KV VALUES; the alarm's TIME; foreign keys and generated
  * columns (none in these tables today); the page layout of the file.
+ *
+ * A FALSE difference this can report, never a hidden one: a name that
+ * spells an SQL word keeps its quotes when read from SQL text, so
+ * `CHECK ("key" > 0)` and `CHECK (key > 0)` read as two constraints though
+ * SQLite takes both as the column. No table here has such a CHECK.
  */
 import { expect } from "vitest";
 
@@ -129,9 +134,7 @@ export async function seedReleaseStorage(
     if (entry.type === "index") sql.exec(entry.sql as string);
   }
   for (const entry of ddl) {
-    if (entry.type === "view" || entry.type === "trigger") {
-      sql.exec(entry.sql as string);
-    }
+    if (entry.type === "view") sql.exec(entry.sql as string);
   }
 
   const tablesSeededEmpty: string[] = [];
@@ -150,6 +153,13 @@ export async function seedReleaseStorage(
         ...columns.map((column) => sqlValue(row[column]))
       );
     }
+  }
+
+  // Triggers last: after the views they may be on, and after the rows,
+  // which are the release's rows already (a trigger firing on the replay
+  // would write its effect a second time).
+  for (const entry of ddl) {
+    if (entry.type === "trigger") sql.exec(entry.sql as string);
   }
 
   for (const [key, value] of Object.entries(dump.kv)) {

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   checkConstraints,
   maskIds,
+  seedReleaseStorage,
   shapeDifferences,
   storageShape,
   whereOfIndex,
@@ -67,13 +68,20 @@ describe("the storage shape helper", () => {
     expect(
       checkConstraints("CREATE TABLE t (a INT, CHECK ([a] > 0 AND `a` < 9))")
     ).toEqual(["a > 0 AND a < 9"]);
-    // A quoted name that spells an SQL word keeps its quotes: these two
-    // are different constraints.
+    // A quoted name that spells an SQL word keeps its quotes: the first
+    // compares two columns, the second tests for null.
     expect(
-      checkConstraints(`CREATE TABLE t (a INT, "NULL" INT, CHECK (a IS"NULL"))`)
-    ).not.toEqual(
-      checkConstraints(`CREATE TABLE t (a INT, "NULL" INT, CHECK (a ISNULL))`)
-    );
+      checkConstraints(
+        `CREATE TABLE t (a INT, "NULL" INT, CHECK (a IS "NULL"))`
+      )
+    ).toEqual(['a IS "NULL"']);
+    expect(
+      checkConstraints(`CREATE TABLE t (a INT, "NULL" INT, CHECK (a IS NULL))`)
+    ).toEqual(["a IS NULL"]);
+    // A quoted name a letter touches keeps its quotes too.
+    expect(
+      checkConstraints(`CREATE TABLE t (a INT, b INT, CHECK (a IS"b"))`)
+    ).toEqual(['a IS"b"']);
     // A comment is not text: an apostrophe in it opens no string.
     expect(
       checkConstraints(
@@ -210,6 +218,64 @@ describe("the storage shape helper", () => {
       "table scratch_runs: index scratch_by(lane COLLATE NOCASE, seq DESC) only in the upgraded object",
       "table scratch_runs: index scratch_by(lane, seq) only in the object born here"
     ]);
+  });
+
+  it("replays a dump's views before its triggers, and its rows before its triggers", async () => {
+    const stub = env.TestChildAgent.get(
+      env.TestChildAgent.idFromName(`seed-${crypto.randomUUID()}`)
+    );
+    const rows = await runInDurableObject(stub, async (_instance, state) => {
+      await seedReleaseStorage(state, {
+        build: "rel",
+        rowsAreComplete: true,
+        // In name order, as a dump has it: the trigger on the view sorts
+        // before the view.
+        master: [
+          {
+            type: "trigger",
+            name: "a_on_view",
+            tbl: "seeded_view",
+            sql: "CREATE TRIGGER a_on_view INSTEAD OF INSERT ON seeded_view BEGIN INSERT INTO seeded (id) VALUES (NEW.id); END"
+          },
+          {
+            type: "trigger",
+            name: "b_audit",
+            tbl: "seeded",
+            sql: "CREATE TRIGGER b_audit AFTER INSERT ON seeded BEGIN INSERT INTO seeded_audit (id) VALUES (NEW.id); END"
+          },
+          {
+            type: "table",
+            name: "seeded",
+            tbl: "seeded",
+            sql: "CREATE TABLE seeded (id TEXT PRIMARY KEY)"
+          },
+          {
+            type: "table",
+            name: "seeded_audit",
+            tbl: "seeded_audit",
+            sql: "CREATE TABLE seeded_audit (id TEXT PRIMARY KEY)"
+          },
+          {
+            type: "view",
+            name: "seeded_view",
+            tbl: "seeded_view",
+            sql: "CREATE VIEW seeded_view AS SELECT id FROM seeded"
+          }
+        ],
+        // The audit row the release's trigger wrote is in the dump.
+        tables: {
+          seeded: { rows: [{ id: "one" }] },
+          seeded_audit: { rows: [{ id: "one" }] }
+        },
+        kv: {},
+        alarm: null
+      });
+      return state.storage.sql
+        .exec<{ id: string }>("SELECT id FROM seeded_audit")
+        .toArray();
+    });
+    // Once: the replay did not fire the trigger again.
+    expect(rows).toEqual([{ id: "one" }]);
   });
 
   it("says a trigger, a view and a set alarm", async () => {
