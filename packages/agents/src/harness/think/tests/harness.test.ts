@@ -3262,6 +3262,32 @@ describe("ThinkHarness: tracing", () => {
     });
   }
 
+  it("traces the approval of a call made inside a tool against that call, not the tool", async () => {
+    const stub = fresh();
+    await stub.prompt("compose approve");
+    const [call] = await stub.lastToolCalls();
+    const receipt = await stub.answer({
+      type: "approval",
+      approvalId: call?.approvalId ?? "",
+      approved: true
+    });
+    await stub.wait(receipt.operationId);
+    const approvals = (JSON.parse(await stub.spans()) as TracedSpan[])
+      .filter(
+        (span) =>
+          span.attributes["cloudflare.agents.tool.approval.state"] !== undefined
+      )
+      .map((span) => [
+        span.name,
+        span.attributes["cloudflare.agents.tool.approval.state"]
+      ]);
+    // Asked for the call inside `compose`, and approved for it.
+    expect(approvals).toEqual([
+      ["tool_approval dangerous", "requested"],
+      ["tool_approval dangerous", "approved"]
+    ]);
+  });
+
   it("does not trace a refusal again when the reply is continued later", async () => {
     const stub = fresh();
     await stub.prompt("approve");
