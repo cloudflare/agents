@@ -371,8 +371,70 @@ describe("a request id delivered again and stopped while it waits for the first 
       await vi.waitFor(() =>
         expect(instance.tasks.peek("r1")?.status ?? "gone").not.toBe("running")
       );
-      // The model was asked once, by the first delivery only.
+      // The model was asked once, by the first delivery only; the stopped
+      // delivery is told one end, the stop; nothing more is stored.
       expect(calls).toBe(1);
+      expect(ends(sent, "r1").map((frame) => frame.outcome)).toEqual([
+        "completed",
+        "aborted"
+      ]);
+      expect(await instance.sessions.session("s1").getHistory()).toHaveLength(
+        2
+      );
+    });
+  });
+});
+
+describe("a regenerate whose list still holds the old answer", () => {
+  it("asks the model with the transcript up to its question, without that answer", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const asked: string[][] = [];
+      instance.host.respond = async (call) => {
+        asked.push(call.messages.map((message) => message.role));
+        return new ReadableStream<UIMessageChunk>({
+          start(controller) {
+            controller.enqueue({ type: "start" });
+            controller.enqueue({ type: "text-start", id: "t" });
+            controller.enqueue({ type: "text-delta", id: "t", delta: "reply" });
+            controller.enqueue({ type: "text-end", id: "t" });
+            controller.enqueue({ type: "finish" });
+            controller.close();
+          }
+        });
+      };
+      const sent: Frame[] = [];
+      const tab = {
+        id: "tab-a",
+        readyState: 1,
+        send: (text: string) => sent.push(JSON.parse(text))
+      } as unknown as Connection;
+      instance.tabs.push(tab);
+      await chatDispatch(instance.deps, instance.lane, tab, request);
+      await vi.waitFor(() => expect(ends(sent, "r1")).toHaveLength(1));
+      const stored = await instance.sessions.session("s1").getHistory();
+      expect(stored).toHaveLength(2);
+      // The tab regenerates, sending its list as it shows it: the question
+      // and the answer it wants replaced.
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: "r2",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: stored,
+              trigger: "regenerate-message"
+            })
+          }
+        })
+      );
+      await vi.waitFor(() => expect(ends(sent, "r2")).toHaveLength(1));
+      expect(asked).toEqual([["user"], ["user"]]);
     });
   });
 });

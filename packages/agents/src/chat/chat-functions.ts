@@ -50,6 +50,7 @@ import { mergeUserMessages } from "./merge-user-messages";
 import { originMessageIds } from "./origin-message-ids";
 import {
   endedDeliveriesIn,
+  forgetToldEnd,
   messageIdsOf,
   waitingDeliveriesIn
 } from "./chat-host";
@@ -405,7 +406,14 @@ export async function cancelTurn(
   // A delivery of this id that waits for the earlier one's run to be over
   // is the one being stopped: it does not run when its wait ends.
   const waitingDelivery = waitingDeliveriesIn(deps.streams).get(requestId);
-  if (waitingDelivery) waitingDelivery.stopped = true;
+  if (waitingDelivery) {
+    waitingDelivery.stopped = true;
+    // It is told the stop, once: the end its tab was told before was the
+    // earlier delivery's.
+    forgetToldEnd(deps.streams, requestId);
+    endUnstarted(deps, requestId, "aborted", undefined, asker);
+    return true;
+  }
   // A turn stopped before it started keeps its place in the lane: when its
   // turn comes it stores its question, unanswered, and ends (the mark is on
   // its run, so a reset keeps it).
