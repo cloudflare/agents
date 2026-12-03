@@ -107,6 +107,33 @@ describe("Sessions tail index", () => {
     });
   });
 
+  it("names the same leaf as getLatestLeaf() on a branched chat", async () => {
+    const stub = env.SessionHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: SessionHarnessObject) => {
+      const session = instance.sessions.session("");
+      const same = async () => {
+        const leaf = await session.getLatestLeaf();
+        expect(await session.internal_latestLeafId()).toBe(leaf?.id ?? null);
+        return leaf?.id ?? null;
+      };
+      expect(await same()).toBeNull();
+      await session.appendMessage(text("a"));
+      await session.appendMessage(text("b"));
+      await session.appendMessage(text("c"));
+      expect(await same()).toBe("c");
+      // A second branch from the first message: the newest row is the leaf.
+      await session.appendMessage(text("b2"), { parentId: "a" });
+      expect(await same()).toBe("b2");
+      await session.appendMessage(text("c2"));
+      expect(await same()).toBe("c2");
+      // A message of the older branch removed: still the same answer.
+      await session.deleteMessages(["c"]);
+      expect(await same()).toBe("c2");
+      await session.deleteMessages(["c2"]);
+      await same();
+    });
+  });
+
   it("does not index a session below 3,000 rows", async () => {
     const stub = await started();
     await runInDurableObject(stub, async (instance: SessionHarnessObject) => {
