@@ -1429,7 +1429,21 @@ export async function chatDispatch(
           });
         }
       }
-      await cancelTurn(deps, event.id, undefined, connection);
+      const stopped = await cancelTurn(deps, event.id, undefined, connection);
+      // The request had ended before the stop arrived (a tab that came
+      // back as its recovered reply finished, and stops it at once): the
+      // tab is told how it ended, if this socket has not been. A request a
+      // tab names always gets one end.
+      if (!stopped) {
+        const ended = recentChatTerminal(deps.kv, [event.id]);
+        if (
+          ended &&
+          ended.outcome !== "recovering" &&
+          tellEnd(deps.streams, connection.id, event.id)
+        ) {
+          sendIfOpen(connection, endedFrame(ended));
+        }
+      }
       deps.emit?.("message:cancel", { requestId: event.id });
       return true;
     }

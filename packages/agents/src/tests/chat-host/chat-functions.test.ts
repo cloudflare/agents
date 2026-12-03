@@ -3679,6 +3679,47 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("a stop for a request that already ended tells the stopping tab how it ended, once", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        chatRequest("r1", "Hi")
+      );
+      await instance.resultFor("r1");
+      // Its run has settled: nothing is left to stop.
+      await vi.waitFor(() =>
+        expect(instance.tasks.peek("r1")?.status ?? "completed").toBe(
+          "completed"
+        )
+      );
+      // A tab that came back after the reply finished (it saw none of its
+      // end) stops the request it still shows.
+      const sent: Array<Record<string, unknown>> = [];
+      const back = recordingTab("tab-late-stop", sent);
+      instance.tabs.push(back);
+      const stop = JSON.stringify({
+        type: "cf_agent_chat_request_cancel",
+        id: "r1"
+      });
+      await chatDispatch(instance.deps, instance.lane, back, stop);
+      expect(sent).toEqual([
+        expect.objectContaining({
+          type: "cf_agent_use_chat_response",
+          id: "r1",
+          done: true,
+          replay: true
+        })
+      ]);
+      // A second stop says nothing more.
+      await chatDispatch(instance.deps, instance.lane, back, stop);
+      expect(sent).toHaveLength(1);
+    });
+  });
+
   it("a request refused at once is ended once on its tab: asking for it again replays nothing", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
