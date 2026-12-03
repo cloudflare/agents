@@ -1,14 +1,18 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { getAgentByName } from "../index";
-import { maskIds, shapeDifferences } from "./helpers/release-storage";
+import {
+  maskIds,
+  settledShape,
+  shapeDifferences
+} from "./helpers/release-storage";
 import releasedParentStorage from "./helpers/release-dumps/hub-fthink.json";
 
 /**
  * The upgrade leaves the storage of an object born on this version: the
  * same tables, columns, indexes and KV keys. This test starts this version
  * over the storage an agents@0.34 Agent left that was the parent of a
- * sub-agent (the release's own DDL and KV keys, from a dump the release
+ * sub-agent (every table, row and KV key of a dump the release
  * wrote) and lists what differs from an object born here.
  *
  * Today the list is not empty: it is the migration's work list. A unit of
@@ -33,12 +37,21 @@ describe("Agent upgraded over a release's storage", () => {
     );
     // The isolate ends, as a deploy ends it.
     await (await agent(upgraded)).endIsolateForTest().catch(() => {});
-    const migrated = await (await agent(upgraded)).storageShapeForTest();
+    // Read once the work the upgrade continues has stopped making tables
+    // and keys: the list is then the same on a slow machine.
+    const { shape: migrated } = await settledShape(
+      async () => (await agent(upgraded)).storageShapeForTest(),
+      { busy: async () => (await agent(upgraded)).workIsWaitingForTest() }
+    );
     const bornHere = await (
       await agent(`shape-born-here-${crypto.randomUUID()}`)
     ).storageShapeForTest();
 
     // The work list. A migration unit deletes the lines it makes true.
+    // Two lines are this dump's, not the migration's: the parent's alarm
+    // (its housekeeping job; an object born here with no work has none)
+    // and the facet-drive key for the dump's child, which this test's
+    // worker does not have.
     expect(shapeDifferences(migrated, bornHere)).toEqual([
       "table cf_agents_facet_runs: only in the upgraded object",
       "table cf_agents_fibers: only in the upgraded object",
@@ -47,7 +60,9 @@ describe("Agent upgraded over a release's storage", () => {
       "table cf_agents_sub_agents: only in the upgraded object",
       "table cf_agents_task_runs: only in the upgraded object",
       "table cf_agents_task_steps: only in the upgraded object",
-      "KV key cf_agents:tasks_carried_at: only in the upgraded object"
+      "KV key cf_agents:facet_drives:ProbeHub:h-gf-fthink/ProbeThink:gf-fthink: only in the upgraded object",
+      "KV key cf_agents:tasks_carried_at: only in the upgraded object",
+      "alarm: set in the upgraded object, none born here"
     ]);
-  });
+  }, 40_000);
 });
