@@ -725,7 +725,11 @@ export async function settledShape(
       last = next;
     }
   }
-  return { shape: last, changes };
+  // Once more, after `busy` last said no: work that ended between the
+  // last read and that answer has written what it writes.
+  const atRest = await read();
+  if (JSON.stringify(atRest) !== JSON.stringify(last)) changes += 1;
+  return { shape: atRest, changes };
 }
 
 /**

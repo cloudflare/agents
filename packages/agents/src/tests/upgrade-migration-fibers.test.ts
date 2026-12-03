@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { getAgentByName } from "../index";
 import { settledShape } from "./helpers/release-storage";
 import releasedFibers from "./helpers/release-dumps/plain-fibers.json";
@@ -54,18 +54,108 @@ describe("Agent upgraded over a release's fibers", () => {
     };
   };
 
-  it("OBSERVE", async () => {
+  /** What the object holds once it has come to rest. */
+  async function atRest(name: string) {
+    const { shape } = await settledShape(
+      async () => (await agent(name)).storageShapeForTest(),
+      { busy: async () => (await agent(name)).workIsWaitingForTest() }
+    );
+    return { shape, fibers: await read(name) };
+  }
+
+  const migrated = {
+    // Still running at the dump: back as an interrupted fiber with its key,
+    // its metadata and the snapshot it had stashed, for the app to recover.
+    running: {
+      name: "m-running",
+      status: "interrupted",
+      error: null,
+      metadata: { a: 1 },
+      snapshot: { m: 1 }
+    },
+    // Settled at the dump: as they ended.
+    completed: {
+      name: "m-completed",
+      status: "completed",
+      error: null,
+      metadata: null,
+      snapshot: null
+    },
+    error: {
+      name: "m-error",
+      status: "error",
+      error: "managed failed on purpose",
+      metadata: null,
+      snapshot: null
+    },
+    aborted: {
+      name: "m-aborted",
+      status: "aborted",
+      error: "stopped on purpose",
+      metadata: null,
+      snapshot: null
+    }
+  };
+
+  it("turns each of the release's fibers into a fiber of this version, and tells the app once of each that was running", async () => {
     const name = await upgraded();
-    const { shape } = await settledShape(async () =>
-      (await agent(name)).storageShapeForTest()
-    );
-    const recovered = (await (await agent(name)).getRecoveredFibers()).map(
-      (fiber) => ({ name: fiber.name, snapshot: fiber.snapshot })
-    );
-    expect({
-      left: fiberTables.filter((table) => table in shape.tables),
-      recovered,
-      fibers: await read(name)
-    }).toEqual("DUMP");
-  });
+    const { shape, fibers } = await atRest(name);
+
+    // The release's two tables are gone.
+    expect(fiberTables.filter((table) => table in shape.tables)).toEqual([]);
+    expect(fibers).toEqual(migrated);
+    // The two bodies that were running are each recovered once, with what
+    // they had stashed: the plain `runFiber` one and the managed one.
+    expect(
+      (await (await agent(name)).getRecoveredFibers()).map((fiber) => ({
+        name: fiber.name,
+        snapshot: fiber.snapshot
+      }))
+    ).toEqual([
+      {
+        name: "run-running",
+        snapshot: { step: 1, note: "running at the dump" }
+      },
+      { name: "m-running", snapshot: { m: 1 } }
+    ]);
+  }, 40_000);
+
+  it("runs once: a second start imports nothing, recovers nothing again and changes nothing", async () => {
+    const name = await upgraded();
+    const first = await atRest(name);
+
+    await (await agent(name)).endIsolateForTest().catch(() => {});
+    const second = await atRest(name);
+
+    expect(second.shape).toEqual(first.shape);
+    expect(second.fibers).toEqual(migrated);
+    // This isolate started after the migration: it was told of no fiber.
+    // (The plain `runFiber` body was recovered and is gone; the managed one
+    // stays interrupted until the app resolves it.)
+    expect(
+      (await (await agent(name)).getRecoveredFibers()).map(
+        (fiber) => fiber.name
+      )
+    ).toEqual([]);
+    // Each managed fiber is there once.
+    expect(
+      (await (await agent(name)).listManagedFibers())
+        .map((fiber) => fiber.name)
+        .sort()
+    ).toEqual(["m-aborted", "m-completed", "m-error", "m-running"]);
+  }, 60_000);
+
+  it("does nothing in an object born on this version", async () => {
+    const name = `fibers-born-here-${crypto.randomUUID()}`;
+    const { shape, fibers } = await atRest(name);
+    expect(fiberTables.filter((table) => table in shape.tables)).toEqual([]);
+    expect(fibers).toEqual({
+      running: null,
+      completed: null,
+      error: null,
+      aborted: null
+    });
+    expect(await (await agent(name)).listManagedFibers()).toEqual([]);
+    expect(await (await agent(name)).getRecoveredFibers()).toEqual([]);
+  }, 40_000);
 });

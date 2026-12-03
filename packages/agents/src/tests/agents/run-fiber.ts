@@ -19,6 +19,8 @@ import type {
 let migrationThrowsLeft = 0;
 
 import {
+  alarmIsDue,
+  armReleaseAlarm,
   seedReleaseStorage,
   storageShape,
   type ReleaseDump,
@@ -41,7 +43,20 @@ export class TestRunFiberAgent extends Agent {
 
   /** Ends the isolate as a deploy does: the next call starts this version. */
   async endIsolateForTest(): Promise<void> {
+    // The release's alarm, set in the call that ends the isolate: it
+    // fires in the version that starts next, not in this one.
+    await armReleaseAlarm(this.ctx, releasedFibers as ReleaseDump);
     this.ctx.abort("test: the upgrade");
+  }
+
+  /**
+   * Whether work is waiting or under way: an alarm whose time has come,
+   * or a fiber run that is pending or running.
+   */
+  async workIsWaitingForTest(): Promise<boolean> {
+    if (await alarmIsDue(this.ctx)) return true;
+    const open = await this.listFibers({ status: ["pending", "running"] });
+    return open.length > 0;
   }
 
   /** What this object's storage is made of. */

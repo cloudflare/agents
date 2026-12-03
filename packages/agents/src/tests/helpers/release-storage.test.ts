@@ -336,8 +336,8 @@ describe("the storage shape helper", () => {
       },
       changes: 2
     });
-    // The last shape was read three times in a row.
-    expect(reads).toBe(6);
+    // The last shape was read three times in a row, and once more at rest.
+    expect(reads).toBe(7);
   });
 
   it("fails when the shape never stops changing", async () => {
