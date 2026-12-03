@@ -637,8 +637,11 @@ function moveRow(what: string, move: () => unknown): boolean {
 
 /** Whether a row of 0.24.0's action tables is still to be moved. */
 export function releasedActionsLeft(sql: SqlStorage): boolean {
-  return (
-    tableExists(sql, RELEASED_LEDGER) || tableExists(sql, RELEASED_APPROVALS)
+  // A facet may keep a table, emptied (`removeReleaseTable`): a row says so.
+  return [RELEASED_LEDGER, RELEASED_APPROVALS].some(
+    (table) =>
+      tableExists(sql, table) &&
+      sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length > 0
   );
 }
 

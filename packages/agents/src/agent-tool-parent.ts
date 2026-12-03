@@ -2347,7 +2347,14 @@ export class AgentToolParent {
         await this.host.schedules.cancelSchedule(schedule.id);
       }
     }
-    return !hasTable(this.host.ctx.storage.sql, "cf_agent_tool_runs");
+    // A row still in the release's table could not become a run. (A
+    // facet may keep the table, emptied: see `removeReleaseTable`.)
+    const sql = this.host.ctx.storage.sql;
+    return (
+      !hasTable(sql, "cf_agent_tool_runs") ||
+      sql.exec("SELECT 1 FROM cf_agent_tool_runs LIMIT 1").toArray().length ===
+        0
+    );
   }
 
   /** The Task run a released `cf_agent_tool_runs` row becomes. */
