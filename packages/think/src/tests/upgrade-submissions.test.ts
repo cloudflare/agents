@@ -661,4 +661,50 @@ describe("Think upgraded over the submissions a release kept", () => {
     // The table stays, emptied: the release reads it after a rollback.
     expect(await (await agent()).rowsLeftForTest()).toBe(0);
   }, 40_000);
+
+  it("reads the release's table only when the release ran since the last carry", async () => {
+    const name = `gate-${crypto.randomUUID()}`;
+    const agent = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeSubmissionsAgent,
+        name
+      )) as unknown as {
+        leaveReleasedSubmissionsForTest(as: "task"): Promise<void>;
+        rowsLeftForTest(): Promise<number | null>;
+        releaseKeyLeftForTest(): Promise<boolean>;
+        leaveRowWithoutReleaseKeyForTest(): Promise<void>;
+        inspectForTest(id: string): Promise<unknown>;
+      };
+    await (
+      await agent()
+    )
+      .leaveReleasedSubmissionsForTest("task")
+      .catch(() => {});
+    // Carried: the rows are gone, and so is the release's key.
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).rowsLeftForTest()).toBe(0);
+        expect(await (await agent()).releaseKeyLeftForTest()).toBe(false);
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    // With no key the table is not read at the next start: the row stays.
+    await (await agent()).leaveRowWithoutReleaseKeyForTest().catch(() => {});
+    expect(await (await agent()).inspectForTest("s-pending")).not.toBeNull();
+    expect(await (await agent()).rowsLeftForTest()).toBe(1);
+    // The release ran again (a rollback writes its key back): the next
+    // start carries what it left.
+    await (
+      await agent()
+    )
+      .leaveReleasedSubmissionsForTest("task")
+      .catch(() => {});
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).rowsLeftForTest()).toBe(0);
+        expect(await (await agent()).releaseKeyLeftForTest()).toBe(false);
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+  }, 40_000);
 });
