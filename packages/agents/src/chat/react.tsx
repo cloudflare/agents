@@ -1206,6 +1206,7 @@ export function useAgentChat<
   // `error` status is still the one it reported for the chat before it.
   const statusChatIdRef = useRef<string | null>(null);
   const lastChatsErrorRef = useRef(false);
+  // Bumped when either ref changes with nothing else to draw it.
   const [, setSendPendingTick] = useState(0);
   // The stored parts of the message a continuation continues, from that
   // continuation's `start` until the next request's.
@@ -1831,7 +1832,12 @@ export function useAgentChat<
     customTransport.appliedChunks.clear();
     turnErrorsRef.current.clear();
     pendingTurnEndsRef.current = [];
+    // A cleared chat has no failed reply: neither the kept error nor the
+    // SDK's own, which would be kept again at the next render.
+    keptErrorRef.current = null;
+    clearError();
   }, [
+    clearError,
     markInitialMessagesSeeded,
     setMessages,
     setQueuedMessages,
@@ -3513,6 +3519,9 @@ export function useAgentChat<
   const clearErrorAndKept = useCallback(() => {
     keptErrorRef.current = null;
     sdkClearError();
+    // The SDK may already say `ready` (the error was only kept): its own
+    // clear changes nothing then, so the hook draws again itself.
+    setSendPendingTick((tick) => tick + 1);
   }, [sdkClearError]);
 
   return {

@@ -1241,4 +1241,95 @@ describe("a failed reply's error is its chat's", () => {
     expect(read("status")).toBe("ready");
     expect(read("error")).toBe("");
   });
+
+  /**
+   * A chat whose reply failed, then a resume that finds nothing: the
+   * status is `error`, kept by the hook where the SDK would say `ready`.
+   */
+  async function failedThenIdle(name: string) {
+    const fake = createFakeAgent(name);
+    let chat!: ReturnType<typeof useAgentChat>;
+    function TestComponent() {
+      chat = useAgentChat({
+        agent: fake.agent,
+        getInitialMessages: null,
+        messages: [] as UIMessage[]
+      });
+      return (
+        <div>
+          <div data-testid="status">{chat.status}</div>
+          <div data-testid="error">{chat.error?.message ?? ""}</div>
+          <div data-testid="count">{chat.messages.length}</div>
+        </div>
+      );
+    }
+    const { container } = await render(<TestComponent />);
+    const read = (id: string) =>
+      container.querySelector(`[data-testid="${id}"]`)?.textContent ?? null;
+    const idleResume = async (count: number) => {
+      await vi.waitFor(() =>
+        expect(countType(fake.sentMessages, RESUME_REQUEST)).toBe(count)
+      );
+      dispatch(fake.target, { type: "cf_agent_stream_resume_none" });
+      await sleep(20);
+    };
+    await idleResume(1);
+    void chat.sendMessage({ text: "go" });
+    await vi.waitFor(() =>
+      expect(countType(fake.sentMessages, "cf_agent_use_chat_request")).toBe(1)
+    );
+    const requestId = fake.sentMessages
+      .map((m) => JSON.parse(m) as { type?: string; id?: string })
+      .find((m) => m.type === "cf_agent_use_chat_request")?.id as string;
+    dispatch(fake.target, {
+      body: "the model failed",
+      done: true,
+      error: true,
+      id: requestId,
+      type: CHAT_RESPONSE
+    });
+    await vi.waitFor(() => expect(read("status")).toBe("error"));
+    return { fake, read, idleResume, chat: () => chat };
+  }
+
+  it("goes with the chat when the app clears it: the empty chat is ready, and stays ready after a reconnect finds nothing", async () => {
+    const h = await failedThenIdle("kept-cleared-here");
+    h.chat().clearHistory();
+    await vi.waitFor(() => expect(h.read("count")).toBe("0"));
+    expect(h.read("status")).toBe("ready");
+    expect(h.read("error")).toBe("");
+    // The tab reconnects; the server has nothing to resume.
+    h.fake.target.dispatchEvent(new Event("close"));
+    h.fake.target.dispatchEvent(new Event("open"));
+    await h.idleResume(2);
+    await sleep(40);
+    expect(h.read("status")).toBe("ready");
+    expect(h.read("error")).toBe("");
+  });
+
+  it("goes with the chat when another tab clears it", async () => {
+    const h = await failedThenIdle("kept-cleared-elsewhere");
+    dispatch(h.fake.target, { type: "cf_agent_chat_clear" });
+    await vi.waitFor(() => expect(h.read("count")).toBe("0"));
+    expect(h.read("status")).toBe("ready");
+    h.fake.target.dispatchEvent(new Event("close"));
+    h.fake.target.dispatchEvent(new Event("open"));
+    await h.idleResume(2);
+    await sleep(40);
+    expect(h.read("status")).toBe("ready");
+    expect(h.read("error")).toBe("");
+  });
+
+  it("is gone from the screen when the app dismisses it after a reconnect found nothing", async () => {
+    const h = await failedThenIdle("kept-dismissed");
+    h.fake.target.dispatchEvent(new Event("close"));
+    h.fake.target.dispatchEvent(new Event("open"));
+    await h.idleResume(2);
+    await sleep(40);
+    // Still the failed reply's error: nothing was sent or cleared.
+    expect(h.read("status")).toBe("error");
+    h.chat().clearError();
+    await vi.waitFor(() => expect(h.read("status")).toBe("ready"));
+    expect(h.read("error")).toBe("");
+  });
 });
