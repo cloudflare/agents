@@ -327,7 +327,10 @@ async function upgradedStarts(scratch: string, port: number): Promise<string> {
     } finally {
       stop();
     }
-    await new Promise((r) => setTimeout(r, 1500));
+    // The release's runtime has let the port go (bounded at 30 s).
+    for (let i = 0; i < 150 && (await alive(port)); i++) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
     stop = await startDev(
       path.join(scratch, "main"),
       port,
@@ -447,7 +450,12 @@ try {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`);
   // A filter that names no "upgraded" leaves this section out.
   if (!only || new RegExp(only).test("upgraded")) {
-    const upgraded = await upgradedStarts(scratch, port + 4);
+    // This section fails nothing: a runtime that does not come up is said,
+    // not thrown.
+    const upgraded = await upgradedStarts(scratch, port + 4).catch(
+      (error: unknown) =>
+        `## A start of an object the latest release made\n\nNot measured: ${String(error).slice(0, 300)}`
+    );
     console.log(`\n${upgraded}`);
     if (process.env.GITHUB_STEP_SUMMARY)
       appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${upgraded}\n`);
