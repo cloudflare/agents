@@ -285,6 +285,12 @@ export interface ChatOptions {
   };
 }
 
+/**
+ * How many of the newest messages a recovered turn reads to see whether
+ * the conversation went on past its question after a rollback.
+ */
+const MOVED_ON_WALK = 100;
+
 /** Whether any tab is connected to the host. */
 
 /**
@@ -2423,8 +2429,13 @@ export function chatTurnDefinition(
         // was stored): what follows the question is a few messages at most.
         let movedOn = false;
         let answered = false;
+        let walked = 0;
         for await (const message of session.history({ newestFirst: true })) {
           if (message.id === run.questionId) break;
+          // Far enough: what was seen this near the end stands after the
+          // question wherever it is, and the walk does not go to the root
+          // for a question that is no longer on this path.
+          if (++walked > MOVED_ON_WALK) break;
           if (message.id === reply) {
             movedOn = false;
             break;
