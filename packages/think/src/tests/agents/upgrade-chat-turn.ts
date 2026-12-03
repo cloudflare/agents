@@ -166,7 +166,8 @@ export class ThinkUpgradeChatTurnAgent extends Think {
   async leaveReleasedStreamingTurnForTest(
     /** "none": the caller left the turn itself; only the stream is left. */
     as: "task" | "fiber" | "none",
-    streamed = "streamed before the upgrade; "
+    streamed = "streamed before the upgrade; ",
+    end = true
   ): Promise<void> {
     const streams = new ReplyStreams({
       streamStarted: () => {},
@@ -198,7 +199,7 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       this.ctx.abort("test: the upgrade");
       return;
     }
-    return this.leaveReleasedChatTurnForTest(as);
+    return this.leaveReleasedChatTurnForTest(as, false, 0, end);
   }
 
   /**
@@ -456,6 +457,71 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     this.ctx.abort("test: the upgrade");
   }
 
+  /**
+   * A submission this version holds open that the release was STREAMING
+   * when the roll-forward came: during the rollback the release took it
+   * up (its row says running, under the turn's request), stored its
+   * question and streamed part of the reply. The release's key is back.
+   * Then the isolate ends.
+   */
+  async leaveOpenSubmissionTheReleaseWasStreamingForTest(
+    streamed: string
+  ): Promise<void> {
+    // What the release left of its turn: the question, the streamed part,
+    // the turn's run and stash.
+    await this.leaveReleasedStreamingTurnForTest("task", streamed, false);
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_think_submissions (
+        submission_id TEXT PRIMARY KEY,
+        idempotency_key TEXT UNIQUE,
+        request_id TEXT,
+        stream_id TEXT,
+        status TEXT NOT NULL,
+        messages_json TEXT NOT NULL,
+        metadata_json TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        messages_applied_at INTEGER,
+        started_at INTEGER,
+        completed_at INTEGER,
+        result_status TEXT,
+        output_json TEXT,
+        message_id TEXT
+      )`);
+    const question = {
+      id: "u-open",
+      role: "user",
+      parts: [{ type: "text", text: "asked before the upgrade" }]
+    } as UIMessage;
+    // This version's own copy of it, still waiting to run.
+    const { submissionId } = await this.submitMessages([question]);
+    const now = Date.now();
+    sql.exec(
+      `INSERT INTO cf_think_submissions (
+         submission_id, status, request_id, messages_json, created_at,
+         started_at, messages_applied_at
+       ) VALUES (?, 'running', 'req-open', ?, ?, ?, ?)`,
+      submissionId,
+      JSON.stringify([question]),
+      now - 3_000,
+      now - 2_000,
+      now - 2_000
+    );
+    this.ctx.storage.kv.put("test:held", submissionId);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the roll-forward");
+  }
+
+  async heldForTest(): Promise<string> {
+    return this.ctx.storage.kv.get<string>("test:held") ?? "";
+  }
+
+  async inspectForTest(id: string) {
+    return this.inspectSubmission(id);
+  }
+
   async repliesForTest(): Promise<{ id: string; text: string }[]> {
     return ((await this.session.getHistory()) as UIMessage[])
       .filter((message) => message.role === "assistant")
@@ -487,7 +553,9 @@ export class ThinkUpgradeChatTurnAgent extends Think {
      * was sent and kept its queue in memory, so the upgrade finds them in
      * the transcript with nothing to run them.
      */
-    queued = 0
+    queued = 0,
+    /** False: the caller leaves more, and ends the isolate itself. */
+    end = true
   ): Promise<void> {
     if (as === "fiber") return this.#leaveReleasedFiberTurn(finished);
     const question = {
@@ -530,6 +598,7 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       createdAt: now - 2_000,
       startedAt: now - 2_000
     });
+    if (!end) return;
     // The isolate ends here, as the upgrade's deploy ends it: nothing of
     // the old code runs the turn again first.
     await this.ctx.storage.sync();

@@ -511,7 +511,8 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     const { submissionId } = await this.submitMessages([
       user("u-cut", "cut short")
     ]);
-    await this.cancelSubmission(submissionId, "ended by the release");
+    // The reason this version stops such a copy with (think.ts).
+    await this.cancelSubmission(submissionId, "\u0000cf:ended-by-the-release");
     this.ctx.storage.sql.exec(
       `INSERT INTO cf_think_submissions (
          submission_id, status, messages_json, created_at, started_at,
@@ -553,6 +554,9 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       now - 40,
       now - 40
     );
+    // The release had applied the submission's messages: its question is
+    // in the transcript.
+    await this.session.appendMessage(user("u-twice", "asked once"));
     await this.tasks.importRun({
       runId: "chat_renamed",
       definition: "__cf_internal_chat_turn",

@@ -356,6 +356,44 @@ describe.each(places)(
   }
 );
 
+describe("Think rolled forward over a submission it holds open that the release was streaming", () => {
+  it("continues what the release streamed, as that submission, once", async () => {
+    const name = `streamed-held-${crypto.randomUUID()}`;
+    const agent = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeChatTurnAgent,
+        name
+      )) as unknown as Upgraded & {
+        leaveOpenSubmissionTheReleaseWasStreamingForTest(
+          streamed: string
+        ): Promise<void>;
+        heldForTest(): Promise<string>;
+        inspectForTest(id: string): Promise<{ status: string } | null>;
+        promptsForTest(): Promise<string[][]>;
+      };
+    const streamed = `the release said ${crypto.randomUUID()}; `;
+    await (
+      await agent()
+    )
+      .leaveOpenSubmissionTheReleaseWasStreamingForTest(streamed)
+      .catch(() => {});
+    const held = await (await agent()).heldForTest();
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).inspectForTest(held)).toMatchObject({
+          status: "completed"
+        });
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    // One reply: what the release streamed, then what the model added.
+    expect(await (await agent()).repliesForTest()).toEqual([
+      { id: "a-partial", text: `${streamed}answered after the upgrade` }
+    ]);
+    expect(await (await agent()).promptsForTest()).toHaveLength(1);
+  }, 30_000);
+});
+
 describe("Think upgraded over a chat turn a release left running with questions queued behind it (F33)", () => {
   it("answers the latest question: the release's queue was in memory and is gone", async () => {
     const name = `chat-turn-queue-${crypto.randomUUID()}`;

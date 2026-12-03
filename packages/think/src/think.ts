@@ -760,11 +760,12 @@ const RELEASED_CHAT_TURN_DEFINITION = "__cf_internal_chat_turn";
  * fiber's recovery has seen it.
  */
 /**
- * The reason a submission's run is stopped with when the release ended the
- * submission during a rollback: its record is then replaced by the
- * release's, and the stop is reported to nobody.
+ * The reason a submission's run is stopped with when the release's record
+ * of it takes its place after a rollback: the stop is reported to nobody.
+ * Not a text a caller's own `cancelSubmission()` reason can be mistaken
+ * for.
  */
-const ENDED_BY_RELEASE = "ended by the release";
+const ENDED_BY_RELEASE = "\u0000cf:ended-by-the-release";
 const RELEASED_FIBER_SUBMISSION_PREFIX = "cf_think_released_fiber_turn:";
 /** The note's value for a turn that was found finished: no operation. */
 const RELEASED_FIBER_TURN_FINISHED = "\u0000finished";
@@ -2912,36 +2913,49 @@ export class Think<
         // ended it, without running; any other is left as it is.
         const mine = await this.harness.inspection(session, row.submission_id);
         if (mine !== undefined) {
-          // The release's own turn for it (its recovery during the
-          // rollback, under whatever request it had renamed it to) is not
-          // carried as a turn of its own: this version's run of the
-          // submission is the one that goes on, so it is answered once.
-          if (row.status === "running" && row.request_id !== null) {
-            const releasedTurn = turns.get(row.request_id);
-            if (releasedTurn) {
-              await this.#dropReleasedChatTurn(releasedTurn);
-            } else if (this.#releasedFiberTurnWaits(row.request_id)) {
-              this.ctx.storage.kv.put(
-                RELEASED_FIBER_SUBMISSION_PREFIX + row.request_id,
-                row.submission_id
-              );
-            }
-          }
           // Still open here, or stopped for this at a start that a reset
           // cut short before the record was replaced.
           const unfinished =
             !isTerminalSubmissionStatus(submissionInspection(mine).status) ||
             ("abortReason" in mine && mine.abortReason === ENDED_BY_RELEASE);
           const open = row.status === "pending" || row.status === "running";
-          if (unfinished && !open) {
-            await this.#endAsTheReleaseEnded(session, row);
-          } else if (!unfinished && open) {
-            // Ended here, and the release's row never heard (a reset fell
-            // between the end and the write to the row): it is told now,
-            // so the release does not run it after a rollback.
-            this.#tellReleaseOfEnd(submissionInspection(mine));
+          // The release's own turn for it: its recovery or its run during
+          // the rollback, under whatever request it had renamed it to.
+          const releasedTurn =
+            row.status === "running" && row.request_id !== null
+              ? turns.get(row.request_id)
+              : undefined;
+          const releasedFiber =
+            !releasedTurn &&
+            row.status === "running" &&
+            row.request_id !== null &&
+            this.#releasedFiberTurnWaits(row.request_id);
+          if (unfinished && (releasedTurn || releasedFiber)) {
+            // The release was in the middle of it at the roll-forward: what
+            // it stored and streamed is what the user saw. This version's
+            // own copy, which never got that far, goes (told to nobody),
+            // and the release's turn is carried as the submission, below.
+            await this.#dropOwnCopy(session, row.submission_id);
+          } else {
+            // Ended here: the release's turn is not a second run of it.
+            if (releasedTurn) {
+              await this.#dropReleasedChatTurn(releasedTurn);
+            } else if (releasedFiber && row.request_id !== null) {
+              this.ctx.storage.kv.put(
+                RELEASED_FIBER_SUBMISSION_PREFIX + row.request_id,
+                row.submission_id
+              );
+            }
+            if (unfinished && !open) {
+              await this.#endAsTheReleaseEnded(session, row);
+            } else if (!unfinished && open) {
+              // Ended here, and the release's row never heard (a reset
+              // fell between the end and the write to the row): it is told
+              // now, so the release does not run it after a rollback.
+              this.#tellReleaseOfEnd(submissionInspection(mine));
+            }
+            continue;
           }
-          continue;
         }
         const turn =
           row.status === "running" && row.request_id !== null
@@ -3158,17 +3172,7 @@ export class Think<
     session: string,
     row: LegacySubmissionRow
   ): Promise<void> {
-    // Stopping its run here is not an end of the submission: the release
-    // ended it. Nothing is reported for it (no status hook, no event, no
-    // workflow notice, nothing written to the release's row).
-    this.#endedByRelease.add(row.submission_id);
-    try {
-      await this.harness.abort(session, row.submission_id, ENDED_BY_RELEASE);
-      await this.harness.session().wait(row.submission_id);
-    } finally {
-      this.#endedByRelease.delete(row.submission_id);
-    }
-    await this.harness.deleteSubmission(session, row.submission_id);
+    await this.#dropOwnCopy(session, row.submission_id);
     let messages: unknown;
     try {
       messages = JSON.parse(row.messages_json);
@@ -3197,6 +3201,23 @@ export class Think<
         : row.error_message !== null && { reason: row.error_message }),
       ...(row.message_id != null && { messageId: row.message_id })
     });
+  }
+
+  /**
+   * This version's own record of a submission goes, for the release's to
+   * take its place. Stopping its run is not an end of the submission:
+   * nothing is reported for it (no status hook, no event, no workflow
+   * notice, nothing written to the release's row).
+   */
+  async #dropOwnCopy(session: string, submissionId: string): Promise<void> {
+    this.#endedByRelease.add(submissionId);
+    try {
+      await this.harness.abort(session, submissionId, ENDED_BY_RELEASE);
+      await this.harness.session().wait(submissionId);
+    } finally {
+      this.#endedByRelease.delete(submissionId);
+    }
+    await this.harness.deleteSubmission(session, submissionId);
   }
 
   /** Submissions being ended as the release ended them: not reported. */
