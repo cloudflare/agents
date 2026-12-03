@@ -68,6 +68,7 @@ import {
 } from "./request-context";
 export { CHAT_REQUEST_CONTEXT_KEY, storableRequestContext };
 import {
+  recentChatTerminal,
   recordRecentChatTerminal,
   type RecentTerminalsKv
 } from "./recent-terminals";
@@ -665,6 +666,15 @@ export function tellEnd(
   }
   told.add(requestId);
   return true;
+}
+
+/**
+ * @internal Forget that any tab was told how `requestId` ended: the request
+ * was delivered again and runs again, and that delivery has an end of its
+ * own.
+ */
+export function forgetToldEnd(streams: Streams, requestId: string): void {
+  for (const told of toldEndsIn(streams).values()) told.delete(requestId);
 }
 
 /**
@@ -2349,10 +2359,39 @@ export function chatTurnDefinition(
       }
     }
     const earlier = await deps.streams.status(streamId);
+    // A request id delivered again after its turn ended is a new delivery
+    // (a new run's first attempt): whether it runs again or only reports
+    // how the kept stream ended, its end is told once more, to each socket
+    // once. An attempt that recovers a turn is the same delivery.
+    if (
+      step.attempt === 1 &&
+      step.checkpoint.get(FAILED_CHECKPOINT) === undefined
+    ) {
+      forgetToldEnd(deps.streams, requestId);
+    }
     if (earlier && earlier.state !== "streaming") {
+      // How the request ended is what the chat recorded when it did (one
+      // source: a give-up's text, an abort); the stream's own state and
+      // error only when no end is recorded any more.
+      const recorded = recentChatTerminal(deps.kv, [requestId]);
+      const outcome =
+        recorded?.outcome === "completed" ||
+        recorded?.outcome === "error" ||
+        recorded?.outcome === "aborted"
+          ? recorded.outcome
+          : recorded?.error
+            ? "error"
+            : undefined;
+      const status =
+        outcome ?? (earlier.state === "completed" ? "completed" : "error");
+      const error =
+        recorded?.error === true && recorded.body !== ""
+          ? recorded.body
+          : earlier.error;
       return report({
         requestId,
-        status: earlier.state === "completed" ? "completed" : "error"
+        status,
+        ...(status === "error" && error !== undefined && { error })
       });
     }
     let partial: UIMessage | undefined;
