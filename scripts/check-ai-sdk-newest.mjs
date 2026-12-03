@@ -4,7 +4,12 @@
 // It fails when a test that is not on the list fails, and when a test on the
 // list passes (so the list only shrinks, and nothing is skipped wholesale).
 //
-// Usage: node scripts/check-ai-sdk-newest.mjs <vitest json report>...
+// Each argument is a vitest JSON report and how its run ended:
+// `<report>=<success|failure>`. A run that ended in failure with no failed
+// test in its report (an unhandled error, a crash) is a problem too.
+//
+// Usage, from the repo root:
+//   node scripts/check-ai-sdk-newest.mjs <report>=<outcome>...
 
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -12,7 +17,10 @@ import path from "node:path";
 const expected = JSON.parse(
   readFileSync(new URL("./ai-sdk-newest-expected.json", import.meta.url))
 );
-const key = (file, title) => `${path.basename(file)} > ${title}`;
+// A test is its file's path in the repo and its title: two packages have
+// files of the same name with tests of the same title.
+const key = (file, title) =>
+  `${path.relative(process.cwd(), path.resolve(file))} > ${title}`;
 const known = new Map(
   expected.map((entry) => [key(entry.file, entry.test), entry])
 );
@@ -20,7 +28,15 @@ const known = new Map(
 const problems = [];
 const failedAsExpected = new Set();
 let total = 0;
-for (const report of process.argv.slice(2)) {
+for (const argument of process.argv.slice(2)) {
+  const at = argument.lastIndexOf("=");
+  const report = argument.slice(0, at);
+  const outcome = argument.slice(at + 1);
+  if (at < 0 || (outcome !== "success" && outcome !== "failure")) {
+    problems.push(`expected <report>=<success|failure>, got ${argument}`);
+    continue;
+  }
+  let failedInReport = 0;
   if (!existsSync(report)) {
     problems.push(`no report at ${report}: that run did not finish`);
     continue;
@@ -34,6 +50,7 @@ for (const report of process.argv.slice(2)) {
       total++;
       const id = key(file.name, test.title);
       if (test.status === "failed") {
+        failedInReport++;
         if (known.has(id)) failedAsExpected.add(id);
         else {
           problems.push(
@@ -46,6 +63,11 @@ for (const report of process.argv.slice(2)) {
         );
       }
     }
+  }
+  if (outcome === "failure" && failedInReport === 0) {
+    problems.push(
+      `the run behind ${report} ended in failure with no failed test in its report (an unhandled error?)`
+    );
   }
 }
 for (const id of known.keys()) {
