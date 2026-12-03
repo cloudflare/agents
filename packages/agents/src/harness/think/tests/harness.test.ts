@@ -2896,6 +2896,19 @@ describe("ThinkHarness context", () => {
     ]);
   });
 
+  it("reports nothing for a stored system message the host sends in another role", async () => {
+    const stub = fresh();
+    await stub.prompt("hello", session);
+    // Stored as a system message, sent to the model as user context: it
+    // is not part of the instructions, so the prefix holds.
+    await stub.appendSystemMessage("outcome: the job finished", session);
+    await stub.prompt("noted", session);
+    expect(await stub.prefixChanges()).toEqual([]);
+    expect(await stub.lastPromptText()).toContain(
+      "user:outcome: the job finished"
+    );
+  });
+
   it("reports no refresh a beforeTurn system prompt replaces", async () => {
     const stub = fresh();
     await stub.setSystem("Fixed.");
