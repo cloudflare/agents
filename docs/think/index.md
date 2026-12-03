@@ -975,7 +975,7 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 - **A submission ends when its recovery hook throws.** If `onChatRecovery` throws while Think recovers a submission's turn after a restart, the submission ends `error`. Before, it stayed `running` for good. A caller waiting on it gets an answer.
 
-- **A reply streaming during the upgrade continues.** If a reply was streaming when your agent was upgraded, Think keeps the text already streamed and continues the reply under the same request id (a submission's reply: under its submission id): at once for a chat turn, and, when the turn was a submission, once the model step the previous release was streaming would have ended: seconds for an ordinary reply, and the same as a redeploy of the previous release.
+- **A reply streaming during the upgrade continues.** If a reply was streaming when your agent was upgraded, Think keeps the text already streamed and continues the reply under the same request id (a submission's reply: under its submission id): at once for a chat turn, and, when the turn was a submission, after a wait of the same length as a redeploy of the previous release takes (seconds to under a minute for an ordinary reply, in our runs).
 
 - **A tab that returns after a reply ended in an error is sent the stored messages.** They hold the partial reply; the error follows. Before, the reply's chunks were replayed first. The screen is the same. A client of your own that rebuilt the reply from replayed chunks reads it from the message list instead.
 
