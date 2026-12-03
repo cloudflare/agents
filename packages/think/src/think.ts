@@ -242,7 +242,8 @@ import {
   mcpConnectionsExtension,
   mcpExtension,
   registerDeliverySink,
-  sendDelivery
+  sendDelivery,
+  moveReleaseStreams
 } from "agents/internal";
 import {
   WORKFLOW_NOTIFICATION_SINK,
@@ -2531,6 +2532,20 @@ export class Think<
         operationId ?? RELEASED_FIBER_TURN_FINISHED
       );
     }
+  }
+
+  /**
+   * @internal Think's steps of the one migration of a previous release's
+   * storage: the release's streams take the names of the harness's own.
+   */
+  protected override _releaseMigrationSteps(): readonly ((storage: {
+    readonly sql: SqlStorage;
+    readonly kv: SyncKvStorage;
+  }) => void)[] {
+    return [
+      ...super._releaseMigrationSteps(),
+      moveReleaseStreams("@think-harness")
+    ];
   }
 
   /**

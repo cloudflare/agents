@@ -1,4 +1,5 @@
 import { hasTable } from "./lifecycle/schema";
+import { migrateReleaseSessions } from "./sessions/release-migration";
 import {
   migrateReleaseStorage,
   type ReleaseMigrationStep
@@ -962,7 +963,7 @@ export class Agent<
    * one that reshapes Tasks' table first, then those that make runs.
    */
   private _ownReleaseMigrationSteps(): readonly ReleaseMigrationStep[] {
-    return [migrateReleasedFibers];
+    return [migrateReleaseSessions, migrateReleasedFibers];
   }
 
   /**
