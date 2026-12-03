@@ -3026,14 +3026,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       PARKED_KIND,
       ids
     )) {
-      const parked = await this.#parkedJson(source, messageId);
-      if (parked === undefined) continue;
-      await this.#storeParked(
-        fork.id,
-        messageId,
-        JSON.parse(parked) as Record<string, ParkedCall>,
-        target
-      );
+      // Read as a turn reads it: a record that does not read whole is
+      // nothing kept, here too.
+      const parked = await this.#parkedCalls(from, messageId);
+      if (Object.keys(parked).length === 0) continue;
+      await this.#storeParked(fork.id, messageId, parked, target);
     }
     return fork;
   }
