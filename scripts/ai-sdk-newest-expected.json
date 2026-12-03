@@ -1,10 +1,5 @@
 [
   {
-    "file": "packages/think/src/tests/actions-public.test.ts",
-    "test": "keeps what the model wrote before the call and the later step's tool and file, and drops only what it wrote while the call waited",
-    "why": "a file part written after a durable pause is not stored"
-  },
-  {
     "file": "packages/think/src/tests/submissions.test.ts",
     "test": "fails a structured workflow turn that ends without its final answer",
     "why": "the SDK's own error text arrives before Think's"

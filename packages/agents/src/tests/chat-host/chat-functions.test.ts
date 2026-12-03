@@ -1,3 +1,7 @@
+import {
+  agentToolTurnChunks,
+  agentToolTurnId
+} from "../../chat/agent-tool-turns";
 import { seedTaskRun } from "../capabilities/tasks";
 import { CHAT_REQUEST_CONTEXT_KEY } from "../../chat";
 import {
@@ -3237,6 +3241,69 @@ describe("chat functions over a minimal host", () => {
         expect(
           await instance.streams.status(chatTurnStreamId("run-k"))
         ).toMatchObject({ state: "completed" });
+      }
+    );
+  });
+
+  it("a stop of an agent-tool child's turn keeps what its recovery discarded out of its parent's replay", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        await instance.lifecycle.start();
+        const cut = await instance.streams.open(
+          chatTurnStreamId(agentToolTurnId("child-d")),
+          {
+            tag: agentToolTurnId("child-d")
+          }
+        );
+        cut.append({ type: "start", messageId: "a1" } as never);
+        cut.append({ type: "text-start", id: "t1" } as never);
+        cut.append({ type: "text-delta", id: "t1", delta: "Hel" } as never);
+        seedTaskRun(state.storage, {
+          runId: agentToolTurnId("child-d"),
+          definition: instance.lane.definition,
+          input: { trigger: "submit-message", session: "s1" },
+          status: "running",
+          generation: "dead",
+          attempt: 1,
+          nextAt: Date.now() + 60_000,
+          // An agent-tool child's run is kept after it ends.
+          retain: true
+        });
+        // A recovery declined to keep the first two chunks the run streamed.
+        state.storage.sql.exec(
+          `UPDATE cf_agents_task_runs_2
+           SET checkpoint = json_object('chat:discarded', 2)
+           WHERE run_id = 'agent-tool:child-d'`
+        );
+        expect(
+          instance.tasks.checkpointOf(
+            agentToolTurnId("child-d"),
+            "chat:discarded"
+          )
+        ).toBe(2);
+        instance.tasks.patchMetadata(agentToolTurnId("child-d"), "chat", {
+          keepStream: true
+        });
+        expect(
+          await cancelTurn(instance.deps, agentToolTurnId("child-d"))
+        ).toBe(true);
+        // The parent's replay of the child's stream leaves out the two
+        // chunks the recovery discarded: what follows them is all it reads.
+        expect(
+          (await agentToolTurnChunks(instance.deps, "child-d")).map((chunk) =>
+            JSON.parse(chunk.body)
+          )
+        ).toEqual([{ type: "text-delta", id: "t1", delta: "Hel" }]);
+        // The run's end cleared its checkpoints: the count is kept with the
+        // run, where the parent's replay reads it.
+        expect(
+          (
+            instance.tasks.peek(agentToolTurnId("child-d"))?.metadata
+              ?.agentTool as { discarded?: number } | undefined
+          )?.discarded
+        ).toBe(2);
       }
     );
   });
