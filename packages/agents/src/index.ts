@@ -906,6 +906,11 @@ export class Agent<
     // upgrade wrote in this transaction was reset by the platform.
     if (releaseKey) {
       if (storedAsFacet(this.ctx.storage.kv)) {
+        // PROBE r3 (not for merge): an EMPTY transaction opened here, as
+        // split (d) opened one (its step returned on a KV read inside it).
+        this.ctx.storage.transactionSync(() => {
+          storedAsFacet(this.ctx.storage.kv);
+        });
         this._releaseStepsOwed = true;
       } else {
         migrateReleaseStorage(this.ctx.storage, [
