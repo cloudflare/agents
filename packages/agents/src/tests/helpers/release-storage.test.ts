@@ -15,6 +15,7 @@ import {
 const table = (
   over: Partial<StorageShape["tables"][string]> = {}
 ): StorageShape["tables"][string] => ({
+  rows: 0,
   withoutRowid: false,
   strict: false,
   checks: [],
@@ -129,6 +130,52 @@ describe("the storage shape helper", () => {
     ]);
   });
 
+  it("lets an upgraded sub-agent keep a named release table only while it is empty", () => {
+    const shape = (tables: StorageShape["tables"]): StorageShape => ({
+      tables,
+      others: [],
+      kvKeys: [],
+      alarm: "none"
+    });
+    const bornHere = shape({ ours: table() });
+    const upgraded = (rows: number) =>
+      shape({
+        ours: table(),
+        released_runs: table({ rows }),
+        released_other: table()
+      });
+    // A root: both extra tables are differences, empty or not.
+    expect(shapeDifferences(upgraded(0), bornHere)).toEqual([
+      "table released_other: only in the upgraded object",
+      "table released_runs: only in the upgraded object"
+    ]);
+    // A sub-agent: the named table may stay while it holds no row; a table
+    // that is not named is still a difference.
+    expect(
+      shapeDifferences(upgraded(0), bornHere, {
+        mayStayEmpty: ["released_runs"]
+      })
+    ).toEqual(["table released_other: only in the upgraded object"]);
+    // With a row in it, the named table is a difference again.
+    expect(
+      shapeDifferences(upgraded(2), bornHere, {
+        mayStayEmpty: ["released_runs"]
+      })
+    ).toEqual([
+      "table released_other: only in the upgraded object",
+      "table released_runs: holds 2 rows in the upgraded object (it may stay only empty)"
+    ]);
+    // The allowance is for a table the born-here object does not have:
+    // one both have is compared as ever.
+    expect(
+      shapeDifferences(shape({ ours: table({ strict: true }) }), bornHere, {
+        mayStayEmpty: ["ours"]
+      })
+    ).toEqual([
+      "table ours: STRICT in the upgraded object, not STRICT born here"
+    ]);
+  });
+
   it("masks the part of a KV key that names one thing, and no other", () => {
     expect(maskIds("cf_agents:schema_version")).toBe(
       "cf_agents:schema_version"
@@ -174,6 +221,7 @@ describe("the storage shape helper", () => {
     const bornHere = await one(
       "CREATE UNIQUE INDEX scratch_one ON scratch_runs (lane) WHERE status = 'running'"
     );
+    expect(bornHere.tables.scratch_runs.rows).toBe(0);
     expect(bornHere.tables.scratch_runs.indexes).toContainEqual({
       name: "scratch_one",
       unique: true,
