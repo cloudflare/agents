@@ -1172,7 +1172,11 @@ export class AgentToolParent {
       inspection.status !== "running" &&
       inspection.status !== "starting"
     ) {
-      let sequence = 1;
+      // From the base kept with the run, as the polls numbered them: a
+      // client drops what it has by number.
+      let sequence =
+        step.checkpoint.get<number>(AGENT_TOOL_PLACE_BASE) ??
+        this._agentToolPlaceBase();
       try {
         sequence = await this._broadcastAgentToolStoredChunksFromAdapter(
           adapter,

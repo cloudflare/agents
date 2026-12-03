@@ -210,12 +210,13 @@ describe("agent-tool live/replay sequencing", () => {
         env.TestAgentToolReplayAgent,
         `reattach-missed-${crypto.randomUUID()}`
       );
-      const sent = await agent.captureReattachWhileRunningForTest({
-        runId: "run-reattach-missed",
-        storedChunkBodies: [textStart, textDelta("A")],
-        laterChunkBodies: [textDelta("B")],
-        ...(keptBase !== undefined && { keptBase })
-      });
+      const { between: sent, atEnd } =
+        await agent.captureReattachWhileRunningForTest({
+          runId: "run-reattach-missed",
+          storedChunkBodies: [textStart, textDelta("A")],
+          laterChunkBodies: [textDelta("B")],
+          ...(keptBase !== undefined && { keptBase })
+        });
 
       // A tab whose connect replay ran before the child stored "A" gets it
       // only from here, and a client applies chunks as they come: "A"
@@ -230,6 +231,19 @@ describe("agent-tool live/replay sequencing", () => {
         [from, textStart],
         [from + 1, textDelta("A")],
         [from + 2, textDelta("B")]
+      ]);
+      // What the run's end sends again has the same numbers, so a client
+      // drops it.
+      const numbers = new Map<string, Set<number>>();
+      for (const message of [...sent, ...atEnd]) {
+        if (message.event.kind !== "chunk") continue;
+        const of = numbers.get(message.event.body) ?? new Set<number>();
+        numbers.set(message.event.body, of.add(message.sequence));
+      }
+      expect([...numbers.values()].map((of) => [...of])).toEqual([
+        [from],
+        [from + 1],
+        [from + 2]
       ]);
     }
   );

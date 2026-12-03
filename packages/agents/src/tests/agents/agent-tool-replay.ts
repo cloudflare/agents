@@ -1838,7 +1838,11 @@ export class TestAgentToolReplayAgent extends Agent {
     laterChunkBodies: string[];
     /** The base kept with the run for a stream that is not its first. */
     keptBase?: number;
-  }): Promise<AgentToolEventMessage[]> {
+  }): Promise<{
+    between: AgentToolEventMessage[];
+    /** What is sent when the run then ends. */
+    atEnd: AgentToolEventMessage[];
+  }> {
     const child = await this.subAgent(TestAgentToolStubChild, options.runId);
     await child.startAgentToolRun(
       { chunkBodies: options.storedChunkBodies, pendingChunkBodies: [] },
@@ -1869,12 +1873,13 @@ export class TestAgentToolReplayAgent extends Agent {
       this.makeAgentToolRunsDueForTest();
       await this.tasks.runDue("__cf_agent_tool");
     });
-    // The child ends, so the run does not outlive the test.
-    child.stopRunForTest(options.runId, "test over");
-    this.makeAgentToolRunsDueForTest();
-    await this.tasks.runDue("__cf_agent_tool");
-    await this.tasks.wait(options.runId);
-    return between;
+    const atEnd = await this._captureBroadcastsForTest(async () => {
+      child.stopRunForTest(options.runId, "test over");
+      this.makeAgentToolRunsDueForTest();
+      await this.tasks.runDue("__cf_agent_tool");
+      await this.tasks.wait(options.runId);
+    });
+    return { between, atEnd };
   }
 }
 
