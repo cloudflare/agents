@@ -7,7 +7,7 @@ import {
 } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import type { Connection } from "agents";
-import type { UIMessageChunk } from "ai";
+import type { UIMessage, UIMessageChunk } from "ai";
 import type { ChatTurnHostObject } from "../capabilities/chat-turn";
 import { backdateTaskWake } from "../capabilities/tasks";
 import { recentChatTerminal } from "../../chat/recent-terminals";
@@ -3198,6 +3198,67 @@ describe("chat functions over a minimal host", () => {
         expect(ended).toEqual([
           expect.objectContaining({ requestId: "run-w", status: "aborted" })
         ]);
+      }
+    );
+  });
+
+  it.each([
+    [
+      "stores what it streamed through the host's rule for a kept reply",
+      "stop"
+    ],
+    ["stores nothing when the host's rule leaves nothing of it", "empty"],
+    ["keeps nothing of it for a clear", "clear"]
+  ] as const)("a stop of a turn a reset cut %s", async (_what, mode) => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        await instance.lifecycle.start();
+        const cut = await instance.streams.open(chatTurnStreamId("run-s"), {
+          tag: "run-s"
+        });
+        cut.append({ type: "start", messageId: "a1" } as never);
+        cut.append({ type: "text-start", id: "t1" } as never);
+        cut.append({ type: "text-delta", id: "t1", delta: "Hel" } as never);
+        seedTaskRun(state.storage, {
+          runId: "run-s",
+          definition: instance.lane.definition,
+          input: { trigger: "submit-message", session: "s1" },
+          status: "running",
+          generation: "dead",
+          attempt: 1,
+          nextAt: Date.now() + 60_000,
+          retain: false
+        });
+        const deps = {
+          ...instance.deps,
+          // The host's rule for what a stored reply keeps.
+          sanitizeForPersistence: (message: UIMessage) => ({
+            ...message,
+            parts:
+              mode === "empty"
+                ? []
+                : message.parts.map((part) =>
+                    part.type === "text" ? { ...part, text: "kept" } : part
+                  )
+          })
+        };
+        await cancelTurn(
+          deps,
+          "run-s",
+          mode === "clear" ? CHAT_CLEARED : undefined
+        );
+        const replies = (
+          await instance.sessions.session("s1").getHistory()
+        ).filter((message) => message.role === "assistant");
+        expect(
+          replies.map((message) =>
+            (message.parts as Array<{ type: string; text?: string }>)
+              .map((part) => part.text ?? "")
+              .join("")
+          )
+        ).toEqual(mode === "stop" ? ["kept"] : []);
       }
     );
   });
