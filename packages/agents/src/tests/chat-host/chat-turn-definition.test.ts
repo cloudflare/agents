@@ -1532,12 +1532,28 @@ describe("chatTurnDefinition", () => {
       expect(kept.get("chat:failed")).toMatchObject({
         text: "Chat stream stalled: no activity for 20ms; the turn was aborted by the stall watchdog."
       });
-      // The turn's recovery is announced as soon as the retry is planned.
+      // The turn's recovery is announced as the failure is seen, in the
+      // released order: detected, its attempt, then the retry scheduled.
+      const recoveryEvents = () =>
+        instance.events
+          .map((event) => event.type)
+          .filter((type) => type.startsWith("chat:recovery:"));
+      expect(recoveryEvents()).toEqual([
+        "chat:recovery:detected",
+        "chat:recovery:attempt",
+        "chat:recovery:scheduled"
+      ]);
       expect(
-        instance.events.some(
-          (event) => event.type === "chat:recovery:scheduled"
-        )
-      ).toBe(true);
+        instance.events.find((event) => event.type === "chat:recovery:detected")
+          ?.payload
+      ).toMatchObject({
+        incidentId: "run-2",
+        requestId: "run-2",
+        attempt: 1,
+        // Only the reply's `start` was streamed: there is nothing of it to
+        // continue, and the attempt that follows answers again.
+        recoveryKind: "retry"
+      });
       // The stall is published, with the timeout that caught it.
       expect(
         instance.events.filter((event) => event.type === "chat:stream:stalled")
@@ -1551,6 +1567,129 @@ describe("chatTurnDefinition", () => {
       expect(
         await instance.streams.status(chatTurnStreamId("run-2"))
       ).toMatchObject({ state: "streaming" });
+      // The attempt that tries again does not say the recovery was
+      // detected, or name its attempt, a second time: it only ends it.
+      const again = await definitionOf(instance, {
+        respond: async () =>
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "text-start", id: "t1" });
+              controller.enqueue({
+                type: "text-delta",
+                id: "t1",
+                delta: "Done"
+              });
+              controller.enqueue({ type: "text-end", id: "t1" });
+              controller.enqueue({ type: "finish" });
+              controller.close();
+            }
+          })
+      })({ trigger: "server" }, laterAttempt("run-2", 2, undefined, kept));
+      expect(again).toMatchObject({ status: "completed" });
+      expect(recoveryEvents()).toEqual([
+        "chat:recovery:detected",
+        "chat:recovery:attempt",
+        "chat:recovery:scheduled",
+        "chat:recovery:completed"
+      ]);
+    });
+  });
+
+  it("says a recovery was detected once, though a reset cuts the attempt that tried again", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const kept = new Map<string, unknown>();
+      const transient = { classifyError: () => "transient" as const };
+      // The first attempt fails before it streams, and is to be retried.
+      await definitionOf(instance, {
+        respond: async () => {
+          throw new Error("overloaded");
+        },
+        hooks: transient
+      })({ trigger: "server" }, laterAttempt("run-r", 1, undefined, kept));
+      // The retry streams some of the reply and is cut by a reset: it
+      // never returns. The attempt after it finds its stream.
+      const cut = new AbortController();
+      const dead = definitionOf(instance, {
+        respond: async () =>
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "start", messageId: "a1" });
+              controller.enqueue({ type: "text-start", id: "t1" });
+              controller.enqueue({ type: "text-delta", id: "t1", delta: "Hi" });
+            }
+          }),
+        hooks: transient
+      })({ trigger: "server" }, laterAttempt("run-r", 2, cut.signal, kept));
+      await vi.waitFor(async () =>
+        expect(
+          (await instance.streams.status(chatTurnStreamId("run-r")))?.cursor
+        ).toBeGreaterThan(0)
+      );
+      const result = await definitionOf(instance, {
+        respond: async () =>
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "text-delta", id: "t1", delta: "!" });
+              controller.enqueue({ type: "text-end", id: "t1" });
+              controller.enqueue({ type: "finish" });
+              controller.close();
+            }
+          }),
+        hooks: transient
+      })({ trigger: "server" }, laterAttempt("run-r", 3, undefined, kept));
+      expect(result).toMatchObject({ status: "completed" });
+      expect(
+        instance.events.filter(
+          (event) => event.type === "chat:recovery:detected"
+        )
+      ).toHaveLength(1);
+      cut.abort();
+      await dead.catch(() => undefined);
+    });
+  });
+
+  it("numbers a recovery's attempt at the failure as the hook is then given it: 1 again after progress", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const kept = new Map<string, unknown>();
+      const hookAttempts: number[] = [];
+      // Each attempt streams some of the reply, then stalls.
+      const stalling = (text: string, first: boolean) => async () =>
+        new ReadableStream({
+          start(controller) {
+            if (first) controller.enqueue({ type: "start", messageId: "a1" });
+            controller.enqueue({ type: "text-start", id: text });
+            controller.enqueue({ type: "text-delta", id: text, delta: text });
+            // Then nothing.
+          }
+        });
+      const attempt = (n: number, text: string) =>
+        definitionOf(instance, {
+          respond: stalling(text, n === 1),
+          options: { recovery: { stallTimeoutMs: 20 } },
+          hooks: {
+            onRecovery: (context) => void hookAttempts.push(context.attempt)
+          }
+        })({ trigger: "server" }, laterAttempt("run-n", n, undefined, kept));
+      await attempt(1, "one");
+      await attempt(2, "two");
+      await attempt(3, "three");
+      const named = instance.events
+        .filter((event) => event.type === "chat:recovery:attempt")
+        .map((event) => event.payload.attempt);
+      // Every attempt moved the reply on, so each recovery is the first of
+      // its run of failures; the event and the hook agree.
+      expect(named).toEqual([1, 1, 1]);
+      expect(hookAttempts).toEqual([1, 1]);
+      // Detected once for the turn.
+      expect(
+        instance.events.filter(
+          (event) => event.type === "chat:recovery:detected"
+        )
+      ).toHaveLength(1);
     });
   });
 

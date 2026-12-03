@@ -34,6 +34,7 @@ import {
   retryAfterSeconds
 } from "./recovery-backoff";
 import {
+  chatRecoveryAttemptNumber,
   evaluateChatRecoveryIncident,
   resolveChatRecoveryConfig
 } from "./recovery-incident";
@@ -1916,10 +1917,58 @@ export function chatTurnDefinition(
           gaveUp: true
         });
       }
+      // The failure is observed here, so the recovery is detected and its
+      // attempt named here, before the retry is scheduled, as released
+      // (`detected`: "an interrupted chat fiber is first observed"). The
+      // next attempt does not say either again. `detected` is said once
+      // for a recovery: on its first failure.
+      // They say what the attempt that runs next will find: the reply is
+      // continued only when the stream holds some of it (chunks that only
+      // frame it are none), and the attempt is numbered as the turn's
+      // budget numbers it.
+      // A stalled stream is tried again at once, as released: the budget
+      // bounds it. A provider's failure backs off, and a provider that
+      // says how long to wait is believed, up to the cap.
+      const wakeAt = isStall(error)
+        ? Date.now()
+        : Date.now() +
+          chatRecoveryBackoffSeconds(failures, retryAfterSeconds(error)) * 1000;
+      const discarded = step.checkpoint.get<number>(DISCARDED_CHECKPOINT) ?? 0;
+      const stored = (await deps.streams.status(streamId))
+        ? (await storedChunks(deps.streams, streamId)).slice(discarded)
+        : [];
+      const holdsReply = stored.some((chunk) =>
+        chunkCarriesContent(chunk.type)
+      );
+      const counted =
+        step.checkpoint.get<ChatRecoveryIncident>(INCIDENT_CHECKPOINT);
+      const observed = {
+        incidentId: requestId,
+        requestId,
+        attempt:
+          counted || stored.length > 0
+            ? chatRecoveryAttemptNumber(
+                counted ?? null,
+                discarded +
+                  (holdsReply ? stored.length : 0) +
+                  progressCreditOf(deps, requestId),
+                // As at the time the attempt runs: its own look is then.
+                wakeAt
+              )
+            : failures,
+        maxAttempts,
+        recoveryKind: holdsReply ? ("continue" as const) : ("retry" as const)
+      };
+      if (before === undefined && counted === undefined) {
+        publish("chat:recovery:detected", observed);
+      }
+      publish("chat:recovery:attempt", observed);
       step.checkpoint.set(FAILED_CHECKPOINT, {
         text: error instanceof Error ? error.message : String(error),
         // Until the next attempt has looked: this one ended itself.
         live: true,
+        // Its recovery's start was published above.
+        announced: true,
         failures,
         retries:
           (before?.retries ?? 0) +
@@ -1934,14 +1983,7 @@ export function chatTurnDefinition(
         maxAttempts,
         recoveryKind: "continue"
       });
-      // A stalled stream is tried again at once, as released: the budget
-      // bounds it. A provider's failure backs off, and a provider that
-      // says how long to wait is believed, up to the cap.
-      if (isStall(error)) return TaskSettlement.retry(Date.now());
-      return TaskSettlement.retry(
-        Date.now() +
-          chatRecoveryBackoffSeconds(failures, retryAfterSeconds(error)) * 1000
-      );
+      return TaskSettlement.retry(wakeAt);
     };
 
     // An earlier attempt of this run was cut off: what it streamed is the
@@ -2158,6 +2200,7 @@ export function chatTurnDefinition(
         failures: number;
         retries: number;
         live?: boolean;
+        announced?: boolean;
       }>(FAILED_CHECKPOINT);
       const thisAttempt = {
         isolate: instanceId(deps.tasks),
@@ -2256,6 +2299,18 @@ export function chatTurnDefinition(
         // recovery's start with its end. The budget's own record keeps its
         // key.
         for (const { type, ...event } of evaluated.events) {
+          // An attempt that ended itself to be tried again said these as
+          // it failed, before its retry was scheduled.
+          // The recovery was detected when its first failure was seen,
+          // whatever became of the attempts since.
+          if (type === "chat:recovery:detected" && failed?.announced) continue;
+          if (
+            type === "chat:recovery:attempt" &&
+            failed?.live &&
+            failed.announced
+          ) {
+            continue;
+          }
           publish(type, { ...event, incidentId: requestId });
         }
       }
