@@ -2040,8 +2040,19 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     // A broadcast still queued for this id is kept: a socket that
     // reconnects with the same id must not be sent its connect frames
     // ahead of it.
-    if (this.#queuedBroadcastFor.get(meta.id)?.settled) {
+    const queued = this.#queuedBroadcastFor.get(meta.id);
+    if (queued?.settled) {
       this.#queuedBroadcastFor.delete(meta.id);
+    } else if (queued) {
+      // Once it has settled the entry goes, unless the id is back.
+      void queued.completion.then(() => {
+        if (
+          this.#queuedBroadcastFor.get(meta.id) === queued &&
+          !this.#virtualConnections.has(meta.id)
+        ) {
+          this.#queuedBroadcastFor.delete(meta.id);
+        }
+      });
     }
     this.#ownFlags.delete(meta.id);
     this.#ownStates.delete(meta.id);
