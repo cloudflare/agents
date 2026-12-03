@@ -68,6 +68,8 @@ async function seedLedgerRow(
     status: "pending" | "settled";
     output?: unknown;
     updatedAgoMs: number;
+    /** False: the row is there, but 0.24.0 did not run since the last carry. */
+    releaseRan?: false;
   }
 ): Promise<void> {
   const stub = env.ThinkToolsTestAgent.get(
@@ -90,6 +92,11 @@ async function seedLedgerRow(
     sql.exec(`
       CREATE INDEX IF NOT EXISTS cf_think_action_ledger_sweep
       ON cf_think_action_ledger (status, updated_at)`);
+    // 0.24.0 writes its schema version at every start it makes: the key is
+    // how this version knows to read 0.24.0's tables at its next start.
+    if (row.releaseRan !== false) {
+      state.storage.kv.put("cf_agents:schema_version", 14);
+    }
     const now = Date.now();
     sql.exec(
       `INSERT INTO cf_think_action_ledger (
@@ -214,6 +221,23 @@ async function releasedLedgerRow(
  * rollback 0.24.0 replays it and does not run it a second time.
  */
 describe("action-ledger rows think@0.24.0 left, and a rollback", () => {
+  it("reads 0.24.0's ledger at a start only when 0.24.0 ran since the last carry", async () => {
+    const name = `rb-ledger-gate-${crypto.randomUUID()}`;
+    // A row in 0.24.0's table, and no sign that 0.24.0 ran since: nothing
+    // new to carry, so this start does not read the table.
+    await seedLedgerRow(name, {
+      status: "settled",
+      output: "not carried",
+      updatedAgoMs: 1_000,
+      releaseRan: false
+    });
+    const agent = await upgraded(name);
+
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+    // Not replayed from the row: the action ran.
+    expect((await agent.getActionProbe()).count).toBe(1);
+  });
+
   it("keeps the row of an effect 0.24.0 ran, as it wrote it", async () => {
     const name = `rb-ledger-settled-${crypto.randomUUID()}`;
     await seedLedgerRow(name, {

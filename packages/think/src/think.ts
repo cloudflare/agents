@@ -2360,7 +2360,11 @@ export class Think<
       // approvals, resolved pauses) becomes runs, once, before the sweep.
       await this.#bestEffortStartStep(
         "durable-work-recovery",
-        () => migrateLegacyActionRecords(this.ctx.storage, this.tasks),
+        // Read only when 0.24 ran since the last carry (the first start
+        // after an upgrade, and after each rollback).
+        async () =>
+          this._releaseRanSince &&
+          (await migrateLegacyActionRecords(this.ctx.storage, this.tasks)),
         "Action records an earlier version stored were not carried forward."
       );
       // As 0.24 did at the next interaction: the durable pauses a release
