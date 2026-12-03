@@ -48,6 +48,8 @@ type StubRunInput = {
   staysRunning?: boolean;
   /** Every cancel throws (a teardown the parent cannot confirm). */
   cancelFails?: boolean;
+  /** The tail fails when it is opened: the parent follows nothing live. */
+  tailBreaks?: boolean;
 };
 
 /**
@@ -1129,6 +1131,7 @@ export class TestAgentToolReplayAgent extends Agent {
     chunkBodies: string[];
     milestones?: { beforeChunk: number; name: string }[];
     unstoredChunks?: { beforeChunk: number; body: string }[];
+    tailBreaks?: boolean;
   }): Promise<{
     live: AgentToolEventMessage[];
     replay: AgentToolEventMessage[];
@@ -1140,7 +1143,8 @@ export class TestAgentToolReplayAgent extends Agent {
         input: {
           chunkBodies: options.chunkBodies,
           milestones: options.milestones,
-          unstoredChunks: options.unstoredChunks
+          unstoredChunks: options.unstoredChunks,
+          ...(options.tailBreaks && { tailBreaks: true })
         }
       })
     );
@@ -1994,6 +1998,9 @@ export class TestAgentToolStubChild extends Agent {
     options: { runId: string }
   ): Promise<AgentToolRunInspection> {
     this._ensureTables();
+    if (input?.tailBreaks) {
+      this.ctx.storage.kv.put(`tail-breaks:${options.runId}`, true);
+    }
     // Like Think / AIChat, a start of a run the child already has returns it.
     const existing = this.sql<{ started_at: number; status: string }>`
       SELECT started_at, status FROM cf_test_stub_runs
@@ -2235,6 +2242,9 @@ export class TestAgentToolStubChild extends Agent {
     options?: { afterSequence?: number; signal?: AbortSignal }
   ): Promise<ReadableStream<AgentToolStoredChunk>> {
     this._ensureTables();
+    if (this.ctx.storage.kv.get(`tail-breaks:${runId}`)) {
+      throw new Error("the tail broke");
+    }
     const run = this.sql<{ pending_json: string | null }>`
       SELECT pending_json FROM cf_test_stub_runs WHERE run_id = ${runId}
     `[0];

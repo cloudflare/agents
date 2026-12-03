@@ -1061,6 +1061,14 @@ export class AgentToolParent {
               cursor.delivered ?? -1
             )
           ).next;
+          // And the milestones the child recorded: they are not in its
+          // chunk log, and the tail that would have carried them broke. A
+          // client that has one drops it by the milestone's own sequence.
+          await this._broadcastAgentToolMilestones(
+            adapter,
+            { run_id: runId, parent_tool_call_id: parentToolCallId ?? null },
+            sequence
+          );
         } catch {
           // The result stands; a replay shows the run.
         }
