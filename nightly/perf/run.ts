@@ -418,10 +418,13 @@ export async function runScenarios(
     url.pathname = host.path(room);
     const ws = new WebSocket(url.toString());
     let held: unknown[] = [];
+    let lists = 0;
     let offered = false;
+    // What this tab was sent of replies it did not ask for (a resumed one).
+    const others = { chunks: 0, ends: 0 };
     const waiting = new Map<
       string,
-      { started: () => void; ended: (error?: Error) => void }
+      { started: () => void; ended: (error?: Error, outcome?: string) => void }
     >();
     ws.onmessage = (e: MessageEvent) => {
       if (typeof e.data !== "string") return;
@@ -430,11 +433,13 @@ export async function runScenarios(
         id?: string;
         done?: boolean;
         error?: boolean;
+        outcome?: string;
         body?: string;
         messages?: unknown[];
       };
       if (frame.type === "cf_agent_chat_messages" && frame.messages) {
         held = frame.messages;
+        lists++;
       }
       if (frame.type === "cf_agent_stream_resuming") {
         offered = true;
@@ -444,13 +449,18 @@ export async function runScenarios(
       }
       if (frame.type !== "cf_agent_use_chat_response" || !frame.id) return;
       const waiter = waiting.get(frame.id);
-      if (!waiter) return;
+      if (!waiter) {
+        if (frame.body) others.chunks++;
+        if (frame.done === true) others.ends++;
+        return;
+      }
       if (frame.body) waiter.started();
       if (frame.done === true) {
         waiter.ended(
           frame.error === true
             ? new Error(`the turn failed: ${frame.body ?? ""}`.slice(0, 200))
-            : undefined
+            : undefined,
+          frame.outcome
         );
       }
     };
@@ -483,18 +493,21 @@ export async function runScenarios(
       const id = `req-${Math.random().toString(16).slice(2, 10)}`;
       let started!: () => void;
       const hasStarted = new Promise<void>((res) => (started = res));
-      const hasEnded = new Promise<void>((res, rej) => {
-        const timer = setTimeout(
-          () => rej(new Error("the tab's turn did not end within 120 s")),
-          120_000
-        );
+      const hasEnded = new Promise<string | undefined>((res, rej) => {
+        const timer = setTimeout(() => {
+          // Whoever waits for the first chunk goes on to read this failure.
+          started();
+          rej(new Error("the tab's turn did not end within 120 s"));
+        }, 120_000);
         waiting.set(id, {
           started,
-          ended: (error) => {
+          ended: (error, outcome) => {
             clearTimeout(timer);
             waiting.delete(id);
+            // A reply that ended with no chunk: nobody waits for one for good.
+            started();
             if (error) rej(error);
-            else res();
+            else res(outcome);
           }
         });
       });
@@ -519,13 +532,15 @@ export async function runScenarios(
     });
     return {
       offered: () => offered,
+      others: () => ({ ...others }),
       fetchMessages,
       /** A new message after the conversation the tab holds, to its end. */
       async turn(text: string) {
+        const before = lists;
         await request([...held, userMessage(text)], "submit-message").ended;
-        // A host that sends the sender no list: the hook has the reply from
-        // the stream; this tab reads the stored list instead.
-        if (!hasList(held)) await fetchMessages();
+        // A host that sent this tab no list for the turn: the hook has the
+        // reply from the stream; this tab reads the stored list instead.
+        if (lists === before) await fetchMessages();
       },
       /** A reply of 300 chunks: when its first chunk arrived, and its end. */
       long() {
@@ -545,7 +560,12 @@ export async function runScenarios(
         ws.send(
           JSON.stringify({ type: "cf_agent_chat_request_cancel", id: sent.id })
         );
-        await sent.ended;
+        // The end says how the reply ended, where the build says it: a
+        // reply that ran to its end was not stopped.
+        const outcome = await sent.ended;
+        if (outcome !== undefined && outcome !== "aborted") {
+          throw new Error(`the reply was not stopped: it ended ${outcome}`);
+        }
       },
       /** The last reply asked for again: the list up to its user message. */
       async regenerate() {
@@ -556,9 +576,6 @@ export async function runScenarios(
       close: () => ws.close()
     };
   }
-  const hasList = (held: unknown[]) =>
-    (held as { role?: string }[]).some((m) => m.role === "assistant");
-
   /** A conversation of `turns` exchanges and a tab that has run one turn on it. */
   async function longChat(host: Host, room: string, turns: number) {
     const seeded = (await host.seed(room, turns * 2)) as Result;
@@ -621,14 +638,23 @@ export async function runScenarios(
           const reply = tab.long();
           await reply.started;
           const second = await openTab(host, room);
+          // As the hook does when it mounts.
+          await second.fetchMessages();
           const failure = await reply.ended.then(
             () => undefined,
             (error: unknown) => error
           );
+          // The second tab is sent the reply's end a moment after the first.
+          for (let i = 0; i < 50 && second.others().ends === 0; i++) {
+            await sleep(100);
+          }
+          const got = second.others();
           second.close();
           if (failure) throw failure;
-          if (!second.offered()) {
-            throw new Error("the second tab was not offered the reply");
+          if (!second.offered() || got.chunks === 0 || got.ends === 0) {
+            throw new Error(
+              `the second tab was not replayed the reply: offered ${second.offered()}, ${got.chunks} chunks, ${got.ends} ends`
+            );
           }
           return await host.counts(room);
         } finally {
