@@ -13,6 +13,9 @@ const worker = defineWorker({
     runWorkerFirst: ["/agents/*"]
   },
   exports: {
+    // Only `Inbox` is bound top-level. `Chat` is a facet of Inbox,
+    // and `Researcher` is a nested facet of Chat; neither needs its
+    // own top-level binding.
     Inbox: exports.durableObject({
       storage: "sqlite"
     })

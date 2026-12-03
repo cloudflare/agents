@@ -8,6 +8,9 @@ import {
 
 import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
 
+// One container per agent, started by the agent itself through
+// `ctx.container`. It runs computerd, the Computer workspace daemon, plus
+// Node.js for npm and the dev server.
 const browserAgentContainer = defineContainer({
   name: "browser-tools-example-browseragent",
   schedulingPolicy: "durable-object",
@@ -48,11 +51,14 @@ const env = {
       remote: true
     }
   }),
+  // Live View URLs and internal hostnames come from the real Browser Run
+  // service, so the browser binding runs remotely even in `vite dev`.
   BROWSER: bindings.browser({
     dev: {
       remote: true
     }
   }),
+  // The browser tool runs the model's CDP code in a Dynamic Worker.
   LOADER: bindings.workerLoader()
 };
 

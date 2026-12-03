@@ -6,6 +6,7 @@ export default defineConfig({
     compatibilityDate: "2026-06-11",
     compatibilityFlags: [
       "nodejs_compat",
+      // The Vitest plugin needs these flags on top of nodejs_compat.
       "enable_nodejs_tty_module",
       "enable_nodejs_fs_module",
       "enable_nodejs_http_modules",

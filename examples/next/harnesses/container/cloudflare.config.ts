@@ -8,6 +8,9 @@ import {
 
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
+// One container per agent object, started and stopped by the object
+// through `ctx.container`. No image: the harness builds the container
+// from cloudflare/debian-trixie at runtime.
 const claudeCodeAgentContainer = defineContainer({
   name: "next-container-harness-claudecodeagent",
   schedulingPolicy: "durable-object"
@@ -43,9 +46,12 @@ const worker = defineWorker({
 // Built outside defineConfig: inside it, contextual typing widens each
 // exportName to the union of all exports.
 const env = {
+  // Your AI Gateway: https://gateway.ai.cloudflare.com/v1/<account>/<gateway>
   AI_GATEWAY_URL: bindings.text(
     "https://gateway.ai.cloudflare.com/v1/<account>/<gateway>"
   ),
+  // An AI Gateway token, set with `cf workers secrets update`
+  // (or in .dev.vars). With Unified Billing it is the only credential.
   AI_GATEWAY_TOKEN: bindings.secret(),
   ClaudeCodeAgent: bindings.durableObject({
     worker,

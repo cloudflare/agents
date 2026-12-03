@@ -9,6 +9,8 @@ const worker = defineWorker({
   compatibilityFlags: ["nodejs_compat"],
   entrypoint,
   observability: {
+    // Required so the deployed Worker's structured logs are queryable via the
+    // dashboard / Workers Observability MCP server after a churn run.
     logs: {
       enabled: true
     }

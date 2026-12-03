@@ -34,6 +34,7 @@ const env = {
       remote: true
     }
   }),
+  // `exec` runs JavaScript in Dynamic Workers minted through this.
   LOADER: bindings.workerLoader()
 };
 

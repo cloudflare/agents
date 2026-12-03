@@ -9,10 +9,12 @@ const worker = defineWorker({
   compatibilityFlags: ["nodejs_compat"],
   entrypoint,
   assets: {
+    // Static assets — SPA with agent routes handled by the Worker
     notFoundHandling: "single-page-application",
     runWorkerFirst: ["/agents/*"]
   },
   exports: {
+    // Each tab has its own Durable Object agent
     VoiceChatAgent: exports.durableObject({
       storage: "sqlite"
     }),
@@ -51,6 +53,7 @@ const env = {
     worker,
     exportName: "MusicAgent"
   }),
+  // Bindings
   AI: bindings.ai({
     dev: {
       remote: true

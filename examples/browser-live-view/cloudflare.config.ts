@@ -31,6 +31,8 @@ const env = {
       remote: true
     }
   }),
+  // Live View URLs are minted by the real Browser Run service, so the browser
+  // binding runs in remote mode even during local `vite dev`.
   BROWSER: bindings.browser({
     dev: {
       remote: true

@@ -10,6 +10,7 @@ const worker = defineWorker({
   entrypoint,
   assets: {
     notFoundHandling: "single-page-application",
+    // OAuth and custom agent routes are handled by the Worker
     runWorkerFirst: ["/auth/*", "/chat", "/chat/*"]
   },
   exports: {

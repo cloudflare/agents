@@ -584,9 +584,9 @@ function App() {
 
                 <div className="space-y-3 text-sm text-kumo-subtle">
                   <p>
-                    Configure <code>EMAIL_FROM</code> in `wrangler.jsonc` to a
-                    verified sender address. The example uses that same address
-                    as the routed mailbox.
+                    Configure <code>EMAIL_FROM</code> in `cloudflare.config.ts`
+                    to a verified sender address. The example uses that same
+                    address as the routed mailbox.
                   </p>
                   <p>
                     Optional: add <code>EMAIL_SECRET</code> with `wrangler

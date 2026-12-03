@@ -6,6 +6,7 @@ export default defineConfig({
     compatibilityDate: "2026-06-11",
     compatibilityFlags: [
       "nodejs_compat",
+      // adding these flags since the vitest runner needs them
       "enable_nodejs_tty_module",
       "enable_nodejs_fs_module",
       "enable_nodejs_http_modules",
@@ -123,6 +124,8 @@ export default defineConfig({
         worker: "ai-chat-tests",
         exportName: "AIChatAgentToolParent"
       }),
+      // Test-harness-only binding: production only needs to export this
+      // facet class, but the Vitest plugin needs it here for ctx.exports.
       AIChatAgentToolChild: bindings.durableObject({
         worker: "ai-chat-tests",
         exportName: "AIChatAgentToolChild"
@@ -133,6 +136,9 @@ export default defineConfig({
       })
     },
     exports: {
+      // Addressed as facets of `AIChatAgentToolParent` in the Worker; declared here only
+      // because cf needs every bound class under exports. The host owns
+      // the SQLite store at runtime.
       AIChatAgentToolChild: exports.durableObject({ storage: "sqlite" }),
       StuckAgentToolChild: exports.durableObject({ storage: "sqlite" }),
       TestChatAgent: exports.durableObject({

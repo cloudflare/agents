@@ -16,6 +16,7 @@ const worker = defineWorker({
     runWorkerFirst: ["/agents/*", "/mcp-server", "/mcp-server/*"]
   },
   exports: {
+    // Core demo agents
     StateAgent: exports.durableObject({
       storage: "sqlite"
     }),
@@ -43,9 +44,11 @@ const worker = defineWorker({
     RetryAgent: exports.durableObject({
       storage: "sqlite"
     }),
+    // Durable execution demo agents
     DurableExecutionAgent: exports.durableObject({
       storage: "sqlite"
     }),
+    // AI demo agents
     ChatAgent: exports.durableObject({
       storage: "sqlite"
     }),
@@ -55,6 +58,7 @@ const worker = defineWorker({
     CodemodeAgent: exports.durableObject({
       storage: "sqlite"
     }),
+    // Multi-agent demo agents
     SupervisorAgent: exports.durableObject({
       storage: "sqlite"
     }),
@@ -85,24 +89,28 @@ const worker = defineWorker({
     EnrichStageAgent: exports.durableObject({
       storage: "sqlite"
     }),
+    // MCP demo agents
     PlaygroundMcpServer: exports.durableObject({
       storage: "sqlite"
     }),
     McpClientAgent: exports.durableObject({
       storage: "sqlite"
     }),
+    // Workflow demo agents
     BasicWorkflowAgent: exports.durableObject({
       storage: "sqlite"
     }),
     ApprovalAgent: exports.durableObject({
       storage: "sqlite"
     }),
+    // Email demo agents
     ReceiveEmailAgent: exports.durableObject({
       storage: "sqlite"
     }),
     SecureEmailAgent: exports.durableObject({
       storage: "sqlite"
     }),
+    // Voice demo agents
     PlaygroundVoiceAgent: exports.durableObject({
       storage: "sqlite"
     }),

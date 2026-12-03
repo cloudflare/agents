@@ -23,10 +23,14 @@ export default defineConfig({
         worker: "chat-sdk-messenger-tests",
         exportName: "ChatIngressAgent"
       }),
+      // Test-harness-only binding: production only needs to export this
+      // facet class, but the Vitest plugin needs it here for ctx.exports.
       ConversationAgent: bindings.durableObject({
         worker: "chat-sdk-messenger-tests",
         exportName: "ConversationAgent"
       }),
+      // Test-harness-only binding: production only needs to export this
+      // facet class, but the Vitest plugin needs it here for ctx.exports.
       ChatSdkStateAgent: bindings.durableObject({
         worker: "chat-sdk-messenger-tests",
         exportName: "ChatSdkStateAgent"

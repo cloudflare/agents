@@ -19,6 +19,9 @@ export default defineConfig({
         worker: "codemode-runtime-tests",
         exportName: "CodemodeTestHost"
       }),
+      // Facet-only class. The Vitest pool needs a binding so ctx.exports can
+      // hand it out, and cf needs every bound class declared under exports
+      // (as SQLite below); the host agent owns the store at runtime.
       CodemodeRuntime: bindings.durableObject({
         worker: "codemode-runtime-tests",
         exportName: "CodemodeRuntime"

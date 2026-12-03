@@ -112,7 +112,7 @@ export default {
     const origin = new URL(request.url).origin;
     if (origin !== new URL(env.MCP_RESOURCE).origin) {
       return new Response(
-        `MCP_RESOURCE is ${env.MCP_RESOURCE}, but this Worker is served from ${origin}. Set MCP_RESOURCE in wrangler.jsonc to ${origin}/mcp and deploy again.`,
+        `MCP_RESOURCE is ${env.MCP_RESOURCE}, but this Worker is served from ${origin}. Set MCP_RESOURCE in cloudflare.config.ts to ${origin}/mcp and deploy again.`,
         { status: 500 }
       );
     }

@@ -26,6 +26,9 @@ const env = {
     worker,
     exportName: "WebFetchLabAgent"
   }),
+  // One binding for the model, web search, and HTML/PDF/Office → Markdown
+  // conversion (`env.AI.toMarkdown`). It has no local implementation, so
+  // `vite dev` runs it against your Cloudflare account.
   AI: bindings.ai({
     dev: {
       remote: true

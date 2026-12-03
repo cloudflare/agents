@@ -43,10 +43,15 @@ export default defineConfig({
         worker: "agents-harness-pi-tests",
         exportName: "PiTracingTestObject"
       }),
+      // The browser tool's codemode runtime facet. The test pool needs a
+      // binding for ctx.exports to hand it out, and cf needs every bound
+      // class declared under exports (as SQLite below); the host owns the
+      // store at runtime.
       CodemodeRuntime: bindings.durableObject({
         worker: "agents-harness-pi-tests",
         exportName: "CodemodeRuntime"
       }),
+      // The browser tool runs model code in Dynamic Workers minted through this.
       LOADER: bindings.workerLoader()
     },
     exports: {
