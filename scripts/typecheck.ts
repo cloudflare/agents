@@ -2,11 +2,44 @@ import { exec } from "node:child_process";
 import { promisify } from "node:util";
 import fg from "fast-glob";
 import os from "node:os";
+import path from "node:path";
 
 const execAsync = promisify(exec);
 const maxRetries = 3;
 
 const filter = process.argv[2];
+
+// `cf workers types` writes each project's `Env` types to
+// `.cloudflare/types/index.d.ts`, which is not committed, so generate them
+// before type-checking. The runtime types come from @cloudflare/workers-types.
+const cfConfigs: string[] = [];
+for await (const file of await fg.glob("**/cloudflare.config.ts", {
+  followSymbolicLinks: false,
+  ignore: ["**/node_modules/**"]
+})) {
+  if (filter && !file.includes(filter)) continue;
+  cfConfigs.push(file);
+}
+const cf = path.resolve("node_modules/.bin/cf");
+console.log(`Generating types for ${cfConfigs.length} cf projects...`);
+const typesQueue = [...cfConfigs];
+await Promise.all(
+  Array.from({ length: Math.max(os.cpus().length, 2) }, async () => {
+    for (let file = typesQueue.shift(); file; file = typesQueue.shift()) {
+      try {
+        await execAsync(`${cf} workers types --no-include-runtime`, {
+          cwd: path.dirname(file),
+          env: { ...process.env, CF_SEND_TELEMETRY: "false" }
+        });
+      } catch (rawError: unknown) {
+        const error = rawError as { stdout?: string; stderr?: string };
+        console.error(`  ❌ cf workers types in ${path.dirname(file)}`);
+        console.error(error.stderr || error.stdout || "");
+        process.exit(1);
+      }
+    }
+  })
+);
 
 const tsconfigs: string[] = [];
 
