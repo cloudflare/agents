@@ -3270,6 +3270,61 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("keeps both of two answers that arrive while the app's recovery hook runs, and continues once", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    let requestId = "";
+    // The hook's gate lives in the object, like the attempt that waits on it.
+    type Held = ChatTurnHostObject & { inHook?: boolean; letGo?: () => void };
+    await runInDurableObject(stub, async (instance: Held) => {
+      requestId = await cutOffAskingTheTab(instance, ["c1", "c2"]);
+      const released = new Promise<void>((resolve) => {
+        instance.letGo = resolve;
+      });
+      const hooks = instance.host.hooks;
+      (instance.host as { hooks?: ChatHooks }).hooks = {
+        ...hooks,
+        // The recovering attempt has stored the rebuilt reply, and waits.
+        onRecovery: async () => {
+          instance.inHook = true;
+          await released;
+          return undefined;
+        }
+      };
+    });
+    const recovered = recover(stub, requestId);
+    await vi.waitFor(async () =>
+      expect(
+        await runInDurableObject(stub, (instance: Held) => instance.inHook)
+      ).toBe(true)
+    );
+    await runInDurableObject(stub, async (instance: Held) => {
+      for (const [toolCallId, output] of [
+        ["c1", "one"],
+        ["c2", "two"]
+      ]) {
+        expect(
+          await answerTool(
+            instance.deps,
+            instance.lane,
+            { kind: "result", toolCallId, output },
+            { autoContinue: true }
+          )
+        ).toBe(true);
+      }
+      instance.letGo?.();
+    });
+    await recovered;
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () => {
+        const reply = JSON.stringify(await stored(instance));
+        expect(reply).toContain('"one"');
+        expect(reply).toContain('"two"');
+      });
+      // One continuation, once the batch was complete.
+      await vi.waitFor(() => expect(instance.calls).toHaveLength(2));
+    });
+  });
+
   it("applies a tab's approval of a cut-off reply's call to the reply the recovery stores", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     let requestId = "";

@@ -557,6 +557,35 @@ function continueWanted(deps: ChatDeps): ContinueRequests {
   return continueRequestsOf(deps);
 }
 
+/** The last answer held for later, by chat: the next waits for it. */
+const laterAnswers = new WeakMap<object, Promise<void>>();
+
+/**
+ * Apply a held answer once `when` has settled, and after the answers of
+ * this chat held before it: each reads the reply the one before stored, so
+ * two answers of one batch both land and the batch is seen complete once.
+ */
+function applyLater(
+  deps: ChatDeps,
+  when: Promise<unknown>,
+  apply: () => Promise<unknown>
+): void {
+  const before = laterAnswers.get(deps.streams) ?? Promise.resolve();
+  const settled = when.then(
+    () => undefined,
+    () => undefined
+  );
+  const applied = Promise.all([before, settled])
+    .then(apply)
+    .then(
+      () => undefined,
+      (error: unknown) => {
+        console.error("[chat] could not apply a tool answer:", error);
+      }
+    );
+  laterAnswers.set(deps.streams, applied);
+}
+
 /** Tool answers being applied now, by chat, in this isolate. */
 const answering = new WeakMap<object, Map<string, number>>();
 
@@ -701,11 +730,9 @@ async function applyAnswer(
     ))
   ) {
     await storeTools();
-    void running.ended.then(() => {
-      answerTool(deps, lane, answer, options).catch((error: unknown) => {
-        console.error("[chat] could not apply a tool answer:", error);
-      });
-    });
+    applyLater(deps, running.ended, () =>
+      answerTool(deps, lane, answer, options)
+    );
     return true;
   }
   // A decision on a call of the reply streaming now: the reply is stored
@@ -872,11 +899,6 @@ async function applyAnswer(
   // No reply holds the call. A turn whose attempt was cut (a stall, a
   // reset) and whose reply has not been rebuilt yet has it only as the
   // chunks it stored. The tab does not send an answer twice, so it is kept:
-  const again = () => {
-    answerTool(deps, lane, answer, options).catch((error: unknown) => {
-      console.error("[chat] could not apply a tool answer:", error);
-    });
-  };
   // The cut-off turn is the lane's oldest open run: the turns queued
   // behind it have streamed nothing.
   const [run] = deps.tasks.peekList({
@@ -895,9 +917,10 @@ async function applyAnswer(
     // Applied to the reply the recovering attempt stores, once the turn
     // has ended: as an answer to any stored reply is, the tab's wish to
     // continue with it.
-    const afterTheTurn = () => {
-      void deps.tasks.wait(run.runId).then(again, again);
-    };
+    const afterTheTurn = () =>
+      applyLater(deps, deps.tasks.wait(run.runId), () =>
+        answerTool(deps, lane, answer, options)
+      );
     if (answer.kind !== "result" || !options.autoContinue) {
       // A decision has no chunk of its own. And a result whose tab did
       // not ask to continue does not join the chunks: the recovery would
