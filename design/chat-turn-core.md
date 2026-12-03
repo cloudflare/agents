@@ -336,7 +336,8 @@ TLA+ models describe the flows where ordering bugs were found. Each guard in the
 | [`DurablePause.tla`](./models/DurablePause.tla)     | A durable-pause action: two parked calls, two callers that approve or reject, the action's run and its outcome, the continuation, resets, a later user message, the TTL sweep, an action the app stops offering.                         |
 | [`Admission.tla`](./models/Admission.tla)           | How requests join the lane under `queue`, `latest`, `merge` and `drop`: one outcome, order, cancel while waiting, a reset, nothing lost or run twice.                                                                                    |
 
-<!-- reply-end and recovery-incident rows -->
+| [`ReplyEnd.tla`](./models/ReplyEnd.tla) | One request on two sockets: the offer of its stream, the acknowledgement and replay, live chunks and the end, with a socket replaced, a stop, a clear, an error and a retry. Every socket shown a request gets one end for it. |
+| [`RecoveryIncident.tla`](./models/RecoveryIncident.tla) | One reply cut by a reset, an error or a stall: the attempts, the budget, the app's hook, the recovery events and the end, with a stop, a clear and more resets. |
 
 The models, their configurations, the recorded runs and the runner are in [`design/models`](./models/README.md). They are checked with everystate, a TLC-compatible TLA+ model checker that needs no Java: `node design/models/check.mjs`. The README there lists each rule, the guard that keeps it, what the models leave out, and which model to re-run when a file changes. The earlier models of the turn core (`ChatTurns`, `ChatPending`, `ChatRecovery` and the rest) described code that has since been deleted and were never in the repo.
 
