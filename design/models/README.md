@@ -41,6 +41,7 @@ A recorded run observes only what the fixture can read from outside: the stored 
 - A reset of the isolate (the in-memory offered / replayed / parked maps are lost; the same request id goes on under a recovery) is the `RecoveryIncident` model's.
 - A reader is one per socket: a chat that mounts again on a socket (a resume request with a `probeId`) is modelled as a new ask (its counters start again).
 - Tool answers (a tab parked by its own answer, `continuation` frames) are the ReplyPlacement and DurablePause models'.
+- Every chunk in the model is stored and replayed, so a chunk has one number, live and in a replay, by construction. A frame that takes a place in the live stream and is not stored (a sub-agent's transient progress frame) is not modelled, so a stored chunk that is event N live and N-1 in a replay cannot be expressed. To add: a transient frame, and the rule that a stored chunk has the same number live and replayed.
 
 ### What the RecoveryIncident model leaves out, and why
 
