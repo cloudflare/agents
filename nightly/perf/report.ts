@@ -306,11 +306,27 @@ async function upgradedStarts(scratch: string, port: number): Promise<string> {
       return { ok: false, error: String(e).slice(0, 200) };
     }
   };
-  const make = async (cls: string, room: string) => {
-    await get(`/run/${cls}/${room}/${cls === "agent" ? "noop" : "short"}`);
-    if (cls === "agent") await get(`/run/agent/${room}/task`);
+  /** A start of the object after a reset: failed unless it is a new instance. */
+  const restart = async (cls: string, room: string): Promise<Result> => {
+    const before = await get(`/since/${cls}/${room}`);
     await get(`/abort/${cls}/${room}`);
-    return get(`/since/${cls}/${room}`);
+    const after = await get(`/since/${cls}/${room}`);
+    return !failed(after) && after.constructedAt === before.constructedAt
+      ? { ok: false, error: "the object was not restarted" }
+      : after;
+  };
+  /** An object with one turn (a task for the plain Agent), then its restart. */
+  const make = async (cls: string, room: string): Promise<Result> => {
+    const setup = [
+      await get(`/run/${cls}/${room}/${cls === "agent" ? "noop" : "short"}`),
+      ...(cls === "agent" ? [await get(`/run/agent/${room}/task`)] : [])
+    ];
+    // A fixture whose turn failed is not the object the row is about.
+    const broken = setup.find(failed);
+    if (broken) {
+      return { ok: false, error: `setup failed: ${broken.error ?? "?"}` };
+    }
+    return restart(cls, room);
   };
   const classes = ["agent", "chat", "think"];
   const starts: Record<string, Result[]> = {};
@@ -341,8 +357,7 @@ async function upgradedStarts(scratch: string, port: number): Promise<string> {
     try {
       for (const cls of classes) {
         starts[cls].push(await get(`/since/${cls}/up-${cls}`));
-        await get(`/abort/${cls}/up-${cls}`);
-        starts[cls].push(await get(`/since/${cls}/up-${cls}`));
+        starts[cls].push(await restart(cls, `up-${cls}`));
         starts[cls].push(await make(cls, `own-${cls}`));
       }
     } finally {
