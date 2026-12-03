@@ -59,8 +59,14 @@ describe("AIChatAgent warm turn cost", () => {
     await agent.waitForIdleForTest();
   }
 
-  /** The stored-message reads of one turn made after `before` turns. */
-  async function readsOfTurnAfter(before: number): Promise<Reads> {
+  /**
+   * The stored-message reads of one turn made after `before` turns: a new
+   * question, or the last reply regenerated.
+   */
+  async function readsOfTurnAfter(
+    before: number,
+    kind: "question" | "regenerate" = "question"
+  ): Promise<Reads> {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/slow-stream-agent/${room}`);
     const seen: OutgoingMessage[] = [];
@@ -105,7 +111,35 @@ describe("AIChatAgent warm turn cost", () => {
       }
       (instance as unknown as { readsForTest?: Reads }).readsForTest = reads;
     });
-    await turn(ws, seen, agent, before + 1, held);
+    if (kind === "question") {
+      await turn(ws, seen, agent, before + 1, held);
+    } else {
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+          id: "regenerate",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: held.slice(0, -1),
+              trigger: "regenerate-message",
+              format: "plaintext",
+              chunkCount: 1,
+              chunkDelayMs: 0
+            })
+          }
+        })
+      );
+      await expect
+        .poll(() =>
+          seen.some(
+            (m) =>
+              isUseChatResponseMessage(m) && m.id === "regenerate" && m.done
+          )
+        )
+        .toBe(true);
+      await agent.waitForIdleForTest();
+    }
     ws.close(1000);
     const reads = await runInDurableObject(
       stub,
@@ -114,8 +148,11 @@ describe("AIChatAgent warm turn cost", () => {
           ...(instance as unknown as { readsForTest: Reads }).readsForTest
         }) as Reads
     );
-    // The turn ran: its question and its reply are stored.
-    expect(await stored()).toHaveLength((before + 1) * 2);
+    // The turn ran: its question and its reply are stored (a regenerate
+    // leaves as many messages as there were).
+    expect(await stored()).toHaveLength(
+      (kind === "question" ? before + 1 : before) * 2
+    );
     return reads;
   }
 
@@ -195,6 +232,15 @@ describe("AIChatAgent warm turn cost", () => {
       path.slice(0, -1)
     );
     ws.close(1000);
+  });
+
+  it("a regenerate reads the transcript once: nothing more after 12 turns than after 2 but the messages it is given", async () => {
+    const short = await readsOfTurnAfter(2, "regenerate");
+    const long = await readsOfTurnAfter(12, "regenerate");
+    // One read of the path up to the regenerated question (the model's
+    // transcript), and no other whole-path read.
+    expect(long.getHistory + long.getRecentHistory).toBe(1);
+    expect(long).toEqual(short);
   });
 
   it("a turn after 12 turns reads no more stored messages than a turn after 2", async () => {
