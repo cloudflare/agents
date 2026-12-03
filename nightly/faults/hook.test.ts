@@ -4,6 +4,7 @@
 // show text that is not the start of the stored reply, and must end equal
 // to the stored reply. (A sub-agent's tab used to end with two bubbles.)
 
+import { createRequire } from "node:module";
 import { JSDOM } from "jsdom";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import {
@@ -42,8 +43,15 @@ for (const name of [
 // React's act() warns unless the environment says it is a test.
 target.IS_REACT_ACT_ENVIRONMENT = true;
 
-const { act, createElement } = await import("react");
-const { createRoot } = await import("react-dom/client");
+// The one React the packages' hooks resolve (two copies cannot share a
+// render): Think's own dev dependency, not a second install for the nightly.
+const fromThink = createRequire(
+  new URL("../../packages/think/package.json", import.meta.url)
+);
+const { act, createElement } = fromThink("react") as typeof import("react");
+const { createRoot } = fromThink(
+  "react-dom/client"
+) as typeof import("react-dom/client");
 const { useAgent } = await import("agents/react");
 const { useAgentChat } = await import("@cloudflare/ai-chat/react");
 

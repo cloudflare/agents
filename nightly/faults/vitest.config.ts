@@ -2,8 +2,6 @@ import path from "node:path";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
-  // The hook test mounts React: one copy for it and for the packages' hooks.
-  resolve: { dedupe: ["react", "react-dom"] },
   test: {
     name: "nightly-faults",
     include: [
