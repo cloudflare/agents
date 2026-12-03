@@ -6957,6 +6957,114 @@ export class AIChatAgentToolParent extends Agent<Env> {
   }
 
   /**
+   * The child's tail breaks right after a PROGRESS frame, in one stream
+   * (`s1` throughout): a0 and a1 are stored at places 0 and 1, the progress
+   * frame took place 2 and is not stored, and the turn goes on with a2 and
+   * a3 at places 3 and 4. Returns what a tab is sent.
+   */
+  async runChildCutAfterAProgressFrameForTest(
+    /** False: the child gives its stream no name, as an adapter may. */
+    named = true
+  ): Promise<{
+    status: string;
+    runId: string;
+    live: AgentToolEventMessage[];
+  }> {
+    const runId = crypto.randomUUID();
+    const line = (sequence: number, body: string) =>
+      new TextEncoder().encode(`${JSON.stringify({ sequence, body })}\n`);
+    const chunk = (text: string) =>
+      JSON.stringify({ type: "text-delta", id: "t", delta: text });
+    const progress = JSON.stringify({
+      type: "data-agent-progress",
+      id: "p1",
+      transient: true,
+      data: { message: "working", at: 1 }
+    });
+    const self = agentToolsOf(this) as {
+      _asAgentToolChildAdapter(child: unknown): unknown;
+    };
+    const asAdapter = self._asAgentToolChildAdapter;
+    let tails = 0;
+    let done = false;
+    const inspection = (): AgentToolRunInspection =>
+      ({
+        runId,
+        status: done ? "completed" : "running",
+        startedAt: Date.now(),
+        ...(done ? { summary: "ok" } : {}),
+        ...(named ? { streamId: "s1" } : {})
+      }) as AgentToolRunInspection;
+    self._asAgentToolChildAdapter = () => ({
+      startAgentToolRun: async () => inspection(),
+      cancelAgentToolRun: async () => {},
+      inspectAgentToolRun: async () => inspection(),
+      // The store: the progress frame's place (2) is not in it.
+      getAgentToolChunks: async () =>
+        (done
+          ? [
+              [0, "a0"],
+              [1, "a1"],
+              [3, "a2"],
+              [4, "a3"]
+            ]
+          : [
+              [0, "a0"],
+              [1, "a1"]
+            ]
+        ).map(([sequence, text]) => ({
+          sequence: sequence as number,
+          body: chunk(text as string)
+        })),
+      tailAgentToolRun: async () => {
+        const first = ++tails === 1;
+        let sent = 0;
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (first) {
+              if (sent < 2) {
+                controller.enqueue(line(sent, chunk(`a${sent}`)));
+                sent++;
+                return;
+              }
+              if (sent === 2) {
+                controller.enqueue(line(2, progress));
+                sent++;
+                return;
+              }
+              controller.error(
+                new Error(
+                  "ReadableStream received over RPC disconnected prematurely."
+                )
+              );
+              return;
+            }
+            if (sent < 2) {
+              controller.enqueue(line(3 + sent, chunk(`a${2 + sent}`)));
+              sent++;
+              return;
+            }
+            done = true;
+            controller.close();
+          }
+        });
+      }
+    });
+    this.events = [];
+    try {
+      const result = await this.runAgentTool(AIChatAgentToolChild, {
+        runId,
+        parentToolCallId: "test-tool-call",
+        input: { prompt: "cut after a progress frame" },
+        inputPreview: "cut after a progress frame"
+      });
+      return { status: result.status, runId, live: [...this.events] };
+    } finally {
+      self._asAgentToolChildAdapter = asAdapter;
+    }
+  }
+
+  /**
    * The child never closes the parent's tail and never sends anything
    * through it. Its run is over by the second time the parent asks.
    */

@@ -92,6 +92,18 @@ const AGENT_TOOL_DEFINITIONS = [AGENT_TOOL_TASK, AGENT_TOOL_DETACHED_TASK];
 // current stream into its event number, when that is not the first
 // stream's (a recovered turn wrote a stream of its own).
 const AGENT_TOOL_PLACE_BASE = "agentToolPlaceBase";
+/** Whether a chunk's body is a progress frame: sent as it comes, not kept. */
+function isTransientAgentToolProgress(body: string): boolean {
+  if (!body.includes(AGENT_TOOL_PROGRESS_PART)) return false;
+  try {
+    return (
+      (JSON.parse(body) as { type?: unknown }).type === AGENT_TOOL_PROGRESS_PART
+    );
+  } catch {
+    return false;
+  }
+}
+
 // The cancel reason `clearAgentToolRuns` gives an open run.
 const AGENT_TOOL_CLEARED_REASON = "agent tool run cleared";
 // The cancel reason the carry gives an open run the release has ended.
@@ -778,14 +790,14 @@ export class AgentToolParent {
     if (!step.signal.aborted) {
       this._broadcastAgentToolTerminal(meta.parentToolCallId, sequence, result);
     }
-    const value = this._agentToolResultForRecord(result, local);
     // Only when it is not the first stream's (1 for a store from place 0).
-    return placeBase === undefined || placeBase === 1
-      ? value
-      : ({
-          ...(value as Record<string, TaskJson>),
-          [AGENT_TOOL_PLACE_BASE]: placeBase
-        } as TaskJson);
+    return this._agentToolResultForRecord(
+      result,
+      local,
+      placeBase === undefined || placeBase === 1
+        ? undefined
+        : { [AGENT_TOOL_PLACE_BASE]: placeBase }
+    );
   }
 
   /**
@@ -796,14 +808,18 @@ export class AgentToolParent {
    */
   private _agentToolResultForRecord(
     result: RunAgentToolResult,
-    local?: AgentToolTaskLocal
+    local?: AgentToolTaskLocal,
+    /** What the record keeps beside the result: it counts for the size. */
+    marks?: Record<string, TaskJson>
   ): TaskJson {
     // SAFETY: a `RunAgentToolResult` is JSON (its output came over RPC).
-    const value = result as unknown as TaskJson;
-    if (this._fitsAgentToolRecord(result)) return value;
+    const value = { ...result, ...marks } as unknown as TaskJson;
+    if (this._fitsAgentToolRecord(value as unknown as RunAgentToolResult)) {
+      return value;
+    }
     if (local) local.fullResult = result;
     const { output: _output, ...rest } = result;
-    return { ...rest, outputOnChild: true } as unknown as TaskJson;
+    return { ...rest, ...marks, outputOnChild: true } as unknown as TaskJson;
   }
 
   /** Whether a result, output included, fits a Task value. */
@@ -1789,7 +1805,13 @@ export class AgentToolParent {
           meta.parentToolCallId,
           runId,
           1,
-          AbortSignal.timeout(Math.max(1, maxBudgetAt - Date.now()))
+          AbortSignal.timeout(Math.max(1, maxBudgetAt - Date.now())),
+          undefined,
+          undefined,
+          // By place, as a replay numbers the stored chunks: the first
+          // frame handed over need not be the stream's first (a progress
+          // frame sent before the tail opened took place 0).
+          this._agentToolPlaceBase()
         );
       }
       // False when the run is not parked (its attempt is still running, or
@@ -3044,7 +3066,14 @@ export class AgentToolParent {
           lifecycle || unstoredId !== undefined ? next : next++;
         if (cursor) {
           cursor.next = next;
-          if (unstoredId === undefined && typeof chunk.sequence === "number") {
+          // Only a chunk the child keeps: a progress frame has a place
+          // in the stream and is not in the store, so it says nothing of
+          // how far the store was delivered.
+          if (
+            unstoredId === undefined &&
+            typeof chunk.sequence === "number" &&
+            !isTransientAgentToolProgress(chunk.body)
+          ) {
             cursor.delivered = chunk.sequence;
           }
         }
@@ -3615,13 +3644,18 @@ export class AgentToolParent {
               // Not known this time.
             }
           }
-          const renamed =
-            followed !== undefined &&
-            followed.stream !== undefined &&
-            current !== undefined &&
-            current !== followed.stream;
+          // The child's names for the stream followed and the one it has
+          // now, when it gives both: they decide. Only without them is a
+          // store that ends before the last chunk delivered taken as
+          // another stream.
+          const named =
+            typeof followed?.stream === "string" && typeof current === "string";
+          const renamed = named && current !== followed?.stream;
           let ahead: number | undefined;
-          if (renamed || (last !== undefined && last.sequence < delivered)) {
+          if (
+            renamed ||
+            (!named && last !== undefined && last.sequence < delivered)
+          ) {
             delivered = -1;
             afterSequence = -1;
             if (first) ahead = nextSequence - first.sequence;

@@ -1371,6 +1371,44 @@ export class TestAgentToolReplayAgent extends Agent {
   }
 
   /**
+   * The value a run's record keeps for a result whose JSON is `short` bytes
+   * under the limit of a record, with a mark the record keeps beside it:
+   * its size, and whether the output was left on the child.
+   */
+  recordValueNearTheLimitForTest(short: number): {
+    bytes: number;
+    outputOnChild: boolean;
+    marked: boolean;
+  } {
+    const limit = 1_048_576;
+    const result = (blob: string) => ({
+      runId: "near-limit",
+      agentType: "TestAgentToolStubChild",
+      status: "completed" as const,
+      output: { blob }
+    });
+    const base = JSON.stringify(result("")).length;
+    const value = (
+      this._agentTool as unknown as {
+        _agentToolResultForRecord(
+          result: unknown,
+          local: undefined,
+          marks: Record<string, number>
+        ): Record<string, unknown>;
+      }
+    )._agentToolResultForRecord(
+      result("x".repeat(limit - short - base)),
+      undefined,
+      { agentToolPlaceBase: 6 }
+    );
+    return {
+      bytes: new TextEncoder().encode(JSON.stringify(value)).byteLength,
+      outputOnChild: value.outputOnChild === true,
+      marked: value.agentToolPlaceBase === 6
+    };
+  }
+
+  /**
    * An awaited run whose output is too large for a Task value: what the
    * caller gets, what the record keeps, and what a re-issue returns.
    */

@@ -334,6 +334,26 @@ describe("the release's agent-tool rows at a start", () => {
 });
 
 describe("agent-tool results the run's record cannot hold", () => {
+  it("counts what the record keeps beside a result when it decides whether the result fits", async () => {
+    const agent = await getAgentByName(
+      env.TestAgentToolReplayAgent,
+      `near-limit-${crypto.randomUUID()}`
+    );
+    // Six bytes under the limit: the result alone fits, the record with
+    // its mark does not. The output is left on the child, the mark kept,
+    // and the record is within the limit (over it, the run is recorded as
+    // an error).
+    const value = await agent.recordValueNearTheLimitForTest(6);
+    expect(value.outputOnChild).toBe(true);
+    expect(value.marked).toBe(true);
+    expect(value.bytes).toBeLessThanOrEqual(1_048_576);
+    // With room for the mark, the result stays whole.
+    expect(await agent.recordValueNearTheLimitForTest(100)).toMatchObject({
+      outputOnChild: false,
+      marked: true
+    });
+  });
+
   it("hands a result too large for the record to the caller, and reads it back from the child on a re-issue", async () => {
     const agent = await getAgentByName(
       env.TestAgentToolReplayAgent,
