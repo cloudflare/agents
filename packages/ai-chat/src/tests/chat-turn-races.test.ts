@@ -450,6 +450,29 @@ describe("chat turn races", () => {
     ws.close(1000);
   });
 
+  it("ends a request id delivered again on the same socket: an AIChatAgent's tab is not left streaming (INT-1)", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.TestChatAgent, room);
+
+    sendChatRequest(ws, "req-again", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-again").filter((m) => m.done).length === 1
+    );
+    await agent.waitForIdleForTest();
+
+    // The hook sends the request again: it runs again, and this delivery is
+    // told its end on the socket that was told the first one.
+    sendChatRequest(ws, "req-again", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-again").filter((m) => m.done).length === 2
+    );
+    await agent.waitForIdleForTest();
+    expect(responses(seen, "req-again").filter((m) => m.done)).toHaveLength(2);
+    ws.close(1000);
+  });
+
   it("a request whose onChatMessage throws gets an error frame", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(
