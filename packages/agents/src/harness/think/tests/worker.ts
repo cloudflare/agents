@@ -2665,6 +2665,13 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     this.ctx.storage.kv.put(MODEL_BY_ID_KEY, true);
   }
 
+  /** Models are no longer named by an id; the default provider is as it was. */
+  forgetModelById(): void {
+    this.ctx.storage.kv.delete(MODEL_BY_ID_KEY);
+    delete (globalThis as { AI_SDK_DEFAULT_PROVIDER?: unknown })
+      .AI_SDK_DEFAULT_PROVIDER;
+  }
+
   /** Whether the model named by an id has started, or seen its stop. */
   modelByIdState(): string | null {
     return this.ctx.storage.kv.get(MODEL_BY_ID_STATE_KEY) ?? null;

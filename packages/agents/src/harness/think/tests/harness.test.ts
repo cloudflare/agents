@@ -604,17 +604,22 @@ describe("ThinkHarness turns", () => {
     // the gateway): its call is stopped at the turn's stop like any other.
     const stub = fresh();
     await stub.useModelById();
-    await stub.submit("anything", { operationId: "by-id" });
-    await vi.waitFor(async () =>
-      expect(await stub.modelByIdState()).toBe("started")
-    );
-    await stub.abort("by-id");
-    await vi.waitFor(async () =>
-      expect(await stub.modelByIdState()).toBe("stopped")
-    );
-    expect(JSON.parse(await stub.inspectRecord("by-id"))).toMatchObject({
-      reason: "aborted"
-    });
+    try {
+      await stub.submit("anything", { operationId: "by-id" });
+      await vi.waitFor(async () =>
+        expect(await stub.modelByIdState()).toBe("started")
+      );
+      await stub.abort("by-id");
+      await vi.waitFor(async () =>
+        expect(await stub.modelByIdState()).toBe("stopped")
+      );
+      expect(JSON.parse(await stub.inspectRecord("by-id"))).toMatchObject({
+        reason: "aborted"
+      });
+    } finally {
+      // The default provider is the isolate's: put back for the others.
+      await stub.forgetModelById();
+    }
   });
 
   it("reports no caller's reason for an abort that gave none", async () => {
