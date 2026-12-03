@@ -3248,6 +3248,21 @@ describe("ThinkHarness: a stored system message", () => {
     expect(await stub.lastPromptText()).toContain("handoff note");
   });
 
+  it("keeps the opening message when that continuation runs a tool", async () => {
+    const stub = fresh();
+    expect(await stub.prompt("hello")).toMatchObject({ status: "done" });
+    await stub.resetWithHandoff("handoff note");
+    const receipt = await stub.continueCallingTool();
+    expect(await stub.wait(receipt.operationId)).toMatchObject({
+      status: "done"
+    });
+    // The request after the tool ran: the note, then a user message ahead
+    // of the reply's own steps.
+    const afterTool = (await stub.promptTexts()).at(-1) ?? "";
+    expect(afterTool).toContain("handoff note");
+    expect(afterTool).toMatch(/\|user:[^|]*\|assistant:[^|]*\|tool:/);
+  });
+
   it("answers when a stored system message is empty", async () => {
     const stub = fresh();
     expect(await stub.prompt("hello")).toMatchObject({ status: "done" });

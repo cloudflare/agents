@@ -1036,6 +1036,14 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       parts = callReply([{ name: "multiply", input: { value: 4 } }]);
     } else if (last?.role === "assistant") {
       parts = textReply("continued");
+    } else if (
+      last?.role === "user" &&
+      this.ctx.storage.kv.get<boolean>(CONTINUE_CALLS_KEY)
+    ) {
+      // The same for a continuation that is sent a user message (a session
+      // holding only a handoff note).
+      this.ctx.storage.kv.delete(CONTINUE_CALLS_KEY);
+      parts = callReply([{ name: "multiply", input: { value: 4 } }]);
     } else {
       const text = contentText(last?.content);
       const multiply = /^multiply (\d+)$/.exec(text);

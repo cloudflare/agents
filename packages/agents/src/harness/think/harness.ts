@@ -4709,11 +4709,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const kept = messages.some((message) => message.role === "system")
       ? messages.filter((message) => message.role !== "system")
       : messages;
-    // A transcript that held nothing else (a handoff note alone, continued)
-    // still needs a message to answer: the one a continued reply gets.
+    // A transcript that held no user message beside them (a handoff note
+    // alone, continued) still opens with a message to answer, the one a
+    // continued reply gets: in the first request and in each one after a
+    // tool ran, which holds only the reply's own steps.
     const sent: ModelMessage[] =
-      kept.length === 0 && messages.length > 0
-        ? [{ role: "user", content: CONTINUE_CHECKPOINT_PROMPT }]
+      kept.length < messages.length &&
+      !kept.some((message) => message.role === "user")
+        ? [{ role: "user", content: CONTINUE_CHECKPOINT_PROMPT }, ...kept]
         : kept;
     const instructions =
       notes.length === 0
