@@ -1379,6 +1379,86 @@ describe("think messengers core", () => {
     }
   });
 
+  describe("a failure notice that is still being posted", () => {
+    it("holds only its own thread: another thread's next message is answered meanwhile", async () => {
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        `notice-own-thread-${crypto.randomUUID()}`
+      );
+      const send = async (id: string, text: string, threadId: string) => {
+        const response = await agent.fetch(
+          "https://example.com/messengers/fake/webhook",
+          { body: JSON.stringify({ id, text, threadId }), method: "POST" }
+        );
+        await expect(response.text()).resolves.toBe("ok");
+      };
+      // A reply of the test model is two posts.
+      const answeredTwice = ["Got", "Got it", "Got", "Got it"];
+      const posts = async () =>
+        (await agent.getAdapterCalls()).map((call) => call.content);
+      // Thread A's reply is rejected, and its failure notice is held on
+      // its way to the provider.
+      await agent.failPostOnceForTest("Got");
+      await agent.holdPostForTest(ERROR_MESSENGER_RESPONSE);
+      // Its webhook waits for the notice: not awaited until it is let go.
+      let threadAReturned = false;
+      const threadA = send("a1", "hello", "fake:dm-a").then(() => {
+        threadAReturned = true;
+      });
+      try {
+        await vi.waitFor(
+          async () => expect(await agent.heldPostReachedForTest()).toBe(true),
+          { timeout: 10_000, interval: 20 }
+        );
+
+        // Thread B is answered twice meanwhile: its first message's handler
+        // lets the thread go without waiting for thread A's notice. A
+        // webhook that did wait would not return: bounded, so the gate
+        // below is still let go.
+        const bounded = (sent: Promise<void>) =>
+          Promise.race([
+            sent,
+            new Promise<never>((_resolve, reject) =>
+              setTimeout(
+                () => reject(new Error("thread B's webhook did not return")),
+                10_000
+              )
+            )
+          ]);
+        await bounded(send("b1", "one", "fake:dm-b"));
+        await bounded(send("b2", "two", "fake:dm-b"));
+        await vi.waitFor(
+          async () => expect(await posts()).toEqual(answeredTwice),
+          { timeout: 10_000, interval: 50 }
+        );
+        // Both replies went to thread B, and thread A's webhook still
+        // waits for its notice.
+        expect(await agent.getPostThreadsForTest()).toEqual([
+          "fake:dm-b",
+          "fake:dm-b"
+        ]);
+        expect(threadAReturned).toBe(false);
+      } finally {
+        await agent.releaseHeldPostForTest();
+      }
+      await threadA;
+      await vi.waitFor(
+        async () =>
+          expect(await posts()).toEqual([
+            ...answeredTwice,
+            ERROR_MESSENGER_RESPONSE
+          ]),
+        { timeout: 10_000, interval: 50 }
+      );
+      // The notice went to thread A.
+      expect(await agent.getPostThreadsForTest()).toEqual([
+        "fake:dm-b",
+        "fake:dm-b",
+        "fake:dm-a"
+      ]);
+    }, 40_000);
+  });
+
   describe("recovered replies reach the thread (#2106)", () => {
     async function sendAndSettle(name: string, expectedLast: string) {
       const agent = await getAgentByName(
