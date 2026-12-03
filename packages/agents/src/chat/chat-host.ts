@@ -2160,11 +2160,11 @@ export function chatTurnDefinition(
       live?: boolean;
     }>(FAILED_CHECKPOINT);
     const endedItself = lastFailure?.live === true;
-    if (!earlier && lastFailure && endedItself) {
-      // Seen: an attempt after this one that dies is an interruption.
-      step.checkpoint.set(FAILED_CHECKPOINT, { ...lastFailure, live: false });
-    }
-    if (earlier || (step.attempt > 1 && !endedItself)) {
+    // Every recovery of a turn asks the app first, whatever path its
+    // failure took: an attempt that failed before it streamed and ended
+    // itself to be tried again is one too (the model call threw a
+    // provider's rate limit), as is one that died before it streamed.
+    if (earlier || step.attempt > 1 || endedItself) {
       // Chunks an earlier attempt streamed and recovery discarded are not
       // part of the reply.
       const stored = earlier
