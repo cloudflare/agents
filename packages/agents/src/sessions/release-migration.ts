@@ -1,3 +1,4 @@
+import { storedAsFacet } from "../dynamic-agents/facet-flag";
 import type { ReleaseMigrationStep } from "../release-migration";
 import { SqlError } from "../sql-error";
 import { SessionsCore } from "./core";
@@ -13,10 +14,12 @@ import type { SqlParam } from "./io";
  * `seq` is made by the first read of a long session, as it is for any
  * object.
  *
- * An object with no session tables, or whose table is already rebuilt, is
- * left as it is.
+ * A sub-agent, an object with no session tables, and one whose table is
+ * already rebuilt are left as they are.
  */
-export const migrateReleaseSessions: ReleaseMigrationStep = ({ sql }) => {
+export const migrateReleaseSessions: ReleaseMigrationStep = ({ sql, kv }) => {
+  // A sub-agent is left to Sessions' own start, as before.
+  if (storedAsFacet(kv)) return;
   const exec = (query: string, params: SqlParam[]) => {
     try {
       return sql.exec(query, ...params);

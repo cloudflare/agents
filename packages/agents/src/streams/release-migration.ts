@@ -10,11 +10,11 @@ import { createStreamTables } from "./streams";
  * and keeps them in instance `instanceName`'s on this version: every
  * stream and block is copied into the instance's tables as it is, so a
  * reply that was streaming at the upgrade is read where this version reads
- * it. Then the release's tables go: dropped at a root, emptied in a
- * sub-agent, which never drops a table. The release's schema key for the
- * default tables goes with them.
+ * it. Then the release's tables are dropped, and its schema key for the
+ * default tables with them.
  *
- * Nothing is done when the release left no stream tables, or when the
+ * Nothing is done in a sub-agent, when the release left no stream tables,
+ * or when the
  * per-chunk table of a version older than the release is still there (its
  * streams are folded as they are read, through the default tables).
  *
@@ -26,6 +26,9 @@ export function moveReleaseStreams(instanceName: string): ReleaseMigrationStep {
   const streams = from.table("streams");
   const blocks = from.table("stream_blocks");
   return ({ sql, kv }) => {
+    // A sub-agent is left as the release left it: the host moves a
+    // stream over when a carried turn asks for it, as before.
+    if (storedAsFacet(kv)) return;
     if (!hasTable(sql, streams) || hasTable(sql, from.table("stream_chunks"))) {
       return;
     }
@@ -53,12 +56,8 @@ export function moveReleaseStreams(instanceName: string): ReleaseMigrationStep {
          FROM ${blocks}`
       );
     }
-    // A sub-agent never drops a table: it empties the release's.
-    const remove = storedAsFacet(kv)
-      ? (table: string) => sql.exec(`DELETE FROM ${table}`)
-      : (table: string) => sql.exec(`DROP TABLE ${table}`);
-    if (hasBlocks) remove(blocks);
-    remove(streams);
+    if (hasBlocks) sql.exec(`DROP TABLE ${blocks}`);
+    sql.exec(`DROP TABLE ${streams}`);
     kv.delete(from.key("streams_schema_version"));
   };
 }
