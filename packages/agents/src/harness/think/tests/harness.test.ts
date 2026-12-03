@@ -2949,6 +2949,36 @@ describe("ThinkHarness untrusted input", () => {
     expect(await stub.dangerousRuns()).toBe(0);
   });
 
+  it("says whose a waiting call is: a server tool's that waits for approval is not the client's, a client tool's is", async () => {
+    const server = fresh();
+    await server.prompt("approve");
+    const [parked] = await server.lastToolCalls();
+    expect(await server.isClientCall(parked?.toolCallId ?? "")).toBe(false);
+    // No such call waits.
+    expect(await server.isClientCall("no-such-call")).toBeUndefined();
+
+    const client = fresh();
+    const asked = await client.submitAsClient(
+      [{ id: "q1", role: "user", text: "formatted" }],
+      [{ name: "formatted" }]
+    );
+    await client.wait(asked.operationId);
+    expect(await client.isClientCall("formatted-1")).toBe(true);
+  });
+
+  it("forgets a session's settled operations without clearing its transcript", async () => {
+    const stub = fresh();
+    const done = await stub.submit("hello", { operationId: "kept" });
+    await stub.wait(done.operationId);
+    expect(await stub.statusOf("kept")).toMatchObject({ status: "done" });
+    await stub.forgetSettled();
+    expect(await stub.statusOf("kept")).toBeUndefined();
+    expect(await stub.messages()).toEqual([
+      "user: hello",
+      "assistant: echo: hello"
+    ]);
+  });
+
   it("does not let a client answer a server call whose id an earlier call of its own had", async () => {
     const stub = fresh();
     // The client's `formatted` takes a call under an id, and answers it.
