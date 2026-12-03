@@ -832,6 +832,33 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     this.ctx.storage.kv.put("fail-post", text);
   }
 
+  /** The next post of exactly `text` fails as a reset of the object does. */
+  resetOnPostForTest(text: string): void {
+    this.ctx.storage.kv.put("reset-post", text);
+  }
+
+  /** Whether the reset armed by `resetOnPostForTest` is still to come. */
+  resetOnPostArmedForTest(): boolean {
+    return this.ctx.storage.kv.get("reset-post") !== undefined;
+  }
+
+  /** Run the released reply runs that wait to be tried again, now. */
+  async retryReleasedRepliesForTest(): Promise<void> {
+    this.sql`
+      UPDATE cf_agents_task_runs_2 SET next_at = ${Date.now()}
+      WHERE definition = '__cf_internal_messenger_reply'
+    `;
+    await this.tasks.runDue("__cf_internal_messenger_reply");
+  }
+
+  /** The stages of the reply snapshots think@0.24.0 left that are still kept. */
+  async releasedReplyStagesForTest(): Promise<unknown[]> {
+    const kept = await this.ctx.storage.list<{ stage?: unknown }>({
+      prefix: "__cf_messenger_recovery:"
+    });
+    return [...kept.values()].map((snapshot) => snapshot.stage);
+  }
+
   /** Reset the object, as the platform does: the next call starts it. */
   restartForTest(): void {
     this.ctx.abort("restart for test");
@@ -1015,7 +1042,7 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
    * whether the key is gone afterwards.
    */
   async replayReleasedReplyForTest(
-    stage: "accepted" | "completed" = "accepted"
+    stage: "accepted" | "streaming" | "completed" = "accepted"
   ): Promise<boolean> {
     const nonce = crypto.randomUUID();
     const threadId = "fake:dm-released";
@@ -1056,11 +1083,18 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
         }
       }
     );
-    await this.tasks.run(
-      "__cf_internal_messenger_reply",
-      { nonce },
-      { runId: `msgr_${nonce}`, start: "now" }
-    );
+    // Only a test that armed a reset expects the run to be cut: it is
+    // tried again by Tasks, and the test reads what the cut left.
+    const cutExpected = this.ctx.storage.kv.get("reset-post") !== undefined;
+    await this.tasks
+      .run(
+        "__cf_internal_messenger_reply",
+        { nonce },
+        { runId: `msgr_${nonce}`, start: "now" }
+      )
+      .catch((error: unknown) => {
+        if (!cutExpected) throw error;
+      });
     return (await this.ctx.storage.get(key)) === undefined;
   }
 
@@ -1386,6 +1420,10 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
         if (this._failPostForTest === text(message)) {
           this._failPostForTest = null;
           throw new Error("simulated post failure");
+        }
+        if (this.ctx.storage.kv.get("reset-post") === text(message)) {
+          this.ctx.storage.kv.delete("reset-post");
+          throw new Error("Network connection lost.");
         }
         // Kept across a restart: rejected once.
         if (this.ctx.storage.kv.get("fail-post") === text(message)) {
