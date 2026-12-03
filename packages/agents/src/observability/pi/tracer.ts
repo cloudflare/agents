@@ -836,7 +836,9 @@ export class Tracer {
    * pi makes the ID with the conversation and keeps it, so every process
    * reads the same. It's read before each model request (`beforeRequest`),
    * as the carrier pi takes at admission can't wait on a read; the run's
-   * spans start after it, and the tasks it creates carry it.
+   * spans start after it, and the tasks it creates carry it. A deferred
+   * response polled by another process has no request: it's read before
+   * the response is recorded (`afterResponse`).
    */
   async resolveConversation(
     run: Run,
@@ -1401,6 +1403,10 @@ export class Tracer {
       this.endChat(
         chat,
         {
+          // Learned after the span started, by a resumed poll.
+          [ATTR.conversationId]: run
+            ? this.conversationOf(run) || undefined
+            : undefined,
           [ATTR.responseModel]: message.responseModel ?? message.model,
           [ATTR.responseId]: message.responseId,
           [ATTR.finishReasons]: JSON.stringify([
@@ -1574,11 +1580,18 @@ export class Tracer {
             if (!run || this.conversationOf(run) !== undefined) return record();
             return this.resolveConversation(run, api, context).then(record);
           },
-          afterResponse: (message, _api, context) =>
-            quietly("afterResponse", context, () => {
-              const phase = phaseOf(context);
-              if (phase) this.response(phase, message);
-            })
+          afterResponse: (message, api, context) => {
+            const record = () =>
+              quietly("afterResponse", context, () => {
+                const phase = phaseOf(context);
+                if (phase) this.response(phase, message);
+              });
+            // A deferred response's poll in a process that didn't make the
+            // request: no `beforeRequest` learned the run's conversation.
+            const run = phaseOf(context)?.run;
+            if (!run || this.conversationOf(run) !== undefined) return record();
+            return this.resolveConversation(run, api, context).then(record);
+          }
         }),
         hook(ToolTask, {
           beforeTool: (call, _api, context) =>

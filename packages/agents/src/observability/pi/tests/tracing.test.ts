@@ -12,6 +12,7 @@ import {
   type ToolRegistration
 } from "@earendil-works/pi-durable";
 import { MAX_QUEUED_RUNS } from "../tracer";
+import type { Models } from "@earendil-works/pi-ai/models";
 import { obj, str } from "@earendil-works/pi-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExportedSpan, PiTracingContent, TracingWarning } from "../index";
@@ -850,6 +851,56 @@ describe("a deferred response", () => {
     );
     expect(poll && tokens(poll)).toBeGreaterThan(0);
     expect(openRuns(a.tracing)).toBe(0);
+  });
+});
+
+describe("a deferred response another process polls", () => {
+  it("labels the poll's chat and the run with pi's session ID", async () => {
+    const storage = new LastingStorage();
+    let fetchDeferred!: Models["fetchDeferred"];
+    const first = await agent({
+      storage,
+      conversationId: undefined,
+      settings: { stream: { deferred: true } },
+      deferred: { pollAfterMs: 200 },
+      patchModels: (models) =>
+        (fetchDeferred = models.fetchDeferred.bind(models)),
+      responses: [fauxAssistantMessage(fauxText("The real answer."))]
+    });
+    const submission = await first.root.submit(
+      { type: "input", content: "Answer when you can." },
+      context
+    );
+    // The request is answered with a handle, and the run sleeps until its poll.
+    for (let i = 0; i < 100 && (await first.spans()).length === 0; i++)
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    const before = await first.spans();
+    await first.close();
+
+    // A fresh process: its provider answers the first one's handle.
+    const second = await agent({
+      storage,
+      conversationId: undefined,
+      settings: { stream: { deferred: true } },
+      patchModels: (models) => (models.fetchDeferred = fetchDeferred),
+      responses: []
+    });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    second.harness.resume();
+    const settled = await second.harness.submission(submission.id, context);
+    expect(await settled?.wait(context)).toMatchObject({ status: "done" });
+    await second.harness.waitForIdle(context);
+    const after = await second.spans();
+
+    const id = await sessionIdOf(second.root);
+    expect(
+      one(before, "chat faux-1").attributes["gen_ai.conversation.id"]
+    ).toBe(id);
+    const run = one(after, "invoke_agent test-agent");
+    expect(run.attributes["gen_ai.conversation.id"]).toBe(id);
+    expect(one(after, "chat faux-1").attributes["gen_ai.conversation.id"]).toBe(
+      id
+    );
   });
 });
 
