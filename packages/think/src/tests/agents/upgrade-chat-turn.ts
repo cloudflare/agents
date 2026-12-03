@@ -830,6 +830,67 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     return this.ctx.storage.kv.get("test:during") ?? null;
   }
 
+  /**
+   * Two cut turns due at one start: a reply of this version's own that a
+   * rollback cut part way, and after it a turn the release began during
+   * the rollback and was streaming when the roll-forward came.
+   */
+  async leaveOwnCutTurnThenReleasedTurnForTest(
+    streamed: string
+  ): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    kv.put("test:hang-model", true);
+    await this.submitMessages(
+      [
+        {
+          id: "u-own",
+          role: "user",
+          parts: [{ type: "text", text: "asked of this version" }]
+        } as UIMessage
+      ],
+      { submissionId: "s-own" }
+    );
+    while (kv.get("test:hang-started") !== true) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    kv.delete("test:hang-model");
+    // The release ran: its schema version key is back.
+    kv.put("cf_agents:schema_version", 14);
+    await this.leaveReleasedStreamingTurnForTest("task", streamed);
+  }
+
+  /**
+   * A reply of this version's own, cut part way, after whose question the
+   * APP stored a message of its own (a note, as a tool or a hook may); the
+   * release's key is back, as after a rollback in which nobody wrote.
+   */
+  async leaveOwnCutTurnWithAnAppMessageForTest(): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    kv.put("test:hang-model", true);
+    await this.submitMessages(
+      [
+        {
+          id: "u-own",
+          role: "user",
+          parts: [{ type: "text", text: "asked of this version" }]
+        } as UIMessage
+      ],
+      { submissionId: "s-own" }
+    );
+    while (kv.get("test:hang-started") !== true) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    kv.delete("test:hang-model");
+    await this.session.appendMessage({
+      id: "a-note",
+      role: "assistant",
+      parts: [{ type: "text", text: "a note the app stored" }]
+    } as never);
+    kv.put("cf_agents:schema_version", 14);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the rollback and the roll-forward");
+  }
+
   /** The ids of the jobs in the job table. */
   async jobIdsForTest(): Promise<string[]> {
     return this.ctx.storage.sql

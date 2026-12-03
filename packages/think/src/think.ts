@@ -1503,6 +1503,8 @@ export class Think<
       }),
       repliesSentWith: (operationId) => this.#repliesSent.get(operationId),
       hydrationByteBudget: () => this.hydrationByteBudget,
+      // Read when a cut turn is recovered, after a rollback.
+      releaseRanSince: () => this._releaseRanSince,
       // As in 0.24: a browser's new user message is stored with its
       // channel, which only the server sets.
       questionMetadata: (operationId) =>

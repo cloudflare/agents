@@ -3629,6 +3629,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         ...(this.#options.hydrationByteBudget && {
           hydrationByteBudget: this.#options.hydrationByteBudget()
         }),
+        ...(this.#options.releaseRanSince && {
+          releaseRanSince: this.#options.releaseRanSince
+        }),
         recovery: {
           ...recovery?.chatRecovery,
           // Recoveries without progress, as the turn definition counts

@@ -722,6 +722,12 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
    */
   readonly hydrationByteBudget?: () => number;
   /**
+   * @internal Whether an earlier release of the host ran on this object
+   * since this version last did: handed to the chat turn, which reads it
+   * when it recovers a cut turn.
+   */
+  readonly releaseRanSince?: () => boolean;
+  /**
    * @internal What the host says of a tool call that is asked for approval:
    * kept on the stored call (`approval.descriptor`) and sent with the
    * approval request (`approvalDescriptor`), for an approval UI to show.

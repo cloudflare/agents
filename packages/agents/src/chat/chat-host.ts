@@ -268,6 +268,13 @@ export interface ChatOptions {
    * continue it, for a host that released its own words for that end.
    */
   readonly notContinuedMessage?: string;
+  /**
+   * @internal Whether an earlier release of the host ran on this object
+   * since this version last did (a rollback, then this start). Read when a
+   * cut turn is recovered: after a rollback the conversation may have gone
+   * on, on that release, past the turn's question.
+   */
+  readonly releaseRanSince?: () => boolean;
 }
 
 /** Whether any tab is connected to the host. */
@@ -2301,6 +2308,51 @@ export function chatTurnDefinition(
             step.checkpoint.get<number>(DISCARDED_CHECKPOINT) ?? 0
           )
         : [];
+      // After a rollback the conversation may have gone on past this
+      // turn's question: the earlier release, which does not know the
+      // turn, stored the user's next question under the same one. The turn
+      // is then not taken up again: its reply would start a branch beside
+      // that exchange and take it out of the transcript. It ends as
+      // interrupted and not continued, before anything of it is stored;
+      // the later exchange stands. Looked for only when that release ran
+      // since: what an app itself stores during its turn is not a later
+      // question.
+      if (
+        host.options?.releaseRanSince?.() === true &&
+        run.trigger === "submit-message" &&
+        run.questionId !== undefined
+      ) {
+        const reply = (
+          stored.find((chunk) => chunk.type === "start") as
+            | { messageId?: string }
+            | undefined
+        )?.messageId;
+        const path = (await session.getHistory()) as unknown as UIMessage[];
+        const asked = path.findIndex(
+          (message) => message.id === run.questionId
+        );
+        if (
+          asked >= 0 &&
+          path.slice(asked + 1).some((message) => message.role === "user") &&
+          !path.some((message) => message.id === reply)
+        ) {
+          const writer = await deps.streams.open(streamId, { tag: requestId });
+          writer.error("interrupted");
+          publish("chat:recovery:skipped", {
+            incidentId: requestId,
+            requestId,
+            reason: "moved_on"
+          });
+          return report({
+            requestId,
+            status: "error",
+            error:
+              host.options?.notContinuedMessage ??
+              "The turn was interrupted and not continued.",
+            gaveUp: true
+          });
+        }
+      }
       const streamedCount =
         (step.checkpoint.get<number>(DISCARDED_CHECKPOINT) ?? 0) +
         stored.length;
