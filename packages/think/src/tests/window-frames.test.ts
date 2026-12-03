@@ -174,6 +174,9 @@ describe("a windowed agent's tabs are sent its window, not the whole chat", () =
       // A tab that comes back and asks after that request, which ended
       // while it was away: the list it is sent with the recorded end is the
       // window too, never the whole chat.
+      // Messages appended with no turn: the view holds them with its
+      // window until its next re-window, so it is larger than a fresh one.
+      await agent.appendThroughSessionForTest(3);
       const back = await tab(room, sub);
       back.send({
         type: "cf_agent_stream_resume_request",
@@ -193,9 +196,18 @@ describe("a windowed agent's tabs are sent its window, not the whole chat", () =
           frame.done === true
       );
       back.ws.close();
+      // Two lists: the connect's, and the stored messages sent with the
+      // recorded end.
+      expect(lists(back.frames)).toHaveLength(2);
+      // The replay's list is the agent's view as it stands: what the tab
+      // was sent at connect, not a shorter window read again.
+      expect(lists(back.frames)[1]).toEqual(lists(back.frames)[0]);
+      expect(lists(back.frames)[1]).toEqual(
+        await agent.getCachedMessageIdsForTest()
+      );
       for (const ids of lists(back.frames)) {
         expect(ids).not.toContain("seed-0");
-        expect(ids.length).toBeLessThanOrEqual(window.length + 2);
+        expect(ids.length).toBeLessThanOrEqual(window.length + 5);
       }
 
       const sent = lists(client.frames);
