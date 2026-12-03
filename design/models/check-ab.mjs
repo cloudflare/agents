@@ -49,6 +49,14 @@ const models = {
       "stop-during-retry-late-ack": { "ReplyEnd.cfg": 0 }
     }
   },
+  ChildEvents: {
+    rules: ["EveryStoredChunkShownOnce"],
+    real: [{ cfg: "ChildEvents.cfg", breaks: [] }],
+    variants: { GNumberByPlace: "EveryStoredChunkShownOnce" },
+    base: "ChildEvents.cfg",
+    // recorders/ChildEvents.recorder.test.ts
+    traces: { "progress-before-text": { "ChildEvents.cfg": 0 } }
+  },
   RecoveryIncident: {
     rules: [
       "DetectedFirstAndOnce",
