@@ -725,7 +725,7 @@ describe("Think upgraded over the submissions a release kept", () => {
     ]);
   }, 40_000);
 
-  it("a start that carries again removes the item the release queued for a submission it already carried, and answers it no second time", async () => {
+  it("a start that carries again removes what the release left to run the submissions it already carried (its queue item, its turn), and answers none a second time", async () => {
     const name = `again-queued-${crypto.randomUUID()}`;
     const agent = async () =>
       (await getAgentByName(
@@ -739,6 +739,7 @@ describe("Think upgraded over the submissions a release kept", () => {
         transcriptForTest(): Promise<string[]>;
         submitAndWaitForTest(text: string): Promise<string>;
         queuedItemLeftForTest(): Promise<boolean>;
+        releasedTurnLeftForTest(): Promise<boolean>;
       };
     await (
       await agent()
@@ -757,7 +758,8 @@ describe("Think upgraded over the submissions a release kept", () => {
       "completed"
     );
     const before = await (await agent()).transcriptForTest();
-    // The rows and the release's queue item again, and another start.
+    // The rows, the release's queue item and its turn again, and another
+    // start.
     await (
       await agent()
     )
@@ -768,6 +770,7 @@ describe("Think upgraded over the submissions a release kept", () => {
       "completed"
     );
     expect(await (await agent()).queuedItemLeftForTest()).toBe(false);
+    expect(await (await agent()).releasedTurnLeftForTest()).toBe(false);
     const after = await (await agent()).transcriptForTest();
     expect(after.slice(0, before.length)).toEqual(before);
     expect(after).toHaveLength(before.length + 2);

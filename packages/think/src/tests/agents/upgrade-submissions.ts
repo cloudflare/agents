@@ -203,7 +203,8 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     // `again`: the rows only, as a start leaves them when it is cut off
     // after it carried them and before it deleted them.
     // `again-queued`: with the item the release queued to run the pending
-    // one still there too (the start was cut off before it removed it).
+    // one and the turn it was running the other in still there too (the
+    // start was cut off before it removed them).
     const again = as === "again" || as === "again-queued";
     if (!again) {
       await this.session.appendMessage(user("u-s-done", "an old question"));
@@ -399,7 +400,9 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       as === "task-retried" ||
       as === "task-finished" ||
       as === "no-queue-item" ||
-      as === "settled-oversized"
+      as === "settled-oversized" ||
+      // The running one's turn is still there too.
+      as === "again-queued"
     ) {
       // What the turn stashed, under its run's id, as the release kept it.
       if (stash !== null) {
@@ -575,6 +578,11 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     return this.ctx.storage.sql
       .exec("SELECT submission_id FROM cf_think_submissions")
       .toArray().length;
+  }
+
+  /** Whether the turn the release was running a submission in is there. */
+  releasedTurnLeftForTest(): boolean {
+    return this.tasks.peek("chat_running") !== undefined;
   }
 
   async queuedItemLeftForTest(): Promise<boolean> {
