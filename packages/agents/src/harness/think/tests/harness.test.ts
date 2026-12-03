@@ -3219,6 +3219,60 @@ describe("ThinkHarness: tracing", () => {
   });
 });
 
+describe("ThinkHarness: a stored system message", () => {
+  it("answers after a reset that leaves a handoff note, and sends the note with the instructions", async () => {
+    const stub = fresh();
+    expect(await stub.prompt("hello")).toMatchObject({ status: "done" });
+    await stub.resetWithHandoff("handoff note");
+    expect((await stub.messages())[0]).toBe("system: handoff note");
+    // The session still answers: the note is not sent as a message, which
+    // the AI SDK refuses, but with the instructions.
+    expect(await stub.prompt("again")).toMatchObject({ status: "done" });
+    const sent = await stub.lastPromptText();
+    expect(sent).toContain("handoff note");
+    expect(
+      sent.split("|").filter((part) => part.startsWith("system:"))
+    ).toHaveLength(1);
+    expect(await stub.prompt("and again")).toMatchObject({ status: "done" });
+  });
+
+  it("continues a session that holds only a handoff note", async () => {
+    const stub = fresh();
+    expect(await stub.prompt("hello")).toMatchObject({ status: "done" });
+    await stub.resetWithHandoff("handoff note");
+    // Nothing but the note is stored: the model is still sent a message.
+    const receipt = await stub.continueLast();
+    expect(await stub.wait(receipt.operationId)).toMatchObject({
+      status: "done"
+    });
+    expect(await stub.lastPromptText()).toContain("handoff note");
+  });
+
+  it("keeps the opening message when that continuation runs a tool", async () => {
+    const stub = fresh();
+    expect(await stub.prompt("hello")).toMatchObject({ status: "done" });
+    await stub.resetWithHandoff("handoff note");
+    const receipt = await stub.continueCallingTool();
+    expect(await stub.wait(receipt.operationId)).toMatchObject({
+      status: "done"
+    });
+    // The request after the tool ran: the note, then a user message ahead
+    // of the reply's own steps.
+    const afterTool = (await stub.promptTexts()).at(-1) ?? "";
+    expect(afterTool).toContain("handoff note");
+    expect(afterTool).toMatch(/\|user:[^|]*\|assistant:[^|]*\|tool:/);
+  });
+
+  it("answers when a stored system message is empty", async () => {
+    const stub = fresh();
+    expect(await stub.prompt("hello")).toMatchObject({ status: "done" });
+    await stub.appendSystemMessage("");
+    expect((await stub.messages()).at(-1)).toBe("system: ");
+    // It adds nothing to the instructions, and is not sent as a message.
+    expect(await stub.prompt("again")).toMatchObject({ status: "done" });
+  });
+});
+
 describe("ThinkHarness: continuing the last reply", () => {
   it("calls the model again when the reply had ended in its answer", async () => {
     const stub = fresh();

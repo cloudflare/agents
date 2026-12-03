@@ -26,3 +26,4 @@ Think.
 - `beforeToolCall` is given the step's index as `stepNumber`; it was `undefined`.
 - The upgrade path for the workflow-notification table that 0.20.0 had already retired is removed, as 0.24.0 planned. An agent last started before 0.20.0 must start once on a release from 0.20.0 to 0.24.0 before this one, or its undelivered workflow notifications are not sent.
 - A recovered turn's trace spans say `continuation: true` and carry the request id the client sent.
+- A chat that holds a stored system message answers again: the message is sent to the model with the agent's instructions (`saveMessages` with a system message on Think, `session.reset(handoff)` on `ThinkHarness`). A browser request that carries a system message is refused.

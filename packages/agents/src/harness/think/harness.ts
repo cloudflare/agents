@@ -4695,6 +4695,35 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     ) {
       messages.push({ role: "user", content: CONTINUE_CHECKPOINT_PROMPT });
     }
+    // The AI SDK takes system text as instructions and refuses it among
+    // the messages. A stored system message (the note `reset(handoff)`
+    // leaves, one an app appended) is sent with the instructions, after the
+    // session's own, so it never leaves the session unable to answer.
+    const notes = messages.flatMap((message) =>
+      message.role === "system" && message.content.length > 0
+        ? [message.content]
+        : []
+    );
+    // Every system message leaves the messages, an empty one too (it adds
+    // nothing to the instructions, and the SDK would refuse it as well).
+    const kept = messages.some((message) => message.role === "system")
+      ? messages.filter((message) => message.role !== "system")
+      : messages;
+    // A transcript that held no user message beside them (a handoff note
+    // alone, continued) still opens with a message to answer, the one a
+    // continued reply gets: in the first request and in each one after a
+    // tool ran, which holds only the reply's own steps.
+    const sent: ModelMessage[] =
+      kept.length < messages.length &&
+      !kept.some((message) => message.role === "user")
+        ? [{ role: "user", content: CONTINUE_CHECKPOINT_PROMPT }, ...kept]
+        : kept;
+    const instructions =
+      notes.length === 0
+        ? effectiveSystem
+        : [effectiveSystem, ...notes]
+            .filter((text) => text !== undefined && text.length > 0)
+            .join("\n\n");
     let modelError: unknown;
     // Traced natively: the model call and each tool run are spans. What
     // `beforeTurn` set for telemetry wins over the harness's own naming.
@@ -4753,9 +4782,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         ...config.callSettings,
         ...telemetry,
         model,
-        messages,
+        messages: sent,
         tools: offered,
-        ...(effectiveSystem !== undefined && { system: effectiveSystem }),
+        ...(instructions !== undefined &&
+          instructions.length > 0 && { system: instructions }),
         // The request settings the call is made with, as it is made.
         ...(config.maxOutputTokens !== undefined && {
           maxOutputTokens: config.maxOutputTokens
@@ -4771,8 +4801,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         ...config.callSettings,
         ...telemetry,
         model: trace.model(model),
-        ...(effectiveSystem !== undefined && { system: effectiveSystem }),
-        messages,
+        ...(instructions !== undefined &&
+          instructions.length > 0 && { system: instructions }),
+        messages: sent,
         tools: offered,
         ...(config.toolChoice !== undefined && {
           toolChoice: config.toolChoice

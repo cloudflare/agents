@@ -1036,6 +1036,14 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       parts = callReply([{ name: "multiply", input: { value: 4 } }]);
     } else if (last?.role === "assistant") {
       parts = textReply("continued");
+    } else if (
+      last?.role === "user" &&
+      this.ctx.storage.kv.get<boolean>(CONTINUE_CALLS_KEY)
+    ) {
+      // The same for a continuation that is sent a user message (a session
+      // holding only a handoff note).
+      this.ctx.storage.kv.delete(CONTINUE_CALLS_KEY);
+      parts = callReply([{ name: "multiply", input: { value: 4 } }]);
     } else {
       const text = contentText(last?.content);
       const multiply = /^multiply (\d+)$/.exec(text);
@@ -1846,6 +1854,20 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
 
   reset(session?: string): Promise<void> {
     return this.harness.session(session).reset();
+  }
+
+  /** Store a system message with `text` at the end of the default session. */
+  async appendSystemMessage(text: string): Promise<void> {
+    await this.#handles.get("")?.appendMessage({
+      id: crypto.randomUUID(),
+      role: "system",
+      parts: [{ type: "text", text }]
+    } as never);
+  }
+
+  /** Reset the default session, leaving `handoff` as its system note. */
+  resetWithHandoff(handoff: string): Promise<void> {
+    return this.harness.session().reset(handoff);
   }
 
   regenerate(session?: string): Promise<ThinkReceipt> {
