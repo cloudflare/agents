@@ -3770,8 +3770,10 @@ describe("chat functions over a minimal host", () => {
     await runInDurableObject(
       env.ChatTurnHostObject.getByName(name),
       async (instance: ChatTurnHostObject) => {
-        expect(JSON.stringify(await stored(instance))).toContain(
-          "approval-requested"
+        await vi.waitFor(async () =>
+          expect(JSON.stringify(await stored(instance))).toContain(
+            "approval-requested"
+          )
         );
         // What an isolate that held a denial for the turn, and was reset
         // while the turn's end was reported, leaves behind.
@@ -3841,7 +3843,17 @@ describe("chat functions over a minimal host", () => {
     await runInDurableObject(
       env.ChatTurnHostObject.getByName(name),
       async (instance: ChatTurnHostObject) => {
-        expect(JSON.stringify(await stored(instance))).toContain("c1");
+        // The recovery's attempt may still be storing the reply when the
+        // alarm returns.
+        await vi.waitFor(async () =>
+          expect(JSON.stringify(await stored(instance))).toContain("c1")
+        );
+        // And its turn has ended: the run is settled, or gone.
+        await vi.waitFor(() =>
+          expect(instance.tasks.peek(requestId)?.status ?? "gone").not.toMatch(
+            /^(pending|running)$/
+          )
+        );
         storeHeldAnswer(
           instance.deps.kv,
           {
