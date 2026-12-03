@@ -998,12 +998,13 @@ You can roll back to the previous release (`agents` 0.34, `@cloudflare/ai-chat` 
 - **Nothing the previous release wrote is lost or offered twice.** An approval it asked for, a submission it accepted, a sub-agent's run it started, and a keyed action or a schedule it recorded: when this release answers, finishes or runs one of them, it is settled for the previous release too. No approval is offered twice and no approved tool runs twice.
 - **What only this release knows waits for it.** A durable pause or a submission made on this release is not seen by the previous one and is there again after the roll-forward. A turn that was running at the moment of the rollback is not continued or ended by the previous release, and a returning tab is told there is nothing to resume; after the roll-forward a reply that was streaming or waiting to retry is answered once, and at the root a turn that was running an agent tool (a sub-agent) ends with an error.
 
-Four limits:
+Five limits:
 
 - This release rebuilds the table that holds compactions; the previous release works with it.
 - On an agent that was created on this release, a keyed action that ran can run again if its key reaches the previous release after a rollback.
 - After a rollback, a sub-agent's scheduled tasks (`getScheduledTasks()`) resume on the previous release the next time that sub-agent is used; until then an idle sub-agent's tasks do not fire there. The root's own tasks carry on, nothing is lost and nothing runs twice, and after the roll-forward they carry on without a call.
 - After a rollback and roll-forward, a reply that was being written in an agent nobody then calls is finished the next time that agent is used (its scheduled tasks resume by themselves within a minute or two); on an ordinary upgrade it is finished right after the deploy.
+- A schedule that a sub-agent made on this release does not run on the previous release. After the roll-forward it runs once, the next time that sub-agent is used: a one-off that fell due runs once, and a recurring one runs once for the times it missed and then on time. A root agent's schedules run on the previous release as usual.
 
 An agent that upgraded reads 36 more rows at each start than an agent created on this release, until a later release removes the previous release's tables; its first start after the upgrade carries the old rows over once.
 
