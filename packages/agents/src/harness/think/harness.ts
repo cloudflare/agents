@@ -1874,6 +1874,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
+   * Where the turns carried behind other work stood when they were carried
+   * (the message their exchange ended at), in this isolate.
+   */
+  readonly #carriedLeaves = new Set<string>();
+
+  /**
+   * @internal Messages an earlier release of the host stored for work the
+   * host carried from it (a submission's questions, whatever its end): a
+   * turn of this host's own that was cut before them is not taken up past
+   * them. For this isolate.
+   */
+  noteCarriedMessages(ids: readonly string[]): void {
+    for (const id of ids) this.#carriedLeaves.add(id);
+  }
+
+  /**
    * @internal Write a chat turn its host was running under older code as
    * this harness's operation, cut off: its next attempt answers the latest
    * question again, or continues a reply stored after it, and asks
@@ -1918,6 +1934,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const carriedAt = busy
       ? ((await this.#handle(session).getLatestLeaf())?.id ?? "")
       : undefined;
+    // Its exchange is the conversation's latest: a turn of this host's own
+    // that was cut before it is not taken up past it (in this isolate).
+    if (carriedAt) this.#carriedLeaves.add(carriedAt);
     const stored: OperationRunInput = {
       input: { kind: "continue" },
       source: "server",
@@ -3671,6 +3690,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // and sends its tabs that, not the whole chat.
         ...(this.#options.hydrationByteBudget && {
           hydrationByteBudget: this.#options.hydrationByteBudget()
+        }),
+        // Where the turns carried from an earlier release stood: a cut
+        // turn of this version's own is not taken up past one of them.
+        ...(this.#options.releaseRanSince && {
+          afterRollback: {
+            ranSince: this.#options.releaseRanSince,
+            carried: (id: string) => this.#carriedLeaves.has(id)
+          }
         }),
         recovery: {
           ...recovery?.chatRecovery,

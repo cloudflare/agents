@@ -488,6 +488,169 @@ describe("Think rolled forward over a submission it holds open that the release 
     30_000
   );
 
+  it("goes on with the exchange the release left, not with a turn of its own that the rollback cut before it", async () => {
+    // Two cut turns are due at the roll-forward: this version's own (cut
+    // by the rollback, nothing of its reply stored) and, after it, one the
+    // release began during the rollback. The release stored its question
+    // under the same one. The latest exchange goes on; this version's own
+    // turn is not taken up again, which would put its reply beside the
+    // release's exchange and take that out of the transcript.
+    const name = `two-cut-turns-${crypto.randomUUID()}`;
+    const reachIt = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeChatTurnAgent,
+        name
+      )) as unknown as {
+        leaveOwnCutTurnThenReleasedTurnForTest(streamed: string): Promise<void>;
+        recoveriesForTest(): Promise<unknown[]>;
+        transcriptForTest(): Promise<string[]>;
+        statusesForTest(): Promise<string[]>;
+        inspectForTest(id: string): Promise<{ status: string } | null>;
+        askAndWaitForTest(text: string): Promise<string>;
+      };
+    await (
+      await reachIt()
+    )
+      .leaveOwnCutTurnThenReleasedTurnForTest("the release said; ")
+      .catch(() => {});
+    // The barrier: a question sent after both have had their turn.
+    expect(await (await reachIt()).askAndWaitForTest("and after")).toBe(
+      "completed"
+    );
+    // The app was asked about the release's turn only.
+    expect(await (await reachIt()).recoveriesForTest()).toEqual([
+      {
+        partialText: "the release said; ",
+        recoveryData: { note: "stashed before the upgrade" }
+      }
+    ]);
+    // One conversation: this version's question stays unanswered, as the
+    // user last saw it on the release, and the release's reply goes on.
+    expect((await (await reachIt()).transcriptForTest()).slice(0, 3)).toEqual([
+      "user: asked of this version",
+      "user: asked before the upgrade",
+      "assistant: the release said; answered after the upgrade"
+    ]);
+    // Its own turn ended, once, as not continued.
+    expect(await (await reachIt()).inspectForTest("s-own")).toMatchObject({
+      status: "error"
+    });
+    expect(
+      (await (await reachIt()).statusesForTest()).filter((seen) =>
+        ["s-own:error", "s-own:completed", "s-own:aborted"].includes(seen)
+      )
+    ).toEqual(["s-own:error"]);
+  }, 40_000);
+
+  it.each([0, 120])(
+    "keeps an exchange the release finished during the rollback, and does not take up the turn the rollback cut before it (%i notes stored after it)",
+    async (notes) => {
+      const name = `own-cut-answered-${crypto.randomUUID()}`;
+      const reachIt = async () =>
+        (await getAgentByName(
+          env.ThinkUpgradeChatTurnAgent,
+          name
+        )) as unknown as {
+          leaveOwnCutTurnThenAnAnsweredExchangeForTest(
+            notes: number
+          ): Promise<void>;
+          recoveriesForTest(): Promise<unknown[]>;
+          transcriptForTest(): Promise<string[]>;
+          inspectForTest(id: string): Promise<{ status: string } | null>;
+          askAndWaitForTest(text: string): Promise<string>;
+        };
+      await (
+        await reachIt()
+      )
+        .leaveOwnCutTurnThenAnAnsweredExchangeForTest(notes)
+        .catch(() => {});
+      // The barrier: a question sent after the start has dealt with the turn.
+      expect(await (await reachIt()).askAndWaitForTest("and after")).toBe(
+        "completed"
+      );
+      expect(await (await reachIt()).inspectForTest("s-own")).toMatchObject({
+        status: "error"
+      });
+      expect(await (await reachIt()).recoveriesForTest()).toEqual([]);
+      // What the user asked and saw on the release is still the transcript.
+      expect((await (await reachIt()).transcriptForTest()).slice(0, 3)).toEqual(
+        [
+          "user: asked of this version",
+          "user: asked on the release",
+          "assistant: answered on the release"
+        ]
+      );
+      // And every note stored after it is still there.
+      expect(
+        (await (await reachIt()).transcriptForTest()).filter((line) =>
+          line.startsWith("system: note ")
+        )
+      ).toHaveLength(notes);
+    },
+    40_000
+  );
+
+  it("keeps a question the release stored for a submission it then stopped, and does not take up the turn cut before it", async () => {
+    const name = `own-cut-stopped-${crypto.randomUUID()}`;
+    const reachIt = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeChatTurnAgent,
+        name
+      )) as unknown as {
+        leaveOwnCutTurnThenAStoppedSubmissionForTest(): Promise<void>;
+        recoveriesForTest(): Promise<unknown[]>;
+        transcriptForTest(): Promise<string[]>;
+        inspectForTest(id: string): Promise<{ status: string } | null>;
+        askAndWaitForTest(text: string): Promise<string>;
+      };
+    await (
+      await reachIt()
+    )
+      .leaveOwnCutTurnThenAStoppedSubmissionForTest()
+      .catch(() => {});
+    expect(await (await reachIt()).askAndWaitForTest("and after")).toBe(
+      "completed"
+    );
+    expect(await (await reachIt()).inspectForTest("s-own")).toMatchObject({
+      status: "error"
+    });
+    expect(await (await reachIt()).recoveriesForTest()).toEqual([]);
+    // The newer question is still in the conversation, after the older.
+    expect((await (await reachIt()).transcriptForTest()).slice(0, 2)).toEqual([
+      "user: asked of this version",
+      "user: asked on the release, then stopped"
+    ]);
+  }, 40_000);
+
+  it("still recovers its own cut turn after a rollback when only the app stored a message after its question", async () => {
+    // What moves the conversation on is the user's next question. A
+    // message the app itself stored during the turn does not.
+    const name = `own-cut-app-note-${crypto.randomUUID()}`;
+    const reachIt = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeChatTurnAgent,
+        name
+      )) as unknown as {
+        leaveOwnCutTurnWithAnAppMessageForTest(): Promise<void>;
+        recoveriesForTest(): Promise<unknown[]>;
+        inspectForTest(id: string): Promise<{ status: string } | null>;
+      };
+    await (
+      await reachIt()
+    )
+      .leaveOwnCutTurnWithAnAppMessageForTest()
+      .catch(() => {});
+    await vi.waitFor(
+      async () => {
+        expect(await (await reachIt()).inspectForTest("s-own")).toMatchObject({
+          status: "completed"
+        });
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    expect(await (await reachIt()).recoveriesForTest()).toHaveLength(1);
+  }, 30_000);
+
   it("says in the release's row that it holds a submission the release was streaming, as soon as it has carried it", async () => {
     // The carry takes the release's stream and turn over at the start,
     // before the submission is attempted (here it waits behind another
