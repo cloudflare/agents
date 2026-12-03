@@ -954,7 +954,7 @@ export class Agent<
     ]) {
       step(storage);
     }
-    await this.tasks.armWakes();
+    // PROBE r2 (not for merge): no wakes armed after the late steps.
   }
 
   /**
@@ -1558,7 +1558,6 @@ export class Agent<
               "startup",
               {},
               async () => {
-                await this._migrateReleaseStorageLate();
                 await this._recoverFibers();
                 // The release's rows are read only when it ran since the
                 // last carry (the first start after an upgrade, and after
@@ -2474,8 +2473,12 @@ export class Agent<
     // table list. Only a release from before the record has these tables.
     // The release's fiber rows became runs in the migration's step; what
     // is left for here is a root's wakes for its facets' fibers.
-    const importFibers = () =>
-      carryReleasedFacetWakes(this.ctx.storage, this.lifecycle);
+    // PROBE r2 (not for merge): a sub-agent's late steps run HERE, inside
+    // the host schema's step, where split (d) ran the fibers import.
+    const importFibers = async () => {
+      await this._migrateReleaseStorageLate();
+      await carryReleasedFacetWakes(this.ctx.storage, this.lifecycle);
+    };
     await this.lifecycle.hostSchema.migrate({
       version: FIBERS_IMPORTED_SCHEMA_VERSION,
       legacyKey: SCHEMA_VERSION_KEY,
