@@ -507,7 +507,14 @@ describe("Tasks dropInput", () => {
         // with a large input takes its id and runs to its end: it is
         // `completed`, as the first one was. Its own report waits for the
         // one under way for that id.
+        const created = instance.tasks.peek("same")?.createdAt ?? 0;
         instance.tasks.deleteRun("same");
+        // A run is told from another of its id by when it was created, to
+        // the millisecond (as a waiter tells them): the new one is made
+        // once the clock has moved on. The time is the subject here.
+        while (Date.now() <= created) {
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
         await run("b");
         const replaced = {
           status: "completed",
