@@ -50,6 +50,7 @@ const GATE_PROGRESS_KEY = "test:gate-progress";
 const MULTIPLY_RUNS_KEY = "test:multiply:runs";
 const STEP_FINISHES_KEY = "test:step-finishes";
 const WATCH_FINISH_KEY = "test:watch-finish";
+const IGNORES_STOP_KEY = "test:ignores-stop";
 const MODEL_BY_ID_KEY = "test:model-by-id";
 const MODEL_BY_ID_STATE_KEY = "test:model-by-id:state";
 const METADATA_FINISH_KEY = "test:metadata-finish";
@@ -1373,6 +1374,21 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             });
           }
         });
+      } else if (text === "ignore the stop") {
+        // A provider that takes no notice of its abort signal: the reply
+        // has begun and never ends by itself.
+        const kv = this.ctx.storage.kv;
+        return new ReadableStream<StreamPart>({
+          start(controller) {
+            controller.enqueue({ type: "stream-start", warnings: [] });
+            controller.enqueue({ type: "text-start", id: "t" });
+            controller.enqueue({ type: "text-delta", id: "t", delta: "part" });
+            kv.put(IGNORES_STOP_KEY, "started");
+          },
+          cancel() {
+            kv.put(IGNORES_STOP_KEY, "cancelled");
+          }
+        });
       } else if (text === "fail late") {
         // The provider's stream breaks after it gave some of the reply.
         let sent = 0;
@@ -2661,6 +2677,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   /** Make `afterToolCall` throw for `toolName`. */
   throwAfterToolCall(toolName: string): void {
     this.ctx.storage.kv.put(THROW_AFTER_KEY, toolName);
+  }
+
+  /** Where the model that ignores its stop is: started, or cancelled. */
+  ignoresStopState(): string | null {
+    return this.ctx.storage.kv.get(IGNORES_STOP_KEY) ?? null;
   }
 
   /** The next calls name their model by an id. */
