@@ -268,9 +268,14 @@ export class ThinkChat extends LifecycleCapability {
       !streaming ||
       this.#harness.chatClientView(this.#session, []).queuedMessageIds
     ) {
+      const messages = await this.#messages();
       send(connection, {
         type: CHAT_MESSAGE_TYPES.CHAT_MESSAGES,
-        ...this.#harness.chatClientView(this.#session, await this.#messages()),
+        // No operation open: none waits, so no message is queued and the
+        // waiting ones are not read.
+        ...(open?.length === 0
+          ? { messages }
+          : this.#harness.chatClientView(this.#session, messages)),
         connect: true
       });
     }
