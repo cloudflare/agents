@@ -1082,6 +1082,10 @@ export class DynamicAgentsInternal extends LifecycleCapability {
   /** Facet-side iteration over virtual connections, optionally by tag. */
   *getVirtualConnections(tag?: string): Iterable<Connection> {
     for (const stored of this.#virtualConnections.values()) {
+      // A socket whose connect is being handled is not a recipient yet
+      // (this sub-agent may know it from the root's list): what counts the
+      // sockets a frame went to must not count it.
+      if (this.#connecting.has(stored.meta.id)) continue;
       if (!tag || stored.meta.tags.includes(tag)) {
         yield this.createBridgeConnection(stored.meta);
       }
@@ -1273,6 +1277,10 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       // broadcast waits is left out of it, whether or not this sub-agent
       // has read its sockets from the root yet.
       const takenInThen = this.#takeIns;
+      // When it was made: a socket taken in after that is left out of it,
+      // so what compares a socket's recipient time with the broadcast's
+      // must not see the later time the root sent it.
+      const madeAt = Date.now();
       pending = Promise.all(previousOperations).then(async () => {
         const takenInSince: string[] = [];
         for (const [id, order] of this.#takenInOrder) {
@@ -1280,13 +1288,14 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         }
         // A stub, for the same order as the connection operations above.
         const root = this.rootStub();
-        return root._cf_broadcastToSubAgent(
+        const sentAt = await root._cf_broadcastToSubAgent(
           ownerPath,
           message,
           takenInSince.length > 0
             ? [...(without ?? []), ...takenInSince]
             : without
         );
+        return typeof sentAt === "number" ? Math.min(sentAt, madeAt) : sentAt;
       });
     }
     const delivered = pending.catch((error: unknown) => {
@@ -1972,7 +1981,6 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     // socket with an id this facet knew has no subscriptions.
     this.#ownFlags.delete(meta.id);
     this.#ownStates.delete(meta.id);
-    this.#connecting.add(meta.id);
     await this.runWithBridge(bridge, meta.id, async () => {
       const connection = this.createBridgeConnection(meta);
       const request = new Request(meta.uri ?? "http://placeholder/", {
@@ -1984,28 +1992,33 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         })
       ) {
         // A nested sub-agent's socket: not one of this sub-agent's.
-        this.#connecting.delete(meta.id);
         return;
       }
+      // This sub-agent's own socket, not taken in yet. Whatever the app's
+      // hooks below do, it does not stay marked: a socket left marked
+      // would be left out of every broadcast.
+      this.#connecting.add(meta.id);
+      try {
+        if (this.#host.shouldConnectionBeReadonly(connection, { request })) {
+          this.#host.setConnectionReadonly(connection, true);
+        }
+        if (!this.#host.shouldSendProtocolMessages(connection, { request })) {
+          setConnectionProtocolEnabled(connection, false);
+        }
 
-      if (this.#host.shouldConnectionBeReadonly(connection, { request })) {
-        this.#host.setConnectionReadonly(connection, true);
+        const childTags = await this.#host.getConnectionTags(connection, {
+          request
+        });
+        (connection as unknown as { tags: string[] }).tags = [
+          connection.id,
+          ...childTags.filter((tag) => tag !== connection.id)
+        ];
+      } finally {
+        this.#connecting.delete(meta.id);
       }
-      if (!this.#host.shouldSendProtocolMessages(connection, { request })) {
-        setConnectionProtocolEnabled(connection, false);
-      }
-
-      const childTags = await this.#host.getConnectionTags(connection, {
-        request
-      });
-      (connection as unknown as { tags: string[] }).tags = [
-        connection.id,
-        ...childTags.filter((tag) => tag !== connection.id)
-      ];
       // When this sub-agent took the socket in: its broadcasts reach the
       // socket from now, not from when the root accepted it. What records a
       // broadcast against that time (the chat's ends) compares with this.
-      this.#connecting.delete(connection.id);
       this.#takenInOrder.set(connection.id, ++this.#takeIns);
       const takenInAt = Date.now();
       (connection as unknown as { acceptedAt?: number }).acceptedAt = takenInAt;
