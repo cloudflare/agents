@@ -24,7 +24,7 @@ import type {
 import { isDurableObjectMemoryLimitReset, isPlatformFailure } from "../retries";
 import { SqlError } from "../sql-error";
 import { SqlName } from "../sql-name";
-import { FOLDED_BY_KEY, RUN_LIST_COLUMNS, TaskStore } from "./store";
+import { RUN_LIST_COLUMNS, TaskStore } from "./store";
 import { hasTable } from "../lifecycle/schema";
 import type { TaskTables } from "./store";
 import { createTaskStepEngine } from "./engine-port";
@@ -1170,11 +1170,7 @@ export class Tasks<
       options.idempotencyKey !== undefined
         ? this.#store.getRunByKey(options.idempotencyKey)
         : undefined;
-    // A run a carry folded into the one that holds its key (accepted first
-    // here, while agents 0.34 accepted this one during a rollback) answers
-    // by that run: a repeat under its own id and the key joins it.
-    const existing =
-      this.#foldedInto(byRunId, options.idempotencyKey) ?? byRunId ?? byKey();
+    const existing = byRunId ?? byKey();
     if (existing) {
       if (existing.definition !== definition) {
         throw new Error(
@@ -2497,38 +2493,11 @@ export class Tasks<
   }
 
   /**
-   * The run that answers for `row` when a carry folded it into the holder
-   * of its idempotency key: only for a repeat under that same key, and
-   * while that run still holds it. Any other key is a conflict, as for
-   * any run.
-   */
-  #foldedInto(
-    row: TaskRunRow | undefined,
-    idempotencyKey: string | undefined
-  ): TaskRunRow | undefined {
-    if (
-      idempotencyKey === undefined ||
-      row?.status !== "skipped" ||
-      row.error_name !== FOLDED_BY_KEY ||
-      row.error_message === null
-    ) {
-      return undefined;
-    }
-    let fold: { key?: unknown; into?: unknown };
-    try {
-      fold = JSON.parse(row.error_message) as typeof fold;
-    } catch {
-      return undefined;
-    }
-    if (fold.key !== idempotencyKey) return undefined;
-    const holder = this.#store.getRunByKey(idempotencyKey);
-    return holder?.run_id === fold.into ? holder : undefined;
-  }
-
-  /**
-   * A run deleted here is deleted where agents 0.34 keeps its copy too, so
-   * a rollback does not show it again (only a run it settled: this
-   * version holds every open one).
+   * A run deleted here is deleted from the table agents 0.34 kept it in
+   * too, where the upgrade left its settled rows: a deleted run's input,
+   * result and steps are gone from storage (only a run it settled: this
+   * version holds every open one). Goes when the upgrade stops leaving
+   * that table.
    */
   #forgetEarlier(row: { run_id: string; created_at: number }): void {
     if (this.#carriesReleased) {

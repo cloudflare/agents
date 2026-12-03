@@ -17,20 +17,6 @@ import type {
   TaskValue
 } from "./types";
 
-/**
- * `error_name` of a run a carry folded into the run that held its
- * idempotency key; its `error_message` is `{ key, into }` as JSON: the key
- * it was accepted under and the run that holds it.
- */
-export const FOLDED_BY_KEY = "__cf_folded_by_key";
-
-/**
- * Why a run is `skipped` when a carry found its idempotency key held by a
- * run accepted first here: that run answers for it.
- */
-export const COALESCED_BY_KEY =
-  "A run with the same idempotency key was accepted first";
-
 /** Columns of `cf_agents_task_runs_2`. */
 const RUNS_COLUMNS = `
         run_id TEXT PRIMARY KEY,
@@ -433,32 +419,6 @@ export class TaskStore {
         ${own("input_parts")}, ${own("checkpoint")}
       FROM ${earlier}
       WHERE ${since}`);
-    // An open run left behind by that insert has an idempotency key a run
-    // here already holds: the same work, accepted first here. It is kept
-    // as skipped, without the key, so its id still answers and nothing
-    // runs twice.
-    exec(`
-      INSERT OR IGNORE INTO ${target} (
-        ${shared.replace("STATUS", "status")},
-        lane, seq, notified, input_parts, checkpoint
-      )
-      SELECT
-        run_id, definition, input, 'skipped', result, '${FOLDED_BY_KEY}',
-        json_object(
-          'key', idempotency_key,
-          'into', (
-            SELECT held.run_id FROM ${target} held
-            WHERE held.idempotency_key = ${earlier}.idempotency_key
-          )
-        ),
-        status_message, metadata, NULL, retain,
-        attempt, NULL, NULL, NULL, cancel_requested,
-        '${COALESCED_BY_KEY}',
-        created_at, started_at, updated_at, updated_at,
-        NULL, NULL, NULL, NULL, NULL
-      FROM ${earlier}
-      WHERE ${open} AND ${since}
-        AND run_id NOT IN (SELECT run_id FROM ${target})`);
     if (released) this.#storage.kv.put(from.carriedAtKey, Date.now());
     if (!released) {
       if (hasSteps) exec(`DROP TABLE ${earlierSteps}`);
