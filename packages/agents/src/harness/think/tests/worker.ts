@@ -228,6 +228,16 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   readonly harness = new ThinkHarness({
     tasks: this.tasks,
     system: "You are a test.",
+    // A host that sends some stored messages in another role than they
+    // are stored in (Think sends an execution's outcome note, stored as a
+    // system message, as user context).
+    providerMessage: (message) =>
+      message.role === "system" &&
+      message.parts.some(
+        (part) => part.type === "text" && part.text.startsWith("outcome: ")
+      )
+        ? { ...message, role: "user" }
+        : message,
     tracing: (call) => ({
       agentName: "TestAgent",
       agentId: "instance-1",
