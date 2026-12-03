@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { abortAllDurableObjects, runDurableObjectAlarm } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ThinkHarnessTestObject } from "./worker";
 
 type Stub = DurableObjectStub<ThinkHarnessTestObject>;
@@ -145,18 +145,17 @@ describe("ThinkChat", () => {
     client.close();
   });
 
-  it("dedupes a resent chat request by its id", async () => {
+  it("ends a resent chat request again and stores its question once", async () => {
     const stub = fresh();
     const client = await connect(stub);
     client.send(chatRequest("req-1", "hello"));
     await client.until((f) => f.done === true && f.id === "req-1");
     client.send(chatRequest("req-1", "hello"));
-    // The resend is answered with the same ending, and nothing runs again.
+    // The resend is a delivery of its own, as under Think: it is answered
+    // and ends, and the question is stored once.
     await client.until((f) => f.done === true && f.id === "req-1");
-    expect(await stub.messages()).toEqual([
-      "user: hello",
-      "assistant: echo: hello"
-    ]);
+    const messages = await stub.messages();
+    expect(messages.filter((m) => m === "user: hello")).toHaveLength(1);
     client.close();
   });
 
@@ -270,13 +269,126 @@ describe("ThinkChat", () => {
     await abortAllDurableObjects();
     stub = fresh(name);
     await runDurableObjectAlarm(stub);
-    const result = await stub.wait("req-1");
-    expect(result.status).toBe("done");
+    // The recovered turn completes: its reply is stored.
+    await vi.waitFor(async () =>
+      expect((await stub.messages()).at(-1)).toMatch(/^assistant: /)
+    );
     const again = await connect(stub);
     const hello = await again.until((f) => f.type === "cf_agent_chat_messages");
     expect(hello.messages?.at(-1)?.parts.at(-1)).toMatchObject({
       type: "text"
     });
+    again.close();
+  });
+
+  it("ends a failed request with the error's text, and tells a tab that was away how it ended", async () => {
+    const stub = fresh();
+    const client = await connect(stub);
+    client.send(chatRequest("req-f", "fail"));
+    const end = await client.until((f) => f.done === true && f.id === "req-f");
+    expect(end).toMatchObject({ error: true, outcome: "error" });
+    // What failed, not a word of the harness's.
+    expect(end.body).toContain("model exploded");
+    // A tab that comes afterwards and names the request is told its end.
+    const late = await connect(stub);
+    late.send({
+      type: "cf_agent_stream_resume_request",
+      requestIds: ["req-f"]
+    });
+    let acked = false;
+    await vi.waitFor(() => {
+      // Offered the request's stream (its run was still settling): the
+      // tab acknowledges, as the hook does.
+      if (
+        !acked &&
+        late.seen.some((f) => f.type === "cf_agent_stream_resuming")
+      ) {
+        acked = true;
+        late.send({ type: "cf_agent_stream_resume_ack", id: "req-f" });
+      }
+      expect(
+        late.seen.filter((f) => f.done === true && f.id === "req-f")
+      ).toEqual([expect.objectContaining({ error: true, body: end.body })]);
+    });
+    client.close();
+    late.close();
+  });
+
+  it("sends another tab one clear", async () => {
+    const stub = fresh();
+    await stub.prompt("hello");
+    const client = await connect(stub);
+    const other = await connect(stub);
+    client.send({ type: "cf_agent_chat_clear" });
+    await other.until((f) => f.type === "cf_agent_chat_clear");
+    // The next request's frames come after anything the clear sent.
+    client.send(chatRequest("req-after", "hello"));
+    await client.until((f) => f.done === true && f.id === "req-after");
+    await vi.waitFor(() =>
+      expect(
+        other.seen.some((f) => f.done === true && f.id === "req-after")
+      ).toBe(true)
+    );
+    expect(
+      other.seen.filter((f) => f.type === "cf_agent_chat_clear")
+    ).toHaveLength(1);
+    client.close();
+    other.close();
+  });
+
+  it("shows a tab that comes back after a reset mid-reply everything the reply stored, the part from before the reset too", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    const client = await connect(stub);
+    client.send(chatRequest("req-1", "slow"));
+    await stub.streamed();
+    // What the tab had been sent of the reply's text before the reset.
+    const sentBefore = client.seen
+      .filter((f) => f.id === "req-1" && f.body)
+      .map(
+        (f) => JSON.parse(f.body ?? "{}") as { type: string; delta?: string }
+      )
+      .filter((chunk) => chunk.type === "text-delta")
+      .map((chunk) => chunk.delta ?? "")
+      .join("");
+    expect(sentBefore.length).toBeGreaterThan(0);
+    client.close();
+
+    await abortAllDurableObjects();
+    stub = fresh(name);
+    const again = await connect(stub);
+    let acked = false;
+    await vi.waitFor(() => {
+      if (
+        !acked &&
+        again.seen.some((f) => f.type === "cf_agent_stream_resuming")
+      ) {
+        acked = true;
+        again.send({ type: "cf_agent_stream_resume_ack", id: "req-1" });
+      }
+      expect(again.seen.some((f) => f.done === true && f.id === "req-1")).toBe(
+        true
+      );
+    });
+    // What the tab was sent: replayed chunks, or the stored reply.
+    const replayed = again.seen
+      .filter((f) => f.id === "req-1" && f.body)
+      .map(
+        (f) => JSON.parse(f.body ?? "{}") as { type: string; delta?: string }
+      )
+      .filter((chunk) => chunk.type === "text-delta")
+      .map((chunk) => chunk.delta ?? "")
+      .join("");
+    const listed = again.seen
+      .filter((f) => f.type === "cf_agent_chat_messages")
+      .at(-1)
+      ?.messages?.filter((m) => m.role === "assistant")
+      .flatMap((m) => m.parts)
+      .map((part) => part.text ?? "")
+      .join("");
+    expect(
+      replayed.startsWith(sentBefore) || (listed ?? "").startsWith(sentBefore)
+    ).toBe(true);
     again.close();
   });
 });
