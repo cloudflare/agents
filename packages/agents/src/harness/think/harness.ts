@@ -1523,7 +1523,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           );
           const given = new Set(stored.input.messages.map((m) => m.id));
           const echoed: UIMessage[] = [];
-          for (const id of sent ?? []) {
+          // They are read only for a request that holds a reply to match:
+          // one that brings user messages alone (nearly every turn) has
+          // none, and the turn then costs the same however long the
+          // tab's list is.
+          const matches = stored.input.messages.some(
+            (message) => message.role === "assistant"
+          );
+          for (const id of matches ? (sent ?? []) : []) {
             if (given.has(id)) continue;
             const row = await handle.getMessage(id);
             if (row?.role === "assistant") echoed.push(asUIMessage(row));
