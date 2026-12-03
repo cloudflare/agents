@@ -13299,7 +13299,7 @@ export class ThinkProgrammaticTestAgent extends Think {
 
   /** Emulate a reset that cut a submission's terminal report short. */
   async repeatSubmissionReportForTest(submissionId: string): Promise<void> {
-    // Both Thinks run a submission on the agent's Tasks. Its run is named
+    // Think runs a submission on the agent's Tasks. Its run is named
     // by the submission id; a harness session that is not on the shared
     // chat dispatch names it by its session too. Whichever row exists.
     const shell = this as unknown as {
