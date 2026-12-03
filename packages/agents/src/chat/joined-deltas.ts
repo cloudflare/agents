@@ -26,13 +26,15 @@ export function deltaJoiner(): {
         deltas: string[];
         /** What every delta of the run carries beside its text, as JSON. */
         rest: string;
-        first: UIMessageChunk;
+        /** The run's last delta: the reader keeps the later fields. */
+        last: UIMessageChunk;
       }
     | undefined;
   const end = (): UIMessageChunk[] => {
     if (!run) return [];
-    // The first delta's fields, with the run's text.
-    const joined = { ...run.first, delta: run.deltas.join("") };
+    // The last delta's fields, as the reader would hold them, with the
+    // run's text.
+    const joined = { ...run.last, delta: run.deltas.join("") };
     run = undefined;
     return [joined as UIMessageChunk];
   };
@@ -53,9 +55,10 @@ export function deltaJoiner(): {
             id: chunk.id,
             deltas: [],
             rest,
-            first: chunk
+            last: chunk
           };
           run.deltas.push(delta);
+          run.last = chunk;
           return before;
         }
       }
