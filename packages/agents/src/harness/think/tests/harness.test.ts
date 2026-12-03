@@ -3251,6 +3251,19 @@ describe("ThinkHarness: tracing", () => {
     expect(refusals).toHaveLength(1);
   });
 
+  it("names the turn's span as beforeTurn's telemetry names the agent", async () => {
+    const stub = fresh();
+    await stub.setFunctionId("renamed-agent");
+    await stub.prompt("hello");
+    const spans = JSON.parse(await stub.spans()) as TracedSpan[];
+    const [turn] = spans.filter((span) => span.operation === "invoke_agent");
+    expect(turn?.name).toBe("invoke_agent renamed-agent");
+    expect(turn?.attributes["gen_ai.agent.name"]).toBe("renamed-agent");
+    // Its model call says the same agent.
+    const [chat] = spans.filter((span) => span.operation === "chat");
+    expect(chat?.attributes["gen_ai.agent.name"]).toBe("renamed-agent");
+  });
+
   it("traces a refusal saved without a turn in the turn that continues it", async () => {
     const stub = fresh();
     await stub.prompt("approve");

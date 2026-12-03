@@ -53,6 +53,7 @@ const RECOVERY_ANSWER_KEY = "test:recovery:answer";
 const THROW_AT_KEY = "test:before-turn:throw-at";
 const BEFORE_TURN_CALLS_KEY = "test:before-turn:calls";
 const SYSTEM_KEY = "test:system";
+const FUNCTION_ID_KEY = "test:function-id";
 const CODE_COUNT_KEY = "test:code-count";
 const SANDBOXED_KEY = "test:sandboxed";
 const TRIPLED_KEY = "test:tripled";
@@ -855,6 +856,12 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           RETURNED_MESSAGES_KEY
         );
         if (returned) return { messages: returned };
+        const functionId = this.ctx.storage.kv.get<string>(FUNCTION_ID_KEY);
+        if (functionId) {
+          return {
+            callSettings: { experimental_telemetry: { functionId } }
+          };
+        }
         const system = this.ctx.storage.kv.get<string>(SYSTEM_KEY);
         const activeTools = this.ctx.storage.kv.get<string[]>(ACTIVE_TOOLS_KEY);
         if (!system && !activeTools) return undefined;
@@ -2644,6 +2651,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       operationId
     );
     return JSON.stringify(inspection ?? null);
+  }
+
+  /** `beforeTurn` names the turn's telemetry `functionId`. */
+  setFunctionId(functionId: string): void {
+    this.ctx.storage.kv.put(FUNCTION_ID_KEY, functionId);
   }
 
   setSystem(system: string): void {
