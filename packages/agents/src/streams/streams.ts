@@ -1617,55 +1617,76 @@ export class Streams extends LifecycleCapability {
   }
 
   #ensureTables(): void {
-    const rawSql = (query: string) => {
-      try {
-        this.lifecycle.storage.sql.exec(query);
-      } catch (cause) {
-        throw new SqlError(query, cause);
+    createStreamTables(
+      (query) => {
+        try {
+          this.lifecycle.storage.sql.exec(query);
+        } catch (cause) {
+          throw new SqlError(query, cause);
+        }
+      },
+      {
+        streams: `${this.#tables.streams}`,
+        blocks: `${this.#tables.blocks}`,
+        tagIndex: this.store.index("streams_tag")
       }
-    };
-    // The chunk table is WITHOUT ROWID: Cloudflare bills index maintenance
-    // as rows written, and an ordinary rowid table maintains a hidden
-    // UNIQUE index for its PRIMARY KEY — one extra billed row on every
-    // INSERT and DELETE. WITHOUT ROWID makes the PK the table itself, so a
-    // chunk append bills exactly one row (see the write-accounting test).
-    // The stream metadata table deliberately stays a rowid table: rowid is
-    // the insertion-order tiebreak that keeps "newest first" deterministic
-    // when rows share a created_at millisecond (stream ids are random),
-    // and it costs one billed row per stream open — per turn, never per
-    // chunk.
-    rawSql(`
-      CREATE TABLE IF NOT EXISTS ${this.#tables.streams} (
-        stream_id TEXT PRIMARY KEY,
-        state TEXT NOT NULL CHECK (state IN (
-          'streaming', 'completed', 'errored'
-        )),
-        tag TEXT,
-        metadata TEXT,
-        error_message TEXT,
-        chunk_count INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        closed_at INTEGER
-      )`);
-    rawSql(`
-      CREATE INDEX IF NOT EXISTS ${this.store.index("streams_tag")}
-      ON ${this.#tables.streams}(tag, created_at)
-    `);
-    rawSql(`
-      CREATE TABLE IF NOT EXISTS ${this.#tables.blocks} (
-        stream_id TEXT NOT NULL,
-        block INTEGER NOT NULL,
-        seq_from INTEGER NOT NULL,
-        seq_to INTEGER NOT NULL,
-        body TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        PRIMARY KEY (stream_id, block)
-      ) WITHOUT ROWID`);
+    );
   }
 
   #emit(type: string, payload: Record<string, unknown>): void {
     this.lifecycle.events.emit(type, payload);
   }
+}
+
+/**
+ * @internal Make an instance's stream tables and index when absent: what
+ * {@link Streams} makes at its start, for a caller that has only SQL (the
+ * release migration's step).
+ *
+ * @param rawSql - Runs one statement.
+ * @param names - The instance's table and index names.
+ */
+export function createStreamTables(
+  rawSql: (query: string) => void,
+  names: { streams: string; blocks: string; tagIndex: string }
+): void {
+  // The chunk table is WITHOUT ROWID: Cloudflare bills index maintenance
+  // as rows written, and an ordinary rowid table maintains a hidden
+  // UNIQUE index for its PRIMARY KEY — one extra billed row on every
+  // INSERT and DELETE. WITHOUT ROWID makes the PK the table itself, so a
+  // chunk append bills exactly one row (see the write-accounting test).
+  // The stream metadata table deliberately stays a rowid table: rowid is
+  // the insertion-order tiebreak that keeps "newest first" deterministic
+  // when rows share a created_at millisecond (stream ids are random),
+  // and it costs one billed row per stream open — per turn, never per
+  // chunk.
+  rawSql(`
+    CREATE TABLE IF NOT EXISTS ${names.streams} (
+      stream_id TEXT PRIMARY KEY,
+      state TEXT NOT NULL CHECK (state IN (
+        'streaming', 'completed', 'errored'
+      )),
+      tag TEXT,
+      metadata TEXT,
+      error_message TEXT,
+      chunk_count INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      closed_at INTEGER
+    )`);
+  rawSql(`
+    CREATE INDEX IF NOT EXISTS ${names.tagIndex}
+    ON ${names.streams}(tag, created_at)
+  `);
+  rawSql(`
+    CREATE TABLE IF NOT EXISTS ${names.blocks} (
+      stream_id TEXT NOT NULL,
+      block INTEGER NOT NULL,
+      seq_from INTEGER NOT NULL,
+      seq_to INTEGER NOT NULL,
+      body TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (stream_id, block)
+    ) WITHOUT ROWID`);
 }
