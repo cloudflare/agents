@@ -1781,6 +1781,21 @@ describe("Think: what the app's hooks are told when a reply is given up", () => 
     ]);
   });
 
+  it("tells the caller of chat() the same text for a reply asked for with no new message", async () => {
+    const think = await givingUpAfterTwo();
+    // A question whose reply failed for good: the history ends with it.
+    await think.classifyErrorsAsForTest("fatal");
+    await think.loseConnectionsForTest(1);
+    expect(await think.chatErrorTextForTest("just talk")).toBe(
+      "Network connection lost."
+    );
+    // Asked again with nothing new; every attempt gets the provider's 503.
+    await think.classifyErrorsAsForTest("transient");
+    await think.failWithProvider503ForTest(50);
+    expect(await think.chatErrorTextForTest(null)).toBe("Service Unavailable");
+    await think.failWithProvider503ForTest(0);
+  });
+
   it("hands onChatError the provider's object when its message is longer than what the result keeps", async () => {
     const think = await givingUpAfterTwo();
     const long = `Service Unavailable: ${"x".repeat(2100)}`;

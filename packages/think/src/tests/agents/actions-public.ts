@@ -944,9 +944,10 @@ export class ThinkActionsAgent extends Think {
   }
 
   /** A question through `chat()`: what its `onError` was told, if called. */
-  async chatErrorTextForTest(text: string): Promise<string | undefined> {
+  async chatErrorTextForTest(text: string | null): Promise<string | undefined> {
     let told: string | undefined;
-    await this.chat(text, {
+    // No text: a new reply over the history as it stands.
+    await this.chat(text ?? [], {
       onStart() {},
       onEvent() {},
       onDone() {},
