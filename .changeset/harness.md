@@ -20,4 +20,4 @@ Experimental harnesses and Channels.
 - `ThinkHarness` traces its model calls and tool runs: new option `tracing` (agent name, span attributes, `storeMessages`, `storeTools`).
 - `ThinkHarness` takes two of Think's defaults: `recovery.stallTimeoutMs` is `0` (off; it was 120000), and without a `classifyError` hook a 429, a 408, a 5xx or an "overloaded" error from the provider is tried again within the recovery budget. Set `recovery.stallTimeoutMs` to turn the stall timeout on, and return `fail` from `classifyError` to end the turn on such an error.
 - `ThinkHarness`: of two new messages sent under one id in one call, the first is kept.
-- `ThinkHarness` ends the turn at a reply whose tool call the model began and did not finish, instead of asking the model again.
+- `ThinkHarness` ends the turn at a reply whose tool call the model began and did not finish.
