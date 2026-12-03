@@ -1784,7 +1784,13 @@ export class AgentToolParent {
           meta.parentToolCallId,
           runId,
           1,
-          AbortSignal.timeout(Math.max(1, maxBudgetAt - Date.now()))
+          AbortSignal.timeout(Math.max(1, maxBudgetAt - Date.now())),
+          undefined,
+          undefined,
+          // By place, as a replay numbers the stored chunks: the first
+          // frame handed over need not be the stream's first (a progress
+          // frame sent before the tail opened took place 0).
+          this._agentToolPlaceBase()
         );
       }
       // False when the run is not parked (its attempt is still running, or

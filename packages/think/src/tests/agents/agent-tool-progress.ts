@@ -273,18 +273,25 @@ export class ThinkProgressChild extends Think {
    * Report progress before the reply's first chunk: the progress frame is
    * then the first frame of the run's stream, ahead of `start`.
    */
-  async reportBeforeTheReplyForTest(): Promise<void> {
-    this.ctx.storage.kv.put("test:progress-first", true);
+  async reportBeforeTheReplyForTest(
+    when: "tailed" | "early" = "tailed"
+  ): Promise<void> {
+    this.ctx.storage.kv.put("test:progress-first", when);
   }
 
   /** Opens when a parent has opened its tail of a run here. */
   private readonly tailFollowed = gate();
 
   override async beforeTurn(): Promise<void> {
-    if (!this.ctx.storage.kv.get("test:progress-first")) return;
-    // Once the parent follows the run: the frame reaches it through the
-    // tail, as the first frame of the stream.
-    await this.tailFollowed.promise;
+    const first = this.ctx.storage.kv.get<"tailed" | "early">(
+      "test:progress-first"
+    );
+    if (!first) return;
+    // `tailed`: once the parent follows the run, so the frame reaches it
+    // through the tail as the first frame of the stream. `early`: at once,
+    // before the tail opens, so the tail starts at a stored chunk whose
+    // place is past the frame's.
+    if (first === "tailed") await this.tailFollowed.promise;
     await this.reportProgress({ message: "starting", fraction: 0 });
   }
 
@@ -685,8 +692,11 @@ export class ThinkProgressParent extends Think {
    */
   async runChildThenReplayForTest(
     runId: string,
-    /** The child reports progress before its reply's first chunk. */
-    progressFirst?: boolean
+    /**
+     * The child reports progress before its reply's first chunk: once the
+     * parent's tail is open (`true` or `"tailed"`), or before it (`"early"`).
+     */
+    progressFirst?: boolean | "tailed" | "early"
   ): Promise<{
     live: AgentToolEventMessage[];
     replay: AgentToolEventMessage[];
@@ -695,7 +705,9 @@ export class ThinkProgressParent extends Think {
     if (progressFirst) {
       await (
         await this.subAgent(ThinkProgressChild, runId)
-      ).reportBeforeTheReplyForTest();
+      ).reportBeforeTheReplyForTest(
+        progressFirst === "early" ? "early" : "tailed"
+      );
     }
     await this.runAgentTool(ThinkProgressChild, {
       runId,

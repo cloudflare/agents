@@ -141,6 +141,39 @@ describe("Think — a tab that reconnects when a child's first frame was a progr
   });
 });
 
+describe("Think — a tab that reconnects when a child's progress frame came before its parent's tail", () => {
+  it("numbers the stored chunks alike live and in a replay when the tail starts past the frame's place", async () => {
+    const parent = await getAgentByName(
+      env.ThinkProgressParent,
+      crypto.randomUUID()
+    );
+    const runId = crypto.randomUUID();
+    const { live, replay } = await parent.runChildThenReplayForTest(
+      runId,
+      "early"
+    );
+    const typeOf = (frame: AgentToolEventMessage) =>
+      frame.event.kind === "chunk"
+        ? (JSON.parse(frame.event.body) as { type: string }).type
+        : frame.event.kind;
+    const numbered = (frames: AgentToolEventMessage[]) =>
+      frames
+        .filter(
+          (frame) =>
+            frame.event.kind === "chunk" &&
+            !typeOf(frame).startsWith("data-agent-")
+        )
+        .map((frame) => `${frame.sequence}:${typeOf(frame)}`);
+    // The frame took the stream's place 0 and never reached the tail: the
+    // first stored chunk is past it, live and in a replay alike.
+    expect(numbered(live)[0]).not.toBe("1:start");
+    expect(numbered(replay)).toEqual(numbered(live));
+    const fresh = runText(reduceClient(replay), runId);
+    expect(fresh).not.toBe("");
+    expect(runText(reduceClient([...live, ...replay]), runId)).toBe(fresh);
+  });
+});
+
 describe("Think — a tab that reconnects after a child's run was recovered", () => {
   it("shows the child's text as a replay alone does, whether the tab saw the run live or left before the child's reset", async () => {
     const parent = await getAgentByName(
