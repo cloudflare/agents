@@ -1,4 +1,8 @@
-import { hasTable } from "./lifecycle/schema";
+import {
+  HOST_SCHEMA_ID,
+  SCHEMA_VERSIONS_KEY,
+  hasTable
+} from "./lifecycle/schema";
 import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   type AgentEmail
@@ -895,6 +899,16 @@ export class Agent<
     // rollback). The one check a start makes for the release's state.
     const releaseKey =
       this.ctx.storage.kv.get(SCHEMA_VERSION_KEY) !== undefined;
+    // Whether this version had run on the object before the release did:
+    // its own record of the host's schema is there. Read only when the
+    // release's key is, and before the migration below writes the entry.
+    // (The version the migration returns cannot tell: at a first upgrade
+    // it is the release's, read from that key.)
+    const ranHereBefore =
+      releaseKey &&
+      this.ctx.storage.kv.get<Record<string, number>>(SCHEMA_VERSIONS_KEY)?.[
+        HOST_SCHEMA_ID
+      ] !== undefined;
     const schemaVersion = this.lifecycle.hostSchema.migrateSync({
       version: TABLES_SCHEMA_VERSION,
       legacyKey: SCHEMA_VERSION_KEY,
@@ -907,7 +921,7 @@ export class Agent<
     this._releaseRanSince = releaseKey || schemaVersion < TABLES_SCHEMA_VERSION;
     // The release ran on an object this version had already run on: a
     // rollback, then this start.
-    this._rolledForward = releaseKey && schemaVersion >= TABLES_SCHEMA_VERSION;
+    this._rolledForward = ranHereBefore;
     this._releaseKeyLeft = releaseKey;
 
     this._schemaInitialization = {
@@ -937,7 +951,12 @@ export class Agent<
    */
   private async _wakeSubAgentsAfterRollback(): Promise<void> {
     if (!this._rolledForward || this._isFacet) return;
+    const exported = (this.ctx as { exports?: Record<string, unknown> })
+      .exports;
     for (const entry of this.dynamicAgents.list()) {
+      // A class the Worker no longer exports cannot be started: no wake,
+      // which would only be tried again and again.
+      if (exported && exported[entry.className] === undefined) continue;
       const path = [
         ...this.selfPath,
         { className: entry.className, name: entry.name }

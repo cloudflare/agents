@@ -1825,6 +1825,24 @@ describe("SubAgent", () => {
     expect(await agent.facetWakes()).toEqual([
       expect.stringContaining("idle-after-rollback")
     ]);
+
+    // Once: the start ends, the release's key goes with it, and the next
+    // start (no rollback in between) arms nothing.
+    await agent.finishStartAfterRollback();
+    await agent.removeFacetWakesWithoutTheReleaseKey();
+    await agent.startStepsAfterRollback();
+    expect(await agent.facetWakes()).toEqual([]);
+  });
+
+  it("does not wake its sub-agents at the first upgrade from the release", async () => {
+    const name = uniqueName();
+    const agent = await getAgentByName(env.TestSubAgentParent, name);
+    expect(await agent.subAgentPing("idle-at-upgrade")).toBeTruthy();
+    // The release's key, and no sign this version ever ran here: an
+    // upgrade, not a rollback. An idle sub-agent with no work is left be.
+    await agent.leaveAsTheReleaseNeverUpgraded();
+    await agent.startStepsAfterRollback();
+    expect(await agent.facetWakes()).toEqual([]);
   });
 
   it("moves the old root facet fiber index onto facet wakes", async () => {
