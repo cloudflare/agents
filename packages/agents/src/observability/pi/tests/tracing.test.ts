@@ -1696,6 +1696,80 @@ describe("a run that outlives its process", () => {
     expect(openRuns(second.tracing)).toBe(0);
   });
 
+  it("writes a tool call pi's scheduler ends after a crash cut off its abort, in the process that ends it", async () => {
+    // A tool call parks. Aborting it runs its abort handler, which cancels
+    // the parked work; the cancel hangs, and the process crashes while it
+    // does. With `restartLimit: 1`, the next process's scheduler ends the
+    // call itself, outside any of its phases.
+    let parked!: () => void;
+    const isParked = new Promise<void>((resolve) => (parked = resolve));
+    let cancelling!: () => void;
+    const inAbort = new Promise<void>((resolve) => (cancelling = resolve));
+    const park: ToolRegistration<typeof Query> = {
+      name: "park",
+      description: "Parks.",
+      parameters: Query,
+      replay: "safe",
+      async execute() {
+        parked();
+        return { kind: "sleep", until: Date.now() + 600_000 };
+      },
+      cancel() {
+        cancelling();
+        return new Promise<void>(() => {});
+      }
+    };
+    // SAFETY: pi's registration type is invariant in its parameters; erasing
+    // them is how a host lists tools.
+    const extension: Extension = {
+      name: "park",
+      tools: [park as ToolRegistration]
+    };
+    const settings = { restartLimit: 1 } as const;
+    const storage = new LastingStorage();
+    // Not closed: its abort handler never returns, as a crashed process's.
+    const first = await openTestAgent({
+      storage,
+      settings,
+      extensions: [extension],
+      responses: [
+        fauxAssistantMessage(fauxToolCall("park", { query: "x" }), {
+          stopReason: "toolUse"
+        })
+      ]
+    });
+    await first.root.submit({ type: "input", content: "Park it." }, context);
+    await isParked;
+    // Let the park commit.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    void first.root.abort(context).catch(() => {});
+    await inAbort;
+    const crashed = storage.crashed();
+    const before = await first.spans();
+
+    const second = await agent({
+      storage: crashed,
+      settings,
+      extensions: [extension],
+      responses: []
+    });
+    second.harness.resume();
+    await second.harness.waitForIdle(context);
+    const after = await second.spans();
+
+    const spans = [...before, ...after];
+    const run = one(spans, "invoke_agent test-agent");
+    // Its name is in the transcript, and this process didn't see the call.
+    const tool = one(spans, "execute_tool");
+    expect(after).toContain(tool);
+    expect(tool.attributes["gen_ai.tool.call.id"]).toEqual(expect.any(String));
+    expect(tool.parentSpanId).toBe(run.spanId);
+    expect(tool.status.code).toBe(2);
+    expect(tool.attributes["error.type"]).toBe("task_faulted");
+    expect(tool.startMs).toBeLessThanOrEqual(tool.endMs);
+    expect(openRuns(second.tracing)).toBe(0);
+  });
+
   it("writes a run pi's scheduler ends after a crash cut off its abort, in the process that ends it", async () => {
     // A deferred response sleeps until its poll. Aborting it runs the abort
     // handler, which cancels the response; the cancel hangs, and the process

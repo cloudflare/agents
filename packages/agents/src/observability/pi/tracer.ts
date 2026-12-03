@@ -55,6 +55,7 @@ import {
   type DocumentReader,
   type Extension,
   type GenerationHooks,
+  type CommitChange,
   type ToolExecutionResult
 } from "@earendil-works/pi-durable";
 import type {
@@ -368,6 +369,31 @@ class ToolCall {
     readonly run: Run,
     readonly span: SpanRecord
   ) {}
+}
+
+/**
+ * The call a tool task's input names: the call itself for a nested call,
+ * only its ID for a model's, whose call is in the transcript.
+ */
+function callOf(
+  input: unknown
+): { readonly id?: string; readonly name?: string } | undefined {
+  if (typeof input !== "object" || input === null) return undefined;
+  if (
+    "call" in input &&
+    typeof input.call === "object" &&
+    input.call !== null
+  ) {
+    const { call } = input;
+    return {
+      id: "id" in call && typeof call.id === "string" ? call.id : undefined,
+      name:
+        "name" in call && typeof call.name === "string" ? call.name : undefined
+    };
+  }
+  return "callId" in input && typeof input.callId === "string"
+    ? { id: input.callId }
+    : undefined;
 }
 
 // ------------------------------------------------------------- pi's spans
@@ -1498,6 +1524,13 @@ export class Tracer {
         for (const change of publication.changes)
           if (change.type === "submission" && change.value.type === "write")
             this.writeSettled(phaseRun, change.value.id);
+      for (const change of publication.changes)
+        if (
+          change.type === "task" &&
+          change.value.kind === ToolTask.definition.name &&
+          change.value.state.status === "terminal"
+        )
+          this.toolEndedByScheduler(change.value, own);
       const ended = new Map<number, CarrierRun>();
       const endedSpans = new Set<string>();
       for (const change of publication.changes) {
@@ -1551,6 +1584,54 @@ export class Tracer {
           this.finish(run);
       }
     });
+  }
+
+  /**
+   * A tool task pi's scheduler ended outside its phases: `faulted`, as when
+   * its abort handler was cut off `restartLimit` times, or `orphaned`, as
+   * when its tool is gone. No phase ends its span, so it's written here,
+   * failed, from the task's carrier. Its name is in the transcript, which a
+   * commit observer can't read, unless this process saw the call.
+   */
+  private toolEndedByScheduler(
+    task: Extract<CommitChange, { type: "task" }>["value"],
+    own: unknown
+  ): void {
+    const outcome: unknown = task.state.outcome;
+    if (typeof outcome !== "object" || outcome === null) return;
+    const status = "status" in outcome ? outcome.status : undefined;
+    if (status !== "faulted" && status !== "orphaned") return;
+    const parsed = parseCarrier(task.trace);
+    if (parsed?.kind !== "run") return;
+    const run = this.runFromCarrier(parsed.run);
+    const taskId = String(task.id);
+    const spanId = stableSpanId(`${run.traceId}:tool:${taskId}`);
+    // Its own phase ends it, with the status pi gives it.
+    if (own instanceof ToolPhase && own.tool.span.spanId === spanId) return;
+    const tool = this.tool(
+      run,
+      taskId,
+      true,
+      parsed.run.tool,
+      parsed.run.created
+    );
+    if (!tool) return;
+    const call = callOf(task.input);
+    if (call?.name !== undefined && tool.piName === undefined)
+      this.nameTool(tool, call.name);
+    if (call?.id !== undefined) tool.span.set({ [ATTR.toolCallId]: call.id });
+    const message =
+      "reason" in outcome && typeof outcome.reason === "string"
+        ? outcome.reason
+        : "error" in outcome &&
+            typeof outcome.error === "object" &&
+            outcome.error !== null &&
+            "message" in outcome.error &&
+            typeof outcome.error.message === "string"
+          ? outcome.error.message
+          : undefined;
+    tool.span.fail(`task_${status}`, this.text(message));
+    this.writeTool(tool);
   }
 
   extension(): Extension {

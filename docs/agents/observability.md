@@ -529,7 +529,7 @@ this.ctx.waitUntil(tracing.flush());
 
 `instrument` returns the options with tracing's telemetry, and with a view of your registry that adds tracing's extension, `tracing.extension` (named `agents.tracing`), after your extensions. It never changes your registry. If you pass your own `telemetry`, it still receives every span.
 
-`tracing.observe(harness)` watches the harness's commits for runs that Pi's scheduler ends outside the run's own spans, such as a run whose abort handler a crash kept cutting off until `settings.restartLimit` ended it. Without it, such a run's `invoke_agent` span is never written, and the run tracing starts for an input that joins another run or is withdrawn stays in memory until a limit evicts it. Call it on every harness you open with tracing. `PiHarness` calls it for you.
+`tracing.observe(harness)` watches the harness's commits for runs that Pi's scheduler ends outside the run's own spans, such as a run whose abort handler a crash kept cutting off until `settings.restartLimit` ended it. It also watches for tool calls that the scheduler ends that way, which get an `execute_tool` span with error status. Without it, such a run's `invoke_agent` span and such a call's `execute_tool` span are never written, and the run tracing starts for an input that joins another run or is withdrawn stays in memory until a limit evicts it. Call it on every harness you open with tracing. `PiHarness` calls it for you.
 
 One `piTracing()` can serve any number of harnesses, over one storage or several.
 
