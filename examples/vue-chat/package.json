@@ -26,6 +26,6 @@
     "typescript": "^6.0.3",
     "vite": "^8.1.6",
     "vue-tsc": "^3.3.0",
-    "wrangler": "^4.145.0"
+    "wrangler": "^4.170.0"
   }
 }

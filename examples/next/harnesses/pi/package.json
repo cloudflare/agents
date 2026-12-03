@@ -32,7 +32,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "1.62.3",
-    "@cloudflare/vitest-plugin": "1.9.1",
+    "@cloudflare/vitest-plugin": "1.10.2",
     "@cloudflare/workers-types": "^5.20261014.1",
     "@tailwindcss/vite": "^4",
     "@types/react": "^19.2.17",
@@ -42,6 +42,6 @@
     "typescript": "^6.0.3",
     "vite": "^8.1.6",
     "vitest": "4.1.11",
-    "wrangler": "^4.145.0"
+    "wrangler": "^4.170.0"
   }
 }
