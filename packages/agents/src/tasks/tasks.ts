@@ -23,8 +23,12 @@ import type {
 } from "../lifecycle/job-queue";
 import { isDurableObjectMemoryLimitReset, isPlatformFailure } from "../retries";
 import { SqlError } from "../sql-error";
-import { SqlName } from "../sql-name";
-import { RUN_LIST_COLUMNS, TaskStore } from "./store";
+import {
+  RUN_LIST_COLUMNS,
+  TaskStore,
+  taskTables,
+  type ImportedTaskRun
+} from "./store";
 import { hasTable } from "../lifecycle/schema";
 import type { TaskTables } from "./store";
 import { createTaskStepEngine } from "./engine-port";
@@ -348,7 +352,6 @@ export class Tasks<
    */
   constructor(options: TasksOptions<Handlers> = {}) {
     super("tasks", options.name);
-    const table = (name: string) => new SqlName(this.store.table(name));
     // Runs are kept in a table of their own name: agents 0.34 reads and
     // writes the earlier one in its own shape, and must find it as it left
     // it after a rollback. Only the default instance has a table 0.34
@@ -357,18 +360,7 @@ export class Tasks<
     this.#earlierRuns = this.store.table("task_runs");
     this.#earlierSteps = this.store.table("task_steps");
     this.#carriedAtKey = this.store.key("tasks_carried_at");
-    const runs = "task_runs_2";
-    this.#tables = {
-      runs: table(runs),
-      steps: table("task_steps_2"),
-      parts: table("task_parts"),
-      // Tasks' index names predate `store.index()`; kept as they are.
-      runsIndex: {
-        definition: table(`${runs}_definition`),
-        idempotencyKey: table(`${runs}_idempotency_key`),
-        lane: table(`${runs}_lane`)
-      }
-    };
+    this.#tables = taskTables(options.name);
     this.#schemaVersionKey = this.store.key("tasks_schema_version");
     this.#definitions = options.definitions ?? {};
     this.#stepDefaults = {
@@ -2643,67 +2635,24 @@ export class Tasks<
    *
    * @returns False when a run with this id exists.
    */
-  async importRun(record: {
-    runId: string;
-    definition: string;
-    status: TaskStatus;
-    attempt: number;
-    input?: TaskJson;
-    metadata?: Record<string, TaskJson>;
-    idempotencyKey?: string;
-    lane?: string;
-    error?: string;
-    /** A completed run's result. */
-    result?: TaskJson;
-    retain?: boolean;
-    checkpoint?: Record<string, TaskJson>;
-    createdAt: number;
-    startedAt?: number;
-    settledAt?: number;
-  }): Promise<boolean> {
+  async importRun(record: ImportedTaskRun): Promise<boolean> {
     await this.lifecycle.ready();
-    if (this.#store.getRun(record.runId)) return false;
-    const open = record.status === "pending" || record.status === "running";
-    const lane = record.lane ?? null;
-    const queued =
-      open && lane !== null && this.#store.laneHead(lane) !== undefined;
-    const now = Date.now();
-    const importedInput = this.#store.placeInput(
-      record.runId,
-      serializeTaskValue(
-        record.input,
-        `input of imported run "${record.runId}"`,
-        MAX_PARTED_INPUT_BYTES
-      )
-    );
-    this.#store.sql`
-      INSERT INTO ${this.#tables.runs}
-        (run_id, definition, input, status, metadata, idempotency_key, retain,
-         attempt, generation, next_at, error_name, error_message,
-         cancel_requested, cancel_reason, created_at, started_at, updated_at,
-         settled_at, lane, seq, notified, input_parts, result, checkpoint)
-      VALUES
-        (${record.runId}, ${record.definition},
-         ${importedInput.input},
-         ${record.status},
-         ${serializeTaskValue(record.metadata, `metadata of imported run "${record.runId}"`, MAX_FRAMEWORK_METADATA_BYTES)},
-         ${record.idempotencyKey ?? null}, ${record.retain === false ? 0 : 1},
-         ${record.attempt},
-         ${record.status === "running" ? "imported" : null},
-         ${open && !queued ? now : null},
-         ${record.status === "error" ? "Error" : null},
-         ${record.status === "error" ? (record.error ?? null) : null},
-         0,
-         ${record.status === "aborted" || record.status === "skipped" ? (record.error ?? null) : null},
-         ${record.createdAt}, ${record.startedAt ?? null}, ${now},
-         ${open ? null : (record.settledAt ?? now)}, ${lane},
-         ${lane === null ? null : this.#store.nextLaneSeq(lane)},
-         ${open ? null : record.status}, ${importedInput.parts},
-         ${record.status === "completed" ? serializeTaskValue(record.result, `result of imported run "${record.runId}"`) : null},
-         ${record.checkpoint && Object.keys(record.checkpoint).length > 0 ? JSON.stringify(record.checkpoint) : null})
-    `;
-    if (open && !queued) await this.#syncWake(record.runId);
-    return true;
+    const imported = this.#store.importRun(record, Date.now());
+    if (imported.wake) await this.#syncWake(record.runId);
+    return imported.inserted;
+  }
+
+  /**
+   * @internal {@link importRun} without the wake, for an upgrade's
+   * migration step: it runs before this capability has started, inside
+   * the step's transaction. The run's tables are made if they are not
+   * there; the start that follows arms the wake from the row.
+   *
+   * @returns False when a run with this id exists.
+   */
+  importRunSync(record: ImportedTaskRun): boolean {
+    this.#store.ensureTables();
+    return this.#store.importRun(record, Date.now()).inserted;
   }
 
   /** @internal Whether {@link holdLane} holds `lane` in this isolate. */
