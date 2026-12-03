@@ -1,0 +1,67 @@
+[
+  {
+    "file": "packages/think/src/tests/actions-public.test.ts",
+    "test": "keeps what the model wrote before the call and the later step's tool and file, and drops only what it wrote while the call waited",
+    "why": "a file part written after a durable pause is not stored"
+  },
+  {
+    "file": "packages/think/src/tests/client-tools.test.ts",
+    "test": "holds the parallel barrier for an approval-requested sibling until it is approved (#1649)",
+    "why": "the SDK no longer exempts an approved call from its missing-result check"
+  },
+  {
+    "file": "packages/think/src/tests/client-tools.test.ts",
+    "test": "a tab's stop of a running continuation drops the answer that arrived while it ran",
+    "why": "the SDK no longer exempts an approved call from its missing-result check"
+  },
+  {
+    "file": "packages/think/src/tests/client-tools.test.ts",
+    "test": "an answer that arrives after a tab stopped a running continuation still continues",
+    "why": "the SDK no longer exempts an approved call from its missing-result check"
+  },
+  {
+    "file": "packages/think/src/tests/submissions.test.ts",
+    "test": "fails a structured workflow turn that ends without its final answer",
+    "why": "the SDK's own error text arrives before Think's"
+  },
+  {
+    "file": "packages/think/src/react-tests/queued-messages.test.tsx",
+    "test": "is drawn after a reply this tab watches, and the next reply after it",
+    "why": "a queued message and its reply are not drawn"
+  },
+  {
+    "file": "packages/ai-chat/src/react-tests/queued-messages.test.tsx",
+    "test": "is drawn after a reply this tab watches, and the next reply after it",
+    "why": "a queued message and its reply are not drawn"
+  },
+  {
+    "file": "packages/ai-chat/src/react-tests/queued-messages.test.tsx",
+    "test": "setMessages sees queued messages and can clear them",
+    "why": "setMessages does not clear a queued message"
+  },
+  {
+    "file": "packages/ai-chat/src/react-tests/use-agent-chat.test.tsx",
+    "test": "keeps observing a stream when a done for another request arrives",
+    "why": "the reply's text is empty after another request's end"
+  },
+  {
+    "file": "packages/ai-chat/src/react-tests/use-agent-chat.test.tsx",
+    "test": "releases a held onToolCall when an idle probe answers after reconnect with resume:false",
+    "why": "the held client tool call is not the one released"
+  },
+  {
+    "file": "packages/agents/src/react-tests/resume-overlap-race.test.tsx",
+    "test": "re-probes a real client error and clears only an explicitly idle result (#1914)",
+    "why": "the hook's status after a resume differs"
+  },
+  {
+    "file": "packages/agents/src/react-tests/resume-overlap-race.test.tsx",
+    "test": "queues an open that arrives while a local stream is still settling",
+    "why": "the hook's status after a resume differs"
+  },
+  {
+    "file": "packages/agents/src/react-tests/recovered-reply-no-error.test.tsx",
+    "test": "tells the app's onError once when the resume is never answered: the tab does not wait for good",
+    "why": "the hook's status after an unanswered resume differs"
+  }
+]
