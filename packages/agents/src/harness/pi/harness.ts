@@ -375,8 +375,12 @@ export class PiHarness extends LifecycleCapability {
     } else {
       outcome = await this.#wakeStep();
     }
-    // Send the spans the step's work ended while the alarm keeps the object up.
-    if (this.#tracing) await this.#tracing.flush();
+    // Send the spans the step's work ended while the alarm keeps the object
+    // up, without holding the jobs due after this one.
+    if (this.#tracing) {
+      const flushed = this.#tracing.flush();
+      if (!this.lifecycle.trackAlarmWork(flushed)) flushed.catch(() => {});
+    }
     // It got through, so a failing wake's backoff starts over.
     const kv = this.lifecycle.storage.kv;
     if (kv.get(WAKE_ERRORS_KEY) !== undefined) kv.delete(WAKE_ERRORS_KEY);

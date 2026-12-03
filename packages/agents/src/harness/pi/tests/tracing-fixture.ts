@@ -6,7 +6,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { DurableObject } from "cloudflare:workers";
-import { Lifecycle } from "../../../lifecycle";
+import { Lifecycle, type LifecycleJobContext } from "../../../lifecycle";
 import {
   memoryExporter,
   type ExportedSpan
@@ -49,7 +49,13 @@ export class PiTracingTestObject extends DurableObject<Cloudflare.Env> {
     // An object named `named:…` names its agent; others take the class name.
     ...(this.ctx.id.name?.startsWith("named:") ? { agentName: "Support" } : {}),
     defaults: { model: this.#faux.getModel() },
-    tracing: { exporter: this.#exporter, messages: false }
+    // An object named `hung:…` exports to a sink that never answers.
+    tracing: {
+      exporter: this.ctx.id.name?.startsWith("hung:")
+        ? { ingest: () => new Promise<Response>(() => {}) }
+        : this.#exporter,
+      messages: false
+    }
   });
   readonly lifecycle = Lifecycle.install(this).use(this.harness);
 
@@ -76,6 +82,18 @@ export class PiTracingTestObject extends DurableObject<Cloudflare.Env> {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     return this.#exporter.spans();
+  }
+
+  /** Whether a run of the wake job returns within `ms`. */
+  async wakeReturnsWithin(ms: number): Promise<boolean> {
+    const context = {
+      job: { id: "pi-wake", fn: "wake" },
+      attempt: 1
+    } as unknown as LifecycleJobContext;
+    return Promise.race([
+      this.harness.onJob(context).then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), ms))
+    ]);
   }
 
   /** Keys tracing wrote to the object's storage: none, since it keeps nothing there. */

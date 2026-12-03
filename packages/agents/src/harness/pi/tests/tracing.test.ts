@@ -52,6 +52,12 @@ describe("PiHarness tracing", () => {
     expect(chat?.attributes["gen_ai.agent.name"]).toBe("Support");
   });
 
+  it("doesn't hold the wake job while spans are exported", async () => {
+    const stub = env.PI_TRACING_TEST.getByName(`hung:${crypto.randomUUID()}`);
+    expect(await stub.prompt("hello")).toBe("done");
+    expect(await stub.wakeReturnsWithin(500)).toBe(true);
+  });
+
   describe("with a factory that doesn't pass its options through instrument", () => {
     afterEach(() => vi.restoreAllMocks());
 
