@@ -221,34 +221,6 @@ importers:
         specifier: ^4.145.0
         version: 4.145.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)
 
-  examples/_tc-faults:
-    dependencies:
-      '@ai-sdk/openai':
-        specifier: ^4.0.0
-        version: 4.0.9(zod@4.6.7)
-      '@cloudflare/ai-chat':
-        specifier: '*'
-        version: link:../../packages/ai-chat
-      '@cloudflare/think':
-        specifier: '*'
-        version: link:../../packages/think
-      agents:
-        specifier: '*'
-        version: link:../../packages/agents
-      ai:
-        specifier: ^7.0.0
-        version: 7.0.118(zod@4.6.7)
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@cloudflare/workers-types':
-        specifier: ^5.20261014.1
-        version: 5.20261014.1
-      wrangler:
-        specifier: ^4.145.0
-        version: 4.145.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)
-
   examples/a2a:
     dependencies:
       '@a2a-js/sdk':
