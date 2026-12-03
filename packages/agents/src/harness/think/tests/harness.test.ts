@@ -3820,6 +3820,26 @@ describe("ThinkHarness: tracing", () => {
     expect(chat?.attributes["gen_ai.agent.name"]).toBe("renamed-agent");
   });
 
+  it("names the span of a continuation that runs an approved tool first as beforeTurn's telemetry names the agent", async () => {
+    const stub = fresh();
+    await stub.setFunctionId("renamed-agent");
+    await stub.prompt("approve");
+    const [call] = await stub.lastToolCalls();
+    const receipt = await stub.answer({
+      type: "approval",
+      approvalId: call?.approvalId ?? "",
+      approved: true
+    });
+    await stub.wait(receipt.operationId);
+    const turns = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+      (span) => span.operation === "invoke_agent"
+    );
+    expect(turns.map((span) => span.name)).toEqual([
+      "invoke_agent renamed-agent",
+      "invoke_agent renamed-agent"
+    ]);
+  });
+
   it("traces a refusal saved without a turn in the turn that continues it", async () => {
     const stub = fresh();
     await stub.prompt("approve");
