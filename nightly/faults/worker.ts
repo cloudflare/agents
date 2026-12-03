@@ -102,6 +102,8 @@ type ProbeConfig = {
   script?: Step[];
   /** Think: `actionPendingApprovalTtlMs`, how long a durable pause waits. */
   pauseTtlMs?: number;
+  /** Think: the app no longer offers its actions. */
+  hideActions?: boolean;
   /** Any request whose messages JSON is longer than this gets a 400 overflow. */
   overflowOverChars?: number;
   /** Delay inside the compaction function. */
@@ -855,8 +857,24 @@ export class ProbeThink extends Think<Env> {
   override getTools(): ToolSet {
     return serverTools(readConfig(this.s));
   }
-  override getActions() {
+  override getActions(): ReturnType<Think<Env>["getActions"]> {
+    // An app that has stopped offering its actions.
+    if (readConfig(this.s).hideActions) return {};
     return {
+      // A durable-pause action that takes six seconds once approved.
+      pauseLong: action({
+        name: "pauseLong",
+        description: "A slow durable-pause action awaiting human approval",
+        inputSchema: z.object({ message: z.string() }),
+        kind: "durable-pause",
+        approvalSummary: "Approve the slow pause action",
+        execute: async ({ message }: { message: string }) => {
+          note(this.s, { longStart: true });
+          await sleep(6000);
+          note(this.s, { longEnd: true });
+          return `paused-long: ${message}`;
+        }
+      }),
       pauseAction: action({
         name: "pauseAction",
         description: "A durable-pause action awaiting human approval",
@@ -876,7 +894,8 @@ export class ProbeThink extends Think<Env> {
         "deleteFile",
         "getUserLocation",
         "getUserTimezone",
-        "pauseAction"
+        "pauseAction",
+        "pauseLong"
       ],
       ...(cfg.maxRetries !== undefined && { maxRetries: cfg.maxRetries })
     };
