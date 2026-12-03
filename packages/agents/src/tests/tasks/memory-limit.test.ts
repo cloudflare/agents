@@ -135,7 +135,7 @@ async function makeRunDue(name: string, runId: string) {
     await instance.lifecycle.start();
     const past = Date.now() - 1_000;
     state.storage.sql.exec(
-      "UPDATE cf_agents_task_runs_2 SET next_at = ? WHERE run_id = ?",
+      "UPDATE cf_agents_task_runs SET next_at = ? WHERE run_id = ?",
       past,
       runId
     );
@@ -159,7 +159,7 @@ async function readBreakerView(name: string, runId: string) {
       await instance.lifecycle.start();
       const run = state.storage.sql
         .exec(
-          "SELECT status, next_at FROM cf_agents_task_runs_2 WHERE run_id = ?",
+          "SELECT status, next_at FROM cf_agents_task_runs WHERE run_id = ?",
           runId
         )
         .toArray()[0] as { status: string; next_at: number | null } | undefined;
@@ -520,7 +520,7 @@ describe("Tasks under the alarm memory-limit breaker (#1825)", () => {
         });
         const run = state.storage.sql
           .exec(
-            "SELECT status, next_at FROM cf_agents_task_runs_2 WHERE run_id = ?",
+            "SELECT status, next_at FROM cf_agents_task_runs WHERE run_id = ?",
             runId
           )
           .toArray()[0];
@@ -561,13 +561,13 @@ describe("Tasks under the alarm memory-limit breaker (#1825)", () => {
 
         const runs = state.storage.sql
           .exec(
-            "SELECT run_id FROM cf_agents_task_runs_2 WHERE run_id = ?",
+            "SELECT run_id FROM cf_agents_task_runs WHERE run_id = ?",
             runId
           )
           .toArray();
         const steps = state.storage.sql
           .exec(
-            "SELECT run_id FROM cf_agents_task_steps_2 WHERE run_id = ?",
+            "SELECT run_id FROM cf_agents_task_steps WHERE run_id = ?",
             runId
           )
           .toArray();

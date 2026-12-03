@@ -167,7 +167,7 @@ describe("Tasks lane arrival policies", () => {
         // c is the head now, but its quiet period has not passed.
         const { next_at } = state.storage.sql
           .exec<{ next_at: number }>(
-            "SELECT next_at FROM cf_agents_task_runs_2 WHERE run_id = 'c'"
+            "SELECT next_at FROM cf_agents_task_runs WHERE run_id = 'c'"
           )
           .one();
         expect(next_at).toBeGreaterThanOrEqual(before + 60_000);
