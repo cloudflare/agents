@@ -3324,6 +3324,11 @@ export class Think<
         : row.error_message !== null && { reason: row.error_message }),
       ...(row.message_id != null && { messageId: row.message_id })
     });
+    // What the release's turn of it had stashed for a recovery here has no
+    // reader left: the release ended the submission, and its record is in.
+    this.ctx.storage.kv.delete(
+      RELEASED_SUBMISSION_STASH_PREFIX + row.submission_id
+    );
   }
 
   /**
@@ -3341,9 +3346,6 @@ export class Think<
       this.#endedByRelease.delete(submissionId);
     }
     await this.harness.deleteSubmission(session, submissionId);
-    // What the release's turn of it had stashed for a recovery here goes
-    // with the copy: the release has ended it, and nothing recovers it.
-    this.ctx.storage.kv.delete(RELEASED_SUBMISSION_STASH_PREFIX + submissionId);
   }
 
   /** Submissions being ended as the release ended them: not reported. */

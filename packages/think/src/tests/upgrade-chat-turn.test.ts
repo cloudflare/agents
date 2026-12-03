@@ -539,6 +539,7 @@ describe("Think rolled forward over a submission it holds open that the release 
         heldForTest(): Promise<string>;
         inspectForTest(id: string): Promise<{ status: string } | null>;
         stashKeptForTest(id: string): Promise<boolean>;
+        promptsForTest(): Promise<string[][]>;
       };
     const name = `stash-ended-${crypto.randomUUID()}`;
     await (
@@ -556,6 +557,10 @@ describe("Think rolled forward over a submission it holds open that the release 
       { timeout: 10_000, interval: 100 }
     );
     expect(await (await reachIt()).stashKeptForTest(held)).toBe(false);
+    // It ended as the release ended it: the model was not asked for it.
+    expect(
+      (await (await reachIt()).promptsForTest()).flat().join("\n")
+    ).not.toContain("u-waits");
   }, 30_000);
 
   it("drops what the release's turn had stashed when the submission is cancelled before its turn", async () => {
