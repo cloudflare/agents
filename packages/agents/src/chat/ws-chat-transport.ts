@@ -910,6 +910,21 @@ export class WebSocketChatTransport<
               requestId
             );
             for (const frame of replayFilter.frames(data)) {
+              // TRY (P1-1 b): a resumed reply's `start` names its message.
+              const named = frame as { body?: string; messageId?: string };
+              if (
+                named.body === '{"type":"start"}' &&
+                typeof named.messageId === "string"
+              ) {
+                applyChatResponseFrame(batch, {
+                  ...frame,
+                  body: JSON.stringify({
+                    type: "start",
+                    messageId: named.messageId
+                  })
+                } as typeof frame);
+                continue;
+              }
               applyChatResponseFrame(batch, frame);
             }
 
@@ -1042,6 +1057,21 @@ export class WebSocketChatTransport<
             }
 
             for (const frame of replayFilter.frames(data)) {
+              // TRY (P1-1 b): a resumed reply's `start` names its message.
+              const named = frame as { body?: string; messageId?: string };
+              if (
+                named.body === '{"type":"start"}' &&
+                typeof named.messageId === "string"
+              ) {
+                applyChatResponseFrame(batch, {
+                  ...frame,
+                  body: JSON.stringify({
+                    type: "start",
+                    messageId: named.messageId
+                  })
+                } as typeof frame);
+                continue;
+              }
               applyChatResponseFrame(batch, frame);
             }
 
