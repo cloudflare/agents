@@ -1685,6 +1685,29 @@ export async function chatDispatch(
         if (text !== undefined) sendIfOpen(connection, text);
         return true;
       }
+      // The request's turn has told its end and is not settled yet (its
+      // host's response hook still runs): a second delivery of the id would
+      // join that run and hear nothing. It is told the end the chat
+      // recorded, once, and the model is not asked again. (A delivery that
+      // runs again forgets who was told when it starts, so an end told
+      // for a running turn is that turn's own.)
+      // Read only when a socket was told this id's end (in memory).
+      const delivered = [...toldEndsIn(deps.streams).values()].some((told) =>
+        told.has(request.requestId)
+      )
+        ? deps.tasks.peek(request.requestId)
+        : undefined;
+      if (
+        delivered?.definition === lane.definition &&
+        delivered.status === "running"
+      ) {
+        const ended = recentChatTerminal(deps.kv, [request.requestId]);
+        if (ended && ended.outcome !== "recovering") {
+          tellEnd(deps.streams, connection.id, request.requestId);
+          sendIfOpen(connection, endedFrame(ended));
+          return true;
+        }
+      }
       const question = [...request.messages]
         .reverse()
         .find((m) => m.role === "user");
