@@ -366,30 +366,89 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       role: "user",
       parts: [{ type: "text", text: "asked before the upgrade" }]
     } as UIMessage);
+    // The release's own Tasks tables (agents 0.34.0 `tasks/store.ts`), and
+    // its recovery job in them as it left one in its backoff: the run
+    // `waiting` on the sleep. This version carries the release's open runs
+    // from that table at its next start.
+    const sql = this.ctx.storage.sql;
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_agents_task_runs (
+        run_id TEXT PRIMARY KEY,
+        definition TEXT NOT NULL,
+        input TEXT,
+        state TEXT NOT NULL CHECK (state IN (
+          'pending', 'running', 'waiting',
+          'completed', 'failed', 'cancelled'
+        )),
+        result TEXT,
+        error_name TEXT,
+        error_message TEXT,
+        status_message TEXT,
+        metadata TEXT,
+        idempotency_key TEXT UNIQUE,
+        retain INTEGER NOT NULL DEFAULT 1,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        generation TEXT,
+        next_at INTEGER,
+        wait_reason TEXT,
+        cancel_requested INTEGER NOT NULL DEFAULT 0,
+        cancel_reason TEXT,
+        created_at INTEGER NOT NULL,
+        started_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        settled_at INTEGER
+      ) WITHOUT ROWID`);
+    sql.exec(`
+      CREATE INDEX IF NOT EXISTS cf_agents_task_runs_definition
+      ON cf_agents_task_runs (definition, created_at)`);
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_agents_task_steps (
+        run_id TEXT NOT NULL,
+        step_name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('do', 'sleep')),
+        state TEXT NOT NULL CHECK (state IN (
+          'running', 'waiting', 'completed', 'failed'
+        )),
+        result TEXT,
+        error_name TEXT,
+        error_message TEXT,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        next_at INTEGER,
+        created_at INTEGER NOT NULL,
+        started_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        PRIMARY KEY (run_id, step_name)
+      ) WITHOUT ROWID`);
+    await this.ctx.storage.put("cf_agents:tasks_schema_version", 1);
     const runId = `chatrec_${crypto.randomUUID()}`;
-    // The Tasks tables exist before a row is written into them.
-    await this.tasks.get(runId);
     const now = Date.now();
-    this.sql`
-      INSERT INTO cf_agents_task_runs
-        (run_id, definition, input, status, metadata, idempotency_key,
-         retain, attempt, next_at, cancel_requested, created_at, updated_at,
-         checkpoint)
-      VALUES
-        (${runId}, '__cf_internal_chat_recovery',
-         ${JSON.stringify({
-           callback: "_chatRecoveryRetry",
-           data: {
-             targetUserId: "u-open",
-             originalRequestId: "req-open",
-             incidentId: "incident-backoff",
-             lastBody: null,
-             lastClientTools: null
-           },
-           delaySeconds: 0
-         })},
-         'pending', NULL, NULL, 0, 0, ${now}, 0, ${now}, ${now}, NULL)
-    `;
+    const data = {
+      targetUserId: "u-open",
+      originalRequestId: "req-open",
+      incidentId: "incident-backoff",
+      lastBody: null,
+      lastClientTools: null
+    };
+    sql.exec(
+      `INSERT INTO cf_agents_task_runs
+         (run_id, definition, input, state, metadata, idempotency_key,
+          retain, attempt, generation, next_at, wait_reason, created_at,
+          started_at, updated_at)
+       VALUES (?, '__cf_internal_chat_recovery', ?, 'waiting', ?, ?, 0, 1,
+               NULL, ?, 'sleep', ?, ?, ?)`,
+      runId,
+      JSON.stringify({ callback: "_chatRecoveryRetry", data, delaySeconds: 1 }),
+      JSON.stringify({
+        callback: "_chatRecoveryRetry",
+        incidentId: data.incidentId
+      }),
+      `chat-recovery:_chatRecoveryRetry:${data.incidentId}`,
+      now + 1_000,
+      now - 1_000,
+      now - 1_000,
+      now - 1_000
+    );
     await this.ctx.storage.sync();
     this.ctx.abort("test: the upgrade");
   }
