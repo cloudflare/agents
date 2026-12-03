@@ -1211,8 +1211,8 @@ export function useAgentChat<
   // directly instead of `useChatHelpers.method` avoids the exhaustive-deps
   // warning about the unstable `useChatHelpers` object.
   const {
-    messages: chatMessages,
-    setMessages,
+    messages: publishedMessages,
+    setMessages: setChatMessages,
     addToolResult,
     addToolApprovalResponse,
     sendMessage,
@@ -1221,6 +1221,49 @@ export function useAgentChat<
     stop,
     clearError
   } = useChatHelpers;
+
+  // The messages this hook reads are the chat's, as of its own last write.
+  // `useChat` publishes the chat's messages to React through its throttle, so
+  // the list it returns can be up to one throttle window behind a write. The
+  // hook keeps state of its own beside that list (the queued messages, a held
+  // `onToolCall`), and a render that paired new state with the old list drew
+  // a message that had just left the queue nowhere, or offered `onToolCall` a
+  // call the server had already replaced. So each write remembers the lists
+  // it replaced: the chat's own list at that moment and the one last
+  // rendered. While `useChat` still returns one of those, the hook reads what
+  // it wrote; any other list was published after the write and holds it.
+  // What this does not cover: a list the SDK published and React has not
+  // rendered yet when the SDK and then the hook write again in the same
+  // task. That render is one throttle window behind, as every render of a
+  // streaming reply is. With an AI SDK whose `useChat` reads the chat's
+  // messages on every render (before `@ai-sdk/react` 4.0.20) the list is
+  // never one a write replaced.
+  const publishedMessagesRef = useRef(publishedMessages);
+  publishedMessagesRef.current = publishedMessages;
+  const writtenMessagesRef = useRef<ChatMessage[] | null>(null);
+  const replacedMessagesRef = useRef(new WeakSet<ChatMessage[]>());
+  const written = writtenMessagesRef.current;
+  const chatMessages =
+    written && replacedMessagesRef.current.has(publishedMessages)
+      ? written
+      : publishedMessages;
+  const setMessages = useCallback(
+    (messagesOrUpdater: Parameters<typeof setChatMessages>[0]) => {
+      setChatMessages((current: ChatMessage[]) => {
+        const next =
+          typeof messagesOrUpdater === "function"
+            ? messagesOrUpdater(current)
+            : messagesOrUpdater;
+        replacedMessagesRef.current.add(current);
+        replacedMessagesRef.current.add(publishedMessagesRef.current);
+        // The list the SDK keeps may be this one; it is not one it replaced.
+        replacedMessagesRef.current.delete(next);
+        writtenMessagesRef.current = next;
+        return next;
+      });
+    },
+    [setChatMessages]
+  );
 
   const statusRef = useRef(status);
   statusRef.current = status;
