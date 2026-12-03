@@ -8366,9 +8366,10 @@ describe("useAgentChat socket close mid-stream (#2013)", () => {
     await expect
       .element(screen.getByTestId("assistants"))
       .toHaveTextContent("1");
-    // The drop surfaces as an error once, and the resume clears it.
-    expect(statusAfterClose).toBe("error");
-    expect(onError).toHaveBeenCalledTimes(1);
+    // The drop is a reconnect while the reply can be resumed: the status
+    // reads `submitted`, and the app's `onError` is not told of it.
+    expect(statusAfterClose).toBe("submitted");
+    expect(onError).not.toHaveBeenCalled();
     await expect.element(screen.getByTestId("error")).toBeEmptyDOMElement();
   });
 });
