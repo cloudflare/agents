@@ -30,6 +30,15 @@ export function migrateReleaseStorage(
   if (steps.length === 0) return;
   const given = { sql: storage.sql, kv: storage.kv };
   storage.transactionSync(() => {
-    for (const step of steps) step(given);
+    for (const step of steps) {
+      // A step that returned a promise would go on after the transaction:
+      // what it wrote later could not be undone with the rest.
+      const returned: unknown = step(given);
+      if (
+        typeof (returned as { then?: unknown } | undefined)?.then === "function"
+      ) {
+        throw new Error("A release migration step must be synchronous");
+      }
+    }
   });
 }

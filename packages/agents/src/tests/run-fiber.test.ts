@@ -387,6 +387,8 @@ describe("runFiber", () => {
       const again = await getAgentByName(env.TestRunFiberAgent, name);
       expect(await again.migrationRanForTest()).toEqual(["first", "second"]);
       expect(await again.releaseKeyForTest()).toBe(false);
+      // The table and the row of the failed attempt went with it: one row.
+      expect(await again.migrationRowsForTest()).toBe(1);
     });
 
     it("starts when a fiber the release left has a key another run already holds", async () => {

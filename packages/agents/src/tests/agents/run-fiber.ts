@@ -42,7 +42,12 @@ export class TestRunFiberAgent extends Agent {
       ]);
     return [
       ...steps,
-      ({ kv }: { kv: SyncKvStorage }) => note(kv, "first"),
+      ({ sql, kv }: { sql: SqlStorage; kv: SyncKvStorage }) => {
+        // A table and a row too: what a failed migration must undo.
+        sql.exec("CREATE TABLE IF NOT EXISTS test_migration (note TEXT)");
+        sql.exec("INSERT INTO test_migration (note) VALUES ('first')");
+        note(kv, "first");
+      },
       ({ kv }: { kv: SyncKvStorage }) => {
         if (migrationThrowsLeft > 0) {
           migrationThrowsLeft--;
@@ -67,6 +72,16 @@ export class TestRunFiberAgent extends Agent {
   /** The probe migration's steps that ran, in order, across starts. */
   migrationRanForTest(): string[] {
     return this.ctx.storage.kv.get<string[]>("test:migration:ran") ?? [];
+  }
+
+  /** The rows the probe migration's first step wrote; null with no table. */
+  migrationRowsForTest(): number | null {
+    const sql = this.ctx.storage.sql;
+    const [table] = sql
+      .exec("SELECT 1 FROM sqlite_master WHERE name = 'test_migration'")
+      .toArray();
+    if (!table) return null;
+    return sql.exec("SELECT note FROM test_migration").toArray().length;
   }
 
   /** Whether the release's schema version key is there. */
