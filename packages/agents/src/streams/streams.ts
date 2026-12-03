@@ -348,10 +348,6 @@ export class Streams extends LifecycleCapability {
     const version = this.lifecycle.schema.migrateSync({
       version: CURRENT_STREAM_SCHEMA_VERSION,
       legacyKey: this.#schemaVersionKey,
-      // A released version reads v1 chunks only while this key says v1 or
-      // later: it stays until the chunk table is gone, so a rollback still
-      // reads them.
-      keepLegacyKey: hasLegacyTable,
       steps: { [CURRENT_STREAM_SCHEMA_VERSION]: () => this.#ensureTables() }
     });
     // Schema v1's chunk table only ever belonged to the default instance.
@@ -1561,8 +1557,6 @@ export class Streams extends LifecycleCapability {
     if (remaining > 0) return;
     this.#sqlWrite("DROP TABLE cf_agents_stream_chunks", []);
     this.#legacyChunkTable = false;
-    // Nothing a released version reads is left: its version key goes too.
-    this.lifecycle.storage.kv.delete(this.#schemaVersionKey);
   }
 
   #rowToStatus(row: StreamRow): StreamStatus {
