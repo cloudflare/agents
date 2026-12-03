@@ -107,6 +107,61 @@ export async function runScenarios(
     return { frames, bytes };
   }
 
+  /** One turn asked for by a tab, to its end (bounded at 60 s). */
+  async function tabTurn(cls: string, room: string, text: string) {
+    const ws = new WebSocket(wsUrl(cls, room));
+    const id = `req-${Math.random().toString(16).slice(2, 10)}`;
+    try {
+      await new Promise<void>((res, rej) => {
+        const timer = setTimeout(
+          () => rej(new Error("the tab's turn did not end within 60 s")),
+          60_000
+        );
+        ws.onerror = () => {
+          clearTimeout(timer);
+          rej(new Error("ws error"));
+        };
+        ws.onopen = () =>
+          ws.send(
+            JSON.stringify({
+              type: "cf_agent_use_chat_request",
+              id,
+              init: {
+                method: "POST",
+                body: JSON.stringify({
+                  messages: [
+                    {
+                      id: `u-${id}`,
+                      role: "user",
+                      parts: [{ type: "text", text }]
+                    }
+                  ]
+                })
+              }
+            })
+          );
+        ws.onmessage = (e: MessageEvent) => {
+          if (typeof e.data !== "string") return;
+          const frame = JSON.parse(e.data) as {
+            type?: string;
+            id?: string;
+            done?: boolean;
+          };
+          if (
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === id &&
+            frame.done === true
+          ) {
+            clearTimeout(timer);
+            res();
+          }
+        };
+      });
+    } finally {
+      ws.close();
+    }
+  }
+
   const chatHosts = ["think", "chat"];
   const scenarios: {
     name: string;
@@ -130,6 +185,13 @@ export async function runScenarios(
     add("turn-short", cls, async (room) => {
       await run(cls, room, "noop");
       return run(cls, room, "short");
+    });
+    // The same short turn asked for by a tab: what the direct app's
+    // turn-short row is compared with.
+    add("turn-short-tab", cls, async (room) => {
+      await run(cls, room, "noop");
+      await tabTurn(cls, room, "hi");
+      return run(cls, room, "noop", undefined, false);
     });
     add("turn-long-2000", cls, async (room) => {
       await run(cls, room, "noop");
@@ -195,6 +257,24 @@ export async function runScenarios(
       await run(cls, room, "noop");
       await sleep(5000);
       return run(cls, room, "noop", undefined, false);
+    });
+  }
+  // The direct app (a Durable Object with ThinkHarness, WebSockets and
+  // ThinkChat, no Think class): only where the Worker has it, which the
+  // latest release's bundle does not. Its turns come from a tab.
+  if ((await call("/streaming/direct/has-direct")).ok === true) {
+    add("turn-short", "direct", async (room) => {
+      await run("direct", room, "noop");
+      await tabTurn("direct", room, "hi");
+      return run("direct", room, "noop", undefined, false);
+    });
+    add("resume", "direct", async (room) => {
+      await run("direct", room, "noop");
+      const turn = tabTurn("direct", room, "long 300 delay 5");
+      await streaming("direct", room);
+      const ws = await connect("direct", room, 300);
+      await turn;
+      return { ...(await run("direct", room, "noop", undefined, false)), ws };
     });
   }
   add("startup-empty", "agent", async (room) => since("agent", room));

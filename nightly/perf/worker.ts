@@ -24,7 +24,7 @@ type Env = {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function tools(): ToolSet {
+export function tools(): ToolSet {
   return {
     getWeather: tool({
       description: "Weather for a city.",
@@ -79,7 +79,7 @@ async function untilDeltas(n: number) {
 }
 
 /** Shared by the three classes. */
-interface Host {
+export interface Host {
   meter: Meter;
   ctx: DurableObjectState;
 }
@@ -95,7 +95,7 @@ async function settle(h: Host, maxMs = 8000) {
   }
 }
 
-function rest(h: Host) {
+export function rest(h: Host) {
   return h.meter.quiet(() => {
     const sql = h.ctx.storage.sql;
     const tables = tableStats(sql);
@@ -119,7 +119,7 @@ function rest(h: Host) {
   });
 }
 
-async function measure(
+export async function measure(
   h: Host,
   run: () => Promise<unknown>,
   opts: { settle?: boolean; reset?: boolean } = {}
