@@ -566,12 +566,14 @@ export function shapeDifferences(
   options: {
     /**
      * The ONE allowance, for an upgraded SUB-AGENT: release tables it may
-     * still hold, if they are EMPTY. A sub-agent's migration never drops,
-     * renames or rebuilds a table (doing so at a sub-agent's first start
-     * has reset its tree's storage on a deployment); it deletes the
-     * release's rows, and only a root drops the tables. A table named here
-     * that holds a row is still a difference, and so is any other extra.
-     * A root passes nothing.
+     * still hold, if they are EMPTY. A root migrates in its constructor's
+     * one transaction and drops the release's tables there. A sub-agent
+     * does nothing in that transaction (writing there at its first start
+     * after the upgrade has reset its tree's storage on a deployment): the
+     * same steps run later in its start, where they move the release's
+     * rows into ours and delete them, and leave the tables. A table named
+     * here that holds a row is still a difference, and so is any other
+     * extra. A root passes nothing.
      */
     mayStayEmpty?: readonly string[];
   } = {}
@@ -720,7 +722,9 @@ export function shapeDifferences(
  * An upgraded object has work to continue after its start (a recovery, a
  * queued turn), which makes tables and keys on first use; a list read
  * while that runs would differ from run to run, and on a slow machine the
- * work may not have begun when a short quiet spell ends. The time here is
+ * work may not have begun when a short quiet spell ends. A table's row
+ * count is part of the shape that must hold still: an object whose rows
+ * are still being written is not at rest. The time here is
  * the subject: this waits for the object to come to rest, bounded by
  * `timeoutMs`, and fails if it does not.
  */
