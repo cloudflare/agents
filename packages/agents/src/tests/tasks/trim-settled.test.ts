@@ -242,6 +242,41 @@ describe("Tasks keepSettled", () => {
     );
   });
 
+  it("looks at those places whichever definition's run stands there: a lane's places are shared", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        await instance.lifecycle.start();
+        const sql = state.storage.sql;
+        const trimmed = "__cf_test_keep_odd" as unknown as "pipeline";
+        const other = "__cf_test_keep_even" as unknown as "pipeline";
+        instance.tasks.register(trimmed, async () => "x", {
+          attached: true,
+          keepSettled: { count: 4, every: 4 }
+        });
+        instance.tasks.register(other, async () => "x", { attached: true });
+        // The trimmed definition's runs take the odd places only, so none
+        // of them ever settles at a place four divides.
+        for (let place = 1; place <= 16; place++) {
+          await instance.tasks.run(
+            place % 2 === 1 ? trimmed : other,
+            undefined as never,
+            { runId: `run-${place}`, lane: LANE, start: "now" }
+          );
+        }
+        // The look at place 16 left the trimmed runs of places 13 to 16;
+        // the other definition's runs are all there.
+        expect(held(sql).filter((id) => Number(id.slice(4)) % 2 === 1)).toEqual(
+          ["run-13", "run-15"]
+        );
+        expect(
+          held(sql).filter((id) => Number(id.slice(4)) % 2 === 0)
+        ).toHaveLength(8);
+      }
+    );
+  });
+
   it("goes on at the next settle after a look that filled its batch", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
     await runInDurableObject(
@@ -376,7 +411,7 @@ describe("Tasks dropInput", () => {
     );
   });
 
-  it("is refused, like keepSettled, for a definition with no onStatus: both follow the terminal report", async () => {
+  it("is refused for a definition with no onStatus: the input goes with the report's write", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: TaskHarnessObject) => {
       await instance.lifecycle.start();
@@ -386,14 +421,7 @@ describe("Tasks dropInput", () => {
           async () => "x",
           { attached: true, dropInput: true }
         )
-      ).toThrow(/need onStatus/);
-      expect(() =>
-        instance.tasks.register(
-          "__cf_test_keep_no_report" as unknown as "pipeline",
-          async () => "x",
-          { attached: true, keepSettled: { count: 4, every: 4 } }
-        )
-      ).toThrow(/need onStatus/);
+      ).toThrow(/dropInput needs onStatus/);
     });
   });
 });

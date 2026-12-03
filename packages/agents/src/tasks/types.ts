@@ -510,6 +510,7 @@ export interface TaskRegisterOptions {
    */
   keepCheckpoint?: boolean;
   /**
+   * @internal
    * A settled run of this definition keeps no input: nothing runs it
    * again, so nothing reads it. The input goes in the write that records
    * the terminal `onStatus` call as delivered, so no statement is added.
@@ -517,13 +518,15 @@ export interface TaskRegisterOptions {
    */
   dropInput?: boolean;
   /**
+   * @internal
    * Of the settled runs of this definition in a lane, keep the ones at
    * the last `count` lane places and delete the older ones, except those
    * whose metadata has `spareMetadataKey` (a spared run still takes a
-   * place). Older runs are looked for when a run settles at a lane place
-   * that `every` divides, so the other settles pay no statement for it
-   * and a lane holds fewer than `count + every` such runs. Open runs are
-   * never touched. Needs `onStatus`: the look follows the terminal report.
+   * place). Older runs are looked for when a run of ANY definition
+   * settles at a lane place that `every` divides (a lane's places are
+   * shared), so the other settles pay no statement for it and a lane
+   * holds fewer than `count + every` such runs. Open runs are never
+   * touched.
    */
   keepSettled?: { count: number; every: number; spareMetadataKey?: string };
   /**

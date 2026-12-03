@@ -478,9 +478,9 @@ export class Tasks<
         `Task definition "${name}" is already registered on this Tasks capability`
       );
     }
-    if ((options.dropInput || options.keepSettled) && !options.onStatus) {
+    if (options.dropInput && !options.onStatus) {
       throw new Error(
-        `Task definition "${name}": dropInput and keepSettled need onStatus (they follow the terminal report)`
+        `Task definition "${name}": dropInput needs onStatus (the input goes with the terminal report's write)`
       );
     }
     this.#registered.set(name, definition);
@@ -2068,6 +2068,7 @@ export class Tasks<
         await this.#wakeLane(row.lane, head);
       }
     }
+    if (row) this.#lookBehind(row);
     const reported =
       row !== undefined &&
       (this.#registeredOptions.get(row.definition)?.onStatus !== undefined ||
@@ -2152,15 +2153,6 @@ export class Tasks<
         UPDATE ${this.#tables.runs} SET notified = ${row.status}
         WHERE run_id = ${runId} AND status = ${row.status}
       `;
-    }
-    const kept = options?.keepSettled;
-    if (kept && row.lane != null && row.seq != null) {
-      // At a lane place `every` divides, and again right after a look
-      // that filled its batch.
-      const scope = `${row.lane}\n${row.definition}`;
-      if (row.seq % kept.every === 0 || this.#trimAgain.delete(scope)) {
-        this.#trimBehind(row, kept.count, kept.spareMetadataKey);
-      }
     }
     return record;
   }
@@ -2579,6 +2571,26 @@ export class Tasks<
   }
 
   /**
+   * `keepSettled`, for the lane a run settled in: at a lane place a
+   * definition's `every` divides, whichever definition's run stands there
+   * (a lane's places are shared), its older settled runs in that lane are
+   * looked for; and again right after a look that filled its batch.
+   */
+  #lookBehind(row: TaskRunRow): void {
+    if (row.lane == null || row.seq == null) return;
+    for (const [definition, { keepSettled: kept }] of this.#registeredOptions) {
+      if (!kept) continue;
+      const again = this.#trimAgain.delete(`${row.lane}\n${definition}`);
+      if (row.seq % kept.every !== 0 && !again) continue;
+      this.#trimBehind(
+        { lane: row.lane, seq: row.seq, definition },
+        kept.count,
+        kept.spareMetadataKey
+      );
+    }
+  }
+
+  /**
    * Delete the settled runs of `row`'s definition more than `keep` lane
    * places behind it. The window is counted in lane places, so a spared
    * run takes one. Open runs are never touched.
@@ -2593,7 +2605,7 @@ export class Tasks<
    * isolate's looks.
    */
   #trimBehind(
-    row: TaskRunRow,
+    row: Pick<TaskRunRow, "lane" | "seq" | "definition">,
     keep: number,
     spareMetadataKey: string | undefined
   ): { deleted: number; read: number } {

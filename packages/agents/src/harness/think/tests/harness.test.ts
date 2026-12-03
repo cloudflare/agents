@@ -912,6 +912,27 @@ describe("ThinkHarness: what a settled turn leaves in storage", () => {
     expect(left).toHaveLength(26);
   });
 
+  it("bounds a session's turn runs when submissions take every other place in its queue", async () => {
+    const stub = fresh();
+    // A turn, then a submission, 32 times: the turns stand at the odd
+    // places of the session's queue, never at one sixteen divides.
+    for (let n = 0; n < 32; n++) {
+      await stub.wait((await stub.submit(`turn ${n}`)).operationId);
+      await stub.wait(
+        (await stub.submit(`submitted ${n}`, { submission: true })).operationId
+      );
+    }
+    const left = await runs(stub);
+    // The look at place 64 left the turns of places 49 to 64.
+    expect(
+      left.filter((run) => run.definition.endsWith("operation"))
+    ).toHaveLength(8);
+    // Every submission's record stays.
+    expect(
+      left.filter((run) => run.definition.endsWith("submission"))
+    ).toHaveLength(32);
+  });
+
   it("keeps an agent-tool turn's run for its parent, however many turns follow", async () => {
     const stub = fresh();
     // The metadata an agent-tool turn's run carries (`agentTool`).
