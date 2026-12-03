@@ -8276,6 +8276,13 @@ export class Think<
       // ended while its tab was away) is this agent's view of the chat
       // too, bounded by `hydrationByteBudget`, never the whole transcript.
       transcript: (reread: boolean) => this.#clientTranscript(reread),
+      // The chat as this agent holds it in memory, when that is the whole
+      // stored path: a turn that ends at its newest message is given these
+      // and reads no stored message again. A view that is only the newest
+      // part of a long chat (or one not hydrated, or marked stale) gives
+      // none, and the turn reads as before.
+      heldMessages: () =>
+        this.#transcript.coversActivePath ? this.#transcript.messages : [],
       webSockets: {
         getConnections: () => this.getConnections(),
         // Frames are made with no tab connected when something else reads
