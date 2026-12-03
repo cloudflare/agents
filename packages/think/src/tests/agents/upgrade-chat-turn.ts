@@ -897,6 +897,70 @@ export class ThinkUpgradeChatTurnAgent extends Think {
   }
 
   /**
+   * A reply of this version's own, cut part way by a rollback; on the
+   * release the user then made a submission and stopped it before any
+   * reply: its question is stored, its row says aborted.
+   */
+  async leaveOwnCutTurnThenAStoppedSubmissionForTest(): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const sql = this.ctx.storage.sql;
+    kv.put("test:hang-model", true);
+    await this.submitMessages(
+      [
+        {
+          id: "u-own",
+          role: "user",
+          parts: [{ type: "text", text: "asked of this version" }]
+        } as UIMessage
+      ],
+      { submissionId: "s-own" }
+    );
+    while (kv.get("test:hang-started") !== true) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    kv.delete("test:hang-model");
+    const question = {
+      id: "u-stopped",
+      role: "user",
+      parts: [{ type: "text", text: "asked on the release, then stopped" }]
+    } as UIMessage;
+    await this.session.appendMessage(question as never);
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_think_submissions (
+        submission_id TEXT PRIMARY KEY,
+        idempotency_key TEXT UNIQUE,
+        request_id TEXT,
+        stream_id TEXT,
+        status TEXT NOT NULL,
+        messages_json TEXT NOT NULL,
+        metadata_json TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        messages_applied_at INTEGER,
+        started_at INTEGER,
+        completed_at INTEGER,
+        result_status TEXT,
+        output_json TEXT,
+        message_id TEXT
+      )`);
+    const now = Date.now();
+    sql.exec(
+      `INSERT INTO cf_think_submissions (
+         submission_id, status, messages_json, created_at, started_at,
+         messages_applied_at, completed_at
+       ) VALUES ('s-stopped', 'aborted', ?, ?, ?, ?, ?)`,
+      JSON.stringify([question]),
+      now - 3_000,
+      now - 2_000,
+      now - 2_000,
+      now - 1_000
+    );
+    kv.put("cf_agents:schema_version", 14);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the rollback and the roll-forward");
+  }
+
+  /**
    * A reply of this version's own, cut part way, after whose question the
    * APP stored a message of its own (a note, as a tool or a hook may); the
    * release's key is back, as after a rollback in which nobody wrote.

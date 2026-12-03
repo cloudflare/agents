@@ -3260,6 +3260,11 @@ export class Think<
           }
         }
         const applied = row.messages_applied_at !== null || stored > 0;
+        // Its questions, when the release stored them, are part of the
+        // conversation the release left, answered or not (one it stopped
+        // before any reply): a turn of this version's own that a rollback
+        // cut before them is not taken up past them.
+        if (applied) this.harness.noteCarriedMessages(own.map((m) => m.id));
         const state =
           row.status === "completed"
             ? "done"

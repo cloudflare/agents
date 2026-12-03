@@ -1879,6 +1879,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   readonly #carriedLeaves = new Set<string>();
 
   /**
+   * @internal Messages an earlier release of the host stored for work the
+   * host carried from it (a submission's questions, whatever its end): a
+   * turn of this host's own that was cut before them is not taken up past
+   * them. For this isolate.
+   */
+  noteCarriedMessages(ids: readonly string[]): void {
+    for (const id of ids) this.#carriedLeaves.add(id);
+  }
+
+  /**
    * @internal Write a chat turn its host was running under older code as
    * this harness's operation, cut off: its next attempt answers the latest
    * question again, or continues a reply stored after it, and asks

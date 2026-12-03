@@ -576,6 +576,38 @@ describe("Think rolled forward over a submission it holds open that the release 
     ]);
   }, 40_000);
 
+  it("keeps a question the release stored for a submission it then stopped, and does not take up the turn cut before it", async () => {
+    const name = `own-cut-stopped-${crypto.randomUUID()}`;
+    const reachIt = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeChatTurnAgent,
+        name
+      )) as unknown as {
+        leaveOwnCutTurnThenAStoppedSubmissionForTest(): Promise<void>;
+        recoveriesForTest(): Promise<unknown[]>;
+        transcriptForTest(): Promise<string[]>;
+        inspectForTest(id: string): Promise<{ status: string } | null>;
+        askAndWaitForTest(text: string): Promise<string>;
+      };
+    await (
+      await reachIt()
+    )
+      .leaveOwnCutTurnThenAStoppedSubmissionForTest()
+      .catch(() => {});
+    expect(await (await reachIt()).askAndWaitForTest("and after")).toBe(
+      "completed"
+    );
+    expect(await (await reachIt()).inspectForTest("s-own")).toMatchObject({
+      status: "error"
+    });
+    expect(await (await reachIt()).recoveriesForTest()).toEqual([]);
+    // The newer question is still in the conversation, after the older.
+    expect((await (await reachIt()).transcriptForTest()).slice(0, 2)).toEqual([
+      "user: asked of this version",
+      "user: asked on the release, then stopped"
+    ]);
+  }, 40_000);
+
   it("still recovers its own cut turn after a rollback when only the app stored a message after its question", async () => {
     // What moves the conversation on is the user's next question. A
     // message the app itself stored during the turn does not.
