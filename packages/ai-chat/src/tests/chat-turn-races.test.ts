@@ -473,6 +473,39 @@ describe("chat turn races", () => {
     ws.close(1000);
   });
 
+  it("keeps the reply of a request id delivered again in the agent's messages, as 0.12 did (INT-1 b)", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.TestChatAgent, room);
+
+    sendChatRequest(ws, "req-twice", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-twice").filter((m) => m.done).length === 1
+    );
+    await agent.waitForIdleForTest();
+    expect(
+      ((await agent.getMessagesForTest()) as ChatMessage[]).map((m) => m.role)
+    ).toEqual(["user", "assistant"]);
+
+    // The hook sends the request again with the list as it has it: the
+    // question alone.
+    sendChatRequest(ws, "req-twice", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-twice").filter((m) => m.done).length === 2
+    );
+    await agent.waitForIdleForTest();
+    // What the app reads, the tabs are sent and the next turn's model is
+    // given: the question and its reply, not the question alone.
+    expect(
+      ((await agent.getMessagesForTest()) as ChatMessage[]).map((m) => m.role)
+    ).toEqual(["user", "assistant"]);
+    expect(
+      ((await agent.getPersistedMessages()) as ChatMessage[]).map((m) => m.role)
+    ).toEqual(["user", "assistant"]);
+    ws.close(1000);
+  });
+
   it("a request whose onChatMessage throws gets an error frame", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(
