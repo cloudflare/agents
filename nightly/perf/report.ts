@@ -25,8 +25,8 @@ const WRANGLER = path.join(DIR, "..", "node_modules", ".bin", "wrangler");
 const RELEASE = ["agents", "@cloudflare/ai-chat", "@cloudflare/think"];
 const only = process.argv[2];
 
-/** Bundle the Worker in `cwd` into `out` without deploying. */
-function bundle(cwd: string, out: string) {
+/** Bundle the Worker in `cwd` (its `config`) into `out` without deploying. */
+function bundle(cwd: string, out: string, config = "wrangler.jsonc") {
   execFileSync(
     WRANGLER,
     [
@@ -35,7 +35,7 @@ function bundle(cwd: string, out: string) {
       "--outdir",
       out,
       "--config",
-      path.join(cwd, "wrangler.jsonc")
+      path.join(cwd, config)
     ],
     {
       cwd,
@@ -94,15 +94,22 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 }
 
 /** A local `wrangler dev` of a bundle on fresh state, in its own process group. */
-async function startDev(out: string, port: number): Promise<() => void> {
+async function startDev(
+  out: string,
+  port: number,
+  entry = "worker.js",
+  config = "wrangler.jsonc"
+): Promise<() => void> {
   if (await alive(port)) throw new Error(`port ${port} is in use`);
   const state = mkdtempSync(path.join(tmpdir(), "nightly-perf-state-"));
   const dev = spawn(
     WRANGLER,
     [
       "dev",
-      path.join(out, "worker.js"),
+      path.join(out, entry),
       "--no-bundle",
+      "--config",
+      path.join(DIR, config),
       "--port",
       String(port),
       "--inspector-port",
@@ -152,24 +159,32 @@ function alive(port: number): Promise<boolean> {
  */
 async function runLocal(
   out: string,
-  port: number
+  port: number,
+  entry = "worker.js",
+  config = "wrangler.jsonc",
+  /** This bundle has the direct app. */
+  direct = false
 ): Promise<Record<string, Result>> {
-  let stop = await startDev(out, port);
+  let stop = await startDev(out, port, entry, config);
   const results: Record<string, Result> = {};
   const rerun = new Set<string>();
   try {
     for (;;) {
       let next: string | undefined;
-      const batch = await runScenarios(`http://localhost:${port}`, (key) => {
-        if (next || key in results || (only && !new RegExp(only).test(key)))
-          return false;
-        next = key;
-        return true;
-      });
+      const batch = await runScenarios(
+        `http://localhost:${port}`,
+        (key) => {
+          if (next || key in results || (only && !new RegExp(only).test(key)))
+            return false;
+          next = key;
+          return true;
+        },
+        direct
+      );
       if (!next) break;
       if (!(await alive(port))) {
         stop();
-        stop = await startDev(out, port);
+        stop = await startDev(out, port, entry, config);
         if (!rerun.has(next) && Object.values(batch).some(failed)) {
           rerun.add(next);
           continue;
@@ -272,12 +287,20 @@ const scratch = mkdtempSync(path.join(tmpdir(), "nightly-perf-release-"));
 scratchDirs.add(scratch);
 try {
   const versions = releaseBundle(scratch);
-  bundle(DIR, path.join(scratch, "main"));
+  // This build's Worker also has the direct app, which the release cannot
+  // bundle: its rows have no release column.
+  bundle(DIR, path.join(scratch, "main"), "wrangler.main.jsonc");
   // PERF_PORT moves both runtimes (it and the port two above), so two
   // reports can run on one machine.
   const port = Number(process.env.PERF_PORT ?? 8791);
   const release = await runLocal(path.join(scratch, "out"), port);
-  const main = await runLocal(path.join(scratch, "main"), port + 2);
+  const main = await runLocal(
+    path.join(scratch, "main"),
+    port + 2,
+    "worker-main.js",
+    "wrangler.main.jsonc",
+    true
+  );
   const why = (r: Result) =>
     r.error ??
     ((r.value as { timeout?: boolean } | undefined)?.timeout

@@ -17,7 +17,9 @@ export type Result = {
 /** Run the scenarios whose `<class>/<name>` key `only` accepts (all by default). */
 export async function runScenarios(
   base: string,
-  only?: (key: string) => boolean
+  only?: (key: string) => boolean,
+  /** The Worker at `base` has the direct app (this build's does). */
+  direct = false
 ): Promise<Record<string, Result>> {
   // same-length room names in every run, so stored bytes compare
   const tag = Math.random().toString(16).slice(2, 10);
@@ -72,6 +74,7 @@ export async function runScenarios(
     const ws = new WebSocket(wsUrl(cls, room));
     let frames = 0;
     let bytes = 0;
+    let offered = false;
     ws.onmessage = (e: MessageEvent) => {
       frames++;
       // Take a stream the server offers, as useAgentChat does, so a
@@ -81,6 +84,7 @@ export async function runScenarios(
         e.data.includes('"cf_agent_stream_resuming"')
       ) {
         const { id } = JSON.parse(e.data) as { id?: string };
+        offered = true;
         ws.send(JSON.stringify({ type: "cf_agent_stream_resume_ack", id }));
       }
       bytes +=
@@ -104,7 +108,69 @@ export async function runScenarios(
     });
     await sleep(holdMs);
     ws.close();
-    return { frames, bytes };
+    return { frames, bytes, offered };
+  }
+
+  /** One turn asked for by a tab, to its end (bounded at 60 s). */
+  async function tabTurn(cls: string, room: string, text: string) {
+    const ws = new WebSocket(wsUrl(cls, room));
+    const id = `req-${Math.random().toString(16).slice(2, 10)}`;
+    try {
+      await new Promise<void>((res, rej) => {
+        const timer = setTimeout(
+          () => rej(new Error("the tab's turn did not end within 60 s")),
+          60_000
+        );
+        ws.onerror = () => {
+          clearTimeout(timer);
+          rej(new Error("ws error"));
+        };
+        ws.onopen = () =>
+          ws.send(
+            JSON.stringify({
+              type: "cf_agent_use_chat_request",
+              id,
+              init: {
+                method: "POST",
+                body: JSON.stringify({
+                  messages: [
+                    {
+                      id: `u-${id}`,
+                      role: "user",
+                      parts: [{ type: "text", text }]
+                    }
+                  ]
+                })
+              }
+            })
+          );
+        ws.onmessage = (e: MessageEvent) => {
+          if (typeof e.data !== "string") return;
+          const frame = JSON.parse(e.data) as {
+            type?: string;
+            id?: string;
+            done?: boolean;
+            error?: boolean;
+            body?: string;
+          };
+          if (
+            frame.type === "cf_agent_use_chat_response" &&
+            frame.id === id &&
+            frame.done === true
+          ) {
+            clearTimeout(timer);
+            // A turn that ended in error measured nothing comparable.
+            if (frame.error === true) {
+              rej(
+                new Error(`the turn failed: ${frame.body ?? ""}`.slice(0, 200))
+              );
+            } else res();
+          }
+        };
+      });
+    } finally {
+      ws.close();
+    }
   }
 
   const chatHosts = ["think", "chat"];
@@ -130,6 +196,13 @@ export async function runScenarios(
     add("turn-short", cls, async (room) => {
       await run(cls, room, "noop");
       return run(cls, room, "short");
+    });
+    // The same short turn asked for by a tab: what the direct app's
+    // turn-short row is compared with.
+    add("turn-short-tab", cls, async (room) => {
+      await run(cls, room, "noop");
+      await tabTurn(cls, room, "hi");
+      return run(cls, room, "noop", undefined, false);
     });
     add("turn-long-2000", cls, async (room) => {
       await run(cls, room, "noop");
@@ -195,6 +268,36 @@ export async function runScenarios(
       await run(cls, room, "noop");
       await sleep(5000);
       return run(cls, room, "noop", undefined, false);
+    });
+  }
+  // The direct app (a Durable Object with ThinkHarness, WebSockets and
+  // ThinkChat, no Think class): only where the caller says the Worker has
+  // it, which the latest release's bundle does not. A direct app that fails
+  // to start is then a failed row, not a missing one. Its turns come from
+  // a tab.
+  if (direct) {
+    add("turn-short", "direct", async (room) => {
+      await run("direct", room, "noop");
+      await tabTurn("direct", room, "hi");
+      return run("direct", room, "noop", undefined, false);
+    });
+    add("resume", "direct", async (room) => {
+      await run("direct", room, "noop");
+      // Its failure is kept until it is read below: the driver is waiting
+      // on other things meanwhile.
+      const turn = tabTurn("direct", room, "long 300 delay 5").then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      await streaming("direct", room);
+      const ws = await connect("direct", room, 300);
+      const failure = await turn;
+      if (failure) throw failure;
+      // A second tab that was offered nothing was not replayed anything.
+      if (!ws.offered) {
+        throw new Error("the second tab was not offered the reply");
+      }
+      return { ...(await run("direct", room, "noop", undefined, false)), ws };
     });
   }
   add("startup-empty", "agent", async (room) => since("agent", room));
