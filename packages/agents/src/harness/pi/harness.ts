@@ -375,8 +375,9 @@ export class PiHarness extends LifecycleCapability {
     } else {
       outcome = await this.#wakeStep();
     }
-    // Send the spans the step's work ended while the alarm keeps the object
-    // up, without holding the jobs due after this one.
+    // Send the spans the step's work ended. The alarm doesn't wait for it,
+    // so the jobs due after this one aren't held; it's tracked as the
+    // alarm's work, under its memory-limit breaker.
     if (this.#tracing) {
       const flushed = this.#tracing.flush();
       if (!this.lifecycle.trackAlarmWork(flushed)) flushed.catch(() => {});
