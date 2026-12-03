@@ -81,7 +81,8 @@ export async function deploy(opts: {
     await waitLive(url, opts.key, opts.build);
   } catch (error) {
     throw new Error(
-      `${String(error)} (this deploy made version ${version ?? "unknown"})`
+      `${String(error)} (this deploy made version ${version ?? "unknown"})`,
+      { cause: error }
     );
   }
   // The version this deploy made, said once its build answers ten times in
