@@ -37,6 +37,16 @@ describe("cancelledAt", () => {
     expect(pulls()).toBe(1);
   });
 
+  it("cancels its source at a stop that comes before anything was read", async () => {
+    const { source, pulls, cancelled } = counted();
+    const stop = new AbortController();
+    const stream = cancelledAt(source, stop.signal);
+    stop.abort();
+    expect((await stream.getReader().read()).done).toBe(true);
+    expect(cancelled()).toBe(true);
+    expect(pulls()).toBe(0);
+  });
+
   it("cancels its source and ends when the signal aborts", async () => {
     const { source, cancelled } = counted();
     const stop = new AbortController();

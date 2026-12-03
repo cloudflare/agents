@@ -609,6 +609,10 @@ describe("ThinkHarness turns", () => {
     await vi.waitFor(async () =>
       expect(await stub.ignoresStopState()).toBe("started")
     );
+    // The text the provider gave has reached the reply before the stop.
+    await vi.waitFor(async () =>
+      expect(await stub.inFlightText()).toBe("part")
+    );
     await stub.abort("ignored");
     expect(JSON.parse(await stub.inspectRecord("ignored"))).toMatchObject({
       reason: "aborted"
@@ -616,6 +620,11 @@ describe("ThinkHarness turns", () => {
     await vi.waitFor(async () =>
       expect(await stub.ignoresStopState()).toBe("cancelled")
     );
+    // What was streamed before the stop is kept in the transcript.
+    expect((await stub.messages()).slice(0, 2)).toEqual([
+      "user: ignore the stop",
+      "assistant: part"
+    ]);
     // The lane is free: the next operation is answered.
     expect(text(await stub.prompt("after"))).toBe("echo: after");
   });

@@ -2899,6 +2899,14 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   }
 
   /** How many chunks a client joining now is sent for the running call. */
+  /** The text the running operation's reply has been sent so far. */
+  async inFlightText(): Promise<string> {
+    const chunks = (await this.harness.session().inFlight())?.chunks ?? [];
+    return chunks
+      .flatMap((chunk) => (chunk.type === "text-delta" ? [chunk.delta] : []))
+      .join("");
+  }
+
   async inFlightChunks(): Promise<number> {
     return (await this.harness.session().inFlight())?.chunks.length ?? 0;
   }
