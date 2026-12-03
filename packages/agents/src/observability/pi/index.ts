@@ -204,7 +204,8 @@ function agentNamer(
  * `settings` with `extension` added last to its `extensions`, when it lists
  * them: an explicit list replaces pi's default of every installed
  * extension. pi reads settings at every resolution and allows getters, so
- * this reads through to `settings` rather than copying it.
+ * this reads through to `settings` rather than copying it, unless its
+ * `extensions` is frozen.
  */
 function withSettingsExtension(
   settings: HarnessOptions["settings"],
@@ -220,8 +221,27 @@ function withSettingsExtension(
     }
     return out;
   };
-  const wrap = (base: HarnessSettings): HarnessSettings =>
-    new Proxy(base, {
+  const copies = new WeakMap<HarnessSettings, HarnessSettings>();
+  const wrap = (base: HarnessSettings): HarnessSettings => {
+    const own = Object.getOwnPropertyDescriptor(base, "extensions");
+    if (own?.configurable === false && own.writable === false) {
+      // A proxy must answer a frozen property with its value. Frozen, it
+      // can't change, so a copy reads the same; getters are copied as such.
+      let copy = copies.get(base);
+      if (copy === undefined) {
+        const value: unknown = own.value;
+        copy = Object.create(Object.getPrototypeOf(base), {
+          ...Object.getOwnPropertyDescriptors(base),
+          extensions: {
+            ...own,
+            value: Array.isArray(value) ? withOurs(value) : value
+          }
+        }) as HarnessSettings;
+        copies.set(base, copy);
+      }
+      return copy;
+    }
+    return new Proxy(base, {
       get: (target, key, receiver) => {
         const value: unknown = Reflect.get(target, key, receiver);
         return key === "extensions" && Array.isArray(value)
@@ -229,6 +249,7 @@ function withSettingsExtension(
           : value;
       }
     });
+  };
   if (typeof settings === "function") {
     return () => {
       const base = settings();

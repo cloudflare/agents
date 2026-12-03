@@ -985,6 +985,20 @@ describe("a conversation that doesn't run the tracing extension", () => {
       expect(chat.attributes["gen_ai.input.messages"]).toBeDefined();
     expect(chats[1]?.attributes["gen_ai.output.messages"]).toBeDefined();
   });
+
+  it("is added to frozen settings", async () => {
+    const a = await agent({
+      responses: responses(),
+      settings: Object.freeze({
+        extensions: Object.freeze([TOOLS, DELEGATION])
+      })
+    });
+    expect((await a.ask("What is the meaning?")).status).toBe("done");
+    const chats = byName(await a.spans(), "chat faux-1");
+    expect(chats).toHaveLength(2);
+    for (const chat of chats)
+      expect(chat.attributes["gen_ai.input.messages"]).toBeDefined();
+  });
 });
 
 describe("inputs that arrive while a run is busy", () => {
