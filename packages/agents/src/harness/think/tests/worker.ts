@@ -2304,7 +2304,9 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
    */
   async dispatchWholeListCountingPointReads(
     requestId: string,
-    text: string
+    text: string,
+    /** The host's held list: none offered, or one that is not the path. */
+    held?: "not the whole path"
   ): Promise<number> {
     const stored = await this.harness.session().messages();
     this.ctx.storage.kv.put(
@@ -2325,7 +2327,10 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         this.harness.chatDeps("", {
           kv: this.ctx.storage.kv,
           // The host's view of the chat, held in memory.
-          transcript: async () => stored
+          transcript: async () => stored,
+          // A host whose held list is not the whole stored path says so
+          // with `undefined`, as Think does for a window of a long chat.
+          ...(held && { heldMessages: () => undefined })
         }),
         this.harness.chatLane(""),
         {
