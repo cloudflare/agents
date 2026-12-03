@@ -599,6 +599,24 @@ describe("ThinkHarness turns", () => {
     });
   });
 
+  it("stops the provider's call of a model named by its id", async () => {
+    // A model given as an id is resolved by the app's default provider (or
+    // the gateway): its call is stopped at the turn's stop like any other.
+    const stub = fresh();
+    await stub.useModelById();
+    await stub.submit("anything", { operationId: "by-id" });
+    await vi.waitFor(async () =>
+      expect(await stub.modelByIdState()).toBe("started")
+    );
+    await stub.abort("by-id");
+    await vi.waitFor(async () =>
+      expect(await stub.modelByIdState()).toBe("stopped")
+    );
+    expect(JSON.parse(await stub.inspectRecord("by-id"))).toMatchObject({
+      reason: "aborted"
+    });
+  });
+
   it("reports no caller's reason for an abort that gave none", async () => {
     const stub = fresh();
     await stub.submit("gate", { operationId: "running" });

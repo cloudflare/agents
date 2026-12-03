@@ -1,6 +1,7 @@
 import {
   asSchema,
   convertToModelMessages,
+  gateway,
   NoOutputGeneratedError,
   readUIMessageStream,
   stepCountIs,
@@ -804,8 +805,16 @@ function withoutApprovedUnrun(message: UIMessage): UIMessage {
  * request is aborted when the turn is, beside whatever stops it already
  * (the SDK's own timeouts arrive on the signal it hands the model).
  */
-function stoppedBy<Model>(model: Model, signal: AbortSignal): Model {
-  // A model named by a gateway id is resolved by the SDK: nothing to wrap.
+function stoppedBy<Model>(given: Model, signal: AbortSignal): Model {
+  // A model named by its id is resolved here as the SDK resolves it (the
+  // app's default provider, else the gateway), so its call is stopped too.
+  const model =
+    typeof given === "string"
+      ? ((
+          (globalThis as { AI_SDK_DEFAULT_PROVIDER?: typeof gateway })
+            .AI_SDK_DEFAULT_PROVIDER ?? gateway
+        ).languageModel(given) as Model)
+      : given;
   if (typeof model !== "object" || model === null) return model;
   return new Proxy(model, {
     get(target, property) {
