@@ -13,7 +13,7 @@
     "@cloudflare/computer": "^0.10.0",
     "@cloudflare/think": "*",
     "agents": "*",
-    "ai": "^7.0.0",
+    "ai": "^7.0.187",
     "zod": "^4.6.7"
   },
   "devDependencies": {

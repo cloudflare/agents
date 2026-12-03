@@ -13,7 +13,7 @@
     "providers-continuation": "vitest run -c providers-continuation/vitest.config.ts"
   },
   "dependencies": {
-    "@ai-sdk/openai": "^4.0.0",
+    "@ai-sdk/openai": "^4.0.127",
     "@cloudflare/ai-chat": "*",
     "@cloudflare/think": "*",
     "@earendil-works/pi-ai": "~1.7.0",
@@ -23,7 +23,7 @@
     "@opencode/plugin": "2.4.3",
     "@opencode/sdk": "2.4.3",
     "agents": "*",
-    "ai": "^7.0.0",
+    "ai": "^7.0.187",
     "zod": "^4.6.7"
   },
   "devDependencies": {

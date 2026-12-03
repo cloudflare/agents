@@ -51,4 +51,5 @@ minimumReleaseAgeExclude:
   # opencode's own UI library (same org and maintainers), bumped with each opencode release.
   - "@opentui/*"
 overrides:
+  "@ai-sdk/react": "4.0.192"
   "@earendil-works/pi-agent-core>@earendil-works/pi-ai": "~1.7.0"
