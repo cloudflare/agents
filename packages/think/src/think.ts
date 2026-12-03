@@ -8302,6 +8302,9 @@ export class Think<
         this.#transcript.coversActivePath
           ? this.#transcript.messages
           : undefined,
+      // Offered only when the view is the whole stored path (above): so a
+      // transcript that ends at an older message may be cut from it.
+      heldIsWhole: () => this.#transcript.coversActivePath,
       webSockets: {
         getConnections: () => this.getConnections(),
         // Frames are made with no tab connected when something else reads

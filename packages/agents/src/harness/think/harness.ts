@@ -956,7 +956,7 @@ function operationInputOf(input: unknown): OperationRunInput {
  */
 type ChatHostDeps = Pick<
   ChatDeps,
-  "kv" | "emit" | "transcript" | "heldMessages"
+  "kv" | "emit" | "transcript" | "heldMessages" | "heldIsWhole"
 > & {
   readonly webSockets?: NonNullable<ChatDeps["webSockets"]> & {
     observed?(): boolean;
@@ -3447,7 +3447,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // What the host holds in memory: a turn whose transcript ends
             // at the newest of those messages gives the model them, and
             // does not read the stored path again.
-            ...(host?.heldMessages && { heldMessages: host.heldMessages })
+            ...(host?.heldMessages && { heldMessages: host.heldMessages }),
+            ...(host?.heldIsWhole && { heldIsWhole: host.heldIsWhole })
           },
           this.#chatHost(run, session, operationId, built, placed, live),
           // The transcript a turn sends names the waiting requests' messages.
