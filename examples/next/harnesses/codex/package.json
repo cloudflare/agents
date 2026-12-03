@@ -10,7 +10,7 @@
     "deploy": "pnpm run build:kernel && cf deploy",
     "typecheck": "tsc --noEmit",
     "types": "cf workers types --no-include-runtime",
-    "stress:dev": "cf dev --config src/stress/wrangler.jsonc --port 8790 --inspector-port 9250",
+    "stress:dev": "wrangler dev --config src/stress/wrangler.jsonc --port 8790 --inspector-port 9250",
     "stress": "node scripts/stress.mjs",
     "heap": "node scripts/heap.mjs"
   },
