@@ -1,0 +1,163 @@
+{
+ "state": {
+  "messages": [
+   {
+    "id": "u-8n5ulug4",
+    "role": "user",
+    "parts": [
+     {
+      "type": "text",
+      "text": "hello"
+     }
+    ]
+   }
+  ],
+  "schedules": 0,
+  "starts": 1,
+  "events": [
+   {
+    "at": 1796206357544,
+    "type": "connect"
+   },
+   {
+    "at": 1796206357581,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796206357581,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206357581,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206357581,
+    "type": "message:request"
+   },
+   {
+    "at": 1796206357881,
+    "type": "task:cancelled",
+    "reason": null
+   }
+  ],
+  "responses": [
+   {
+    "at": 1796206357881,
+    "status": "aborted",
+    "continuation": false,
+    "requestId": "req-70y8nwaj",
+    "parts": 0
+   }
+  ],
+  "calls": [
+   {
+    "at": 1796206357881,
+    "step": "text",
+    "last": "user",
+    "n": 2,
+    "chars": 95,
+    "user": "hello",
+    "idx": 0
+   },
+   {
+    "at": 1796206360281,
+    "end": "done",
+    "idx": 0
+   }
+  ],
+  "notes": [
+   {
+    "at": 1796206357881,
+    "abortAllInOnChatMessage": true,
+    "signalAbortedBefore": false
+   },
+   {
+    "at": 1796206357881,
+    "signalAbortedAfter": false
+   }
+  ],
+  "unsettled": false
+ },
+ "tabs": [
+  {
+   "sent": [
+    "req-70y8nwaj"
+   ],
+   "frames": [
+    {
+     "type": "cf_agent_identity",
+     "name": "chat-s0qxxzh7",
+     "agent": "probe-chat",
+     "__t": 1796206357572
+    },
+    {
+     "mcp": {
+      "prompts": [],
+      "resources": [],
+      "servers": {},
+      "tools": []
+     },
+     "type": "cf_agent_mcp_servers",
+     "__t": 1796206357573
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-70y8nwaj",
+     "body": "",
+     "done": true,
+     "error": false,
+     "outcome": "aborted",
+     "messageIds": [
+      "u-8n5ulug4"
+     ],
+     "__t": 1796206357969
+    },
+    {
+     "type": "cf_agent_chat_messages",
+     "messages": [
+      {
+       "id": "u-8n5ulug4",
+       "role": "user",
+       "parts": [
+        {
+         "type": "text",
+         "text": "hello"
+        }
+       ]
+      }
+     ],
+     "__t": 1796206357969
+    }
+   ]
+  }
+ ],
+ "lateTab": [
+  {
+   "type": "cf_agent_identity",
+   "name": "chat-s0qxxzh7",
+   "agent": "probe-chat",
+   "__t": 1796206365579
+  },
+  {
+   "mcp": {
+    "prompts": [],
+    "resources": [],
+    "servers": {},
+    "tools": []
+   },
+   "type": "cf_agent_mcp_servers",
+   "__t": 1796206365579
+  },
+  {
+   "type": "cf_agent_stream_resume_none",
+   "reason": "idle",
+   "__t": 1796206365595
+  }
+ ],
+ "extra": {
+  "reqId": "req-70y8nwaj"
+ },
+ "checks": []
+}

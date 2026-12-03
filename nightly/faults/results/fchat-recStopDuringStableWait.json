@@ -1,0 +1,294 @@
+{
+ "state": {
+  "messages": [
+   {
+    "id": "u-3e3xqfvb",
+    "role": "user",
+    "parts": [
+     {
+      "type": "text",
+      "text": "where am I"
+     }
+    ]
+   },
+   {
+    "id": "req-yumfn3o6-reply",
+    "role": "assistant",
+    "parts": [
+     {
+      "type": "step-start"
+     },
+     {
+      "type": "text",
+      "text": "b1 b2 ",
+      "state": "done"
+     },
+     {
+      "type": "tool-getUserLocation",
+      "toolCallId": "call_62185349",
+      "state": "input-available",
+      "input": {}
+     }
+    ]
+   }
+  ],
+  "schedules": 0,
+  "starts": 1,
+  "events": [
+   {
+    "at": 1796206136334,
+    "type": "connect"
+   },
+   {
+    "at": 1796206136387,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796206136434,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206136434,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206136434,
+    "type": "message:request"
+   },
+   {
+    "at": 1796206136434,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796206139434,
+    "type": "chat:stream:stalled",
+    "requestId": "req-yumfn3o6"
+   },
+   {
+    "at": 1796206139434,
+    "type": "chat:recovery:scheduled",
+    "incidentId": "req-yumfn3o6",
+    "requestId": "req-yumfn3o6",
+    "attempt": 1
+   },
+   {
+    "at": 1796206139434,
+    "type": "task:waiting",
+    "reason": "retry"
+   },
+   {
+    "at": 1796206139491,
+    "type": "task:attempt:started",
+    "attempt": 2
+   },
+   {
+    "at": 1796206139491,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206139491,
+    "type": "chat:recovery:detected",
+    "incidentId": "req-yumfn3o6:",
+    "requestId": "req-yumfn3o6",
+    "attempt": 1
+   },
+   {
+    "at": 1796206139491,
+    "type": "chat:recovery:attempt",
+    "incidentId": "req-yumfn3o6:",
+    "requestId": "req-yumfn3o6",
+    "attempt": 1
+   },
+   {
+    "at": 1796206139491,
+    "type": "chat:recovery:skipped",
+    "incidentId": "req-yumfn3o6",
+    "reason": "awaiting_client_interaction",
+    "requestId": "req-yumfn3o6"
+   },
+   {
+    "at": 1796206139491,
+    "type": "task:completed"
+   },
+   {
+    "at": 1796206139771,
+    "type": "message:cancel",
+    "requestId": "req-yumfn3o6"
+   }
+  ],
+  "responses": [],
+  "calls": [
+   {
+    "at": 1796206136434,
+    "step": "tool-getUserLocation",
+    "last": "user",
+    "n": 2,
+    "chars": 100,
+    "user": "where am I",
+    "idx": 0
+   },
+   {
+    "at": 1796206136434,
+    "end": "stall",
+    "idx": 0
+   }
+  ],
+  "notes": [
+   {
+    "at": 1796206139491,
+    "onChatRecovery": true,
+    "kind": "continue",
+    "attempt": 1
+   }
+  ],
+  "unsettled": true
+ },
+ "tabs": [
+  {
+   "sent": [
+    "req-yumfn3o6"
+   ],
+   "frames": [
+    {
+     "type": "cf_agent_identity",
+     "name": "fchat-8kpszvux",
+     "agent": "probe-chat",
+     "__t": 1796206136367
+    },
+    {
+     "mcp": {
+      "prompts": [],
+      "resources": [],
+      "servers": {},
+      "tools": []
+     },
+     "type": "cf_agent_mcp_servers",
+     "__t": 1796206136367
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-yumfn3o6",
+     "body": "{\"type\":\"start\",\"messageId\":\"req-yumfn3o6-reply\"}",
+     "done": false,
+     "seq": 0,
+     "__t": 1796206136490
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-yumfn3o6",
+     "body": "{\"type\":\"start-step\"}",
+     "done": false,
+     "seq": 1,
+     "__t": 1796206136495
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-yumfn3o6",
+     "body": "{\"type\":\"text-start\",\"id\":\"tb\"}",
+     "done": false,
+     "seq": 2,
+     "__t": 1796206136501
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-yumfn3o6",
+     "body": "{\"type\":\"text-delta\",\"id\":\"tb\",\"delta\":\"b1 \"}",
+     "done": false,
+     "seq": 3,
+     "__t": 1796206136513
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-yumfn3o6",
+     "body": "{\"type\":\"text-delta\",\"id\":\"tb\",\"delta\":\"b2 \"}",
+     "done": false,
+     "seq": 4,
+     "__t": 1796206136513
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-yumfn3o6",
+     "body": "{\"type\":\"text-end\",\"id\":\"tb\"}",
+     "done": false,
+     "seq": 5,
+     "__t": 1796206136519
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-yumfn3o6",
+     "body": "{\"type\":\"tool-input-start\",\"toolCallId\":\"call_62185349\",\"toolName\":\"getUserLocation\"}",
+     "done": false,
+     "seq": 6,
+     "__t": 1796206136519
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-yumfn3o6",
+     "body": "{\"type\":\"tool-input-delta\",\"toolCallId\":\"call_62185349\",\"inputTextDelta\":\"{}\"}",
+     "done": false,
+     "seq": 7,
+     "__t": 1796206136528
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-yumfn3o6",
+     "body": "{\"type\":\"tool-input-available\",\"toolCallId\":\"call_62185349\",\"toolName\":\"getUserLocation\",\"input\":{}}",
+     "done": false,
+     "seq": 8,
+     "__t": 1796206136733
+    },
+    {
+     "type": "cf_agent_chat_recovering",
+     "recovering": true,
+     "id": "req-yumfn3o6",
+     "__t": 1796206139453
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-yumfn3o6",
+     "body": "",
+     "done": true,
+     "outcome": "skipped",
+     "messageIds": [
+      "u-3e3xqfvb"
+     ],
+     "__t": 1796206139505
+    },
+    {
+     "type": "cf_agent_chat_recovering",
+     "recovering": false,
+     "id": "req-yumfn3o6",
+     "__t": 1796206139520
+    }
+   ]
+  }
+ ],
+ "lateTab": [
+  {
+   "type": "cf_agent_identity",
+   "name": "fchat-8kpszvux",
+   "agent": "probe-chat",
+   "__t": 1796206230488
+  },
+  {
+   "mcp": {
+    "prompts": [],
+    "resources": [],
+    "servers": {},
+    "tools": []
+   },
+   "type": "cf_agent_mcp_servers",
+   "__t": 1796206230488
+  },
+  {
+   "type": "cf_agent_stream_resume_none",
+   "reason": "idle",
+   "__t": 1796206230528
+  }
+ ],
+ "extra": {
+  "reqId": "req-yumfn3o6"
+ },
+ "checks": []
+}

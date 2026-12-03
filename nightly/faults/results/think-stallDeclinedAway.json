@@ -1,0 +1,331 @@
+{
+ "state": {
+  "messages": [
+   {
+    "id": "u-l2k3s2ak",
+    "role": "user",
+    "parts": [
+     {
+      "type": "text",
+      "text": "hello"
+     }
+    ],
+    "metadata": {
+     "channel": "web"
+    }
+   },
+   {
+    "id": "0bf70f3f-6f64-4e87-bb27-761239951fd4",
+    "role": "assistant",
+    "parts": [
+     {
+      "type": "step-start"
+     },
+     {
+      "type": "text",
+      "text": "w1 w2 w3 w4 w5 ",
+      "state": "done"
+     }
+    ]
+   }
+  ],
+  "schedules": 0,
+  "starts": 1,
+  "events": [
+   {
+    "at": 1796206021667,
+    "type": "action:ledger:swept"
+   },
+   {
+    "at": 1796206021771,
+    "type": "connect"
+   },
+   {
+    "at": 1796206022021,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796206022021,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206022021,
+    "type": "task:step:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206022021,
+    "type": "chat:turn:start",
+    "trigger": "ws-chat",
+    "continuation": false,
+    "requestId": "req-o4m6wn68"
+   },
+   {
+    "at": 1796206022021,
+    "type": "channel:resolved",
+    "kind": "web",
+    "requestId": "req-o4m6wn68"
+   },
+   {
+    "at": 1796206022021,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206022021,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796206022074,
+    "type": "disconnect",
+    "reason": ""
+   },
+   {
+    "at": 1796206025171,
+    "type": "chat:stream:stalled",
+    "requestId": "req-o4m6wn68"
+   },
+   {
+    "at": 1796206025181,
+    "type": "chat:recovery:detected",
+    "incidentId": "req-o4m6wn68:u-l2k3s2ak",
+    "requestId": "req-o4m6wn68",
+    "attempt": 1
+   },
+   {
+    "at": 1796206025181,
+    "type": "chat:recovery:attempt",
+    "incidentId": "req-o4m6wn68:u-l2k3s2ak",
+    "requestId": "req-o4m6wn68",
+    "attempt": 1
+   },
+   {
+    "at": 1796206025181,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206025181,
+    "type": "chat:recovery:skipped",
+    "incidentId": "req-o4m6wn68:u-l2k3s2ak",
+    "reason": "continue_disabled",
+    "requestId": "req-o4m6wn68",
+    "attempt": 1
+   },
+   {
+    "at": 1796206025181,
+    "type": "stream:errored"
+   },
+   {
+    "at": 1796206025181,
+    "type": "message:error",
+    "error": "Chat stream stalled: no activity for 3000ms; the turn was aborted by the stall watchdog."
+   },
+   {
+    "at": 1796206025181,
+    "type": "chat:request:failed",
+    "requestId": "req-o4m6wn68",
+    "error": "Chat stream stalled: no activity for 3000ms; the turn was aborted by the stall watchdog."
+   },
+   {
+    "at": 1796206025181,
+    "type": "channel:delivered",
+    "kind": "final"
+   },
+   {
+    "at": 1796206025181,
+    "type": "chat:turn:finish",
+    "status": "completed",
+    "trigger": "ws-chat",
+    "continuation": false,
+    "requestId": "req-o4m6wn68"
+   },
+   {
+    "at": 1796206025181,
+    "type": "task:step:completed",
+    "attempt": 1
+   },
+   {
+    "at": 1796206025181,
+    "type": "task:completed"
+   }
+  ],
+  "responses": [
+   {
+    "at": 1796206025181,
+    "status": "error",
+    "continuation": false,
+    "requestId": "req-o4m6wn68",
+    "parts": 2,
+    "error": "Chat stream stalled: no activity for 3000ms; the turn was aborted by the stall watchdog."
+   }
+  ],
+  "calls": [
+   {
+    "at": 1796206022021,
+    "step": "text",
+    "last": "user",
+    "n": 2,
+    "chars": 658,
+    "user": "hello",
+    "idx": 0
+   },
+   {
+    "at": 1796206022171,
+    "end": "stall",
+    "idx": 0
+   }
+  ],
+  "notes": [
+   {
+    "at": 1796206025181,
+    "onChatRecovery": true,
+    "kind": "continue",
+    "attempt": 1
+   }
+  ],
+  "unsettled": false
+ },
+ "tabs": [],
+ "lateTab": [
+  {
+   "type": "cf_agent_chat_messages",
+   "messages": [
+    {
+     "id": "u-l2k3s2ak",
+     "role": "user",
+     "parts": [
+      {
+       "type": "text",
+       "text": "hello"
+      }
+     ],
+     "metadata": {
+      "channel": "web"
+     }
+    },
+    {
+     "id": "0bf70f3f-6f64-4e87-bb27-761239951fd4",
+     "role": "assistant",
+     "parts": [
+      {
+       "type": "step-start"
+      },
+      {
+       "type": "text",
+       "text": "w1 w2 w3 w4 w5 ",
+       "state": "done"
+      }
+     ]
+    }
+   ],
+   "connect": true,
+   "__t": 1796206030738
+  },
+  {
+   "type": "cf_agent_identity",
+   "name": "think-4eylu2hv",
+   "agent": "probe-think",
+   "__t": 1796206030738
+  },
+  {
+   "mcp": {
+    "prompts": [],
+    "resources": [],
+    "servers": {},
+    "tools": []
+   },
+   "type": "cf_agent_mcp_servers",
+   "__t": 1796206030738
+  },
+  {
+   "type": "cf_agent_stream_resuming",
+   "id": "req-o4m6wn68",
+   "__t": 1796206030758
+  },
+  {
+   "body": "{\"type\":\"start\",\"messageId\":\"0bf70f3f-6f64-4e87-bb27-761239951fd4\"}",
+   "done": false,
+   "id": "req-o4m6wn68",
+   "type": "cf_agent_use_chat_response",
+   "replay": true,
+   "seq": 0,
+   "__t": 1796206031416
+  },
+  {
+   "body": "{\"type\":\"start-step\"}",
+   "done": false,
+   "id": "req-o4m6wn68",
+   "type": "cf_agent_use_chat_response",
+   "replay": true,
+   "seq": 1,
+   "__t": 1796206031416
+  },
+  {
+   "body": "{\"type\":\"text-start\",\"id\":\"t0\"}",
+   "done": false,
+   "id": "req-o4m6wn68",
+   "type": "cf_agent_use_chat_response",
+   "replay": true,
+   "seq": 2,
+   "__t": 1796206031422
+  },
+  {
+   "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w1 \"}",
+   "done": false,
+   "id": "req-o4m6wn68",
+   "type": "cf_agent_use_chat_response",
+   "replay": true,
+   "seq": 3,
+   "__t": 1796206031422
+  },
+  {
+   "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w2 \"}",
+   "done": false,
+   "id": "req-o4m6wn68",
+   "type": "cf_agent_use_chat_response",
+   "replay": true,
+   "seq": 4,
+   "__t": 1796206031422
+  },
+  {
+   "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w3 \"}",
+   "done": false,
+   "id": "req-o4m6wn68",
+   "type": "cf_agent_use_chat_response",
+   "replay": true,
+   "seq": 5,
+   "__t": 1796206031422
+  },
+  {
+   "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w4 \"}",
+   "done": false,
+   "id": "req-o4m6wn68",
+   "type": "cf_agent_use_chat_response",
+   "replay": true,
+   "seq": 6,
+   "__t": 1796206031422
+  },
+  {
+   "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w5 \"}",
+   "done": false,
+   "id": "req-o4m6wn68",
+   "type": "cf_agent_use_chat_response",
+   "replay": true,
+   "seq": 7,
+   "__t": 1796206031422
+  },
+  {
+   "body": "Chat stream stalled: no activity for 3000ms; the turn was aborted by the stall watchdog.",
+   "done": true,
+   "error": true,
+   "id": "req-o4m6wn68",
+   "type": "cf_agent_use_chat_response",
+   "messageIds": [
+    "u-l2k3s2ak"
+   ],
+   "__t": 1796206031422
+  }
+ ],
+ "extra": {},
+ "checks": []
+}

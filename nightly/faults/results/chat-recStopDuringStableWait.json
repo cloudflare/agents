@@ -1,0 +1,294 @@
+{
+ "state": {
+  "messages": [
+   {
+    "id": "u-nriq8cnc",
+    "role": "user",
+    "parts": [
+     {
+      "type": "text",
+      "text": "where am I"
+     }
+    ]
+   },
+   {
+    "id": "req-vijxt8m6-reply",
+    "role": "assistant",
+    "parts": [
+     {
+      "type": "step-start"
+     },
+     {
+      "type": "text",
+      "text": "b1 b2 ",
+      "state": "done"
+     },
+     {
+      "type": "tool-getUserLocation",
+      "toolCallId": "call_8a9a8d1f",
+      "state": "input-available",
+      "input": {}
+     }
+    ]
+   }
+  ],
+  "schedules": 0,
+  "starts": 1,
+  "events": [
+   {
+    "at": 1796206109148,
+    "type": "connect"
+   },
+   {
+    "at": 1796206109325,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796206109325,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206109325,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206109325,
+    "type": "message:request"
+   },
+   {
+    "at": 1796206109325,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796206112325,
+    "type": "chat:stream:stalled",
+    "requestId": "req-vijxt8m6"
+   },
+   {
+    "at": 1796206112325,
+    "type": "chat:recovery:scheduled",
+    "incidentId": "req-vijxt8m6",
+    "requestId": "req-vijxt8m6",
+    "attempt": 1
+   },
+   {
+    "at": 1796206112325,
+    "type": "task:waiting",
+    "reason": "retry"
+   },
+   {
+    "at": 1796206112350,
+    "type": "task:attempt:started",
+    "attempt": 2
+   },
+   {
+    "at": 1796206112350,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206112350,
+    "type": "chat:recovery:detected",
+    "incidentId": "req-vijxt8m6:",
+    "requestId": "req-vijxt8m6",
+    "attempt": 1
+   },
+   {
+    "at": 1796206112350,
+    "type": "chat:recovery:attempt",
+    "incidentId": "req-vijxt8m6:",
+    "requestId": "req-vijxt8m6",
+    "attempt": 1
+   },
+   {
+    "at": 1796206112350,
+    "type": "chat:recovery:skipped",
+    "incidentId": "req-vijxt8m6",
+    "reason": "awaiting_client_interaction",
+    "requestId": "req-vijxt8m6"
+   },
+   {
+    "at": 1796206112350,
+    "type": "task:completed"
+   },
+   {
+    "at": 1796206112540,
+    "type": "message:cancel",
+    "requestId": "req-vijxt8m6"
+   }
+  ],
+  "responses": [],
+  "calls": [
+   {
+    "at": 1796206109325,
+    "step": "tool-getUserLocation",
+    "last": "user",
+    "n": 2,
+    "chars": 100,
+    "user": "where am I",
+    "idx": 0
+   },
+   {
+    "at": 1796206109325,
+    "end": "stall",
+    "idx": 0
+   }
+  ],
+  "notes": [
+   {
+    "at": 1796206112350,
+    "onChatRecovery": true,
+    "kind": "continue",
+    "attempt": 1
+   }
+  ],
+  "unsettled": true
+ },
+ "tabs": [
+  {
+   "sent": [
+    "req-vijxt8m6"
+   ],
+   "frames": [
+    {
+     "type": "cf_agent_identity",
+     "name": "chat-5e3j64sx",
+     "agent": "probe-chat",
+     "__t": 1796206109176
+    },
+    {
+     "mcp": {
+      "prompts": [],
+      "resources": [],
+      "servers": {},
+      "tools": []
+     },
+     "type": "cf_agent_mcp_servers",
+     "__t": 1796206109176
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-vijxt8m6",
+     "body": "{\"type\":\"start\",\"messageId\":\"req-vijxt8m6-reply\"}",
+     "done": false,
+     "seq": 0,
+     "__t": 1796206109403
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-vijxt8m6",
+     "body": "{\"type\":\"start-step\"}",
+     "done": false,
+     "seq": 1,
+     "__t": 1796206109403
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-vijxt8m6",
+     "body": "{\"type\":\"text-start\",\"id\":\"tb\"}",
+     "done": false,
+     "seq": 2,
+     "__t": 1796206109403
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-vijxt8m6",
+     "body": "{\"type\":\"text-delta\",\"id\":\"tb\",\"delta\":\"b1 \"}",
+     "done": false,
+     "seq": 3,
+     "__t": 1796206109408
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-vijxt8m6",
+     "body": "{\"type\":\"text-delta\",\"id\":\"tb\",\"delta\":\"b2 \"}",
+     "done": false,
+     "seq": 4,
+     "__t": 1796206109408
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-vijxt8m6",
+     "body": "{\"type\":\"text-end\",\"id\":\"tb\"}",
+     "done": false,
+     "seq": 5,
+     "__t": 1796206109408
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-vijxt8m6",
+     "body": "{\"type\":\"tool-input-start\",\"toolCallId\":\"call_8a9a8d1f\",\"toolName\":\"getUserLocation\"}",
+     "done": false,
+     "seq": 6,
+     "__t": 1796206109408
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-vijxt8m6",
+     "body": "{\"type\":\"tool-input-delta\",\"toolCallId\":\"call_8a9a8d1f\",\"inputTextDelta\":\"{}\"}",
+     "done": false,
+     "seq": 7,
+     "__t": 1796206109408
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-vijxt8m6",
+     "body": "{\"type\":\"tool-input-available\",\"toolCallId\":\"call_8a9a8d1f\",\"toolName\":\"getUserLocation\",\"input\":{}}",
+     "done": false,
+     "seq": 8,
+     "__t": 1796206109408
+    },
+    {
+     "type": "cf_agent_chat_recovering",
+     "recovering": true,
+     "id": "req-vijxt8m6",
+     "__t": 1796206112338
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-vijxt8m6",
+     "body": "",
+     "done": true,
+     "outcome": "skipped",
+     "messageIds": [
+      "u-nriq8cnc"
+     ],
+     "__t": 1796206112352
+    },
+    {
+     "type": "cf_agent_chat_recovering",
+     "recovering": false,
+     "id": "req-vijxt8m6",
+     "__t": 1796206112352
+    }
+   ]
+  }
+ ],
+ "lateTab": [
+  {
+   "type": "cf_agent_identity",
+   "name": "chat-5e3j64sx",
+   "agent": "probe-chat",
+   "__t": 1796206203462
+  },
+  {
+   "mcp": {
+    "prompts": [],
+    "resources": [],
+    "servers": {},
+    "tools": []
+   },
+   "type": "cf_agent_mcp_servers",
+   "__t": 1796206203462
+  },
+  {
+   "type": "cf_agent_stream_resume_none",
+   "reason": "idle",
+   "__t": 1796206203477
+  }
+ ],
+ "extra": {
+  "reqId": "req-vijxt8m6"
+ },
+ "checks": []
+}

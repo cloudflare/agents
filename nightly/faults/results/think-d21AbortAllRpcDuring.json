@@ -1,0 +1,325 @@
+{
+ "state": {
+  "messages": [
+   {
+    "id": "u-561yuy1j",
+    "role": "user",
+    "parts": [
+     {
+      "type": "text",
+      "text": "hello"
+     }
+    ],
+    "metadata": {
+     "channel": "web"
+    }
+   },
+   {
+    "id": "96fb17bf-03d6-4166-8e0d-6f51ba19f382",
+    "role": "assistant",
+    "parts": [
+     {
+      "type": "step-start"
+     },
+     {
+      "type": "text",
+      "text": "w1 w2 w3 ",
+      "state": "done"
+     }
+    ]
+   }
+  ],
+  "schedules": 0,
+  "starts": 1,
+  "events": [
+   {
+    "at": 1796206426136,
+    "type": "action:ledger:swept"
+   },
+   {
+    "at": 1796206426233,
+    "type": "connect"
+   },
+   {
+    "at": 1796206426267,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796206426267,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206426267,
+    "type": "task:step:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206426267,
+    "type": "chat:turn:start",
+    "trigger": "ws-chat",
+    "continuation": false,
+    "requestId": "req-cztkjr1g"
+   },
+   {
+    "at": 1796206426267,
+    "type": "channel:resolved",
+    "kind": "web",
+    "requestId": "req-cztkjr1g"
+   },
+   {
+    "at": 1796206426267,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206426267,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796206426507,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206426507,
+    "type": "stream:closed"
+   },
+   {
+    "at": 1796206426507,
+    "type": "stream:deleted"
+   },
+   {
+    "at": 1796206426507,
+    "type": "channel:delivered",
+    "kind": "final"
+   },
+   {
+    "at": 1796206426507,
+    "type": "chat:turn:finish",
+    "status": "completed",
+    "trigger": "ws-chat",
+    "continuation": false,
+    "requestId": "req-cztkjr1g"
+   },
+   {
+    "at": 1796206426507,
+    "type": "task:step:completed",
+    "attempt": 1
+   },
+   {
+    "at": 1796206426507,
+    "type": "task:completed"
+   }
+  ],
+  "responses": [
+   {
+    "at": 1796206426507,
+    "status": "aborted",
+    "continuation": false,
+    "requestId": "req-cztkjr1g",
+    "parts": 2
+   }
+  ],
+  "calls": [
+   {
+    "at": 1796206426267,
+    "step": "text",
+    "last": "user",
+    "n": 2,
+    "chars": 658,
+    "user": "hello",
+    "idx": 0
+   },
+   {
+    "at": 1796206426507,
+    "end": "aborted",
+    "idx": 0
+   }
+  ],
+  "notes": [],
+  "unsettled": false
+ },
+ "tabs": [
+  {
+   "sent": [
+    "req-cztkjr1g"
+   ],
+   "frames": [
+    {
+     "type": "cf_agent_chat_messages",
+     "messages": [],
+     "connect": true,
+     "__t": 1796206426204
+    },
+    {
+     "type": "cf_agent_identity",
+     "name": "think-t4c97wuv",
+     "agent": "probe-think",
+     "__t": 1796206426204
+    },
+    {
+     "mcp": {
+      "prompts": [],
+      "resources": [],
+      "servers": {},
+      "tools": []
+     },
+     "type": "cf_agent_mcp_servers",
+     "__t": 1796206426204
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-cztkjr1g",
+     "body": "{\"type\":\"start\",\"messageId\":\"96fb17bf-03d6-4166-8e0d-6f51ba19f382\"}",
+     "done": false,
+     "seq": 0,
+     "__t": 1796206426320
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-cztkjr1g",
+     "body": "{\"type\":\"start-step\"}",
+     "done": false,
+     "seq": 1,
+     "__t": 1796206426320
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-cztkjr1g",
+     "body": "{\"type\":\"text-start\",\"id\":\"t0\"}",
+     "done": false,
+     "seq": 2,
+     "__t": 1796206426320
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-cztkjr1g",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w1 \"}",
+     "done": false,
+     "seq": 3,
+     "__t": 1796206426355
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-cztkjr1g",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w2 \"}",
+     "done": false,
+     "seq": 4,
+     "__t": 1796206426402
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-cztkjr1g",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w3 \"}",
+     "done": false,
+     "seq": 5,
+     "__t": 1796206426460
+    },
+    {
+     "type": "cf_agent_chat_messages",
+     "messages": [
+      {
+       "id": "u-561yuy1j",
+       "role": "user",
+       "parts": [
+        {
+         "type": "text",
+         "text": "hello"
+        }
+       ],
+       "metadata": {
+        "channel": "web"
+       }
+      },
+      {
+       "id": "96fb17bf-03d6-4166-8e0d-6f51ba19f382",
+       "role": "assistant",
+       "parts": [
+        {
+         "type": "step-start"
+        },
+        {
+         "type": "text",
+         "text": "w1 w2 w3 ",
+         "state": "done"
+        }
+       ]
+      }
+     ],
+     "__t": 1796206426542
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-cztkjr1g",
+     "body": "",
+     "done": true,
+     "outcome": "aborted",
+     "messageIds": [
+      "u-561yuy1j"
+     ],
+     "__t": 1796206426542
+    }
+   ]
+  }
+ ],
+ "lateTab": [
+  {
+   "type": "cf_agent_chat_messages",
+   "messages": [
+    {
+     "id": "u-561yuy1j",
+     "role": "user",
+     "parts": [
+      {
+       "type": "text",
+       "text": "hello"
+      }
+     ],
+     "metadata": {
+      "channel": "web"
+     }
+    },
+    {
+     "id": "96fb17bf-03d6-4166-8e0d-6f51ba19f382",
+     "role": "assistant",
+     "parts": [
+      {
+       "type": "step-start"
+      },
+      {
+       "type": "text",
+       "text": "w1 w2 w3 ",
+       "state": "done"
+      }
+     ]
+    }
+   ],
+   "connect": true,
+   "__t": 1796206431549
+  },
+  {
+   "type": "cf_agent_identity",
+   "name": "think-t4c97wuv",
+   "agent": "probe-think",
+   "__t": 1796206431549
+  },
+  {
+   "mcp": {
+    "prompts": [],
+    "resources": [],
+    "servers": {},
+    "tools": []
+   },
+   "type": "cf_agent_mcp_servers",
+   "__t": 1796206431549
+  },
+  {
+   "type": "cf_agent_stream_resume_none",
+   "reason": "idle",
+   "__t": 1796206431560
+  }
+ ],
+ "extra": {
+  "reqId": "req-cztkjr1g"
+ },
+ "checks": []
+}

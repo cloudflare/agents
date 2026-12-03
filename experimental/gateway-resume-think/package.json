@@ -10,13 +10,13 @@
     "types": "wrangler types env.d.ts --include-runtime false"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.0",
-    "@ai-sdk/openai": "^4.0.0",
-    "@ai-sdk/provider": "^4.0.0",
+    "@ai-sdk/anthropic": "^4.0.113",
+    "@ai-sdk/openai": "^4.0.127",
+    "@ai-sdk/provider": "^4.0.40",
     "@cloudflare/computer": "^0.10.0",
     "@cloudflare/think": "*",
     "agents": "*",
-    "ai": "^7.0.0"
+    "ai": "^7.0.187"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261014.1",

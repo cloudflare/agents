@@ -1,0 +1,396 @@
+{
+ "state": {
+  "messages": [
+   {
+    "id": "u-2jus4gla",
+    "role": "user",
+    "parts": [
+     {
+      "type": "text",
+      "text": "pause please"
+     }
+    ],
+    "metadata": {
+     "channel": "web"
+    }
+   },
+   {
+    "id": "99cec0f4-6c3c-42ae-a823-204953f3e3a3",
+    "role": "assistant",
+    "parts": [
+     {
+      "type": "step-start"
+     },
+     {
+      "type": "tool-pauseAction",
+      "toolCallId": "call_4f75cd8d",
+      "state": "output-available",
+      "toolMetadata": {
+       "cfThinkAction": true,
+       "cfThinkActionApprovalConfigured": false
+      },
+      "input": {
+       "message": "hi"
+      },
+      "output": {
+       "status": "paused",
+       "executionId": "actpause_b3fd84c9-2ac5-451b-a454-59f7047fda65",
+       "action": "pauseAction",
+       "message": "This action is awaiting human approval. Stop and wait for the approval result before proceeding."
+      },
+      "approvalDescriptor": {
+       "requestId": "req-wufundpo",
+       "toolCallId": "call_4f75cd8d",
+       "action": "pauseAction",
+       "summary": "Approve pause action",
+       "input": {
+        "message": "hi"
+       },
+       "permissions": [],
+       "kind": "durable-pause"
+      }
+     },
+     {
+      "type": "step-start"
+     },
+     {
+      "type": "text",
+      "text": "w1 w2 w3 w4 w5 w6 w7 w8 ",
+      "state": "done"
+     }
+    ]
+   }
+  ],
+  "schedules": 0,
+  "starts": 2,
+  "events": [
+   {
+    "at": 1796252357320,
+    "type": "action:ledger:swept"
+   },
+   {
+    "at": 1796252358034,
+    "type": "connect"
+   },
+   {
+    "at": 1796252358124,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796252358124,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796252358124,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796252358124,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796252358124,
+    "type": "channel:resolved",
+    "kind": "web",
+    "requestId": "req-wufundpo"
+   },
+   {
+    "at": 1796252358124,
+    "type": "chat:turn:start",
+    "trigger": "ws-chat",
+    "continuation": false,
+    "requestId": "req-wufundpo"
+   },
+   {
+    "at": 1796252358124,
+    "type": "task:step:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796252358124,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796252358124,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796252358124,
+    "type": "task:waiting",
+    "reason": "park"
+   },
+   {
+    "at": 1796252358124,
+    "type": "action:pause:created"
+   },
+   {
+    "at": 1796252358124,
+    "type": "task:step:completed",
+    "attempt": 1
+   },
+   {
+    "at": 1796252358284,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796252358284,
+    "type": "stream:closed"
+   },
+   {
+    "at": 1796252358284,
+    "type": "stream:deleted"
+   },
+   {
+    "at": 1796252358284,
+    "type": "task:completed"
+   },
+   {
+    "at": 1796252358284,
+    "type": "chat:turn:finish",
+    "status": "completed",
+    "trigger": "ws-chat",
+    "continuation": false,
+    "requestId": "req-wufundpo"
+   },
+   {
+    "at": 1796252358284,
+    "type": "channel:delivered",
+    "kind": "final"
+   },
+   {
+    "at": 1796252364001,
+    "type": "action:ledger:swept"
+   },
+   {
+    "at": 1796252364001,
+    "type": "connect"
+   }
+  ],
+  "responses": [
+   {
+    "at": 1796252358284,
+    "status": "completed",
+    "continuation": false,
+    "requestId": "req-wufundpo",
+    "parts": 4
+   }
+  ],
+  "calls": [
+   {
+    "at": 1796252358124,
+    "step": "tool-pauseAction",
+    "last": "user",
+    "n": 2,
+    "chars": 665,
+    "user": "pause please",
+    "idx": 0
+   },
+   {
+    "at": 1796252358124,
+    "end": "done",
+    "idx": 0
+   },
+   {
+    "at": 1796252358124,
+    "step": "text",
+    "last": "tool",
+    "n": 4,
+    "chars": 1150,
+    "user": "pause please",
+    "idx": 1
+   },
+   {
+    "at": 1796252358284,
+    "end": "done",
+    "idx": 1
+   }
+  ],
+  "notes": [],
+  "unsettled": false
+ },
+ "tabs": [
+  {
+   "sent": [],
+   "frames": [
+    {
+     "type": "cf_agent_chat_messages",
+     "messages": [
+      {
+       "id": "u-2jus4gla",
+       "role": "user",
+       "parts": [
+        {
+         "type": "text",
+         "text": "pause please"
+        }
+       ],
+       "metadata": {
+        "channel": "web"
+       }
+      },
+      {
+       "id": "99cec0f4-6c3c-42ae-a823-204953f3e3a3",
+       "role": "assistant",
+       "parts": [
+        {
+         "type": "step-start"
+        },
+        {
+         "type": "tool-pauseAction",
+         "toolCallId": "call_4f75cd8d",
+         "state": "output-available",
+         "toolMetadata": {
+          "cfThinkAction": true,
+          "cfThinkActionApprovalConfigured": false
+         },
+         "input": {
+          "message": "hi"
+         },
+         "output": {
+          "status": "paused",
+          "executionId": "actpause_b3fd84c9-2ac5-451b-a454-59f7047fda65",
+          "action": "pauseAction",
+          "message": "This action is awaiting human approval. Stop and wait for the approval result before proceeding."
+         },
+         "approvalDescriptor": {
+          "requestId": "req-wufundpo",
+          "toolCallId": "call_4f75cd8d",
+          "action": "pauseAction",
+          "summary": "Approve pause action",
+          "input": {
+           "message": "hi"
+          },
+          "permissions": [],
+          "kind": "durable-pause"
+         }
+        },
+        {
+         "type": "step-start"
+        },
+        {
+         "type": "text",
+         "text": "w1 w2 w3 w4 w5 w6 w7 w8 ",
+         "state": "done"
+        }
+       ]
+      }
+     ],
+     "connect": true,
+     "__t": 1796252364290
+    },
+    {
+     "type": "cf_agent_identity",
+     "name": "think-uqaddrzc",
+     "agent": "probe-think",
+     "__t": 1796252364290
+    },
+    {
+     "mcp": {
+      "prompts": [],
+      "resources": [],
+      "servers": {},
+      "tools": []
+     },
+     "type": "cf_agent_mcp_servers",
+     "__t": 1796252364291
+    }
+   ]
+  }
+ ],
+ "lateTab": [
+  {
+   "type": "cf_agent_chat_messages",
+   "messages": [
+    {
+     "id": "u-2jus4gla",
+     "role": "user",
+     "parts": [
+      {
+       "type": "text",
+       "text": "pause please"
+      }
+     ],
+     "metadata": {
+      "channel": "web"
+     }
+    },
+    {
+     "id": "99cec0f4-6c3c-42ae-a823-204953f3e3a3",
+     "role": "assistant",
+     "parts": [
+      {
+       "type": "step-start"
+      },
+      {
+       "type": "tool-pauseAction",
+       "toolCallId": "call_4f75cd8d",
+       "state": "output-available",
+       "toolMetadata": {
+        "cfThinkAction": true,
+        "cfThinkActionApprovalConfigured": false
+       },
+       "input": {
+        "message": "hi"
+       },
+       "output": {
+        "status": "paused",
+        "executionId": "actpause_b3fd84c9-2ac5-451b-a454-59f7047fda65",
+        "action": "pauseAction",
+        "message": "This action is awaiting human approval. Stop and wait for the approval result before proceeding."
+       },
+       "approvalDescriptor": {
+        "requestId": "req-wufundpo",
+        "toolCallId": "call_4f75cd8d",
+        "action": "pauseAction",
+        "summary": "Approve pause action",
+        "input": {
+         "message": "hi"
+        },
+        "permissions": [],
+        "kind": "durable-pause"
+       }
+      },
+      {
+       "type": "step-start"
+      },
+      {
+       "type": "text",
+       "text": "w1 w2 w3 w4 w5 w6 w7 w8 ",
+       "state": "done"
+      }
+     ]
+    }
+   ],
+   "connect": true,
+   "__t": 1796252369194
+  },
+  {
+   "type": "cf_agent_identity",
+   "name": "think-uqaddrzc",
+   "agent": "probe-think",
+   "__t": 1796252369197
+  },
+  {
+   "mcp": {
+    "prompts": [],
+    "resources": [],
+    "servers": {},
+    "tools": []
+   },
+   "type": "cf_agent_mcp_servers",
+   "__t": 1796252369197
+  },
+  {
+   "type": "cf_agent_stream_resume_none",
+   "reason": "idle",
+   "__t": 1796252369243
+  }
+ ],
+ "extra": {
+  "parked": 1,
+  "after": 1
+ },
+ "checks": []
+}

@@ -25,7 +25,7 @@
     "@playwright/test": "^1.61.1",
     "@types/react": "^19.2.17",
     "agents": "workspace:*",
-    "ai": "^7.0.0",
+    "ai": "^7.0.187",
     "react": "^19.2.7",
     "zod": "^4.6.7"
   },

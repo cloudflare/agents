@@ -1,0 +1,633 @@
+{
+ "state": {
+  "messages": [
+   {
+    "id": "u-jj9xvzl8",
+    "role": "user",
+    "parts": [
+     {
+      "type": "text",
+      "text": "hello"
+     }
+    ]
+   },
+   {
+    "id": "req-pjoiljmd-reply",
+    "role": "assistant",
+    "parts": [
+     {
+      "type": "step-start"
+     },
+     {
+      "type": "text",
+      "text": "w1 w2 w3 ",
+      "state": "done"
+     },
+     {
+      "type": "step-start"
+     },
+     {
+      "type": "text",
+      "text": "w1 w2 w3 ",
+      "state": "done"
+     },
+     {
+      "type": "step-start"
+     },
+     {
+      "type": "text",
+      "text": "w1 w2 w3 ",
+      "state": "done"
+     }
+    ]
+   }
+  ],
+  "schedules": 0,
+  "starts": 1,
+  "events": [
+   {
+    "at": 1796206034589,
+    "type": "connect"
+   },
+   {
+    "at": 1796206034669,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796206034669,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206034669,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206034669,
+    "type": "message:request"
+   },
+   {
+    "at": 1796206034669,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796206037259,
+    "type": "chat:stream:stalled",
+    "requestId": "req-pjoiljmd"
+   },
+   {
+    "at": 1796206037259,
+    "type": "chat:recovery:scheduled",
+    "incidentId": "req-pjoiljmd",
+    "requestId": "req-pjoiljmd",
+    "attempt": 1
+   },
+   {
+    "at": 1796206037259,
+    "type": "task:waiting",
+    "reason": "retry"
+   },
+   {
+    "at": 1796206037282,
+    "type": "task:attempt:started",
+    "attempt": 2
+   },
+   {
+    "at": 1796206037282,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206037282,
+    "type": "chat:recovery:detected",
+    "incidentId": "req-pjoiljmd:",
+    "requestId": "req-pjoiljmd",
+    "attempt": 1
+   },
+   {
+    "at": 1796206037282,
+    "type": "chat:recovery:attempt",
+    "incidentId": "req-pjoiljmd:",
+    "requestId": "req-pjoiljmd",
+    "attempt": 1
+   },
+   {
+    "at": 1796206037282,
+    "type": "message:request"
+   },
+   {
+    "at": 1796206039872,
+    "type": "chat:stream:stalled",
+    "requestId": "req-pjoiljmd"
+   },
+   {
+    "at": 1796206039872,
+    "type": "chat:recovery:scheduled",
+    "incidentId": "req-pjoiljmd",
+    "requestId": "req-pjoiljmd",
+    "attempt": 2
+   },
+   {
+    "at": 1796206039872,
+    "type": "task:waiting",
+    "reason": "retry"
+   },
+   {
+    "at": 1796206039882,
+    "type": "task:attempt:started",
+    "attempt": 3
+   },
+   {
+    "at": 1796206039882,
+    "type": "session:message:updated"
+   },
+   {
+    "at": 1796206039882,
+    "type": "chat:recovery:attempt",
+    "incidentId": "req-pjoiljmd:",
+    "requestId": "req-pjoiljmd",
+    "attempt": 1
+   },
+   {
+    "at": 1796206039882,
+    "type": "message:request"
+   },
+   {
+    "at": 1796206042472,
+    "type": "chat:stream:stalled",
+    "requestId": "req-pjoiljmd"
+   },
+   {
+    "at": 1796206042472,
+    "type": "chat:recovery:scheduled",
+    "incidentId": "req-pjoiljmd",
+    "requestId": "req-pjoiljmd",
+    "attempt": 3
+   },
+   {
+    "at": 1796206042472,
+    "type": "task:waiting",
+    "reason": "retry"
+   },
+   {
+    "at": 1796206042481,
+    "type": "task:attempt:started",
+    "attempt": 4
+   },
+   {
+    "at": 1796206042481,
+    "type": "session:message:updated"
+   },
+   {
+    "at": 1796206042481,
+    "type": "chat:recovery:attempt",
+    "incidentId": "req-pjoiljmd:",
+    "requestId": "req-pjoiljmd",
+    "attempt": 1
+   },
+   {
+    "at": 1796206042481,
+    "type": "stream:errored",
+    "reason": "interrupted"
+   },
+   {
+    "at": 1796206042481,
+    "type": "chat:recovery:exhausted",
+    "incidentId": "req-pjoiljmd",
+    "reason": "max_attempts_exceeded",
+    "requestId": "req-pjoiljmd",
+    "attempt": 1
+   },
+   {
+    "at": 1796206042481,
+    "type": "message:error",
+    "error": "PROBE-TERMINAL: recovery gave up."
+   },
+   {
+    "at": 1796206042481,
+    "type": "task:completed"
+   }
+  ],
+  "responses": [
+   {
+    "at": 1796206042481,
+    "status": "error",
+    "continuation": true,
+    "requestId": "req-pjoiljmd",
+    "parts": 6,
+    "error": "PROBE-TERMINAL: recovery gave up."
+   }
+  ],
+  "calls": [
+   {
+    "at": 1796206034669,
+    "step": "text",
+    "last": "user",
+    "n": 2,
+    "chars": 95,
+    "user": "hello",
+    "idx": 0
+   },
+   {
+    "at": 1796206034759,
+    "end": "stall",
+    "idx": 0
+   },
+   {
+    "at": 1796206037282,
+    "step": "text",
+    "last": "user",
+    "n": 4,
+    "chars": 305,
+    "user": "Continue your previous response from exa",
+    "idx": 1
+   },
+   {
+    "at": 1796206037372,
+    "end": "stall",
+    "idx": 1
+   },
+   {
+    "at": 1796206039882,
+    "step": "text",
+    "last": "user",
+    "n": 5,
+    "chars": 373,
+    "user": "Continue your previous response from exa",
+    "idx": 2
+   },
+   {
+    "at": 1796206039972,
+    "end": "stall",
+    "idx": 2
+   }
+  ],
+  "notes": [
+   {
+    "at": 1796206037282,
+    "onChatRecovery": true,
+    "kind": "continue",
+    "attempt": 1
+   },
+   {
+    "at": 1796206039882,
+    "onChatRecovery": true,
+    "kind": "continue",
+    "attempt": 1
+   },
+   {
+    "at": 1796206042481,
+    "onExhausted": true,
+    "reason": "max_attempts_exceeded",
+    "attempt": 1
+   }
+  ],
+  "unsettled": true
+ },
+ "tabs": [
+  {
+   "sent": [
+    "req-pjoiljmd"
+   ],
+   "frames": [
+    {
+     "type": "cf_agent_identity",
+     "name": "chat-35n6oy26",
+     "agent": "probe-chat",
+     "__t": 1796206034626
+    },
+    {
+     "mcp": {
+      "prompts": [],
+      "resources": [],
+      "servers": {},
+      "tools": []
+     },
+     "type": "cf_agent_mcp_servers",
+     "__t": 1796206034626
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"start\",\"messageId\":\"req-pjoiljmd-reply\"}",
+     "done": false,
+     "seq": 0,
+     "__t": 1796206034743
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"start-step\"}",
+     "done": false,
+     "seq": 1,
+     "__t": 1796206034743
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"text-start\",\"id\":\"t0\"}",
+     "done": false,
+     "seq": 2,
+     "__t": 1796206034743
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w1 \"}",
+     "done": false,
+     "seq": 3,
+     "__t": 1796206034984
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w2 \"}",
+     "done": false,
+     "seq": 4,
+     "__t": 1796206034984
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w3 \"}",
+     "done": false,
+     "seq": 5,
+     "__t": 1796206034984
+    },
+    {
+     "type": "cf_agent_chat_recovering",
+     "recovering": true,
+     "id": "req-pjoiljmd",
+     "__t": 1796206037316
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"start\"}",
+     "done": false,
+     "seq": 6,
+     "continuation": true,
+     "messageId": "req-pjoiljmd-reply",
+     "__t": 1796206037316
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"start-step\"}",
+     "done": false,
+     "seq": 7,
+     "continuation": true,
+     "messageId": "req-pjoiljmd-reply",
+     "__t": 1796206037316
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"text-start\",\"id\":\"t0\"}",
+     "done": false,
+     "seq": 8,
+     "continuation": true,
+     "messageId": "req-pjoiljmd-reply",
+     "__t": 1796206037316
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w1 \"}",
+     "done": false,
+     "seq": 9,
+     "continuation": true,
+     "messageId": "req-pjoiljmd-reply",
+     "__t": 1796206037631
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w2 \"}",
+     "done": false,
+     "seq": 10,
+     "continuation": true,
+     "messageId": "req-pjoiljmd-reply",
+     "__t": 1796206037631
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w3 \"}",
+     "done": false,
+     "seq": 11,
+     "continuation": true,
+     "messageId": "req-pjoiljmd-reply",
+     "__t": 1796206037631
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"start\"}",
+     "done": false,
+     "seq": 12,
+     "continuation": true,
+     "messageId": "req-pjoiljmd-reply",
+     "__t": 1796206039904
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"start-step\"}",
+     "done": false,
+     "seq": 13,
+     "continuation": true,
+     "messageId": "req-pjoiljmd-reply",
+     "__t": 1796206039904
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"text-start\",\"id\":\"t0\"}",
+     "done": false,
+     "seq": 14,
+     "continuation": true,
+     "messageId": "req-pjoiljmd-reply",
+     "__t": 1796206039904
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w1 \"}",
+     "done": false,
+     "seq": 15,
+     "continuation": true,
+     "messageId": "req-pjoiljmd-reply",
+     "__t": 1796206039930
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w2 \"}",
+     "done": false,
+     "seq": 16,
+     "continuation": true,
+     "messageId": "req-pjoiljmd-reply",
+     "__t": 1796206039946
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w3 \"}",
+     "done": false,
+     "seq": 17,
+     "continuation": true,
+     "messageId": "req-pjoiljmd-reply",
+     "__t": 1796206040287
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-pjoiljmd",
+     "body": "PROBE-TERMINAL: recovery gave up.",
+     "done": true,
+     "error": true,
+     "outcome": "error",
+     "messageIds": [
+      "u-jj9xvzl8"
+     ],
+     "__t": 1796206042483
+    },
+    {
+     "type": "cf_agent_chat_messages",
+     "messages": [
+      {
+       "id": "u-jj9xvzl8",
+       "role": "user",
+       "parts": [
+        {
+         "type": "text",
+         "text": "hello"
+        }
+       ]
+      },
+      {
+       "id": "req-pjoiljmd-reply",
+       "role": "assistant",
+       "parts": [
+        {
+         "type": "step-start"
+        },
+        {
+         "type": "text",
+         "text": "w1 w2 w3 ",
+         "state": "done"
+        },
+        {
+         "type": "step-start"
+        },
+        {
+         "type": "text",
+         "text": "w1 w2 w3 ",
+         "state": "done"
+        },
+        {
+         "type": "step-start"
+        },
+        {
+         "type": "text",
+         "text": "w1 w2 w3 ",
+         "state": "done"
+        }
+       ]
+      }
+     ],
+     "__t": 1796206042483
+    },
+    {
+     "type": "cf_agent_chat_recovering",
+     "recovering": false,
+     "id": "req-pjoiljmd",
+     "__t": 1796206042484
+    }
+   ]
+  }
+ ],
+ "lateTab": [
+  {
+   "type": "cf_agent_identity",
+   "name": "chat-35n6oy26",
+   "agent": "probe-chat",
+   "__t": 1796206095623
+  },
+  {
+   "mcp": {
+    "prompts": [],
+    "resources": [],
+    "servers": {},
+    "tools": []
+   },
+   "type": "cf_agent_mcp_servers",
+   "__t": 1796206095625
+  },
+  {
+   "type": "cf_agent_stream_resuming",
+   "id": "req-pjoiljmd",
+   "__t": 1796206095653
+  },
+  {
+   "type": "cf_agent_chat_messages",
+   "messages": [
+    {
+     "id": "u-jj9xvzl8",
+     "role": "user",
+     "parts": [
+      {
+       "type": "text",
+       "text": "hello"
+      }
+     ]
+    },
+    {
+     "id": "req-pjoiljmd-reply",
+     "role": "assistant",
+     "parts": [
+      {
+       "type": "step-start"
+      },
+      {
+       "type": "text",
+       "text": "w1 w2 w3 ",
+       "state": "done"
+      },
+      {
+       "type": "step-start"
+      },
+      {
+       "type": "text",
+       "text": "w1 w2 w3 ",
+       "state": "done"
+      },
+      {
+       "type": "step-start"
+      },
+      {
+       "type": "text",
+       "text": "w1 w2 w3 ",
+       "state": "done"
+      }
+     ]
+    }
+   ],
+   "__t": 1796206095679
+  },
+  {
+   "type": "cf_agent_use_chat_response",
+   "id": "req-pjoiljmd",
+   "body": "PROBE-TERMINAL: recovery gave up.",
+   "done": true,
+   "replay": true,
+   "error": true,
+   "outcome": "error",
+   "messageIds": [
+    "u-jj9xvzl8"
+   ],
+   "__t": 1796206095679
+  }
+ ],
+ "extra": {},
+ "checks": []
+}

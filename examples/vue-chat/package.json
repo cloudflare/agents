@@ -14,7 +14,7 @@
     "@ai-sdk/vue": "4.0.0",
     "@cloudflare/ai-chat": "*",
     "agents": "*",
-    "ai": "^7.0.0",
+    "ai": "^7.0.187",
     "vue": "^3.5.0",
     "workers-ai-provider": "^4.0.0",
     "zod": "^4.6.7"

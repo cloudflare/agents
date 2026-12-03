@@ -1,0 +1,722 @@
+{
+ "state": {
+  "messages": [
+   {
+    "id": "compaction_b63c0e86-a335-48d2-99c2-753d88c41b7f",
+    "role": "assistant",
+    "parts": [
+     {
+      "type": "text",
+      "text": "compacted-summary"
+     }
+    ],
+    "createdAt": "2026-12-02T10:11:06.296Z"
+   },
+   {
+    "id": "acfa36d1-fb56-493d-8f88-389e08e45ef7",
+    "role": "assistant",
+    "parts": [
+     {
+      "type": "step-start"
+     },
+     {
+      "type": "text",
+      "text": "w1 w2 w3 ",
+      "state": "done"
+     }
+    ]
+   }
+  ],
+  "schedules": 0,
+  "starts": 1,
+  "events": [
+   {
+    "at": 1796206265269,
+    "type": "action:ledger:swept"
+   },
+   {
+    "at": 1796206265354,
+    "type": "connect"
+   },
+   {
+    "at": 1796206265402,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796206265442,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206265442,
+    "type": "task:step:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206265442,
+    "type": "chat:turn:start",
+    "trigger": "ws-chat",
+    "continuation": false,
+    "requestId": "req-14uwlc95"
+   },
+   {
+    "at": 1796206265442,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206265442,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796206265562,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206265562,
+    "type": "stream:closed"
+   },
+   {
+    "at": 1796206265562,
+    "type": "stream:deleted"
+   },
+   {
+    "at": 1796206265562,
+    "type": "chat:turn:finish",
+    "status": "completed",
+    "trigger": "ws-chat",
+    "continuation": false,
+    "requestId": "req-14uwlc95"
+   },
+   {
+    "at": 1796206265562,
+    "type": "task:step:completed",
+    "attempt": 1
+   },
+   {
+    "at": 1796206265562,
+    "type": "task:completed"
+   },
+   {
+    "at": 1796206265827,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796206265871,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206265871,
+    "type": "task:step:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206265871,
+    "type": "chat:turn:start",
+    "trigger": "ws-chat",
+    "continuation": false,
+    "requestId": "req-nktmn4qn"
+   },
+   {
+    "at": 1796206265871,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206265871,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796206266067,
+    "type": "message:cancel",
+    "requestId": "req-nktmn4qn"
+   },
+   {
+    "at": 1796206266111,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206266111,
+    "type": "stream:closed"
+   },
+   {
+    "at": 1796206266111,
+    "type": "stream:deleted"
+   },
+   {
+    "at": 1796206266111,
+    "type": "chat:turn:finish",
+    "status": "completed",
+    "trigger": "ws-chat",
+    "continuation": false,
+    "requestId": "req-nktmn4qn"
+   },
+   {
+    "at": 1796206266111,
+    "type": "task:step:completed",
+    "attempt": 1
+   },
+   {
+    "at": 1796206266111,
+    "type": "task:completed"
+   },
+   {
+    "at": 1796206266248,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796206266296,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206266296,
+    "type": "task:step:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206266296,
+    "type": "chat:turn:start",
+    "trigger": "programmatic",
+    "continuation": true,
+    "requestId": "d5e2df43-0c43-4072-9386-f565e9b16273"
+   },
+   {
+    "at": 1796206266296,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796206266296,
+    "type": "stream:closed"
+   },
+   {
+    "at": 1796206266296,
+    "type": "session:compacted"
+   },
+   {
+    "at": 1796206266296,
+    "type": "chat:context:compacted",
+    "reason": "reactive",
+    "requestId": "d5e2df43-0c43-4072-9386-f565e9b16273",
+    "shortened": true,
+    "attempt": 1
+   },
+   {
+    "at": 1796206266296,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796206266296,
+    "type": "stream:closed"
+   },
+   {
+    "at": 1796206266296,
+    "type": "chat:request:failed",
+    "requestId": "d5e2df43-0c43-4072-9386-f565e9b16273",
+    "error": "This model's maximum context length is 100 tokens. However, your messages resulted in 900 tokens. (context_length_exceed"
+   },
+   {
+    "at": 1796206266296,
+    "type": "chat:turn:finish",
+    "status": "error",
+    "trigger": "programmatic",
+    "continuation": true,
+    "requestId": "d5e2df43-0c43-4072-9386-f565e9b16273"
+   },
+   {
+    "at": 1796206266296,
+    "type": "task:step:completed",
+    "attempt": 1
+   },
+   {
+    "at": 1796206266296,
+    "type": "task:completed"
+   },
+   {
+    "at": 1796206266336,
+    "type": "queue:create"
+   }
+  ],
+  "responses": [
+   {
+    "at": 1796206265562,
+    "status": "completed",
+    "continuation": false,
+    "requestId": "req-14uwlc95",
+    "parts": 2
+   },
+   {
+    "at": 1796206266111,
+    "status": "aborted",
+    "continuation": false,
+    "requestId": "req-nktmn4qn",
+    "parts": 2
+   },
+   {
+    "at": 1796206266296,
+    "status": "error",
+    "continuation": true,
+    "requestId": "d5e2df43-0c43-4072-9386-f565e9b16273",
+    "parts": 0,
+    "error": "This model's maximum context length is 100 tokens. However, your messages resulted in 900 tokens. (c"
+   }
+  ],
+  "calls": [
+   {
+    "at": 1796206265442,
+    "step": "text",
+    "last": "user",
+    "n": 2,
+    "chars": 656,
+    "user": "one",
+    "idx": 0
+   },
+   {
+    "at": 1796206265562,
+    "end": "done",
+    "idx": 0
+   },
+   {
+    "at": 1796206265871,
+    "step": "text",
+    "last": "user",
+    "n": 4,
+    "chars": 790,
+    "user": "two",
+    "idx": 1
+   },
+   {
+    "at": 1796206266111,
+    "end": "aborted",
+    "idx": 1
+   },
+   {
+    "at": 1796206266296,
+    "step": "overflow",
+    "last": "user",
+    "n": 6,
+    "chars": 1000,
+    "user": "Continue your previous response from exa",
+    "idx": 2
+   },
+   {
+    "at": 1796206266296,
+    "step": "overflow",
+    "last": "user",
+    "n": 4,
+    "chars": 885,
+    "user": "Continue your previous response from exa",
+    "idx": 3
+   }
+  ],
+  "notes": [
+   {
+    "at": 1796206266296,
+    "classify": "AI_APICallError:400:This model's maximum context length is 100 tokens. However, your messages resulted in 900 tokens. (context_length_exceeded)"
+   },
+   {
+    "at": 1796206266296,
+    "compaction": "start",
+    "n": 4
+   },
+   {
+    "at": 1796206266296,
+    "compaction": "done"
+   },
+   {
+    "at": 1796206266296,
+    "classify": "AI_APICallError:400:This model's maximum context length is 100 tokens. However, your messages resulted in 900 tokens. (context_length_exceeded)"
+   }
+  ],
+  "unsettled": false
+ },
+ "tabs": [
+  {
+   "sent": [
+    "req-14uwlc95",
+    "req-nktmn4qn"
+   ],
+   "frames": [
+    {
+     "type": "cf_agent_chat_messages",
+     "messages": [],
+     "connect": true,
+     "__t": 1796206265408
+    },
+    {
+     "type": "cf_agent_identity",
+     "name": "fthink-mo3137sh",
+     "agent": "probe-think",
+     "__t": 1796206265408
+    },
+    {
+     "mcp": {
+      "prompts": [],
+      "resources": [],
+      "servers": {},
+      "tools": []
+     },
+     "type": "cf_agent_mcp_servers",
+     "__t": 1796206265408
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-14uwlc95",
+     "body": "{\"type\":\"start\",\"messageId\":\"cda47588-58a0-4565-95d4-44780bc84b2c\"}",
+     "done": false,
+     "seq": 0,
+     "__t": 1796206265535
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-14uwlc95",
+     "body": "{\"type\":\"start-step\"}",
+     "done": false,
+     "seq": 1,
+     "__t": 1796206265546
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-14uwlc95",
+     "body": "{\"type\":\"text-start\",\"id\":\"t0\"}",
+     "done": false,
+     "seq": 2,
+     "__t": 1796206265557
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-14uwlc95",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w1 \"}",
+     "done": false,
+     "seq": 3,
+     "__t": 1796206265564
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-14uwlc95",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w2 \"}",
+     "done": false,
+     "seq": 4,
+     "__t": 1796206265564
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-14uwlc95",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w3 \"}",
+     "done": false,
+     "seq": 5,
+     "__t": 1796206265596
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-14uwlc95",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w4 \"}",
+     "done": false,
+     "seq": 6,
+     "__t": 1796206265602
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-14uwlc95",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w5 \"}",
+     "done": false,
+     "seq": 7,
+     "__t": 1796206265624
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-14uwlc95",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w6 \"}",
+     "done": false,
+     "seq": 8,
+     "__t": 1796206265666
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-14uwlc95",
+     "body": "{\"type\":\"text-end\",\"id\":\"t0\"}",
+     "done": false,
+     "seq": 9,
+     "__t": 1796206265883
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-14uwlc95",
+     "body": "{\"type\":\"finish-step\"}",
+     "done": false,
+     "seq": 10,
+     "__t": 1796206265883
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-14uwlc95",
+     "body": "{\"type\":\"finish\",\"finishReason\":\"stop\"}",
+     "done": false,
+     "seq": 11,
+     "__t": 1796206265883
+    },
+    {
+     "type": "cf_agent_chat_messages",
+     "messages": [
+      {
+       "id": "u-tcfoxm5e",
+       "role": "user",
+       "parts": [
+        {
+         "type": "text",
+         "text": "one"
+        }
+       ],
+       "metadata": {
+        "channel": "web"
+       }
+      },
+      {
+       "id": "cda47588-58a0-4565-95d4-44780bc84b2c",
+       "role": "assistant",
+       "parts": [
+        {
+         "type": "step-start"
+        },
+        {
+         "type": "text",
+         "text": "w1 w2 w3 w4 w5 w6 ",
+         "state": "done"
+        }
+       ]
+      }
+     ],
+     "__t": 1796206265883
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-14uwlc95",
+     "body": "",
+     "done": true,
+     "outcome": "completed",
+     "messageIds": [
+      "u-tcfoxm5e"
+     ],
+     "__t": 1796206265883
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-nktmn4qn",
+     "body": "{\"type\":\"start\",\"messageId\":\"acfa36d1-fb56-493d-8f88-389e08e45ef7\"}",
+     "done": false,
+     "seq": 0,
+     "__t": 1796206265983
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-nktmn4qn",
+     "body": "{\"type\":\"start-step\"}",
+     "done": false,
+     "seq": 1,
+     "__t": 1796206265991
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-nktmn4qn",
+     "body": "{\"type\":\"text-start\",\"id\":\"t0\"}",
+     "done": false,
+     "seq": 2,
+     "__t": 1796206266003
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-nktmn4qn",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w1 \"}",
+     "done": false,
+     "seq": 3,
+     "__t": 1796206266034
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-nktmn4qn",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w2 \"}",
+     "done": false,
+     "seq": 4,
+     "__t": 1796206266077
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-nktmn4qn",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w3 \"}",
+     "done": false,
+     "seq": 5,
+     "__t": 1796206266134
+    },
+    {
+     "type": "cf_agent_chat_messages",
+     "messages": [
+      {
+       "id": "u-tcfoxm5e",
+       "role": "user",
+       "parts": [
+        {
+         "type": "text",
+         "text": "one"
+        }
+       ],
+       "metadata": {
+        "channel": "web"
+       }
+      },
+      {
+       "id": "cda47588-58a0-4565-95d4-44780bc84b2c",
+       "role": "assistant",
+       "parts": [
+        {
+         "type": "step-start"
+        },
+        {
+         "type": "text",
+         "text": "w1 w2 w3 w4 w5 w6 ",
+         "state": "done"
+        }
+       ]
+      },
+      {
+       "id": "u-oyumkzk5",
+       "role": "user",
+       "parts": [
+        {
+         "type": "text",
+         "text": "two"
+        }
+       ],
+       "metadata": {
+        "channel": "web"
+       }
+      },
+      {
+       "id": "acfa36d1-fb56-493d-8f88-389e08e45ef7",
+       "role": "assistant",
+       "parts": [
+        {
+         "type": "step-start"
+        },
+        {
+         "type": "text",
+         "text": "w1 w2 w3 ",
+         "state": "done"
+        }
+       ]
+      }
+     ],
+     "__t": 1796206266218
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-nktmn4qn",
+     "body": "",
+     "done": true,
+     "outcome": "aborted",
+     "messageIds": [
+      "u-oyumkzk5"
+     ],
+     "__t": 1796206266229
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "d5e2df43-0c43-4072-9386-f565e9b16273",
+     "body": "{\"type\":\"start\"}",
+     "done": false,
+     "seq": 0,
+     "messageId": "f75ce46b-3e0e-45a8-a1d4-b350bdb90829",
+     "continuation": true,
+     "__t": 1796206266459
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "d5e2df43-0c43-4072-9386-f565e9b16273",
+     "body": "{\"type\":\"start\"}",
+     "done": false,
+     "seq": 1,
+     "messageId": "74927b7f-abd7-40d0-9d99-aa2f5da60b37",
+     "continuation": true,
+     "__t": 1796206266472
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "d5e2df43-0c43-4072-9386-f565e9b16273",
+     "done": true,
+     "body": "This model's maximum context length is 100 tokens. However, your messages resulted in 900 tokens. (context_length_exceeded)",
+     "error": true,
+     "continuation": true,
+     "__t": 1796206266481
+    }
+   ]
+  }
+ ],
+ "lateTab": [
+  {
+   "type": "cf_agent_chat_messages",
+   "messages": [
+    {
+     "id": "compaction_b63c0e86-a335-48d2-99c2-753d88c41b7f",
+     "role": "assistant",
+     "parts": [
+      {
+       "type": "text",
+       "text": "compacted-summary"
+      }
+     ],
+     "createdAt": "2026-12-02T10:11:06.296Z"
+    },
+    {
+     "id": "acfa36d1-fb56-493d-8f88-389e08e45ef7",
+     "role": "assistant",
+     "parts": [
+      {
+       "type": "step-start"
+      },
+      {
+       "type": "text",
+       "text": "w1 w2 w3 ",
+       "state": "done"
+      }
+     ]
+    }
+   ],
+   "connect": true,
+   "__t": 1796206271559
+  },
+  {
+   "type": "cf_agent_identity",
+   "name": "fthink-mo3137sh",
+   "agent": "probe-think",
+   "__t": 1796206271559
+  },
+  {
+   "mcp": {
+    "prompts": [],
+    "resources": [],
+    "servers": {},
+    "tools": []
+   },
+   "type": "cf_agent_mcp_servers",
+   "__t": 1796206271559
+  },
+  {
+   "type": "cf_agent_stream_resuming",
+   "id": "d5e2df43-0c43-4072-9386-f565e9b16273",
+   "__t": 1796206271588
+  },
+  {
+   "body": "This model's maximum context length is 100 tokens. However, your messages resulted in 900 tokens. (context_length_exceeded)",
+   "done": true,
+   "error": true,
+   "id": "d5e2df43-0c43-4072-9386-f565e9b16273",
+   "type": "cf_agent_use_chat_response",
+   "__t": 1796206271629
+  }
+ ],
+ "extra": {
+  "returned": {
+   "status": "error",
+   "error": "This model's maximum context length is 100 tokens. However, your messages resulted in 900 tokens. (context_length_exceeded)"
+  }
+ },
+ "checks": []
+}

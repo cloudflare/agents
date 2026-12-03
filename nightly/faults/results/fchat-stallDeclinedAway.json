@@ -1,0 +1,236 @@
+{
+ "state": {
+  "messages": [
+   {
+    "id": "u-8eyl50ja",
+    "role": "user",
+    "parts": [
+     {
+      "type": "text",
+      "text": "hello"
+     }
+    ]
+   },
+   {
+    "id": "req-jym7ymiq-reply",
+    "role": "assistant",
+    "parts": [
+     {
+      "type": "step-start"
+     },
+     {
+      "type": "text",
+      "text": "w1 w2 w3 w4 w5 ",
+      "state": "done"
+     }
+    ]
+   }
+  ],
+  "schedules": 0,
+  "starts": 1,
+  "events": [
+   {
+    "at": 1796205930142,
+    "type": "connect"
+   },
+   {
+    "at": 1796205930352,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796205930428,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796205930428,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796205930428,
+    "type": "message:request"
+   },
+   {
+    "at": 1796205930428,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796205930488,
+    "type": "disconnect",
+    "reason": ""
+   },
+   {
+    "at": 1796205933578,
+    "type": "chat:stream:stalled",
+    "requestId": "req-jym7ymiq"
+   },
+   {
+    "at": 1796205933578,
+    "type": "chat:recovery:scheduled",
+    "incidentId": "req-jym7ymiq",
+    "requestId": "req-jym7ymiq",
+    "attempt": 1
+   },
+   {
+    "at": 1796205933578,
+    "type": "task:waiting",
+    "reason": "retry"
+   },
+   {
+    "at": 1796205933689,
+    "type": "task:attempt:started",
+    "attempt": 2
+   },
+   {
+    "at": 1796205933689,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796205933689,
+    "type": "chat:recovery:detected",
+    "incidentId": "req-jym7ymiq:",
+    "requestId": "req-jym7ymiq",
+    "attempt": 1
+   },
+   {
+    "at": 1796205933689,
+    "type": "chat:recovery:attempt",
+    "incidentId": "req-jym7ymiq:",
+    "requestId": "req-jym7ymiq",
+    "attempt": 1
+   },
+   {
+    "at": 1796205933689,
+    "type": "stream:errored",
+    "reason": "interrupted"
+   },
+   {
+    "at": 1796205933689,
+    "type": "chat:recovery:skipped",
+    "incidentId": "req-jym7ymiq",
+    "reason": "continue_disabled",
+    "requestId": "req-jym7ymiq",
+    "attempt": 1
+   },
+   {
+    "at": 1796205933689,
+    "type": "chat:request:failed",
+    "requestId": "req-jym7ymiq",
+    "error": "Chat stream stalled: no activity for 3000ms; the turn was aborted by the stall watchdog."
+   },
+   {
+    "at": 1796205933689,
+    "type": "message:error",
+    "error": "Chat stream stalled: no activity for 3000ms; the turn was aborted by the stall watchdog."
+   },
+   {
+    "at": 1796205933689,
+    "type": "task:completed"
+   }
+  ],
+  "responses": [
+   {
+    "at": 1796205933689,
+    "status": "error",
+    "continuation": false,
+    "requestId": "req-jym7ymiq",
+    "parts": 2,
+    "error": "Chat stream stalled: no activity for 3000ms; the turn was aborted by the stall watchdog."
+   }
+  ],
+  "calls": [
+   {
+    "at": 1796205930428,
+    "step": "text",
+    "last": "user",
+    "n": 2,
+    "chars": 95,
+    "user": "hello",
+    "idx": 0
+   },
+   {
+    "at": 1796205930578,
+    "end": "stall",
+    "idx": 0
+   }
+  ],
+  "notes": [
+   {
+    "at": 1796205933689,
+    "onChatRecovery": true,
+    "kind": "continue",
+    "attempt": 1
+   }
+  ],
+  "unsettled": true
+ },
+ "tabs": [],
+ "lateTab": [
+  {
+   "type": "cf_agent_identity",
+   "name": "fchat-df5wmgyx",
+   "agent": "probe-chat",
+   "__t": 1796206021458
+  },
+  {
+   "mcp": {
+    "prompts": [],
+    "resources": [],
+    "servers": {},
+    "tools": []
+   },
+   "type": "cf_agent_mcp_servers",
+   "__t": 1796206021458
+  },
+  {
+   "type": "cf_agent_stream_resuming",
+   "id": "req-jym7ymiq",
+   "__t": 1796206021486
+  },
+  {
+   "type": "cf_agent_chat_messages",
+   "messages": [
+    {
+     "id": "u-8eyl50ja",
+     "role": "user",
+     "parts": [
+      {
+       "type": "text",
+       "text": "hello"
+      }
+     ]
+    },
+    {
+     "id": "req-jym7ymiq-reply",
+     "role": "assistant",
+     "parts": [
+      {
+       "type": "step-start"
+      },
+      {
+       "type": "text",
+       "text": "w1 w2 w3 w4 w5 ",
+       "state": "done"
+      }
+     ]
+    }
+   ],
+   "__t": 1796206021517
+  },
+  {
+   "type": "cf_agent_use_chat_response",
+   "id": "req-jym7ymiq",
+   "body": "Chat stream stalled: no activity for 3000ms; the turn was aborted by the stall watchdog.",
+   "done": true,
+   "replay": true,
+   "error": true,
+   "outcome": "error",
+   "messageIds": [
+    "u-8eyl50ja"
+   ],
+   "__t": 1796206021517
+  }
+ ],
+ "extra": {},
+ "checks": []
+}

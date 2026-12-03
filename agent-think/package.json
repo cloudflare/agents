@@ -16,15 +16,15 @@
     "test:e2e": "vitest run --config tests-e2e/vitest.config.ts"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.0",
-    "@ai-sdk/openai": "^4.0.0",
+    "@ai-sdk/anthropic": "^4.0.113",
+    "@ai-sdk/openai": "^4.0.127",
     "@cloudflare/ai-chat": "workspace:*",
     "@cloudflare/computer": "^0.10.0",
     "@cloudflare/think": "workspace:*",
     "@cloudflare/workspace": "https://pkg.pr.new/cloudflare/workspace/@cloudflare/workspace@98b74eb",
     "@platformatic/vfs": "^0.4.0",
     "agents": "workspace:*",
-    "ai": "^7.0.0",
+    "ai": "^7.0.187",
     "diff": "^9.0.0",
     "isomorphic-git": "^1.38.6",
     "react": "^19.2.7",

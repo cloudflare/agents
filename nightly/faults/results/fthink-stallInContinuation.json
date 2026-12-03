@@ -1,0 +1,1033 @@
+{
+ "state": {
+  "messages": [
+   {
+    "id": "u-78kju492",
+    "role": "user",
+    "parts": [
+     {
+      "type": "text",
+      "text": "where am I"
+     }
+    ],
+    "metadata": {
+     "channel": "web"
+    }
+   },
+   {
+    "id": "a5f9260f-9d9e-43c7-a54b-2c346df88f82",
+    "role": "assistant",
+    "parts": [
+     {
+      "type": "step-start"
+     },
+     {
+      "type": "text",
+      "text": "b1 ",
+      "state": "done"
+     },
+     {
+      "type": "tool-getUserLocation",
+      "toolCallId": "call_dce51d66",
+      "toolName": "getUserLocation",
+      "state": "output-available",
+      "input": {},
+      "output": {
+       "city": "Lisbon"
+      },
+      "preliminary": false
+     }
+    ]
+   },
+   {
+    "id": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+    "role": "assistant",
+    "parts": [
+     {
+      "type": "step-start"
+     },
+     {
+      "type": "text",
+      "text": "w1 w2 w3 ",
+      "state": "done"
+     },
+     {
+      "type": "step-start"
+     },
+     {
+      "type": "text",
+      "text": "w1 w2 w3 w4 w5 w6 w7 w8 ",
+      "state": "done"
+     }
+    ]
+   }
+  ],
+  "schedules": 0,
+  "starts": 1,
+  "events": [
+   {
+    "at": 1796205988026,
+    "type": "action:ledger:swept"
+   },
+   {
+    "at": 1796205988272,
+    "type": "connect"
+   },
+   {
+    "at": 1796205988324,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796205988364,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796205988364,
+    "type": "task:step:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796205988364,
+    "type": "chat:turn:start",
+    "trigger": "ws-chat",
+    "continuation": false,
+    "requestId": "req-mw11ozcc"
+   },
+   {
+    "at": 1796205988364,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796205988364,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796205988364,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796205988364,
+    "type": "stream:closed"
+   },
+   {
+    "at": 1796205988364,
+    "type": "stream:deleted"
+   },
+   {
+    "at": 1796205988364,
+    "type": "chat:turn:finish",
+    "status": "completed",
+    "trigger": "ws-chat",
+    "continuation": false,
+    "requestId": "req-mw11ozcc"
+   },
+   {
+    "at": 1796205988364,
+    "type": "task:step:completed",
+    "attempt": 1
+   },
+   {
+    "at": 1796205988364,
+    "type": "task:completed"
+   },
+   {
+    "at": 1796205988458,
+    "type": "tool:result"
+   },
+   {
+    "at": 1796205988458,
+    "type": "session:message:updated"
+   },
+   {
+    "at": 1796205988548,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796205988589,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796205988589,
+    "type": "task:step:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796205988589,
+    "type": "chat:turn:start",
+    "trigger": "auto-continuation",
+    "continuation": true,
+    "requestId": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408"
+   },
+   {
+    "at": 1796205988589,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796205991679,
+    "type": "chat:stream:stalled",
+    "requestId": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408"
+   },
+   {
+    "at": 1796205991689,
+    "type": "chat:recovery:detected",
+    "incidentId": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408:u-78kju492",
+    "requestId": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408",
+    "attempt": 1
+   },
+   {
+    "at": 1796205991689,
+    "type": "chat:recovery:attempt",
+    "incidentId": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408:u-78kju492",
+    "requestId": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408",
+    "attempt": 1
+   },
+   {
+    "at": 1796205991689,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796205991689,
+    "type": "chat:recovery:scheduled",
+    "incidentId": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408:u-78kju492",
+    "requestId": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408",
+    "attempt": 1
+   },
+   {
+    "at": 1796205991689,
+    "type": "stream:closed"
+   },
+   {
+    "at": 1796205991689,
+    "type": "chat:turn:finish",
+    "status": "completed",
+    "trigger": "auto-continuation",
+    "continuation": true,
+    "requestId": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408"
+   },
+   {
+    "at": 1796205991689,
+    "type": "task:step:completed",
+    "attempt": 1
+   },
+   {
+    "at": 1796205991689,
+    "type": "task:waiting",
+    "reason": "sleep"
+   },
+   {
+    "at": 1796205991738,
+    "type": "task:attempt:started",
+    "attempt": 2
+   },
+   {
+    "at": 1796205991738,
+    "type": "task:step:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796205991747,
+    "type": "chat:turn:start",
+    "trigger": "recovery-continue",
+    "continuation": true,
+    "requestId": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9"
+   },
+   {
+    "at": 1796205991747,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796205991747,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796205991747,
+    "type": "task:step:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796205991747,
+    "type": "task:step:completed",
+    "attempt": 1
+   },
+   {
+    "at": 1796205991747,
+    "type": "task:waiting",
+    "reason": "park"
+   },
+   {
+    "at": 1796205991747,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796205991907,
+    "type": "session:message:updated"
+   },
+   {
+    "at": 1796205991907,
+    "type": "stream:closed"
+   },
+   {
+    "at": 1796205991907,
+    "type": "stream:deleted"
+   },
+   {
+    "at": 1796205991907,
+    "type": "chat:turn:finish",
+    "status": "completed",
+    "trigger": "recovery-continue",
+    "continuation": true,
+    "requestId": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9"
+   },
+   {
+    "at": 1796205991907,
+    "type": "chat:recovery:completed",
+    "incidentId": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408:u-78kju492",
+    "requestId": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408",
+    "attempt": 1
+   },
+   {
+    "at": 1796205991907,
+    "type": "task:step:completed",
+    "attempt": 1
+   },
+   {
+    "at": 1796205991907,
+    "type": "task:completed"
+   },
+   {
+    "at": 1796205991907,
+    "type": "task:completed"
+   }
+  ],
+  "responses": [
+   {
+    "at": 1796205988364,
+    "status": "completed",
+    "continuation": false,
+    "requestId": "req-mw11ozcc",
+    "parts": 3
+   },
+   {
+    "at": 1796205991907,
+    "status": "completed",
+    "continuation": true,
+    "requestId": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+    "parts": 4
+   }
+  ],
+  "calls": [
+   {
+    "at": 1796205988364,
+    "step": "tool-getUserLocation",
+    "last": "user",
+    "n": 2,
+    "chars": 663,
+    "user": "where am I",
+    "idx": 0
+   },
+   {
+    "at": 1796205988364,
+    "end": "done",
+    "idx": 0
+   },
+   {
+    "at": 1796205988589,
+    "step": "text",
+    "last": "tool",
+    "n": 4,
+    "chars": 975,
+    "user": "where am I",
+    "idx": 1
+   },
+   {
+    "at": 1796205988679,
+    "end": "stall",
+    "idx": 1
+   },
+   {
+    "at": 1796205991747,
+    "step": "text",
+    "last": "user",
+    "n": 6,
+    "chars": 1185,
+    "user": "Continue your previous response from exa",
+    "idx": 2
+   },
+   {
+    "at": 1796205991907,
+    "end": "done",
+    "idx": 2
+   }
+  ],
+  "notes": [
+   {
+    "at": 1796205991689,
+    "onChatRecovery": true,
+    "kind": "continue",
+    "attempt": 1
+   }
+  ],
+  "unsettled": false
+ },
+ "tabs": [
+  {
+   "sent": [
+    "req-mw11ozcc"
+   ],
+   "frames": [
+    {
+     "type": "cf_agent_chat_messages",
+     "messages": [],
+     "connect": true,
+     "__t": 1796205988323
+    },
+    {
+     "type": "cf_agent_identity",
+     "name": "fthink-xmg6fq6q",
+     "agent": "probe-think",
+     "__t": 1796205988323
+    },
+    {
+     "mcp": {
+      "prompts": [],
+      "resources": [],
+      "servers": {},
+      "tools": []
+     },
+     "type": "cf_agent_mcp_servers",
+     "__t": 1796205988323
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-mw11ozcc",
+     "body": "{\"type\":\"start\",\"messageId\":\"a5f9260f-9d9e-43c7-a54b-2c346df88f82\"}",
+     "done": false,
+     "seq": 0,
+     "__t": 1796205988450
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-mw11ozcc",
+     "body": "{\"type\":\"start-step\"}",
+     "done": false,
+     "seq": 1,
+     "__t": 1796205988459
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-mw11ozcc",
+     "body": "{\"type\":\"text-start\",\"id\":\"tb\"}",
+     "done": false,
+     "seq": 2,
+     "__t": 1796205988469
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-mw11ozcc",
+     "body": "{\"type\":\"text-delta\",\"id\":\"tb\",\"delta\":\"b1 \"}",
+     "done": false,
+     "seq": 3,
+     "__t": 1796205988475
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-mw11ozcc",
+     "body": "{\"type\":\"text-end\",\"id\":\"tb\"}",
+     "done": false,
+     "seq": 4,
+     "__t": 1796205988480
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-mw11ozcc",
+     "body": "{\"type\":\"tool-input-start\",\"toolCallId\":\"call_dce51d66\",\"toolName\":\"getUserLocation\"}",
+     "done": false,
+     "seq": 5,
+     "__t": 1796205988486
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-mw11ozcc",
+     "body": "{\"type\":\"tool-input-delta\",\"toolCallId\":\"call_dce51d66\",\"inputTextDelta\":\"{}\"}",
+     "done": false,
+     "seq": 6,
+     "__t": 1796205988491
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-mw11ozcc",
+     "body": "{\"type\":\"tool-input-available\",\"toolCallId\":\"call_dce51d66\",\"toolName\":\"getUserLocation\",\"input\":{}}",
+     "done": false,
+     "seq": 7,
+     "__t": 1796205988499
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-mw11ozcc",
+     "body": "{\"type\":\"finish-step\"}",
+     "done": false,
+     "seq": 8,
+     "__t": 1796205988507
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-mw11ozcc",
+     "body": "{\"type\":\"finish\",\"finishReason\":\"tool-calls\"}",
+     "done": false,
+     "seq": 9,
+     "__t": 1796205988507
+    },
+    {
+     "type": "cf_agent_chat_messages",
+     "messages": [
+      {
+       "id": "u-78kju492",
+       "role": "user",
+       "parts": [
+        {
+         "type": "text",
+         "text": "where am I"
+        }
+       ],
+       "metadata": {
+        "channel": "web"
+       }
+      },
+      {
+       "id": "a5f9260f-9d9e-43c7-a54b-2c346df88f82",
+       "role": "assistant",
+       "parts": [
+        {
+         "type": "step-start"
+        },
+        {
+         "type": "text",
+         "text": "b1 ",
+         "state": "done"
+        },
+        {
+         "type": "tool-getUserLocation",
+         "toolCallId": "call_dce51d66",
+         "toolName": "getUserLocation",
+         "state": "input-available",
+         "input": {}
+        }
+       ]
+      }
+     ],
+     "__t": 1796205988516
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-mw11ozcc",
+     "body": "",
+     "done": true,
+     "outcome": "completed",
+     "messageIds": [
+      "u-78kju492"
+     ],
+     "__t": 1796205988516
+    },
+    {
+     "type": "cf_agent_message_updated",
+     "message": {
+      "id": "a5f9260f-9d9e-43c7-a54b-2c346df88f82",
+      "role": "assistant",
+      "parts": [
+       {
+        "type": "step-start"
+       },
+       {
+        "type": "text",
+        "text": "b1 ",
+        "state": "done"
+       },
+       {
+        "type": "tool-getUserLocation",
+        "toolCallId": "call_dce51d66",
+        "toolName": "getUserLocation",
+        "state": "output-available",
+        "input": {},
+        "output": {
+         "city": "Lisbon"
+        },
+        "preliminary": false
+       }
+      ]
+     },
+     "__t": 1796205988549
+    },
+    {
+     "type": "cf_agent_stream_resuming",
+     "id": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408",
+     "__t": 1796205988690
+    },
+    {
+     "body": "{\"type\":\"start\"}",
+     "done": false,
+     "id": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408",
+     "type": "cf_agent_use_chat_response",
+     "replay": true,
+     "seq": 0,
+     "continuation": true,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "__t": 1796205988870
+    },
+    {
+     "body": "{\"type\":\"start-step\"}",
+     "done": false,
+     "id": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408",
+     "type": "cf_agent_use_chat_response",
+     "replay": true,
+     "seq": 1,
+     "continuation": true,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "__t": 1796205988870
+    },
+    {
+     "body": "{\"type\":\"text-start\",\"id\":\"t0\"}",
+     "done": false,
+     "id": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408",
+     "type": "cf_agent_use_chat_response",
+     "replay": true,
+     "seq": 2,
+     "continuation": true,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "__t": 1796205988870
+    },
+    {
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w1 \"}",
+     "done": false,
+     "id": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408",
+     "type": "cf_agent_use_chat_response",
+     "replay": true,
+     "seq": 3,
+     "continuation": true,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "__t": 1796205988870
+    },
+    {
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w2 \"}",
+     "done": false,
+     "id": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408",
+     "type": "cf_agent_use_chat_response",
+     "replay": true,
+     "seq": 4,
+     "continuation": true,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "__t": 1796205988870
+    },
+    {
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w3 \"}",
+     "done": false,
+     "id": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408",
+     "type": "cf_agent_use_chat_response",
+     "replay": true,
+     "seq": 5,
+     "continuation": true,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "__t": 1796205988870
+    },
+    {
+     "body": "",
+     "done": false,
+     "id": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408",
+     "type": "cf_agent_use_chat_response",
+     "replay": true,
+     "replayComplete": true,
+     "continuation": true,
+     "__t": 1796205988870
+    },
+    {
+     "type": "cf_agent_chat_messages",
+     "messages": [
+      {
+       "id": "u-78kju492",
+       "role": "user",
+       "parts": [
+        {
+         "type": "text",
+         "text": "where am I"
+        }
+       ],
+       "metadata": {
+        "channel": "web"
+       }
+      },
+      {
+       "id": "a5f9260f-9d9e-43c7-a54b-2c346df88f82",
+       "role": "assistant",
+       "parts": [
+        {
+         "type": "step-start"
+        },
+        {
+         "type": "text",
+         "text": "b1 ",
+         "state": "done"
+        },
+        {
+         "type": "tool-getUserLocation",
+         "toolCallId": "call_dce51d66",
+         "toolName": "getUserLocation",
+         "state": "output-available",
+         "input": {},
+         "output": {
+          "city": "Lisbon"
+         },
+         "preliminary": false
+        }
+       ]
+      },
+      {
+       "id": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+       "role": "assistant",
+       "parts": [
+        {
+         "type": "step-start"
+        },
+        {
+         "type": "text",
+         "text": "w1 w2 w3 ",
+         "state": "done"
+        }
+       ]
+      }
+     ],
+     "__t": 1796205991710
+    },
+    {
+     "type": "cf_agent_chat_recovering",
+     "recovering": true,
+     "id": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408",
+     "__t": 1796205991726
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408",
+     "body": "",
+     "done": true,
+     "outcome": "recovering",
+     "continuation": true,
+     "__t": 1796205991741
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+     "body": "{\"type\":\"start\"}",
+     "done": false,
+     "seq": 0,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "continuation": true,
+     "__t": 1796205991786
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+     "body": "{\"type\":\"start-step\"}",
+     "done": false,
+     "seq": 1,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "continuation": true,
+     "__t": 1796205991796
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+     "body": "{\"type\":\"text-start\",\"id\":\"t0\"}",
+     "done": false,
+     "seq": 2,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "continuation": true,
+     "__t": 1796205991796
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w1 \"}",
+     "done": false,
+     "seq": 3,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "continuation": true,
+     "__t": 1796205991805
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w2 \"}",
+     "done": false,
+     "seq": 4,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "continuation": true,
+     "__t": 1796205991811
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w3 \"}",
+     "done": false,
+     "seq": 5,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "continuation": true,
+     "__t": 1796205992037
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w4 \"}",
+     "done": false,
+     "seq": 6,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "continuation": true,
+     "__t": 1796205992037
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w5 \"}",
+     "done": false,
+     "seq": 7,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "continuation": true,
+     "__t": 1796205992037
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w6 \"}",
+     "done": false,
+     "seq": 8,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "continuation": true,
+     "__t": 1796205992037
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w7 \"}",
+     "done": false,
+     "seq": 9,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "continuation": true,
+     "__t": 1796205992038
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+     "body": "{\"type\":\"text-delta\",\"id\":\"t0\",\"delta\":\"w8 \"}",
+     "done": false,
+     "seq": 10,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "continuation": true,
+     "__t": 1796205992038
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+     "body": "{\"type\":\"text-end\",\"id\":\"t0\"}",
+     "done": false,
+     "seq": 11,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "continuation": true,
+     "__t": 1796205992038
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+     "body": "{\"type\":\"finish-step\"}",
+     "done": false,
+     "seq": 12,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "continuation": true,
+     "__t": 1796205992038
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+     "body": "{\"type\":\"finish\",\"finishReason\":\"stop\"}",
+     "done": false,
+     "seq": 13,
+     "messageId": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "continuation": true,
+     "__t": 1796205992038
+    },
+    {
+     "type": "cf_agent_chat_messages",
+     "messages": [
+      {
+       "id": "u-78kju492",
+       "role": "user",
+       "parts": [
+        {
+         "type": "text",
+         "text": "where am I"
+        }
+       ],
+       "metadata": {
+        "channel": "web"
+       }
+      },
+      {
+       "id": "a5f9260f-9d9e-43c7-a54b-2c346df88f82",
+       "role": "assistant",
+       "parts": [
+        {
+         "type": "step-start"
+        },
+        {
+         "type": "text",
+         "text": "b1 ",
+         "state": "done"
+        },
+        {
+         "type": "tool-getUserLocation",
+         "toolCallId": "call_dce51d66",
+         "toolName": "getUserLocation",
+         "state": "output-available",
+         "input": {},
+         "output": {
+          "city": "Lisbon"
+         },
+         "preliminary": false
+        }
+       ]
+      },
+      {
+       "id": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+       "role": "assistant",
+       "parts": [
+        {
+         "type": "step-start"
+        },
+        {
+         "type": "text",
+         "text": "w1 w2 w3 ",
+         "state": "done"
+        },
+        {
+         "type": "step-start"
+        },
+        {
+         "type": "text",
+         "text": "w1 w2 w3 w4 w5 w6 w7 w8 ",
+         "state": "done"
+        }
+       ]
+      }
+     ],
+     "__t": 1796205992038
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "1a9acebb-c579-42a8-9dfa-27a0d5ab7ad9",
+     "body": "",
+     "done": true,
+     "outcome": "completed",
+     "continuation": true,
+     "__t": 1796205992038
+    },
+    {
+     "type": "cf_agent_chat_recovering",
+     "recovering": false,
+     "id": "0ca86a4a-c64e-4b62-be3e-b6ca3bef0408",
+     "__t": 1796205992038
+    }
+   ]
+  }
+ ],
+ "lateTab": [
+  {
+   "type": "cf_agent_chat_messages",
+   "messages": [
+    {
+     "id": "u-78kju492",
+     "role": "user",
+     "parts": [
+      {
+       "type": "text",
+       "text": "where am I"
+      }
+     ],
+     "metadata": {
+      "channel": "web"
+     }
+    },
+    {
+     "id": "a5f9260f-9d9e-43c7-a54b-2c346df88f82",
+     "role": "assistant",
+     "parts": [
+      {
+       "type": "step-start"
+      },
+      {
+       "type": "text",
+       "text": "b1 ",
+       "state": "done"
+      },
+      {
+       "type": "tool-getUserLocation",
+       "toolCallId": "call_dce51d66",
+       "toolName": "getUserLocation",
+       "state": "output-available",
+       "input": {},
+       "output": {
+        "city": "Lisbon"
+       },
+       "preliminary": false
+      }
+     ]
+    },
+    {
+     "id": "0367c813-9fd6-4314-83d3-5ba846c3086d",
+     "role": "assistant",
+     "parts": [
+      {
+       "type": "step-start"
+      },
+      {
+       "type": "text",
+       "text": "w1 w2 w3 ",
+       "state": "done"
+      },
+      {
+       "type": "step-start"
+      },
+      {
+       "type": "text",
+       "text": "w1 w2 w3 w4 w5 w6 w7 w8 ",
+       "state": "done"
+      }
+     ]
+    }
+   ],
+   "connect": true,
+   "__t": 1796205997642
+  },
+  {
+   "type": "cf_agent_identity",
+   "name": "fthink-xmg6fq6q",
+   "agent": "probe-think",
+   "__t": 1796205997642
+  },
+  {
+   "mcp": {
+    "prompts": [],
+    "resources": [],
+    "servers": {},
+    "tools": []
+   },
+   "type": "cf_agent_mcp_servers",
+   "__t": 1796205997642
+  },
+  {
+   "type": "cf_agent_stream_resume_none",
+   "reason": "idle",
+   "__t": 1796205997668
+  }
+ ],
+ "extra": {},
+ "checks": []
+}

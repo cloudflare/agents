@@ -5,6 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
+  '@ai-sdk/react': 4.0.192
   '@earendil-works/pi-agent-core>@earendil-works/pi-ai': ~1.6.0
 
 patchedDependencies:
@@ -16,17 +17,17 @@ importers:
   .:
     devDependencies:
       '@ai-sdk/anthropic':
-        specifier: ^4.0.0
-        version: 4.0.10(zod@4.6.7)
+        specifier: ^4.0.113
+        version: 4.0.113(zod@4.6.7)
       '@ai-sdk/google':
-        specifier: ^4.0.0
-        version: 4.0.10(zod@4.6.7)
+        specifier: ^4.0.130
+        version: 4.0.130(zod@4.6.7)
       '@ai-sdk/openai':
-        specifier: ^4.0.0
-        version: 4.0.9(zod@4.6.7)
+        specifier: ^4.0.127
+        version: 4.0.127(zod@4.6.7)
       '@ai-sdk/react':
-        specifier: ^4.0.0
-        version: 4.0.19(react@19.2.7)(zod@4.6.7)
+        specifier: 4.0.192
+        version: 4.0.192(react@19.2.7)(zod@4.6.7)
       '@changesets/changelog-github':
         specifier: ^0.7.0
         version: 0.7.0
@@ -50,7 +51,7 @@ importers:
         version: 0.12.0(@aws-sdk/credential-provider-node@3.972.84)(@cfworker/json-schema@4.1.1)(@smithy/signature-v4@5.7.4)(supports-color@7.2.0)(ws@8.21.3)(zod@4.6.7)
       '@openai/agents-extensions':
         specifier: ^0.12.0
-        version: 0.12.0(@aws-sdk/credential-provider-node@3.972.84)(@cfworker/json-schema@4.1.1)(@openai/agents@0.12.0(@aws-sdk/credential-provider-node@3.972.84)(@cfworker/json-schema@4.1.1)(@smithy/signature-v4@5.7.4)(supports-color@7.2.0)(ws@8.21.3)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(ai@7.0.18(zod@4.6.7))(supports-color@7.2.0)(ws@8.21.3)(zod@4.6.7)
+        version: 0.12.0(@aws-sdk/credential-provider-node@3.972.84)(@cfworker/json-schema@4.1.1)(@openai/agents@0.12.0(@aws-sdk/credential-provider-node@3.972.84)(@cfworker/json-schema@4.1.1)(@smithy/signature-v4@5.7.4)(supports-color@7.2.0)(ws@8.21.3)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(ai@7.0.187(zod@4.6.7))(supports-color@7.2.0)(ws@8.21.3)(zod@4.6.7)
       '@phosphor-icons/react':
         specifier: ^2.1.10
         version: 2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
@@ -79,8 +80,8 @@ importers:
         specifier: workspace:*
         version: link:packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       evalite:
         specifier: ^0.19.0
         version: 0.19.0
@@ -134,7 +135,7 @@ importers:
         version: 2.2.0(patch_hash=1c11a562f8f4bcb95c9e73d63f769ffaf898ea427aecfd147d6d58acd07f9316)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(vitest@4.1.11)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       wrangler:
         specifier: ^4.145.0
         version: 4.145.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)
@@ -145,17 +146,17 @@ importers:
   agent-think:
     dependencies:
       '@ai-sdk/anthropic':
-        specifier: ^4.0.0
-        version: 4.0.10(zod@4.6.7)
+        specifier: ^4.0.113
+        version: 4.0.113(zod@4.6.7)
       '@ai-sdk/openai':
-        specifier: ^4.0.0
-        version: 4.0.9(zod@4.6.7)
+        specifier: ^4.0.127
+        version: 4.0.127(zod@4.6.7)
       '@cloudflare/ai-chat':
         specifier: workspace:*
         version: link:../packages/ai-chat
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/think':
         specifier: workspace:*
         version: link:../packages/think
@@ -169,8 +170,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       diff:
         specifier: ^9.0.0
         version: 9.0.0
@@ -185,7 +186,7 @@ importers:
         version: 19.2.7(react@19.2.7)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -236,8 +237,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -246,7 +247,7 @@ importers:
         version: 19.2.7(react@19.2.7)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
         specifier: 1.62.3
@@ -286,7 +287,7 @@ importers:
     dependencies:
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)
@@ -303,8 +304,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -376,8 +377,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -389,7 +390,7 @@ importers:
         version: 2.5.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(supports-color@10.2.2)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -443,8 +444,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -453,7 +454,7 @@ importers:
         version: 19.2.7(react@19.2.7)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
         specifier: 1.62.3
@@ -496,7 +497,7 @@ importers:
         version: link:../../packages/codemode
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)
@@ -513,8 +514,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -574,8 +575,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -584,7 +585,7 @@ importers:
         version: 19.2.7(react@19.2.7)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
         specifier: 1.62.3
@@ -624,10 +625,10 @@ importers:
     dependencies:
       '@chat-adapter/telegram':
         specifier: ^4.31.0
-        version: 4.31.0(ai@7.0.18(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 4.31.0(ai@7.0.187(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)
@@ -641,11 +642,11 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       chat:
         specifier: ^4.31.0
-        version: 4.31.0(ai@7.0.18(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 4.31.0(ai@7.0.187(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -708,8 +709,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -721,7 +722,7 @@ importers:
         version: 2.5.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(supports-color@10.2.2)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -781,8 +782,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -794,7 +795,7 @@ importers:
         version: 2.5.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(supports-color@10.2.2)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -857,8 +858,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       nanoid:
         specifier: ^5.1.16
         version: 5.1.16
@@ -873,7 +874,7 @@ importers:
         version: 2.5.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(supports-color@10.2.2)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -975,7 +976,7 @@ importers:
     dependencies:
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.118(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(zod@4.6.7)
@@ -992,8 +993,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.118(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.8
@@ -1042,7 +1043,7 @@ importers:
     dependencies:
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)
@@ -1056,8 +1057,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -1142,11 +1143,11 @@ importers:
   examples/deploy-churn:
     dependencies:
       '@ai-sdk/anthropic':
-        specifier: ^4.0.0
-        version: 4.0.10(zod@4.6.7)
+        specifier: ^4.0.113
+        version: 4.0.113(zod@4.6.7)
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)
@@ -1160,8 +1161,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -1170,7 +1171,7 @@ importers:
         version: 19.2.7(react@19.2.7)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
         specifier: 1.62.3
@@ -1230,8 +1231,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -1243,7 +1244,7 @@ importers:
         version: 2.5.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(supports-color@10.2.2)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
         specifier: 1.62.3
@@ -1404,8 +1405,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -1417,7 +1418,7 @@ importers:
         version: 2.5.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(supports-color@10.2.2)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -1716,8 +1717,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       nanoid:
         specifier: ^5.1.16
         version: 5.1.16
@@ -1729,7 +1730,7 @@ importers:
         version: 19.2.7(react@19.2.7)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -1933,8 +1934,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       nanoid:
         specifier: ^5.1.16
         version: 5.1.16
@@ -1949,7 +1950,7 @@ importers:
         version: 2.5.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(supports-color@10.2.2)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -2012,8 +2013,8 @@ importers:
         specifier: '*'
         version: link:../../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.8
@@ -2025,7 +2026,7 @@ importers:
         version: 1.3.27
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -2125,11 +2126,11 @@ importers:
   examples/next/harnesses/codex:
     dependencies:
       '@ai-sdk/provider':
-        specifier: ^4.0.0
-        version: 4.0.2
+        specifier: ^4.0.40
+        version: 4.0.40
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(zod@4.6.7)
@@ -2143,8 +2144,8 @@ importers:
         specifier: '*'
         version: link:../../../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.8
@@ -2156,7 +2157,7 @@ importers:
         version: 2.5.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(supports-color@10.2.2)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
         specifier: 1.62.3
@@ -2212,7 +2213,7 @@ importers:
     dependencies:
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.118(zod@4.1.8))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.1.8)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.1.8))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.1.8)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(zod@4.1.8)
@@ -2276,7 +2277,7 @@ importers:
     dependencies:
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.118(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(zod@4.6.7)
@@ -2363,11 +2364,11 @@ importers:
   examples/next/harnesses/self-modifying:
     dependencies:
       '@ai-sdk/provider':
-        specifier: ^4.0.0
-        version: 4.0.2
+        specifier: ^4.0.40
+        version: 4.0.40
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(zod@4.6.7)
@@ -2384,8 +2385,8 @@ importers:
         specifier: '*'
         version: link:../../../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.8
@@ -2397,7 +2398,7 @@ importers:
         version: 2.5.0(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(supports-color@10.2.2)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
         specifier: 1.62.3
@@ -2451,8 +2452,8 @@ importers:
         specifier: '*'
         version: link:../../../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.8
@@ -2568,8 +2569,8 @@ importers:
   examples/next/models:
     dependencies:
       '@ai-sdk/provider':
-        specifier: ^4.0.0
-        version: 4.0.2
+        specifier: ^4.0.40
+        version: 4.0.40
       '@earendil-works/pi-agent-core':
         specifier: ~1.6.0
         version: 1.6.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.32.2(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.7.0(supports-color@10.2.2))(supports-color@10.2.2)(undici@8.12.3)(ws@8.21.3)(zod@4.6.7)
@@ -2583,8 +2584,8 @@ importers:
         specifier: '*'
         version: link:../../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -2744,7 +2745,7 @@ importers:
         version: link:../../../../packages/codemode
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.118(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(zod@4.6.7)
@@ -2907,8 +2908,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       nanoid:
         specifier: ^5.1.16
         version: 5.1.16
@@ -2932,7 +2933,7 @@ importers:
         version: 2.5.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(supports-color@10.2.2)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -2980,11 +2981,11 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -3064,7 +3065,7 @@ importers:
     dependencies:
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.118(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(zod@4.6.7)
@@ -3081,8 +3082,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.118(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.8
@@ -3142,8 +3143,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -3152,7 +3153,7 @@ importers:
         version: 19.2.7(react@19.2.7)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
         specifier: 1.62.3
@@ -3195,7 +3196,7 @@ importers:
         version: link:../../packages/ai-chat
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)
@@ -3215,8 +3216,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -3279,8 +3280,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -3292,7 +3293,7 @@ importers:
         version: 2.5.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(supports-color@10.2.2)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -3346,8 +3347,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -3356,7 +3357,7 @@ importers:
         version: 19.2.7(react@19.2.7)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
     devDependencies:
       '@cloudflare/vite-plugin':
         specifier: 1.62.3
@@ -3393,10 +3394,10 @@ importers:
     dependencies:
       '@chat-adapter/telegram':
         specifier: ^4.31.0
-        version: 4.31.0(ai@7.0.18(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 4.31.0(ai@7.0.187(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)
@@ -3410,8 +3411,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -3457,7 +3458,7 @@ importers:
     dependencies:
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)
@@ -3471,8 +3472,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -3518,7 +3519,7 @@ importers:
     dependencies:
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/think':
         specifier: '*'
         version: link:../../packages/think
@@ -3526,8 +3527,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -3545,8 +3546,8 @@ importers:
   examples/tictactoe:
     dependencies:
       '@ai-sdk/openai':
-        specifier: ^4.0.0
-        version: 4.0.9(zod@4.6.7)
+        specifier: ^4.0.127
+        version: 4.0.127(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)
@@ -3557,8 +3558,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -3624,8 +3625,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -3634,7 +3635,7 @@ importers:
         version: 19.2.7(react@19.2.7)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -3737,14 +3738,14 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       vue:
         specifier: ^3.5.0
         version: 3.5.40(typescript@6.0.3)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -3789,8 +3790,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -3802,7 +3803,7 @@ importers:
         version: 2.5.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(supports-color@10.2.2)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -3859,8 +3860,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -3872,7 +3873,7 @@ importers:
         version: 2.5.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(supports-color@10.2.2)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -4010,7 +4011,7 @@ importers:
         version: link:../../packages/ai-chat
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)
@@ -4027,8 +4028,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -4040,7 +4041,7 @@ importers:
         version: 2.5.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(supports-color@10.2.2)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -4135,7 +4136,7 @@ importers:
         version: link:../../packages/ai-chat
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/kumo':
         specifier: ^2.6.0
         version: 2.6.0(@date-fns/tz@1.5.0)(@phosphor-icons/react@2.1.10(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(@types/react@19.2.17)(date-fns@4.4.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)
@@ -4152,8 +4153,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -4165,7 +4166,7 @@ importers:
         version: 2.5.0(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(supports-color@10.2.2)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -4347,11 +4348,11 @@ importers:
   experimental/chat-recovery-probe:
     dependencies:
       '@ai-sdk/provider':
-        specifier: ^4.0.0
-        version: 4.0.2
+        specifier: ^4.0.40
+        version: 4.0.40
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/think':
         specifier: '*'
         version: link:../../packages/think
@@ -4359,8 +4360,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
@@ -4375,14 +4376,14 @@ importers:
   experimental/forever-chat:
     dependencies:
       '@ai-sdk/anthropic':
-        specifier: '*'
-        version: 3.0.85(zod@4.6.7)
+        specifier: ^4.0.113
+        version: 4.0.113(zod@4.6.7)
       '@ai-sdk/openai':
-        specifier: '*'
-        version: 3.0.74(zod@4.6.7)
+        specifier: ^4.0.127
+        version: 4.0.127(zod@4.6.7)
       '@ai-sdk/provider':
-        specifier: ^4.0.0
-        version: 4.0.2
+        specifier: ^4.0.40
+        version: 4.0.40
       '@cloudflare/ai-chat':
         specifier: '*'
         version: link:../../packages/ai-chat
@@ -4531,14 +4532,14 @@ importers:
   experimental/gateway-resume:
     dependencies:
       '@ai-sdk/anthropic':
-        specifier: ^4.0.0
-        version: 4.0.10(zod@4.6.7)
+        specifier: ^4.0.113
+        version: 4.0.113(zod@4.6.7)
       '@ai-sdk/openai':
-        specifier: ^4.0.0
-        version: 4.0.9(zod@4.6.7)
+        specifier: ^4.0.127
+        version: 4.0.127(zod@4.6.7)
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -4546,17 +4547,17 @@ importers:
   experimental/gateway-resume-think:
     dependencies:
       '@ai-sdk/anthropic':
-        specifier: ^4.0.0
-        version: 4.0.10(zod@4.6.7)
+        specifier: ^4.0.113
+        version: 4.0.113(zod@4.6.7)
       '@ai-sdk/openai':
-        specifier: ^4.0.0
-        version: 4.0.9(zod@4.6.7)
+        specifier: ^4.0.127
+        version: 4.0.127(zod@4.6.7)
       '@ai-sdk/provider':
-        specifier: ^4.0.0
-        version: 4.0.2
+        specifier: ^4.0.40
+        version: 4.0.40
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/think':
         specifier: '*'
         version: link:../../packages/think
@@ -4564,8 +4565,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
@@ -4586,7 +4587,7 @@ importers:
     dependencies:
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@cloudflare/think':
         specifier: '*'
         version: link:../../packages/think
@@ -4594,8 +4595,8 @@ importers:
         specifier: '*'
         version: link:../../packages/agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^5.20261014.1
@@ -4817,17 +4818,17 @@ importers:
         version: 2.9.0
     devDependencies:
       '@ai-sdk/anthropic':
-        specifier: ^4.0.0
-        version: 4.0.10(zod@4.6.7)
+        specifier: ^4.0.113
+        version: 4.0.113(zod@4.6.7)
       '@ai-sdk/openai':
-        specifier: ^4.0.0
-        version: 4.0.9(zod@4.6.7)
+        specifier: ^4.0.127
+        version: 4.0.127(zod@4.6.7)
       '@ai-sdk/provider':
-        specifier: ^4.0.0
-        version: 4.0.2
+        specifier: ^4.0.40
+        version: 4.0.40
       '@ai-sdk/react':
-        specifier: ^4.0.0
-        version: 4.0.19(react@19.2.7)(zod@4.6.7)
+        specifier: 4.0.192
+        version: 4.0.192(react@19.2.7)(zod@4.6.7)
       '@ai-sdk/valibot':
         specifier: 3.0.6
         version: 3.0.6(@valibot/to-json-schema@1.3.0(valibot@1.4.2(typescript@6.0.3)))(valibot@1.4.2(typescript@6.0.3))(zod@4.6.7)
@@ -4886,11 +4887,11 @@ importers:
         specifier: ^2.17.0
         version: 2.17.0(typescript@6.0.3)
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       chat:
         specifier: ^4.31.0
-        version: 4.31.0(ai@7.0.18(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 4.31.0(ai@7.0.187(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       esbuild:
         specifier: ^0.28.1
         version: 0.28.1
@@ -4919,8 +4920,8 @@ importers:
   packages/ai-chat:
     dependencies:
       '@ai-sdk/react':
-        specifier: ^3.0.0 || ^4.0.0
-        version: 4.0.19(react@19.2.7)(zod@4.6.7)
+        specifier: 4.0.192
+        version: 4.0.192(react@19.2.7)(zod@4.6.7)
       nanoid:
         specifier: ^5.1.16
         version: 5.1.16
@@ -4935,8 +4936,8 @@ importers:
         specifier: workspace:*
         version: link:../agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       react:
         specifier: ^19.2.7
         version: 19.2.7
@@ -4963,8 +4964,8 @@ importers:
         specifier: 0.38.0
         version: 0.38.0(@opentelemetry/api@1.9.1)
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -5015,30 +5016,30 @@ importers:
   packages/think:
     dependencies:
       '@ai-sdk/anthropic':
-        specifier: ^4.0.0
-        version: 4.0.10(zod@4.6.7)
+        specifier: ^4.0.113
+        version: 4.0.113(zod@4.6.7)
       '@ai-sdk/openai':
-        specifier: ^4.0.0
-        version: 4.0.9(zod@4.6.7)
+        specifier: ^4.0.127
+        version: 4.0.127(zod@4.6.7)
       '@cloudflare/codemode':
         specifier: '>=0.5.0'
         version: link:../codemode
       chat:
         specifier: ^4.31.0
-        version: 4.31.0(ai@7.0.18(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 4.31.0(ai@7.0.187(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       workers-ai-provider:
         specifier: ^4.0.0
-        version: 4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7))
+        version: 4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7))
     devDependencies:
       '@ai-sdk/react':
-        specifier: ^4.0.0
-        version: 4.0.19(react@19.2.7)(zod@4.6.7)
+        specifier: 4.0.192
+        version: 4.0.192(react@19.2.7)(zod@4.6.7)
       '@chat-adapter/telegram':
         specifier: ^4.31.0
-        version: 4.31.0(ai@7.0.18(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+        version: 4.31.0(ai@7.0.187(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       '@cloudflare/computer':
         specifier: ^0.10.0
-        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
+        version: 0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)
       '@testing-library/react':
         specifier: ^16.3.2
         version: 16.3.2(@testing-library/dom@10.4.1)(@types/react-dom@19.2.3(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
@@ -5055,8 +5056,8 @@ importers:
         specifier: workspace:*
         version: link:../agents
       ai:
-        specifier: ^7.0.0
-        version: 7.0.18(zod@4.6.7)
+        specifier: ^7.0.187
+        version: 7.0.187(zod@4.6.7)
       jsdom:
         specifier: ^29.1.1
         version: 29.1.1(@noble/hashes@1.8.0)
@@ -5275,14 +5276,8 @@ packages:
   '@ag-ui/core@0.0.52':
     resolution: {integrity: sha512-Xo0bUaNV56EqylzcrAuhUkQX7et7+SZIrqZZtEByGwEq/I1EHny6ZMkWHLkKR7UNi0FJZwJyhKYmKJS3B2SEgA==}
 
-  '@ai-sdk/anthropic@3.0.85':
-    resolution: {integrity: sha512-fNeDB644l5wbRNQU0FnI+F7UTtOenMnPtACfMPUJaS2zJfuBlseEa1TMg+otHkETZgaJB+6Na51NQEv0+m7czw==}
-    engines: {node: '>=18'}
-    peerDependencies:
-      zod: ^3.25.76 || ^4.1.8
-
-  '@ai-sdk/anthropic@4.0.10':
-    resolution: {integrity: sha512-L9GlJyL8stPyv5QTRONnVoRVw82b6iBuX4LTiRJMM++I2RfDe+yrBsPa6gz6Msll9GZ7JsX0MRNUP4G1afjDTw==}
+  '@ai-sdk/anthropic@4.0.113':
+    resolution: {integrity: sha512-suUNIYg845/2cFPp2iHZLZWTwdYyB5poipxIPJVEIEh2Li/Ps1s0DtQkc8QZLoqgOXg7nEltVl7zlmdPryLG0Q==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -5299,8 +5294,8 @@ packages:
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/gateway@4.0.14':
-    resolution: {integrity: sha512-wbYqQKpASsuK7bdoa1fp+QA6oy3ddqqBOukN3IkyaR8PAp0pWoc66ch2td+ixeknoCcO4F6VTkSFKVC6MP3bTQ==}
+  '@ai-sdk/gateway@4.0.160':
+    resolution: {integrity: sha512-CE5n2rOyNNcxX3Ao2NndCDXGnb7jhikeM581XPkzlIh1U6iOayZAibbcTDNRPdI5cWa5Ei4QNjN4ZuJWmt+IGA==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -5311,14 +5306,14 @@ packages:
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/google@4.0.10':
-    resolution: {integrity: sha512-+g629pKE4xhLB6LnskHlOkie30UENhiKpdYMGQoGYm09191kfRU8qAU7wgF01PmzGFe0h3JYpls6Ok2aCYmjzQ==}
+  '@ai-sdk/google@4.0.130':
+    resolution: {integrity: sha512-IPj+56euGGY35jnV+mmMwAgo78dPBIF64TjO1nrVryQzAwfNuyeK9Y8XxpfDhG3n+fnXSBDqWUr7Fhfg5sA03w==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/mcp@2.0.9':
-    resolution: {integrity: sha512-Mokfd6Ff5QjpdftICnQ9jC9opJcUqfPE31oG9sTYiXEykj5InIt0FA+9acLtCrnM/hx3Tz2BgkNQCXibjSDhpA==}
+  '@ai-sdk/mcp@2.0.108':
+    resolution: {integrity: sha512-d3JMzpypWyyScwQVXaYl2dC/R3kUu5RneFJFdHr/zzbYrayjElPI4S9W4/rpJVE5oCQ08yGKJDkq9eIwEns7vw==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -5329,14 +5324,8 @@ packages:
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/openai@3.0.74':
-    resolution: {integrity: sha512-LPDBWd2WCv0GQs29K2pHcNrGx24hm4D8QEP386HwUAUPr1URho6bNVXHNmIv0FxaW+xDkLpNMTen+mFCUBp2LA==}
-    engines: {node: '>=18'}
-    peerDependencies:
-      zod: ^3.25.76 || ^4.1.8
-
-  '@ai-sdk/openai@4.0.9':
-    resolution: {integrity: sha512-j7x7FC6KQJMQaJoi6hFLzbB2aXMnR+IA8h0BQH8YCbQESppbM7SzmZ4VAPpobIvx0rqiVNJ1JjraElOLuA31Ag==}
+  '@ai-sdk/openai@4.0.127':
+    resolution: {integrity: sha512-PaHEWnldgPuWD2nvWf7oWO6wmxnRrcOqHfzlA23vp/RurkDT/78okV6vUYT49/B5pER7rwEpyQmF/Hl78HFuhQ==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -5359,12 +5348,6 @@ packages:
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/provider-utils@4.0.30':
-    resolution: {integrity: sha512-VO7I+vPffqI5sMnPoUq5DCSqKIgQIk/naJWRdQVpz2ma2zoprC/lqiJiUEl2s6DfvTD76TbhD3q39ROjlA6rGw==}
-    engines: {node: '>=18'}
-    peerDependencies:
-      zod: ^3.25.76 || ^4.1.8
-
   '@ai-sdk/provider-utils@5.0.0':
     resolution: {integrity: sha512-zj66M02jc6ASYwIgWZowsooDUwaVngeNZQ3H10GwcPMZ+KR6gHMhcUuKl6tkai+JPXTKDyHY1pnszuxRtw2D4A==}
     engines: {node: '>=22'}
@@ -5383,12 +5366,14 @@ packages:
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/provider@2.0.3':
-    resolution: {integrity: sha512-h88OPkavHTiN9tMn2l5awAznGB0lXzjcLhgR1/rvjB2zlLprsNxbM2tt6OJsHUxduLC3klq0/eqaSf6fX5XVww==}
-    engines: {node: '>=18'}
+  '@ai-sdk/provider-utils@5.0.87':
+    resolution: {integrity: sha512-sBCPLn2nKKgBw6p5Fn/w5CmNnBQaKfAcsQYe4MC2oNur87lz8/ZtwT/EM1lEqzFkqLyK4HQGxfjz+pPRkzmCzQ==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      zod: ^3.25.76 || ^4.1.8
 
-  '@ai-sdk/provider@3.0.10':
-    resolution: {integrity: sha512-Q3BZ27qfpYqnCYGvE3vt+Qi6LGOF9R5Nmzn+9JoM1lCRsD9mYaIhfJLkSunN48nfGXJ6n+XNV0J/XVpqGQl7Dw==}
+  '@ai-sdk/provider@2.0.5':
+    resolution: {integrity: sha512-cmG40u10QFEUrYXWYom6Lo6DLR+pND3wWABTTT9Nf7zg9F7BD46KNj+STekndp9Kg5ZAIPA0WxmTI0IwRvKvvQ==}
     engines: {node: '>=18'}
 
   '@ai-sdk/provider@3.0.8':
@@ -5407,8 +5392,12 @@ packages:
     resolution: {integrity: sha512-pfPoy9J1B1xV7cqJ8MYHOsDYrMv5tR3+EMNfI249OhkD2uRakvav3Fo7XpD2luuN/YNCBY7KfEQc7vEV7KEtyw==}
     engines: {node: '>=22'}
 
-  '@ai-sdk/react@4.0.19':
-    resolution: {integrity: sha512-3n/UxiZZh727ROIjQMEyphyzsz3N8bKyBIcfFHicLq7fJjuydQ8owcGRmLXoU5jrhGBRTf4O1QhwmgYNU+vkJA==}
+  '@ai-sdk/provider@4.0.40':
+    resolution: {integrity: sha512-NtOF+ZFG6L1LIADoPAWy3yKMJgUOMlnB26eF/Qo9G5rMT6QkorqjJ03jX+i0t0Qm8fpC6ZkL7cInn92r6cmngA==}
+    engines: {node: '>=22'}
+
+  '@ai-sdk/react@4.0.192':
+    resolution: {integrity: sha512-2VnGZTGn7eFwhOqa8nRHZF5Snoaa0Sntv190EM+6/lnmO02wVjaa2fmvIVvMLAdl31dtoKbPhFglTyjdpa0pPg==}
     engines: {node: '>=22'}
     peerDependencies:
       react: ^18 || ~19.0.1 || ~19.1.2 || ^19.2.1
@@ -10316,8 +10305,8 @@ packages:
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
 
-  ai@7.0.18:
-    resolution: {integrity: sha512-/DsiRfbLPtoHf9C47Hy+LK+HkjNowX1DQo3id4zWegfU6z1WjVDRAHYJAiX7SXhGp0mWX4tcenUhfIFessDWnw==}
+  ai@7.0.187:
+    resolution: {integrity: sha512-/y9UgXmbqHSFdHjOMxBd5Q015rkopcGmmUYHUCZayN+N8qAd0FZBRxRw5pp6xck4KwmTLGksYlSP+lnB/TAxcw==}
     engines: {node: '>=22'}
     peerDependencies:
       zod: ^3.25.76 || ^4.1.8
@@ -11518,6 +11507,10 @@ packages:
 
   eventsource-parser@3.1.0:
     resolution: {integrity: sha512-kJezFj9YFAMLeORyi7aCLxLbD5/qWMQnoMVlVPyHIll7lgRJCc3JVln9Vgl9nwQi0YkMnhdGTMNn7CkRRAptMg==}
+    engines: {node: '>=18.0.0'}
+
+  eventsource-parser@3.1.1:
+    resolution: {integrity: sha512-EKN1vKAMcZ8MlYMpaNuxN6R9yakzH6uajHcHVTqWJzvu5pWw9DyhbP35HH8MVBQ+dZjAfDxk+A8NiR9KWaXiyQ==}
     engines: {node: '>=18.0.0'}
 
   eventsource@3.0.7:
@@ -15165,16 +15158,10 @@ snapshots:
     dependencies:
       zod: 3.25.76
 
-  '@ai-sdk/anthropic@3.0.85(zod@4.6.7)':
+  '@ai-sdk/anthropic@4.0.113(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 3.0.10
-      '@ai-sdk/provider-utils': 4.0.30(zod@4.6.7)
-      zod: 4.6.7
-
-  '@ai-sdk/anthropic@4.0.10(zod@4.6.7)':
-    dependencies:
-      '@ai-sdk/provider': 4.0.2
-      '@ai-sdk/provider-utils': 5.0.6(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.87(zod@4.6.7)
       zod: 4.6.7
 
   '@ai-sdk/cohere@3.0.27(zod@4.1.8)':
@@ -15190,20 +15177,20 @@ snapshots:
       '@vercel/oidc': 3.2.0
       zod: 4.6.7
 
-  '@ai-sdk/gateway@4.0.14(zod@4.6.7)':
+  '@ai-sdk/gateway@4.0.160(zod@4.1.8)':
     dependencies:
-      '@ai-sdk/provider': 4.0.2
-      '@ai-sdk/provider-utils': 5.0.6(zod@4.6.7)
-      '@vercel/oidc': 3.2.0
-      zod: 4.6.7
-
-  '@ai-sdk/gateway@4.0.96(zod@4.1.8)':
-    dependencies:
-      '@ai-sdk/provider': 4.0.18
-      '@ai-sdk/provider-utils': 5.0.49(zod@4.1.8)
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.87(zod@4.1.8)
       '@vercel/oidc': 3.2.0
       zod: 4.1.8
     optional: true
+
+  '@ai-sdk/gateway@4.0.160(zod@4.6.7)':
+    dependencies:
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.87(zod@4.6.7)
+      '@vercel/oidc': 3.2.0
+      zod: 4.6.7
 
   '@ai-sdk/gateway@4.0.96(zod@4.6.7)':
     dependencies:
@@ -15212,16 +15199,17 @@ snapshots:
       '@vercel/oidc': 3.2.0
       zod: 4.6.7
 
-  '@ai-sdk/google@4.0.10(zod@4.6.7)':
+  '@ai-sdk/google@4.0.130(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.2
-      '@ai-sdk/provider-utils': 5.0.6(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.87(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/mcp@2.0.9(zod@4.6.7)':
+  '@ai-sdk/mcp@2.0.108(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 4.0.2
-      '@ai-sdk/provider-utils': 5.0.6(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.87(zod@4.6.7)
+      cross-spawn: 7.0.6
       pkce-challenge: 5.0.1
       zod: 4.6.7
 
@@ -15231,16 +15219,10 @@ snapshots:
       '@ai-sdk/provider-utils': 4.0.21(zod@4.1.8)
       zod: 4.1.8
 
-  '@ai-sdk/openai@3.0.74(zod@4.6.7)':
+  '@ai-sdk/openai@4.0.127(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider': 3.0.10
-      '@ai-sdk/provider-utils': 4.0.30(zod@4.6.7)
-      zod: 4.6.7
-
-  '@ai-sdk/openai@4.0.9(zod@4.6.7)':
-    dependencies:
-      '@ai-sdk/provider': 4.0.2
-      '@ai-sdk/provider-utils': 5.0.6(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.87(zod@4.6.7)
       zod: 4.6.7
 
   '@ai-sdk/perplexity@3.0.26(zod@4.1.8)':
@@ -15263,13 +15245,6 @@ snapshots:
       eventsource-parser: 3.1.0
       zod: 4.1.8
 
-  '@ai-sdk/provider-utils@4.0.30(zod@4.6.7)':
-    dependencies:
-      '@ai-sdk/provider': 3.0.10
-      '@standard-schema/spec': 1.1.0
-      eventsource-parser: 3.1.0
-      zod: 4.6.7
-
   '@ai-sdk/provider-utils@5.0.0(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 4.0.0
@@ -15277,16 +15252,6 @@ snapshots:
       '@workflow/serde': 4.1.0
       eventsource-parser: 3.1.0
       zod: 4.6.7
-
-  '@ai-sdk/provider-utils@5.0.49(zod@4.1.8)':
-    dependencies:
-      '@ai-sdk/provider': 4.0.18
-      '@standard-schema/spec': 1.1.0
-      '@workflow/serde': 4.1.0
-      eventsource-parser: 3.1.0
-      undici: 7.29.1
-      zod: 4.1.8
-    optional: true
 
   '@ai-sdk/provider-utils@5.0.49(zod@4.6.7)':
     dependencies:
@@ -15305,11 +15270,24 @@ snapshots:
       eventsource-parser: 3.1.0
       zod: 4.6.7
 
-  '@ai-sdk/provider@2.0.3':
+  '@ai-sdk/provider-utils@5.0.87(zod@4.1.8)':
     dependencies:
-      json-schema: 0.4.0
+      '@ai-sdk/provider': 4.0.40
+      '@standard-schema/spec': 1.1.0
+      '@workflow/serde': 4.1.0
+      eventsource-parser: 3.1.1
+      zod: 4.1.8
+    optional: true
 
-  '@ai-sdk/provider@3.0.10':
+  '@ai-sdk/provider-utils@5.0.87(zod@4.6.7)':
+    dependencies:
+      '@ai-sdk/provider': 4.0.40
+      '@standard-schema/spec': 1.1.0
+      '@workflow/serde': 4.1.0
+      eventsource-parser: 3.1.1
+      zod: 4.6.7
+
+  '@ai-sdk/provider@2.0.5':
     dependencies:
       json-schema: 0.4.0
 
@@ -15329,12 +15307,16 @@ snapshots:
     dependencies:
       json-schema: 0.4.0
 
-  '@ai-sdk/react@4.0.19(react@19.2.7)(zod@4.6.7)':
+  '@ai-sdk/provider@4.0.40':
     dependencies:
-      '@ai-sdk/mcp': 2.0.9(zod@4.6.7)
-      '@ai-sdk/provider': 4.0.2
-      '@ai-sdk/provider-utils': 5.0.6(zod@4.6.7)
-      ai: 7.0.18(zod@4.6.7)
+      json-schema: 0.4.0
+
+  '@ai-sdk/react@4.0.192(react@19.2.7)(zod@4.6.7)':
+    dependencies:
+      '@ai-sdk/mcp': 2.0.108(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.87(zod@4.6.7)
+      ai: 7.0.187(zod@4.6.7)
       react: 19.2.7
       swr: 2.4.1(react@19.2.7)
       throttleit: 2.1.0
@@ -16445,18 +16427,18 @@ snapshots:
       human-id: 4.2.0
       prettier: 2.8.8
 
-  '@chat-adapter/shared@4.31.0(ai@7.0.18(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/shared@4.31.0(ai@7.0.187(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      chat: 4.31.0(ai@7.0.18(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.31.0(ai@7.0.187(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - ai
       - supports-color
       - zod
 
-  '@chat-adapter/telegram@4.31.0(ai@7.0.18(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
+  '@chat-adapter/telegram@4.31.0(ai@7.0.187(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
-      '@chat-adapter/shared': 4.31.0(ai@7.0.18(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
-      chat: 4.31.0(ai@7.0.18(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      '@chat-adapter/shared': 4.31.0(ai@7.0.187(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      chat: 4.31.0(ai@7.0.187(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
     transitivePeerDependencies:
       - ai
       - supports-color
@@ -16502,79 +16484,57 @@ snapshots:
 
   '@cloudflare/codemods@0.4.0': {}
 
-  '@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.118(zod@4.1.8))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.1.8)':
+  '@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.1.8))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.1.8)':
     dependencies:
       capnweb: 0.12.0
     optionalDependencies:
       '@cloudflare/workers-types': 5.20261014.1
       '@platformatic/vfs': 0.4.0
-      ai: 7.0.118(zod@4.1.8)
+      ai: 7.0.187(zod@4.1.8)
       just-bash: 3.0.2(supports-color@10.2.2)
       vite: 8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
       zod: 4.1.8
 
-  '@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.118(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)':
+  '@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)':
     dependencies:
       capnweb: 0.12.0
     optionalDependencies:
       '@cloudflare/workers-types': 5.20261014.1
       '@platformatic/vfs': 0.4.0
-      ai: 7.0.118(zod@4.6.7)
-      just-bash: 3.0.2(supports-color@10.2.2)
-      vite: 8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      zod: 4.6.7
-
-  '@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.118(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)':
-    dependencies:
-      capnweb: 0.12.0
-    optionalDependencies:
-      '@cloudflare/workers-types': 5.20261014.1
-      '@platformatic/vfs': 0.4.0
-      ai: 7.0.118(zod@4.6.7)
-      just-bash: 3.0.2(supports-color@10.2.2)
-      vite: 8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      zod: 4.6.7
-
-  '@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)':
-    dependencies:
-      capnweb: 0.12.0
-    optionalDependencies:
-      '@cloudflare/workers-types': 5.20261014.1
-      '@platformatic/vfs': 0.4.0
-      ai: 7.0.18(zod@4.6.7)
+      ai: 7.0.187(zod@4.6.7)
       just-bash: 3.0.2(supports-color@10.2.2)
       vite: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
       zod: 4.6.7
 
-  '@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)':
+  '@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)':
     dependencies:
       capnweb: 0.12.0
     optionalDependencies:
       '@cloudflare/workers-types': 5.20261014.1
       '@platformatic/vfs': 0.4.0
-      ai: 7.0.18(zod@4.6.7)
+      ai: 7.0.187(zod@4.6.7)
       just-bash: 3.0.2(supports-color@10.2.2)
       vite: 8.1.6(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
       zod: 4.6.7
 
-  '@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)':
+  '@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)':
     dependencies:
       capnweb: 0.12.0
     optionalDependencies:
       '@cloudflare/workers-types': 5.20261014.1
       '@platformatic/vfs': 0.4.0
-      ai: 7.0.18(zod@4.6.7)
+      ai: 7.0.187(zod@4.6.7)
       just-bash: 3.0.2(supports-color@10.2.2)
       vite: 8.3.5(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
       zod: 4.6.7
 
-  '@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.18(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)':
+  '@cloudflare/computer@0.10.0(@cloudflare/workers-types@5.20261014.1)(@platformatic/vfs@0.4.0)(ai@7.0.187(zod@4.6.7))(just-bash@3.0.2(supports-color@10.2.2))(vite@8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(zod@4.6.7)':
     dependencies:
       capnweb: 0.12.0
     optionalDependencies:
       '@cloudflare/workers-types': 5.20261014.1
       '@platformatic/vfs': 0.4.0
-      ai: 7.0.18(zod@4.6.7)
+      ai: 7.0.187(zod@4.6.7)
       just-bash: 3.0.2(supports-color@10.2.2)
       vite: 8.3.5(@types/node@26.4.0)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
       zod: 4.6.7
@@ -18486,7 +18446,7 @@ snapshots:
       - supports-color
       - ws
 
-  '@openai/agents-extensions@0.12.0(@aws-sdk/credential-provider-node@3.972.84)(@cfworker/json-schema@4.1.1)(@openai/agents@0.12.0(@aws-sdk/credential-provider-node@3.972.84)(@cfworker/json-schema@4.1.1)(@smithy/signature-v4@5.7.4)(supports-color@7.2.0)(ws@8.21.3)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(ai@7.0.18(zod@4.6.7))(supports-color@7.2.0)(ws@8.21.3)(zod@4.6.7)':
+  '@openai/agents-extensions@0.12.0(@aws-sdk/credential-provider-node@3.972.84)(@cfworker/json-schema@4.1.1)(@openai/agents@0.12.0(@aws-sdk/credential-provider-node@3.972.84)(@cfworker/json-schema@4.1.1)(@smithy/signature-v4@5.7.4)(supports-color@7.2.0)(ws@8.21.3)(zod@4.6.7))(@smithy/signature-v4@5.7.4)(ai@7.0.187(zod@4.6.7))(supports-color@7.2.0)(ws@8.21.3)(zod@4.6.7)':
     dependencies:
       '@openai/agents': 0.12.0(@aws-sdk/credential-provider-node@3.972.84)(@cfworker/json-schema@4.1.1)(@smithy/signature-v4@5.7.4)(supports-color@7.2.0)(ws@8.21.3)(zod@4.6.7)
       '@openai/agents-core': 0.12.0(@aws-sdk/credential-provider-node@3.972.84)(@cfworker/json-schema@4.1.1)(@smithy/signature-v4@5.7.4)(supports-color@7.2.0)(ws@8.21.3)(zod@4.6.7)
@@ -18495,7 +18455,7 @@ snapshots:
       ws: 8.21.3
       zod: 4.6.7
     optionalDependencies:
-      ai: 7.0.18(zod@4.6.7)
+      ai: 7.0.187(zod@4.6.7)
     transitivePeerDependencies:
       - '@aws-sdk/credential-provider-node'
       - '@cfworker/json-schema'
@@ -21805,14 +21765,6 @@ snapshots:
       '@ai-sdk/provider-utils': 5.0.0(zod@4.6.7)
       zod: 4.6.7
 
-  ai@7.0.118(zod@4.1.8):
-    dependencies:
-      '@ai-sdk/gateway': 4.0.96(zod@4.1.8)
-      '@ai-sdk/provider': 4.0.18
-      '@ai-sdk/provider-utils': 5.0.49(zod@4.1.8)
-      zod: 4.1.8
-    optional: true
-
   ai@7.0.118(zod@4.6.7):
     dependencies:
       '@ai-sdk/gateway': 4.0.96(zod@4.6.7)
@@ -21820,11 +21772,19 @@ snapshots:
       '@ai-sdk/provider-utils': 5.0.49(zod@4.6.7)
       zod: 4.6.7
 
-  ai@7.0.18(zod@4.6.7):
+  ai@7.0.187(zod@4.1.8):
     dependencies:
-      '@ai-sdk/gateway': 4.0.14(zod@4.6.7)
-      '@ai-sdk/provider': 4.0.2
-      '@ai-sdk/provider-utils': 5.0.6(zod@4.6.7)
+      '@ai-sdk/gateway': 4.0.160(zod@4.1.8)
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.87(zod@4.1.8)
+      zod: 4.1.8
+    optional: true
+
+  ai@7.0.187(zod@4.6.7):
+    dependencies:
+      '@ai-sdk/gateway': 4.0.160(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.40
+      '@ai-sdk/provider-utils': 5.0.87(zod@4.6.7)
       zod: 4.6.7
 
   ajv-formats@3.0.1(ajv@8.20.0):
@@ -22226,7 +22186,7 @@ snapshots:
 
   chardet@2.2.0: {}
 
-  chat@4.31.0(ai@7.0.18(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7):
+  chat@4.31.0(ai@7.0.187(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7):
     dependencies:
       '@workflow/serde': 4.1.0-beta.2
       mdast-util-to-string: 4.0.0
@@ -22236,7 +22196,7 @@ snapshots:
       remend: 1.3.0
       unified: 11.0.5
     optionalDependencies:
-      ai: 7.0.18(zod@4.6.7)
+      ai: 7.0.187(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
       - supports-color
@@ -22964,7 +22924,7 @@ snapshots:
 
   evalite@0.19.0:
     dependencies:
-      '@ai-sdk/provider': 2.0.3
+      '@ai-sdk/provider': 2.0.5
       '@fastify/static': 8.3.0
       '@fastify/websocket': 11.2.0
       '@stricli/auto-complete': 1.2.8
@@ -22992,6 +22952,8 @@ snapshots:
   events@3.3.0: {}
 
   eventsource-parser@3.1.0: {}
+
+  eventsource-parser@3.1.1: {}
 
   eventsource@3.0.7:
     dependencies:
@@ -27540,14 +27502,14 @@ snapshots:
       '@cloudflare/workerd-linux-arm64': 1.20261001.1
       '@cloudflare/workerd-windows-64': 1.20261001.1
 
-  workers-ai-provider@4.0.0(@ai-sdk/anthropic@4.0.10(zod@4.6.7))(@ai-sdk/google@4.0.10(zod@4.6.7))(@ai-sdk/openai@4.0.9(zod@4.6.7))(@ai-sdk/provider@4.0.2)(ai@7.0.18(zod@4.6.7)):
+  workers-ai-provider@4.0.0(@ai-sdk/anthropic@4.0.113(zod@4.6.7))(@ai-sdk/google@4.0.130(zod@4.6.7))(@ai-sdk/openai@4.0.127(zod@4.6.7))(@ai-sdk/provider@4.0.40)(ai@7.0.187(zod@4.6.7)):
     dependencies:
-      '@ai-sdk/provider': 4.0.2
-      ai: 7.0.18(zod@4.6.7)
+      '@ai-sdk/provider': 4.0.40
+      ai: 7.0.187(zod@4.6.7)
     optionalDependencies:
-      '@ai-sdk/anthropic': 4.0.10(zod@4.6.7)
-      '@ai-sdk/google': 4.0.10(zod@4.6.7)
-      '@ai-sdk/openai': 4.0.9(zod@4.6.7)
+      '@ai-sdk/anthropic': 4.0.113(zod@4.6.7)
+      '@ai-sdk/google': 4.0.130(zod@4.6.7)
+      '@ai-sdk/openai': 4.0.127(zod@4.6.7)
 
   wrangler@4.116.0(@cloudflare/workers-types@5.20261014.1):
     dependencies:

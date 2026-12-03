@@ -10,11 +10,11 @@
     "test:e2e:deployed": "node scripts/run-suite.mjs"
   },
   "dependencies": {
-    "@ai-sdk/provider": "^4.0.0",
+    "@ai-sdk/provider": "^4.0.40",
     "@cloudflare/computer": "^0.10.0",
     "@cloudflare/think": "*",
     "agents": "*",
-    "ai": "^7.0.0"
+    "ai": "^7.0.187"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261014.1",

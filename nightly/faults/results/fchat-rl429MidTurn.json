@@ -1,0 +1,308 @@
+{
+ "state": {
+  "messages": [
+   {
+    "id": "u-h8df28aq",
+    "role": "user",
+    "parts": [
+     {
+      "type": "text",
+      "text": "weather"
+     }
+    ]
+   },
+   {
+    "id": "req-ed2msgxl-reply",
+    "role": "assistant",
+    "parts": [
+     {
+      "type": "step-start"
+     },
+     {
+      "type": "tool-getWeather",
+      "toolCallId": "call_2de33d51",
+      "state": "output-available",
+      "input": {
+       "city": "Paris"
+      },
+      "output": {
+       "city": "Paris",
+       "condition": "sunny",
+       "temperatureC": 21
+      }
+     }
+    ]
+   }
+  ],
+  "schedules": 0,
+  "starts": 1,
+  "events": [
+   {
+    "at": 1796206067284,
+    "type": "connect"
+   },
+   {
+    "at": 1796206067327,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796206067371,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206067371,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206067371,
+    "type": "message:request"
+   },
+   {
+    "at": 1796206067371,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796206067371,
+    "type": "chat:request:failed",
+    "requestId": "req-ed2msgxl",
+    "error": "An error occurred."
+   },
+   {
+    "at": 1796206067371,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206067371,
+    "type": "stream:closed"
+   },
+   {
+    "at": 1796206067371,
+    "type": "stream:deleted"
+   },
+   {
+    "at": 1796206067371,
+    "type": "message:error",
+    "error": "An error occurred."
+   },
+   {
+    "at": 1796206067371,
+    "type": "task:completed"
+   }
+  ],
+  "responses": [
+   {
+    "at": 1796206067473,
+    "status": "error",
+    "continuation": false,
+    "requestId": "req-ed2msgxl",
+    "parts": 2,
+    "error": "An error occurred."
+   }
+  ],
+  "calls": [
+   {
+    "at": 1796206067371,
+    "step": "tool-getWeather",
+    "last": "user",
+    "n": 2,
+    "chars": 97,
+    "user": "weather",
+    "idx": 0
+   },
+   {
+    "at": 1796206067371,
+    "end": "done",
+    "idx": 0
+   },
+   {
+    "at": 1796206067371,
+    "step": "status-429",
+    "last": "tool",
+    "n": 4,
+    "chars": 421,
+    "user": "weather",
+    "idx": 1
+   }
+  ],
+  "notes": [],
+  "unsettled": false
+ },
+ "tabs": [
+  {
+   "sent": [
+    "req-ed2msgxl"
+   ],
+   "frames": [
+    {
+     "type": "cf_agent_identity",
+     "name": "fchat-lrj9pm5t",
+     "agent": "probe-chat",
+     "__t": 1796206067311
+    },
+    {
+     "mcp": {
+      "prompts": [],
+      "resources": [],
+      "servers": {},
+      "tools": []
+     },
+     "type": "cf_agent_mcp_servers",
+     "__t": 1796206067312
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-ed2msgxl",
+     "body": "{\"type\":\"start\",\"messageId\":\"req-ed2msgxl-reply\"}",
+     "done": false,
+     "seq": 0,
+     "__t": 1796206067438
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-ed2msgxl",
+     "body": "{\"type\":\"start-step\"}",
+     "done": false,
+     "seq": 1,
+     "__t": 1796206067460
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-ed2msgxl",
+     "body": "{\"type\":\"tool-input-start\",\"toolCallId\":\"call_2de33d51\",\"toolName\":\"getWeather\"}",
+     "done": false,
+     "seq": 2,
+     "__t": 1796206067535
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-ed2msgxl",
+     "body": "{\"type\":\"tool-input-delta\",\"toolCallId\":\"call_2de33d51\",\"inputTextDelta\":\"{\\\"city\\\":\\\"Paris\\\"}\"}",
+     "done": false,
+     "seq": 3,
+     "__t": 1796206067554
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-ed2msgxl",
+     "body": "{\"type\":\"tool-input-available\",\"toolCallId\":\"call_2de33d51\",\"toolName\":\"getWeather\",\"input\":{\"city\":\"Paris\"}}",
+     "done": false,
+     "seq": 4,
+     "__t": 1796206067766
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-ed2msgxl",
+     "body": "{\"type\":\"tool-output-available\",\"toolCallId\":\"call_2de33d51\",\"output\":{\"city\":\"Paris\",\"condition\":\"sunny\",\"temperatureC\":21}}",
+     "done": false,
+     "seq": 5,
+     "__t": 1796206067766
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-ed2msgxl",
+     "body": "{\"type\":\"finish-step\"}",
+     "done": false,
+     "seq": 6,
+     "__t": 1796206067766
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-ed2msgxl",
+     "body": "An error occurred.",
+     "done": false,
+     "error": true,
+     "__t": 1796206067766
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-ed2msgxl",
+     "body": "",
+     "done": true,
+     "error": false,
+     "outcome": "error",
+     "messageIds": [
+      "u-h8df28aq"
+     ],
+     "__t": 1796206067766
+    }
+   ]
+  }
+ ],
+ "lateTab": [
+  {
+   "type": "cf_agent_identity",
+   "name": "fchat-lrj9pm5t",
+   "agent": "probe-chat",
+   "__t": 1796206072925
+  },
+  {
+   "mcp": {
+    "prompts": [],
+    "resources": [],
+    "servers": {},
+    "tools": []
+   },
+   "type": "cf_agent_mcp_servers",
+   "__t": 1796206072925
+  },
+  {
+   "type": "cf_agent_stream_resuming",
+   "id": "req-ed2msgxl",
+   "__t": 1796206072954
+  },
+  {
+   "type": "cf_agent_chat_messages",
+   "messages": [
+    {
+     "id": "u-h8df28aq",
+     "role": "user",
+     "parts": [
+      {
+       "type": "text",
+       "text": "weather"
+      }
+     ]
+    },
+    {
+     "id": "req-ed2msgxl-reply",
+     "role": "assistant",
+     "parts": [
+      {
+       "type": "step-start"
+      },
+      {
+       "type": "tool-getWeather",
+       "toolCallId": "call_2de33d51",
+       "state": "output-available",
+       "input": {
+        "city": "Paris"
+       },
+       "output": {
+        "city": "Paris",
+        "condition": "sunny",
+        "temperatureC": 21
+       }
+      }
+     ]
+    }
+   ],
+   "__t": 1796206073103
+  },
+  {
+   "type": "cf_agent_use_chat_response",
+   "id": "req-ed2msgxl",
+   "body": "An error occurred.",
+   "done": true,
+   "replay": true,
+   "error": true,
+   "outcome": "error",
+   "messageIds": [
+    "u-h8df28aq"
+   ],
+   "__t": 1796206073106
+  }
+ ],
+ "extra": {},
+ "checks": []
+}

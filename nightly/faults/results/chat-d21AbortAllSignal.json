@@ -1,0 +1,163 @@
+{
+ "state": {
+  "messages": [
+   {
+    "id": "u-g3givrxf",
+    "role": "user",
+    "parts": [
+     {
+      "type": "text",
+      "text": "hello"
+     }
+    ]
+   }
+  ],
+  "schedules": 0,
+  "starts": 1,
+  "events": [
+   {
+    "at": 1796206385732,
+    "type": "connect"
+   },
+   {
+    "at": 1796206385762,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796206385762,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206385762,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206385762,
+    "type": "message:request"
+   },
+   {
+    "at": 1796206386062,
+    "type": "task:cancelled",
+    "reason": null
+   }
+  ],
+  "responses": [
+   {
+    "at": 1796206386062,
+    "status": "aborted",
+    "continuation": false,
+    "requestId": "req-yy8pba8l",
+    "parts": 0
+   }
+  ],
+  "calls": [
+   {
+    "at": 1796206386062,
+    "step": "text",
+    "last": "user",
+    "n": 2,
+    "chars": 95,
+    "user": "hello",
+    "idx": 0
+   },
+   {
+    "at": 1796206386122,
+    "end": "aborted",
+    "idx": 0
+   }
+  ],
+  "notes": [
+   {
+    "at": 1796206386062,
+    "abortAllInOnChatMessage": true,
+    "signalAbortedBefore": false
+   },
+   {
+    "at": 1796206386062,
+    "signalAbortedAfter": false
+   }
+  ],
+  "unsettled": false
+ },
+ "tabs": [
+  {
+   "sent": [
+    "req-yy8pba8l"
+   ],
+   "frames": [
+    {
+     "type": "cf_agent_identity",
+     "name": "chat-t9ubpn68",
+     "agent": "probe-chat",
+     "__t": 1796206385713
+    },
+    {
+     "mcp": {
+      "prompts": [],
+      "resources": [],
+      "servers": {},
+      "tools": []
+     },
+     "type": "cf_agent_mcp_servers",
+     "__t": 1796206385714
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-yy8pba8l",
+     "body": "",
+     "done": true,
+     "error": false,
+     "outcome": "aborted",
+     "messageIds": [
+      "u-g3givrxf"
+     ],
+     "__t": 1796206386058
+    },
+    {
+     "type": "cf_agent_chat_messages",
+     "messages": [
+      {
+       "id": "u-g3givrxf",
+       "role": "user",
+       "parts": [
+        {
+         "type": "text",
+         "text": "hello"
+        }
+       ]
+      }
+     ],
+     "__t": 1796206386058
+    }
+   ]
+  }
+ ],
+ "lateTab": [
+  {
+   "type": "cf_agent_identity",
+   "name": "chat-t9ubpn68",
+   "agent": "probe-chat",
+   "__t": 1796206392001
+  },
+  {
+   "mcp": {
+    "prompts": [],
+    "resources": [],
+    "servers": {},
+    "tools": []
+   },
+   "type": "cf_agent_mcp_servers",
+   "__t": 1796206392001
+  },
+  {
+   "type": "cf_agent_stream_resume_none",
+   "reason": "idle",
+   "__t": 1796206392134
+  }
+ ],
+ "extra": {
+  "reqId": "req-yy8pba8l"
+ },
+ "checks": []
+}

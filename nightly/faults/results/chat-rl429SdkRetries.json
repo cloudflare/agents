@@ -1,0 +1,213 @@
+{
+ "state": {
+  "messages": [
+   {
+    "id": "u-s93mn8j4",
+    "role": "user",
+    "parts": [
+     {
+      "type": "text",
+      "text": "hello"
+     }
+    ]
+   }
+  ],
+  "schedules": 0,
+  "starts": 1,
+  "events": [
+   {
+    "at": 1796206028594,
+    "type": "connect"
+   },
+   {
+    "at": 1796206028664,
+    "type": "task:accepted"
+   },
+   {
+    "at": 1796206028664,
+    "type": "task:attempt:started",
+    "attempt": 1
+   },
+   {
+    "at": 1796206028664,
+    "type": "session:message:appended"
+   },
+   {
+    "at": 1796206028664,
+    "type": "message:request"
+   },
+   {
+    "at": 1796206028664,
+    "type": "stream:opened"
+   },
+   {
+    "at": 1796206030664,
+    "type": "chat:request:failed",
+    "requestId": "req-69wymhxz",
+    "error": "An error occurred."
+   },
+   {
+    "at": 1796206030664,
+    "type": "stream:errored",
+    "reason": "An error occurred."
+   },
+   {
+    "at": 1796206030664,
+    "type": "message:error",
+    "error": "An error occurred."
+   },
+   {
+    "at": 1796206030664,
+    "type": "task:completed"
+   }
+  ],
+  "responses": [
+   {
+    "at": 1796206030664,
+    "status": "error",
+    "continuation": false,
+    "requestId": "req-69wymhxz",
+    "parts": 0,
+    "error": "An error occurred."
+   }
+  ],
+  "calls": [
+   {
+    "at": 1796206028664,
+    "step": "status-429",
+    "last": "user",
+    "n": 2,
+    "chars": 95,
+    "user": "hello",
+    "idx": 0
+   },
+   {
+    "at": 1796206029664,
+    "step": "status-429",
+    "last": "user",
+    "n": 2,
+    "chars": 95,
+    "user": "hello",
+    "idx": 1
+   },
+   {
+    "at": 1796206030664,
+    "step": "status-429",
+    "last": "user",
+    "n": 2,
+    "chars": 95,
+    "user": "hello",
+    "idx": 2
+   }
+  ],
+  "notes": [],
+  "unsettled": false
+ },
+ "tabs": [
+  {
+   "sent": [
+    "req-69wymhxz"
+   ],
+   "frames": [
+    {
+     "type": "cf_agent_identity",
+     "name": "chat-t310mt5l",
+     "agent": "probe-chat",
+     "__t": 1796206028629
+    },
+    {
+     "mcp": {
+      "prompts": [],
+      "resources": [],
+      "servers": {},
+      "tools": []
+     },
+     "type": "cf_agent_mcp_servers",
+     "__t": 1796206028630
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-69wymhxz",
+     "body": "{\"type\":\"start\",\"messageId\":\"req-69wymhxz-reply\"}",
+     "done": false,
+     "seq": 0,
+     "__t": 1796206028734
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-69wymhxz",
+     "body": "An error occurred.",
+     "done": false,
+     "error": true,
+     "__t": 1796206030658
+    },
+    {
+     "type": "cf_agent_use_chat_response",
+     "id": "req-69wymhxz",
+     "body": "",
+     "done": true,
+     "error": false,
+     "outcome": "error",
+     "messageIds": [
+      "u-s93mn8j4"
+     ],
+     "__t": 1796206030658
+    }
+   ]
+  }
+ ],
+ "lateTab": [
+  {
+   "type": "cf_agent_identity",
+   "name": "chat-t310mt5l",
+   "agent": "probe-chat",
+   "__t": 1796206035659
+  },
+  {
+   "mcp": {
+    "prompts": [],
+    "resources": [],
+    "servers": {},
+    "tools": []
+   },
+   "type": "cf_agent_mcp_servers",
+   "__t": 1796206035659
+  },
+  {
+   "type": "cf_agent_stream_resuming",
+   "id": "req-69wymhxz",
+   "__t": 1796206035671
+  },
+  {
+   "type": "cf_agent_chat_messages",
+   "messages": [
+    {
+     "id": "u-s93mn8j4",
+     "role": "user",
+     "parts": [
+      {
+       "type": "text",
+       "text": "hello"
+      }
+     ]
+    }
+   ],
+   "__t": 1796206035688
+  },
+  {
+   "type": "cf_agent_use_chat_response",
+   "id": "req-69wymhxz",
+   "body": "An error occurred.",
+   "done": true,
+   "replay": true,
+   "error": true,
+   "outcome": "error",
+   "messageIds": [
+    "u-s93mn8j4"
+   ],
+   "__t": 1796206035688
+  }
+ ],
+ "extra": {},
+ "checks": []
+}
