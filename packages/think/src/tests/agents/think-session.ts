@@ -11338,11 +11338,11 @@ export class ThinkToolsTestAgent extends Think {
 
   async migrateLegacyActionLedgerForTest(): Promise<boolean> {
     await migrateLegacyActionRecords(this.ctx.storage, this.tasks);
+    // True when the old table still holds a row; the table itself stays.
     return (
-      this.sql<{ name: string }>`
-        SELECT name FROM sqlite_master
-        WHERE type = 'table' AND name = 'cf_think_action_ledger'
-      `.length > 0
+      this.sql<{ n: number }>`
+        SELECT COUNT(*) AS n FROM cf_think_action_ledger
+      `[0].n > 0
     );
   }
 
@@ -11620,14 +11620,16 @@ export class ThinkToolsTestAgent extends Think {
     ]);
   }
 
-  /** Run the pause migration; true when the old table is still there. */
+  /**
+   * Run the pause migration; true when the old table still holds a row.
+   * The table itself stays: the release reads it after a rollback.
+   */
   async migrateLegacyPauseRecordsForTest(): Promise<boolean> {
     await migrateLegacyActionRecords(this.ctx.storage, this.tasks);
     return (
-      this.sql<{ name: string }>`
-        SELECT name FROM sqlite_master
-        WHERE type = 'table' AND name = 'cf_think_action_pending_approvals'
-      `.length > 0
+      this.sql<{ n: number }>`
+        SELECT COUNT(*) AS n FROM cf_think_action_pending_approvals
+      `[0].n > 0
     );
   }
 
