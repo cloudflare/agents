@@ -454,6 +454,63 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     );
   }
 
+  /** The release's rows as they read now: id and status, oldest first. */
+  async releaseRowsForTest(): Promise<string[]> {
+    return this.ctx.storage.sql
+      .exec<{ submission_id: string; status: string }>(
+        "SELECT submission_id, status FROM cf_think_submissions ORDER BY created_at ASC, submission_id ASC"
+      )
+      .toArray()
+      .map((row) => `${row.submission_id}:${row.status}`);
+  }
+
+  async deleteOneForTest(id: string): Promise<boolean> {
+    return this.deleteSubmission(id);
+  }
+
+  async deleteSettledForTest(): Promise<number> {
+    return this.deleteSubmissions();
+  }
+
+  /**
+   * A submission this version holds open whose row in the release's table
+   * says the release completed it, as after a rollback during which the
+   * release ran it; the release's key is back. Then the isolate ends.
+   */
+  async leaveOpenOneTheReleaseEndedForTest(): Promise<string> {
+    const { submissionId } = await this.submitMessages([
+      user("u-held", "held open")
+    ]);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO cf_think_submissions (
+         submission_id, status, messages_json, created_at, started_at,
+         completed_at, messages_applied_at
+       ) VALUES (?, 'completed', ?, ?, ?, ?, ?)`,
+      submissionId,
+      JSON.stringify([user("u-held", "held open")]),
+      Date.now() - 50,
+      Date.now() - 40,
+      Date.now() - 10,
+      Date.now() - 40
+    );
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    this.ctx.storage.kv.put("test:held", submissionId);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the roll-forward");
+    return submissionId;
+  }
+
+  async heldForTest(): Promise<string> {
+    return this.ctx.storage.kv.get<string>("test:held") ?? "";
+  }
+
+  /** The release's key is back, as after a rollback; the isolate ends. */
+  async releaseRanAgainForTest(): Promise<void> {
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the roll-forward");
+  }
+
   /** Whether the release's schema version key is still there. */
   async releaseKeyLeftForTest(): Promise<boolean> {
     return this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined;
@@ -468,7 +525,8 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     this.ctx.storage.sql.exec(
       `INSERT INTO cf_think_submissions (
          submission_id, status, messages_json, created_at
-       ) VALUES ('s-unseen', 'pending', '[]', ?)`,
+       ) VALUES ('s-unseen', 'pending', ?, ?)`,
+      JSON.stringify([user("u-unseen", "left by the release")]),
       Date.now()
     );
     await this.ctx.storage.sync();

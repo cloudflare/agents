@@ -2897,6 +2897,21 @@ export class Think<
     let failed = 0;
     for (const row of rows) {
       try {
+        // The rows stay in the release's table, so a carry after a rollback
+        // meets the ones it carried before. One this version still holds
+        // open that the release has ended since is ended as the release
+        // ended it, without running; any other is left as it is.
+        const mine = await this.harness.inspection(session, row.submission_id);
+        if (mine !== undefined) {
+          if (
+            !isTerminalSubmissionStatus(submissionInspection(mine).status) &&
+            row.status !== "pending" &&
+            row.status !== "running"
+          ) {
+            await this.#endAsTheReleaseEnded(session, row);
+          }
+          continue;
+        }
         const turn =
           row.status === "running" && row.request_id !== null
             ? turns.get(row.request_id)
@@ -3097,11 +3112,105 @@ export class Think<
 
   /** A carried submission's row goes, with the queue item that ran it. */
   async #dropReleasedSubmission(submissionId: string): Promise<void> {
-    this.ctx.storage.sql.exec(
+    // The row stays: the release reads it after a rollback, and it is
+    // told there how the submission ended (`#tellReleaseOfEnd`). Only the
+    // item the release queued to run it goes: this version runs it.
+    await this.dequeue(`submission:${submissionId}`);
+  }
+
+  /**
+   * A submission carried from the release, still open here, that the
+   * release ended during a rollback: it is not run. Its record becomes
+   * what the release's row says.
+   */
+  async #endAsTheReleaseEnded(
+    session: string,
+    row: LegacySubmissionRow
+  ): Promise<void> {
+    // Stopping its run here is not an end of the submission: the release
+    // ended it. Nothing is reported for it (no status hook, no event, no
+    // workflow notice, nothing written to the release's row).
+    this.#endedByRelease.add(row.submission_id);
+    try {
+      await this.harness.abort(
+        session,
+        row.submission_id,
+        "ended by the release"
+      );
+      await this.harness.session().wait(row.submission_id);
+    } finally {
+      this.#endedByRelease.delete(row.submission_id);
+    }
+    await this.harness.deleteSubmission(session, row.submission_id);
+    let messages: unknown;
+    try {
+      messages = JSON.parse(row.messages_json);
+    } catch {
+      messages = undefined;
+    }
+    const metadata = legacySubmissionAppMetadata(row);
+    await this.harness.importSubmission(session, {
+      operationId: row.submission_id,
+      state:
+        row.status === "completed"
+          ? "done"
+          : row.status === "error"
+            ? "failed"
+            : "aborted",
+      messages: Array.isArray(messages) ? (messages as UIMessage[]) : [],
+      ...(row.idempotency_key !== null && {
+        idempotencyKey: row.idempotency_key
+      }),
+      ...(Object.keys(metadata).length > 0 && { metadata }),
+      createdAt: row.created_at,
+      ...(row.started_at !== null && { startedAt: row.started_at }),
+      ...(row.completed_at !== null && { settledAt: row.completed_at }),
+      ...(row.status === "skipped"
+        ? { reason: SKIPPED_BY_RESET }
+        : row.error_message !== null && { reason: row.error_message }),
+      ...(row.message_id != null && { messageId: row.message_id })
+    });
+  }
+
+  /** Submissions being ended as the release ended them: not reported. */
+  readonly #endedByRelease = new Set<string>();
+
+  /** Whether the release's submissions table is there; asked once. */
+  #releasedSubmissionsTable: boolean | undefined;
+
+  /**
+   * The release's row of a submission carried from it is told how the
+   * submission ended here, in the release's own words, so after a rollback
+   * the release does not run it again. A submission made on this version
+   * has no row, and the statement changes nothing.
+   */
+  #tellReleaseOfEnd(inspection: ThinkSubmissionInspection): void {
+    const sql = this.ctx.storage.sql;
+    this.#releasedSubmissionsTable ??= tableExists(sql, "cf_think_submissions");
+    if (!this.#releasedSubmissionsTable) return;
+    sql.exec(
+      `UPDATE cf_think_submissions
+       SET status = ?, error_message = ?, completed_at = ?,
+           message_id = COALESCE(?, message_id),
+           result_status = NULL, output_json = NULL
+       WHERE submission_id = ? AND status IN ('pending', 'running')`,
+      inspection.status,
+      inspection.error ?? null,
+      inspection.completedAt ?? Date.now(),
+      inspection.messageId ?? null,
+      inspection.submissionId
+    );
+  }
+
+  /** A deleted submission's row goes from the release's table too. */
+  #forgetInRelease(submissionId: string): void {
+    const sql = this.ctx.storage.sql;
+    this.#releasedSubmissionsTable ??= tableExists(sql, "cf_think_submissions");
+    if (!this.#releasedSubmissionsTable) return;
+    sql.exec(
       "DELETE FROM cf_think_submissions WHERE submission_id = ?",
       submissionId
     );
-    await this.dequeue(`submission:${submissionId}`);
   }
 
   /**
@@ -6180,10 +6289,14 @@ export class Think<
   }
 
   async deleteSubmission(submissionId: string): Promise<boolean> {
-    return this.harness.deleteSubmission(
+    const deleted = await this.harness.deleteSubmission(
       this.harness.session().id,
       submissionId
     );
+    // The release's row of it goes too, so a later carry does not bring a
+    // deleted submission back.
+    if (deleted) this.#forgetInRelease(submissionId);
+    return deleted;
   }
 
   async deleteSubmissions(options?: DeleteSubmissionsOptions): Promise<number> {
@@ -6222,6 +6335,7 @@ export class Think<
         if (
           await this.harness.deleteSubmission(session, submission.submissionId)
         ) {
+          this.#forgetInRelease(submission.submissionId);
           deleted++;
         }
       }
@@ -6244,6 +6358,7 @@ export class Think<
   async #submissionStatus(status: ThinkOperationInspection): Promise<void> {
     const inspection = submissionInspection(status);
     const { submissionId, requestId } = inspection;
+    if (this.#endedByRelease.has(submissionId)) return;
     // A workflow prompt that asks for structured output arms the turn's
     // final-answer tool before its tools are built.
     if (status.status === "running") {
@@ -6269,6 +6384,7 @@ export class Think<
     // per submission: a repeated terminal report (a reset cut the app's
     // hook below short) must not queue an event the workflow already got.
     if (isTerminalSubmissionStatus(inspection.status)) {
+      this.#tellReleaseOfEnd(inspection);
       const final =
         this.#finalAnswer?.operationId === status.operationId
           ? this.#finalAnswer
