@@ -70,7 +70,6 @@ const countType = (sent: string[], type: string) =>
   }).length;
 
 const CHAT_MESSAGES = "cf_agent_chat_messages";
-const RESUME_ACK = "cf_agent_stream_resume_ack";
 
 const frame = (
   id: string,
