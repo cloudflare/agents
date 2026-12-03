@@ -996,20 +996,7 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 #### Rolling back
 
-You can roll back to the previous release (`agents` 0.34, `@cloudflare/ai-chat` 0.12, `@cloudflare/think` 0.24; measured on their latest patch versions) and forward again, more than once; roll all three packages back together. The previous release starts and serves each time.
-
-- **Nothing the previous release wrote is lost or offered twice.** An approval it asked for, a submission it accepted, a sub-agent's run it started, and a keyed action or a schedule it recorded: when this release answers, finishes or runs one of them, it is settled for the previous release too. No approval is offered twice and no approved tool runs twice.
-- **What only this release knows waits for it.** A durable pause or a submission made on this release is not seen by the previous one and is there again after the roll-forward. A turn that was running at the moment of the rollback is not continued or ended by the previous release, and a returning tab is told there is nothing to resume; after the roll-forward a turn that was running at the rollback is finished once: a reply that was streaming or waiting to retry, and a turn that was running an agent tool (its cut tool call is stored as an error). The exception: if the user sent a newer message on the previous release during the rollback, whether or not it was answered there, that cut turn is given up and the conversation goes on from the newer exchange. It is reported through `onChatError`, once; `onChatResponse` is not called for it.
-
-Seven limits:
-
-- This release rebuilds the table that holds compactions; the previous release works with it.
-- On an agent that was created on this release, a keyed action that ran can run again if its key reaches the previous release after a rollback.
-- After a rollback, a sub-agent's scheduled tasks (`getScheduledTasks()`) resume on the previous release the next time that sub-agent is used; until then an idle sub-agent's tasks do not fire there. The root's own tasks carry on, nothing is lost and nothing runs twice, and after the roll-forward they carry on without a call.
-- After a rollback and roll-forward, an idle agent whose only due work is a reply that was cut finishes that reply the next time it is used; an agent with other due work finishes it by itself. On an ordinary upgrade it is finished right after the deploy.
-- A schedule that a sub-agent made on this release does not run on the previous release. After the roll-forward it runs once, without a call to that sub-agent, once its parent agent has run again: a one-off that fell due runs once, and a recurring one catches up once and then runs on time. A root agent's schedules run on the previous release as usual.
-- A fiber that was started under a key on this release runs once more on the previous release if the same key is used there during a rollback. This release is not affected.
-- A submission that was running when you upgraded is answered by this release only. If you roll back before it has finished, `inspectSubmission()` on the previous release reads its status as `carried` (a status the previous release's types do not list), and a `cancelSubmission()` made there changes nothing. After the roll-forward it is answered once. If you stay on the previous release, submit it again under a new `submissionId` and `idempotencyKey`: a retry that reuses either one queues nothing. If you roll forward later, the carried submission is answered as well.
+Rolling back to the previous release after this one has run is not supported.
 
 An agent that upgraded reads 36 more rows at each start than an agent created on this release, until a later release removes the previous release's tables; its first start after the upgrade carries the old rows over once.
 
