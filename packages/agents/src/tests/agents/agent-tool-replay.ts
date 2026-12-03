@@ -1132,6 +1132,7 @@ export class TestAgentToolReplayAgent extends Agent {
     milestones?: { beforeChunk: number; name: string }[];
     unstoredChunks?: { beforeChunk: number; body: string }[];
     tailBreaks?: boolean;
+    eventDelivery?: "full" | "terminal";
   }): Promise<{
     live: AgentToolEventMessage[];
     replay: AgentToolEventMessage[];
@@ -1140,6 +1141,7 @@ export class TestAgentToolReplayAgent extends Agent {
       this.runAgentTool<StubRunInput>(TestAgentToolStubChild, {
         runId: options.runId,
         parentToolCallId: `call-${options.runId}`,
+        ...(options.eventDelivery && { eventDelivery: options.eventDelivery }),
         input: {
           chunkBodies: options.chunkBodies,
           milestones: options.milestones,
