@@ -649,6 +649,20 @@ describe("chat turn races", () => {
     );
     send(ws, { type: MessageType.CF_AGENT_STREAM_RESUME_ACK, id: "req-away" });
     await waitUntil(() => responses(seen, "req-away").some((m) => m.done));
+    // One more question of the tab's own, answered: every frame sent before
+    // that answer has arrived, so a second end would be counted.
+    send(ws, {
+      type: MessageType.CF_AGENT_STREAM_RESUME_REQUEST,
+      probeId: "p2"
+    });
+    await waitUntil(() =>
+      seen.some(
+        (m) =>
+          m.type === MessageType.CF_AGENT_STREAM_RESUME_NONE &&
+          "probeId" in m &&
+          m.probeId === "p2"
+      )
+    );
     // One end for the request, and it is not an error.
     const ends = responses(seen, "req-away").filter((m) => m.done);
     expect(ends).toHaveLength(1);
