@@ -36,7 +36,9 @@ import {
   runningTurnsOf,
   CHAT_CLEARED,
   offeredIn,
-  parkedIn
+  parkedIn,
+  storedHeldAnswers,
+  storeHeldAnswer
 } from "../../chat/chat-host";
 import { TaskSettlement } from "../../tasks/settlement";
 
@@ -3436,6 +3438,530 @@ describe("chat functions over a minimal host", () => {
       await vi.waitFor(async () =>
         expect(JSON.stringify(await stored(instance))).toContain(
           "approval-responded"
+        )
+      );
+    });
+  });
+
+  it.each([
+    ["a result whose tab did not ask to continue", false],
+    ["an approval", true]
+  ] as const)(
+    "keeps %s, held for a cut-off turn, over a reset before the turn is recovered",
+    async (_what, approval) => {
+      const name = crypto.randomUUID();
+      let requestId = "";
+      await runInDurableObject(
+        env.ChatTurnHostObject.getByName(name),
+        async (instance: ChatTurnHostObject) => {
+          requestId = await cutOffAskingTheTab(instance, ["c1"], approval);
+          expect(
+            await answerTool(
+              instance.deps,
+              instance.lane,
+              approval
+                ? {
+                    kind: "approval",
+                    toolCallId: "c1",
+                    approved: true,
+                    approvalId: "ap-c1"
+                  }
+                : { kind: "result", toolCallId: "c1", output: "red" }
+            )
+          ).toBe(true);
+        }
+      );
+      // The reset: the isolate that held the answer is gone.
+      await runInDurableObject(
+        env.ChatTurnHostObject.getByName(name),
+        (_instance, state) => {
+          try {
+            state.abort("reset");
+          } catch {
+            // The abort ends this isolate.
+          }
+        }
+      ).catch(() => undefined);
+      const stub = env.ChatTurnHostObject.getByName(name);
+      await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        instance.reply = [
+          { type: "text-start", id: "t9" },
+          { type: "text-delta", id: "t9", delta: "Done" },
+          { type: "text-end", id: "t9" },
+          { type: "finish" }
+        ];
+      });
+      await recover(stub, requestId);
+      await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await vi.waitFor(async () =>
+          expect(JSON.stringify(await stored(instance))).toContain(
+            approval ? "approval-responded" : '"red"'
+          )
+        );
+        // Applied once, and no longer kept.
+        await vi.waitFor(() =>
+          expect(storedHeldAnswers(instance.deps.kv)).toEqual([])
+        );
+      });
+    }
+  );
+
+  /** The isolate that held the answers is gone; the next one's model. */
+  async function resetObject(name: string): Promise<void> {
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      (_instance, state) => {
+        try {
+          state.abort("reset");
+        } catch {
+          // The abort ends this isolate.
+        }
+      }
+    ).catch(() => undefined);
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        instance.reply = [
+          { type: "text-start", id: "t9" },
+          { type: "text-delta", id: "t9", delta: "Done" },
+          { type: "text-end", id: "t9" },
+          { type: "finish" }
+        ];
+      }
+    );
+  }
+
+  it("keeps the first decision held for a cut-off turn when another tab decides after a reset", async () => {
+    const name = crypto.randomUUID();
+    let requestId = "";
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        requestId = await cutOffAskingTheTab(instance, ["c1"], true);
+        expect(
+          await answerTool(instance.deps, instance.lane, {
+            kind: "approval",
+            toolCallId: "c1",
+            approved: false,
+            approvalId: "ap-c1"
+          })
+        ).toBe(true);
+      }
+    );
+    await resetObject(name);
+    const stub = env.ChatTurnHostObject.getByName(name);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      // Another tab, to the isolate that never saw the first decision.
+      expect(
+        await answerTool(instance.deps, instance.lane, {
+          kind: "approval",
+          toolCallId: "c1",
+          approved: true,
+          approvalId: "ap-c1"
+        })
+      ).toBe(false);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await stored(instance))).toContain(
+          '"approved":false'
+        )
+      );
+      expect(JSON.stringify(await stored(instance))).not.toContain(
+        '"approved":true'
+      );
+    });
+  });
+
+  it("keeps the first result held for a cut-off turn when another tab's result asks to continue after a reset", async () => {
+    const name = crypto.randomUUID();
+    let requestId = "";
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        requestId = await cutOffAskingTheTab(instance);
+        expect(
+          await answerTool(instance.deps, instance.lane, {
+            kind: "result",
+            toolCallId: "c1",
+            output: "red"
+          })
+        ).toBe(true);
+      }
+    );
+    await resetObject(name);
+    const stub = env.ChatTurnHostObject.getByName(name);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      const before = await cursorOf(instance, requestId);
+      expect(
+        await answerTool(
+          instance.deps,
+          instance.lane,
+          { kind: "result", toolCallId: "c1", output: "blue" },
+          { autoContinue: true }
+        )
+      ).toBe(false);
+      expect(await cursorOf(instance, requestId)).toBe(before);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await stored(instance))).toContain('"red"')
+      );
+      expect(JSON.stringify(await stored(instance))).not.toContain('"blue"');
+    });
+  });
+
+  it("keeps each of two large results held for a cut-off turn over a reset, in the order they came", async () => {
+    const name = crypto.randomUUID();
+    let requestId = "";
+    // Each fits a stored value; the two together do not.
+    const large = (mark: string) => mark + "x".repeat(4_500_000);
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        requestId = await cutOffAskingTheTab(instance, ["c1", "c2"]);
+        for (const toolCallId of ["c1", "c2"]) {
+          expect(
+            await answerTool(instance.deps, instance.lane, {
+              kind: "result",
+              toolCallId,
+              output: large(toolCallId)
+            })
+          ).toBe(true);
+        }
+        expect(
+          storedHeldAnswers(instance.deps.kv).map((held) => held.key)
+        ).toEqual(["c1", "c2"]);
+      }
+    );
+    await resetObject(name);
+    const stub = env.ChatTurnHostObject.getByName(name);
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () => {
+        const reply = JSON.stringify(await stored(instance));
+        expect(reply).toContain("c1xxx");
+        expect(reply).toContain("c2xxx");
+      });
+      await vi.waitFor(() =>
+        expect(storedHeldAnswers(instance.deps.kv)).toEqual([])
+      );
+    });
+  });
+
+  it("applies an answer an isolate that is gone held, when its turn ended before the answer was applied", async () => {
+    const name = crypto.randomUUID();
+    let requestId = "";
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        requestId = await cutOffAskingTheTab(instance, ["c1"], true);
+      }
+    );
+    // The recovery stores the reply, its approval still open, and ends.
+    await recover(env.ChatTurnHostObject.getByName(name), requestId);
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        expect(JSON.stringify(await stored(instance))).toContain(
+          "approval-requested"
+        );
+        // What an isolate that held a denial for the turn, and was reset
+        // while the turn's end was reported, leaves behind.
+        storeHeldAnswer(
+          instance.deps.kv,
+          {
+            key: "c1",
+            session: instance.deps.session ?? "",
+            requestId,
+            lane: {
+              definition: instance.lane.definition,
+              lane: instance.lane.lane
+            },
+            slot: "s1"
+          },
+          {
+            kind: "approval",
+            toolCallId: "c1",
+            approved: false,
+            approvalId: "ap-c1"
+          }
+        );
+      }
+    );
+    await resetObject(name);
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        // A tab is back: its first frame.
+        await chatDispatch(
+          instance.deps,
+          instance.lane,
+          tab,
+          JSON.stringify({ type: "cf_agent_stream_resume_request" })
+        );
+        await vi.waitFor(async () =>
+          expect(JSON.stringify(await stored(instance))).toContain(
+            '"approved":false'
+          )
+        );
+        await vi.waitFor(() =>
+          expect(storedHeldAnswers(instance.deps.kv)).toEqual([])
+        );
+      }
+    );
+  });
+
+  /**
+   * A recovered reply that still waits on its calls, its turn ended, and an
+   * answer to "c1" left stored by an isolate that was reset before it was
+   * applied.
+   */
+  async function endedWithHeldAnswer(
+    name: string,
+    calls: string[],
+    answer: Record<string, unknown>,
+    approval = false
+  ): Promise<void> {
+    let requestId = "";
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        requestId = await cutOffAskingTheTab(instance, calls, approval);
+      }
+    );
+    await recover(env.ChatTurnHostObject.getByName(name), requestId);
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        expect(JSON.stringify(await stored(instance))).toContain("c1");
+        storeHeldAnswer(
+          instance.deps.kv,
+          {
+            key: "c1",
+            session: instance.deps.session ?? "",
+            requestId,
+            lane: {
+              definition: instance.lane.definition,
+              lane: instance.lane.lane
+            },
+            slot: "s1"
+          },
+          answer
+        );
+      }
+    );
+    await resetObject(name);
+  }
+
+  it("a clear that is a new isolate's first frame leaves the chat empty: a held answer does not put the reply back", async () => {
+    const name = crypto.randomUUID();
+    await endedWithHeldAnswer(
+      name,
+      ["c1"],
+      {
+        kind: "approval",
+        toolCallId: "c1",
+        approved: false,
+        approvalId: "ap-c1"
+      },
+      true
+    );
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        await chatDispatch(
+          instance.deps,
+          instance.lane,
+          tab,
+          JSON.stringify({ type: "cf_agent_chat_clear" })
+        );
+        expect(storedHeldAnswers(instance.deps.kv)).toEqual([]);
+        // Nothing is left to apply it, now or later.
+        await chatDispatch(
+          instance.deps,
+          instance.lane,
+          tab,
+          JSON.stringify({ type: "cf_agent_stream_resume_request" })
+        );
+        expect(await instance.sessions.session("s1").getHistory()).toEqual([]);
+      }
+    );
+  });
+
+  it("keeps a held answer and the answer a new isolate's first frame brings for another call of the reply, and continues once", async () => {
+    const name = crypto.randomUUID();
+    await endedWithHeldAnswer(name, ["c1", "c2"], {
+      kind: "result",
+      toolCallId: "c1",
+      output: "held-one"
+    });
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        await chatDispatch(instance.deps, instance.lane, tab, toolResult("c2"));
+        await vi.waitFor(async () => {
+          const reply = JSON.stringify(await stored(instance));
+          expect(reply).toContain("held-one");
+          expect(reply).toContain('{"ok":"c2"}');
+        });
+        await vi.waitFor(() => expect(instance.calls).toHaveLength(1));
+        expect(storedHeldAnswers(instance.deps.kv)).toEqual([]);
+      }
+    );
+  });
+
+  /**
+   * A cut-off turn asking the tab for "c1" and "c2", both answered while
+   * the store refuses the value of c1's answer (one too large for it).
+   */
+  async function heldWithOneRefused(
+    instance: ChatTurnHostObject
+  ): Promise<string> {
+    const requestId = await cutOffAskingTheTab(instance, ["c1", "c2"]);
+    const kv = instance.deps.kv;
+    const deps = {
+      ...instance.deps,
+      kv: {
+        get: <T>(key: string) => kv.get<T>(key),
+        put: <T>(key: string, value: T) => {
+          if (
+            key.startsWith("cf:chat:held-answer:") &&
+            (value as { toolCallId?: string }).toolCallId === "c1"
+          ) {
+            throw new Error("string or blob too big: SQLITE_TOOBIG");
+          }
+          kv.put(key, value);
+        },
+        delete: (key: string) => kv.delete(key)
+      }
+    };
+    for (const [toolCallId, output] of [
+      ["c1", "one"],
+      ["c2", "two"]
+    ]) {
+      // Taken, and nothing thrown.
+      expect(
+        await answerTool(deps, instance.lane, {
+          kind: "result",
+          toolCallId,
+          output
+        })
+      ).toBe(true);
+    }
+    // No entry for the one that was not stored.
+    expect(storedHeldAnswers(kv).map((held) => held.key)).toEqual(["c2"]);
+    return requestId;
+  }
+
+  it("an answer the store refuses is still applied by the isolate that holds it", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    let requestId = "";
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      requestId = await heldWithOneRefused(instance);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () => {
+        const reply = JSON.stringify(await stored(instance));
+        expect(reply).toContain('"one"');
+        expect(reply).toContain('"two"');
+      });
+      await vi.waitFor(() =>
+        expect(storedHeldAnswers(instance.deps.kv)).toEqual([])
+      );
+    });
+  });
+
+  it("an answer the store refuses does not cost the other answers of its turn a reset", async () => {
+    const name = crypto.randomUUID();
+    let requestId = "";
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        requestId = await heldWithOneRefused(instance);
+      }
+    );
+    await resetObject(name);
+    const stub = env.ChatTurnHostObject.getByName(name);
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      const call = async (toolCallId: string) => {
+        const parts = ((await stored(instance))?.parts ?? []) as Array<{
+          toolCallId?: string;
+          state?: string;
+          output?: unknown;
+        }>;
+        return parts.find((part) => part.toolCallId === toolCallId);
+      };
+      await vi.waitFor(async () =>
+        expect(await call("c2")).toMatchObject({
+          state: "output-available",
+          output: "two"
+        })
+      );
+      // The one only the isolate held went with it: its call still waits.
+      expect(await call("c1")).toMatchObject({ state: "input-available" });
+      expect((await call("c1"))?.output).toBeUndefined();
+      await vi.waitFor(() =>
+        expect(storedHeldAnswers(instance.deps.kv)).toEqual([])
+      );
+    });
+  });
+
+  it("a clear removes the answers held for the chat's cut-off turn", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await cutOffAskingTheTab(instance);
+      expect(
+        await answerTool(instance.deps, instance.lane, {
+          kind: "result",
+          toolCallId: "c1",
+          output: "red"
+        })
+      ).toBe(true);
+      expect(storedHeldAnswers(instance.deps.kv)).toHaveLength(1);
+      await chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        JSON.stringify({ type: "cf_agent_chat_clear" })
+      );
+      expect(storedHeldAnswers(instance.deps.kv)).toEqual([]);
+    });
+  });
+
+  it("holds one decision for a cut-off reply's approval when one tab names the approval and another does not", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    let requestId = "";
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      requestId = await cutOffAskingTheTab(instance, ["c1"], true);
+      expect(
+        await answerTool(instance.deps, instance.lane, {
+          kind: "approval",
+          toolCallId: "c1",
+          approved: true
+        })
+      ).toBe(true);
+      // The same approval, named: the first decision is the call's.
+      expect(
+        await answerTool(instance.deps, instance.lane, {
+          kind: "approval",
+          toolCallId: "c1",
+          approved: false,
+          approvalId: "ap-c1"
+        })
+      ).toBe(false);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await stored(instance))).toContain(
+          '"approved":true'
         )
       );
     });

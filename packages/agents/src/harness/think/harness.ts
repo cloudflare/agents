@@ -76,6 +76,7 @@ import {
 import {
   chatRecoveryGaveUp,
   chatTurnDefinition,
+  dropHeldAnswers,
   chatTurnStreamId,
   runningChatTurn,
   CHAT_REQUEST_CONTEXT_KEY,
@@ -2994,6 +2995,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     }
     // The session's context read records of the messages just cleared.
     this.#contexts.delete(session);
+    // The tool answers held for its cut-off turns answered them.
+    dropHeldAnswers(
+      this.lifecycle.storage.kv,
+      (held) => held.session === session
+    );
     this.#events.emit(session, { type: "reset" });
     if (handoff) {
       const note: UIMessage = {

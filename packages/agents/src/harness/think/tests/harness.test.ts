@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import { getAgentByName } from "../../../index";
 import type { ModelMessage } from "ai";
 import type { ThinkHarnessTestObject } from "./worker";
+import { storedHeldAnswers, storeHeldAnswer } from "../../../chat/chat-host";
 
 function fresh(
   name: string = crypto.randomUUID()
@@ -2649,6 +2650,35 @@ describe("ThinkHarness durability", () => {
     await stub.afterToolCall("returned");
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(await stub.messages()).toEqual([]);
+  });
+
+  it("a reset removes the tool answers held for the session's cut-off turn", async () => {
+    const stub = fresh();
+    await stub.prompt("hello");
+    await runInDurableObject(
+      stub,
+      (instance: ThinkHarnessTestObject, state) => {
+        // As the chat module leaves an answer it holds for a cut-off turn,
+        // which an isolate that is gone would have applied.
+        storeHeldAnswer(
+          state.storage.kv,
+          {
+            key: "c1",
+            session: instance.harness.session().id,
+            requestId: "r1",
+            lane: { definition: "d", lane: "l" },
+            slot: "s1"
+          },
+          { kind: "result", toolCallId: "c1", output: "red" }
+        );
+        expect(storedHeldAnswers(state.storage.kv)).toHaveLength(1);
+      }
+    );
+    await stub.reset();
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(storedHeldAnswers(state.storage.kv)).toEqual([]);
+      expect(state.storage.kv.get("cf:chat:held-answer:s1")).toBeUndefined();
+    });
   });
 
   it("clears every queued operation of a session, past a page of them", async () => {
