@@ -817,8 +817,16 @@ const SUBMISSION_INTERRUPTED =
  * taken up again says so in Think's released sentence, not in the
  * harness's word for it.
  */
-function saidOf(reason: string | undefined): string | undefined {
-  return reason === "interrupted" ? SUBMISSION_INTERRUPTED : reason;
+function saidOf(result: {
+  readonly reason?: string;
+  readonly gaveUpWith?: string;
+}): string | undefined {
+  // A turn recovery gave up says what its last model call failed with,
+  // or the sentence its tab is shown.
+  if (result.reason === "interrupted") {
+    return result.gaveUpWith ?? SUBMISSION_INTERRUPTED;
+  }
+  return result.reason;
 }
 /** The same, when only some of its messages had been stored. */
 const SUBMISSION_PARTLY_APPLIED =
@@ -866,11 +874,7 @@ function submissionInspection(
         NEVER_RAN.has(status.reason)
           ? undefined
           : status.reason)) !== undefined && {
-        error:
-          status.abortReason ??
-          (status.reason === "interrupted"
-            ? SUBMISSION_INTERRUPTED
-            : status.reason)
+        error: status.abortReason ?? saidOf(status)
       }),
     ...("messageId" in status &&
       status.messageId !== undefined && { messageId: status.messageId })
@@ -1865,7 +1869,7 @@ export class Think<
             // stream once the model streamed (a message error too, as the
             // reply pump reports one), in the turn before that. Its messages
             // were placed once it reached `beforeTurn`.
-            let error = saidOf(end.reason) ?? "unanswered";
+            let error = saidOf(end) ?? "unanswered";
             const stage = streamed ? "stream" : "turn";
             // As in 0.24, the app's `onChatError` hears every failed turn
             // with the turn it failed in, a continuation's included, and
@@ -1897,9 +1901,7 @@ export class Think<
               // is reported through `onError` as well (its run failed).
               if (!streamed) {
                 try {
-                  await this.onError(
-                    new Error(saidOf(end.reason) ?? "unanswered")
-                  );
+                  await this.onError(new Error(saidOf(end) ?? "unanswered"));
                 } catch {
                   // The default `onError` rethrows what it is given.
                 }
@@ -1995,7 +1997,7 @@ export class Think<
                       ? "aborted"
                       : "error",
                 ...(end.status === "unanswered" &&
-                  end.reason !== undefined && { error: saidOf(end.reason) }),
+                  end.reason !== undefined && { error: saidOf(end) }),
                 // As in 0.24: a hook delivered after a restart for a turn
                 // whose reply was stored before it (no model call here).
                 ...(continued === undefined &&

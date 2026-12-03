@@ -1671,40 +1671,39 @@ describe("Think: what the app's hooks are told when a reply is given up", () => 
     ]);
   });
 
-  it("says the provider's error after a restart between the last failed call and the give-up", async () => {
+  it("says the provider's error when the object that gives the reply up is not the one that saw the calls fail", async () => {
     const name = `give-up-${crypto.randomUUID()}`;
     const think = await getAgentByName(env.ThinkActionsAgent, name);
-    await think.classifyErrorsAsForTest("transient");
-    await think.giveUpAfterForTest(2, SORRY);
-    const before = await think.modelCallsForTest();
+    // The object is reset once, inside `onExhausted`: the give-up is made
+    // again by an object that made no model call. Its settings are stored,
+    // so that object has them from its start.
+    await think.giveUpAcrossAResetForTest(2, SORRY);
     await think.failWithProvider503ForTest(50);
     onTestFinished(async () => {
       const again = await getAgentByName(env.ThinkActionsAgent, name);
       await again.failWithProvider503ForTest(0);
     });
-    await think.submitForTest("just talk");
-    // Every call the budget allows has failed; the turn waits to be tried
-    // once more, which is where it is given up.
-    await vi.waitFor(
-      async () => expect((await think.modelCallsForTest()) - before).toBe(3),
-      { timeout: 5000, interval: 20 }
-    );
-    await think.resetStoredForTest().catch(() => undefined);
+    await think.submitForTest("just talk").catch(() => undefined);
 
-    // The object that gives the turn up never saw a model call fail, and
-    // its settings are a new object's: it gives up at its first look.
-    const woken = await getAgentByName(env.ThinkActionsAgent, name);
-    await woken.classifyErrorsAsForTest("transient");
-    await woken.giveUpAfterForTest(2, SORRY);
+    const responses = async () => {
+      const woken = await getAgentByName(env.ThinkActionsAgent, name);
+      return {
+        reset: await woken.resetAtGiveUpDoneForTest(),
+        responses: await woken.chatResponsesForTest(),
+        errors: await woken.chatErrorsForTest()
+      };
+    };
     await vi.waitFor(
-      async () =>
-        expect(await woken.chatResponsesForTest()).toEqual([
-          { status: "error", error: "Service Unavailable" }
-        ]),
-      { timeout: 4000, interval: 50 }
+      async () => expect((await responses()).responses).toHaveLength(1),
+      { timeout: 8000, interval: 50 }
     );
-    expect((await woken.modelCallsForTest()) - before).toBe(3);
-    expect(await woken.chatErrorsForTest()).toEqual([
+    const told = await responses();
+    // The hooks ran in the object that started after the reset.
+    expect(told.reset).toBe(true);
+    expect(told.responses).toEqual([
+      { status: "error", error: "Service Unavailable" }
+    ]);
+    expect(told.errors).toEqual([
       expect.objectContaining({ error: "Service Unavailable" })
     ]);
   });

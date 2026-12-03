@@ -31,6 +31,7 @@ const SWEEP_KEY = "test:sweep-settled";
 const GRANT_CONTEXT_KEY = "test:grant-context";
 const MODEL_FAILS_KEY = "test:model-fails";
 const MODEL_HOLD_KEY = "test:model-hold";
+const GIVE_UP_KEY = "test:give-up";
 
 function finish(controller: ReadableStreamDefaultController, reason: string) {
   controller.enqueue({
@@ -466,6 +467,57 @@ export class ThinkActionsAgent extends Think {
    */
   giveUpAfterForTest(maxAttempts: number, terminalMessage: string): void {
     this.chatRecovery = { maxAttempts, terminalMessage };
+  }
+
+  /**
+   * As `giveUpAfterForTest` with errors classified `transient`, kept for
+   * the objects that start after this one; and the object is reset ONCE at
+   * the moment a reply is given up (inside `onExhausted`), so the give-up
+   * is made again by an object that saw no model call.
+   */
+  giveUpAcrossAResetForTest(maxAttempts: number, terminalMessage: string) {
+    this.ctx.storage.kv.put(GIVE_UP_KEY, {
+      maxAttempts,
+      terminalMessage,
+      resetOwed: true
+    });
+    this.#restoreGiveUpForTest();
+  }
+
+  /** The stored give-up settings, applied to this object. */
+  #restoreGiveUpForTest(): boolean {
+    const kept = this.ctx.storage.kv.get<{
+      maxAttempts: number;
+      terminalMessage: string;
+      resetOwed: boolean;
+    }>(GIVE_UP_KEY);
+    if (!kept) return false;
+    this.classifyChatError = () => "transient";
+    this.chatRecovery = {
+      maxAttempts: kept.maxAttempts,
+      terminalMessage: kept.terminalMessage,
+      onExhausted: async () => {
+        const now = this.ctx.storage.kv.get<typeof kept>(GIVE_UP_KEY);
+        if (!now?.resetOwed) return;
+        // Stored first, so the reset happens once.
+        this.ctx.storage.kv.put(GIVE_UP_KEY, { ...now, resetOwed: false });
+        await this.ctx.storage.sync();
+        this.ctx.abort("test: reset at the give-up");
+      }
+    };
+    return true;
+  }
+
+  /** Whether this object started with stored give-up settings. */
+  readonly #gaveUpSettings = this.#restoreGiveUpForTest();
+
+  /** Whether the reset at the give-up has happened. */
+  resetAtGiveUpDoneForTest(): boolean {
+    return (
+      this.#gaveUpSettings &&
+      this.ctx.storage.kv.get<{ resetOwed: boolean }>(GIVE_UP_KEY)
+        ?.resetOwed === false
+    );
   }
 
   /**
