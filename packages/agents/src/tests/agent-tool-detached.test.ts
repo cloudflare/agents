@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { getAgentByName } from "../index";
 
@@ -564,14 +565,154 @@ describe("detached agent-tool runs a released version left", () => {
     expect(await agent.replayClearedRunForTest("run-cleared")).toBe(false);
   });
 
-  it("in a facet carries the rows and empties the table instead of dropping it", async () => {
-    const agent = await parent("facet-carry");
+  it("does not deliver again a run the release finished and delivered during a rollback", async () => {
+    const agent = await parent("detached-rollback-finished");
+    await agent.seedReleasedDetachedRowsForTest();
+    const { statuses: carried } =
+      await agent.carryForwardReleasedDetachedForTest();
+    // Carried open: its give-up went out, and this version waits for the
+    // child to deliver its finish.
+    expect(carried["released-may-run"]).toBe("running");
+
+    // The rollback: the release finishes the run and delivers its outcome.
+    await agent.releaseFinishesRunForTest("released-may-run", "done there");
+    // Rolled forward: the carry runs again.
+    await agent.carryForwardAgainForTest();
+
+    expect(await agent.carriedRunForTest("released-may-run")).toEqual({
+      status: "completed",
+      summary: "done there"
+    });
+    await agent.checkDetachedForTest("released-may-run");
     expect(
-      await agent.carryForwardReleasedInFacetForTest("facet-carry-child")
-    ).toEqual({ tableRows: 0, status: "completed" });
+      statuses(await agent.getDetachedDeliveryLog(), "released-may-run")
+    ).toEqual([]);
   });
 
-  it("carries every ledger state into task runs, drops the table, and cancels the backbone's schedule", async () => {
+  it("does not deliver again a run the release finished during a rollback while the run here waited for its next check", async () => {
+    const agent = await parent("detached-rollback-waiting");
+    await agent.seedReleasedDetachedRowsForTest();
+    await agent.carryForwardReleasedDetachedForTest();
+    // Open, and neither parked nor running: a settle does not take it.
+    expect(
+      await agent.detachedWaitsForNextCheckForTest("released-may-run")
+    ).toEqual({ status: "pending", waitReason: "retry" });
+
+    await agent.releaseFinishesRunForTest("released-may-run", "done there");
+    await agent.carryForwardAgainForTest();
+
+    expect(await agent.carriedRunForTest("released-may-run")).toEqual({
+      status: "completed",
+      summary: "done there"
+    });
+    await agent.checkDetachedForTest("released-may-run");
+    expect(
+      statuses(await agent.getDetachedDeliveryLog(), "released-may-run")
+    ).toEqual([]);
+    // The release's row is untouched, and another carry changes nothing.
+    await agent.carryForwardAgainForTest();
+    expect((await agent.releasedRowsForTest())["released-may-run"]).toEqual({
+      status: "completed",
+      summary: "done there",
+      delivered: true
+    });
+  });
+
+  /** End the isolate, so the next call starts the agent over its storage. */
+  async function restart(name: string): Promise<void> {
+    const stub = env.TestAgentToolReplayAgent.get(
+      env.TestAgentToolReplayAgent.idFromName(name)
+    );
+    await runInDurableObject(stub, (_instance, state) => {
+      try {
+        state.abort("restart");
+      } catch {
+        // The abort ends this isolate; the next request starts a new one.
+      }
+    }).catch(() => undefined);
+  }
+
+  it("at a cold start takes a run the release finished during a rollback as ended, and does not deliver it again", async () => {
+    const name = `detached-rollback-cold-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.TestAgentToolReplayAgent, name);
+    await (await agent()).seedReleasedDetachedRowsForTest();
+    await (await agent()).releaseRanForTest();
+    // The upgrade: this version starts and carries the rows.
+    await restart(name);
+    expect(
+      (await (await agent()).carriedRunForTest("released-may-run")).status
+    ).not.toBe("completed");
+
+    // The rollback: the release finishes the run and delivers its outcome.
+    await (
+      await agent()
+    ).releaseFinishesRunForTest("released-may-run", "done there");
+    // Rolled forward: this version starts again.
+    await restart(name);
+
+    expect(await (await agent()).carriedRunForTest("released-may-run")).toEqual(
+      { status: "completed", summary: "done there" }
+    );
+    expect(
+      statuses(
+        await (await agent()).getDetachedDeliveryLog(),
+        "released-may-run"
+      )
+    ).toEqual([]);
+    // The release's row is as the release left it.
+    expect(
+      (await (await agent()).releasedRowsForTest())["released-may-run"]
+    ).toEqual({ status: "completed", summary: "done there", delivered: true });
+
+    // Another start, and a read of the runs: both copies are still there
+    // (the run was ended in one write, not cleared and carried again).
+    await restart(name);
+    expect(await (await agent()).carriedRunForTest("released-may-run")).toEqual(
+      { status: "completed", summary: "done there" }
+    );
+    expect(
+      (await (await agent()).releasedRowsForTest())["released-may-run"]
+    ).toMatchObject({ status: "completed", delivered: true });
+  });
+
+  it("keeps a run the release finished with an output too large for a run's record", async () => {
+    const name = `detached-rollback-large-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.TestAgentToolReplayAgent, name);
+    await (await agent()).seedReleasedDetachedRowsForTest();
+    await (await agent()).releaseRanForTest();
+    await restart(name);
+
+    await (
+      await agent()
+    ).releaseFinishesRunForTest("released-may-run", "done there", 1_200_000);
+    await restart(name);
+
+    // The run is still here, ended as the release ended it; its output
+    // stays where the release stored it.
+    expect(await (await agent()).carriedRunForTest("released-may-run")).toEqual(
+      { status: "completed", summary: "done there" }
+    );
+    expect(
+      await (await agent()).releasedOutputCharsForTest("released-may-run")
+    ).toBeGreaterThan(1_200_000);
+    // A reader of the run gets the whole output, from the release's row:
+    // the child is not asked (this run never had one here), and the marks
+    // the record keeps for itself are not part of the result.
+    const read = await (await agent()).settledResultForTest("released-may-run");
+    expect(read?.outputChars).toBeGreaterThan(1_200_000);
+    expect(read?.keys).not.toContain("released");
+    expect(read?.keys).not.toContain("outputOnChild");
+  });
+
+  it("in a facet carries the rows and leaves them in the table", async () => {
+    const agent = await parent("facet-carry");
+    // The row stays, as at the root: the release reads it after a rollback.
+    expect(
+      await agent.carryForwardReleasedInFacetForTest("facet-carry-child")
+    ).toEqual({ tableRows: 1, status: "completed" });
+  });
+
+  it("carries every ledger state into task runs, keeps the table for a rollback, and cancels the backbone's schedule", async () => {
     const agent = await parent("detached-carry");
     await agent.seedReleasedDetachedRowsForTest();
     const {
@@ -586,7 +727,8 @@ describe("detached agent-tool runs a released version left", () => {
       "released-torn-down": "completed",
       "released-may-run": "running"
     });
-    expect(tableLeft).toBe(false);
+    // The table stays, for a rollback: the release makes it only once.
+    expect(tableLeft).toBe(true);
     expect(legacySchedules).toBe(0);
 
     // What is owed is delivered once; what went out is not sent again.
@@ -604,5 +746,13 @@ describe("detached agent-tool runs a released version left", () => {
     expect(statuses(log, "released-open")).toEqual(["completed"]);
     // Its give-up went out before the upgrade: it waits for the child.
     expect(statuses(log, "released-may-run")).toEqual([]);
+
+    // The release's rows, as it reads them after a rollback: what was
+    // delivered here is recorded as delivered there, so it is not sent
+    // again.
+    expect(await agent.releasedRowsForTest()).toMatchObject({
+      "released-owed": { status: "completed", delivered: true },
+      "released-open": { status: "completed", delivered: true }
+    });
   });
 });

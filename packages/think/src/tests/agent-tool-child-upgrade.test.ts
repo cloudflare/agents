@@ -8,10 +8,10 @@ import type { ThinkRecoveryTestAgent } from "./agents/think-session";
  * `cf_agent_tool_child_runs` and `cf_agent_tool_milestones`: at its next
  * start Think carries them, so each run inspects as it did (a completed
  * one with its summary, output and milestones; a failed one with its
- * error; a stopped one as aborted), and the released tables are dropped.
+ * error; a stopped one as aborted), and the released table is emptied.
  */
 describe("agent-tool child rows a released version left", () => {
-  it("inspect as they did, and the released tables are gone", async () => {
+  it("inspect as they did, and the released table stays, emptied", async () => {
     const name = `child-upgrade-${crypto.randomUUID()}`;
     const stub = () =>
       getAgentByName(
@@ -36,7 +36,8 @@ describe("agent-tool child rows a released version left", () => {
         }),
         "released-stopped": expect.objectContaining({ status: "aborted" })
       },
-      tablesLeft: []
+      // The table stays, emptied: the release reads it after a rollback.
+      tablesLeft: expect.arrayContaining(["cf_agent_tool_child_runs"])
     });
   });
 });

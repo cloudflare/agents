@@ -766,6 +766,185 @@ export class TestAgentToolReplayAgent extends Agent {
   }
 
   /** Whether the released `cf_agent_tool_runs` table still exists. */
+  /**
+   * The release's own table, as it would read it after a rollback: each
+   * run's row, with whether its delivery is recorded.
+   */
+  releasedRowsForTest(): Record<
+    string,
+    { status: string; summary: string | null; delivered: boolean }
+  > {
+    const rows = this.ctx.storage.sql
+      .exec(
+        `SELECT run_id, status, summary, finish_delivered_at,
+                give_up_delivered_at
+         FROM cf_agent_tool_runs ORDER BY started_at ASC`
+      )
+      .toArray() as Array<{
+      run_id: string;
+      status: string;
+      summary: string | null;
+      finish_delivered_at: number | null;
+      give_up_delivered_at: number | null;
+    }>;
+    return Object.fromEntries(
+      rows.map((row) => [
+        row.run_id,
+        {
+          status: row.status,
+          summary: row.summary,
+          delivered:
+            row.finish_delivered_at !== null ||
+            row.give_up_delivered_at !== null
+        }
+      ])
+    );
+  }
+
+  /**
+   * The release, during a rollback, finishes a run and delivers it: its own
+   * row, written as it writes one.
+   */
+  releaseFinishesRunForTest(
+    runId: string,
+    summary: string,
+    /** The size of the output the release stored with it, in characters. */
+    outputChars?: number
+  ): void {
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `UPDATE cf_agent_tool_runs
+       SET status = 'completed', summary = ?, completed_at = ?,
+           finish_delivered_at = ?, output_json = ?
+       WHERE run_id = ?`,
+      summary,
+      now,
+      now,
+      outputChars === undefined
+        ? null
+        : JSON.stringify({ blob: "x".repeat(outputChars) }),
+      runId
+    );
+    // The release writes its schema version at every start it makes.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+  }
+
+  /** The release's key, as it writes it at every start it makes. */
+  releaseRanForTest(): void {
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+  }
+
+  /**
+   * What a reader of a settled run is handed, output included: the size of
+   * the output in characters, and the keys of the result.
+   */
+  async settledResultForTest(
+    runId: string
+  ): Promise<{ outputChars: number; keys: string[] } | null> {
+    const record = this.tasks.peek(runId);
+    const self = this._agentTool as unknown as {
+      _agentToolTaskResult(record: unknown): unknown;
+      _agentToolResultWithOutput(
+        record: unknown,
+        settled: unknown
+      ): Promise<{ output?: unknown } & Record<string, unknown>>;
+    };
+    if (!record) return null;
+    const settled = self._agentToolTaskResult(record);
+    if (!settled) return null;
+    const result = await self._agentToolResultWithOutput(record, settled);
+    return {
+      outputChars: JSON.stringify(result.output ?? null).length,
+      keys: Object.keys(result).sort()
+    };
+  }
+
+  /** The stored length of a released row's output, or null. */
+  releasedOutputCharsForTest(runId: string): number | null {
+    const row = this.ctx.storage.sql
+      .exec(
+        "SELECT length(output_json) AS n FROM cf_agent_tool_runs WHERE run_id = ?",
+        runId
+      )
+      .toArray()[0] as { n: number | null } | undefined;
+    return row?.n ?? null;
+  }
+
+  /**
+   * Leave a detached run waiting for its next check, a minute away: open,
+   * neither parked nor running.
+   */
+  async detachedWaitsForNextCheckForTest(runId: string): Promise<{
+    status: string | null;
+    waitReason?: string;
+  }> {
+    await this.detachedAttemptEndedForTest(runId);
+    const record = this.tasks.peek(runId);
+    if (record?.waitReason === "park" || record?.status === "running") {
+      await this.tasks.settle(runId, TaskSettlement.retry(Date.now() + 60_000));
+    }
+    const after = this.tasks.peek(runId);
+    return {
+      status: after?.status ?? null,
+      ...(after?.waitReason !== undefined
+        ? { waitReason: after.waitReason }
+        : {})
+    };
+  }
+
+  /** A run as this version holds it after a carry. */
+  carriedRunForTest(runId: string): {
+    status: string | null;
+    summary?: string;
+  } {
+    const record = this.tasks.peek(runId);
+    const result = record?.result as { summary?: string } | undefined;
+    return {
+      status: record?.status ?? null,
+      ...(result?.summary !== undefined ? { summary: result.summary } : {})
+    };
+  }
+
+  /**
+   * A released row with the release's schema version key, as a release that
+   * ran leaves them. `carriable: false`: the row's display metadata is
+   * larger than a run's metadata may be, so the carry cannot move it.
+   */
+  seedReleasedRowWithKeyForTest(options: { carriable: boolean }): void {
+    ensureReleasedAgentToolTable(this.ctx.storage.sql);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO cf_agent_tool_runs (
+         run_id, parent_tool_call_id, agent_type, status, summary,
+         display_metadata, display_order, started_at, completed_at, detached
+       ) VALUES (?, ?, 'TestAgentToolStubChild', 'completed', 'done', ?, 0, ?, ?, 0)`,
+      "released-for-gate",
+      "call-released-for-gate",
+      JSON.stringify(
+        options.carriable ? { name: "small" } : { blob: "x".repeat(2_000_000) }
+      ),
+      Date.now(),
+      Date.now()
+    );
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+  }
+
+  /** Whether the release's schema version key is still there, and the run. */
+  releaseKeyAndRunForTest(): { key: boolean; run: string | null } {
+    return {
+      key: this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined,
+      run: this.tasks.peek("released-for-gate")?.status ?? null
+    };
+  }
+
+  /** Run the carry of the release's rows again, as a later start does. */
+  async carryForwardAgainForTest(): Promise<number> {
+    await this._agentTool._carryForwardAgentToolRuns();
+    const started = (await this._captureReplayForTest()).filter(
+      (frame) => frame.event.kind === "started"
+    );
+    return started.length;
+  }
+
   releasedTableLeftForTest(): boolean {
     return (
       this.sql<{ n: number }>`

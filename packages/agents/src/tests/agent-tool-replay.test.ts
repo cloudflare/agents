@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { getAgentByName } from "..";
 import type { AgentToolEventMessage } from "../agent-tool-types";
@@ -232,8 +233,103 @@ describe("agent-tool runs from a released version", () => {
       "started",
       "interrupted"
     ]);
-    // Every row was carried, the detached one too, and the table is gone.
-    expect(tableLeft).toBe(false);
+    // Every row was carried, the detached one too. The table stays, for a
+    // rollback: the release makes it only once.
+    expect(tableLeft).toBe(true);
+  });
+});
+
+describe("agent-tool runs from a released version, and a rollback", () => {
+  it("keeps the release's rows, and writes into a row how its run ended here", async () => {
+    const agent = await getAgentByName(
+      env.TestAgentToolReplayAgent,
+      `rollback-rows-${crypto.randomUUID()}`
+    );
+    await agent.carryForwardSettledReleasedRowsForTest();
+
+    // What the release reads after a rollback. The runs it had settled are
+    // as it left them; the one it had given up on, which was re-attached
+    // and finished here, reads as finished, so the release does not follow
+    // it again.
+    expect(await agent.releasedRowsForTest()).toMatchObject({
+      "released-completed": { status: "completed", summary: "done" },
+      "released-error": { status: "error" },
+      "released-interrupted": {
+        status: "completed",
+        summary: "finished later"
+      }
+    });
+  });
+
+  it("carries nothing twice when the carry runs again over the rows it kept", async () => {
+    const agent = await getAgentByName(
+      env.TestAgentToolReplayAgent,
+      `rollback-again-${crypto.randomUUID()}`
+    );
+    await agent.carryForwardSettledReleasedRowsForTest();
+
+    // Four rows, four runs: one `started` each in a replay.
+    expect(await agent.carryForwardAgainForTest()).toBe(4);
+    expect(await agent.carryForwardAgainForTest()).toBe(4);
+  });
+
+  it("clears a carried run in the release's table too", async () => {
+    const agent = await getAgentByName(
+      env.TestAgentToolReplayAgent,
+      `rollback-clear-${crypto.randomUUID()}`
+    );
+    await agent.carryForwardSettledReleasedRowsForTest();
+
+    await agent.clearAgentToolRuns();
+
+    // Cleared here, a run is not listed again by the release, and the next
+    // carry has nothing to bring back.
+    expect(await agent.releasedRowsForTest()).toEqual({});
+    expect(await agent.carryForwardAgainForTest()).toBe(0);
+  });
+});
+
+describe("the release's agent-tool rows at a start", () => {
+  /** End the isolate, so the next call starts the agent over its storage. */
+  async function restart(name: string): Promise<void> {
+    const stub = env.TestAgentToolReplayAgent.get(
+      env.TestAgentToolReplayAgent.idFromName(name)
+    );
+    await runInDurableObject(stub, (_instance, state) => {
+      try {
+        state.abort("restart");
+      } catch {
+        // The abort ends this isolate; the next request starts a new one.
+      }
+    }).catch(() => undefined);
+  }
+
+  it("are carried when the release ran since, and its key goes", async () => {
+    const name = `gate-carried-${crypto.randomUUID()}`;
+    await (
+      await getAgentByName(env.TestAgentToolReplayAgent, name)
+    ).seedReleasedRowWithKeyForTest({ carriable: true });
+    await restart(name);
+
+    expect(
+      await (
+        await getAgentByName(env.TestAgentToolReplayAgent, name)
+      ).releaseKeyAndRunForTest()
+    ).toEqual({ key: false, run: "completed" });
+  });
+
+  it("keep the release's key when a row could not be carried, so the next start tries again", async () => {
+    const name = `gate-not-carried-${crypto.randomUUID()}`;
+    await (
+      await getAgentByName(env.TestAgentToolReplayAgent, name)
+    ).seedReleasedRowWithKeyForTest({ carriable: false });
+    await restart(name);
+
+    expect(
+      await (
+        await getAgentByName(env.TestAgentToolReplayAgent, name)
+      ).releaseKeyAndRunForTest()
+    ).toEqual({ key: true, run: null });
   });
 });
 
@@ -262,7 +358,7 @@ describe("agent-tool results the run's record cannot hold", () => {
       "released-big": "completed",
       "released-open-after": "running"
     });
-    expect(tableLeft).toBe(false);
+    expect(tableLeft).toBe(true);
     // Read from the run's input, with the child gone.
     expect(reissueBytes).toBeGreaterThan(1_200_000);
   });

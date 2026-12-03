@@ -486,7 +486,8 @@ export class DeclaredScheduleSet {
       await storage.put(LEGACY_NEXT_RUN_KEY, { ...next });
     }
     if (hasLegacyTable) {
-      storage.sql.exec(`DROP TABLE ${LEGACY_DECLARED_TABLE}`);
+      // Emptied, never dropped: the release still reads it after a rollback.
+      storage.sql.exec(`DELETE FROM ${LEGACY_DECLARED_TABLE}`);
     }
   }
 

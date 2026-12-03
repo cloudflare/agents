@@ -11336,13 +11336,24 @@ export class ThinkToolsTestAgent extends Think {
     `;
   }
 
+  /**
+   * Leave a keyed action's run as a reset would in the middle of the
+   * carry's replacement: cancelled under the carry's reason, not yet
+   * deleted and written again.
+   */
+  async cutClaimReplacementForTest(key: string): Promise<string | null> {
+    const runId = `__cf_effect:${key}`;
+    await this.tasks.cancel(runId, "settled-released");
+    return this.tasks.peek(runId)?.status ?? null;
+  }
+
   async migrateLegacyActionLedgerForTest(): Promise<boolean> {
     await migrateLegacyActionRecords(this.ctx.storage, this.tasks);
+    // True when the old table still holds a row; the table itself stays.
     return (
-      this.sql<{ name: string }>`
-        SELECT name FROM sqlite_master
-        WHERE type = 'table' AND name = 'cf_think_action_ledger'
-      `.length > 0
+      this.sql<{ n: number }>`
+        SELECT COUNT(*) AS n FROM cf_think_action_ledger
+      `[0].n > 0
     );
   }
 
@@ -11612,6 +11623,9 @@ export class ThinkToolsTestAgent extends Think {
     executionId: string;
     output: string;
   }): Promise<void> {
+    // The release writes its schema version at every start it makes: the
+    // key is how this version knows to read what the release left.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     await this.ctx.storage.put("cf_think_deferred_resolved_pauses", [
       [
         options.toolCallId,
@@ -11620,14 +11634,16 @@ export class ThinkToolsTestAgent extends Think {
     ]);
   }
 
-  /** Run the pause migration; true when the old table is still there. */
+  /**
+   * Run the pause migration; true when the old table still holds a row.
+   * The table itself stays: the release reads it after a rollback.
+   */
   async migrateLegacyPauseRecordsForTest(): Promise<boolean> {
     await migrateLegacyActionRecords(this.ctx.storage, this.tasks);
     return (
-      this.sql<{ name: string }>`
-        SELECT name FROM sqlite_master
-        WHERE type = 'table' AND name = 'cf_think_action_pending_approvals'
-      `.length > 0
+      this.sql<{ n: number }>`
+        SELECT COUNT(*) AS n FROM cf_think_action_pending_approvals
+      `[0].n > 0
     );
   }
 
@@ -14036,6 +14052,9 @@ export class ThinkProgrammaticTestAgent extends Think {
       outputJson?: string;
     }>
   ): Promise<void> {
+    // The release's schema version key, which it writes at every start:
+    // this version reads the release's tables only when it finds it.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     this.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS cf_think_submissions (
         submission_id TEXT PRIMARY KEY,
@@ -14143,14 +14162,13 @@ export class ThinkProgrammaticTestAgent extends Think {
     patchSubmissionProgressForTest(this, submissionId, progress);
   }
 
+  /**
+   * Whether the release's submissions are still to be carried: its schema
+   * version key is there until a start has carried them. (The table
+   * itself stays, for a rollback.)
+   */
   async hasLegacySubmissionTableForTest(): Promise<boolean> {
-    return (
-      this.ctx.storage.sql
-        .exec(
-          "SELECT name FROM sqlite_master WHERE type='table' AND name='cf_think_submissions'"
-        )
-        .toArray().length > 0
-    );
+    return this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined;
   }
 
   async recoverSubmissionsForTest(): Promise<void> {

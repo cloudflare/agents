@@ -93,7 +93,9 @@ describe("durable-pause actions", () => {
       message: "old"
     });
 
-    expect(await agent.migrateLegacyPauseRecordsForTest()).toBe(false);
+    // Its row stays in the earlier version's table while it waits: that
+    // version reads it again after a rollback.
+    expect(await agent.migrateLegacyPauseRecordsForTest()).toBe(true);
 
     const approvals = JSON.parse(
       await agent.pendingApprovalsForTest()

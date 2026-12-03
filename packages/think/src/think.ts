@@ -197,6 +197,7 @@ import {
   parkDecision,
   pendingDecisions,
   migrateLegacyActionRecords,
+  releasedActionRows,
   registerDecisionTask,
   registerEffectTask,
   stableStringify,
@@ -1291,7 +1292,7 @@ export class Think<
   /** The latest turn's reply attachments, as in 0.24. */
   readonly #replyAttachments = new ReplyAttachments();
   /** The action ledger's coalescing, as in 0.24. */
-  readonly #effects = createEffectState();
+  readonly #effects = createEffectState(releasedActionRows(this.ctx.storage));
   /** Each approval-gated action's summary, permissions and risk. */
   readonly #actionMetadata = new Map<string, CompiledActionMetadata>();
   /**
@@ -2359,7 +2360,11 @@ export class Think<
       // approvals, resolved pauses) becomes runs, once, before the sweep.
       await this.#bestEffortStartStep(
         "durable-work-recovery",
-        () => migrateLegacyActionRecords(this.ctx.storage, this.tasks),
+        // Read only when 0.24 ran since the last carry (the first start
+        // after an upgrade, and after each rollback).
+        async () =>
+          this._releaseRanSince &&
+          (await migrateLegacyActionRecords(this.ctx.storage, this.tasks)),
         "Action records an earlier version stored were not carried forward."
       );
       // As 0.24 did at the next interaction: the durable pauses a release
@@ -2863,7 +2868,7 @@ export class Think<
 
   /**
    * Move the submissions a release kept in `cf_think_submissions` into the
-   * harness's runs, once, and drop the table: a pending one runs in its
+   * harness's runs, once (the table stays, emptied): a pending one runs in its
    * turn, a settled one keeps its status, key, metadata and times. One the
    * release left running is recovered with its turn when the turn's run is
    * there (`#carryReleasedChatTurns`); with none, it is asked again from its
@@ -2872,9 +2877,11 @@ export class Think<
    * recover. The item the release queued to run each one goes with it.
    */
   async #carryReleasedSubmissions(): Promise<void> {
-    const sql = this.ctx.storage.sql;
+    // Read only when the release ran since the last carry.
+    if (!this._releaseRanSince) return;
     const rows = this.#releasedSubmissionRows();
-    if (rows === undefined) return;
+    // An emptied table stays (below): nothing to move.
+    if (rows === undefined || rows.length === 0) return;
     // The running one first: it holds the lane, and the pending ones follow.
     rows.sort(
       (a, b) => Number(b.status === "running") - Number(a.status === "running")
@@ -3062,11 +3069,10 @@ export class Think<
       }
       await this.#dropReleasedSubmission(row.submission_id);
     }
-    // Only the root drops the table. A facet that dropped a release's
-    // indexed table reset the storage of its whole tree on a deployment
-    // (as the fiber rows' carry found), so in a sub-agent it stays, empty.
-    if (failed === 0 && this.parentPath.length === 0) {
-      sql.exec("DROP TABLE cf_think_submissions");
+    // The table stays, empty: the release still reads it after a rollback.
+    if (failed > 0) {
+      console.error(`[Think] ${failed} submissions stay for the next start`);
+      this._releaseCarryNotDone();
     }
   }
 
@@ -3150,6 +3156,8 @@ export class Think<
       await fn();
       return true;
     } catch (error) {
+      // What a release left may not be carried yet: the next start tries.
+      if (step === "durable-work-recovery") this._releaseCarryNotDone();
       this.#onStartDegradations.push({ step, error });
       console.error(
         `[Think] onStart step "${step}" failed; continuing with degraded state. ${hint}`,
@@ -3339,13 +3347,17 @@ export class Think<
   async #sweepActionLedger(): Promise<void> {
     const now = Date.now();
     const retention = this.actionLedgerRetention;
-    const swept = await sweepEffects(this.tasks, {
-      settledBefore:
-        retention.settledMs === false ? null : now - retention.settledMs,
-      pendingBefore:
-        retention.pendingMs === false ? null : now - retention.pendingMs,
-      limit: Math.max(0, Math.floor(retention.maxSweepRows))
-    });
+    const swept = await sweepEffects(
+      this.tasks,
+      {
+        settledBefore:
+          retention.settledMs === false ? null : now - retention.settledMs,
+        pendingBefore:
+          retention.pendingMs === false ? null : now - retention.pendingMs,
+        limit: Math.max(0, Math.floor(retention.maxSweepRows))
+      },
+      this.#effects.released
+    );
     (
       this._emit as unknown as (
         type: string,
@@ -3354,7 +3366,14 @@ export class Think<
     ).call(this, "action:ledger:swept", { ...swept });
     const ttl = this.actionPendingApprovalTtlMs;
     const decisions =
-      ttl === false ? 0 : await sweepDecisions(this.tasks, now - ttl, 500);
+      ttl === false
+        ? 0
+        : await sweepDecisions(
+            this.tasks,
+            now - ttl,
+            500,
+            this.#effects.released
+          );
     if (decisions > 0) {
       (
         this._emit as unknown as (
@@ -4094,6 +4113,9 @@ export class Think<
     const toolCallId = this.tasks.inputOf<{ toolCallId?: string }>(
       runId
     )?.toolCallId;
+    // Decided in 0.24.0's own row too, in the same write: after a rollback
+    // it does not offer the approval again.
+    this.#effects.released?.approvalDecided(executionId);
     await this.tasks.settle(runId, {
       approved,
       ...(reason !== undefined && { reason }),
@@ -8472,8 +8494,7 @@ export class Think<
       // A run whose turn the release kept as a fiber waits for that fiber's
       // recovery, which carries the turn on as the run's and comes here
       // again.
-      (requestId) => this.#releasedFiberTurnWaits(requestId),
-      () => this.parentPath.length === 0
+      (requestId) => this.#releasedFiberTurnWaits(requestId)
     );
   }
 

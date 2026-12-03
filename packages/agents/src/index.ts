@@ -885,18 +885,54 @@ export class Agent<
     // Schema version gating: skip all DDL on established DOs whose schema
     // is already up-to-date. `cf_agents_state` belongs to the State
     // capability (state/index.ts), which creates and migrates it itself.
+    // The release writes this key at each of its starts, and this version
+    // removes it once it has carried the release's tables: present, the
+    // release ran since (the first start after an upgrade, and after each
+    // rollback). The one check a start makes for the release's state.
+    const releaseKey =
+      this.ctx.storage.kv.get(SCHEMA_VERSION_KEY) !== undefined;
     const schemaVersion = this.lifecycle.hostSchema.migrateSync({
       version: TABLES_SCHEMA_VERSION,
       legacyKey: SCHEMA_VERSION_KEY,
+      // Kept until the carry is done (`_releaseCarried`).
+      keepLegacyKey: () => true,
       legacyVersion: () => this._takeLegacySchemaVersionRow(),
       steps: { [TABLES_SCHEMA_VERSION]: () => this._createAgentTables() }
     });
+
+    this._releaseRanSince = releaseKey || schemaVersion < TABLES_SCHEMA_VERSION;
+    this._releaseKeyLeft = releaseKey;
 
     this._schemaInitialization = {
       previousVersion: schemaVersion,
       currentVersion: CURRENT_SCHEMA_VERSION,
       migrated: schemaVersion < CURRENT_SCHEMA_VERSION
     };
+  }
+
+  /**
+   * @internal Whether a release ran this object since this version last
+   * carried what the release keeps in its own tables: at this version's
+   * first start on the object, and at the first start after each rollback.
+   * A carrier that reads a release table at start reads it only then.
+   */
+  protected _releaseRanSince = false;
+  private _releaseKeyLeft = false;
+  private _releaseCarryOpen = false;
+
+  /**
+   * @internal A carrier could not move everything this time: the release's
+   * key stays, so the next start carries again.
+   */
+  protected _releaseCarryNotDone(): void {
+    this._releaseCarryOpen = true;
+  }
+
+  /** The start carried the release's tables: its key goes. */
+  private _releaseCarried(): void {
+    if (!this._releaseKeyLeft || this._releaseCarryOpen) return;
+    this.ctx.storage.kv.delete(SCHEMA_VERSION_KEY);
+    this._releaseKeyLeft = false;
   }
 
   /** Every version's DDL; each statement is idempotent. */
@@ -1454,7 +1490,15 @@ export class Agent<
               {},
               async () => {
                 await this._recoverFibers();
-                await this._agentTools._carryForwardAgentToolRuns();
+                // The release's rows are read only when it ran since the
+                // last carry (the first start after an upgrade, and after
+                // each rollback).
+                if (
+                  this._releaseRanSince &&
+                  !(await this._agentTools._carryForwardAgentToolRuns())
+                ) {
+                  this._releaseCarryNotDone();
+                }
                 // Interrupted Task runs (chat turns and awaited agent-tool
                 // runs included) recover via the Lifecycle job queue: their
                 // mirror jobs are overdue and re-fire on the post-startup
@@ -1483,6 +1527,8 @@ export class Agent<
               {},
               () => _onStart(props)
             );
+            // Every carrier ran, the subclass's included.
+            this._releaseCarried();
 
             const chatRecoveryAfter = (this as { chatRecovery?: unknown })
               .chatRecovery;
@@ -2359,6 +2405,7 @@ export class Agent<
     await this.lifecycle.hostSchema.migrate({
       version: FIBERS_IMPORTED_SCHEMA_VERSION,
       legacyKey: SCHEMA_VERSION_KEY,
+      keepLegacyKey: () => true,
       steps: {
         [FIBERS_IMPORTED_SCHEMA_VERSION]: () =>
           importLegacyFibers(

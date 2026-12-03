@@ -68,6 +68,8 @@ async function seedLedgerRow(
     status: "pending" | "settled";
     output?: unknown;
     updatedAgoMs: number;
+    /** False: the row is there, but 0.24.0 did not run since the last carry. */
+    releaseRan?: false;
   }
 ): Promise<void> {
   const stub = env.ThinkToolsTestAgent.get(
@@ -90,6 +92,11 @@ async function seedLedgerRow(
     sql.exec(`
       CREATE INDEX IF NOT EXISTS cf_think_action_ledger_sweep
       ON cf_think_action_ledger (status, updated_at)`);
+    // 0.24.0 writes its schema version at every start it makes: the key is
+    // how this version knows to read 0.24.0's tables at its next start.
+    if (row.releaseRan !== false) {
+      state.storage.kv.put("cf_agents:schema_version", 14);
+    }
     const now = Date.now();
     sql.exec(
       `INSERT INTO cf_think_action_ledger (
@@ -179,5 +186,183 @@ describe("action-ledger rows think@0.24.0 left, after the upgrade", () => {
         } | null
       )?.error?.name
     ).toBe("ActionPendingError");
+  });
+});
+
+/** 0.24.0's read of the ledger row (its lookup by key). */
+async function releasedLedgerRow(
+  name: string
+): Promise<{ status: string; result_json: string | null } | null> {
+  const stub = env.ThinkToolsTestAgent.get(
+    env.ThinkToolsTestAgent.idFromName(name)
+  );
+  return runInDurableObject(stub, (_instance, state) => {
+    try {
+      const row = state.storage.sql
+        .exec<{ status: string; result_json: string | null }>(
+          `SELECT key, action_name, request_id, tool_call_id, input_hash,
+                  status, result_json, created_at, updated_at
+           FROM cf_think_action_ledger WHERE key = ? LIMIT 1`,
+          KEY
+        )
+        .toArray()[0];
+      return row ? { status: row.status, result_json: row.result_json } : null;
+    } catch {
+      // No such table: 0.24.0 would create it empty, and lose the row.
+      return null;
+    }
+  });
+}
+
+/**
+ * The object can be rolled back to think@0.24.0, which reads its ledger
+ * again. So its rows stay, and an effect this version ran for a row it
+ * carried is recorded in that row too, as 0.24.0 records one: after the
+ * rollback 0.24.0 replays it and does not run it a second time.
+ */
+describe("action-ledger rows think@0.24.0 left, and a rollback", () => {
+  it("reads 0.24.0's ledger at a start only when 0.24.0 ran since the last carry", async () => {
+    const name = `rb-ledger-gate-${crypto.randomUUID()}`;
+    // A row in 0.24.0's table, and no sign that 0.24.0 ran since: nothing
+    // new to carry, so this start does not read the table.
+    await seedLedgerRow(name, {
+      status: "settled",
+      output: "not carried",
+      updatedAgoMs: 1_000,
+      releaseRan: false
+    });
+    const agent = await upgraded(name);
+
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+    // Not replayed from the row: the action ran.
+    expect((await agent.getActionProbe()).count).toBe(1);
+  });
+
+  it("keeps the row of an effect 0.24.0 ran, as it wrote it", async () => {
+    const name = `rb-ledger-settled-${crypto.randomUUID()}`;
+    await seedLedgerRow(name, {
+      status: "settled",
+      output: "from before the upgrade",
+      updatedAgoMs: 1_000
+    });
+    const agent = await upgraded(name);
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+
+    expect(await releasedLedgerRow(name)).toEqual({
+      status: "settled",
+      result_json: JSON.stringify({
+        valuePresent: true,
+        value: "from before the upgrade"
+      })
+    });
+  });
+
+  it("records in 0.24.0's row the effect it ran for a claim 0.24.0 left cut off", async () => {
+    const name = `rb-ledger-cut-${crypto.randomUUID()}`;
+    await seedLedgerRow(name, { status: "pending", updatedAgoMs: 600_000 });
+    const agent = await upgraded(name);
+
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+    expect((await agent.getActionProbe()).count).toBe(1);
+
+    const row = await releasedLedgerRow(name);
+    expect(row?.status).toBe("settled");
+    // What 0.24.0 replays is what the action returned here.
+    expect(JSON.parse(row?.result_json ?? "null")).toEqual({
+      valuePresent: true,
+      value: await lastEchoOutput(agent)
+    });
+  });
+
+  it("replays the value 0.24.0 recorded during a rollback for a claim this version held open", async () => {
+    const name = `rb-ledger-settled-there-${crypto.randomUUID()}`;
+    // Cut off a moment ago: this version starts and carries the claim,
+    // still open (a call now would be answered 'in doubt').
+    await seedLedgerRow(name, { status: "pending", updatedAgoMs: 1_000 });
+    await upgraded(name);
+
+    // The rollback: 0.24.0 runs the action and records its value, in its
+    // own statement, and writes its schema version as at every start.
+    const stub = env.ThinkToolsTestAgent.get(
+      env.ThinkToolsTestAgent.idFromName(name)
+    );
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `UPDATE cf_think_action_ledger
+         SET status = 'settled', result_json = ?, updated_at = ?
+         WHERE key = ?`,
+        JSON.stringify({ valuePresent: true, value: "ran on 0.24.0" }),
+        Date.now(),
+        KEY
+      );
+      state.storage.kv.put("cf_agents:schema_version", 14);
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      try {
+        state.abort("roll forward");
+      } catch {
+        // The abort ends this isolate; the next request starts a new one.
+      }
+    }).catch(() => undefined);
+
+    // Rolled forward: the action is not run again, and its value is the
+    // one 0.24.0 recorded.
+    const agent = await upgraded(name);
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+    expect((await agent.getActionProbe()).count).toBe(0);
+    expect(await lastEchoOutput(agent)).toBe("ran on 0.24.0");
+  });
+
+  it("finishes at the next start a replacement of the claim that a reset cut off, and does not run the action", async () => {
+    const name = `rb-ledger-cut-replace-${crypto.randomUUID()}`;
+    await seedLedgerRow(name, { status: "pending", updatedAgoMs: 1_000 });
+    const first = await upgraded(name);
+
+    // The rollback: 0.24.0 runs the action and records its value.
+    const stub = env.ThinkToolsTestAgent.get(
+      env.ThinkToolsTestAgent.idFromName(name)
+    );
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `UPDATE cf_think_action_ledger
+         SET status = 'settled', result_json = ?, updated_at = ?
+         WHERE key = ?`,
+        JSON.stringify({ valuePresent: true, value: "ran on 0.24.0" }),
+        Date.now(),
+        KEY
+      );
+      state.storage.kv.put("cf_agents:schema_version", 14);
+    });
+    // Rolled forward, and a reset in the middle of the carry: the claim is
+    // cancelled, the recorded value not written yet. A call now would find
+    // an ended run with no value and run the action.
+    expect(await first.cutClaimReplacementForTest(KEY)).toBe("aborted");
+    await runInDurableObject(stub, (_instance, state) => {
+      try {
+        state.abort("reset during the carry");
+      } catch {
+        // The abort ends this isolate; the next request starts a new one.
+      }
+    }).catch(() => undefined);
+
+    // The next start finishes the replacement before any call.
+    const agent = await upgraded(name);
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+    expect((await agent.getActionProbe()).count).toBe(0);
+    expect(await lastEchoOutput(agent)).toBe("ran on 0.24.0");
+  });
+
+  it("keeps a claim 0.24.0 left cut off in its row while its lease holds", async () => {
+    const name = `rb-ledger-held-${crypto.randomUUID()}`;
+    await seedLedgerRow(name, { status: "pending", updatedAgoMs: 1_000 });
+    const agent = await upgraded(name);
+
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+
+    expect((await agent.getActionProbe()).count).toBe(0);
+    expect(await releasedLedgerRow(name)).toEqual({
+      status: "pending",
+      result_json: null
+    });
   });
 });
