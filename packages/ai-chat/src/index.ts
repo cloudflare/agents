@@ -659,7 +659,10 @@ export class AIChatAgent<
       definition: CHAT_TURN_DEFINITION,
       lane: "chat",
       arrival,
-      ...(this.maxPersistedMessages !== undefined && { trims: true })
+      ...(this.maxPersistedMessages !== undefined && { trims: true }),
+      // As in 0.12: a message edited under its id is answered anew, and
+      // the replies after it go.
+      editRestarts: true
     };
   }
 
