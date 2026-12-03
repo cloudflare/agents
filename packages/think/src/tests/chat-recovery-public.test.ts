@@ -200,7 +200,7 @@ describe("chat recovery, through public behaviour", () => {
     });
 
     expect(result.first.error).toBeUndefined();
-    // The stalled call did begin the internal call, on either Think.
+    // The stalled call did begin the internal call.
     expect(await agent.finalAnswerCallsStalledForTest()).toBe(1);
     // Nothing an app keeps had streamed: the hook is handed no partial.
     // And it is told what follows: the question is asked again.

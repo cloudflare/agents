@@ -30,8 +30,7 @@ describe("Think upgraded over the submissions a release kept", () => {
       );
       // The one whose turn was running settles with its key and metadata,
       // and its question is answered at most once. (How it ends is the
-      // recovery's to say: the two Thinks differ on this seed, which leaves
-      // no stream behind.)
+      // recovery's to say: this seed leaves no stream behind.)
       await vi.waitFor(
         async () => {
           const running = (await (

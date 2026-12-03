@@ -295,7 +295,7 @@ async function settled(agent: {
       (await agent.pendingContinuationRequestIdForTest()) === null,
     8000
   );
-  // A continuation that is still to start, on either Think: the public
+  // A continuation that is still to start: the public
   // wait. A reply that waits on a client is never stable, so it is not
   // asked.
   const last = ((await agent.getMessages()) as UIMessage[]).at(-1);
