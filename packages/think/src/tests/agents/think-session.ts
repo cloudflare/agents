@@ -99,8 +99,7 @@ import {
   createEffectState,
   releasedActionRows,
   runEffectOnce,
-  stableHash,
-  sweepEffects
+  stableHash
 } from "../../action-ledger";
 import { z } from "zod";
 import { PASS_JOB_ID } from "../../media-eviction";
@@ -11380,61 +11379,6 @@ export class ThinkToolsTestAgent extends Think {
       }
     );
     return outcome.status;
-  }
-
-  /**
-   * Run a keyed action and answer the status of 0.24.0's row for its key
-   * as the action's own code sees it while it runs.
-   */
-  async releasedRowWhileKeyedEffectRunsForTest(
-    key: string
-  ): Promise<string | null> {
-    let seen: string | null = null;
-    await runEffectOnce(
-      this.tasks,
-      createEffectState(releasedActionRows(this.ctx.storage)),
-      {
-        key,
-        name: "keyed",
-        input: { n: 1 },
-        run: async () => {
-          seen =
-            this.ctx.storage.sql
-              .exec<{ status: string }>(
-                "SELECT status FROM cf_think_action_ledger WHERE key = ?",
-                key
-              )
-              .toArray()[0]?.status ?? null;
-          return "ran";
-        },
-        reclaimAfterMs: false
-      }
-    );
-    return seen;
-  }
-
-  /**
-   * Sweep the recorded effects as a start does, with every one of them
-   * past the retention: at most `limit`, the oldest first.
-   */
-  async sweepRecordedEffectsForTest(limit: number): Promise<number> {
-    const swept = await sweepEffects(
-      this.tasks,
-      { settledBefore: Date.now() + 1, pendingBefore: null, limit },
-      releasedActionRows(this.ctx.storage)
-    );
-    return swept.settled;
-  }
-
-  /**
-   * Leave a keyed action's run as a reset would in the middle of the
-   * carry's replacement: cancelled under the carry's reason, not yet
-   * deleted and written again.
-   */
-  async cutClaimReplacementForTest(key: string): Promise<string | null> {
-    const runId = `__cf_effect:${key}`;
-    await this.tasks.cancel(runId, "settled-released");
-    return this.tasks.peek(runId)?.status ?? null;
   }
 
   async migrateLegacyActionLedgerForTest(): Promise<boolean> {

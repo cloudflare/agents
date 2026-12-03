@@ -36,16 +36,6 @@ async function releasedApprovals(name: string): Promise<string[] | null> {
   });
 }
 
-/** 0.24.0 decides an approval: its own statement. */
-async function releasedDecides(name: string, id: string): Promise<void> {
-  await runInDurableObject(stubOf(name), (_instance, state) => {
-    state.storage.sql.exec(
-      "DELETE FROM cf_think_action_pending_approvals WHERE execution_id = ?",
-      id
-    );
-  });
-}
-
 async function carriedApproval(name: string, id: string) {
   const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
   await agent.useDurablePauseActionForTest();
@@ -66,7 +56,7 @@ const pendingIds = async (agent: {
     }>
   ).map((entry) => entry.executionId);
 
-describe("a parked approval think@0.24.0 left, and a rollback", () => {
+describe("a parked approval think@0.24.0 left, after the upgrade", () => {
   it("is still in 0.24.0's table while it waits here", async () => {
     const name = `rb-pause-waits-${crypto.randomUUID()}`;
     const agent = await carriedApproval(name, "actpause_waits");
@@ -76,7 +66,7 @@ describe("a parked approval think@0.24.0 left, and a rollback", () => {
     expect(await releasedApprovals(name)).toEqual(["actpause_waits"]);
   });
 
-  it("is gone from 0.24.0's table once it is approved here, so 0.24.0 does not offer it again", async () => {
+  it("is gone from 0.24.0's table once it is approved here, so a carry that runs again does not park it again", async () => {
     const name = `rb-pause-approved-${crypto.randomUUID()}`;
     const agent = await carriedApproval(name, "actpause_approved");
     expect(await releasedApprovals(name)).toEqual(["actpause_approved"]);
@@ -107,22 +97,6 @@ describe("a parked approval think@0.24.0 left, and a rollback", () => {
 
     expect(await pendingIds(agent)).toEqual(["actpause_twice"]);
     expect(await releasedApprovals(name)).toEqual(["actpause_twice"]);
-  });
-
-  it("is not offered or run here after 0.24.0 decided it during a rollback", async () => {
-    const name = `rb-pause-decided-there-${crypto.randomUUID()}`;
-    const agent = await carriedApproval(name, "actpause_there");
-    // The rollback: 0.24.0 takes the approval and runs the action itself.
-    await releasedDecides(name, "actpause_there");
-
-    // Rolled forward: the carry runs again.
-    await agent.migrateLegacyPauseRecordsForTest();
-
-    expect(await pendingIds(agent)).toEqual([]);
-    await expect(
-      agent.approveExecutionForTest("actpause_there")
-    ).resolves.toMatchObject({ status: "error" });
-    expect(await agent.getDurablePauseExecCount()).toBe(0);
   });
 
   it("leaves an approval parked by this version alone when the carry runs again", async () => {
