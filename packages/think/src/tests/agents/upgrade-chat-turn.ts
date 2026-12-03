@@ -198,7 +198,13 @@ export class ThinkUpgradeChatTurnAgent extends Think {
    */
   async leaveReleasedStreamingTurnWithQueuedSubmissionsForTest(
     as: "task" | "fiber",
-    streamed: string
+    streamed: string,
+    /**
+     * The first one as 0.24.0 left a submission it had claimed (`running`,
+     * with its request) while it still waited for the chat lane: its
+     * messages not applied, no turn of its own.
+     */
+    firstClaimed = false
   ): Promise<void> {
     const sql = this.ctx.storage.sql;
     sql.exec(`
@@ -230,11 +236,16 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     });
     const now = Date.now();
     for (const n of [1, 2]) {
+      const claimed = firstClaimed && n === 1;
       sql.exec(
         `INSERT INTO cf_think_submissions (
-           submission_id, status, messages_json, created_at
-         ) VALUES (?, 'pending', ?, ?)`,
+           submission_id, status, request_id, started_at, messages_json,
+           created_at
+         ) VALUES (?, ?, ?, ?, ?, ?)`,
         `s-queued-${n}`,
+        claimed ? "running" : "pending",
+        claimed ? "req-claimed" : null,
+        claimed ? now - 500 : null,
         JSON.stringify([
           {
             id: `u-submitted-${n}`,
@@ -244,6 +255,8 @@ export class ThinkUpgradeChatTurnAgent extends Think {
         ]),
         now - 1_000 + n
       );
+      // A claimed one's item was taken off the queue when it was claimed.
+      if (claimed) continue;
       await this.queue(
         "_cfRunSubmission" as keyof this,
         { submissionId: `s-queued-${n}` },

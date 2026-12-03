@@ -2403,14 +2403,10 @@ export class Think<
   async #carryReleasedChatTurns(which: "unowned" | "all"): Promise<boolean> {
     const runs = this.#releasedChatTurns();
     if (runs.length === 0) return false;
-    const owned = new Set<string>();
-    if (which === "unowned") {
-      for (const row of this.#releasedSubmissionRows() ?? []) {
-        if (row.status === "running" && row.request_id !== null) {
-          owned.add(row.request_id);
-        }
-      }
-    }
+    const owned =
+      which === "unowned"
+        ? (this.#releasedRunningSubmissionRequests() ?? new Set<string>())
+        : new Set<string>();
     let left = false;
     for (const run of runs) {
       const requestId = this.#releasedRequestOf(run);
@@ -2441,15 +2437,15 @@ export class Think<
    * submission's own turn goes with its submission.
    */
   async #carryReleasedFiberTurnsAhead(): Promise<void> {
-    const rows = this.#releasedSubmissionRows();
-    if (rows === undefined || rows.length === 0) return;
-    const owned = new Set(
-      rows.flatMap((row) =>
-        row.status === "running" && row.request_id !== null
-          ? [row.request_id]
-          : []
-      )
-    );
+    const sql = this.ctx.storage.sql;
+    if (
+      !tableExists(sql, "cf_think_submissions") ||
+      sql.exec("SELECT 1 FROM cf_think_submissions LIMIT 1").toArray()
+        .length === 0
+    ) {
+      return;
+    }
+    const owned = this.#releasedRunningSubmissionRequests() ?? new Set();
     const prefix = `${RELEASED_CHAT_TURN_DEFINITION}:`;
     for (const record of this.tasks.peekList({
       definition: FIBER_TASK,
@@ -3083,6 +3079,24 @@ export class Think<
       submissionId
     );
     await this.dequeue(`submission:${submissionId}`);
+  }
+
+  /**
+   * The requests of the submissions a release left running: their ids
+   * alone, not the rows' messages. None when no table.
+   */
+  #releasedRunningSubmissionRequests(): Set<string> | undefined {
+    const sql = this.ctx.storage.sql;
+    if (!tableExists(sql, "cf_think_submissions")) return undefined;
+    return new Set(
+      sql
+        .exec<{ request_id: string }>(
+          `SELECT request_id FROM cf_think_submissions
+           WHERE status = 'running' AND request_id IS NOT NULL`
+        )
+        .toArray()
+        .map((row) => row.request_id)
+    );
   }
 
   /** The submissions a release kept, oldest first; none when no table. */

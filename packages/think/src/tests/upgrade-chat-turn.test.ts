@@ -181,22 +181,32 @@ describe.each(places)(
 describe.each(places)(
   "Think upgraded over a reply a release was streaming with submissions queued behind it (U29-1), $where",
   ({ open }) => {
-    it.each(["task", "fiber"] as const)(
-      "continues the cut reply first, then runs the submissions in their order (kept as a %s run)",
-      async (as) => {
+    it.each([
+      ["task", false],
+      ["fiber", false],
+      // The first submission claimed by the release, still waiting its turn.
+      ["task", true]
+    ] as const)(
+      "continues the cut reply first, then runs the submissions in their order (kept as a %s run; first one claimed: %s)",
+      async (as, claimed) => {
         const { agent } = await open(`cut-first-${crypto.randomUUID()}`);
         const reach = async () =>
           (await agent()) as unknown as Upgraded & {
             leaveReleasedStreamingTurnWithQueuedSubmissionsForTest(
               as: "task" | "fiber",
-              streamed: string
+              streamed: string,
+              firstClaimed: boolean
             ): Promise<void>;
           };
         const streamed = `the release said ${crypto.randomUUID()}; `;
         await (
           await reach()
         )
-          .leaveReleasedStreamingTurnWithQueuedSubmissionsForTest(as, streamed)
+          .leaveReleasedStreamingTurnWithQueuedSubmissionsForTest(
+            as,
+            streamed,
+            claimed
+          )
           .catch(() => {});
 
         await vi.waitFor(
