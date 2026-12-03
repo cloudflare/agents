@@ -702,6 +702,10 @@ describe("a recovered reply keeps what the tab held of it", () => {
       updatedText?: string;
       /** The recovered attempt begins with the very words the tab holds. */
       sameWords?: boolean;
+      /** ... and then opens a second step before it goes on. */
+      thenAnotherStep?: boolean;
+      /** The request ends and no completed list follows. */
+      noFinalList?: boolean;
     }
   ) {
     const h = await mount(name);
@@ -782,6 +786,14 @@ describe("a recovered reply keeps what the tab held of it", () => {
       { type: "start-step" },
       { id: "t0", type: "text-start" },
       ...(how.sameWords ? [delta("w1 "), delta("w2 ")] : []),
+      ...(how.thenAnotherStep
+        ? [
+            { id: "t0", type: "text-end" },
+            { type: "finish-step" },
+            { type: "start-step" },
+            { id: "t0", type: "text-start" }
+          ]
+        : []),
       delta("w3 ")
     ].entries()) {
       dispatch(
@@ -825,12 +837,30 @@ describe("a recovered reply keeps what the tab held of it", () => {
         type: CHAT_MESSAGES,
         messages: [
           question,
-          reply(held, [
-            { type: "step-start" },
-            { type: "text", text: `${how.sameWords ? "w1 w2 " : ""}w3 w4 ` }
-          ])
+          reply(
+            held,
+            how.thenAnotherStep
+              ? [
+                  { type: "step-start" },
+                  { type: "text", text: "w1 w2 " },
+                  { type: "step-start" },
+                  { type: "text", text: "w3 w4 " }
+                ]
+              : [
+                  { type: "step-start" },
+                  {
+                    type: "text",
+                    text: `${how.sameWords ? "w1 w2 " : ""}w3 w4 `
+                  }
+                ]
+          )
         ]
       });
+    if (how.noFinalList) {
+      end();
+      await sleep(40);
+      return { h, held };
+    }
     if (how.listBeforeEnd) {
       list();
       await sleep(5);
@@ -888,35 +918,56 @@ describe("a recovered reply keeps what the tab held of it", () => {
     expect(h.read("bubbles")).toBe(JSON.stringify(["w1 w2 w1 w2 w3 w4 "]));
   });
 
-  it("and lets it go after the end: an edit of the reply, then a reply started anew under its id, show no old part", async () => {
-    const { h } = await recover("kept-then-edited", {});
+  it("when the recovered attempt repeats those words and then opens another step", async () => {
+    const { h } = await recover("kept-same-words-step", {
+      sameWords: true,
+      thenAnotherStep: true
+    });
+    expect(Math.max(...h.renders.map((bubbles) => bubbles.length))).toBe(1);
+    // The text never gets shorter from the held reply on: the held words
+    // stay in front when the continuation, which said them again, goes on
+    // in a second step.
+    const lengths = h.renders
+      .slice(h.renders.findIndex((bubbles) => bubbles[0] === "w1 w2 "))
+      .map((bubbles) => bubbles[0]?.length ?? 0);
+    expect(
+      lengths.filter((length, i) => i > 0 && length < lengths[i - 1])
+    ).toEqual([]);
+    expect(h.read("bubbles")).toBe(JSON.stringify(["w1 w2 w1 w2 w3 w4 "]));
+  });
+
+  it("and lets it go after the end: an edit of the reply the continuation left, then another reply stored under its id, show no old part", async () => {
+    // The request ends and no completed list follows: the tab still shows
+    // the continuation's own message behind the held parts.
+    const { h } = await recover("kept-then-edited", { noFinalList: true });
+    expect(h.read("bubbles")).toBe(JSON.stringify(["w1 w2 w3 w4 "]));
     const from = h.renders.length;
     // The app replaces the reply's parts.
     h.click("edit");
     await vi.waitFor(() =>
       expect(h.read("bubbles")).toBe(JSON.stringify(["edited "]))
     );
-    // A reply started anew under the same id (a regenerate), watched here.
-    for (const [seq, chunk] of [
-      { messageId: "reply-1", type: "start" },
-      { type: "start-step" },
-      { id: "t0", type: "text-start" },
-      delta("again ")
-    ].entries()) {
-      dispatch(h.target, frame("req-regenerate", chunk, { seq }));
-      await sleep(5);
-    }
-    await sleep(40);
-    // Nothing held is in front of either.
+    // Then the server's stored list holds another reply under that id (it
+    // was written again elsewhere).
+    dispatch(h.target, {
+      type: CHAT_MESSAGES,
+      messages: [
+        { id: "u-other", role: "user", parts: [{ type: "text", text: "go" }] },
+        {
+          id: "reply-1",
+          role: "assistant",
+          parts: [{ type: "text", text: "written again " }]
+        }
+      ]
+    });
+    await vi.waitFor(() =>
+      expect(h.read("bubbles")).toBe(JSON.stringify(["written again "]))
+    );
+    // Nothing held was in front of the edit or of the new reply.
     expect(
       h.renders
         .slice(from)
-        .filter((bubbles) => bubbles[0]?.includes("w1 w2 edited"))
-    ).toEqual([]);
-    expect(
-      h.renders
-        .slice(from)
-        .filter((bubbles) => /w1 w2 .*again/.test(bubbles[0] ?? ""))
+        .filter((bubbles) => (bubbles[0] ?? "").startsWith("w1 w2 "))
     ).toEqual([]);
   });
 

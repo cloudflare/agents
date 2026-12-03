@@ -1206,6 +1206,10 @@ export function useAgentChat<
     atEnd: ChatMessage | undefined;
   } | null>(null);
   const [continuedMessageTick, setContinuedMessageTick] = useState(0);
+  // The message objects the server sent (a full list, a single-message
+  // update): one of them under the continued id is the stored message,
+  // whatever its parts look like.
+  const serverMessagesRef = useRef(new WeakSet<object>());
   // Whether one is held: the status reads `submitted` only while it is.
   const [socketErrorHeld, setSocketErrorHeld] = useState(false);
   /** Stop holding the socket's error; `tell` gives it to the app. */
@@ -2259,6 +2263,9 @@ export function useAgentChat<
           break;
 
         case MessageType.CF_AGENT_CHAT_MESSAGES: {
+          for (const message of data.messages) {
+            serverMessagesRef.current.add(message);
+          }
           // One-shot, consumed outside the updater so a re-invoked updater
           // sees the same ids. Only a connect transcript predates the buffered
           // sends; any other snapshot (e.g. a `drop` rollback after a
@@ -3183,13 +3190,14 @@ export function useAgentChat<
       // the held parts when it first shows: from then on they go in front.
       if (!continued.ended && !beginsWithHeld) continued.replaced = true;
       if (!continued.replaced) return message;
-      // Until the message holds them itself again: the stored message,
-      // which is the held parts and more, has taken the continuation's
-      // place. (A continuation whose text happens to equal the held text
-      // for a moment is as long as the held parts, not longer.)
-      const holdsThemItself = continued.ended
-        ? message !== continued.atEnd || beginsWithHeld
-        : beginsWithHeld && message.parts.length > continued.parts.length;
+      // Until the stored message has taken the continuation's place: a
+      // message the server sent, told by where it came from and not by its
+      // parts (a continuation may repeat the held text and go on). After
+      // the request's end, any message but the one the continuation left
+      // is shown as it is too (an app's edit, a reply written again).
+      const holdsThemItself =
+        serverMessagesRef.current.has(message) ||
+        (continued.ended && message !== continued.atEnd);
       return holdsThemItself
         ? message
         : { ...message, parts: [...continued.parts, ...message.parts] };
@@ -3210,7 +3218,7 @@ export function useAgentChat<
     if (
       !message ||
       message !== continued.atEnd ||
-      beginsWithParts(message.parts, continued.parts)
+      serverMessagesRef.current.has(message)
     ) {
       continuedMessageRef.current = null;
       setContinuedMessageTick((tick) => tick + 1);
