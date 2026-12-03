@@ -1,3 +1,4 @@
+import { seedTaskRun } from "../capabilities/tasks";
 import { CHAT_REQUEST_CONTEXT_KEY } from "../../chat";
 import {
   env,
@@ -3146,6 +3147,60 @@ describe("chat functions over a minimal host", () => {
       await alarm.catch(() => undefined);
     }
   );
+
+  it("a stop of a turn a reset cut, before it is woken, ends it once: the tab and the host hear of it", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        await instance.lifecycle.start();
+        // A turn cut off by a reset while it streamed: its run is still
+        // marked running, under an isolate that is gone, and nothing has
+        // woken it yet.
+        const cut = await instance.streams.open(chatTurnStreamId("run-w"), {
+          tag: "run-w"
+        });
+        for (const chunk of [
+          { type: "start", messageId: "a1" },
+          { type: "text-start", id: "t1" },
+          { type: "text-delta", id: "t1", delta: "Hel" }
+        ]) {
+          cut.append(chunk as never);
+        }
+        seedTaskRun(state.storage, {
+          runId: "run-w",
+          definition: instance.lane.definition,
+          input: { trigger: "submit-message", session: "s1" },
+          status: "running",
+          generation: "dead",
+          attempt: 1,
+          nextAt: Date.now() + 60_000,
+          retain: false
+        });
+        const sent: Array<Record<string, unknown>> = [];
+        const asker = recordingTab("tab-woken", sent);
+        instance.tabs.push(asker);
+        const ended: unknown[] = [];
+        const deps = {
+          ...instance.deps,
+          turnEnded: (result: unknown) => void ended.push(result)
+        };
+        expect(await cancelTurn(deps, "run-w", undefined, asker)).toBe(true);
+        // No attempt will run again to say so: the stop says it, once.
+        expect(
+          sent.filter(
+            (frame) =>
+              frame.type === "cf_agent_use_chat_response" &&
+              frame.id === "run-w" &&
+              frame.done === true
+          )
+        ).toEqual([expect.objectContaining({ outcome: "aborted" })]);
+        expect(ended).toEqual([
+          expect.objectContaining({ requestId: "run-w", status: "aborted" })
+        ]);
+      }
+    );
+  });
 
   it("a stop while a turn waits out its retry backoff tells every tab the request ended", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
