@@ -1260,8 +1260,12 @@ describe("Think agent tools", () => {
           expect(out.status).toBe("completed");
           const count = (type: string) =>
             out.chunkTypes.filter((chunkType) => chunkType === type).length;
-          expect(count("data-agent-progress")).toBe(1);
+          // A milestone is stored: it reaches the parent's clients once,
+          // even when the parent's tail of the run broke and it caught up
+          // from what the child stored. Progress is a passing frame, never
+          // stored: once, or not at all when the tail broke before it.
           expect(count("data-agent-milestone")).toBe(1);
+          expect(count("data-agent-progress")).toBeLessThanOrEqual(1);
           // Under terminal delivery the reply's own chunks stay back.
           if (eventDelivery === "terminal") {
             expect(count("text-delta")).toBe(0);
