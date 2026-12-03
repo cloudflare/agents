@@ -738,7 +738,9 @@ function keptWithoutRequiredCall(
   return (
     name === "AI_ToolChoiceViolationError" &&
     (toolChoice?.type === "required" || toolChoice?.type === "tool") &&
-    !streamed.some((chunk) => chunk.type.startsWith("tool-"))
+    // A call is one whose input arrived whole: the start of one that the
+    // model did not finish is not a call, to the SDK or here.
+    !streamed.some((chunk) => chunk.type === "tool-input-available")
   );
 }
 
@@ -4324,7 +4326,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 if (started) continue;
                 started = true;
               } else if (chunk.type === "finish") {
-                finish = chunk;
+                // After its refusal the SDK calls the step's finish an
+                // error; a kept reply's finish is the model's own.
+                const refused = keptWithoutRequiredCall(model.error(), chunks)
+                  ? (model.error() as { finishReason?: unknown }).finishReason
+                  : undefined;
+                finish =
+                  typeof refused === "string"
+                    ? ({ ...chunk, finishReason: refused } as typeof chunk)
+                    : chunk;
                 continue;
               } else if (chunk.type === "error" || chunk.type === "abort") {
                 // The model's error is thrown below, out of band. Nothing

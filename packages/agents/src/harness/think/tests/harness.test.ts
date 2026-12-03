@@ -734,6 +734,24 @@ describe("ThinkHarness turns", () => {
       "user: answer without the call",
       "assistant: a plain answer"
     ]);
+    // The step's finish is the model's own, not the error the SDK calls
+    // it after its refusal.
+    expect(await stub.stepFinishes()).toEqual(["stop"]);
+  });
+
+  it("treats a reply that began a required call's input and ended before it was whole as it does without the SDK's refusal", async () => {
+    // The start of a call the model did not finish is not a call: the
+    // SDK's refusal is set aside, and the reply goes the way the same
+    // reply goes from an SDK that does not refuse it.
+    const plain = fresh();
+    const expected = await plain.prompt("start a call and stop");
+    const stub = fresh();
+    const before = await stub.multiplyRuns();
+    const answered = await stub.prompt("start a call and stop without it");
+    expect(answered.status).toBe("done");
+    expect(expected.status).toBe("done");
+    expect(text(answered)).toBe(text(expected));
+    expect(await stub.multiplyRuns()).toBe(before);
   });
 
   it("fails a reply that called another tool than the one its tool choice named, and does not run it", async () => {
