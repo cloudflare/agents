@@ -130,6 +130,9 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       | "stray-fiber" = "task"
   ): Promise<void> {
     const sql = this.ctx.storage.sql;
+    // The release's schema version key, which it writes at every start:
+    // this version reads the release's tables only when it finds it.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     sql.exec(`
       CREATE TABLE IF NOT EXISTS cf_think_submissions (
         submission_id TEXT PRIMARY KEY,
@@ -449,6 +452,27 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         )
         .toArray().length > 0
     );
+  }
+
+  /** Whether the release's schema version key is still there. */
+  async releaseKeyLeftForTest(): Promise<boolean> {
+    return this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined;
+  }
+
+  /**
+   * A pending row as the release writes one, with NO sign that the release
+   * ran (no version key): nothing a real object can hold, so the next
+   * start must not read the table.
+   */
+  async leaveRowWithoutReleaseKeyForTest(): Promise<void> {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO cf_think_submissions (
+         submission_id, status, messages_json, created_at
+       ) VALUES ('s-unseen', 'pending', '[]', ?)`,
+      Date.now()
+    );
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: a restart with no release key");
   }
 
   /** How many rows the release's table still holds; null with no table. */

@@ -2876,6 +2876,8 @@ export class Think<
    * recover. The item the release queued to run each one goes with it.
    */
   async #carryReleasedSubmissions(): Promise<void> {
+    // Read only when the release ran since the last carry.
+    if (!this._releaseRanSince) return;
     const rows = this.#releasedSubmissionRows();
     // An emptied table stays (below): nothing to move.
     if (rows === undefined || rows.length === 0) return;
@@ -3069,6 +3071,7 @@ export class Think<
     // The table stays, empty: the release still reads it after a rollback.
     if (failed > 0) {
       console.error(`[Think] ${failed} submissions stay for the next start`);
+      this._releaseCarryNotDone();
     }
   }
 
@@ -3152,6 +3155,8 @@ export class Think<
       await fn();
       return true;
     } catch (error) {
+      // What a release left may not be carried yet: the next start tries.
+      if (step === "durable-work-recovery") this._releaseCarryNotDone();
       this.#onStartDegradations.push({ step, error });
       console.error(
         `[Think] onStart step "${step}" failed; continuing with degraded state. ${hint}`,
