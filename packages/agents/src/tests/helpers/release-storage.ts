@@ -359,163 +359,150 @@ export async function storageShape(
 const quotedText = (text: string) => `'${text.replaceAll("'", "''")}'`;
 
 /**
- * Every `CHECK (...)` of a table's SQL text, in order of their text.
- *
- * Read as SQLite reads it: a string literal is one thing (a bracket or the
- * word CHECK inside it is text, and its spaces are kept), and a quoted
- * name is the name (`"state"`, `` `state` `` and `[state]` read `state`:
- * `ALTER TABLE ... RENAME COLUMN` can leave the quotes). Outside those,
- * runs of spaces read as one.
+ * SQL words a quoted name may spell. Such a name stays quoted: without its
+ * quotes it would read as the word (`a IS "NULL"` compares two columns).
  */
-export function checkConstraints(tableSql: string): string[] {
-  const checks: string[] = [];
-  let at = 0;
-  // The end of the quoted thing that opens at `from`, past its closer.
-  const quotedEnd = (from: number): number => {
-    const open = tableSql[from];
-    const close = open === "[" ? "]" : open;
-    let end = from + 1;
-    while (end < tableSql.length) {
-      if (tableSql[end] === close) {
-        // A doubled closer is the character itself.
-        if (close !== "]" && tableSql[end + 1] === close) {
-          end += 2;
-          continue;
-        }
-        return end + 1;
-      }
-      end += 1;
-    }
-    return tableSql.length;
-  };
-  const opensQuote = (character: string) =>
-    character === "'" ||
-    character === '"' ||
-    character === "`" ||
-    character === "[";
-  while (at < tableSql.length) {
-    const character = tableSql[at];
-    if (opensQuote(character)) {
-      at = quotedEnd(at);
-      continue;
-    }
-    const word = /^CHECK\s*\(/i.exec(tableSql.slice(at, at + 64));
-    const startsWord = at === 0 || !/[A-Za-z0-9_]/.test(tableSql[at - 1]);
-    if (!word || !startsWord) {
-      at += 1;
-      continue;
-    }
-    at += word[0].length;
-    let depth = 1;
-    let text = "";
-    while (at < tableSql.length && depth > 0) {
-      const inside = tableSql[at];
-      if (opensQuote(inside)) {
-        const end = quotedEnd(at);
-        const quoted = tableSql.slice(at, end);
-        const name = quoted.slice(1, -1);
-        text +=
-          inside !== "'" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
-            ? name
-            : quoted;
-        at = end;
+const SQL_WORDS = new Set(
+  "ABORT ACTION ADD AFTER ALL ALTER ALWAYS ANALYZE AND AS ASC ATTACH AUTOINCREMENT BEFORE BEGIN BETWEEN BY CASCADE CASE CAST CHECK COLLATE COLUMN COMMIT CONFLICT CONSTRAINT CREATE CROSS CURRENT CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP DATABASE DEFAULT DEFERRABLE DEFERRED DELETE DESC DETACH DISTINCT DO DROP EACH ELSE END ESCAPE EXCEPT EXCLUDE EXCLUSIVE EXISTS EXPLAIN FAIL FALSE FILTER FIRST FOLLOWING FOR FOREIGN FROM FULL GENERATED GLOB GROUP GROUPS HAVING IF IGNORE IMMEDIATE IN INDEX INDEXED INITIALLY INNER INSERT INSTEAD INTERSECT INTO IS ISNULL JOIN KEY LAST LEFT LIKE LIMIT MATCH MATERIALIZED NATURAL NO NOT NOTHING NOTNULL NULL NULLS OF OFFSET ON OR ORDER OTHERS OUTER OVER PARTITION PLAN PRAGMA PRECEDING PRIMARY QUERY RAISE RANGE RECURSIVE REFERENCES REGEXP REINDEX RELEASE RENAME REPLACE RESTRICT RETURNING RIGHT ROLLBACK ROW ROWID ROWS SAVEPOINT SELECT SET STRICT TABLE TEMP TEMPORARY THEN TIES TO TRANSACTION TRIGGER TRUE UNBOUNDED UNION UNIQUE UPDATE USING VACUUM VALUES VIEW VIRTUAL WHEN WHERE WINDOW WITH WITHOUT".split(
+    " "
+  )
+);
+
+const isWordCharacter = (character: string | undefined) =>
+  character !== undefined && /[A-Za-z0-9_$]/.test(character);
+
+/** The end of the quoted thing that opens at `from`, past its closer. */
+function quotedEnd(text: string, from: number): number {
+  const open = text[from];
+  const close = open === "[" ? "]" : open;
+  let end = from + 1;
+  while (end < text.length) {
+    if (text[end] === close) {
+      // A doubled closer is the character itself.
+      if (close !== "]" && text[end + 1] === close) {
+        end += 2;
         continue;
       }
-      if (inside === "(") depth += 1;
-      if (inside === ")") depth -= 1;
-      if (depth > 0) text += /\s/.test(inside) ? " " : inside;
-      at += 1;
+      return end + 1;
     }
-    checks.push(squeezeOutsideStrings(text).trim());
+    end += 1;
   }
-  return checks.sort();
+  return text.length;
 }
 
+const opensQuote = (character: string) =>
+  character === "'" ||
+  character === '"' ||
+  character === "`" ||
+  character === "[";
+
 /**
- * A piece of SQL text as SQLite reads it, for comparing: a quoted plain
- * name reads as the name, a string literal is kept whole, and outside
- * strings runs of spaces read as one.
+ * A piece of SQL text as SQLite reads it, for comparing:
+ * - a string literal is kept whole, its spaces too;
+ * - a comment (`-- …` to the line's end, `/* … *\/`) reads as a space;
+ * - a quoted name reads as the bare name when that changes nothing: it is
+ *   a plain identifier, not an SQL word, and no letter touches it
+ *   (`ALTER TABLE ... RENAME COLUMN` can leave such quotes);
+ * - elsewhere runs of spaces read as one.
  */
 export function readAsSqlite(sqlText: string): string {
-  let text = "";
+  let out = "";
+  const space = () => {
+    if (out !== "" && !out.endsWith(" ")) out += " ";
+  };
   let at = 0;
   while (at < sqlText.length) {
     const character = sqlText[at];
-    if (
-      character === "'" ||
-      character === '"' ||
-      character === "`" ||
-      character === "["
-    ) {
-      const close = character === "[" ? "]" : character;
-      let end = at + 1;
-      while (end < sqlText.length) {
-        if (sqlText[end] === close) {
-          if (close !== "]" && sqlText[end + 1] === close) {
-            end += 2;
-            continue;
-          }
-          break;
-        }
-        end += 1;
-      }
-      const quoted = sqlText.slice(at, end + 1);
-      const name = quoted.slice(1, -1);
-      text +=
-        character !== "'" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
-          ? name
-          : quoted;
-      at = end + 1;
+    if (character === "-" && sqlText[at + 1] === "-") {
+      const end = sqlText.indexOf("\n", at);
+      at = end === -1 ? sqlText.length : end + 1;
+      space();
       continue;
     }
-    text += /\s/.test(character) ? " " : character;
+    if (character === "/" && sqlText[at + 1] === "*") {
+      const end = sqlText.indexOf("*/", at + 2);
+      at = end === -1 ? sqlText.length : end + 2;
+      space();
+      continue;
+    }
+    if (opensQuote(character)) {
+      const end = quotedEnd(sqlText, at);
+      const quoted = sqlText.slice(at, end);
+      const name = quoted.slice(1, -1);
+      const bare =
+        character !== "'" &&
+        /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) &&
+        !SQL_WORDS.has(name.toUpperCase()) &&
+        !isWordCharacter(out.at(-1)) &&
+        !isWordCharacter(sqlText[end]);
+      out += bare ? name : quoted;
+      at = end;
+      continue;
+    }
+    if (/\s/.test(character)) space();
+    else out += character;
     at += 1;
   }
-  return squeezeOutsideStrings(text).trim();
+  return out.trim();
+}
+
+/**
+ * Every `CHECK (...)` of a table's SQL text, read as `readAsSqlite` reads
+ * it, in order of their text.
+ */
+export function checkConstraints(tableSql: string): string[] {
+  const read = readAsSqlite(tableSql);
+  const checks: string[] = [];
+  const keyword = /CHECK ?\(/iy;
+  let at = 0;
+  while (at < read.length) {
+    if (opensQuote(read[at])) {
+      at = quotedEnd(read, at);
+      continue;
+    }
+    keyword.lastIndex = at;
+    const found = isWordCharacter(read[at - 1]) ? null : keyword.exec(read);
+    if (!found) {
+      at += 1;
+      continue;
+    }
+    at += found[0].length;
+    const from = at;
+    let depth = 1;
+    while (at < read.length && depth > 0) {
+      if (opensQuote(read[at])) {
+        at = quotedEnd(read, at);
+        continue;
+      }
+      if (read[at] === "(") depth += 1;
+      if (read[at] === ")") depth -= 1;
+      at += 1;
+    }
+    checks.push(read.slice(from, depth === 0 ? at - 1 : at).trim());
+  }
+  return checks.sort();
 }
 
 /** A partial index's WHERE, from its `CREATE INDEX` text; `null` if none. */
 export function whereOfIndex(indexSql: string): string | null {
   const read = readAsSqlite(indexSql);
+  const keyword = /WHERE(?![A-Za-z0-9_$])/iy;
   let depth = 0;
-  let inString = false;
-  for (let at = 0; at < read.length; at += 1) {
-    const character = read[at];
-    if (character === "'") inString = !inString;
-    if (inString) continue;
-    if (character === "(") depth += 1;
-    if (character === ")") depth -= 1;
-    if (
-      depth === 0 &&
-      /^WHERE\b/i.test(read.slice(at, at + 6)) &&
-      (at === 0 || !/[A-Za-z0-9_]/.test(read[at - 1]))
-    ) {
-      return read.slice(at + 5).trim();
-    }
-  }
-  return null;
-}
-
-/** Runs of spaces as one, except inside a string literal. */
-function squeezeOutsideStrings(text: string): string {
-  let out = "";
-  let inString = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const character = text[i];
-    if (character === "'") {
-      if (inString && text[i + 1] === "'") {
-        out += "''";
-        i += 1;
-        continue;
-      }
-      inString = !inString;
-      out += character;
+  let at = 0;
+  while (at < read.length) {
+    if (opensQuote(read[at])) {
+      at = quotedEnd(read, at);
       continue;
     }
-    if (!inString && character === " " && out.endsWith(" ")) continue;
-    out += character;
+    if (read[at] === "(") depth += 1;
+    if (read[at] === ")") depth -= 1;
+    keyword.lastIndex = at;
+    if (depth === 0 && !isWordCharacter(read[at - 1]) && keyword.test(read)) {
+      return read.slice(at + 5).trim();
+    }
+    at += 1;
   }
-  return out;
+  return null;
 }
 
 /**

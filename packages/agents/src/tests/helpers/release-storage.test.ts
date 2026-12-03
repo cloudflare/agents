@@ -67,6 +67,27 @@ describe("the storage shape helper", () => {
     expect(
       checkConstraints("CREATE TABLE t (a INT, CHECK ([a] > 0 AND `a` < 9))")
     ).toEqual(["a > 0 AND a < 9"]);
+    // A quoted name that spells an SQL word keeps its quotes: these two
+    // are different constraints.
+    expect(
+      checkConstraints(`CREATE TABLE t (a INT, "NULL" INT, CHECK (a IS"NULL"))`)
+    ).not.toEqual(
+      checkConstraints(`CREATE TABLE t (a INT, "NULL" INT, CHECK (a ISNULL))`)
+    );
+    // A comment is not text: an apostrophe in it opens no string.
+    expect(
+      checkConstraints(
+        `CREATE TABLE t (
+          a INT, -- the row's count
+          b INT /* it isn't a */ CHECK (b > 0),
+          CHECK (a > 0)
+        )`
+      )
+    ).toEqual(["a > 0", "b > 0"]);
+    // Any run of spaces before the bracket.
+    expect(
+      checkConstraints(`CREATE TABLE t (a INT CHECK${" ".repeat(80)}(a > 0))`)
+    ).toEqual(["a > 0"]);
     // A name that only ends in the word is not the keyword.
     expect(checkConstraints("CREATE TABLE t (recheck (x) TEXT)")).toEqual([]);
   });
