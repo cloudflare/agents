@@ -3731,17 +3731,13 @@ export class Think<
   async #sweepActionLedger(): Promise<void> {
     const now = Date.now();
     const retention = this.actionLedgerRetention;
-    const swept = await sweepEffects(
-      this.tasks,
-      {
-        settledBefore:
-          retention.settledMs === false ? null : now - retention.settledMs,
-        pendingBefore:
-          retention.pendingMs === false ? null : now - retention.pendingMs,
-        limit: Math.max(0, Math.floor(retention.maxSweepRows))
-      },
-      this.#effects.released
-    );
+    const swept = await sweepEffects(this.tasks, {
+      settledBefore:
+        retention.settledMs === false ? null : now - retention.settledMs,
+      pendingBefore:
+        retention.pendingMs === false ? null : now - retention.pendingMs,
+      limit: Math.max(0, Math.floor(retention.maxSweepRows))
+    });
     (
       this._emit as unknown as (
         type: string,
