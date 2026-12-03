@@ -681,7 +681,7 @@ function resolvesExecution(message: UIMessage, executionId: string): boolean {
 /** An approved action whose claim a reset left behind waits for it. */
 const DEFER_DECISION = Symbol("think.deferDecision");
 
-/** As on Think: what approving a call whose action was removed answers. */
+/** As in 0.24: what approving a call whose action was removed answers. */
 function removedActionError(action: string): string {
   return (
     `Action "${action}" is no longer registered, so the ` +
@@ -689,7 +689,7 @@ function removedActionError(action: string): string {
   );
 }
 
-/** As on Think: tries of an approved durable pause before it gives up. */
+/** As in 0.24: tries of an approved durable pause before it gives up. */
 const MAX_DECISION_TRIES = 3;
 
 /**
@@ -719,7 +719,7 @@ type StaticTurnInput = Exclude<
   (current: UIMessage[]) => unknown
 >;
 
-/** As Think's runTurn reads static input: an empty string is no message. */
+/** As 0.24's runTurn read static input: an empty string is no message. */
 function runTurnMessages(input: StaticTurnInput): UIMessage[] {
   if (typeof input === "string" && input.length === 0) return [];
   return toInput(input);
@@ -741,7 +741,7 @@ function submissionStatus(
     case "done":
       return "completed";
     case "unanswered":
-      // A turn reset stops its submissions with this reason; as on Think,
+      // A turn reset stops its submissions with this reason; as in 0.24,
       // they end skipped.
       if (status.abortReason === SKIPPED_BY_RESET) return "skipped";
       return status.reason === "aborted" || status.reason === "withdrawn"
@@ -824,7 +824,7 @@ type ThinkOperationInspection = NonNullable<
   Awaited<ReturnType<ThinkHarness["inspection"]>>
 >;
 
-/** A harness operation as Think's submission inspection. */
+/** A harness operation as 0.24's submission inspection. */
 function submissionInspection(
   status: ThinkOperationInspection
 ): ThinkSubmissionInspection {
@@ -843,7 +843,7 @@ function submissionInspection(
       idempotencyKey: status.idempotencyKey
     }),
     ...(metadata !== undefined && { metadata }),
-    // A cancel's own reason, as on Think; else how the operation ended. A
+    // A cancel's own reason, as in 0.24; else how the operation ended. A
     // turn that was interrupted and not recovered is reported in Think's
     // words. A stop with no reason is the status alone: `aborted` is not
     // an error, nor is any of the harness's own words for a turn that
@@ -898,7 +898,7 @@ function taskStatusesFor(
   return [...out];
 }
 
-/** What a `chat()` caller is told when a reset cuts its turn off. As on Think. */
+/** What a `chat()` caller is told when a reset cuts its turn off (as 0.24). */
 const CHAT_CLEARED_ERROR = "The chat was cleared before the turn finished.";
 
 /** What Think says when a turn is asked for with no message to send. */
@@ -986,14 +986,14 @@ export class Think<
 
   /** Model calls per turn. Read per call, so a subclass field applies. */
   maxSteps = 10;
-  /** Whether reasoning reaches the stream, as in Think; a turn may say. */
+  /** Whether reasoning reaches the stream, as in 0.24; a turn may say. */
   sendReasoning = true;
 
-  /** How a messenger thread's burst of messages is answered, as on Think. */
+  /** How a messenger thread's burst of messages is answered, as in 0.24. */
   messengerConcurrency: MessengerConcurrency = DEFAULT_MESSENGER_CONCURRENCY;
 
   /**
-   * Metadata for every assistant message, as on Think. A turn's
+   * Metadata for every assistant message, as in 0.24. A turn's
    * `beforeTurn` may return its own `messageMetadata` instead.
    */
   messageMetadata?: MessageMetadataCallback;
@@ -1028,7 +1028,7 @@ export class Think<
    * touches no storage; `onStart` fills it once it has read the messengers.
    */
   #reserveMessengerSlot(): void {
-    // As on Think: a sub-agent has no messengers. Its root's post for it.
+    // As in 0.24: a sub-agent has no messengers. Its root's post for it.
     if (this.#messengerSlot || this.parentPath.length > 0) return;
     this.#messengerSlot = messengerChannels({
       harness: this.harness,
@@ -1039,7 +1039,7 @@ export class Think<
       parent: this,
       concurrency: () => this.messengerConcurrency,
       // A thread's conversation: a sub-agent of this class unless the
-      // resolver names another, as on Think.
+      // resolver names another, as in 0.24.
       subAgent: async (agentClass, name) =>
         (await this.subAgent(
           (agentClass ?? this.constructor) as SubAgentClass<Think>,
@@ -1060,39 +1060,39 @@ export class Think<
   session!: ThinkSession;
 
   /**
-   * The agent's Workspace, as in Think: a subclass may assign its own; by
+   * The agent's Workspace, as in 0.24: a subclass may assign its own; by
    * default one on this Durable Object's storage, made at start.
    */
   workspace!: ThinkWorkspace;
 
-  /** Offer the connected MCP servers' tools each turn, as on Think. */
+  /** Offer the connected MCP servers' tools each turn, as in 0.24. */
   includeMcpTools = true;
 
-  /** Wait for MCP connections before a turn's tools are built, as on Think. */
+  /** Wait for MCP connections before a turn's tools are built, as in 0.24. */
   waitForMcpConnections: boolean | { timeout: number } = false;
 
-  /** WorkerLoader binding for sandboxed extensions, as on Think. */
+  /** WorkerLoader binding for sandboxed extensions, as in 0.24. */
   extensionLoader?: WorkerLoader;
 
   /** The sandboxed extensions, made at start when `extensionLoader` is set. */
   extensionManager?: ExtensionManager;
 
-  /** Per-extension hook timeout in milliseconds, as on Think. */
+  /** Per-extension hook timeout in milliseconds, as in 0.24. */
   hookTimeout = 5000;
 
-  /** Runs the sandboxed extensions' hooks of each turn, as Think does. */
+  /** Runs the sandboxed extensions' hooks of each turn, as 0.24 did. */
   readonly #extensionHooks = new ThinkExtensionHooks(
     () =>
       this.extensionManager &&
       this.extensionManager.coreFor(() => this.hookTimeout)
   );
 
-  /** Think's opt-in fetch tools, as on Think: off unless set. */
+  /** Think's opt-in fetch tools, as in 0.24: off unless set. */
   fetchTools: false | Omit<CreateFetchToolsOptions, "workspace" | "onEvent"> =
     false;
 
   /**
-   * As on Think: the byte budget for the in-memory message view. A stored
+   * As in 0.24: the byte budget for the in-memory message view. A stored
    * transcript larger than this is hydrated as its most recent messages
    * that fit, and `chat:hydration:windowed` is emitted. Non-finite or
    * non-positive: always the whole transcript.
@@ -1104,7 +1104,7 @@ export class Think<
   /** The in-memory message view, bounded by `hydrationByteBudget`. */
   readonly #transcript = new ThinkTranscriptCache({
     budget: () => this.hydrationByteBudget,
-    // As on Think, through the session `configureSession` returned, so an
+    // As in 0.24, through the session `configureSession` returned, so an
     // app's wrapping of its reads applies; before it exists, the harness's.
     readAll: async () =>
       this.session
@@ -1118,12 +1118,12 @@ export class Think<
     },
     emitWindowed: (payload) => this._emit("chat:hydration:windowed", payload),
     // A refresh is where an eviction pass may become worth scheduling, as
-    // on Think.
+    // in 0.24.
     refreshed: () => this.#mediaEviction.request()
   });
 
   /**
-   * Evict aged media from the conversation, as on Think: the bytes go to
+   * Evict aged media from the conversation, as in 0.24: the bytes go to
    * the Workspace and a marker stays in the message.
    */
   mediaEviction: MediaEvictionConfig | boolean = true;
@@ -1147,7 +1147,7 @@ export class Think<
     readMessage: async (id) =>
       (await this.session.getMessage(id)) as unknown as UIMessage | null,
     openFiles: () => new WorkspaceFiles(this.workspace),
-    // An update, never an insert, as on Think: a row a clear removed
+    // An update, never an insert, as in 0.24: a row a clear removed
     // during the pass stays removed.
     updateMessage: (message) =>
       this.session.updateMessage(message as unknown as SessionMessage),
@@ -1162,7 +1162,7 @@ export class Think<
         externalizedBytes: totals.bytes
       }),
     // A facet has no alarm of its own: its pass goes through the root's
-    // queue, named by its path, as on Think.
+    // queue, named by its path, as in 0.24.
     queueRouted: () =>
       this.queue("_cfEvictAgedMedia", undefined, {
         id: `media-eviction:${JSON.stringify(this.selfPath)}`
@@ -1174,7 +1174,7 @@ export class Think<
   #handle: Session | undefined;
   /** Each submission's status reports, run one at a time in order. */
   readonly #submissionStatuses = new SubmissionStatusQueue();
-  /** Skills from `getSkills()`, loaded in onStart as Think loads them. */
+  /** Skills from `getSkills()`, loaded in onStart as 0.24 loaded them. */
   readonly #skills = new ThinkSkills();
   /** Think's `think_config` rows, the table and migration Think has. */
   readonly #config = new ThinkConfigStore();
@@ -1268,7 +1268,7 @@ export class Think<
       started: number;
     }
   >();
-  /** Builds string models through one cached default provider, as Think. */
+  /** Builds string models through one cached default provider, as 0.24. */
   readonly #models = new ThinkModelResolver({
     binding: () => this.getAIBinding(),
     gateway: (model) => this.getGateway(model),
@@ -1285,9 +1285,9 @@ export class Think<
     return defaultAttachmentText(attachment);
   }
 
-  /** The latest turn's reply attachments, as on Think. */
+  /** The latest turn's reply attachments, as in 0.24. */
   readonly #replyAttachments = new ReplyAttachments();
-  /** The action ledger's coalescing, as on Think. */
+  /** The action ledger's coalescing, as in 0.24. */
   readonly #effects = createEffectState();
   /** Each approval-gated action's summary, permissions and risk. */
   readonly #actionMetadata = new Map<string, CompiledActionMetadata>();
@@ -1356,7 +1356,7 @@ export class Think<
               ).call(this, "tool:fetch", { ...event })
           )
         },
-        // The actions follow the agent's own tools, as in Think.
+        // The actions follow the agent's own tools, as in 0.24.
         {
           name: "actions",
           after: true,
@@ -1389,7 +1389,7 @@ export class Think<
           })
         },
         // A workflow turn's final-answer tool, last: its name is chosen
-        // against every tool the turn offers, as in Think.
+        // against every tool the turn offers, as in 0.24.
         {
           name: "final-answer",
           after: true,
@@ -1403,11 +1403,11 @@ export class Think<
       configureSession: (handle, id) => {
         if (id === this.harness.session().id) this.#handle = handle;
       },
-      // The root session's blocks, built in onStart, as Think builds them.
+      // The root session's blocks, built in onStart, as 0.24 built them.
       context: (_handle, id) =>
         id === this.harness.session().id ? this.#context : undefined,
       model: async () => this.resolveModel(await this.getModel()),
-      // As in Think: an overridden getSystemPrompt() stays above the
+      // As in 0.24: an overridden getSystemPrompt() stays above the
       // context blocks; the default is only the fallback when the context
       // has no text, the skill catalog's and a prompt a release froze
       // included.
@@ -1427,15 +1427,15 @@ export class Think<
           })) ?? "";
         return frozen ? undefined : this.getSystemPrompt();
       },
-      // As in Think: a tool a tab's turn runs sees that tab's connection.
+      // As in 0.24: a tool a tab's turn runs sees that tab's connection.
       tools: async () => this.#withTurnConnection(await this.getTools()),
-      // The harness cuts older messages as Think does, by its step.
+      // The harness cuts older messages as 0.24 did, by its step.
       truncationStep: () => this.truncationStep,
-      // As on Think: an execution-outcome note is stored as a system
+      // As in 0.24: an execution-outcome note is stored as a system
       // message and sent to the model as user context.
       providerMessage: toProviderSafeExecutionOutcomeMessage,
       // The replies a tab's request sent, for the reconciling of its list.
-      // As on Think: traced out of the box, named by the class, the
+      // As in 0.24: traced out of the box, named by the class, the
       // instance and the Durable Object; payloads only when opted in.
       tracing: (call) => ({
         agentName: this.constructor.name,
@@ -1463,13 +1463,13 @@ export class Think<
       }),
       repliesSentWith: (operationId) => this.#repliesSent.get(operationId),
       hydrationByteBudget: () => this.hydrationByteBudget,
-      // As in Think: a browser's new user message is stored with its
+      // As in 0.24: a browser's new user message is stored with its
       // channel, which only the server sets.
       questionMetadata: (operationId) =>
         this.#webRequests.has(operationId) ? { channel: "web" } : undefined,
       approvalDescriptor: (toolCallId) =>
         this.#actionDescriptors.get(toolCallId),
-      // An app's `repairInterruptedToolPart` decides, as in Think; its
+      // An app's `repairInterruptedToolPart` decides, as in 0.24; its
       // `super` call answers what the harness would.
       repairInterruptedToolPart: (part, repaired, clientToolNames) => {
         this.#harnessRepair = { repaired, clientToolNames };
@@ -1479,23 +1479,23 @@ export class Think<
           this.#harnessRepair = undefined;
         }
       },
-      // A turn's `beforeTurn` may set its own, as in Think.
+      // A turn's `beforeTurn` may set its own, as in 0.24.
       get maxSteps() {
         return self.#turnMaxSteps ?? self.maxSteps;
       },
-      // One submission's reports in order, as on Think.
+      // One submission's reports in order, as in 0.24.
       onSubmissionStatus: (status) =>
         this.#submissionStatuses.run(status.operationId, () =>
           this.#submissionStatus(status)
         ),
-      // Think's `chatRecovery`, read when a run starts, as on Think.
+      // Think's `chatRecovery`, read when a run starts, as in 0.24.
       get recovery() {
         return self.#recoveryOptions();
       },
       hooks: {
-        // As in Think: a workflow turn's final-answer tool is plumbing,
+        // As in 0.24: a workflow turn's final-answer tool is plumbing,
         // never stored. A reply that held only it is not stored at all.
-        // As in Think: a structured workflow turn that ends without its
+        // As in 0.24: a structured workflow turn that ends without its
         // final-answer tool's answer fails.
         finishMetadata: ({ operationId }) => {
           const own = this.#ownTurn;
@@ -1511,7 +1511,7 @@ export class Think<
               `Model ended the turn without calling the ${final.name} tool`
             );
           }
-          // As in Think: an answer too large for the workflow's event
+          // As in 0.24: an answer too large for the workflow's event
           // fails the submission, with the reason.
           if (
             final?.operationId === operationId &&
@@ -1520,7 +1520,7 @@ export class Think<
           ) {
             throw new Error(submissionOutputTooLarge(final.output.value).error);
           }
-          // Kept with the submission before the turn ends, as Think keeps
+          // Kept with the submission before the turn ends, as 0.24 kept
           // it with the outcome: a reset before the workflow is told must
           // not lose the answer.
           if (final?.operationId === operationId && final.output) {
@@ -1542,7 +1542,7 @@ export class Think<
           this.#onContextOverflow(operationId, signal),
         beforeTurn: (turn) => this.#beforeTurn(turn),
         beforeToolCall: async (call) => {
-          // As in Think, the final-answer tool is plumbing: no hook sees it.
+          // As in 0.24, the final-answer tool is plumbing: no hook sees it.
           if (this.#isFinalAnswer(call)) return undefined;
           // The step's chunks reach extensions before its tool calls do.
           await this.#chunkHooks;
@@ -1550,7 +1550,7 @@ export class Think<
           // its turn: the turn's grant is asked for here.
           await this.#authorizeTurn(call.operationId, async () => {
             // Asked for here, and only resolved when the grant reads it:
-            // a failing `getModel()` fails that read, as in Think.
+            // a failing `getModel()` fails that read, as in 0.24.
             let chosen: ThinkModel | undefined;
             let failure: unknown;
             try {
@@ -1566,14 +1566,14 @@ export class Think<
                 ignoreIncompleteToolCalls: true
               }),
               tools: {},
-              // Resolved only when read, as in Think.
+              // Resolved only when read, as in 0.24.
               get model() {
                 if (failure !== undefined) throw failure;
                 return (model ??= self.resolveModel(chosen as ThinkModel));
               },
               continuation: true,
               requestId: call.operationId,
-              // As Think's resuming turn: what started it (after a restart,
+              // As 0.24's resuming turn: what started it (after a restart,
               // an approval's continuation), and a signal that fires if the
               // operation is stopped.
               trigger:
@@ -1583,7 +1583,7 @@ export class Think<
             } as unknown as TurnContext;
           });
           const decision = await this.#beforeToolCall(call);
-          // As in Think: an approved action runs with the input a human
+          // As in 0.24: an approved action runs with the input a human
           // approved, or not at all.
           if (
             decision?.action === "run" &&
@@ -1602,7 +1602,7 @@ export class Think<
               };
             }
           }
-          // As in Think: extensions hear of a call that runs, with the
+          // As in 0.24: extensions hear of a call that runs, with the
           // input it runs with.
           if (!decision || decision.action === "run") {
             const input =
@@ -1635,7 +1635,7 @@ export class Think<
             ...(result.ok && { output: result.output })
           });
           const kept = this.#modelInputs.get(result.toolCallId);
-          // From the decision to run it to its result, as Think times
+          // From the decision to run it to its result, as 0.24 timed
           // `execute`: not the approval before it or the hooks after.
           const toolExecutionMs = kept ? Date.now() - kept.started : 0;
           await this.#extensionHooks.toolCallFinish({
@@ -1751,7 +1751,7 @@ export class Think<
                 )
               : undefined);
           // A turn no `chat()` caller waits on: an overflow it could not
-          // recover reaches `onChatError` here, classified, as Think reports
+          // recover reaches `onChatError` here, classified, as 0.24 reported
           // it for every turn. A stopped turn did not fail.
           const overflowReported =
             !this.#chatClears.has(end.operationId) &&
@@ -1771,7 +1771,7 @@ export class Think<
               console.error("[Think] onChatError threw", error);
             }
           }
-          // The extensions' chunk hooks finish inside the turn, as in Think.
+          // The extensions' chunk hooks finish inside the turn, as in 0.24.
           await this.#chunkHooks;
           const continued = this.#continued.get(end.operationId);
           this.#continued.delete(end.operationId);
@@ -1805,7 +1805,7 @@ export class Think<
           // waited, or input the harness turned away before a model call (a
           // tool result no call waits for, an empty or unknown operation).
           const stoppedByCaller = this.#callerStops.delete(end.operationId);
-          // As on Think, a turn the chat was cleared under, running or
+          // As in 0.24, a turn the chat was cleared under, running or
           // waiting, gets no response hook. Its `chat()` caller is told of
           // the clear, unless it had stopped the turn itself first.
           if (
@@ -1850,13 +1850,13 @@ export class Think<
             if (chat?.stopped === true) return;
           }
           if (end.status === "unanswered" && end.reason !== "aborted") {
-            // As on Think, a failed turn is reported to observability: in its
+            // As in 0.24, a failed turn is reported to observability: in its
             // stream once the model streamed (a message error too, as the
             // reply pump reports one), in the turn before that. Its messages
             // were placed once it reached `beforeTurn`.
             let error = end.reason ?? "unanswered";
             const stage = streamed ? "stream" : "turn";
-            // As on Think, the app's `onChatError` hears every failed turn
+            // As in 0.24, the app's `onChatError` hears every failed turn
             // with the turn it failed in, a continuation's included, and
             // the event carries what it returned: a tab's turn, a
             // `saveMessages` turn and a `chat()` caller's alike (that
@@ -1882,7 +1882,7 @@ export class Think<
               if (!forCaller) this.#chatErrorTexts.delete(end.operationId);
             }
             if (!overflowReported && !forCaller) {
-              // As on Think: a turn that failed before the model streamed
+              // As in 0.24: a turn that failed before the model streamed
               // is reported through `onError` as well (its run failed).
               if (!streamed) {
                 try {
@@ -1900,7 +1900,7 @@ export class Think<
               error
             });
           }
-          // As on Think, a turn the app declined to continue
+          // As in 0.24, a turn the app declined to continue
           // (`onChatRecovery`) gets no response hook: the app ended it.
           if (
             end.status === "unanswered" &&
@@ -1908,7 +1908,7 @@ export class Think<
           ) {
             return;
           }
-          // As on Think: the turn's reply attachments go with its result,
+          // As in 0.24: the turn's reply attachments go with its result,
           // and each one this agent can render is posted to the turn's
           // channel as an interim notice first.
           const attachments = this.replyAttachments(end.operationId);
@@ -1916,7 +1916,7 @@ export class Think<
             this.#turnChannel?.operationId === end.operationId
               ? this.#turnChannel.channelId
               : undefined;
-          // As on Think: a turn that ran on a channel says its final reply
+          // As in 0.24: a turn that ran on a channel says its final reply
           // was delivered, before its attachments and its response hook.
           if (turnChannel !== undefined) {
             (
@@ -1942,7 +1942,7 @@ export class Think<
               })
           );
           this.#respondingContext = responding;
-          // As on Think, the response hook runs inside the connection of
+          // As in 0.24, the response hook runs inside the connection of
           // the tab the turn ran for (its request, or the tool answer that
           // continued it), when that tab is still there.
           const tab =
@@ -1965,7 +1965,7 @@ export class Think<
             await respond(async () =>
               this.onChatResponse({
                 attachments,
-                // As on Think, a turn that ended before it wrote anything still
+                // As in 0.24, a turn that ended before it wrote anything still
                 // reports, with an empty assistant message.
                 message: end.message ?? {
                   id: end.messageId ?? crypto.randomUUID(),
@@ -1983,7 +1983,7 @@ export class Think<
                       : "error",
                 ...(end.status === "unanswered" &&
                   end.reason !== undefined && { error: end.reason }),
-                // As on Think: a hook delivered after a restart for a turn
+                // As in 0.24: a hook delivered after a restart for a turn
                 // whose reply was stored before it (no model call here).
                 ...(continued === undefined &&
                   end.message !== undefined && { recovered: true })
@@ -2006,7 +2006,7 @@ export class Think<
       // resumes (H2c): ThinkChat keeps the transcript, clear and connect
       // frames.
       turnFrames: false,
-      // As on Think, replayed only while no attempt sends: a tab that
+      // As in 0.24, replayed only while no attempt sends: a tab that
       // connects during the recovered attempt's stream is offered it.
       recovering: async () => {
         const frame = await buildChatRecoveringFrame(
@@ -2018,11 +2018,11 @@ export class Think<
           ? null
           : frame;
       },
-      // What a tab is sent is this agent's view of the chat, as on Think:
+      // What a tab is sent is this agent's view of the chat, as in 0.24:
       // the messages it holds in memory, bounded by `hydrationByteBudget`.
       // Re-read first when something other than a turn wrote.
       transcript: async (reread) => {
-        // As Think sends `this.messages`: the view as it stands, which
+        // As 0.24 sent `this.messages`: the view as it stands, which
         // holds what this lifetime appended until its next re-window. A
         // connect does not re-window it; a write outside a turn is read.
         if (reread) await this.#transcript.sync();
@@ -2076,7 +2076,7 @@ export class Think<
         this.#repliesSent.delete(event.status.operationId);
         const grant = this.#grantSignals.get(event.status.operationId);
         if (grant) {
-          // As Think's turn signal: it fires on a stop, not on a failure.
+          // As 0.24's turn signal: it fires on a stop, not on a failure.
           if (stoppedStatus(event.status)) grant.abort();
           this.#grantSignals.delete(event.status.operationId);
         }
@@ -2101,8 +2101,8 @@ export class Think<
     // call into the app; start fills it.
     this.lifecycle.internal_beforeStartup(() => this.#reserveMessengerSlot());
     // TEMPORARY (the import): the recovered replies think@0.24.0 kept, on
-    // the root and in any sub-agent, as Think carries them. A sub-agent
-    // posts through the agent that owns the messenger, as on Think.
+    // the root and in any sub-agent, as 0.24 carried them. A sub-agent
+    // posts through the agent that owns the messenger, as in 0.24.
     this.#releasedReplies = releasedReplies({
       tasks: this.tasks,
       storage: this.ctx.storage,
@@ -2132,7 +2132,7 @@ export class Think<
           ...this.session.internal_takePendingContext()
         ],
         sql: this,
-        // As on Think: the prompt a release froze (a custom store, or the
+        // As in 0.24: the prompt a release froze (a custom store, or the
         // `_system_prompt` row) is read, never written, so the turns sent
         // before the upgrade are sent it.
         promptStore:
@@ -2152,7 +2152,7 @@ export class Think<
         "Messenger replies an earlier version kept were not carried " +
           "forward on this wake; the next successful wake will carry them."
       );
-      // As think 0.24.0: the catalog is a block of the app's context from
+      // As in 0.24: the catalog is a block of the app's context from
       // the start, so `this.context` shows it before any turn has run.
       await this.#skills.initialize(() => this.getSkills(), this.#context);
       this.harness.observe((session, event) => {
@@ -2162,7 +2162,7 @@ export class Think<
           this.#lastTurnChannel = undefined;
         }
         // A message is applied by the root session's change feed below,
-        // which knows an append from an update, as on Think.
+        // which knows an append from an update, as in 0.24.
         if (event.type === "message") this.#wakeStableWaiters();
         // A reset, a delete or a compaction reaches the view through the
         // change feed too (clear, delete, compaction): it re-reads there.
@@ -2170,7 +2170,7 @@ export class Think<
           this.#wakeStableWaiters();
         }
       });
-      // As on Think, the view follows the root session's own change feed:
+      // As in 0.24, the view follows the root session's own change feed:
       // every write, the harness's and one made straight to the session (an
       // app's, or a late tool result on an older reply), reaches it and
       // media eviction, told apart as an append or an update.
@@ -2230,7 +2230,7 @@ export class Think<
           if (event.type === "update") {
             // A row that grew may now hold media the cursor has passed; a
             // pass's own rewrites shrink rows and leave it alone.
-            // Charged against the budget as Think charges it.
+            // Charged against the budget as 0.24 charged it.
             const grew = previous
               ? cachedMessageBytes(message) - cachedMessageBytes(previous)
               : 0;
@@ -2249,7 +2249,7 @@ export class Think<
         }
       });
       this.#onStartDegradations = [];
-      // As in Think: a transcript that cannot be read must not stop the
+      // As in 0.24: a transcript that cannot be read must not stop the
       // agent from starting; it starts with an empty view.
       const hydrated = await this.#bestEffortStartStep(
         "transcript-hydration",
@@ -2258,7 +2258,7 @@ export class Think<
           "persisted history is untouched."
       );
       if (!hydrated) this.#transcript.replace([]);
-      // As on Think: the app's extensions load once the transcript is read
+      // As in 0.24: the app's extensions load once the transcript is read
       // (after its skills), so `getExtensions()` sees the conversation.
       if (this.extensionLoader) {
         this.extensionManager = createThinkExtensionManager({
@@ -2278,7 +2278,7 @@ export class Think<
           this.#context
         );
       }
-      // As on Think: the channels and messengers, read once, on the root,
+      // As in 0.24: the channels and messengers, read once, on the root,
       // after the session, the context blocks and the transcript: an
       // override may read any of them.
       if (this.parentPath.length === 0) {
@@ -2336,16 +2336,16 @@ export class Think<
       );
       await onStart(props);
       await this.#runOwedHooksAfterStart();
-      // Best-effort, as in Think: a getScheduledTasks() that throws must
+      // Best-effort, as in 0.24: a getScheduledTasks() that throws must
       // not stop the agent from starting.
-      // As in Think: what a release stored for actions (ledger rows, parked
+      // As in 0.24: what a release stored for actions (ledger rows, parked
       // approvals, resolved pauses) becomes runs, once, before the sweep.
       await this.#bestEffortStartStep(
         "durable-work-recovery",
         () => migrateLegacyActionRecords(this.ctx.storage, this.tasks),
         "Action records an earlier version stored were not carried forward."
       );
-      // As Think does at the next interaction: the durable pauses a release
+      // As 0.24 did at the next interaction: the durable pauses a release
       // had resolved but not yet written into the transcript.
       await this.#bestEffortStartStep(
         "durable-work-recovery",
@@ -2355,7 +2355,7 @@ export class Think<
       // Decisions a reset left waiting for their parking reply: that turn
       // is recovered or gone now, so each is reported again.
       this.#reportAwaitingDecisions();
-      // As in Think: expired action ledger rows are deleted at start.
+      // As in 0.24: expired action ledger rows are deleted at start.
       try {
         await this.#sweepActionLedger();
       } catch (error) {
@@ -2655,7 +2655,7 @@ export class Think<
    * left (the reply was stored and the isolate went before the hook
    * returned): each is fired once, and its key dropped. A turn that still
    * has a run or a fiber to recover is settled by that recovery, which
-   * reads the key itself. One prefix read per start, as on Think.
+   * reads the key itself. One prefix read per start, as in 0.24.
    */
   async #fireReleasedOwedHooks(): Promise<void> {
     const owed = await this.ctx.storage.list({
@@ -2755,8 +2755,8 @@ export class Think<
         const context = requestContextFromLegacy(lastClientTools, lastBody);
         const storable = storableRequestContext(context);
         await handle.internal_setConfig(CHAT_REQUEST_CONTEXT_KEY, storable);
-        // Too large to store: this isolate still runs with it, as Think
-        // keeps what it read in memory.
+        // Too large to store: this isolate still runs with it, as 0.24
+        // kept what it read in memory.
         if (storable === null && context !== null) {
           this.harness.keepRequestContext(this.harness.session().id, context);
         }
@@ -2774,8 +2774,8 @@ export class Think<
    * release left running is recovered with its turn when the turn's run is
    * there (`#carryReleasedChatTurns`); with none, it is asked again from its
    * question when its messages were not applied yet, and ends interrupted
-   * when they were, as Think ends a submission whose turn it cannot recover. The item the release queued
-   * to run each one goes with it.
+   * when they were, as 0.24 ended a submission whose turn it could not
+   * recover. The item the release queued to run each one goes with it.
    */
   async #carryReleasedSubmissions(): Promise<void> {
     const sql = this.ctx.storage.sql;
@@ -2801,7 +2801,7 @@ export class Think<
             ? turns.get(row.request_id)
             : undefined;
         // What a run cannot hold of the release's metadata is dropped
-        // field by field, as Think's own move of these rows did.
+        // field by field, as 0.24's own move of these rows did.
         const metadata = legacySubmissionAppMetadata(row);
         const submission = {
           ...(row.idempotency_key !== null && {
@@ -2896,7 +2896,7 @@ export class Think<
           continue;
         }
         // Messages that do not parse: a submission still to run fails, as
-        // it did on Think when its turn came; a settled one keeps its end.
+        // it did in 0.24 when its turn came; a settled one keeps its end.
         let messages: unknown;
         try {
           messages = JSON.parse(row.messages_json);
@@ -2948,7 +2948,7 @@ export class Think<
           ...(row.message_id != null && { messageId: row.message_id })
         });
         // A submission the upgrade itself ends (its turn is gone, or its
-        // messages do not parse) is reported as Think reports the end it
+        // messages do not parse) is reported as 0.24 reported the end it
         // gives one at start: the events, the workflow, the app's hook.
         if ((broken || state === "failed") && row.status !== "error") {
           const ended = await this.harness.inspection(
@@ -3019,7 +3019,7 @@ export class Think<
 
   /**
    * The onStart steps that failed on this wake and were skipped so the
-   * agent could still come up, as on Think. Empty when the start was clean.
+   * agent could still come up, as in 0.24. Empty when the start was clean.
    */
   getOnStartDegradations(): ReadonlyArray<OnStartDegradation> {
     return [...this.#onStartDegradations];
@@ -3027,7 +3027,7 @@ export class Think<
 
   /**
    * Run an onStart step whose failure must not stop the agent starting:
-   * record it, report it, and go on, as Think does. `true` when it ran.
+   * record it, report it, and go on, as 0.24 did. `true` when it ran.
    */
   async #bestEffortStartStep(
     step: OnStartDegradation["step"],
@@ -3100,7 +3100,7 @@ export class Think<
   }
 
   /**
-   * Persist a JSON-serializable configuration for this agent, as on Think:
+   * Persist a JSON-serializable configuration for this agent, as in 0.24:
    * private to the server, kept across restarts.
    */
   configure<T = Record<string, unknown>>(config: T): void {
@@ -3108,7 +3108,7 @@ export class Think<
     this.#configCache = config;
   }
 
-  /** The configuration stored by {@link configure}, or null, as on Think. */
+  /** The configuration stored by {@link configure}, or null, as in 0.24. */
   getConfig<T = Record<string, unknown>>(): T | null {
     if (this.#configCache !== null) return this.#configCache as T;
     const raw = this.#config.get("_think_config");
@@ -3117,17 +3117,17 @@ export class Think<
     return this.#configCache as T;
   }
 
-  /** The skill sources, as in Think: none unless overridden. */
+  /** The skill sources, as in 0.24: none unless overridden. */
   getSkills(): SkillSource[] | Promise<SkillSource[]> {
     return [];
   }
 
-  /** A runner for `run_skill_script`, as in Think: none unless overridden. */
+  /** A runner for `run_skill_script`, as in 0.24: none unless overridden. */
   getSkillScriptRunner(): SkillScriptRunner | null {
     return null;
   }
 
-  /** Declare the prompt context blocks, as in Think. */
+  /** Declare the prompt context blocks, as in 0.24. */
   configureContext(): ContextConfig[] | Promise<ContextConfig[]> {
     return [];
   }
@@ -3145,7 +3145,7 @@ export class Think<
   // Overrides an app may define, as on think@0.24.0: each returns the
   // released empty default.
   /**
-   * Sandboxed extensions to load at start, in order, as on Think. Needs
+   * Sandboxed extensions to load at start, in order, as in 0.24. Needs
    * `extensionLoader`.
    */
   getExtensions(): ExtensionConfig[] {
@@ -3156,7 +3156,7 @@ export class Think<
   }
 
   /**
-   * Authorize action permissions for the current turn, as on Think.
+   * Authorize action permissions for the current turn, as in 0.24.
    * Returning `true` grants all of them; `grantedPermissions` limits the
    * default `authorizeAction` to that set.
    */
@@ -3167,7 +3167,7 @@ export class Think<
   }
 
   /**
-   * Authorize a single action call, as on Think. The default enforces the
+   * Authorize a single action call, as in 0.24. The default enforces the
    * grant `authorizeTurn` returned for the turn.
    */
   authorizeAction(
@@ -3211,7 +3211,7 @@ export class Think<
   }
 
   /**
-   * As on Think: how long settled and pending action ledger rows are kept.
+   * As in 0.24: how long settled and pending action ledger rows are kept.
    * Deleting a row ends the idempotency guarantee for its key.
    */
   actionLedgerRetention: {
@@ -3254,12 +3254,12 @@ export class Think<
   }
 
   /**
-   * As on Think: how long a parked durable pause waits for its decision.
+   * As in 0.24: how long a parked durable pause waits for its decision.
    * Older ones are dropped at start; `false` keeps them.
    */
   actionPendingApprovalTtlMs: number | false = 30 * 24 * 60 * 60 * 1000;
 
-  /** As on Think: how long a stale claim of a keyed action is held. */
+  /** As in 0.24: how long a stale claim of a keyed action is held. */
   actionLedgerPendingRetryLeaseMs: number | false = 5 * 60 * 1000;
 
   /** What the actions call on this agent. */
@@ -3325,7 +3325,7 @@ export class Think<
         attachmentType
       });
     },
-    // As on Think: a durable-pause action parks into a decision run and the
+    // As in 0.24: a durable-pause action parks into a decision run and the
     // turn goes on with the paused placeholder; approve or reject it later.
     parkDurablePause: async ({
       toolName,
@@ -3401,7 +3401,7 @@ export class Think<
 
   /**
    * Advisory reply attachments the latest turn's actions recorded through
-   * `ctx.attachReply`, as on Think: with a `requestId`, only if they belong
+   * `ctx.attachReply`, as in 0.24: with a `requestId`, only if they belong
    * to that turn.
    */
   replyAttachments(requestId?: string): ReplyAttachment[] {
@@ -3444,7 +3444,7 @@ export class Think<
         // No action of that name is offered now (it was removed, or a
         // fresh isolate never compiled it): the stored call still names
         // its action through the descriptor it was asked with, so it stays
-        // listed and its approval is answered, as on Think.
+        // listed and its approval is answered, as in 0.24.
         const stored = await this.#storedActionDescriptor(call.approvalId);
         if (stored) {
           out.push({
@@ -3494,7 +3494,7 @@ export class Think<
           }
       });
     }
-    // The execute tool's paused executions, one card each, as on Think:
+    // The execute tool's paused executions, one card each, as in 0.24:
     // named after the first call that waits, then enriched by the agent.
     const runtime = await this.#codemodeRuntime();
     if (runtime) {
@@ -3598,7 +3598,7 @@ export class Think<
     if (input.kind !== "action") return;
     const executionId = decisionIdOf(runId);
     const verdict = (record.result ?? {}) as DecisionVerdict;
-    // Counted, and synced, before anything runs, as on Think: a try that
+    // Counted, and synced, before anything runs, as in 0.24: a try that
     // ends the isolate still counts, and the third gives up.
     const tries = Number(record.metadata?.tries ?? 0) + 1;
     this.tasks.updateMetadata(runId, (metadata) => ({ ...metadata, tries }));
@@ -3612,7 +3612,7 @@ export class Think<
     const kept = record.metadata?.outcome as { output?: unknown } | undefined;
     if (kept !== undefined) {
       // The action already ran and its outcome was kept: a reset before
-      // the transcript write does not run it again, as on Think.
+      // the transcript write does not run it again, as in 0.24.
       output = kept.output;
     } else if (tries > MAX_DECISION_TRIES) {
       output = {
@@ -3630,7 +3630,7 @@ export class Think<
         {
           ...host,
           parkDurablePause: undefined,
-          // As on Think: the approval is the authority now, so the call is
+          // As in 0.24: the approval is the authority now, so the call is
           // not authorized again, and it runs with the request that parked
           // it.
           requestId: () =>
@@ -3667,7 +3667,7 @@ export class Think<
       }
       if (output === DEFER_DECISION) {
         // Its claim is still held by an attempt a reset cut off: give the
-        // try back and report again later, as on Think.
+        // try back and report again later, as in 0.24.
         this.tasks.updateMetadata(runId, (metadata) => ({
           ...metadata,
           tries: tries - 1
@@ -3675,7 +3675,7 @@ export class Think<
         throw new Error(`Decision "${runId}" waits for its action's claim`);
       }
       output = capErrorEnvelope(output);
-      // As on Think: said once the approved call has run (not for an action
+      // As in 0.24: said once the approved call has run (not for an action
       // that is no longer registered, whose approval ran nothing).
       if (tool?.execute) {
         this.#emitPauseDecided(
@@ -3698,7 +3698,7 @@ export class Think<
       );
     }
     // For the `approveExecution` / `rejectExecution` call that settled the
-    // decision in this isolate: it returns the outcome, as Think does, also
+    // decision in this isolate: it returns the outcome, as 0.24 did, also
     // when the released reply holds no paused part to write it to.
     if (record.metadata?.awaitingParking === undefined) {
       this.#releasedOutcomes.set(runId, output);
@@ -3820,12 +3820,12 @@ export class Think<
   /**
    * The descriptor of each durable pause this isolate parked, until it is
    * decided: the stored paused call carries it as `approvalDescriptor`, as
-   * on Think, beside the output the model reads.
+   * in 0.24, beside the output the model reads.
    */
   readonly #pausedDescriptors = new Map<string, ActionApprovalDescriptor>();
 
   /**
-   * The descriptor of a paused `execute` execution, as on Think: named
+   * The descriptor of a paused `execute` execution, as in 0.24: named
    * after its first waiting call, enriched by the agent, with the request
    * that asked. Built once for each pause, when its reply is first stored.
    */
@@ -4002,7 +4002,7 @@ export class Think<
       if (
         (part.output as { status?: unknown } | undefined)?.status === "paused"
       ) {
-        // Recorded, and run once the action can (as on Think).
+        // Recorded, and run once the action can (as in 0.24).
         return {
           status: "error",
           executionId,
@@ -4019,7 +4019,7 @@ export class Think<
   /**
    * Set by `createExecuteTool(this)`: the codemode runtime whose paused
    * executions `pendingExecutions`, `approveExecution` and `rejectExecution`
-   * reach, as on Think.
+   * reach, as in 0.24.
    */
   codemode?: CodemodeRuntimeHandle;
 
@@ -4038,7 +4038,7 @@ export class Think<
 
   /**
    * The actions awaiting approval across the execute tool's paused
-   * executions, with their full args, as on Think.
+   * executions, with their full args, as in 0.24.
    */
   async pendingExecutions(executionId?: string): Promise<PendingAction[]> {
     const runtime = await this.#codemodeRuntime();
@@ -4157,7 +4157,7 @@ export class Think<
     // never starts a second one.
     const continueOnce = async () => {
       const go = async () => {
-        // As on Think: the continuation starts through a queue item with
+        // As in 0.24: the continuation starts through a queue item with
         // one id. An approval that arrives before the item has run
         // replaces it, so one model call reads both outcomes; one that
         // arrives while its continuation runs queues the next.
@@ -4260,7 +4260,7 @@ export class Think<
     }
     if (!written) {
       // Its tool call is gone (compacted away): the outcome is kept as a
-      // note the model reads, as on Think.
+      // note the model reads, as in 0.24.
       let summary: string;
       try {
         summary = JSON.stringify(output)?.slice(0, 4_000) ?? String(output);
@@ -4274,7 +4274,7 @@ export class Think<
           {
             type: "text",
             text:
-              // As on Think: the source the execution's id names.
+              // As in 0.24: the source the execution's id names.
               `[${executionId.startsWith("actpause_") ? "durable action" : "execute tool"}] The paused execution "${executionId}" was ` +
               `resolved, but its tool call is no longer in the transcript ` +
               `(it may have been compacted). Outcome: ${summary}`
@@ -4380,7 +4380,7 @@ export class Think<
       };
     }
     const session = this.harness.session();
-    // As on Think: an approval for an action the app no longer offers runs
+    // As in 0.24: an approval for an action the app no longer offers runs
     // nothing. The call is refused, so the approval is consumed, and the
     // caller is told why.
     const action = pending.descriptor.action;
@@ -4433,7 +4433,7 @@ export class Think<
     }
     if (removed)
       return { status: "error", executionId, action, error: removedError };
-    // As on Think: the action's outcome, or the rejection. Read from the
+    // As in 0.24: the action's outcome, or the rejection. Read from the
     // call's final state, not from this decision: when two decisions race,
     // the one the harness applied is what happened.
     const toolCallId = pending.descriptor.toolCallId;
@@ -4482,7 +4482,7 @@ export class Think<
 
   /**
    * Run each tool's `execute` with the connection of the tab whose turn
-   * calls it, as Think runs a turn inside its tab's connection: the
+   * calls it, as 0.24 ran a turn inside its tab's connection: the
    * operation the call runs inside names the tab (`chat.origin` in its
    * run's metadata, a tool answer's continuation included). A tab that has
    * gone, or a turn no tab sent, gives none.
@@ -4545,7 +4545,7 @@ export class Think<
   #boundSurface: MessengerDeliverySurface | undefined;
 
   /**
-   * Bind a messenger reply's delivery surface, as Think does, so a
+   * Bind a messenger reply's delivery surface, as 0.24 did, so a
    * `deliverNotice` while it is bound posts there. Returns the restore
    * function; nested binds restore in order. Called by
    * `deliverMessengerReply`.
@@ -4559,7 +4559,7 @@ export class Think<
   }
 
   /**
-   * Post a notice outside a turn, as Think does: to the web transcript
+   * Post a notice outside a turn, as 0.24 did: to the web transcript
    * (`"web"`, the default) as an assistant message that starts no turn, or
    * to a messenger's `thread`.
    */
@@ -4567,7 +4567,7 @@ export class Think<
     text: string | { markdown: string },
     options?: DeliverNoticeOptions
   ): Promise<void> {
-    // As on Think: the active turn's channel and thread, unless given. A
+    // As in 0.24: the active turn's channel and thread, unless given. A
     // messenger turn's thread while it runs, or while its response hook
     // does; outside a turn, `web`.
     const running = this.#running?.requestId;
@@ -4601,7 +4601,7 @@ export class Think<
     });
   }
   /**
-   * Return the channels for this agent, as on Think: the implicit `web`
+   * Return the channels for this agent, as in 0.24: the implicit `web`
    * channel and each messenger are always present; these add surfaces and
    * per-channel policy (instructions, a narrower tool set, `maxTurns`).
    */
@@ -4616,7 +4616,7 @@ export class Think<
     return undefined;
   }
 
-  /** Reconcile code-declared scheduled tasks, as Think does. */
+  /** Reconcile code-declared scheduled tasks, as 0.24 did. */
   internal_reconcileScheduledTasks(): Promise<void> {
     return reconcileScheduledTasks({
       scheduler: this.scheduler,
@@ -4652,7 +4652,7 @@ export class Think<
   >();
 
   /**
-   * As on Think: `chat:turn:start` when a turn starts its work (here its
+   * As in 0.24: `chat:turn:start` when a turn starts its work (here its
    * first model call), with the clear count it started under.
    */
   #turnStarted(
@@ -4676,7 +4676,7 @@ export class Think<
     });
   }
 
-  /** As on Think: `chat:turn:finish` for a turn that started. */
+  /** As in 0.24: `chat:turn:finish` for a turn that started. */
   #turnFinished(
     operationId: string,
     status: "completed" | "aborted" | "error"
@@ -4696,7 +4696,7 @@ export class Think<
   }
 
   /**
-   * As on Think: a turn that waits for its own reply cannot be asked for
+   * As in 0.24: a turn that waits for its own reply cannot be asked for
    * from inside this agent's running turn, which it would wait behind.
    */
   #assertNotInsideTurn(trigger: TurnTrigger): void {
@@ -4709,7 +4709,7 @@ export class Think<
 
   /**
    * The operations that answer the history with a new reply and no message
-   * of their own (continueLastTurn, an empty saveMessages): as on Think, a
+   * of their own (continueLastTurn, an empty saveMessages): as in 0.24, a
    * continuation, though the harness writes a new assistant message.
    */
   readonly #newReplies = new Set<string>();
@@ -4778,7 +4778,7 @@ export class Think<
   /**
    * Ask the harness for a new reply over the history as it stands. Only a
    * continuation (`continueLastTurn`) waits while the reply waits on a
-   * client; a new turn with no new message asks the model, as on Think.
+   * client; a new turn with no new message asks the model, as in 0.24.
    */
   #replyAgain(
     operationId: string,
@@ -4831,7 +4831,7 @@ export class Think<
   }
 
   /**
-   * What admitted the turn, as Think names it. Decided here, once per
+   * What admitted the turn, as 0.24 named it. Decided here, once per
    * model call, and kept: `beforeTurn`'s context, `activeTurn`, the turn's
    * events and its trace read the same value.
    */
@@ -4917,12 +4917,12 @@ export class Think<
     _ctx: PrepareStepContext
   ): StepConfig | void | Promise<StepConfig | void> {}
 
-  /** After each step, as in Think. */
+  /** After each step, as in 0.24. */
   onStepEnd(ctx: StepContext): void | Promise<void> {
     return this.onStepFinish(ctx);
   }
 
-  /** @deprecated Prefer `onStepEnd`, as in Think. */
+  /** @deprecated Prefer `onStepEnd`, as in 0.24. */
   onStepFinish(_ctx: StepContext): void | Promise<void> {}
 
   onChunk(_ctx: ChunkContext): void | Promise<void> {}
@@ -4961,10 +4961,10 @@ export class Think<
       : undefined;
   }
 
-  /** The channel the last turn ran on, for a continuation, as on Think. */
+  /** The channel the last turn ran on, for a continuation, as in 0.24. */
   #lastTurnChannel: string | undefined;
   /**
-   * Continue the latest reply, as on Think: on `channel` when one is given,
+   * Continue the latest reply, as in 0.24: on `channel` when one is given,
    * otherwise on the channel the last turn ran on.
    */
   async #continue(
@@ -4976,7 +4976,7 @@ export class Think<
     if (trigger !== "programmatic") this.#turns.set(operationId, { trigger });
     if (channel !== undefined) this.#explicitChannels.set(operationId, channel);
     try {
-      // As on Think: a new assistant message, not an append.
+      // As in 0.24: a new assistant message, not an append.
       return await this.#replyAgain(operationId, true, body);
     } catch (error) {
       this.#explicitChannels.delete(operationId);
@@ -5021,7 +5021,7 @@ export class Think<
 
   /** The turn running now, if any. */
   get activeTurn(): ActiveTurn | undefined {
-    // As on Think: work a turn started belongs to that turn (the chat
+    // As in 0.24: work a turn started belongs to that turn (the chat
     // module's context around its reply), so work it left running doesn't
     // see a later turn that runs when it does.
     const running =
@@ -5031,7 +5031,7 @@ export class Think<
         ? this.#running
         : undefined;
     if (!running) return undefined;
-    // The turn's channel, once it is resolved, as on Think.
+    // The turn's channel, once it is resolved, as in 0.24.
     const channel =
       this.#turnChannel?.operationId === running.requestId
         ? this.#turnChannel.channelId
@@ -5039,12 +5039,12 @@ export class Think<
     return channel === undefined ? running : { ...running, channel };
   }
 
-  /** Durable conversation history, as on Think: the harness's Sessions. */
+  /** Durable conversation history, as in 0.24: the harness's Sessions. */
   get sessions(): Sessions {
     return this.#agentToolDeps().sessions;
   }
 
-  /** The durable chunk log replies stream to, as on Think. */
+  /** The durable chunk log replies stream to, as in 0.24. */
   get streams(): Streams {
     return this.#agentToolDeps().streams;
   }
@@ -5058,7 +5058,7 @@ export class Think<
     | undefined;
 
   /**
-   * Hand out an RPC stub to this agent's Workspace, as on Think.
+   * Hand out an RPC stub to this agent's Workspace, as in 0.24.
    * `getWorkspace(stub)` from `@cloudflare/computer` calls it to reach the
    * Workspace from another Worker or Durable Object. Only a Workspace this
    * agent owns can hand out a stub.
@@ -5089,7 +5089,7 @@ export class Think<
 
   /**
    * Controls how overlapping user submit requests behave while another
-   * chat turn is already active or queued, as on Think.
+   * chat turn is already active or queued, as in 0.24.
    *
    * @default "queue"
    */
@@ -5115,7 +5115,7 @@ export class Think<
     return this.harness.session().messages();
   }
 
-  /** Re-read the transcript and return it, as on Think. */
+  /** Re-read the transcript and return it, as in 0.24. */
   protected async syncMessagesFromStorage(): Promise<UIMessage[]> {
     await this.#sync();
     return this.#transcript.messages.slice();
@@ -5129,14 +5129,14 @@ export class Think<
     options?: SaveMessagesOptions
   ): Promise<SaveMessagesResult> {
     this.#assertNotInsideTurn("programmatic");
-    // As on Think: a turn stopped before it starts builds and stores nothing.
+    // As in 0.24: a turn stopped before it starts builds and stores nothing.
     const cut = await this.#cutOffByStop(options?.signal);
     if (cut) return cutOffBeforeStart(cut);
     await this.#refresh();
     const resolved =
       typeof messages === "function" ? await messages(this.messages) : messages;
     const session = this.harness.session();
-    // As on Think: a message the conversation already holds is left as it
+    // As in 0.24: a message the conversation already holds is left as it
     // is stored (the harness drops it when it places the turn, asking
     // storage, not the window `this.messages` may be), and nothing new to
     // store still runs a new reply over the history as it stands.
@@ -5150,7 +5150,7 @@ export class Think<
       receipt.operationId,
       options?.signal
     );
-    // As on Think: with nothing stored and nothing given there is nothing
+    // As in 0.24: with nothing stored and nothing given there is nothing
     // to send, and the call fails in Think's words, not the harness's.
     if (result.status === "error" && result.error === "not_found") {
       throw new Error(NO_MESSAGES_TO_SEND);
@@ -5163,7 +5163,7 @@ export class Think<
     this.#pausedDescriptors.clear();
     this.#clearing++;
     this.#clears++;
-    // As on Think, a turn started before the clear but not yet submitted is
+    // As in 0.24, a turn started before the clear but not yet submitted is
     // cut off by it: it counts as a stop, so that turn is skipped as cleared.
     this.#stops++;
     this.#lastStop = "cleared";
@@ -5194,10 +5194,10 @@ export class Think<
     body?: Record<string, unknown>,
     options?: SaveMessagesOptions & { trigger?: TurnTrigger; channel?: string }
   ): Promise<SaveMessagesResult> {
-    // As on Think: the turn runs under the trigger the caller names.
+    // As in 0.24: the turn runs under the trigger the caller names.
     const trigger = options?.trigger ?? "programmatic";
     this.#assertNotInsideTurn(trigger);
-    // As on Think: with no assistant message to continue, nothing runs.
+    // As in 0.24: with no assistant message to continue, nothing runs.
     await this.#refresh();
     if (this.#transcript.messages.at(-1)?.role !== "assistant") {
       return {
@@ -5213,7 +5213,7 @@ export class Think<
       receipt.operationId,
       options?.signal
     );
-    // As on Think: while the reply still waits on a client there is nothing
+    // As in 0.24: while the reply still waits on a client there is nothing
     // to continue; the client's answer continues it.
     return result.status === "error" && result.error === "awaiting_client"
       ? { requestId: "", status: "skipped", reason: "awaiting-client" }
@@ -5252,7 +5252,7 @@ export class Think<
     const resolved =
       typeof messages === "function" ? await messages(this.messages) : messages;
     const handle = await this.#rootHandle();
-    // As on Think: an unknown explicit parent fails here; the session would
+    // As in 0.24: an unknown explicit parent fails here; the session would
     // attach the message to the root instead.
     if (
       typeof options?.parentId === "string" &&
@@ -5303,7 +5303,7 @@ export class Think<
 
   /**
    * A stream part to the extensions' `onChunk` and the subclass's, as
-   * Think gives both the same part.
+   * 0.24 gave both the same part.
    */
   #dispatchChunk(part: unknown): void {
     const typed = part as { type?: string; id?: string };
@@ -5314,7 +5314,7 @@ export class Think<
       typed.id !== undefined
         ? { ...typed, toolCallId: typed.id }
         : part;
-    // In order, one after another, as Think awaits each chunk's hooks.
+    // In order, one after another, as 0.24 awaited each chunk's hooks.
     this.#chunkHooks = this.#chunkHooks
       .then(() =>
         this.#extensionHooks.chunk({
@@ -5371,7 +5371,7 @@ export class Think<
   }): void {
     const final = this.#finalAnswer;
     if (!final) return;
-    // As in Think: when another tool has the name, it gets a suffixed one.
+    // As in 0.24: when another tool has the name, it gets a suffixed one.
     let name = THINK_FINAL_ANSWER_TOOL_NAME;
     for (let suffix = 1; tools.has(name); suffix++) {
       name = `${THINK_FINAL_ANSWER_TOOL_NAME}_${suffix}`;
@@ -5400,19 +5400,19 @@ export class Think<
     | { readonly operationId: string; readonly changes: TurnConfig }
     | undefined;
 
-  /** What a sandboxed extension can reach on this agent, as on Think. */
+  /** What a sandboxed extension can reach on this agent, as in 0.24. */
   readonly #hostApi = createThinkHostApi({
     workspace: () => this.workspace,
     context: () => this.context,
     messages: () => this.#transcript.messages,
     // Not a submission: a tool calling this during a turn would wait on
     // its own turn. One appended from `beforeTurn` comes before the reply,
-    // as in Think: the harness attaches the reply to it.
+    // as in 0.24: the harness attaches the reply to it.
     appendMessage: (message) => this.appendMessageToHistory(message)
   });
 
   /**
-   * Run one host operation for a sandboxed extension, as on Think.
+   * Run one host operation for a sandboxed extension, as in 0.24.
    * `HostBridgeLoopback` calls this after it checks the extension's
    * permissions.
    *
@@ -5437,7 +5437,7 @@ export class Think<
   /**
    * Repair a single interrupted tool call: a tool part with no settled
    * result, left behind when a stream was cut off. Returns the part that
-   * takes its place in the transcript, as on Think. A call the
+   * takes its place in the transcript, as in 0.24. A call the
    * conversation moved past (an approval never given, an approved call no
    * turn ran, a client's call never answered) is told to the model in
    * Think's words. For a server tool an interruption cut off, the default
@@ -5480,7 +5480,7 @@ export class Think<
     return message;
   }
 
-  /** Update a stored message, and the message view with it, as on Think. */
+  /** Update a stored message, and the message view with it, as in 0.24. */
   protected async updateMessageInHistory(
     message: UIMessage
   ): Promise<UIMessage> {
@@ -5492,7 +5492,7 @@ export class Think<
   }
 
   /**
-   * The running messenger turn's context, as on Think; outside one, the
+   * The running messenger turn's context, as in 0.24; outside one, the
    * latest message's.
    */
   getMessengerContext(): MessengerContext | undefined {
@@ -5555,7 +5555,7 @@ export class Think<
   }
 
   /**
-   * Run a turn for a messenger event, as on Think: the context is kept on
+   * Run a turn for a messenger event, as in 0.24: the context is kept on
    * the user message, and the turn runs on the messenger's channel.
    */
   async chatWithMessengerContext(
@@ -5585,7 +5585,7 @@ export class Think<
   #messengerContexts = new Map<string, MessengerContext>();
 
   /**
-   * The tools a client answers, as on Think: those the last turn had that
+   * The tools a client answers, as in 0.24: those the last turn had that
    * the server does not run (the client's own, and the app's declared with
    * no `execute`). Read once per isolate, since `hasPendingInteraction()`
    * is polled; stored, so the answer is there after a restart.
@@ -5594,7 +5594,7 @@ export class Think<
   /** Whether a `think_config` row holds the list; read once per isolate. */
   #unexecutedToolsStored: boolean | undefined;
 
-  /** Store which of a turn's tools the server does not run, as Think does. */
+  /** Store which of a turn's tools the server does not run, as 0.24 did. */
   #recordUnexecutedTools(tools: ToolSet): void {
     const names = unexecutedToolNames(tools);
     this.#unexecutedTools = names;
@@ -5611,7 +5611,7 @@ export class Think<
   /**
    * The list, read once per isolate. Before the first turn on this version
    * there is no record, so read `getTools()`, where an app declares a tool
-   * without `execute`, as Think does.
+   * without `execute`, as 0.24 did.
    */
   #unexecutedToolNames(): string[] {
     if (this.#unexecutedTools) return this.#unexecutedTools;
@@ -5690,8 +5690,8 @@ export class Think<
    */
   protected hasPendingInteraction(): boolean {
     const answerable = new Set(this.#unexecutedToolNames());
-    // A reply still streaming: its calls with no result yet, as Think's
-    // accumulator holds them.
+    // A reply still streaming: its calls with no result yet, as 0.24's
+    // accumulator held them.
     for (const calls of this.#liveCalls.values()) {
       for (const call of calls.values()) {
         if (call.approval || answerable.has(call.toolName)) return true;
@@ -5712,7 +5712,7 @@ export class Think<
 
   /**
    * Resolve `true` once no operation is open and nothing waits on a client,
-   * or `false` when `timeout` milliseconds pass first, as on Think.
+   * or `false` when `timeout` milliseconds pass first, as in 0.24.
    */
   protected async waitUntilStable(options?: {
     timeout?: number;
@@ -5779,7 +5779,7 @@ export class Think<
     if (options === null || typeof options !== "object") {
       throw new TypeError("runTurn: options must be an object");
     }
-    // As on Think: the same checks, in the same order, with the same words.
+    // As in 0.24: the same checks, in the same order, with the same words.
     const mode = (options as { mode?: unknown }).mode ?? "wait";
     if (mode !== "wait" && mode !== "submit" && mode !== "stream") {
       throw new TypeError(
@@ -5799,7 +5799,7 @@ export class Think<
     }
     if (mode === "stream") {
       const stream = options as RunTurnStream;
-      // As on Think: static input with no messages streams an empty turn.
+      // As in 0.24: static input with no messages streams an empty turn.
       if (
         typeof stream.input !== "function" &&
         runTurnMessages(stream.input as StaticTurnInput).length === 0
@@ -5815,7 +5815,7 @@ export class Think<
     }
     if (mode === "submit") {
       const submit = options as RunTurnSubmit;
-      // As on Think: a submission's input is fixed when it is accepted.
+      // As in 0.24: a submission's input is fixed when it is accepted.
       if (typeof submit.input === "function") {
         throw new Error(
           'runTurn({ mode: "submit" }) does not support function input until _admitTurn (step 3)'
@@ -5842,7 +5842,7 @@ export class Think<
     if (wait.input === undefined && !wait.continuation) {
       throw new TypeError("runTurn: supply either input or continuation: true");
     }
-    // As on Think: static input with no messages runs no turn.
+    // As in 0.24: static input with no messages runs no turn.
     if (
       wait.input !== undefined &&
       typeof wait.input !== "function" &&
@@ -5851,7 +5851,7 @@ export class Think<
       return { requestId: "", status: "skipped", continuation: false };
     }
     this.#assertNotInsideTurn("programmatic");
-    // As on Think: a continuation is continueLastTurn's turn, through an
+    // As in 0.24: a continuation is continueLastTurn's turn, through an
     // override too; the result carries the reply it wrote.
     if (wait.continuation) {
       const result = await this.continueLastTurn(undefined, {
@@ -5862,7 +5862,7 @@ export class Think<
         ? await this.harness.session().wait(result.requestId)
         : undefined;
       await this.#refresh();
-      // As in Think: the reply only for a turn the override says completed;
+      // As in 0.24: the reply only for a turn the override says completed;
       // the structured output whatever it says.
       const message =
         result.status === "completed" &&
@@ -5900,12 +5900,12 @@ export class Think<
             >
           );
     const operationId = this.#programmaticTurn();
-    // As on Think: a function that adds nothing still runs a new reply.
+    // As in 0.24: a function that adds nothing still runs a new reply.
     const receipt =
       messages.length === 0
         ? await this.#replyAgain(operationId)
         : await session.submit(
-            // As in Think: the channel is stamped on the durable user
+            // As in 0.24: the channel is stamped on the durable user
             // message, so a continuation or a recovered turn resolves it.
             wait.channel ? stampTurnContext(messages, wait.channel) : messages,
             { operationId }
@@ -5961,7 +5961,7 @@ export class Think<
         );
       }
     }
-    // As in Think: the channel is stamped on the user messages, so the
+    // As in 0.24: the channel is stamped on the user messages, so the
     // turn that runs them resolves it.
     const receipt = await this.harness
       .session()
@@ -5970,7 +5970,7 @@ export class Think<
           operationId: options.submissionId
         }),
         submission: true,
-        // An empty key is no key, as on Think.
+        // An empty key is no key, as in 0.24.
         ...(options?.idempotencyKey && {
           idempotencyKey: options.idempotencyKey
         }),
@@ -6087,7 +6087,7 @@ export class Think<
     return deleted;
   }
 
-  /** Called when a submission's status changes, as on Think. */
+  /** Called when a submission's status changes, as in 0.24. */
   protected onSubmissionStatus(
     _submission: ThinkSubmissionInspection
   ): void | Promise<void> {}
@@ -6120,7 +6120,7 @@ export class Think<
         idempotencyKey: inspection.idempotencyKey
       });
     }
-    // The workflow that submitted it is told first, as on Think, and once
+    // The workflow that submitted it is told first, as in 0.24, and once
     // per submission: a repeated terminal report (a reset cut the app's
     // hook below short) must not queue an event the workflow already got.
     if (isTerminalSubmissionStatus(inspection.status)) {
@@ -6189,13 +6189,13 @@ export class Think<
       this.#submissionStatuses.reporting(submissionId) ||
       (open && this.#submissionStatuses.reporting())
     ) {
-      // As on Think: the hook's own submission, or one still open, settles
+      // As in 0.24: the hook's own submission, or one still open, settles
       // only after the hook returns.
       throw new Error(
         "waitForSubmission() cannot be called from onSubmissionStatus: the submission settles only after the hook returns"
       );
     }
-    // As on Think: from inside this agent's running turn, a submission that
+    // As in 0.24: from inside this agent's running turn, a submission that
     // is still open runs only after that turn ends, so the wait could not.
     // Work an earlier turn left running is not inside a turn any more.
     if (
@@ -6246,7 +6246,7 @@ export class Think<
     options?: ChatOptions
   ): Promise<void> {
     this.#assertNotInsideTurn("rpc");
-    // As on Think: tools are the agent's own, not the caller's.
+    // As in 0.24: tools are the agent's own, not the caller's.
     const ignored = (options as { tools?: unknown } | undefined)?.tools;
     if (
       ignored != null &&
@@ -6260,7 +6260,7 @@ export class Think<
     const cut = await this.#cutOffByStop(options?.signal);
     const operationId = crypto.randomUUID();
     if (cut) {
-      // As on Think: the caller hears the request start. One its own signal
+      // As in 0.24: the caller hears the request start. One its own signal
       // stopped hears nothing more; one a reset cut off is told the chat was
       // cleared, since a silent end would read as an answer.
       await callback.onStart({ requestId: operationId });
@@ -6269,7 +6269,7 @@ export class Think<
       }
       return;
     }
-    // As in Think: the channel and the caller's turn metadata are stamped
+    // As in 0.24: the channel and the caller's turn metadata are stamped
     // on the durable user message.
     const given = stampTurnContext(
       typeof userMessage === "function"
@@ -6278,14 +6278,14 @@ export class Think<
       options?.channel,
       options?.metadata
     );
-    // As on Think: a caller that stopped its request while its message was
+    // As in 0.24: a caller that stopped its request while its message was
     // worked out hears the request start and nothing more. Nothing is
     // stored and the model is not asked.
     if (options?.signal?.aborted) {
       await callback.onStart({ requestId: operationId });
       return;
     }
-    // As on Think: a message under an id the transcript already holds is
+    // As in 0.24: a message under an id the transcript already holds is
     // not written again; the stored one stands.
     const held = await this.harness.storedIds(
       this.harness.session().id,
@@ -6294,7 +6294,7 @@ export class Think<
     const messages =
       held.size === 0 ? given : given.filter((m) => !held.has(m.id));
     this.#turns.set(operationId, { trigger: "rpc" });
-    // As on Think: the caller's client tools, and the function that runs
+    // As in 0.24: the caller's client tools, and the function that runs
     // them, are this turn's only. Nothing of them is stored.
     const session = this.harness.session().id;
     if (options?.clientTools?.length) {
@@ -6316,7 +6316,7 @@ export class Think<
     );
     this.#chatClears.set(operationId, false);
     try {
-      // As on Think: no message to add still streams a new reply over the
+      // As in 0.24: no message to add still streams a new reply over the
       // history as it stands.
       const chat =
         messages.length === 0
@@ -6327,7 +6327,7 @@ export class Think<
                 .session()
                 .chat(messages, callbacks, { operationId })
                 .then(() => {});
-      // As on Think, what the caller's `onDone` throws is the caller's to
+      // As in 0.24, what the caller's `onDone` throws is the caller's to
       // hear: `chat()` rejects with it once the reply has ended. (The
       // harness reports a failed callback and goes on.)
       let doneFailed: { error: unknown } | undefined;
@@ -6342,7 +6342,7 @@ export class Think<
           }
         },
         onError: (error) => {
-          // A stopped turn is not an error: as on Think, its caller hears
+          // A stopped turn is not an error: as in 0.24, its caller hears
           // neither `onDone` nor `onError`, and `onChatError` does not run.
           // "aborted" is the harness's reason for a stop, and "withdrawn" for
           // a stop that reached the turn while it waited (see `saveResult`).
@@ -6430,7 +6430,7 @@ export class Think<
 
   /**
    * A stop, with a reason, of the turn of an agent-tool run: the run
-   * reports that reason to its parent, as on Think. Marked at once, so the
+   * reports that reason to its parent, as in 0.24. Marked at once, so the
    * parent reads it before the stop lands.
    */
   #noteAgentToolStop(requestId: string, reason: unknown): void {
@@ -6441,12 +6441,12 @@ export class Think<
   }
 
   /**
-   * Stop one turn by its request id, as Think does. An agent-tool run
+   * Stop one turn by its request id, as 0.24 did. An agent-tool run
    * whose turn it is reports the reason.
    */
   cancelChat(requestId: string, reason?: string): void {
     this.#noteAgentToolStop(requestId, reason);
-    // As on Think: synchronous. The stop is asked for when this returns
+    // As in 0.24: synchronous. The stop is asked for when this returns
     // and is kept alive until it lands; a failure is logged there.
     void this.#stopForCaller(requestId).catch(() => {});
   }
@@ -6496,7 +6496,7 @@ export class Think<
   /**
    * A stop of every turn that is open now. The harness reads the open turns
    * once it is ready, so the turns this shell starts afterwards wait for the
-   * stop first, as Think's synchronous reset cuts them off.
+   * stop first, as 0.24's synchronous reset cut them off.
    */
   #stopping: Promise<unknown> = Promise.resolve();
   /** Counts the stops of every turn, so a turn waiting for one sees the next. */
@@ -6528,7 +6528,7 @@ export class Think<
   /**
    * Wait for the stop in progress, and say what cut a turn off before it
    * started, if anything: its caller's signal, or another stop that came
-   * while it waited (that stop was meant for it too). As on Think, a reset
+   * while it waited (that stop was meant for it too). As in 0.24, a reset
    * skips it as cleared, and `abortAllRequests` stops it.
    */
   async #cutOffByStop(
@@ -6542,7 +6542,7 @@ export class Think<
   }
 
   cancelAllChats(): void {
-    // As on Think: synchronous. The stop is asked for when this returns
+    // As in 0.24: synchronous. The stop is asked for when this returns
     // and is kept alive until it lands.
     const stopping = (async () => {
       // A decision's continuation still queued is stopped with the rest.
@@ -6601,13 +6601,13 @@ export class Think<
   // turns they would have recovered are gone after the move, so each
   // completes without doing anything instead of failing on retry.
   /**
-   * As on Think: how often an interrupted turn is attempted again. `true`
+   * As in 0.24: how often an interrupted turn is attempted again. `true`
    * keeps the default budget.
    */
   chatRecovery: ChatRecoveryConfig = true;
 
   /**
-   * As on Think: decide what an interrupted turn does. Return
+   * As in 0.24: decide what an interrupted turn does. Return
    * `{ continue: false }` to give it up; the default continues it within
    * the `chatRecovery` budget.
    */
@@ -6618,7 +6618,7 @@ export class Think<
   }
 
   /**
-   * As on Think: how long a model stream may send nothing before the turn
+   * As in 0.24: how long a model stream may send nothing before the turn
    * is treated as interrupted. `0`, the default, turns the watchdog off.
    */
   chatStreamStallTimeoutMs = 0;
@@ -6638,7 +6638,7 @@ export class Think<
     // budget honours its fields.
     const onExhausted = config === true ? undefined : config.onExhausted;
     // The definition announces a give-up (see the host's `emit`), then
-    // the app is told, as on Think. The definition names a turn by its
+    // the app is told, as in 0.24. The definition names a turn by its
     // run; an app knows it by its request (the operation) id.
     const exhausted = (ctx: ChatRecoveryExhaustedContext) =>
       onExhausted?.(withOperationIds(ctx));
@@ -6677,7 +6677,7 @@ export class Think<
   readonly #childProgress = new AgentToolStreamProgressThrottle();
 
   /**
-   * As on Think (N9): forwarding a sub-agent's chunks is progress for the
+   * As in 0.24 (N9): forwarding a sub-agent's chunks is progress for the
    * turn that waits on it. The child's output goes to the tabs, not into
    * this turn's stream, so the turn is credited on its run (the credit the
    * chat turn's recovery budget reads), at most once per throttle window.
@@ -6730,7 +6730,7 @@ export class Think<
     >;
   }): Promise<"continue" | "abandon" | ChatRecoveryOptions> {
     // The recovery incidents a release kept: the ones inactive past their
-    // TTL go when a recovery runs, as Think swept them. Nothing writes new
+    // TTL go when a recovery runs, as 0.24 swept them. Nothing writes new
     // ones here. Best-effort: a failed sweep must not fail the recovery.
     try {
       await sweepStaleChatRecoveryIncidents(this.ctx.storage, Date.now());
@@ -6740,7 +6740,7 @@ export class Think<
         error
       );
     }
-    // As on Think: a submission cut off by a reset whose turn started
+    // As in 0.24: a submission cut off by a reset whose turn started
     // longer ago than the stale window is not recovered. It ends `error`.
     // An attempt that already asked the model in this isolate is a live
     // retry (a stalled stream), which the window does not judge.
@@ -6779,7 +6779,7 @@ export class Think<
       recoveryKind: parts.length > 0 ? "continue" : "retry",
       streamId: context.operationId,
       requestId: context.operationId,
-      // What the interrupted turn was asked with, as Think keeps it.
+      // What the interrupted turn was asked with, as 0.24 kept it.
       ...(context.body !== undefined && { lastBody: context.body }),
       ...(context.clientTools !== undefined &&
         context.clientTools.length > 0 && {
@@ -6791,7 +6791,7 @@ export class Think<
       partialParts: parts,
       recoveryData: context.recoveryData ?? null,
       messages: [...this.messages],
-      // When the turn started, as Think gives it (not its time in the
+      // When the turn started, as 0.24 gave it (not its time in the
       // queue), so an app can refuse stale work.
       createdAt: await this.#turnStartedAt(context.operationId)
     });
@@ -6815,7 +6815,7 @@ export class Think<
       }
     }
     // The app's answer goes to the turn definition as given: it drops the
-    // partial for `persist: false`, as Think's recovery does.
+    // partial for `persist: false`, as 0.24's recovery did.
     if (decision?.continue !== false && decision?.persist !== false) {
       return "continue";
     }
@@ -6848,7 +6848,7 @@ export class Think<
 
   /**
    * Post a piece of a recovered messenger reply, for a thread's sub-agent,
-   * as Think does: only the agent that owns the messenger posts it.
+   * as 0.24 did: only the agent that owns the messenger posts it.
    *
    * @internal
    */
@@ -6874,7 +6874,7 @@ export class Think<
 
   /**
    * TEMPORARY: remove in the next minor. Release the reply held for a
-   * think@0.24.0 recovery incident, as Think does.
+   * think@0.24.0 recovery incident, as 0.24 did.
    * @internal
    */
   async _releaseMessengerRecovery(
@@ -6890,7 +6890,7 @@ export class Think<
 
   async #beforeTurn(turn: ThinkTurnContext): Promise<ThinkTurnConfig | void> {
     // The turn's channel, from the stamp on its latest user message, as
-    // Think resolves it for a new, continued or recovered turn.
+    // 0.24 resolved it for a new, continued or recovered turn.
     if (this.#turnChannel?.operationId !== turn.operationId) {
       await this.#restoreNewReply(turn);
       // A context reminder the harness adds as a message of its own is not
@@ -6902,7 +6902,7 @@ export class Think<
       const explicit = this.#explicitChannels.get(turn.operationId);
       this.#explicitChannels.delete(turn.operationId);
       const user = [...history].reverse().find((m) => m.role === "user");
-      // As in Think: a browser's request runs on `web`; a continuation on
+      // As in 0.24: a browser's request runs on `web`; a continuation on
       // the channel the last turn ran on; anything else on its stamp. A
       // messenger's message is stamped once its turn starts.
       let channel =
@@ -6911,7 +6911,7 @@ export class Think<
           ? "web"
           : ((this.#isContinuation(turn) ? this.#lastTurnChannel : undefined) ??
             channelFromMessages(history)));
-      // A browser's new user message is stamped `web` here, as Think stamps
+      // A browser's new user message is stamped `web` here, as 0.24 stamped
       // it at intake: the client's own write cannot carry the key, and the
       // harness writes the message when its turn starts.
       // (Stamped when it was placed; one placed before that existed, a
@@ -6923,7 +6923,7 @@ export class Think<
         channel === undefined && user
           ? this.#messengers?.channelOf(user.id)
           : undefined;
-      // As in Think, the turn's messenger context: kept on its user
+      // As in 0.24, the turn's messenger context: kept on its user
       // message, or the webhook's, stamped with the channel.
       const webhook = user ? this.#messengers?.contextOf(user.id) : undefined;
       // A message's own context is trusted only on a messenger's channel,
@@ -6961,10 +6961,10 @@ export class Think<
     const channel = this.#turnChannel.context
       ? this.#turnChannel.definition
       : undefined;
-    // Every tool on offer, as Think's `beforeTurn` sees them, narrowed by
+    // Every tool on offer, as 0.24's `beforeTurn` saw them, narrowed by
     // the channel's policy.
     const tools = channel?.tools ? channel.tools(turn.toolSet) : turn.toolSet;
-    // Resolved only when read, as in Think: a `beforeTurn` that sets its
+    // Resolved only when read, as in 0.24: a `beforeTurn` that sets its
     // own model never needs the default's binding.
     // The step before this call ran its tools: it ends now, before this
     // call's hooks, as an AI SDK step ends before the next `prepareStep`.
@@ -6976,7 +6976,7 @@ export class Think<
       await this.#endStep(turn.operationId, reply);
     }
     const chosen = await this.getModel();
-    // Resolved once per turn (and only when read), as in Think: a
+    // Resolved once per turn (and only when read), as in 0.24: a
     // `getGateway` that reads the turn's state picks one gateway for all
     // of the turn's model calls.
     const kept =
@@ -7001,7 +7001,7 @@ export class Think<
     // The first call of an operation says whether it continues a reply.
     if (!this.#continued.has(turn.operationId)) {
       // A turn that placed a question re-windows a view grown past its
-      // budget here, where Think does (after it stores the question), so
+      // budget here, where 0.24 did (after it stores the question), so
       // a warm object holds what Think's holds. Best-effort: a read that
       // fails leaves the view as it is.
       if (!continuation) {
@@ -7014,10 +7014,10 @@ export class Think<
       this.#clearsAtStart.set(turn.operationId, this.#clears);
       this.#turnStarted(turn.operationId, identity.trigger, continuation);
     }
-    // As in Think: the capability block for the turn's tools follows the
+    // As in 0.24: the capability block for the turn's tools follows the
     // prompt, unless a `beforeTurn` gives its own.
     const prompt = turn.system ?? this.getSystemPrompt();
-    // As in Think: the channel's instructions come before the prompt.
+    // As in 0.24: the channel's instructions come before the prompt.
     const instructions =
       channel?.instructions && this.#turnChannel.context
         ? typeof channel.instructions === "function"
@@ -7035,8 +7035,8 @@ export class Think<
         return resolveDefault();
       },
       continuation,
-      // The tab's request body, as on Think.
-      // A request with no custom fields runs with no body, as on Think
+      // The tab's request body, as in 0.24.
+      // A request with no custom fields runs with no body, as in 0.24
       // (the empty body is what cleared the chat's earlier one).
       ...(turn.body !== undefined &&
         Object.keys(turn.body).length > 0 && { body: turn.body }),
@@ -7047,7 +7047,7 @@ export class Think<
         messenger: this.#messengerContexts.get(turn.operationId)
       })
     };
-    // As in Think, `beforeTurn` runs once per turn; the harness asks
+    // As in 0.24, `beforeTurn` runs once per turn; the harness asks
     // before every model call, and later calls reuse what it returned.
     const first = this.#ownTurn?.operationId !== turn.operationId;
     const own = first
@@ -7067,10 +7067,10 @@ export class Think<
         ...(leafId !== undefined && { leafId })
       };
     }
-    // As on Think: a turn may set its own stall timeout. The harness asks
+    // As in 0.24: a turn may set its own stall timeout. The harness asks
     // before every model call and reads `recovery` right after.
     this.#turnStallTimeoutMs = own?.chatStreamStallTimeoutMs;
-    // The sandboxed extensions see the subclass's config, as in Think,
+    // The sandboxed extensions see the subclass's config, as in 0.24,
     // once per operation: Think prepares a turn once for its whole tool
     // loop, and the harness asks before every model call.
     const folded =
@@ -7093,7 +7093,7 @@ export class Think<
     }
     // A channel's `maxTurns` is a default a `beforeTurn` may override.
     this.#turnMaxSteps = config.maxSteps ?? channel?.maxTurns;
-    // The model stays lazy, as in Think: spreading `context` would read
+    // The model stays lazy, as in 0.24: spreading `context` would read
     // its `model` getter and resolve the default.
     const turnModel = config.model;
     let grantModel: LanguageModel | undefined;
@@ -7114,7 +7114,7 @@ export class Think<
           },
           continuation: context.continuation,
           requestId: context.requestId,
-          // As in Think: the grant sees what started the turn, and its
+          // As in 0.24: the grant sees what started the turn, and its
           // signal, so it can stop its own I/O when the turn stops.
           trigger: context.trigger,
           abortSignal: context.abortSignal
@@ -7124,9 +7124,9 @@ export class Think<
       this.#ownTurn.stopWhen = config.stopWhen;
     }
     // Then `beforeStep`, before each model call, as the AI SDK's
-    // `prepareStep` runs in Think. Its fields win for this call.
+    // `prepareStep` ran in 0.24. Its fields win for this call.
     // A `beforeTurn` that rewrote the messages rewrote them for the whole
-    // turn, as Think's base prompt: a later call sends them with what this
+    // turn, as 0.24's base prompt: a later call sends them with what this
     // turn's reply added since.
     if (first && config.messages && this.#ownTurn) {
       this.#ownTurn.messages = config.messages;
@@ -7201,7 +7201,7 @@ export class Think<
                 })
               )
             ];
-    // As on Think, whose stream has started when `prepareStep` runs: the
+    // As in 0.24, whose stream has started when `prepareStep` runs: the
     // reply begins here, and a tab that comes back is offered it.
     const startWriter = config.messageMetadata ?? this.messageMetadata;
     const startContinuation = first
@@ -7241,7 +7241,7 @@ export class Think<
       );
     const model = step.model ?? config.model;
     // Without an override, the turn's one resolution of the default.
-    // As in Think, the model the grant was given is the one the call uses,
+    // As in 0.24, the model the grant was given is the one the call uses,
     // unless a step changed it: a string override is resolved once.
     const sent =
       model === undefined
@@ -7258,18 +7258,18 @@ export class Think<
       ? (selected ?? Object.keys(tools)).filter((name) => name in tools)
       : selected;
     // A workflow turn that asked for structured output ends by calling the
-    // final-answer tool, as in Think: the prompt says so, and a tool call
+    // final-answer tool, as in 0.24: the prompt says so, and a tool call
     // is required.
     const final =
       this.#finalAnswer?.operationId === turn.operationId
         ? this.#finalAnswer
         : undefined;
-    // As in Think: with tools of its own the turn must call one each step,
+    // As in 0.24: with tools of its own the turn must call one each step,
     // else the final-answer tool; and on its last permitted step, that one.
     const lastStep =
       final !== undefined &&
       step.toolChoice === undefined &&
-      // The turn's own limit: its override, else its channel's, as Think.
+      // The turn's own limit: its override, else its channel's, as 0.24.
       turn.step >= (this.#turnMaxSteps ?? this.maxSteps) - 1;
     const pinned = final && { type: "tool" as const, toolName: final.name };
     const toolChoice = lastStep
@@ -7288,7 +7288,7 @@ export class Think<
         : final && chosenTools
           ? [...chosenTools, final.name]
           : chosenTools;
-    // As in Think: a step's provider options are merged onto the turn's.
+    // As in 0.24: a step's provider options are merged onto the turn's.
     const providerOptions = mergedOptions(
       config.providerOptions,
       step.providerOptions
@@ -7305,24 +7305,24 @@ export class Think<
       stopSequences: config.stopSequences,
       seed: config.seed,
       maxRetries: config.maxRetries,
-      // As in Think, where one `streamText` call ran the whole turn: the
+      // As in 0.24, where one `streamText` call ran the whole turn: the
       // turn's total is what is left of it at this model call.
       timeout: remainingTurnTimeout(
         config.timeout,
         Date.now() - (this.#ownTurn?.startedAt ?? Date.now())
       ),
       headers: config.headers,
-      // As in Think: the turn's telemetry, under either spelling. The
+      // As in 0.24: the turn's telemetry, under either spelling. The
       // harness adds the agent, the conversation and the turn to it.
       experimental_telemetry: config.telemetry ?? config.experimental_telemetry,
       experimental_transform: config.experimental_transform,
       experimental_repairToolCall: config.repairToolCall
     });
-    // As in Think: recorded once the turn is prepared, so a continuation
+    // As in 0.24: recorded once the turn is prepared, so a continuation
     // never extends a turn whose preparation threw.
     if (first) this.#lastTurnChannel = this.#turnChannel.channelId;
     const writer = config.messageMetadata ?? this.messageMetadata;
-    // Whether the turn continues a reply, as Think tells the writer: the
+    // Whether the turn continues a reply, as 0.24 told the writer: the
     // turn's own value, from its first call, not each call's.
     if (first && this.#ownTurn) {
       this.#ownTurn.continuation = turn.continuation;
@@ -7367,16 +7367,16 @@ export class Think<
       }),
       // The rest of Think's call settings, as `streamText` takes them.
       ...(Object.keys(callSettings).length > 0 && { callSettings }),
-      // As in Think: a workflow turn's answer is its final-answer tool's
+      // As in 0.24: a workflow turn's answer is its final-answer tool's
       // input, which takes the place of the AI SDK's structured output.
       ...(config.output !== undefined &&
         final === undefined && { output: config.output }),
       sendReasoning: config.sendReasoning ?? this.sendReasoning,
-      // As in Think: the turn's writer, else the agent's, told whether the
+      // As in 0.24: the turn's writer, else the agent's, told whether the
       // turn continues a reply.
       ...(writer && {
         messageMetadata: ({ part }: { readonly part: unknown }) => {
-          // As Think's one stream for the whole turn: the writer hears the
+          // As 0.24's one stream for the whole turn: the writer hears the
           // turn's start once, on its first call, and its finish once, on
           // the call that ends it (not a tool round's).
           const kind = (part as { type?: string }).type;
@@ -7454,7 +7454,7 @@ export class Think<
     readonly messages?: readonly ModelMessage[];
     readonly signal?: AbortSignal;
   }): Promise<ThinkToolCallDecision | void> {
-    // `afterToolCall` sees the input the model gave, as in Think, even when
+    // `afterToolCall` sees the input the model gave, as in 0.24, even when
     // the call runs with one `beforeToolCall` substituted.
     const kept = {
       operationId: call.operationId,
@@ -7469,7 +7469,7 @@ export class Think<
         toolName: call.toolName,
         toolCallId: call.toolCallId,
         input: call.input,
-        // As the AI SDK's tool-call event in Think: the step the call was
+        // As the AI SDK's tool-call event in 0.24: the step the call was
         // made in, the messages its `execute` gets, the turn's stop.
         stepNumber: call.step,
         messages: call.messages ?? [],
@@ -7478,7 +7478,7 @@ export class Think<
       } as unknown as ToolCallContext);
     } catch (error) {
       // As a throwing `execute`: the call settles as a tool error, with
-      // the error as the AI SDK words it in Think.
+      // the error as the AI SDK words it in 0.24.
       return { action: "block", reason: String(error) };
     }
     // The call's time starts once it is decided.
@@ -7486,7 +7486,7 @@ export class Think<
     if (!decision) return;
     switch (decision.action) {
       case "block":
-        // As in Think, a blocked call answers the model with the reason.
+        // As in 0.24, a blocked call answers the model with the reason.
         return {
           action: "substitute",
           output:
@@ -7504,7 +7504,7 @@ export class Think<
   }
 
   /**
-   * As in Think: with `contextOverflow.reactive`, an overflowing call
+   * As in 0.24: with `contextOverflow.reactive`, an overflowing call
    * compacts the session and the turn runs again, `beforeTurn` included.
    * Without it, or when compaction can't shorten the history, the
    * overflow ends the turn.
@@ -7514,11 +7514,11 @@ export class Think<
     signal: AbortSignal
   ): Promise<boolean> {
     // A stopped turn is not compacted, nor run again; nor one whose retry
-    // budget is zero, as Think counts it.
+    // budget is zero, as 0.24 counted it.
     const config = this.contextOverflow;
     if (!config?.reactive || signal.aborted) return false;
     if ((config.maxRetries ?? 1) <= 0) return false;
-    // The branch the turn answers, as Think compacts it (a regenerate
+    // The branch the turn answers, as 0.24 compacted it (a regenerate
     // answers an earlier message than the active leaf).
     const leafId =
       this.#ownTurn?.operationId === operationId
@@ -7647,11 +7647,11 @@ export class Think<
   }
 
   /**
-   * As in Think, a turn's `stopWhen` beside its `maxSteps`: once a step
+   * As in 0.24, a turn's `stopWhen` beside its `maxSteps`: once a step
    * meets a condition, the turn ends after that step's tools ran.
    */
   /**
-   * As in Think, a turn's `stopWhen` beside its `maxSteps`, checked when a
+   * As in 0.24, a turn's `stopWhen` beside its `maxSteps`, checked when a
    * step is settled: at once for a step without tool calls, else once its
    * server tools have returned (the AI SDK checks after the step's tools).
    * The steps are given with their usage and finish reason. Once met, the
@@ -7771,7 +7771,7 @@ export class Think<
   }
 
   #classify(error: unknown, operationId?: string): ThinkErrorClass {
-    // As in Think: the app's classifier wins, hearing the turn it
+    // As in 0.24: the app's classifier wins, hearing the turn it
     // classifies for; without a verdict from it, what the provider's
     // error says.
     let classification: ChatErrorClassification | void = undefined;
@@ -7801,13 +7801,13 @@ export class Think<
       else this.#overflowed.delete(operationId);
     }
     if (overflow) return "context-overflow";
-    // As on Think: a transient or rate-limited error is tried again within
+    // As in 0.24: a transient or rate-limited error is tried again within
     // chatRecovery's budget. An app's own classification wins; without one,
     // a platform transient (a lost connection) is tried again too.
     // The app's verdict or, without one, the provider's: a 429 or a 503 is
     // tried again too.
     // Without the app's verdict, a turn whose `beforeTurn` asked for no
-    // retries ends on the provider's error, as on Think.
+    // retries ends on the provider's error, as in 0.24.
     const single =
       !appSaid && operationId !== undefined && this.#singleTry.has(operationId);
     if (
@@ -7823,7 +7823,7 @@ export class Think<
 
   /**
    * Operations a context overflow ended, until their caller is told, so
-   * it hears the error as an overflow, as on Think. One entry per running
+   * it hears the error as an overflow, as in 0.24. One entry per running
    * operation at most, deleted when reported or at the turn's end.
    */
   readonly #overflowed = new Set<string>();
@@ -7838,7 +7838,7 @@ export class Think<
 
   /**
    * The app's `onChatError` for a failed turn, once, whichever path the
-   * turn came by, with the request and where it failed, as Think hands
+   * turn came by, with the request and where it failed, as 0.24 handed
    * it. The error is the object the model's call threw when the turn
    * ended with it in this isolate; after a restart only its text is left.
    * Returns what the hook returned, as text: the caller's callback and the
@@ -7876,7 +7876,7 @@ export class Think<
 
   /**
    * Run one media-eviction pass queued on the Agent queue, by a sub-agent
-   * facet, as on Think.
+   * facet, as in 0.24.
    * @internal Queue callback.
    */
   async _cfEvictAgedMedia(): Promise<void> {
@@ -7888,7 +7888,7 @@ export class Think<
   }
 
   /**
-   * Bring the view up to date at a boundary, as Think does: the session's
+   * Bring the view up to date at a boundary, as 0.24 did: the session's
    * change feed patches it after every write, so storage is read again
    * only when the view cannot answer (not hydrated, marked stale, or a
    * window that has grown past its allowance).
@@ -7909,7 +7909,7 @@ export class Think<
         observed: () =>
           this.#agentToolTailWaits.size > 0 ||
           this.broadcast !== Think.prototype.broadcast,
-        // Through `broadcast`, as on Think, so an app's override is handed
+        // Through `broadcast`, as in 0.24, so an app's override is handed
         // every frame a turn sends.
         broadcast: (text: string, without: string[]) => {
           if (this.#agentToolFrame(text) === "suppress") return;
@@ -7917,7 +7917,7 @@ export class Think<
         }
       },
       emit: (type: string, payload: Record<string, unknown>) => {
-        // As on Think (#1620): a scheduled recovery reads as recovering
+        // As in 0.24 (#1620): a scheduled recovery reads as recovering
         // until the incident ends, for the tabs now and one that connects.
         if (type === "chat:recovery:scheduled") {
           const requestId = String(payload.requestId);
@@ -7947,7 +7947,7 @@ export class Think<
         }
         // A reply that failed as it streamed is reported once, by the
         // turn's end below (a message error, then the failed request, as
-        // on Think): the definition's own report of it is not repeated.
+        // in 0.24): the definition's own report of it is not repeated.
         if (type === "chat:request:failed" && payload.stage === "stream") {
           return;
         }
@@ -7957,7 +7957,7 @@ export class Think<
             payload as unknown as ChatRecoveryExhaustedContext
           ) as unknown as Record<string, unknown>;
         }
-        // As on Think: a request that could not be read is the app's
+        // As in 0.24: a request that could not be read is the app's
         // `onChatError` to hear, and the event carries what it returned.
         // (The tab's end frame is the dispatch's, with the parser's text.)
         if (type === "chat:request:failed" && payload.stage === "parse") {
@@ -7982,7 +7982,7 @@ export class Think<
   #installProtocol(): void {
     const onConnect = this.onConnect.bind(this);
     this.onConnect = async (connection: Connection, ctx: ConnectionContext) => {
-      // A sub-agent's tab is the sub-agent's to answer, as in Think. Asked
+      // A sub-agent's tab is the sub-agent's to answer, as in 0.24. Asked
       // of the request: the connection is not marked as the child's yet.
       if (this._cf_requestTargetsSubAgent(ctx.request)) {
         return onConnect(connection, ctx);
@@ -8010,7 +8010,7 @@ export class Think<
       if (this._cf_connectionTargetsSubAgent(connection)) {
         return onMessage(connection, message);
       }
-      // As in Think: a browser's chat request runs on the `web` channel.
+      // As in 0.24: a browser's chat request runs on the `web` channel.
       const asked = chatRequestOf(message);
       const request = asked?.id;
       if (asked) {
@@ -8028,7 +8028,7 @@ export class Think<
         const status = await this.harness.session().inspect(stopped);
         // A turn waiting out a retry's backoff is not running: the
         // dispatch ends it, keeps what it streamed and reports its
-        // recovery as stopped by the user, as on Think.
+        // recovery as stopped by the user, as in 0.24.
         const waiting = this.tasks.peek(stopped);
         const backingOff =
           waiting?.status === "pending" && waiting.waitReason === "retry";
@@ -8109,7 +8109,7 @@ export class Think<
 
   /**
    * The message put back into the chat when a `detached: { notify: true }`
-   * run ends, as Think words it. Override it (an empty string sends none).
+   * run ends, as 0.24 worded it. Override it (an empty string sends none).
    */
   protected formatDetachedCompletion(
     run: AgentToolRunInfo,
@@ -8136,7 +8136,7 @@ export class Think<
 
   /**
    * The message put into the chat when a `detached: { onMilestones }`
-   * milestone is reached, as Think words it. Override it (an empty string
+   * milestone is reached, as 0.24 worded it. Override it (an empty string
    * sends none).
    */
   protected formatDetachedMilestone(
@@ -8153,7 +8153,7 @@ export class Think<
 
   /**
    * `detached: { notify: true }`: the run's end becomes a submitted turn,
-   * once per run and status, as on Think.
+   * once per run and status, as in 0.24.
    */
   async _cfDetachedNotifyFinish(
     run: AgentToolRunInfo,
@@ -8182,7 +8182,7 @@ export class Think<
   }
 
   /**
-   * A milestone of a detached run, as on Think: `"narrate"` adds an
+   * A milestone of a detached run, as in 0.24: `"narrate"` adds an
    * assistant line (no model call, once per run and name); `"react"`
    * submits a user turn (once per run and name).
    */
@@ -8224,7 +8224,7 @@ export class Think<
 
   /**
    * A detached run's delivery that could land mid-turn (`serialize`) waits
-   * for the turn running now to end, as Think runs it between turns; an
+   * for the turn running now to end, as 0.24 ran it between turns; an
    * explicit cancel may come from inside a turn, so it runs at once.
    */
   protected override async _runDetachedDelivery(
@@ -8347,7 +8347,7 @@ export class Think<
   /**
    * A frame a turn sends: it wakes the parents waiting on its turn, and a
    * chunk of a run started with `eventDelivery: "terminal"` is not sent to
-   * this agent's own tabs, as on Think.
+   * this agent's own tabs, as in 0.24.
    */
   #agentToolFrame(text: string): "send" | "suppress" {
     if (
@@ -8389,7 +8389,7 @@ export class Think<
   readonly #agentToolTerminalOnly = new Map<string, boolean>();
 
   /**
-   * `reportProgress`: frames coalesced as on Think, kept on the run's
+   * `reportProgress`: frames coalesced as in 0.24, kept on the run's
    * metadata and put on its live reply, so a parent following it and this
    * agent's tabs see them as they come.
    */
@@ -8499,7 +8499,7 @@ export class Think<
 
   async cancelAgentToolRun(runId: string, reason?: unknown): Promise<void> {
     const id = agentToolTurnId(runId);
-    // A stop with no reason is recorded with none, as on Think.
+    // A stop with no reason is recorded with none, as in 0.24.
     const text = abortText(reason) ?? "";
     const status = this.tasks.peek(id)?.status;
     // Marked at once, so a parent reads it aborted before the stop lands.
@@ -8508,7 +8508,7 @@ export class Think<
     }
     // The harness keeps what a started turn streamed, and withdraws one
     // that waits. The run records the caller's reason, and none when the
-    // caller gave none. The cancel returns once it is asked, as on Think:
+    // caller gave none. The cancel returns once it is asked, as in 0.24:
     // the run already reads aborted, and a turn held in a hook that does
     // not watch its signal (an app's `onChatRecovery`) ends when it returns.
     const stopping = this.harness
@@ -8571,7 +8571,7 @@ export class Think<
       output?: unknown;
       summary?: string;
     } & AgentToolRunInspection;
-    // A turn reset skips the run, as on Think: an error, not a cancel.
+    // A turn reset skips the run, as in 0.24: an error, not a cancel.
     if (unanswered.abortReason === SKIPPED_BY_RESET) {
       return {
         ...base,
@@ -9043,7 +9043,7 @@ function changesOf(own: TurnConfig, folded: TurnConfig): TurnConfig {
   return changes as TurnConfig;
 }
 
-// The approval methods are client-callable, as on Think.
+// The approval methods are client-callable, as in 0.24.
 for (const method of [
   Think.prototype.pendingExecutions,
   Think.prototype.pendingApprovals,
