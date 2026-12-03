@@ -8962,6 +8962,94 @@ export class ThinkAgentToolParent extends Agent {
     };
   }
 
+  /**
+   * A child that reset while this parent followed its tail, and stored the
+   * first chunk of its recovered attempt BEFORE the parent asked again: the
+   * tail that broke had delivered chunks 0..2 (events 1..3), the child's
+   * store then holds 0, 1, 2 and 14, and the new tail (after 14) brings 15
+   * and 16. The events this parent broadcasts for the run from there.
+   */
+  async reattachAfterChunkStoredDuringBreakForTest(): Promise<{
+    status?: string;
+    events: Array<{ sequence: number; body?: string }>;
+    tailedAfter: number[];
+  }> {
+    const runId = crypto.randomUUID();
+    const chunk = (sequence: number): AgentToolStoredChunk =>
+      ({ runId, sequence, body: `chunk-${sequence}` }) as AgentToolStoredChunk;
+    const tailedAfter: number[] = [];
+    const adapter = {
+      startAgentToolRun: async (): Promise<AgentToolRunInspection> => {
+        throw new Error("scripted adapter should never start");
+      },
+      cancelAgentToolRun: async (): Promise<void> => {},
+      getAgentToolChunks: async (): Promise<AgentToolStoredChunk[]> =>
+        [0, 1, 2, 14].map(chunk),
+      inspectAgentToolRun:
+        async (): Promise<AgentToolRunInspection | null> => ({
+          runId,
+          status: "completed",
+          startedAt: 0,
+          completedAt: Date.now(),
+          output: "ok",
+          summary: "done"
+        }),
+      tailAgentToolRun: async (
+        _runId: string,
+        options?: { afterSequence?: number }
+      ): Promise<ReadableStream<AgentToolStoredChunk>> => {
+        tailedAfter.push(options?.afterSequence ?? -1);
+        return new ReadableStream<AgentToolStoredChunk>({
+          start(controller) {
+            controller.enqueue(chunk(15));
+            controller.enqueue(chunk(16));
+            controller.close();
+          }
+        });
+      }
+    };
+    this.events = [];
+    const reattach = await (
+      agentToolsOf(this) as {
+        _reattachAgentToolRunToTerminal(
+          adapter: unknown,
+          row: {
+            run_id: string;
+            agent_type: string;
+            parent_tool_call_id: string | null;
+          },
+          sequence: number,
+          noProgressTimeoutMs?: number,
+          maxWindowMs?: number,
+          delivered?: number
+        ): Promise<{ result?: { status?: string } }>;
+      }
+    )._reattachAgentToolRunToTerminal(
+      adapter,
+      {
+        run_id: runId,
+        agent_type: "ScriptedAdapter",
+        parent_tool_call_id: null
+      },
+      // The broken tail sent `started` (0) and three chunks (1..3): the
+      // child's 0, 1 and 2.
+      4,
+      5_000,
+      10_000,
+      2
+    );
+    return {
+      status: reattach.result?.status,
+      events: this.events
+        .filter((message) => message.event.kind === "chunk")
+        .map((message) => ({
+          sequence: message.sequence,
+          body: (message.event as { body?: string }).body
+        })),
+      tailedAfter
+    };
+  }
+
   async scheduleStuckThinkChildRecoveryForTest(
     runId = crypto.randomUUID()
   ): Promise<{
