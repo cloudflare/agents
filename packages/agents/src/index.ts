@@ -954,7 +954,7 @@ export class Agent<
     ]) {
       step(storage);
     }
-    await this.tasks.armWakes();
+    // PROBE r1 (not for merge): no wakes armed after the late steps.
   }
 
   /**
