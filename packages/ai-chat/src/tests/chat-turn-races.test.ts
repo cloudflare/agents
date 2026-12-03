@@ -473,6 +473,32 @@ describe("chat turn races", () => {
     ws.close(1000);
   });
 
+  it("does not try again a provider's rate limit thrown out of onChatMessage: the host cannot know what the app's call did first", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(
+      `/agents/recovery-throwing-agent/${room}`
+    );
+    const seen = record(ws);
+    const agent = await getAgentByName(env.RecoveryThrowingAgent, room);
+    await agent.setRateLimited(true);
+
+    sendChatRequest(ws, "req-1", [user1]);
+    await waitUntil(() => responses(seen, "req-1").some((m) => m.done));
+    await agent.waitForIdleForTest();
+
+    // The turn ends with the error, as it did in 0.12: the app's reply was
+    // asked for once, and nothing is scheduled to ask again.
+    expect(responses(seen, "req-1")).toEqual([
+      expect.objectContaining({
+        done: true,
+        error: true,
+        body: "Too Many Requests"
+      })
+    ]);
+    expect(await agent.callCount()).toBe(1);
+    ws.close(1000);
+  });
+
   it("a stopped reply's running server tool is stored as failed, and the chat does not wait on it", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);

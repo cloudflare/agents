@@ -210,10 +210,19 @@ export class TurnHost {
   }
 
   /** How the chat module asks this agent for a reply and tells it the end. */
+  /**
+   * What `onChatMessage` last threw (an Error, or any value), as opposed to
+   * what its reply's stream failed with: the chat module classifies it right
+   * after the throw.
+   */
+  #thrownByApp: { error: unknown } | undefined;
+
   host(): ChatHost {
     const agent = this.agent;
     return {
       respond: async (call) => {
+        // What an earlier call threw is not this call's.
+        this.#thrownByApp = undefined;
         // Apps read the transcript the call is for from `this.agent.messages`.
         const before = this.agent.messages;
         this.agent.messages = [...call.transcript] as UIMessage[];
@@ -318,6 +327,7 @@ export class TurnHost {
               this.#onErrorReplaced.set(call.requestId, replaced);
             }
           }
+          this.#thrownByApp = { error };
           throw error;
         } finally {
           if (asked !== transcript) {
@@ -417,9 +427,14 @@ export class TurnHost {
         // What the provider's error says: a rate limit or a transient
         // failure goes into bounded chat recovery, like a dropped stream
         // (#1964). An in-band error is the provider's answer.
+        // A provider's error thrown out of `onChatMessage` is not tried
+        // again: the host cannot know what the app's call did before it
+        // threw (a tool may have run), so the turn ends with the error, as
+        // in 0.12. One that fails the reply's stream is.
         classifyError: (error, inBand) =>
           (!inBand && isRecoverableStreamReadError(error)) ||
-          isTransientProviderError(error)
+          (isTransientProviderError(error) &&
+            !(this.#thrownByApp && this.#thrownByApp.error === error))
             ? "transient"
             : "terminal"
       },

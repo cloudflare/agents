@@ -211,6 +211,15 @@ export class Session {
     return this.#core.getMessage(this.sessionId, id);
   }
 
+  /**
+   * @internal The id of the message {@link getLatestLeaf} returns, without
+   * reading the message: for a caller that only compares it.
+   */
+  async internal_latestLeafId(): Promise<string | null> {
+    await this.#ready();
+    return this.#core.visibleLeafId(this.sessionId);
+  }
+
   async getLatestLeaf(): Promise<SessionMessage | null> {
     await this.#ready();
     return this.#core.getLatestLeaf(this.sessionId);
@@ -332,7 +341,8 @@ export class Session {
             this.sessionId,
             prepared.message,
             options.parentId,
-            prepared.tokenEstimate
+            prepared.tokenEstimate,
+            true
           );
           return {
             result,

@@ -193,6 +193,9 @@ const STRUCK_GENERATION = "struck";
 
 const UTF8 = new TextEncoder();
 
+/** The most settled runs one `trimSettled` call reads and deletes. */
+const TRIM_BATCH = 100;
+
 const TERMINAL_STATUSES: ReadonlySet<TaskStatus> = new Set([
   "completed",
   "error",
@@ -298,6 +301,16 @@ export class Tasks<
   >();
   /** Runs whose terminal report is being delivered in this isolate. */
   readonly #reporting = new Set<string>();
+  /**
+   * Per lane and definition, the lane place `trimSettled` has looked
+   * through in this isolate.
+   */
+  readonly #trimmedThrough = new Map<string, number>();
+  /**
+   * The lanes and definitions (as in `#trimmedThrough`) whose last look
+   * filled its batch: their next settle looks again, wherever it stands.
+   */
+  readonly #trimAgain = new Set<string>();
   /** Lanes {@link holdLane} holds in this isolate. */
   readonly #heldLanes = new Set<string>();
   /**
@@ -465,12 +478,19 @@ export class Tasks<
         `Task definition "${name}" is already registered on this Tasks capability`
       );
     }
+    if (options.dropInput && !options.onStatus) {
+      throw new Error(
+        `Task definition "${name}": dropInput needs onStatus (the input goes with the terminal report's write)`
+      );
+    }
     this.#registered.set(name, definition);
     if (
       options.onStatus ||
       options.onSealed ||
       options.maxAttempts !== undefined ||
       options.keepCheckpoint ||
+      options.dropInput ||
+      options.keepSettled ||
       options.claimMs !== undefined ||
       options.attached
     ) {
@@ -2044,6 +2064,13 @@ export class Tasks<
     // ends (a cancel, a clear) leaves the head where it is.
     if (row?.lane != null && row.seq != null) {
       const head = this.#store.laneHead(row.lane);
+      // The place the lane has finished through: this run's, unless it
+      // ended behind an open one (a queued run that was cancelled), whose
+      // place then says nothing about how far the lane got.
+      this.#lookBehind(
+        row,
+        head?.seq != null && head.seq < row.seq ? head.seq - 1 : row.seq
+      );
       if (head?.seq != null && head.seq > row.seq) {
         await this.#wakeLane(row.lane, head);
       }
@@ -2114,10 +2141,28 @@ export class Tasks<
     } finally {
       this.#reporting.delete(runId);
     }
-    this.#store.sql`
-      UPDATE ${this.#tables.runs} SET notified = ${row.status}
-      WHERE run_id = ${runId} AND status = ${row.status}
-    `;
+    const options = this.#registeredOptions.get(row.definition);
+    if (options?.dropInput) {
+      // Its input goes with the same write, for the run that was reported
+      // and no other: one deleted during the report, and its id taken by
+      // a new run, is not this run any more.
+      const own = this.#store.write(
+        `UPDATE ${this.#tables.runs}
+         SET notified = ?, input = NULL, input_parts = NULL
+         WHERE run_id = ? AND status = ? AND created_at = ?`,
+        [row.status, runId, row.status, row.created_at]
+      );
+      // One kept in pieces (a large one) has those deleted too.
+      if (own > 0 && row.input_parts !== null) {
+        this.#store
+          .sql`DELETE FROM ${this.#tables.parts} WHERE run_id = ${runId}`;
+      }
+    } else {
+      this.#store.sql`
+        UPDATE ${this.#tables.runs} SET notified = ${row.status}
+        WHERE run_id = ${runId} AND status = ${row.status}
+      `;
+    }
     return record;
   }
 
@@ -2511,6 +2556,114 @@ export class Tasks<
       this.#resolveWaiters(runId, this.#store.rowToRecord(row));
     }
     return true;
+  }
+
+  /**
+   * @internal Delete the settled runs of a run's definition that stand
+   * more than `keep` places behind it in its lane, except those whose
+   * metadata has `spareMetadataKey`: what a definition's `keepSettled`
+   * does when a run settles at a place its `every` divides, here for any
+   * settled run.
+   *
+   * @returns How many runs were deleted, and how many the statement
+   * returned (`read`): spared runs it passed over are not in that count.
+   */
+  trimSettled(
+    runId: string,
+    options: { keep: number; spareMetadataKey?: string }
+  ): { deleted: number; read: number } {
+    const row = this.#store.getRun(runId);
+    if (!row || !TERMINAL_STATUSES.has(row.status)) {
+      return { deleted: 0, read: 0 };
+    }
+    return this.#trimBehind(row, options.keep, options.spareMetadataKey);
+  }
+
+  /**
+   * `keepSettled`, for the lane a run settled in: at a lane place a
+   * definition's `every` divides, whichever definition's run stands there
+   * (a lane's places are shared), its older settled runs in that lane are
+   * looked for; and again right after a look that filled its batch.
+   * The window is counted back from `finishedThrough`, the place the lane
+   * has finished through, so a run cancelled far back in the queue does
+   * not take the runs just ahead of the open ones.
+   */
+  #lookBehind(row: TaskRunRow, finishedThrough: number): void {
+    if (row.lane == null || row.seq == null) return;
+    for (const [definition, { keepSettled: kept }] of this.#registeredOptions) {
+      if (!kept) continue;
+      const again = this.#trimAgain.delete(`${row.lane}\n${definition}`);
+      if (row.seq % kept.every !== 0 && !again) continue;
+      this.#trimBehind(
+        { lane: row.lane, seq: finishedThrough, definition },
+        kept.count,
+        kept.spareMetadataKey
+      );
+    }
+  }
+
+  /**
+   * Delete the settled runs of `row`'s definition more than `keep` lane
+   * places behind it. The window is counted in lane places, so a spared
+   * run takes one. Open runs are never touched.
+   *
+   * A lane's places are looked at once in an isolate, and at most
+   * `TRIM_BATCH` runs in one look, read without their inputs and results:
+   * the first look works through everything behind the window, a batch
+   * each (a look that filled its batch is followed by one at the next
+   * settle, so a lane that grew before trims existed is cut down then),
+   * and later ones read only the places that left the window since. A
+   * run that was open when its place was passed stays until the next
+   * isolate's looks.
+   */
+  #trimBehind(
+    row: Pick<TaskRunRow, "lane" | "seq" | "definition">,
+    keep: number,
+    spareMetadataKey: string | undefined
+  ): { deleted: number; read: number } {
+    const none = { deleted: 0, read: 0 };
+    if (row.lane == null || row.seq == null) return none;
+    const through = row.seq - keep;
+    const scope = `${row.lane}\n${row.definition}`;
+    const marked = this.#trimmedThrough.get(scope);
+    // A mark past this run's window is from before the lane was emptied
+    // (a cleared chat numbers its places from one again): it says nothing
+    // about the runs there now.
+    const from = marked !== undefined && marked > through ? undefined : marked;
+    if (from !== undefined && from >= through) return none;
+    // A spared run is passed over in the statement, so a lane with many
+    // of them still gets a full batch of the others. A key that is there
+    // with a JSON null counts as there.
+    const spared = spareMetadataKey ?? null;
+    // The key is compared as a value, not written into a JSON path: a dot,
+    // a quote or a backslash in it is part of the name.
+    const behind = this.#store.sql<{ run_id: string; seq: number }>`
+      SELECT run_id, seq FROM ${this.#tables.runs}
+      WHERE lane = ${row.lane} AND seq <= ${through}
+        AND seq > ${from ?? Number.MIN_SAFE_INTEGER}
+        AND definition = ${row.definition}
+        AND status IN ('completed', 'error', 'aborted', 'skipped')
+        AND (${spared} IS NULL OR metadata IS NULL
+          OR NOT EXISTS (
+            SELECT 1 FROM json_each(metadata) WHERE key = ${spared}
+          ))
+      ORDER BY seq LIMIT ${TRIM_BATCH}
+    `;
+    // A full batch leaves the rest for the next settle's look.
+    const last = behind[behind.length - 1];
+    const full = last !== undefined && behind.length === TRIM_BATCH;
+    this.#trimmedThrough.set(scope, full ? last.seq : through);
+    if (full) this.#trimAgain.add(scope);
+    let deleted = 0;
+    for (const old of behind) {
+      this.#store.deleteRun(old.run_id);
+      this.#emit("task:deleted", {
+        runId: old.run_id,
+        definition: row.definition
+      });
+      deleted++;
+    }
+    return { deleted, read: behind.length };
   }
 
   /**

@@ -68,6 +68,83 @@ async function started() {
 }
 
 describe("Sessions tail index", () => {
+  it("says the latest leaf's id without reading the message, and stores a new message after asking once whether it is there", async () => {
+    const stub = env.SessionHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: SessionHarnessObject) => {
+      const sql = sqlOf(instance);
+      const session = instance.sessions.session("");
+      await session.appendMessage(text("a"));
+      await session.appendMessage(text("b"));
+      const queries: string[] = [];
+      const exec = sql.exec.bind(sql);
+      sql.exec = ((query: string, ...rest: unknown[]) => {
+        queries.push(query.replace(/\s+/g, " ").trim());
+        return exec(query, ...(rest as never[]));
+      }) as typeof sql.exec;
+      try {
+        // The id a caller compares: the same as the message's, unread.
+        expect(await session.internal_latestLeafId()).toBe("b");
+        expect(queries.filter((q) => /SELECT content/.test(q))).toEqual([]);
+        expect((await session.getLatestLeaf())?.id).toBe("b");
+        queries.length = 0;
+        // A new message through the turn's store: one look for its id.
+        const { result, after } = session
+          .__DO_NOT_USE_WILL_BREAK__sync()
+          .upsert(text("c"));
+        await after();
+        expect(result.inserted).toBe(true);
+        expect(
+          queries.filter((q) =>
+            /^SELECT id FROM cf_agents_session_messages WHERE session_id = \? AND id = \?$/.test(
+              q
+            )
+          )
+        ).toHaveLength(1);
+      } finally {
+        sql.exec = exec;
+      }
+      expect(await session.internal_latestLeafId()).toBe("c");
+    });
+  });
+
+  it("names the same leaf as getLatestLeaf() on a branched chat", async () => {
+    const stub = env.SessionHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: SessionHarnessObject) => {
+      const session = instance.sessions.session("");
+      const same = async () => {
+        const leaf = await session.getLatestLeaf();
+        expect(await session.internal_latestLeafId()).toBe(leaf?.id ?? null);
+        return leaf?.id ?? null;
+      };
+      expect(await same()).toBeNull();
+      await session.appendMessage(text("a"));
+      await session.appendMessage(text("b"));
+      await session.appendMessage(text("c"));
+      expect(await same()).toBe("c");
+      // A second branch from the first message: the newest row is the leaf.
+      await session.appendMessage(text("b2"), { parentId: "a" });
+      expect(await same()).toBe("b2");
+      await session.appendMessage(text("c2"));
+      expect(await same()).toBe("c2");
+      // A message of the older branch removed: still the same answer.
+      await session.deleteMessages(["c"]);
+      expect(await same()).toBe("c2");
+      await session.deleteMessages(["c2"]);
+      await same();
+    });
+  });
+
+  it("names no leaf, as getLatestLeaf() does, when the newest message has an empty id", async () => {
+    const stub = env.SessionHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: SessionHarnessObject) => {
+      const session = instance.sessions.session("");
+      await session.appendMessage(text("a"));
+      await session.appendMessage(text(""));
+      expect(await session.getLatestLeaf()).toBeNull();
+      expect(await session.internal_latestLeafId()).toBeNull();
+    });
+  });
+
   it("does not index a session below 3,000 rows", async () => {
     const stub = await started();
     await runInDurableObject(stub, async (instance: SessionHarnessObject) => {

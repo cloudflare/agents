@@ -43,6 +43,7 @@ import type { ChatRecoveryIncident } from "./recovery-incident";
 import { TaskSettlement } from "../tasks/settlement";
 import {
   continuationWaitsOnClient,
+  INTERRUPTED_TOOL_ERROR_TEXT,
   interruptedToolPartAsError,
   repairTranscriptBeforeTurn
 } from "./before-turn";
@@ -1141,6 +1142,36 @@ function repairCutOffTools(
   };
 }
 
+/**
+ * The reply with each approved call that has no result reported to the
+ * model as interrupted: the tool may have run. A call the tab runs waits
+ * for the tab's result. The same message when it holds none.
+ */
+function settleApprovedCalls(
+  message: UIMessage,
+  clientTools: readonly ClientToolSchema[]
+): UIMessage {
+  const answeredByClient = new Set(clientTools.map((tool) => tool.name));
+  let changed = false;
+  const parts = message.parts.map((part) => {
+    const name = toolNameOf(part);
+    if (
+      (part as { state?: unknown }).state !== "approval-responded" ||
+      !isCutOffTool(part) ||
+      (name !== undefined && answeredByClient.has(name))
+    ) {
+      return part;
+    }
+    changed = true;
+    return {
+      ...part,
+      state: "output-error",
+      errorText: INTERRUPTED_TOOL_ERROR_TEXT.interrupted
+    } as typeof part;
+  });
+  return changed ? { ...message, parts } : message;
+}
+
 /** The reason a stop carries: Tasks' cancellation, an Error, or a string. */
 function cancelReason(reason: unknown): string {
   if (reason instanceof TaskCancellation) return reason.reason ?? "";
@@ -1712,8 +1743,8 @@ export function chatTurnDefinition(
       run.trigger === "submit-message" &&
       run.questionId !== undefined &&
       !(run.messages ?? []).some((m) => m.id === run.questionId) &&
-      ((await session.getLatestLeaf()) as { id?: string } | null)?.id !==
-        run.questionId &&
+      // Only compared: the id, without reading the message.
+      (await session.internal_latestLeafId()) !== run.questionId &&
       (await session.getMessage(run.questionId)) !== null;
     const placement =
       (run.trigger === "regenerate-message" || resent) &&
@@ -1748,6 +1779,9 @@ export function chatTurnDefinition(
     let finalReply: UIMessage | undefined;
     // The transcript the turn read (repaired), once it read it.
     let turnTranscript: UIMessage[] | undefined;
+    // The turn ended with an error and changed a stored message as it did
+    // (an approved call stored as interrupted): the tabs get the list.
+    let changedAtEnd = false;
     const report = async (
       result: ChatTurnResult,
       /** The model's own error chunk ended it: sent as an error frame. */
@@ -1876,7 +1910,8 @@ export function chatTurnDefinition(
         step.checkpoint.get(FAILED_CHECKPOINT) !== undefined;
       const transcriptAfterEnd =
         result.status === "aborted" ||
-        (recovered && result.messageId !== undefined);
+        (recovered && result.messageId !== undefined) ||
+        changedAtEnd;
       if (result.messageId !== undefined && !transcriptAfterEnd) {
         // A continuation's tab gets it too: it answered, it did not send
         // the reply's question.
@@ -2254,9 +2289,21 @@ export function chatTurnDefinition(
         ? ((await session.getMessage(base.id)) as unknown as UIMessage | null)
         : null;
       // An attempt that failed before it streamed, and ended itself to be
-      // tried again, left nothing of the reply: there is no partial, and
-      // the reply it continues (a tool answer's) is not touched: its
-      // calls are still to run.
+      // tried again, left nothing of the reply: there is no partial. The
+      // reply it continues (a tool answer's) keeps its text and reasoning,
+      // but a call it approved has no result and may have run: the app's
+      // reply can throw the provider's error after it read the model's
+      // stream, in which the tool ran. The host cannot know, so the call
+      // is not run again: the model is told it was interrupted.
+      if (!earlier && endedItself && baseMessage) {
+        const settledBase = settleApprovedCalls(
+          baseMessage,
+          run.clientTools ?? []
+        );
+        if (settledBase !== baseMessage) {
+          await session.upsertMessage(settledBase as never);
+        }
+      }
       const built =
         !earlier && endedItself
           ? undefined
@@ -2874,7 +2921,37 @@ export function chatTurnDefinition(
           return tryAgainAfter(error);
         }
         const text = error instanceof Error ? error.message : String(error);
-        if (writer) writer.error(text);
+        // The reply this continues (a tool answer's): a call it approved
+        // has no result and may have run before the app's reply threw. It
+        // is stored as interrupted, so the next turn does not tell the
+        // model it never ran.
+        const continued = step.checkpoint.get<{ id: string }>(BASE_CHECKPOINT);
+        const continuedReply = continued
+          ? ((await session.getMessage(
+              continued.id
+            )) as unknown as UIMessage | null)
+          : null;
+        if (continuedReply) {
+          const settledReply = settleApprovedCalls(
+            continuedReply,
+            run.clientTools ?? []
+          );
+          if (settledReply !== continuedReply) {
+            await session.upsertMessage(settledReply as never);
+            turnTranscript = turnTranscript?.map((message) =>
+              message.id === settledReply.id ? settledReply : message
+            );
+            changedAtEnd = true;
+          }
+        }
+        // A stream an earlier attempt left open ends with the error too:
+        // its readers are not left waiting.
+        const open =
+          writer ??
+          (earlier && earlier.state !== "completed"
+            ? await deps.streams.open(streamId, { tag: requestId })
+            : undefined);
+        open?.error(text);
         return report({ requestId, status: "error", error: text });
       }
       if (!source) {

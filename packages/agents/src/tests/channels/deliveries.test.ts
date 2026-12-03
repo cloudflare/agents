@@ -96,6 +96,25 @@ describe("deliverToSurfaces", () => {
     );
   });
 
+  it.each([
+    // The last answer decides whether the send failed.
+    [["retryable", "cut"], 0],
+    [["retryable", "refused"], 1],
+    [["cut"], 0]
+  ] as const)(
+    "reports a failed send only when the Channel's last answer was one (%j)",
+    async (script, givenUp) => {
+      const stub = fresh();
+      await answer(stub, [...script]);
+      await until(
+        () => stub.openDeliveries(),
+        (n) => n === 0
+      );
+      expect((await stub.getPosts()).map((p) => p.outcome)).toEqual(script);
+      expect(await stub.sendsGivenUp()).toBe(givenUp);
+    }
+  );
+
   it.each(["refused", "uncertain"] as const)(
     "gives up at once, posting nothing more, when the Channel says %s",
     async (outcome) => {

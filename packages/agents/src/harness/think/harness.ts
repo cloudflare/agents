@@ -298,6 +298,17 @@ const MAX_OUTPUT_BYTES = 512 * 1024;
 /** How many schema-produced outputs wait in memory for their callers. */
 const MAX_OUTPUT_VALUES = 32;
 /**
+ * How many settled turns of a session keep their run: as many as the ends
+ * a chat keeps for a tab that asks late (`RECENT_TERMINALS_MAX`).
+ */
+const SETTLED_OPERATIONS_KEPT = 16;
+/**
+ * Runs past that window are looked for at every lane place this divides:
+ * a session holds up to one less than this many beyond the window, and a
+ * turn at any other place pays nothing for it.
+ */
+const SETTLED_OPERATIONS_LOOK_EVERY = 16;
+/**
  * The turn definition's run checkpoint naming the reply a turn continues,
  * read to rebuild what a turn streamed outside its attempt.
  */
@@ -417,6 +428,12 @@ type SessionBuild = {
 
 /** The operation a session is running in this isolate. */
 type LiveRun = {
+  /**
+   * The reply as this attempt last stored it (what the turn definition
+   * handed to be stored): read here at the turn's end instead of read
+   * back from storage.
+   */
+  stored?: UIMessage;
   /** The server tool calls this attempt started running. */
   started?: Set<string>;
   /**
@@ -1453,7 +1470,21 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           onStatus: (record) => this.#onStatus(record),
           // The terminal report of a run that ended outside its handler (an
           // abort, the memory-limit breaker) finishes it from its progress.
-          keepCheckpoint: true
+          keepCheckpoint: true,
+          // The user's messages, which the transcript holds.
+          dropInput: true,
+          // Of a session's settled turns only the most recent few keep
+          // their run, for a caller that waits on one just after it ended
+          // and for a request delivered twice. A submission stays until
+          // it is deleted, and an agent-tool turn's run stays for its
+          // parent.
+          ...(definition === OPERATION_DEFINITION && {
+            keepSettled: {
+              count: SETTLED_OPERATIONS_KEPT,
+              every: SETTLED_OPERATIONS_LOOK_EVERY,
+              spareMetadataKey: "agentTool"
+            }
+          })
         }
       );
     }
@@ -3260,10 +3291,18 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     live: LiveRun
   ): Promise<OperationOutcome> {
     if (result.status === "completed" || result.status === "skipped") {
-      const stored = result.messageId
-        ? await this.#handle(session).getMessage(result.messageId)
-        : null;
-      const outcome = outcomeOf({}, stored ? asUIMessage(stored) : undefined);
+      // The reply this attempt stored is at hand; one stored by an earlier
+      // attempt (a recovery that reused it) is read.
+      const reply =
+        result.messageId === undefined
+          ? undefined
+          : live.stored?.id === result.messageId &&
+              // Inline media is stored apart from its message: read back.
+              !live.stored.parts.some((part) => part.type === "file")
+            ? asStored(live.stored)
+            : await this.#storedReply(session, result.messageId);
+      if (reply) this.#repliesAtEnd.set(run.id, reply);
+      const outcome = outcomeOf({}, reply);
       // A recovery that reused the saved reply has the output its
       // placement kept.
       const placed = run.checkpoint.get<Placed>(PLACED_KEY);
@@ -3450,10 +3489,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
       },
       hooks: {
-        ...(hooks?.storedReply && {
-          sanitizeForPersistence: (message: UIMessage) =>
-            hooks.storedReply?.(message) ?? message
-        }),
+        sanitizeForPersistence: (message: UIMessage) => {
+          const stored = hooks?.storedReply?.(message) ?? message;
+          live.stored = stored;
+          return stored;
+        },
         transformChunk: (chunk) => {
           live.partial.push(chunk);
           this.#events.emit(session, { type: "chunk", operationId, chunk });
@@ -6037,6 +6077,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       return;
     }
     if (!TERMINAL.includes(record.status)) return;
+    const atEnd = this.#repliesAtEnd.get(record.runId);
+    this.#repliesAtEnd.delete(record.runId);
     this.#cutoffs.delete(record.runId);
     // A cut call whose next attempt never came (the turn ended instead).
     this.#cut.delete(operationId);
@@ -6045,10 +6087,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     let message: UIMessage | undefined;
     if (record.status === "completed") {
       const outcome = record.result as OperationOutcome | undefined;
-      const stored = outcome?.messageId
-        ? await this.#handle(session).getMessage(outcome.messageId)
-        : null;
-      if (stored) message = asUIMessage(stored);
+      // At hand when the run settled in this isolate; read otherwise.
+      message =
+        outcome?.messageId === undefined
+          ? undefined
+          : atEnd?.id === outcome.messageId
+            ? atEnd
+            : await this.#storedReply(session, outcome.messageId);
     } else {
       // A stopped attempt still unwinding in this isolate keeps what it
       // streamed itself; anything it left is kept from the turn's stream.
@@ -6162,6 +6207,21 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * read as the run's stored JSON).
    */
   readonly #outputValues = new Map<string, unknown>();
+
+  /**
+   * The reply each run ended with, from its settle to its status report,
+   * so the report does not read it back. In memory: a report in another
+   * isolate reads it.
+   */
+  readonly #repliesAtEnd = new Map<string, UIMessage>();
+
+  async #storedReply(
+    session: ThinkSessionId,
+    messageId: string
+  ): Promise<UIMessage | undefined> {
+    const stored = await this.#handle(session).getMessage(messageId);
+    return stored ? asUIMessage(stored) : undefined;
+  }
 
   #result(record: TaskRecord): ThinkOperationResult {
     const [session, operationId] = this.#operationOf(record.runId);
@@ -6280,6 +6340,23 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // clients see them too. The harness's own writes already emitted theirs.
     this.#sessions.subscribe((change) => {
       const session = change.sessionId;
+      // The reply a running turn holds to read at its end (`LiveRun.stored`)
+      // follows every write of that message: a later write replaces it, and
+      // a write that removes it, or one this cannot follow, drops it.
+      const held = this.#live.get(session);
+      if (held?.stored) {
+        if (
+          change.type === "append" ||
+          change.type === "update" ||
+          change.type === "import"
+        ) {
+          if (change.message.id === held.stored.id) {
+            held.stored = asUIMessage(change.message);
+          }
+        } else {
+          held.stored = undefined;
+        }
+      }
       switch (change.type) {
         case "append":
         case "update":
@@ -6877,6 +6954,14 @@ async function* untilAborted<T>(
  * rate limit (429), a provider's transient failure (408, 5xx, overloaded)
  * and a platform transient are tried again; everything else ends the turn.
  */
+/**
+ * A message as a read of its row returns it: what JSON keeps of it (a `Date`
+ * in its metadata is the string that was stored).
+ */
+function asStored(message: UIMessage): UIMessage {
+  return JSON.parse(JSON.stringify(message)) as UIMessage;
+}
+
 function defaultErrorClass(error: unknown): ThinkErrorClass {
   const provider = classifyProviderError(error);
   return provider === "rate_limit" ||

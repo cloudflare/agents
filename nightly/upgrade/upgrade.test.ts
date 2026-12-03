@@ -452,3 +452,72 @@ describe("an upgrade from the latest release, mid-turn", () => {
     ]);
   });
 });
+
+// After the upgrade: the release deployed back over the same objects, then
+// this build again. An app that has to roll a deploy back must find every
+// conversation readable and able to take a turn on the release, and again
+// once it rolls forward. (Before the rollback fixes the release failed every
+// call to an object this build had started: "no such column: state".)
+//
+// These phases depend on the ones before them, in the file's order: the file
+// runs whole, top to bottom (no `.only`, no filter by name).
+describe("a rollback to the release, and this build again", () => {
+  // Each chat's messages (role and id) as the phase before left them: the
+  // next build must still have every one, in order, before it adds its own.
+  const carried: Record<string, string[]> = {};
+  // An id with its role: a message that kept its id and changed role fails.
+  const idsOf = (p: Probe) => p.messages.map((m) => `${m.role}:${m.id}`);
+
+  beforeAll(async () => {
+    if (!releaseDir) throw new Error("the release build is gone");
+    for (const cls of CHATS) carried[cls] = idsOf(await probe(cls, "done"));
+    await deploy({
+      config: path.join(releaseDir, "wrangler.jsonc"),
+      cwd: releaseDir,
+      name: NAME,
+      key: KEY,
+      build: "release"
+    });
+  }, 300_000);
+
+  for (const cls of CHATS) {
+    it(`${cls}: the release reads the chat this build wrote and takes a new turn`, async () => {
+      // What this build left, read by the release.
+      expect(carried[cls].length).toBeGreaterThanOrEqual(6);
+      expect(idsOf(await probe(cls, "done"))).toEqual(carried[cls]);
+      await chat(cls, "done", "after the rollback");
+      const now = await probe(cls, "done");
+      expect(idsOf(now).slice(0, carried[cls].length)).toEqual(carried[cls]);
+      expect(roles(now).slice(carried[cls].length)).toBe("ua");
+      carried[cls] = idsOf(now);
+    });
+  }
+
+  it("agent: the release reads the object this build ran a fiber in", async () => {
+    expect((await probe("agent", "fiber")).runs.length).toBeGreaterThan(0);
+  });
+
+  describe("and this build again", () => {
+    beforeAll(async () => {
+      await deploy({
+        config: path.join(DIR, "wrangler.jsonc"),
+        cwd: DIR,
+        name: NAME,
+        key: KEY,
+        build: "main"
+      });
+    }, 300_000);
+
+    for (const cls of CHATS) {
+      it(`${cls}: this build reads the chat the release added to and takes a new turn`, async () => {
+        // What the release left (its own exchange included), read by this
+        // build.
+        expect(idsOf(await probe(cls, "done"))).toEqual(carried[cls]);
+        await chat(cls, "done", "rolled forward again");
+        const now = await probe(cls, "done");
+        expect(idsOf(now).slice(0, carried[cls].length)).toEqual(carried[cls]);
+        expect(roles(now).slice(carried[cls].length)).toBe("ua");
+      });
+    }
+  });
+});
