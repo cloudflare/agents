@@ -92,6 +92,23 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     kv.put("test:statuses", seen);
   }
 
+  override async sendWorkflowEvent(
+    _workflowName: string,
+    _workflowId: string,
+    event: { type: string; payload?: unknown }
+  ): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    kv.put("test:workflow-events", [
+      ...(kv.get<unknown[]>("test:workflow-events") ?? []),
+      event
+    ]);
+  }
+
+  /** The events sent to workflows, across restarts. */
+  workflowEventsForTest(): unknown[] {
+    return this.ctx.storage.kv.get("test:workflow-events") ?? [];
+  }
+
   /** Every `onSubmissionStatus` call, across restarts. */
   async statusesForTest(): Promise<string[]> {
     return this.ctx.storage.kv.get("test:statuses") ?? [];
@@ -309,7 +326,22 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         metadata:
           as === "legacy-fiber-oversized" || alone
             ? JSON.stringify({ kind: "live", blob: "x".repeat(1_950_000) })
-            : JSON.stringify({ kind: "live" }),
+            : as === "task-finished" || as === "legacy-fiber-finished"
+              ? // `finished`: a workflow's prompt that asked for a
+                // structured answer, and waits for the submission's end.
+                JSON.stringify({
+                  kind: "live",
+                  __thinkWorkflowPrompt: {
+                    workflow: {
+                      name: "ReportWorkflow",
+                      id: "wf-1",
+                      stepName: "draft",
+                      eventType: "draft-done"
+                    },
+                    output: { schema: { type: "object" } }
+                  }
+                })
+              : JSON.stringify({ kind: "live" }),
         error: null,
         ago: 2_000,
         applied: as !== "not-applied",
