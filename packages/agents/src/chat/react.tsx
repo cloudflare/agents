@@ -22,6 +22,7 @@ import {
   type BroadcastStreamState
 } from "./broadcast-state";
 import {
+  SOCKET_CLOSED_MID_STREAM,
   WebSocketChatTransport,
   type AgentConnection
 } from "./ws-chat-transport";
@@ -3149,8 +3150,24 @@ export function useAgentChat<
     hasPendingClientToolCalls;
   const isStreaming = status === "streaming" || effectiveIsServerStreaming;
 
+  // A socket that closed while a reply streamed ends the local stream with
+  // an error (#2013). While this tab can still resume that reply (resume is
+  // on, its turn's end is unresolved, and the connection has not given up),
+  // it is reconnecting, not failed: the status reads `submitted` and no
+  // error is shown. A resume that says nothing streams shows the error.
+  const reconnectingToReply =
+    resume &&
+    useChatHelpers.status === "error" &&
+    useChatHelpers.error?.message === SOCKET_CLOSED_MID_STREAM &&
+    unresolvedObservedRequestId !== null &&
+    !agent.connectionError;
+
   return {
     ...useChatHelpers,
+    ...(reconnectingToReply && {
+      status: "submitted" as const,
+      error: undefined
+    }),
     resumeStream,
     messages: displayedMessages,
     isServerStreaming: effectiveIsServerStreaming,

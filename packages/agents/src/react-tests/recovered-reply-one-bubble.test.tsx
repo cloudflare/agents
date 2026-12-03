@@ -1,0 +1,312 @@
+/**
+ * A reply recovered after the agent restarts, seen by the tab that asked
+ * (audit P1-1, measured on a deployment through this hook). The tab's
+ * socket closes mid-reply. When it is back, the tab is offered the stream,
+ * sent the stored messages (the reply as far as it was stored), and then the
+ * recovered attempt: a replay marked as a continuation of that message,
+ * and live chunks after it.
+ *
+ * One reply is one bubble, throughout, with each word once, and the hook
+ * never reports an error for the reconnect.
+ */
+import type { UIMessage } from "ai";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render as _render } from "vitest-browser-react";
+import { useAgentChat } from "../chat/react";
+import type { useAgent } from "../react";
+
+const render: typeof _render = async (...args) => {
+  const result = await _render(...args);
+  // @ts-expect-error - globalThis is not typed
+  globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+  return result;
+};
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const RESUMING = "cf_agent_stream_resuming";
+const RESUME_REQUEST = "cf_agent_stream_resume_request";
+const CHAT_RESPONSE = "cf_agent_use_chat_response";
+
+function createFakeAgent(name: string) {
+  const target = new EventTarget();
+  const sentMessages: string[] = [];
+  const url = `ws://localhost:3000/agents/chat/${name}?_pk=abc`;
+  const agent = {
+    _pk: name,
+    _pkurl: url,
+    _url: null as string | null,
+    addEventListener: target.addEventListener.bind(target),
+    agent: "Chat",
+    close: () => {},
+    dispatchEvent: target.dispatchEvent.bind(target),
+    getHttpUrl: () => url.replace("ws://", "http://"),
+    id: "fake-agent",
+    name,
+    path: [{ agent: "Chat", name }],
+    removeEventListener: target.removeEventListener.bind(target),
+    send: (data: string) => sentMessages.push(data)
+  };
+  return {
+    agent: agent as unknown as ReturnType<typeof useAgent>,
+    sentMessages,
+    target
+  };
+}
+
+function dispatch(target: EventTarget, data: Record<string, unknown>) {
+  target.dispatchEvent(
+    new MessageEvent("message", { data: JSON.stringify(data) })
+  );
+}
+
+const countType = (sent: string[], type: string) =>
+  sent.filter((m) => {
+    try {
+      return (JSON.parse(m) as { type?: string }).type === type;
+    } catch {
+      return false;
+    }
+  }).length;
+
+const CHAT_MESSAGES = "cf_agent_chat_messages";
+const RESUME_ACK = "cf_agent_stream_resume_ack";
+
+const frame = (
+  id: string,
+  chunk: Record<string, unknown>,
+  more: Record<string, unknown> = {}
+) => ({
+  body: JSON.stringify(chunk),
+  done: false,
+  id,
+  type: CHAT_RESPONSE,
+  ...more
+});
+
+const delta = (text: string) => ({ delta: text, id: "t0", type: "text-delta" });
+
+async function mount(name: string) {
+  const { agent, sentMessages, target } = createFakeAgent(name);
+  /** The assistant bubbles of every render, as their texts. */
+  const renders: string[][] = [];
+  /** The hook's status at every render. */
+  const statuses: string[] = [];
+  function TestComponent() {
+    const chat = useAgentChat({
+      agent,
+      getInitialMessages: null,
+      messages: [] as UIMessage[]
+    });
+    const bubbles = chat.messages
+      .filter((m) => m.role === "assistant")
+      .map((m) =>
+        m.parts
+          .filter((p) => p.type === "text")
+          .map((p) => (p as { text: string }).text)
+          .join("")
+      );
+    renders.push(bubbles);
+    statuses.push(chat.status);
+    return (
+      <div>
+        <div data-testid="bubbles">{JSON.stringify(bubbles)}</div>
+        <div data-testid="status">{chat.status}</div>
+        <button
+          type="button"
+          data-testid="send"
+          onClick={() => void chat.sendMessage({ text: "go" })}
+        >
+          send
+        </button>
+      </div>
+    );
+  }
+  const { container } = await render(<TestComponent />);
+  return {
+    read: (id: string) =>
+      container.querySelector(`[data-testid="${id}"]`)?.textContent ?? null,
+    click: (id: string) =>
+      (container.querySelector(`[data-testid="${id}"]`) as HTMLElement).click(),
+    renders,
+    statuses,
+    sentMessages,
+    target
+  };
+}
+
+describe("a reply recovered after a restart, on the tab that asked", () => {
+  let warnSpy: ReturnType<typeof vi.spyOn>;
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    warnSpy.mockRestore();
+    errorSpy.mockRestore();
+    cleanup();
+  });
+
+  it("is one bubble while the recovered attempt is replayed and goes on", async () => {
+    const h = await mount("recovered-one-bubble");
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_REQUEST)).toBe(1)
+    );
+    dispatch(h.target, { type: "cf_agent_stream_resume_none" });
+    await sleep(20);
+    h.click("send");
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, "cf_agent_use_chat_request")).toBe(1)
+    );
+    const sent = h.sentMessages
+      .map(
+        (m) =>
+          JSON.parse(m) as {
+            type?: string;
+            id?: string;
+            init?: { body?: string };
+          }
+      )
+      .find((m) => m.type === "cf_agent_use_chat_request");
+    const requestId = sent?.id as string;
+    const question = (
+      JSON.parse(sent?.init?.body ?? "{}") as { messages: UIMessage[] }
+    ).messages.at(-1) as UIMessage;
+
+    // The reply streams: three words reach the tab.
+    for (const [seq, chunk] of [
+      { messageId: "reply-1", type: "start" },
+      { type: "start-step" },
+      { id: "t0", type: "text-start" },
+      delta("w1 "),
+      delta("w2 "),
+      delta("w3 ")
+    ].entries()) {
+      dispatch(h.target, frame(requestId, chunk, { seq }));
+    }
+    await vi.waitFor(() =>
+      expect(h.read("bubbles")).toBe(JSON.stringify(["w1 w2 w3 "]))
+    );
+
+    // The agent restarts: the socket closes and comes back.
+    h.target.dispatchEvent(new Event("close"));
+    await sleep(20);
+    h.target.dispatchEvent(new Event("open"));
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_REQUEST)).toBe(2)
+    );
+    // The server offers the stream at the connect, and again in answer to
+    // the tab's own question (which names its probe).
+    const probeId = h.sentMessages
+      .map((m) => JSON.parse(m) as { type?: string; probeId?: string })
+      .filter((m) => m.type === RESUME_REQUEST)
+      .at(-1)?.probeId;
+    dispatch(h.target, { id: requestId, type: RESUMING });
+    await sleep(12);
+    dispatch(h.target, { id: requestId, type: RESUMING, probeId });
+    await sleep(15);
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_ACK)).toBeGreaterThan(0)
+    );
+    const before = h.renders.length;
+    // The stored transcript: the reply as far as it was stored (two words).
+    const stored = {
+      type: CHAT_MESSAGES,
+      messages: [
+        question,
+        {
+          id: "reply-1",
+          role: "assistant",
+          parts: [{ type: "step-start" }, { type: "text", text: "w1 w2 " }]
+        }
+      ]
+    };
+    dispatch(h.target, stored);
+    await sleep(26);
+    // The recovered attempt, replayed: it continues that message, in a new
+    // step, and its text part has the first attempt's id again.
+    const continued = { continuation: true, messageId: "reply-1" };
+    for (const [index, chunk] of [
+      { type: "start" },
+      { type: "start-step" },
+      { id: "t0", type: "text-start" },
+      delta("w3 ")
+    ].entries()) {
+      dispatch(
+        h.target,
+        frame(requestId, chunk, { replay: true, seq: 26 + index, ...continued })
+      );
+    }
+    dispatch(h.target, {
+      body: "",
+      done: false,
+      id: requestId,
+      replay: true,
+      replayComplete: true,
+      continuation: true,
+      type: CHAT_RESPONSE
+    });
+    await sleep(25);
+    // And live from there, to its end.
+    dispatch(
+      h.target,
+      frame(requestId, delta("w4 "), { seq: 30, ...continued })
+    );
+    await sleep(60);
+    const during = h.read("bubbles");
+    for (const [index, chunk] of [
+      { id: "t0", type: "text-end" },
+      { type: "finish-step" },
+      { finishReason: "stop", type: "finish" }
+    ].entries()) {
+      dispatch(
+        h.target,
+        frame(requestId, chunk, { seq: 31 + index, ...continued })
+      );
+    }
+    dispatch(h.target, {
+      body: "",
+      done: true,
+      id: requestId,
+      outcome: "completed",
+      type: CHAT_RESPONSE
+    });
+    dispatch(h.target, {
+      type: CHAT_MESSAGES,
+      messages: [
+        question,
+        {
+          id: "reply-1",
+          role: "assistant",
+          parts: [
+            { type: "step-start" },
+            { type: "text", text: "w1 w2 " },
+            { type: "step-start" },
+            { type: "text", text: "w3 w4 " }
+          ]
+        }
+      ]
+    });
+    await vi.waitFor(() => expect(h.read("status")).toBe("ready"));
+    await sleep(60);
+
+    // The socket's close mid-reply is a reconnect, not a failure: the hook
+    // never reports `error` while the reply can still be resumed.
+    expect(h.statuses).not.toContain("error");
+    // The replayed chunk is applied once: the reply never shows a word
+    // twice.
+    expect(
+      h.renders.filter((bubbles) => bubbles.some((b) => b.includes("w3 w3")))
+    ).toEqual([]);
+    // Never a second bubble, from the reconnect on.
+    expect(
+      h.renders.slice(before).filter((bubbles) => bubbles.length > 1)
+    ).toEqual([]);
+    expect(h.renders.slice(before).map((b) => JSON.stringify(b))).toContain(
+      JSON.stringify(["w1 w2 w3 w4 "])
+    );
+    expect(during).toBe(JSON.stringify(["w1 w2 w3 w4 "]));
+    expect(h.read("bubbles")).toBe(JSON.stringify(["w1 w2 w3 w4 "]));
+  });
+});

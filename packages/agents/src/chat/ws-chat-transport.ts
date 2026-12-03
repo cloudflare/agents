@@ -32,7 +32,8 @@ const RESUME_PROBE_TIMEOUT_MS = 5000;
  */
 const RESUME_PENDING_TIMEOUT_MS = 60000;
 
-const SOCKET_CLOSED_MID_STREAM = "WebSocket closed mid-stream";
+/** @internal The error a stream ends with when its socket closes before its end. */
+export const SOCKET_CLOSED_MID_STREAM = "WebSocket closed mid-stream";
 
 /**
  * Ends a stream whose socket closed before the terminal `done` frame, so the
@@ -660,14 +661,54 @@ export class WebSocketChatTransport<
         activeIds?.add(requestId);
         const stream = this._createResumeStream(requestId);
 
+        // The stream is handed to the caller once its first frame is
+        // here, not at the offer: the server sends the stored messages
+        // before a recovered reply's chunks, and the AI SDK copies the last
+        // message when it takes the stream. Taken at the offer, that copy
+        // is the one this tab drew before it lost its socket, and the
+        // replayed continuation lands on top of text it already holds. The
+        // stream buffers its frames meanwhile, so none is lost.
+        // The handshake is over: no later offer or timeout is this one's.
+        clearOwnedCallbacks();
+        if (timeout) clearTimeout(timeout);
+        const agent = this.agent;
+        const waiting = new AbortController();
+        const hand = () => {
+          waiting.abort();
+          done(stream);
+        };
+        agent.addEventListener(
+          "message",
+          (event: MessageEvent) => {
+            try {
+              const data = JSON.parse(event.data as string) as {
+                type?: string;
+                id?: string;
+              };
+              if (
+                data.type === MessageType.CF_AGENT_USE_CHAT_RESPONSE &&
+                data.id === requestId
+              ) {
+                hand();
+              }
+            } catch {
+              // Not a frame of this stream.
+            }
+          },
+          { signal: waiting.signal }
+        );
+        // A socket that closes first ends the stream itself: hand it over.
+        agent.addEventListener("close", hand, { signal: waiting.signal });
+        options.abortSignal?.addEventListener("abort", () => waiting.abort(), {
+          once: true
+        });
+
         this.agent.send(
           JSON.stringify({
             type: MessageType.CF_AGENT_STREAM_RESUME_ACK,
             id: requestId
           })
         );
-
-        done(stream);
       };
 
       // Re-arm both the request and timeout on each replacement socket. This is
