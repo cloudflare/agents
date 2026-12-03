@@ -13,12 +13,18 @@ import { z } from "zod";
 import { action, type Action } from "../../actions";
 import { Think } from "../../think";
 import {
+  alarmIsDue,
+  armReleaseAlarm,
   seedReleaseStorage,
   storageShape,
   type ReleaseDump,
   type StorageShape
 } from "../../../../agents/src/tests/helpers/release-storage";
 import releasedThinkStorage from "../../../../agents/src/tests/helpers/release-dumps/think.json";
+import {
+  heldRows,
+  withSessionsExtras
+} from "../../../../agents/src/tests/helpers/release-rows";
 import type {
   ActionAuthorizationDecision,
   StreamCallback,
@@ -974,16 +980,57 @@ export class ThinkActionsAgent extends Think {
 
   /** Ends the isolate as a deploy does: the next call starts this version. */
   async endIsolateForTest(): Promise<void> {
+    // The release's alarm, set in the call that ends the isolate: it
+    // fires in the version that starts next, not in this one.
+    await armReleaseAlarm(this.ctx, releasedThinkStorage as ReleaseDump);
     this.ctx.abort("test: the upgrade");
   }
 
-  /** What this object's storage is made of (the Workspace's tables aside). */
+  /** Whether work is waiting to run: an alarm whose time has come. */
+  async workIsWaitingForTest(): Promise<boolean> {
+    return alarmIsDue(this.ctx);
+  }
+
+  /**
+   * As `seedReleasedStorageForTest`, with a compaction over the first
+   * exchange and a message stored in continuation chunks added in the
+   * release's own table shapes (the recorded object had neither).
+   */
+  async seedReleasedRowsForTest(): Promise<{
+    compacted: string[];
+    chunked: { id: string; content: string };
+  }> {
+    const { dump, compacted, chunked } = withSessionsExtras(
+      releasedThinkStorage as ReleaseDump
+    );
+    await seedReleaseStorage(this.ctx, dump);
+    await this.ctx.storage.sync();
+    return { compacted, chunked };
+  }
+
+  /** Every row of this object's Sessions and Streams tables. */
+  async heldRowsForTest(): Promise<string> {
+    // As JSON: a row's values are not all of a type a stub returns.
+    return JSON.stringify(heldRows(this.ctx));
+  }
+
+  /** The history a turn would read: each message whole, in order. */
+  async historyForTest(): Promise<string> {
+    return JSON.stringify(await this.session.getHistory());
+  }
+
+  /**
+   * What this object's storage is made of (the Workspace's tables and
+   * this fixture's own keys aside).
+   */
   async storageShapeForTest(): Promise<StorageShape> {
     return storageShape(this.ctx, {
       ignoreTable: (name) =>
         name.startsWith("vfs_") ||
         name.startsWith("_vfs_") ||
-        name === "computer_execution_runtime"
+        name === "computer_execution_runtime",
+      // This fixture's own keys.
+      ignoreKey: (key) => key.startsWith("test:")
     });
   }
 

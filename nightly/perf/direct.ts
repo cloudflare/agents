@@ -40,11 +40,72 @@ export class PerfDirect extends DurableObject {
     return { meter: this.meter, ctx: this.ctx };
   }
 
-  /** The turns come from a tab; the driver reads the counts with `noop`. */
-  async perf(scenario: string, _arg?: unknown, opts?: { reset?: boolean }) {
+  /**
+   * The turns come from a tab; the driver reads the counts with `noop` and
+   * stores a long conversation with `seed`.
+   */
+  async perf(scenario: string, arg?: unknown, opts?: { reset?: boolean }) {
+    if (scenario === "seed") {
+      return measure(this.host(), () => this.seed(Number(arg ?? 100)), opts);
+    }
     if (scenario !== "noop") throw new Error(`unknown scenario ${scenario}`);
     return measure(this.host(), async () => null, opts);
   }
+  /**
+   * Store `count` messages after one real turn, by SQL in the shape that
+   * turn's own rows have (the harness has no call that appends a message
+   * without a turn). The driver restarts the object afterwards, so the
+   * harness reads them from storage.
+   */
+  private async seed(count: number) {
+    await this.harness.session().prompt("hi");
+    const sql = this.ctx.storage.sql;
+    const [last] = sql
+      .exec(
+        "SELECT session_id, id, seq FROM cf_agents_session_messages ORDER BY seq DESC LIMIT 1"
+      )
+      .toArray() as { session_id: string; id: string; seq: number }[];
+    let seq = last.seq;
+    let parent = last.id;
+    const rows: [string, number, string, string, string, string][] = [];
+    for (let i = 0; i < count; i++) {
+      seq++;
+      const id = `h-${seq}`;
+      const role = i % 2 ? "assistant" : "user";
+      const content = JSON.stringify({
+        id,
+        role,
+        parts: [{ type: "text", text: `message ${i} `.repeat(20) }]
+      });
+      const digest = await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(content)
+      );
+      const hash = [...new Uint8Array(digest)]
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+      rows.push([id, seq, parent, role, content, hash]);
+      parent = id;
+    }
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      for (const [id, s, p, role, content, hash] of rows) {
+        sql.exec(
+          "INSERT INTO cf_agents_session_messages (session_id, id, seq, parent_id, type, role, content, content_chunks, token_estimate, created_at, content_hash) VALUES (?, ?, ?, ?, 'message', ?, ?, 0, 56, ?, ?)",
+          last.session_id,
+          id,
+          s,
+          p,
+          role,
+          content,
+          now,
+          hash
+        );
+      }
+    });
+    return null;
+  }
+
   async perfAbort() {
     await this.ctx.storage.sync();
     this.ctx.abort("perf: reset");

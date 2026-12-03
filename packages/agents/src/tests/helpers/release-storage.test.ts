@@ -5,6 +5,7 @@ import {
   checkConstraints,
   maskIds,
   seedReleaseStorage,
+  settledShape,
   shapeDifferences,
   storageShape,
   whereOfIndex,
@@ -312,5 +313,49 @@ describe("the storage shape helper", () => {
       "view scratch_running: CREATE VIEW scratch_running AS SELECT id FROM scratch_runs WHERE status = 'running': only in the upgraded object",
       "alarm: set in the upgraded object, none born here"
     ]);
+  });
+
+  it("returns the shape once it has stopped changing, and says how often it changed", async () => {
+    const shapes: StorageShape[] = [
+      { tables: {}, others: [], kvKeys: ["a"], alarm: "none" },
+      { tables: {}, others: [], kvKeys: ["a", "b"], alarm: "none" },
+      { tables: {}, others: [], kvKeys: ["a", "b"], alarm: "none" },
+      { tables: { t: table() }, others: [], kvKeys: ["b"], alarm: "none" }
+    ];
+    let reads = 0;
+    const settled = await settledShape(
+      async () => shapes[Math.min(reads++, shapes.length - 1)],
+      { still: 3, everyMs: 1 }
+    );
+    expect(settled).toEqual({
+      shape: {
+        tables: { t: table() },
+        others: [],
+        kvKeys: ["b"],
+        alarm: "none"
+      },
+      changes: 2
+    });
+    // The last shape was read three times in a row.
+    expect(reads).toBe(6);
+  });
+
+  it("fails when the shape never stops changing", async () => {
+    let reads = 0;
+    await expect(
+      settledShape(
+        async () => ({
+          tables: {},
+          others: [],
+          kvKeys: [`k${reads++}`],
+          alarm: "none"
+        }),
+        {
+          still: 2,
+          everyMs: 1,
+          timeoutMs: 30
+        }
+      )
+    ).rejects.toThrow(/still changing after 30 ms/);
   });
 });

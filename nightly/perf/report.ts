@@ -98,10 +98,12 @@ async function startDev(
   out: string,
   port: number,
   entry = "worker.js",
-  config = "wrangler.jsonc"
+  config = "wrangler.jsonc",
+  /** A state directory to keep: the next runtime started on it finds the same objects. */
+  keep?: string
 ): Promise<() => void> {
   if (await alive(port)) throw new Error(`port ${port} is in use`);
-  const state = mkdtempSync(path.join(tmpdir(), "nightly-perf-state-"));
+  const state = keep ?? mkdtempSync(path.join(tmpdir(), "nightly-perf-state-"));
   const dev = spawn(
     WRANGLER,
     [
@@ -131,7 +133,7 @@ async function startDev(
         // already gone
       }
     }
-    rmSync(state, { recursive: true, force: true });
+    if (!keep) rmSync(state, { recursive: true, force: true });
   };
   running.add(stop);
   for (let i = 0; !(await alive(port)); i++) {
@@ -283,6 +285,126 @@ function table(
   return lines.join("\n");
 }
 
+/**
+ * What a start costs for an object the latest release made: the release
+ * makes one object per class in a state directory and restarts it; this
+ * build is then started on the same directory and starts each object twice
+ * (the first start after the upgrade, and a later one); and it restarts an
+ * object it made itself. The upgrade is right when a later start costs what
+ * the born-here object's start costs.
+ */
+async function upgradedStarts(scratch: string, port: number): Promise<string> {
+  const state = mkdtempSync(path.join(tmpdir(), "nightly-perf-upgraded-"));
+  scratchDirs.add(state);
+  const get = async (p: string): Promise<Result> => {
+    try {
+      const res = await fetch(`http://localhost:${port}${p}`, {
+        signal: AbortSignal.timeout(120_000)
+      });
+      return (await res.json()) as Result;
+    } catch (e) {
+      return { ok: false, error: String(e).slice(0, 200) };
+    }
+  };
+  /** A start of the object after a reset: failed unless it is a new instance. */
+  const restart = async (cls: string, room: string): Promise<Result> => {
+    const before = await get(`/since/${cls}/${room}`);
+    await get(`/abort/${cls}/${room}`);
+    const after = await get(`/since/${cls}/${room}`);
+    return !failed(after) && after.constructedAt === before.constructedAt
+      ? { ok: false, error: "the object was not restarted" }
+      : after;
+  };
+  /** An object with one turn (a task for the plain Agent), then its restart. */
+  const make = async (cls: string, room: string): Promise<Result> => {
+    const setup = [
+      await get(`/run/${cls}/${room}/${cls === "agent" ? "noop" : "short"}`),
+      ...(cls === "agent" ? [await get(`/run/agent/${room}/task`)] : [])
+    ];
+    // A fixture whose turn failed is not the object the row is about. A
+    // task that ran out of time says so in its value, not as an error.
+    const timedOut = (r: Result) =>
+      (r.value as { state?: string } | undefined)?.state === "timeout";
+    const broken = setup.find((r) => failed(r) || timedOut(r));
+    if (broken) {
+      return { ok: false, error: `setup failed: ${broken.error ?? "?"}` };
+    }
+    return restart(cls, room);
+  };
+  const classes = ["agent", "chat", "think"];
+  const starts: Record<string, Result[]> = {};
+  try {
+    let stop = await startDev(
+      path.join(scratch, "out"),
+      port,
+      "worker.js",
+      "wrangler.jsonc",
+      state
+    );
+    try {
+      for (const cls of classes) starts[cls] = [await make(cls, `up-${cls}`)];
+    } finally {
+      stop();
+    }
+    // The release's runtime has let the port go (bounded at 30 s).
+    for (let i = 0; i < 150 && (await alive(port)); i++) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    stop = await startDev(
+      path.join(scratch, "main"),
+      port,
+      "worker-main.js",
+      "wrangler.main.jsonc",
+      state
+    );
+    try {
+      for (const cls of classes) {
+        starts[cls].push(await get(`/since/${cls}/up-${cls}`));
+        starts[cls].push(await restart(cls, `up-${cls}`));
+        starts[cls].push(await make(cls, `own-${cls}`));
+      }
+    } finally {
+      stop();
+    }
+  } finally {
+    rmSync(state, { recursive: true, force: true });
+    scratchDirs.delete(state);
+  }
+  const kv = (r: Result) =>
+    sum(r.counts, ["kvPut", "kvDelete", "asyncPut", "asyncDelete"]);
+  const numbers = (r: Result): (number | undefined)[] => [
+    r.counts?.sqlStatements,
+    r.counts?.rowsRead,
+    r.counts?.rowsWritten,
+    kv(r)
+  ];
+  const cell = (r: Result, against?: Result) => {
+    if (failed(r)) return `failed: ${r.error ?? "?"}`;
+    const text = numbers(r)
+      .map((n) => n ?? "–")
+      .join(" / ");
+    const more =
+      against !== undefined &&
+      numbers(r).some((n, i) => {
+        const other = numbers(against)[i];
+        return n != null && other != null && n > other;
+      });
+    return more ? `**${text}**` : text;
+  };
+  return [
+    "## A start of an object the latest release made (statements / rows read / rows written / KV writes)",
+    "",
+    "Bold: a later start of the upgraded object costs more than the start of an object this build made.",
+    "",
+    "| class | the release restarts its own object | this build, first start of the release's object | this build, a later start of it | this build restarts an object it made |",
+    "|---|---|---|---|---|",
+    ...classes.map((cls) => {
+      const [release, first, later, own] = starts[cls];
+      return `| ${cls} | ${cell(release)} | ${cell(first)} | ${cell(later, own)} | ${cell(own)} |`;
+    })
+  ].join("\n");
+}
+
 const scratch = mkdtempSync(path.join(tmpdir(), "nightly-perf-release-"));
 scratchDirs.add(scratch);
 try {
@@ -344,6 +466,18 @@ try {
   console.log(report);
   if (process.env.GITHUB_STEP_SUMMARY)
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`);
+  // A filter that names no "upgraded" leaves this section out.
+  if (!only || new RegExp(only).test("upgraded")) {
+    // This section fails nothing: a runtime that does not come up is said,
+    // not thrown.
+    const upgraded = await upgradedStarts(scratch, port + 4).catch(
+      (error: unknown) =>
+        `## A start of an object the latest release made\n\nNot measured: ${String(error).slice(0, 300)}`
+    );
+    console.log(`\n${upgraded}`);
+    if (process.env.GITHUB_STEP_SUMMARY)
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${upgraded}\n`);
+  }
   if (broken.length) process.exitCode = 1;
 } finally {
   rmSync(scratch, { recursive: true, force: true });

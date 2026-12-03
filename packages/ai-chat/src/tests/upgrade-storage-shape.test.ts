@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { getAgentByName } from "agents";
 import {
   maskIds,
+  settledShape,
   shapeDifferences
 } from "../../../agents/src/tests/helpers/release-storage";
 import releasedChatStorage from "../../../agents/src/tests/helpers/release-dumps/chat.json";
@@ -10,9 +11,12 @@ import releasedChatStorage from "../../../agents/src/tests/helpers/release-dumps
 /**
  * The upgrade leaves the storage of an object born on this version: the
  * same tables, columns, indexes and KV keys. This test starts this version
- * over the storage an ai-chat@0.12.3 root left (the release's own DDL and
- * KV keys, from a dump the release wrote) and lists what differs from an
- * object born here.
+ * over the storage an ai-chat@0.12.3 root left (every table, row and KV
+ * key of a dump the release wrote, with work open: a reply streaming and a
+ * request queued behind it) and lists what differs from an object born
+ * here. The object born here is a fresh one: what this version makes on
+ * first use (the stream counters, a turn's snapshot key) is on the list
+ * until a unit gives that object the same content.
  *
  * Today the list is not empty: it is the migration's work list. A unit of
  * the migration deletes the lines it makes true; the list ends empty.
@@ -36,7 +40,12 @@ describe("AIChatAgent upgraded over a release's storage", () => {
     );
     // The isolate ends, as a deploy ends it.
     await (await agent(upgraded)).endIsolateForTest().catch(() => {});
-    const migrated = await (await agent(upgraded)).storageShapeForTest();
+    // Read once the work the upgrade continues has stopped making tables
+    // and keys: the list is then the same on a slow machine.
+    const { shape: migrated } = await settledShape(
+      async () => (await agent(upgraded)).storageShapeForTest(),
+      { busy: async () => (await agent(upgraded)).workIsWaitingForTest() }
+    );
     const bornHere = await (
       await agent(`shape-born-here-${crypto.randomUUID()}`)
     ).storageShapeForTest();
@@ -49,13 +58,15 @@ describe("AIChatAgent upgraded over a release's storage", () => {
       "table cf_agents_fibers: only in the upgraded object",
       "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
       "table cf_agents_runs: only in the upgraded object",
+      "table cf_agents_stream_counters: only in the upgraded object",
       "table cf_agents_task_runs: only in the upgraded object",
       "table cf_agents_task_steps: only in the upgraded object",
       "table cf_ai_chat_agent_tool_milestones: only in the upgraded object",
       "table cf_ai_chat_agent_tool_runs: only in the upgraded object",
       "table cf_ai_chat_request_context: only in the upgraded object",
+      "KV key cf:chat-recent-terminals: only in the upgraded object",
       "KV key cf:chat-recovery:progress: only in the upgraded object",
       "KV key cf_agents:tasks_carried_at: only in the upgraded object"
     ]);
-  });
+  }, 40_000);
 });
