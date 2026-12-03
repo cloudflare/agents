@@ -4110,6 +4110,30 @@ export class SlowReplySubAgent extends Agent {
   }
 
   /**
+   * A send, then `count` broadcasts that leave the caller out, then a send
+   * to the caller: that send is not a broadcast's recipient's.
+   */
+  @callable()
+  sendBroadcastsToOthersSendNow(
+    count: number,
+    tag: string,
+    direct: string
+  ): string {
+    const { connection } = getCurrentAgent();
+    if (!connection) {
+      throw new Error(
+        "SlowReplySubAgent.sendBroadcastsToOthersSendNow requires an active connection"
+      );
+    }
+    connection.send(`${tag}-first`);
+    for (let i = 0; i < count; i++) {
+      this.broadcast(`${tag}-${i}`, [connection.id]);
+    }
+    connection.send(direct);
+    return "sent";
+  }
+
+  /**
    * Two sends (the second waits in an open batch), a broadcast, then a
    * send that must not join the batch ahead of the broadcast (#2055).
    */

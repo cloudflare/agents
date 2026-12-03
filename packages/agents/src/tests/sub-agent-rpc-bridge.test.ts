@@ -617,6 +617,42 @@ describe("facet connection operations after frame completion (issue #2055)", () 
     }
   });
 
+  it("does not hold a send to a socket behind queued broadcasts that socket is left out of (LAG-1)", async () => {
+    const parent = uniqueName();
+    const child = uniqueName();
+    const caller = await connectWS(parent, child);
+    const other = await connectWS(parent, child);
+    try {
+      const tag = `others-${crypto.randomUUID()}`;
+      const direct = `direct-${crypto.randomUUID()}`;
+      // What arrives, on either socket, in the order it arrives.
+      const arrived: string[] = [];
+      const note = (event: MessageEvent) => {
+        if (typeof event.data === "string") arrived.push(event.data);
+      };
+      caller.addEventListener("message", note);
+      other.addEventListener("message", note);
+      const count = 40;
+      const last = waitForTextMessage(other, `${tag}-${count - 1}`, 5000);
+      const response = await callRPC(caller, "sendBroadcastsToOthersSendNow", [
+        count,
+        tag,
+        direct
+      ]);
+      expectSuccessfulResult(response, "sent");
+      await last;
+      // The caller's own frame did not wait for the other socket's
+      // broadcasts, each a round trip through the root.
+      expect(arrived.indexOf(direct)).toBeGreaterThanOrEqual(0);
+      expect(arrived.indexOf(direct)).toBeLessThan(
+        arrived.indexOf(`${tag}-${count - 1}`)
+      );
+    } finally {
+      caller.close();
+      other.close();
+    }
+  });
+
   it("keeps a send after a queued broadcast out of an older open send batch (#2055)", async () => {
     const ws = await connectWS(uniqueName(), uniqueName());
     try {
