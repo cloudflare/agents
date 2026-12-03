@@ -386,6 +386,7 @@ export class LoopToolTestAgent extends Think {
             }
           });
           this._releaseDetached.push({ release, done });
+          if (this._echoSize !== undefined) return "x".repeat(this._echoSize);
           return `pong: ${message}`;
         }
       })
@@ -450,6 +451,41 @@ export class LoopToolTestAgent extends Think {
       done: cb.doneCalled,
       error: cb.errorMessage,
       interruptedCalls: cb.interruptedCalls
+    };
+  }
+
+  private _echoSize: number | undefined;
+
+  /**
+   * A turn whose server tool returns `size` characters: how the turn ended,
+   * what the reply's tool part holds, and what the model then said.
+   */
+  async largeToolResultTurnForTest(size: number): Promise<{
+    done: boolean;
+    error?: string;
+    state?: string;
+    stored: number;
+    text: string;
+  }> {
+    this._echoSize = size;
+    const cb = new TestCollectingCallback();
+    await this.chat("go", cb);
+    const reply = this.messages.at(-1);
+    const part = reply?.parts.find((p) => p.type === "tool-echo") as
+      | { state: string; output?: unknown }
+      | undefined;
+    return {
+      done: cb.doneCalled,
+      ...(cb.errorMessage !== undefined && {
+        error: cb.errorMessage.slice(0, 200)
+      }),
+      state: part?.state,
+      stored: typeof part?.output === "string" ? part.output.length : -1,
+      text:
+        reply?.parts
+          .filter((p) => p.type === "text")
+          .map((p) => (p as { text: string }).text)
+          .join("") ?? ""
     };
   }
 

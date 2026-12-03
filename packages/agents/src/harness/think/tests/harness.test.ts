@@ -328,6 +328,48 @@ describe("ThinkHarness turns", () => {
     });
   });
 
+  it.each([1_500_000, 5_000_000])(
+    "answers a turn whose server tool returns %i characters, storing the result whole",
+    async (size) => {
+      const stub = fresh();
+      expect(await stub.bigToolTurn(size)).toEqual({
+        status: "done",
+        state: "output-available",
+        stored: size,
+        // The model was sent the whole result, and the hook was given it.
+        text: `tool said ${size + 11} characters`,
+        runs: 1,
+        hook: size
+      });
+    }
+  );
+
+  it.each([1_500_000, 5_000_000])(
+    "continues after a client tool's result of %i characters, storing it whole",
+    async (size) => {
+      const stub = fresh();
+      expect(await stub.bigClientAnswer(size)).toEqual({
+        status: "done",
+        stored: size,
+        text: `tool said ${size} characters`
+      });
+    }
+  );
+
+  it.each([2_500_000, 6_000_000])(
+    "stores a reply the model sent as one text delta of %i characters",
+    async (size) => {
+      const stub = fresh();
+      // The result carries the text, also when read again later.
+      expect(await stub.bigDeltaTurn(size)).toEqual({
+        status: "done",
+        stored: size,
+        said: size,
+        waited: size
+      });
+    }
+  );
+
   it("streams an answer to a chat() callback", async () => {
     const stub = fresh();
     const { types, end } = await stub.chatCallback("multiply 2");
@@ -2416,6 +2458,80 @@ describe("ThinkHarness durability", () => {
     expect(messages).toHaveLength(2);
     expect(messages[1]).toMatch(
       /^assistant: \[gate output-available\] x+ continued$/
+    );
+  });
+
+  it.each([1_500_000, 5_000_000])(
+    "does not run a tool whose result is %i characters again after a reset in the model call that follows it, and keeps the result",
+    async (size) => {
+      const name = crypto.randomUUID();
+      let stub = fresh(name);
+      await stub.gateReturns(size);
+      const receipt = await stub.submit("gate then slow");
+      await stub.gateStarted(1);
+      await stub.release();
+      await stub.streamed("text-delta");
+
+      stub = await crash(name);
+      await runDurableObjectAlarm(stub);
+      const result = await stub.wait(receipt.operationId);
+      expect(result.status).toBe("done");
+      expect(await stub.gateRuns()).toBe(1);
+      expect(await stub.gateOutputLength()).toBe(size);
+    }
+  );
+
+  it("keeps a finished tool's large result when the recovery says not to keep what was streamed", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    await stub.gateReturns(5_000_000);
+    await stub.answerRecovery({ persist: false });
+    const receipt = await stub.submit("gate then slow");
+    await stub.gateStarted(1);
+    await stub.release();
+    await stub.streamed("text-delta");
+
+    stub = await crash(name);
+    await stub.answerRecovery({ persist: false });
+    await runDurableObjectAlarm(stub);
+    const result = await stub.wait(receipt.operationId);
+    expect(result.status).toBe("done");
+    // The tool's result is work the turn settled: kept, and not asked for
+    // again.
+    expect(await stub.gateRuns()).toBe(1);
+    expect(await stub.gateOutputLength()).toBe(5_000_000);
+  });
+
+  it("stores a reply of characters that JSON writes six times as long", async () => {
+    const stub = fresh();
+    // 200,000 NUL characters are 1.2 MB as JSON.
+    expect(await stub.bigDeltaTurn(200_000, "\u0000")).toEqual({
+      status: "done",
+      stored: 200_000,
+      said: 200_000,
+      waited: 200_000
+    });
+  });
+
+  it("reports a tool as interrupted, and does not run it again, when a reset fell before the last piece of its large result was kept", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    await stub.gateReturns(5_000_000);
+    const receipt = await stub.submit("gate then slow");
+    await stub.gateStarted(1);
+    await stub.release();
+    await stub.streamed("text-delta");
+    // As the journal is left by a reset between the step and that piece.
+    expect(await stub.dropLastPiece()).toBe(1);
+
+    stub = await crash(name);
+    await runDurableObjectAlarm(stub);
+    const result = await stub.wait(receipt.operationId);
+    expect(result.status).toBe("done");
+    // Never a part of the result, and never a second run.
+    expect(await stub.gateRuns()).toBe(1);
+    expect((await stub.messages())[1]).toMatch(
+      /^assistant: \[gate output-error\]/
     );
   });
 
