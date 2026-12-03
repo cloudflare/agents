@@ -4813,10 +4813,13 @@ describe("Think — tool results with nothing to continue", () => {
   it("a clear while the reply streams keeps it out of the cleared chat", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
-    // A reply long enough (ten seconds) that it is still streaming when the
-    // clear arrives, however slow the runner: a six-chunk reply had ended
-    // before the clear on a loaded one, and its hook was rightly called.
-    await agent.setSlowStreamMode(true, 20, 500);
+    // The model is held after its first chunk, so the reply is still
+    // streaming when the clear arrives, however slow the runner: a reply
+    // left to run had ended before the clear on a loaded one, and its hook
+    // was rightly called.
+    await agent.setSlowStreamMode(true, 20, 6);
+    await agent.holdSlowStreamAfterFirstChunkForTest();
+    onTestFinished(() => agent.releaseSlowStreamForTest());
     const { ws } = await connectWS(room);
     await collectMessages(ws, 3);
 
