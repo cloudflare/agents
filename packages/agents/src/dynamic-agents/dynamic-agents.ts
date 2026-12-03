@@ -2281,12 +2281,29 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     this.#host._isFacet = true;
     this.#host._facetName = name;
     this.#host._parentPath = parentPath as AgentPathStep[];
-    // Persist the agent-specific facet keys in parallel.
-    await Promise.all([
-      this.#host.ctx.storage.put(FACET_FLAG_KEY, true),
-      this.#host.ctx.storage.put("cf_agents_facet_name", name),
-      this.#host.ctx.storage.put("cf_agents_parent_path", parentPath)
-    ]);
+    // The parent initializes the child on every `subAgent()` call, and its
+    // identity does not change: one read says whether the keys are stored
+    // as given (a facet that wiped its storage has none), instead of three
+    // writes each time.
+    const identity: Array<[string, unknown]> = [
+      [FACET_FLAG_KEY, true],
+      ["cf_agents_facet_name", name],
+      ["cf_agents_parent_path", parentPath]
+    ];
+    const stored = await this.#host.ctx.storage.get(
+      identity.map(([key]) => key)
+    );
+    if (
+      identity.some(
+        ([key, value]) =>
+          JSON.stringify(stored.get(key)) !== JSON.stringify(value)
+      )
+    ) {
+      // Persist the agent-specific facet keys in parallel.
+      await Promise.all(
+        identity.map(([key, value]) => this.#host.ctx.storage.put(key, value))
+      );
+    }
     // Fire onStart() now since native RPC bypasses lifecycle fetch, which is the
     // entry point that normally triggers it. Protocol broadcasts during this
     // bootstrap window are safe: on a facet `getConnections()` returns only
