@@ -2467,6 +2467,13 @@ export function chatTurnDefinition(
     // (a new run's first attempt): whether it runs again or only reports
     // how the kept stream ended, its end is told once more, to each socket
     // once. An attempt that recovers a turn is the same delivery.
+    // Whether this request id was delivered before, as far as the chat
+    // still knows without a read of the transcript: a tab was told its
+    // end, or its end is among the last recorded.
+    const deliveredBefore =
+      [...toldEndsIn(deps.streams).values()].some((told) =>
+        told.has(requestId)
+      ) || recentChatTerminal(deps.kv, [requestId]) !== null;
     if (
       step.attempt === 1 &&
       step.checkpoint.get(FAILED_CHECKPOINT) === undefined
@@ -3251,12 +3258,15 @@ export function chatTurnDefinition(
     if (fallbackId === undefined) {
       fallbackId = `${requestId}-reply`;
       if (
-        // Asked only for a question sent again (it is stored already, so
-        // the request does not carry it to store): a new question's turn
-        // reads nothing here.
-        run.trigger === "submit-message" &&
-        run.questionId !== undefined &&
-        !(run.messages ?? []).some((m) => m.id === run.questionId) &&
+        // Asked only when the request was delivered before, whatever asks
+        // again (a resend, a regenerate, a question retention removed and
+        // the tab sent again), or its question was sent again (it is stored
+        // already, so the request does not carry it): a first delivery of
+        // a new question reads nothing here.
+        (deliveredBefore ||
+          (run.trigger === "submit-message" &&
+            run.questionId !== undefined &&
+            !(run.messages ?? []).some((m) => m.id === run.questionId))) &&
         // Nothing of this delivery has streamed under an id yet: also true
         // for an attempt that takes over one that died before it chose.
         !earlier &&

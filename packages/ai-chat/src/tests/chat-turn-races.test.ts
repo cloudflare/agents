@@ -524,6 +524,62 @@ describe("chat turn races", () => {
     ws.close(1000);
   });
 
+  it("keeps the reply of a regenerate delivered under a request id that was answered before (INT-1 b)", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.TestChatAgent, room);
+
+    sendChatRequest(ws, "req-regen", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-regen").filter((m) => m.done).length === 1
+    );
+    await agent.waitForIdleForTest();
+
+    // The same id again, as a regenerate of that question.
+    sendChatRequest(ws, "req-regen", [user1], {
+      trigger: "regenerate-message"
+    });
+    await waitUntil(
+      () => responses(seen, "req-regen").filter((m) => m.done).length === 2
+    );
+    await agent.waitForIdleForTest();
+    const held = (await agent.getMessagesForTest()) as ChatMessage[];
+    expect(held.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(held[1].id).not.toBe("req-regen-reply");
+    ws.close(1000);
+  });
+
+  it("keeps the reply of a request delivered again after retention removed its question (INT-1 b)", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.TestChatAgent, room);
+    // Only the newest message is kept: the reply stays, its question goes.
+    await agent.setMaxPersistedMessages(1);
+
+    sendChatRequest(ws, "req-kept", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-kept").filter((m) => m.done).length === 1
+    );
+    await agent.waitForIdleForTest();
+    expect(
+      ((await agent.getPersistedMessages()) as ChatMessage[]).map((m) => m.id)
+    ).toEqual(["req-kept-reply"]);
+
+    // The tab sends the request again: its question is carried again, and
+    // the reply's id is taken by the first delivery's reply.
+    sendChatRequest(ws, "req-kept", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-kept").filter((m) => m.done).length === 2
+    );
+    await agent.waitForIdleForTest();
+    const held = (await agent.getMessagesForTest()) as ChatMessage[];
+    expect(held.at(-1)?.role).toBe("assistant");
+    expect(held.at(-1)?.id).not.toBe("req-kept-reply");
+    ws.close(1000);
+  });
+
   it("a request whose onChatMessage throws gets an error frame", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(
