@@ -127,6 +127,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       | "legacy-fiber-finished"
       | "settled-oversized"
       | "again"
+      | "again-queued"
       | "stray-fiber" = "task"
   ): Promise<void> {
     const sql = this.ctx.storage.sql;
@@ -167,6 +168,8 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       settled: boolean;
       resultStatus: string | null;
       messageId: string | null;
+      /** The structured answer the release kept with the row. */
+      output?: string;
     }) =>
       sql.exec(
         // Over a row a start kept: the `again` seed puts the release's
@@ -176,7 +179,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
            messages_json, metadata_json, error_message, created_at,
            messages_applied_at, started_at, completed_at, result_status,
            output_json, message_id
-         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         row.id,
         row.key,
         // The release's own recovery renames a running submission's turn.
@@ -193,12 +196,16 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         row.applied ? now - row.ago + 5 : null,
         row.settled ? now - row.ago + 50 : null,
         row.resultStatus,
+        row.output ?? null,
         row.messageId
       );
     // The completed one's question and reply are in the transcript.
     // `again`: the rows only, as a start leaves them when it is cut off
     // after it carried them and before it deleted them.
-    const again = as === "again";
+    // `again-queued`: with the item the release queued to run the pending
+    // one and the turn it was running the other in still there too (the
+    // start was cut off before it removed them).
+    const again = as === "again" || as === "again-queued";
     if (!again) {
       await this.session.appendMessage(user("u-s-done", "an old question"));
       await this.session.appendMessage({
@@ -308,7 +315,12 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         applied: as !== "not-applied",
         settled: false,
         resultStatus: null,
-        messageId: null
+        messageId: null,
+        // `finished`: its turn had ended with a structured answer, which
+        // the release wrote to the row before the submission's end.
+        ...((as === "task-finished" || as === "legacy-fiber-finished") && {
+          output: JSON.stringify({ draft: "the release's answer" })
+        })
       });
     }
     // What the turn stashed, in the release's envelope (the plain
@@ -388,7 +400,9 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       as === "task-retried" ||
       as === "task-finished" ||
       as === "no-queue-item" ||
-      as === "settled-oversized"
+      as === "settled-oversized" ||
+      // The running one's turn is still there too.
+      as === "again-queued"
     ) {
       // What the turn stashed, under its run's id, as the release kept it.
       if (stash !== null) {
@@ -422,7 +436,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     });
     // `no-queue-item`: the release's item for it is gone (it had been
     // taken off the queue when the reset came).
-    if (as !== "no-queue-item" && !alone && !again) {
+    if (as !== "no-queue-item" && !alone && as !== "again") {
       await this.queue(
         "_cfRunSubmission" as keyof this,
         { submissionId: "s-pending" },
@@ -437,6 +451,14 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
 
   async inspectForTest(id: string) {
     return this.inspectSubmission(id);
+  }
+
+  /** The structured answer kept with a submission's run, if any. */
+  answerKeptForTest(id: string): unknown {
+    const progress = this.tasks.peek(id)?.metadata?.__cf_progress as
+      | { output?: unknown }
+      | undefined;
+    return progress?.output ?? null;
   }
 
   async submitAgainForTest(idempotencyKey: string) {
@@ -472,63 +494,6 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
 
   async deleteSettledForTest(): Promise<number> {
     return this.deleteSubmissions();
-  }
-
-  /**
-   * A submission this version holds open whose row in the release's table
-   * says the release completed it, as after a rollback during which the
-   * release ran it; the release's key is back. Then the isolate ends.
-   */
-  async leaveOpenOneTheReleaseEndedForTest(): Promise<string> {
-    const { submissionId } = await this.submitMessages([
-      user("u-held", "held open")
-    ]);
-    this.ctx.storage.sql.exec(
-      `INSERT INTO cf_think_submissions (
-         submission_id, status, messages_json, created_at, started_at,
-         completed_at, messages_applied_at
-       ) VALUES (?, 'completed', ?, ?, ?, ?, ?)`,
-      submissionId,
-      JSON.stringify([user("u-held", "held open")]),
-      Date.now() - 50,
-      Date.now() - 40,
-      Date.now() - 10,
-      Date.now() - 40
-    );
-    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
-    this.ctx.storage.kv.put("test:held", submissionId);
-    await this.ctx.storage.sync();
-    this.ctx.abort("test: the roll-forward");
-    return submissionId;
-  }
-
-  /**
-   * The same, cut short: this version had already stopped its copy for it
-   * (as a start does before it replaces the record) when the isolate
-   * ended. The release's row says completed; its key is still there.
-   */
-  async leaveStoppedOneTheReleaseEndedForTest(): Promise<void> {
-    const { submissionId } = await this.submitMessages([
-      user("u-cut", "cut short")
-    ]);
-    // The reason this version stops such a copy with (think.ts).
-    await this.cancelSubmission(submissionId, "\u0000cf:ended-by-the-release");
-    this.ctx.storage.sql.exec(
-      `INSERT INTO cf_think_submissions (
-         submission_id, status, messages_json, created_at, started_at,
-         completed_at, messages_applied_at
-       ) VALUES (?, 'completed', ?, ?, ?, ?, ?)`,
-      submissionId,
-      JSON.stringify([user("u-cut", "cut short")]),
-      Date.now() - 50,
-      Date.now() - 40,
-      Date.now() - 10,
-      Date.now() - 40
-    );
-    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
-    this.ctx.storage.kv.put("test:held", submissionId);
-    await this.ctx.storage.sync();
-    this.ctx.abort("test: a reset inside the carry");
   }
 
   /**
@@ -613,6 +578,11 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     return this.ctx.storage.sql
       .exec("SELECT submission_id FROM cf_think_submissions")
       .toArray().length;
+  }
+
+  /** Whether the turn the release was running a submission in is there. */
+  releasedTurnLeftForTest(): boolean {
+    return this.tasks.peek("chat_running") !== undefined;
   }
 
   async queuedItemLeftForTest(): Promise<boolean> {
