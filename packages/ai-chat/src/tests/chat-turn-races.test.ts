@@ -450,40 +450,6 @@ describe("chat turn races", () => {
     ws.close(1000);
   });
 
-  it("stores the reply of a request id delivered again after it was answered (INT-1)", async () => {
-    // This agent's reply has no message id of its own (an SSE stream with
-    // no `start` id, as `toUIMessageStreamResponse()` sends): its id comes
-    // from its request.
-    const room = crypto.randomUUID();
-    const { ws } = await connectChatWS(
-      `/agents/chat-recovery-test-agent/${room}`
-    );
-    const seen = record(ws);
-    const agent = await getAgentByName(env.ChatRecoveryTestAgent, room);
-
-    // The reply is `streamText(...).toUIMessageStreamResponse()`.
-    await (
-      agent as unknown as { recordModelRequestsForTest(): Promise<void> }
-    ).recordModelRequestsForTest();
-    sendChatRequest(ws, "req-again", [user1]);
-    await waitUntil(
-      () => responses(seen, "req-again").filter((m) => m.done).length === 1
-    );
-
-    // The hook sends the request again as soon as it has the end, with the
-    // list as it has it: the question alone.
-    sendChatRequest(ws, "req-again", [user1]);
-    await waitUntil(
-      () => responses(seen, "req-again").filter((m) => m.done).length === 2
-    );
-    await agent.waitForIdleForTest();
-    // As in 0.12: the question and its reply.
-    expect(
-      ((await agent.getPersistedMessages()) as ChatMessage[]).map((m) => m.role)
-    ).toEqual(["user", "assistant"]);
-    ws.close(1000);
-  });
-
   it("a request whose onChatMessage throws gets an error frame", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(

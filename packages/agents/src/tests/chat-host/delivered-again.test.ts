@@ -10,6 +10,7 @@ import type { UIMessageChunk } from "ai";
 import type { ChatTurnHostObject } from "../capabilities/chat-turn";
 import { chatDispatch } from "../../chat/chat-functions";
 import { chatTurnStreamId } from "../../chat/chat-host";
+import { recordRecentChatTerminal } from "../../chat/recent-terminals";
 
 type Frame = Record<string, unknown>;
 const ends = (frames: Frame[], id: string) =>
@@ -178,6 +179,48 @@ describe("a request id delivered again after its turn failed", () => {
         "The model is unavailable",
         "The model is unavailable"
       ]);
+    });
+  });
+});
+
+describe("a request id delivered again after its turn was given up", () => {
+  it("is told the end the chat recorded, not the kept stream's own error", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      instance.host.respond = async () =>
+        new ReadableStream<UIMessageChunk>({
+          start(controller) {
+            controller.enqueue({ type: "start", messageId: "a1" });
+            controller.error(new Error("The model is unavailable"));
+          }
+        });
+      const sent: Frame[] = [];
+      const tab = {
+        id: "tab-a",
+        readyState: 1,
+        send: (text: string) => sent.push(JSON.parse(text))
+      } as unknown as Connection;
+      instance.tabs.push(tab);
+      await chatDispatch(instance.deps, instance.lane, tab, request);
+      await vi.waitFor(() => expect(ends(sent, "r1")).toHaveLength(1));
+      // The end the chat keeps for the request says something else than
+      // the stream's error (a give-up's own text): it is the one source.
+      recordRecentChatTerminal(instance.deps.kv, {
+        id: "r1",
+        done: true,
+        error: true,
+        body: "The reply was given up.",
+        outcome: "error"
+      });
+      await chatDispatch(instance.deps, instance.lane, tab, request);
+      await vi.waitFor(() => expect(ends(sent, "r1")).toHaveLength(2), {
+        timeout: 3000
+      });
+      expect(ends(sent, "r1")[1]).toMatchObject({
+        body: "The reply was given up.",
+        error: true
+      });
     });
   });
 });
