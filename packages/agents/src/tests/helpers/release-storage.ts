@@ -575,14 +575,12 @@ export function shapeDifferences(
   options: {
     /**
      * The ONE allowance, for an upgraded SUB-AGENT: release tables it may
-     * still hold, if they are EMPTY. A root migrates in its constructor's
-     * one transaction and drops the release's tables there. A sub-agent
-     * does nothing in that transaction (writing there at its first start
-     * after the upgrade has reset its tree's storage on a deployment): the
-     * same steps run later in its start, where they move the release's
-     * rows into ours and delete them, and leave the tables. A table named
-     * here that holds a row is still a difference, and so is any other
-     * extra. A root passes nothing.
+     * still hold, if they are EMPTY. A root drops the release's tables. A
+     * sub-agent's path is each migration unit's own, the one measured
+     * clean for its tables on a deployment; where that path moves the
+     * release's rows and leaves the tables, they are named here. A table
+     * named here that holds a row is still a difference, and so is any
+     * other extra. A root passes nothing.
      */
     mayStayEmpty?: readonly string[];
   } = {}

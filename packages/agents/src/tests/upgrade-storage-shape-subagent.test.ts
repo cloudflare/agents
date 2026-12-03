@@ -11,14 +11,14 @@ import releasedSubAgentStorage from "./helpers/release-dumps/plain-subagent.json
 /**
  * A SUB-AGENT started on this version over the storage the previous
  * release left, read once it has come to rest, against a sub-agent born on
- * this version. A sub-agent's migration steps run later in its start, not
- * in its constructor's transaction; they move the release's rows into ours
- * and delete them, and leave the tables. So its target differs from a
- * root's by the one allowance: the release's tables it may keep, EMPTY
- * (`mayStayEmpty`). Anything else it differs by is on the work list.
+ * this version. Its target differs from a root's by the one allowance: the
+ * release's tables it may keep, EMPTY (`mayStayEmpty`). Anything else it
+ * differs by is on the work list.
  *
  * These run in the local test pool. They say what the storage is made of;
- * they cannot show what a deployment does to a sub-agent's storage.
+ * they cannot show what a deployment does to a sub-agent's storage at its
+ * first start after the upgrade: each migration unit measures its own
+ * sub-agent path there.
  */
 describe("a sub-agent upgraded over a release's storage", () => {
   // A reset stub stays broken: each call takes a new one.
