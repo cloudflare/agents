@@ -26,6 +26,7 @@ import {
 } from "./agent-tools";
 import { TurnHost } from "./turn-host";
 import {
+  migrateReleasedRequestContext,
   ReleasedRows,
   type ChatRecoveryContinueData,
   type ChatRecoveryRetryData
@@ -426,6 +427,11 @@ export class AIChatAgent<
   }
   protected set _lastBody(body: Record<string, unknown> | undefined) {
     void this._setRequestContext({ ...this._requestContextNow(), body });
+  }
+
+  /** @internal ai-chat 0.12's own tables, moved in the one migration. */
+  protected override _releaseMigrationSteps() {
+    return [...super._releaseMigrationSteps(), migrateReleasedRequestContext];
   }
 
   /** The chat module's stored request context: the tools and body of the last request. */
@@ -1051,7 +1057,6 @@ export class AIChatAgent<
     await clearChatTerminal(this.ctx.storage);
     clearRecentChatTerminals(this.ctx.storage.kv);
     this._released.streams.clearAll();
-    this._released.clearRequestContext();
     // `clearMessages()` above emptied `this.messages` through the
     // change feed.
     this._frames.broadcast({ type: MessageType.CF_AGENT_CHAT_CLEAR }, [
