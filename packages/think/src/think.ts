@@ -2236,6 +2236,21 @@ export class Think<
               ) {
                 return false;
               }
+              // A branch under a message the view holds (a regenerated
+              // reply under its question), when the view is the whole
+              // active path: the new path is the view up to that message,
+              // then the new one. Cut here, and the append extends it in
+              // place: the stored path is not read again.
+              {
+                const view = this.#transcript.messages;
+                const at = view.findIndex(
+                  (message) => message.id === event.parentId
+                );
+                if (this.#transcript.coversActivePath && at >= 0) {
+                  this.#transcript.replace(view.slice(0, at + 1));
+                  return false;
+                }
+              }
               await this.#transcript.sync();
               return true;
             case "update":

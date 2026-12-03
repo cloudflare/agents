@@ -4208,7 +4208,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         break;
       }
       case "regenerate": {
-        const history = asUIMessages(await handle.getHistory());
+        // The chat as its host holds it in memory, when that ends where
+        // the transcript does: the stored path is not read to find the
+        // question.
+        const held = this.#chatHosts.get(session)?.heldMessages?.();
+        const history =
+          held !== undefined &&
+          held.length > 0 &&
+          held.at(-1)?.id === (await handle.getLatestLeaf())?.id
+            ? held
+            : asUIMessages(await handle.getHistory());
         const target =
           input.messageId ??
           [...history].reverse().find((message) => message.role === "user")?.id;

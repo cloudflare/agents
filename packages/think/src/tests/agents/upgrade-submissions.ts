@@ -54,6 +54,28 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
   }
 
   /** A new submission, run to its end: every turn queued before it ran. */
+  /** The same count for a regenerate of the chat's last question. */
+  async walksDuringRegenerateForTest(): Promise<number> {
+    const sql = this.ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    let walks = 0;
+    sql.exec = ((query: string, ...bindings: SqlStorageValue[]) => {
+      if (
+        /WITH RECURSIVE walk|SELECT id, content, content_chunks/.test(query)
+      ) {
+        walks++;
+      }
+      return exec(query, ...bindings);
+    }) as typeof sql.exec;
+    try {
+      const receipt = await this.harness.session().regenerate();
+      await this.harness.session().wait(receipt.operationId);
+    } finally {
+      sql.exec = exec;
+    }
+    return walks;
+  }
+
   /**
    * A turn, counted: how many statements walked the stored path or loaded
    * stored messages in bulk while it ran.
