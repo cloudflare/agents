@@ -161,7 +161,9 @@ async function runLocal(
   out: string,
   port: number,
   entry = "worker.js",
-  config = "wrangler.jsonc"
+  config = "wrangler.jsonc",
+  /** This bundle has the direct app. */
+  direct = false
 ): Promise<Record<string, Result>> {
   let stop = await startDev(out, port, entry, config);
   const results: Record<string, Result> = {};
@@ -169,12 +171,16 @@ async function runLocal(
   try {
     for (;;) {
       let next: string | undefined;
-      const batch = await runScenarios(`http://localhost:${port}`, (key) => {
-        if (next || key in results || (only && !new RegExp(only).test(key)))
-          return false;
-        next = key;
-        return true;
-      });
+      const batch = await runScenarios(
+        `http://localhost:${port}`,
+        (key) => {
+          if (next || key in results || (only && !new RegExp(only).test(key)))
+            return false;
+          next = key;
+          return true;
+        },
+        direct
+      );
       if (!next) break;
       if (!(await alive(port))) {
         stop();
@@ -292,7 +298,8 @@ try {
     path.join(scratch, "main"),
     port + 2,
     "worker-main.js",
-    "wrangler.main.jsonc"
+    "wrangler.main.jsonc",
+    true
   );
   const why = (r: Result) =>
     r.error ??
