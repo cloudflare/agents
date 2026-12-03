@@ -22,10 +22,7 @@ describe("AIChatAgent warm turn cost", () => {
   async function turn(
     ws: WebSocket,
     seen: OutgoingMessage[],
-    agent: {
-      getPersistedMessages(): Promise<unknown>;
-      waitForIdleForTest(): Promise<unknown>;
-    },
+    agent: { waitForIdleForTest(): Promise<unknown> },
     n: number,
     held: ChatMessage[]
   ): Promise<void> {
@@ -117,6 +114,64 @@ describe("AIChatAgent warm turn cost", () => {
     expect(await stored()).toHaveLength((before + 1) * 2);
     return reads;
   }
+
+  it("after a regenerate that stored no reply, the next turn gives the model the stored path", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+    const seen: OutgoingMessage[] = [];
+    ws.addEventListener("message", (event) => {
+      seen.push(JSON.parse(event.data as string) as OutgoingMessage);
+    });
+    const agent = await getAgentByName(env.SlowStreamAgent, room);
+    const stored = async () =>
+      (await agent.getPersistedMessages()) as ChatMessage[];
+    const ended = (id: string) =>
+      expect
+        .poll(() =>
+          seen.some((m) => isUseChatResponseMessage(m) && m.id === id && m.done)
+        )
+        .toBe(true);
+    await turn(ws, seen, agent, 1, []);
+    const [question] = await stored();
+
+    // The reply is regenerated, and the regeneration is stopped before the
+    // model answers: it stores no reply.
+    await agent.holdNextResponseForTest();
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+        id: "regenerate",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [question],
+            trigger: "regenerate-message",
+            format: "plaintext",
+            chunkCount: 1,
+            chunkDelayMs: 0
+          })
+        }
+      })
+    );
+    await expect.poll(() => agent.isResponseHeldForTest()).toBe(true);
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+        id: "regenerate"
+      })
+    );
+    await agent.releaseResponseForTest();
+    await ended("regenerate");
+    await agent.waitForIdleForTest();
+
+    // The next question: the model is given the stored path it ends.
+    await turn(ws, seen, agent, 2, await stored());
+    const path = (await stored()).map((message) => message.id);
+    expect((await agent.getTranscriptsSeenForTest()).at(-1)).toEqual(
+      path.slice(0, -1)
+    );
+    ws.close(1000);
+  });
 
   it("a turn after 12 turns reads no more stored messages than a turn after 2", async () => {
     const short = await readsOfTurnAfter(2);
