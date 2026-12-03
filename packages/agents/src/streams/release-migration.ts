@@ -1,7 +1,9 @@
-import { storedAsFacet } from "../dynamic-agents/facet-flag";
 import { capabilityStore } from "../lifecycle/capability";
 import { hasTable } from "../lifecycle/schema";
-import type { ReleaseMigrationStep } from "../release-migration";
+import {
+  removeReleaseTable,
+  type ReleaseMigrationStep
+} from "../release-migration";
 import { createStreamTables } from "./streams";
 
 /**
@@ -53,12 +55,9 @@ export function moveReleaseStreams(instanceName: string): ReleaseMigrationStep {
          FROM ${blocks}`
       );
     }
-    // A sub-agent never drops a table: it empties the release's.
-    const remove = storedAsFacet(kv)
-      ? (table: string) => sql.exec(`DELETE FROM ${table}`)
-      : (table: string) => sql.exec(`DROP TABLE ${table}`);
-    if (hasBlocks) remove(blocks);
-    remove(streams);
+    // Dropped at a root, emptied in a sub-agent.
+    if (hasBlocks) removeReleaseTable({ sql, kv }, blocks);
+    removeReleaseTable({ sql, kv }, streams);
     kv.delete(from.key("streams_schema_version"));
   };
 }
