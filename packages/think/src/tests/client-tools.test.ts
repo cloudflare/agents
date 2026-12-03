@@ -3922,12 +3922,13 @@ describe("resume coordination during pending continuation", () => {
     const answersToProbe = () =>
       frames.filter((frame) => frame.probeId === "p-apply");
 
-    // The continuation's model is held before its first chunk, so nothing
-    // streams yet when the tab's resume request is handled: it follows the
-    // answer on the same socket, with nothing in between.
+    // The continuation is held where its turn begins, before it has a
+    // stream, so nothing streams when the tab's resume request is handled,
+    // however the two frames are scheduled: it follows the answer on the
+    // same socket, with nothing in between.
     await agent.setSlowStreamMode(true, 10, 3);
-    await agent.holdSlowStreamForTest();
-    onTestFinished(() => agent.releaseSlowStreamForTest());
+    await agent.holdContinuationStartForTest();
+    onTestFinished(() => agent.releaseContinuationStartForTest());
     ws.send(
       JSON.stringify({
         type: MSG_TOOL_RESULT,
@@ -3949,7 +3950,7 @@ describe("resume coordination during pending continuation", () => {
       );
     });
     const done = waitForDone(ws, 10000);
-    await agent.releaseSlowStreamForTest();
+    await agent.releaseContinuationStartForTest();
     await done;
     // Then it is offered the continuation's stream: the one it was told to
     // wait for, when it was told which.
