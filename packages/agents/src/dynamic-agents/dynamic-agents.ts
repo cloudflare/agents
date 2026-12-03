@@ -147,6 +147,13 @@ export function rejectSubAgentWebSocket(response: Response): Response {
 const ROOT_JURISDICTION_KEY = "cf_agents_root_jurisdiction";
 
 /**
+ * How long a facet keeps the channel its root handed it after it was last
+ * handed or used. Long enough for the calls a root makes right after it
+ * starts a sub-agent; short, since both objects stay in memory meanwhile.
+ */
+const ROOT_CHANNEL_IDLE_MS = 2_000;
+
+/**
  * The facet-backed dynamic-agent machinery, extracted from the Agent
  * class. One instance per Agent, installed as a Lifecycle capability
  * (`capabilityId: "dynamic-agents"`); the host port documents exactly
@@ -167,13 +174,6 @@ const ROOT_JURISDICTION_KEY = "cf_agents_root_jurisdiction";
  *
  * @internal
  */
-/**
- * How long a facet keeps the channel its root handed it after it was last
- * handed or used. Long enough for the calls a root makes right after it
- * starts a sub-agent; short, since both objects stay in memory meanwhile.
- */
-const ROOT_CHANNEL_IDLE_MS = 2_000;
-
 export class DynamicAgentsInternal extends LifecycleCapability {
   #host: DynamicAgentHostPort;
 
