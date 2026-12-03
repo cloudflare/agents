@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { TaskHarnessObject } from "../capabilities/tasks";
+import { migrateReleasedTaskRuns } from "../../tasks/store";
 
 /**
  * An upgrade: this version starting over a database agents 0.34.0 used.
@@ -330,6 +331,108 @@ describe("Tasks upgraded from agents 0.34.0", () => {
       expect(instance.rememberingSeen).toHaveLength(1);
       await instance.tasks.onStart();
       expect(instance.rememberingSeen).toHaveLength(1);
+    });
+  });
+
+  it("copies each of 0.34.0's rows as it was: a result, an error, a key, a wait with its time, a running one", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, (_instance, state) => {
+      const sql = state.storage.sql;
+      release(sql).ensureTables();
+      const insert = (row: Record<string, string | number | null>) =>
+        sql.exec(
+          `INSERT INTO cf_agents_task_runs (${Object.keys(row).join(", ")})
+           VALUES (${Object.keys(row)
+             .map(() => "?")
+             .join(", ")})`,
+          ...Object.values(row)
+        );
+      const base = { definition: "remembering", created_at: 1, updated_at: 2 };
+      insert({
+        ...base,
+        run_id: "done",
+        state: "completed",
+        result: '"ok"',
+        settled_at: 3
+      });
+      insert({
+        ...base,
+        run_id: "bad",
+        state: "failed",
+        error_name: "Error",
+        error_message: "boom",
+        settled_at: 3
+      });
+      insert({
+        ...base,
+        run_id: "keyed",
+        state: "pending",
+        idempotency_key: "k1"
+      });
+      insert({
+        ...base,
+        run_id: "asleep",
+        state: "waiting",
+        next_at: 4102444800000,
+        wait_reason: "sleep",
+        attempt: 2
+      });
+      insert({
+        ...base,
+        run_id: "busy",
+        state: "running",
+        generation: "g-old",
+        started_at: 2,
+        attempt: 1
+      });
+      // The step alone, as the Agent's migration runs it.
+      migrateReleasedTaskRuns({ sql });
+      const rows = Object.fromEntries(
+        sql
+          .exec<Record<string, string | number | null>>(
+            `SELECT run_id, status, result, error_name, error_message,
+                    idempotency_key, next_at, wait_reason, attempt,
+                    generation, started_at, settled_at, lane, seq, notified
+             FROM cf_agents_task_runs`
+          )
+          .toArray()
+          .map((row) => [row.run_id, row])
+      );
+      expect(rows.done).toMatchObject({
+        status: "completed",
+        result: '"ok"',
+        settled_at: 3
+      });
+      expect(rows.bad).toMatchObject({
+        status: "error",
+        error_name: "Error",
+        error_message: "boom"
+      });
+      expect(rows.keyed).toMatchObject({
+        status: "pending",
+        idempotency_key: "k1"
+      });
+      expect(rows.asleep).toMatchObject({
+        status: "pending",
+        next_at: 4102444800000,
+        wait_reason: "sleep",
+        attempt: 2
+      });
+      expect(rows.busy).toMatchObject({
+        status: "running",
+        generation: "g-old",
+        started_at: 2,
+        attempt: 1
+      });
+      // The key is still one run's: a second under it is refused.
+      expect(() =>
+        insert({
+          ...base,
+          run_id: "keyed-2",
+          status: "pending",
+          idempotency_key: "k1"
+        })
+      ).toThrow();
     });
   });
 });
