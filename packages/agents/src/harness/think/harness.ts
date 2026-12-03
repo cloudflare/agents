@@ -1975,28 +1975,6 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
-   * @internal An operation still waiting here was begun elsewhere (a
-   * release of its host ran it during a rollback) and cut off: when its
-   * turn comes it is a recovery, not a first run. The host is asked
-   * `onRecovery` before the model is, as for a turn carried by
-   * {@link importInterruptedTurn}, and the operation keeps its place.
-   *
-   * @returns False when no such operation waits.
-   */
-  async markInterrupted(
-    session: ThinkSessionId,
-    operationId: string
-  ): Promise<boolean> {
-    await this.lifecycle.ready();
-    const runId = this.#runIdFor(session, operationId);
-    if ((await this.#tasks.get(runId))?.status !== "pending") return false;
-    // The turn's stream, open and empty: the definition asks `onRecovery`
-    // for a turn whose stream an earlier attempt opened.
-    await this.#streams.open(chatTurnStreamId(runId), { tag: runId });
-    return true;
-  }
-
-  /**
    * @internal Write a submission its host kept in older storage of its own
    * as this harness's run, once: an operation already under `operationId`
    * is left alone. A `queued` one runs in its turn on the session's lane.

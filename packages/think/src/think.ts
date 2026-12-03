@@ -761,29 +761,7 @@ const RELEASED_CHAT_TURN_DEFINITION = "__cf_internal_chat_turn";
  * submission's operation at start, by the turn's request id, until the
  * fiber's recovery has seen it.
  */
-/**
- * The reason a submission's run is stopped with when the release's record
- * of it takes its place after a rollback: the stop is reported to nobody.
- * Not a text a caller's own `cancelSubmission()` reason can be mistaken
- * for.
- */
-const ENDED_BY_RELEASE = "\u0000cf:ended-by-the-release";
-/**
- * The status the release's row of a submission holds while THIS version is
- * running it. The release acts on `pending` (it runs it) and on `running`
- * (it ends it as interrupted when it finds no turn of its own for it): a
- * row under this word it leaves alone, so a rollback in the middle of the
- * run does not answer the submission a second time, and this version
- * takes its own run up again after the roll-forward. The row gets its real
- * end when the run ends here.
- */
-const RELEASED_RUNNING_HERE = "carried";
 const RELEASED_FIBER_SUBMISSION_PREFIX = "cf_think_released_fiber_turn:";
-/**
- * What the release's turn of a submission had stashed for its recovery,
- * kept until this version's own copy of the submission is recovered.
- */
-const RELEASED_SUBMISSION_STASH_PREFIX = "cf_think_released_stash:";
 /** The note's value for a turn that was found finished: no operation. */
 const RELEASED_FIBER_TURN_FINISHED = "\u0000finished";
 /** Where a release kept a response hook its turn still owed. */
@@ -2992,132 +2970,30 @@ export class Think<
       ])
     );
     let failed = 0;
-    /** Carried as done from the release in place of an open copy here. */
-    const reportWhenCarried = new Set<string>();
     for (const row of rows) {
       try {
-        // The rows stay in the release's table, so a carry after a rollback
-        // meets the ones it carried before. One this version still holds
-        // open that the release has ended since is ended as the release
-        // ended it, without running; any other is left as it is.
-        const mine = await this.harness.inspection(session, row.submission_id);
-        if (mine !== undefined) {
-          // Still open here, or stopped for this at a start that a reset
-          // cut short before the record was replaced.
-          const unfinished =
-            !isTerminalSubmissionStatus(submissionInspection(mine).status) ||
-            ("abortReason" in mine && mine.abortReason === ENDED_BY_RELEASE);
-          // The release left it alone: this version was running it when
-          // the rollback came. Its own run is taken up again, as any turn
-          // a reset cut; one that has ended since tells the row.
-          if ((row.status as string) === RELEASED_RUNNING_HERE) {
-            if (!unfinished) {
-              this.#tellReleaseOfEnd(submissionInspection(mine));
-            }
-            continue;
-          }
-          const open = row.status === "pending" || row.status === "running";
-          // The release's own turn for it: its recovery or its run during
-          // the rollback, under whatever request it had renamed it to.
-          const releasedTurn =
-            row.status === "running" && row.request_id !== null
-              ? turns.get(row.request_id)
-              : undefined;
-          const releasedFiber =
-            !releasedTurn &&
-            row.status === "running" &&
-            row.request_id !== null &&
-            this.#releasedFiberTurnWaits(row.request_id);
-          const finishedThere =
-            unfinished &&
-            (releasedTurn || releasedFiber) &&
-            row.request_id !== null &&
-            (
-              await this.ctx.storage.get<{ messageId?: string }>(
-                RELEASED_OWED_RESPONSE_HOOK_PREFIX + row.request_id
-              )
-            )?.messageId !== undefined;
-          if (finishedThere) {
-            // The release had stored the whole reply and only its response
-            // hook was owed. This version's own copy, which never ran, goes
-            // (told to nobody) and the release's is carried as done, below;
-            // its end is then reported here, once, so whoever waits for it
-            // (a workflow) hears it.
-            await this.#dropOwnCopy(session, row.submission_id);
-            reportWhenCarried.add(row.submission_id);
-          } else if (
-            unfinished &&
-            (releasedTurn || releasedFiber) &&
-            row.request_id !== null
-          ) {
-            // The release was in the middle of it at the roll-forward. What
-            // it streamed is what the user saw: it is stored. This version's
-            // own copy stands, in its place in the queue, and answers after
-            // it; the release's turn is not a second run.
-            await this.#storeReleasedPartial(row.request_id, row.submission_id);
-            // The item the release was running it from goes, as for every
-            // carried submission: this version runs it.
-            await this.#dropReleasedSubmission(row.submission_id);
-            // What the release's turn stashed for its recovery is kept for
-            // this one's.
-            const { stash } = releasedTurn
-              ? await this.#releasedStashOf(releasedTurn)
-              : {
-                  stash: unwrapChatFiberSnapshot(
-                    "__cfThinkChatFiberSnapshot",
-                    this.#releasedFiberSnapshot(row.request_id)
-                  ).user as TaskJson | null
-                };
-            if (stash !== undefined && stash !== null) {
-              this.ctx.storage.kv.put(
-                RELEASED_SUBMISSION_STASH_PREFIX + row.submission_id,
-                stash
-              );
-            }
-            // Its turn here is then a recovery: the app's `onChatRecovery`
-            // decides, with what the release streamed and stashed, before
-            // the model is asked.
-            await this.harness.markInterrupted(session, row.submission_id);
-            // The release's row says what is true again: the submission
-            // waits. Left as running with its turn gone, the release would
-            // end it as an error at another rollback; waiting, it runs it.
-            this.ctx.storage.sql.exec(
-              `UPDATE cf_think_submissions
-               SET status = 'pending', started_at = NULL, request_id = NULL
-               WHERE submission_id = ? AND status = 'running'`,
-              row.submission_id
-            );
+        // The rows stay in the release's table, so a start that carries
+        // again (a reset cut the one before) meets the ones it carried.
+        // Such a submission is left as it is here; what the release left
+        // to run it (its queue item, its turn) goes: it is not a second
+        // run.
+        if (
+          (await this.harness.inspection(session, row.submission_id)) !==
+          undefined
+        ) {
+          await this.#dropReleasedSubmission(row.submission_id);
+          if (row.status === "running" && row.request_id !== null) {
+            const releasedTurn = turns.get(row.request_id);
             if (releasedTurn) {
               await this.#dropReleasedChatTurn(releasedTurn);
-            } else {
+            } else if (this.#releasedFiberTurnWaits(row.request_id)) {
               this.ctx.storage.kv.put(
                 RELEASED_FIBER_SUBMISSION_PREFIX + row.request_id,
                 row.submission_id
               );
             }
-            continue;
-          } else {
-            // Ended here: the release's turn is not a second run of it,
-            // and the item the release ran it from goes.
-            await this.#dropReleasedSubmission(row.submission_id);
-            if (releasedTurn) {
-              await this.#dropReleasedChatTurn(releasedTurn);
-            } else if (releasedFiber && row.request_id !== null) {
-              this.ctx.storage.kv.put(
-                RELEASED_FIBER_SUBMISSION_PREFIX + row.request_id,
-                row.submission_id
-              );
-            }
-            if (unfinished && !open) {
-              await this.#endAsTheReleaseEnded(session, row);
-            } else if (!unfinished && open) {
-              // Ended here, and the release's row never heard (a reset
-              // fell between the end and the write to the row): it is told
-              // now, so the release does not run it after a rollback.
-              this.#tellReleaseOfEnd(submissionInspection(mine));
-            }
-            continue;
           }
+          continue;
         }
         const turn =
           row.status === "running" && row.request_id !== null
@@ -3183,16 +3059,7 @@ export class Think<
                 await this.#dropReleasedSubmission(row.submission_id);
               })
             : undefined;
-        if (replied !== undefined) {
-          if (reportWhenCarried.has(row.submission_id)) {
-            const ended = await this.harness.inspection(
-              session,
-              row.submission_id
-            );
-            if (ended) await this.#submissionStatus(ended);
-          }
-          continue;
-        }
+        if (replied !== undefined) continue;
         if (fiber && row.request_id !== null) {
           // The fiber is named by the turn's request, which the release's
           // own recovery may have renamed since the submission began: it
@@ -3216,8 +3083,6 @@ export class Think<
             ...(row.started_at !== null && { startedAt: row.started_at }),
             submission
           });
-          // This version holds its turn now: see below.
-          this.#tellReleaseOfStart(row.submission_id);
           await this.#dropReleasedSubmission(row.submission_id);
           continue;
         }
@@ -3235,12 +3100,6 @@ export class Think<
             ...(row.started_at !== null && { startedAt: row.started_at }),
             submission
           });
-          // This version holds its turn now (its stream and its run are
-          // taken over here, before the turn is attempted): the release's
-          // row says so at once. Left as running, a rollback before the
-          // attempt would have the release end it as interrupted, with
-          // nothing left to recover it from.
-          this.#tellReleaseOfStart(row.submission_id);
           await this.#dropReleasedChatTurn(turn);
           await this.#dropReleasedSubmission(row.submission_id);
           continue;
@@ -3318,7 +3177,6 @@ export class Think<
       }
       await this.#dropReleasedSubmission(row.submission_id);
     }
-    // The table stays, empty: the release still reads it after a rollback.
     if (failed > 0) {
       console.error(`[Think] ${failed} submissions stay for the next start`);
       this._releaseCarryNotDone();
@@ -3346,126 +3204,13 @@ export class Think<
 
   /** A carried submission's row goes, with the queue item that ran it. */
   async #dropReleasedSubmission(submissionId: string): Promise<void> {
-    // The row stays: the release reads it after a rollback, and it is
-    // told there how the submission ended (`#tellReleaseOfEnd`). Only the
-    // item the release queued to run it goes: this version runs it.
+    // The row stays. The item the release queued to run it goes: this
+    // version runs it.
     await this.dequeue(`submission:${submissionId}`);
   }
 
-  /**
-   * A submission carried from the release, still open here, that the
-   * release ended during a rollback: it is not run. Its record becomes
-   * what the release's row says.
-   */
-  async #endAsTheReleaseEnded(
-    session: string,
-    row: LegacySubmissionRow
-  ): Promise<void> {
-    await this.#dropOwnCopy(session, row.submission_id);
-    let messages: unknown;
-    try {
-      messages = JSON.parse(row.messages_json);
-    } catch {
-      messages = undefined;
-    }
-    const metadata = legacySubmissionAppMetadata(row);
-    await this.harness.importSubmission(session, {
-      operationId: row.submission_id,
-      state:
-        row.status === "completed"
-          ? "done"
-          : row.status === "error"
-            ? "failed"
-            : "aborted",
-      messages: Array.isArray(messages) ? (messages as UIMessage[]) : [],
-      ...(row.idempotency_key !== null && {
-        idempotencyKey: row.idempotency_key
-      }),
-      ...(Object.keys(metadata).length > 0 && { metadata }),
-      createdAt: row.created_at,
-      ...(row.started_at !== null && { startedAt: row.started_at }),
-      ...(row.completed_at !== null && { settledAt: row.completed_at }),
-      ...(row.status === "skipped"
-        ? { reason: SKIPPED_BY_RESET }
-        : row.error_message !== null && { reason: row.error_message }),
-      ...(row.message_id != null && { messageId: row.message_id })
-    });
-    // What the release's turn of it had stashed for a recovery here has no
-    // reader left: the release ended the submission, and its record is in.
-    this.ctx.storage.kv.delete(
-      RELEASED_SUBMISSION_STASH_PREFIX + row.submission_id
-    );
-  }
-
-  /**
-   * This version's own record of a submission goes, for the release's to
-   * take its place. Stopping its run is not an end of the submission:
-   * nothing is reported for it (no status hook, no event, no workflow
-   * notice, nothing written to the release's row).
-   */
-  async #dropOwnCopy(session: string, submissionId: string): Promise<void> {
-    this.#endedByRelease.add(submissionId);
-    try {
-      await this.harness.abort(session, submissionId, ENDED_BY_RELEASE);
-      await this.harness.session().wait(submissionId);
-    } finally {
-      this.#endedByRelease.delete(submissionId);
-    }
-    await this.harness.deleteSubmission(session, submissionId);
-  }
-
-  /** Submissions being ended as the release ended them: not reported. */
-  readonly #endedByRelease = new Set<string>();
-
   /** Whether the release's submissions table is there; asked once. */
   #releasedSubmissionsTable: boolean | undefined;
-
-  /**
-   * The release's row of a submission carried from it is told that this
-   * version is running it now ({@link RELEASED_RUNNING_HERE}). A submission
-   * made on this version has no row, and the statement changes nothing.
-   */
-  #tellReleaseOfStart(submissionId: string): void {
-    const sql = this.ctx.storage.sql;
-    this.#releasedSubmissionsTable ??= tableExists(sql, "cf_think_submissions");
-    if (!this.#releasedSubmissionsTable) return;
-    sql.exec(
-      `UPDATE cf_think_submissions
-       SET status = '${RELEASED_RUNNING_HERE}', request_id = NULL
-       WHERE submission_id = ? AND status IN ('pending', 'running')`,
-      submissionId
-    );
-  }
-
-  /**
-   * The release's row of a submission carried from it is told how the
-   * submission ended here, in the release's own words, so after a rollback
-   * the release does not run it again. A submission made on this version
-   * has no row, and the statement changes nothing.
-   */
-  #tellReleaseOfEnd(inspection: ThinkSubmissionInspection): void {
-    const sql = this.ctx.storage.sql;
-    this.#releasedSubmissionsTable ??= tableExists(sql, "cf_think_submissions");
-    if (!this.#releasedSubmissionsTable) return;
-    // Ended without its recovery (cancelled while it waited): what the
-    // release's turn had stashed for that recovery has no reader left.
-    this.ctx.storage.kv.delete(
-      RELEASED_SUBMISSION_STASH_PREFIX + inspection.submissionId
-    );
-    sql.exec(
-      `UPDATE cf_think_submissions
-       SET status = ?, error_message = ?, completed_at = ?,
-           message_id = COALESCE(?, message_id),
-           result_status = NULL, output_json = NULL
-       WHERE submission_id = ?
-         AND status IN ('pending', 'running', '${RELEASED_RUNNING_HERE}')`,
-      inspection.status,
-      inspection.error ?? null,
-      inspection.completedAt ?? Date.now(),
-      inspection.messageId ?? null,
-      inspection.submissionId
-    );
-  }
 
   /** A deleted submission's row goes from the release's table too. */
   #forgetInRelease(submissionId: string): void {
@@ -3473,8 +3218,6 @@ export class Think<
     this.#releasedSubmissionsTable ??= tableExists(sql, "cf_think_submissions");
     // An object the release never ran on holds nothing of it.
     if (!this.#releasedSubmissionsTable) return;
-    // What the release's turn of it had stashed goes with it.
-    this.ctx.storage.kv.delete(RELEASED_SUBMISSION_STASH_PREFIX + submissionId);
     sql.exec(
       "DELETE FROM cf_think_submissions WHERE submission_id = ?",
       submissionId
@@ -6633,18 +6376,9 @@ export class Think<
   async #submissionStatus(status: ThinkOperationInspection): Promise<void> {
     const inspection = submissionInspection(status);
     const { submissionId, requestId } = inspection;
-    // The stop of a copy the release ended is not the submission's end:
-    // read from the report itself too, which a reset does not lose.
-    if (
-      this.#endedByRelease.has(submissionId) ||
-      ("abortReason" in status && status.abortReason === ENDED_BY_RELEASE)
-    ) {
-      return;
-    }
     // A workflow prompt that asks for structured output arms the turn's
     // final-answer tool before its tools are built.
     if (status.status === "running") {
-      this.#tellReleaseOfStart(submissionId);
       const schema = workflowPromptContext(inspection.metadata ?? null)?.output
         ?.schema;
       this.#finalAnswer =
@@ -6667,7 +6401,6 @@ export class Think<
     // per submission: a repeated terminal report (a reset cut the app's
     // hook below short) must not queue an event the workflow already got.
     if (isTerminalSubmissionStatus(inspection.status)) {
-      this.#tellReleaseOfEnd(inspection);
       const final =
         this.#finalAnswer?.operationId === status.operationId
           ? this.#finalAnswer
@@ -7320,10 +7053,6 @@ export class Think<
     // streamed, which was stored before it: that is its partial.
     const carried = this.#releasedPartials.get(context.operationId);
     this.#releasedPartials.delete(context.operationId);
-    // What the release's turn of this submission had stashed, once.
-    const stashKey = RELEASED_SUBMISSION_STASH_PREFIX + context.operationId;
-    const releasedStash = this.ctx.storage.kv.get<TaskJson>(stashKey);
-    if (releasedStash !== undefined) this.ctx.storage.kv.delete(stashKey);
     const ownPartial = (context.partial?.parts.length ?? 0) > 0;
     const parts = [
       ...(ownPartial ? (context.partial?.parts ?? []) : (carried?.parts ?? []))
@@ -7352,7 +7081,7 @@ export class Think<
         .flatMap((part) => (part.type === "text" ? [part.text] : []))
         .join(""),
       partialParts: parts,
-      recoveryData: context.recoveryData ?? releasedStash ?? null,
+      recoveryData: context.recoveryData ?? null,
       messages: [...this.messages],
       // When the turn started, as 0.24 gave it (not its time in the
       // queue), so an app can refuse stale work.
