@@ -452,3 +452,62 @@ describe("an upgrade from the latest release, mid-turn", () => {
     ]);
   });
 });
+
+// After the upgrade: the release deployed back over the same objects, then
+// this build again. An app that has to roll a deploy back must find every
+// conversation readable and able to take a turn on the release, and again
+// once it rolls forward. (Before the rollback fixes the release failed every
+// call to an object this build had started: "no such column: state".)
+describe("a rollback to the release, and this build again", () => {
+  beforeAll(async () => {
+    if (!releaseDir) throw new Error("the release build is gone");
+    await deploy({
+      config: path.join(releaseDir, "wrangler.jsonc"),
+      cwd: releaseDir,
+      name: NAME,
+      key: KEY,
+      build: "release"
+    });
+  }, 300_000);
+
+  for (const cls of CHATS) {
+    it(`${cls}: the release reads the chat this build wrote and takes a new turn`, async () => {
+      const was = await probe(cls, "done");
+      expect(roles(was).startsWith("uauaua")).toBe(true);
+      await chat(cls, "done", "after the rollback");
+      const now = await probe(cls, "done");
+      expect(roles(now)).toBe(`${roles(was)}ua`);
+      expect(
+        now.messages.slice(0, was.messages.length).map((m) => m.id)
+      ).toEqual(was.messages.map((m) => m.id));
+    });
+  }
+
+  it("agent: the release reads the object this build ran a fiber in", async () => {
+    expect((await probe("agent", "fiber")).runs.length).toBeGreaterThan(0);
+  });
+
+  describe("and this build again", () => {
+    beforeAll(async () => {
+      await deploy({
+        config: path.join(DIR, "wrangler.jsonc"),
+        cwd: DIR,
+        name: NAME,
+        key: KEY,
+        build: "main"
+      });
+    }, 300_000);
+
+    for (const cls of CHATS) {
+      it(`${cls}: this build reads the chat the release added to and takes a new turn`, async () => {
+        const was = await probe(cls, "done");
+        await chat(cls, "done", "rolled forward again");
+        const now = await probe(cls, "done");
+        expect(roles(now)).toBe(`${roles(was)}ua`);
+        expect(
+          now.messages.slice(0, was.messages.length).map((m) => m.id)
+        ).toEqual(was.messages.map((m) => m.id));
+      });
+    }
+  });
+});
