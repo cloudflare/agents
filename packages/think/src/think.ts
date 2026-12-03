@@ -2192,7 +2192,7 @@ export class Think<
       // sub-agent, where 0.24 kept them by default.
       await this.#bestEffortStartStep(
         "durable-work-recovery",
-        () => this.#releasedReplies.importAll(),
+        () => this.#importReleasedReplies(),
         "Messenger replies an earlier version kept were not carried " +
           "forward on this wake; the next successful wake will carry them."
       );
@@ -7183,7 +7183,15 @@ export class Think<
    * @internal
    */
   async _replayMessengerRecoveryDeliveries(): Promise<void> {
-    await this.#releasedReplies.importAll();
+    await this.#importReleasedReplies();
+  }
+
+  /** 0.24's recovered replies, read only at a start after it ran. */
+  async #importReleasedReplies(): Promise<void> {
+    const moved = await this.#releasedReplies.importAll(this._releaseRanSince);
+    // One that could not be moved is still in 0.24's record: the next
+    // start tries again.
+    if (!moved) this._releaseCarryNotDone();
   }
 
   /**
