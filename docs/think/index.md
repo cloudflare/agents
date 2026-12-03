@@ -983,6 +983,29 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 - **`this.context` is a `Context`.** It takes every call it took before (`getBlock`, `setBlock`, `appendToBlock`, `addBlock`, `removeBlock`, `reminder`, `freezeSystemPrompt`, `refreshSystemPrompt`, `tools`). If your code names its type, write `Context` where it says `ContextBlocks`; both come from `agents/context`. Nothing else changes.
 
+- **`recovery: "rerun"` is new.** A server tool whose call a restart cut off is not run again, as before: the call is stored as an error and the model is told it was interrupted. A tool that is safe to repeat can now opt into running again; see [A server tool that a restart cut off](#a-server-tool-a-restart-cut-off).
+
+- **Rate limits and provider outages are retried.** Think reads a provider's 429, 408, 5xx or 529 itself and retries the turn within the `chatRecovery` budget, honouring `Retry-After` up to 60 s. Before, such a turn ended with the error unless `classifyChatError` named it. To fail one at once, return `"fatal"` for it from `classifyChatError`.
+
+- **`saveMessages()` on a turn that stalls.** It resolves when recovery has finished the reply, with how it ended. Before, it resolved `aborted` at the stall while recovery went on to finish the reply.
+
+- **A request delivered twice while its reply streams is answered once.** Before, it was answered twice.
+
+#### Rolling back
+
+You can roll back to 0.24 and forward again, more than once; roll `agents`, `@cloudflare/ai-chat` and `@cloudflare/think` back together. The previous release starts and serves each time.
+
+- **Nothing the previous release wrote is lost or offered twice.** An approval it asked for, a submission it accepted, a sub-agent's run it started and a schedule it recorded: when this release answers, finishes or runs one of them, it is settled for the previous release too. No approval is offered twice and no approved tool runs twice.
+- **What only this release knows waits for it.** A durable pause or a submission made on this release is not seen by the previous one and is there again after the roll-forward. A turn that was running at the moment of the rollback is not continued or ended by the previous release, and a returning tab is told there is nothing to resume; after the roll-forward a reply that was streaming or waiting to retry is answered once, and a turn that was running an agent tool (a sub-agent) ends with an error.
+
+Three limits:
+
+- This release rebuilds the table that holds compactions; the previous release works with it.
+- An action keyed and run on this release can run again if the same key reaches the previous release after a rollback.
+- After a rollback, a sub-agent's scheduled tasks (`getScheduledTasks()`) resume on the previous release the next time that sub-agent is used; until then an idle sub-agent's tasks do not fire there. The root's own tasks carry on, nothing is lost and nothing runs twice, and after the roll-forward they carry on without a call.
+
+An agent that upgraded reads 36 more rows at each start until a later release removes the previous release's tables; its first start after the upgrade carries the old rows over once.
+
 ### Upgrading from 0.17
 
 A subclass written against 0.17 keeps compiling and running. `configureSession(session)` still accepts the `withContext()` / `withCachedPrompt()` chain, and `this.session` still carries the context methods (`addContext`, `getContextBlock`, `replaceContextBlock`, `refreshSystemPrompt`, `freezeSystemPrompt`, `tools()`), which now forward to `this.context`. They are deprecated; move blocks into `configureContext()` and read `this.context` at your own pace. Blocks from both hooks are merged, `configureContext()` first.
