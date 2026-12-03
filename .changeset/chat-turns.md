@@ -7,6 +7,7 @@
 Chat turns.
 
 - **Upgrade `agents`, `@cloudflare/ai-chat` and `@cloudflare/think` together.** `agents/chat` is internal support for `@cloudflare/ai-chat` and `@cloudflare/think`, and its exports are not kept between releases: `@cloudflare/ai-chat` and `@cloudflare/think` require `agents` 0.35.0 or later, and an older pairing fails at bundle time with a missing export.
+- An object upgraded to this release keeps the tables the previous release reads as that release wrote them. What this release settles for an item it took over from them (a parked approval, a keyed action, a sub-agent run) it settles there too, so after a rollback the previous release does not offer or run it again.
 - A message sent while a turn runs is stored when its own turn starts, so the transcript reads `U1, A1, U2, A2`.
 - Waiting messages are dropped only by a clear, and a cancelled or superseded one stays so across a restart (#2928).
 - A stop also drops waiting auto-continuations, an `aborted` result carries `reason: "stopped"` or `"interrupted"`, and an `autoContinue` tool result answered just before a restart still continues the reply (#3101, #3142).
