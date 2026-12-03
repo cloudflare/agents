@@ -1680,8 +1680,15 @@ describe("Think: what the app's hooks are told when a reply is given up", () => 
     await think.giveUpAcrossAResetForTest(2, SORRY);
     await think.failWithProvider503ForTest(50);
     onTestFinished(async () => {
-      const again = await getAgentByName(env.ThinkActionsAgent, name);
-      await again.failWithProvider503ForTest(0);
+      // The failing provider is shared by every object in the test Worker.
+      // It is turned off through another object: this test's own may be
+      // in the middle of its reset, and a cleanup that throws would leave
+      // the provider failing for the tests that follow.
+      const other = await getAgentByName(
+        env.ThinkActionsAgent,
+        `give-up-cleanup-${crypto.randomUUID()}`
+      );
+      await other.failWithProvider503ForTest(0);
     });
     await think.submitForTest("just talk").catch(() => undefined);
 
@@ -1695,7 +1702,9 @@ describe("Think: what the app's hooks are told when a reply is given up", () => 
     };
     await vi.waitFor(
       async () => expect((await responses()).responses).toHaveLength(1),
-      { timeout: 8000, interval: 50 }
+      // Two failed attempts, a reset and the give-up made again: 8 s ran
+      // out on a loaded runner with the hook told half a second later.
+      { timeout: 30_000, interval: 50 }
     );
     const told = await responses();
     // The hooks ran in the object that started after the reset.
@@ -1706,7 +1715,7 @@ describe("Think: what the app's hooks are told when a reply is given up", () => 
     expect(told.errors).toEqual([
       expect.objectContaining({ error: "Service Unavailable" })
     ]);
-  });
+  }, 45_000);
 
   it("says the sentence the tab is shown when no model call failed: every attempt stalled", async () => {
     const think = await givingUpAfterTwo();
