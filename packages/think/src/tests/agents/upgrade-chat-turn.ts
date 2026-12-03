@@ -864,7 +864,10 @@ export class ThinkUpgradeChatTurnAgent extends Think {
    * release the user then asked again and was answered (a whole exchange,
    * nothing left to carry). The release's key is back.
    */
-  async leaveOwnCutTurnThenAnAnsweredExchangeForTest(): Promise<void> {
+  async leaveOwnCutTurnThenAnAnsweredExchangeForTest(
+    /** Notes stored after that exchange (an app's batch of records). */
+    notes = 0
+  ): Promise<void> {
     const kv = this.ctx.storage.kv;
     kv.put("test:hang-model", true);
     await this.submitMessages(
@@ -891,6 +894,13 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       role: "assistant",
       parts: [{ type: "text", text: "answered on the release" }]
     } as never);
+    for (let n = 0; n < notes; n++) {
+      await this.session.appendMessage({
+        id: `note-${n}`,
+        role: "system",
+        parts: [{ type: "text", text: `note ${n}` }]
+      } as never);
+    }
     kv.put("cf_agents:schema_version", 14);
     await this.ctx.storage.sync();
     this.ctx.abort("test: the rollback and the roll-forward");

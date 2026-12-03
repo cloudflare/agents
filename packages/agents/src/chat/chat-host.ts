@@ -2432,10 +2432,16 @@ export function chatTurnDefinition(
         let walked = 0;
         for await (const message of session.history({ newestFirst: true })) {
           if (message.id === run.questionId) break;
-          // Far enough: what was seen this near the end stands after the
-          // question wherever it is, and the walk does not go to the root
-          // for a question that is no longer on this path.
-          if (++walked > MOVED_ON_WALK) break;
+          // Far enough. The walk does not go to the root, and it has not
+          // reached the question: this much stored after a cut turn's
+          // question, on an object the release ran on since, is taken as
+          // the conversation having gone on. Not taking the turn up loses
+          // a reply that was never stored; taking it up could take stored
+          // messages out of the transcript.
+          if (++walked > MOVED_ON_WALK) {
+            movedOn = true;
+            break;
+          }
           if (message.id === reply) {
             movedOn = false;
             break;
