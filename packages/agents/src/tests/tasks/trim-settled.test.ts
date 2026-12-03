@@ -1,0 +1,102 @@
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import type { TaskHarnessObject } from "../capabilities/tasks";
+
+const LANE = "trim-lane";
+
+describe("Tasks trimSettled", () => {
+  /** `count` runs of one definition, at lane places 1..count. */
+  async function seeded(
+    instance: TaskHarnessObject,
+    sql: SqlStorage,
+    count: number,
+    status: (place: number) => "completed" | "pending" = () => "completed"
+  ) {
+    await instance.lifecycle.start();
+    const definition = "__cf_test_trim" as unknown as "pipeline";
+    instance.tasks.register(definition, async () => "x", { attached: true });
+    const now = Date.now();
+    for (let place = 1; place <= count; place++) {
+      const state = status(place);
+      await instance.tasks.importRun({
+        runId: `run-${place}`,
+        definition,
+        status: state,
+        attempt: 1,
+        input: { text: `input ${place}` },
+        lane: LANE,
+        createdAt: now - 1000 + place,
+        ...(state === "completed" && { settledAt: now - 1000 + place })
+      });
+      sql.exec(
+        "UPDATE cf_agents_task_runs SET seq = ? WHERE run_id = ?",
+        place,
+        `run-${place}`
+      );
+    }
+    const left = () =>
+      sql
+        .exec<{ run_id: string; input: string | null }>(
+          "SELECT run_id, input FROM cf_agents_task_runs WHERE lane = ? ORDER BY seq",
+          LANE
+        )
+        .toArray();
+    return left;
+  }
+
+  it("cuts a lane that grew before trims existed down to the window in one trim, leaving open runs", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        // Place 3 never settled: it is still waiting.
+        const left = await seeded(instance, state.storage.sql, 40, (place) =>
+          place === 3 ? "pending" : "completed"
+        );
+        expect(left()).toHaveLength(40);
+        expect(instance.tasks.trimSettled("run-40", { keep: 16 })).toEqual({
+          deleted: 23,
+          read: 23
+        });
+        const after = left();
+        expect(after.map((run) => run.run_id)).toEqual([
+          "run-3",
+          ...Array.from({ length: 16 }, (_, i) => `run-${25 + i}`)
+        ]);
+        // Only the run that was trimmed lost its input.
+        expect(after.filter((run) => run.input === null)).toEqual([
+          { run_id: "run-40", input: null }
+        ]);
+        expect(instance.tasks.peek("run-3")?.status).toBe("pending");
+      }
+    );
+  });
+
+  it("reads a spared run once, not again at every later trim", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        const left = await seeded(instance, state.storage.sql, 60);
+        const spare = () => true;
+        // The first trim looks at everything behind the window.
+        expect(
+          instance.tasks.trimSettled("run-40", { keep: 16, spare })
+        ).toEqual({ deleted: 0, read: 24 });
+        // The next run's trim reads the one place that left the window,
+        // not the 24 spared ones again.
+        expect(
+          instance.tasks.trimSettled("run-41", { keep: 16, spare })
+        ).toEqual({ deleted: 0, read: 1 });
+        expect(
+          instance.tasks.trimSettled("run-41", { keep: 16, spare })
+        ).toEqual({ deleted: 0, read: 0 });
+        expect(
+          instance.tasks.trimSettled("run-60", { keep: 16, spare })
+        ).toEqual({ deleted: 0, read: 19 });
+        expect(left()).toHaveLength(60);
+      }
+    );
+  });
+});

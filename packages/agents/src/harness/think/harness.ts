@@ -298,6 +298,11 @@ const MAX_OUTPUT_BYTES = 512 * 1024;
 /** How many schema-produced outputs wait in memory for their callers. */
 const MAX_OUTPUT_VALUES = 32;
 /**
+ * How many settled turns of a session keep their run: as many as the ends
+ * a chat keeps for a tab that asks late (`RECENT_TERMINALS_MAX`).
+ */
+const SETTLED_OPERATIONS_KEPT = 16;
+/**
  * The turn definition's run checkpoint naming the reply a turn continues,
  * read to rebuild what a turn streamed outside its attempt.
  */
@@ -5949,12 +5954,28 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    */
   async #onStatus(record: TaskRecord): Promise<void> {
     await this.#reportStatus(record);
-    if (record.definition !== SUBMISSION_DEFINITION) return;
-    try {
-      await this.#options.onSubmissionStatus?.(this.#inspection(record));
-    } catch (error) {
-      console.error("ThinkHarness onSubmissionStatus failed", error);
+    if (record.definition === SUBMISSION_DEFINITION) {
+      try {
+        await this.#options.onSubmissionStatus?.(this.#inspection(record));
+      } catch (error) {
+        console.error("ThinkHarness onSubmissionStatus failed", error);
+      }
     }
+    if (!TERMINAL.includes(record.status)) return;
+    // What a settled run keeps: never its input (the user's messages, which
+    // the transcript holds), and of a session's turns only the most recent
+    // few, for a caller that waits on one just after it ended and for a
+    // request delivered twice. A submission stays until it is deleted, and
+    // an agent-tool turn's run stays for its parent.
+    this.#tasks.trimSettled(
+      record.runId,
+      record.definition === OPERATION_DEFINITION
+        ? {
+            keep: SETTLED_OPERATIONS_KEPT,
+            spare: (old) => old.metadata?.agentTool !== undefined
+          }
+        : {}
+    );
   }
 
   /** An operation's status report: its event, and a settled one's end. */

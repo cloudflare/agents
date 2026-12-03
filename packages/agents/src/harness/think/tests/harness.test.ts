@@ -789,6 +789,137 @@ describe("ThinkHarness turns", () => {
   });
 });
 
+describe("ThinkHarness: what a settled turn leaves in storage", () => {
+  /** The session's operation and submission runs, as stored. */
+  const runs = (stub: DurableObjectStub<ThinkHarnessTestObject>) =>
+    runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{
+          run_id: string;
+          definition: string;
+          status: string;
+          input: string | null;
+          input_parts: number | null;
+        }>(
+          `SELECT run_id, definition, status, input, input_parts
+           FROM cf_agents_task_runs
+           WHERE definition LIKE '__cf_think_harness_%'
+           ORDER BY created_at, run_id`
+        )
+        .toArray()
+    );
+
+  it("keeps the runs of the last 16 turns, without their inputs, however many turns ran", async () => {
+    const stub = fresh();
+    const ids: string[] = [];
+    for (let turn = 0; turn < 40; turn++) {
+      const { operationId } = await stub.submit(`turn ${turn}`);
+      await stub.wait(operationId);
+      ids.push(operationId);
+    }
+    const left = await runs(stub);
+    expect(left).toHaveLength(16);
+    expect(left.every((run) => run.status === "completed")).toBe(true);
+    expect(left.filter((run) => run.input !== null)).toEqual([]);
+    expect(left.filter((run) => run.input_parts !== null)).toEqual([]);
+    // The newest are the ones kept: a turn inside the window still answers
+    // by its id, one behind it is no longer known.
+    expect(await stub.inspect(ids[39])).toMatchObject({ status: "done" });
+    expect(await stub.inspect(ids[24])).toMatchObject({ status: "done" });
+    expect(await stub.inspect(ids[23])).toBeUndefined();
+    // Every turn's messages are in the transcript all the same.
+    expect(await stub.messages()).toHaveLength(80);
+  });
+
+  it("answers a wait that is registered after the turn ended", async () => {
+    const stub = fresh();
+    const { operationId } = await stub.submit("hello");
+    const first = await stub.wait(operationId);
+    expect(first.status).toBe("done");
+    // Nothing waits on the run any more; a caller that asks now is
+    // answered from what the settled run kept.
+    expect(await stub.wait(operationId)).toEqual(first);
+  });
+
+  it("does not run a turn again when its id is delivered a second time", async () => {
+    const stub = fresh();
+    const first = await stub.submit("once", { operationId: "twice" });
+    expect(first.accepted).toBe(true);
+    await stub.wait("twice");
+    for (let turn = 0; turn < 5; turn++) {
+      await stub.wait((await stub.submit(`later ${turn}`)).operationId);
+    }
+    const before = await stub.messages();
+    const again = await stub.submit("once", { operationId: "twice" });
+    expect(again).toMatchObject({ operationId: "twice", accepted: false });
+    expect((await stub.wait("twice")).status).toBe("done");
+    expect(await stub.messages()).toEqual(before);
+  });
+
+  it("keeps a submission's record through 40 later turns", async () => {
+    const stub = fresh();
+    await stub.wait(
+      (
+        await stub.submit("kept", {
+          operationId: "kept",
+          submission: true,
+          idempotencyKey: "kept-key",
+          metadata: { source: "test" }
+        })
+      ).operationId
+    );
+    const settled = await stub.submissionList();
+    expect(settled).toEqual([{ id: "kept", status: "done" }]);
+    // What an inspection reads is on the settled row still: none of it is
+    // the input.
+    const inspected = JSON.parse(await stub.inspectRecord("kept")) as unknown;
+    expect(inspected).toMatchObject({
+      status: "done",
+      idempotencyKey: "kept-key",
+      metadata: { source: "test" },
+      createdAt: expect.any(Number),
+      startedAt: expect.any(Number),
+      settledAt: expect.any(Number)
+    });
+    for (let turn = 0; turn < 40; turn++) {
+      await stub.wait((await stub.submit(`turn ${turn}`)).operationId);
+    }
+    expect(await stub.submissionList()).toEqual(settled);
+    expect(JSON.parse(await stub.inspectRecord("kept"))).toEqual(inspected);
+    const left = await runs(stub);
+    expect(
+      left.filter((run) => run.definition.endsWith("submission"))
+    ).toHaveLength(1);
+    // Its input went when it settled, as every run's does.
+    expect(left.filter((run) => run.input !== null)).toEqual([]);
+    expect(left).toHaveLength(17);
+  });
+
+  it("keeps an agent-tool turn's run for its parent, however many turns follow", async () => {
+    const stub = fresh();
+    // The metadata an agent-tool turn's run carries (`agentTool`).
+    await stub.wait(
+      (
+        await stub.submit("for the parent", {
+          operationId: "agent-tool:run-1",
+          metadata: { agentTool: { runId: "run-1", startMessageId: null } }
+        })
+      ).operationId
+    );
+    for (let turn = 0; turn < 20; turn++) {
+      await stub.wait((await stub.submit(`turn ${turn}`)).operationId);
+    }
+    expect(
+      JSON.parse(await stub.inspectRecord("agent-tool:run-1"))
+    ).toMatchObject({
+      status: "done",
+      metadata: { agentTool: { runId: "run-1" } }
+    });
+    // It is kept beside the window, not in place of one of its turns.
+    expect(await runs(stub)).toHaveLength(17);
+  });
+});
+
 describe("ThinkHarness hooks", () => {
   it("keeps a reply that finished with reasoning only, and leaves the reasoning out of the next request", async () => {
     const stub = fresh();

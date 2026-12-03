@@ -298,6 +298,11 @@ export class Tasks<
   >();
   /** Runs whose terminal report is being delivered in this isolate. */
   readonly #reporting = new Set<string>();
+  /**
+   * Per lane and definition, the lane place `trimSettled` has looked
+   * through in this isolate.
+   */
+  readonly #trimmedThrough = new Map<string, number>();
   /** Lanes {@link holdLane} holds in this isolate. */
   readonly #heldLanes = new Set<string>();
   /**
@@ -2511,6 +2516,69 @@ export class Tasks<
       this.#resolveWaiters(runId, this.#store.rowToRecord(row));
     }
     return true;
+  }
+
+  /**
+   * @internal Cut down what a settled run leaves in storage. Its input goes:
+   * a settled run is never run again, so nothing reads it. With `keep`, the
+   * settled runs of its definition that stand more than `keep` places
+   * behind it in its lane are deleted too, except those `spare` answers
+   * true for. Open runs are never touched.
+   *
+   * A lane's places are looked at once: the first trim of an isolate reads
+   * every settled run behind the window (so a lane that grew before trims
+   * existed is cut down then), a later one only the places that left the
+   * window since. A run that was open when its place was passed stays
+   * until the next isolate's first trim.
+   *
+   * @returns How many runs were deleted, and how many the scan read.
+   */
+  trimSettled(
+    runId: string,
+    options: {
+      keep?: number;
+      spare?: (record: TaskRecord) => boolean;
+    } = {}
+  ): { deleted: number; read: number } {
+    const none = { deleted: 0, read: 0 };
+    const row = this.#store.getRun(runId);
+    if (!row || !TERMINAL_STATUSES.has(row.status)) return none;
+    if (row.input !== null || row.input_parts !== null) {
+      if (row.input_parts !== null) {
+        this.#store
+          .sql`DELETE FROM ${this.#tables.parts} WHERE run_id = ${runId}`;
+      }
+      this.#store.sql`
+        UPDATE ${this.#tables.runs} SET input = NULL, input_parts = NULL
+        WHERE run_id = ${runId}
+      `;
+    }
+    if (options.keep === undefined || row.lane == null || row.seq == null) {
+      return none;
+    }
+    const through = row.seq - options.keep;
+    const scope = `${row.lane}\n${row.definition}`;
+    const from = this.#trimmedThrough.get(scope);
+    if (from !== undefined && from >= through) return none;
+    const behind = this.#store.sql<TaskRunRow>`
+      SELECT * FROM ${this.#tables.runs}
+      WHERE lane = ${row.lane} AND seq <= ${through}
+        AND seq > ${from ?? Number.MIN_SAFE_INTEGER}
+        AND definition = ${row.definition}
+        AND status IN ('completed', 'error', 'aborted', 'skipped')
+    `;
+    this.#trimmedThrough.set(scope, through);
+    let deleted = 0;
+    for (const old of behind) {
+      if (options.spare?.(this.#store.rowToRecord(old, false))) continue;
+      this.#store.deleteRun(old.run_id);
+      this.#emit("task:deleted", {
+        runId: old.run_id,
+        definition: old.definition
+      });
+      deleted++;
+    }
+    return { deleted, read: behind.length };
   }
 
   /**
