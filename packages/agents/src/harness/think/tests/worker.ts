@@ -2297,6 +2297,58 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return reads;
   }
 
+  /**
+   * A turn through the dispatch from a tab that sends its whole list, on a
+   * host that keeps the chat in memory (its `transcript`); returns how many
+   * statements read one message by its id.
+   */
+  async dispatchWholeListCountingPointReads(
+    requestId: string,
+    text: string
+  ): Promise<number> {
+    const stored = await this.harness.session().messages();
+    this.ctx.storage.kv.put(
+      "test:replies-sent",
+      stored.filter((m) => m.role === "assistant").map((m) => m.id)
+    );
+    const sql = this.ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    let reads = 0;
+    sql.exec = ((query: string, ...bindings: SqlStorageValue[]) => {
+      if (/FROM cf_agents_session_messages\b[\s\S]*\bid = \?/.test(query)) {
+        reads++;
+      }
+      return exec(query, ...bindings);
+    }) as typeof sql.exec;
+    try {
+      await submitTurn(
+        this.harness.chatDeps("", {
+          kv: this.ctx.storage.kv,
+          // The host's view of the chat, held in memory.
+          transcript: async () => stored
+        }),
+        this.harness.chatLane(""),
+        {
+          trigger: "submit-message",
+          messages: [
+            ...stored,
+            {
+              id: `u-${requestId}`,
+              role: "user",
+              parts: [{ type: "text", text }]
+            }
+          ]
+        },
+        { requestId, retain: true }
+      );
+      await this.harness.session().wait(requestId);
+    } finally {
+      sql.exec = exec;
+      this.ctx.storage.kv.delete("test:replies-sent");
+    }
+    return reads;
+  }
+
   /** An operation's status, by its id. */
   statusOf(operationId: string) {
     return this.harness.session().inspect(operationId);
