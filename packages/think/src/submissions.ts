@@ -301,6 +301,28 @@ export function progressOutputFits(
   );
 }
 
+/**
+ * The structured answer the release kept with a running submission's row
+ * when its turn ended (0.24 wrote it before the submission's end), when it
+ * fits beside the submission's `metadata`. One that does not fit is left
+ * out: the submission keeps its metadata, and whoever waits is told it
+ * ended without an answer.
+ */
+export function legacySubmissionAnswer(
+  row: Pick<LegacySubmissionRow, "output_json">,
+  metadata: Record<string, TaskJson>
+): TaskJson | undefined {
+  if (row.output_json == null) return undefined;
+  const answer = parseJsonValue(row.output_json);
+  if (answer === null) return undefined;
+  return jsonBytes({
+    ...metadata,
+    [SUBMISSION_PROGRESS_KEY]: { output: answer }
+  }) <= MAX_FRAMEWORK_METADATA_BYTES
+    ? (answer as TaskJson)
+    : undefined;
+}
+
 function jsonBytes(value: unknown): number {
   return utf8.encode(JSON.stringify(value)).byteLength;
 }

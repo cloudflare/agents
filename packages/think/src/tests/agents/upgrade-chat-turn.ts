@@ -166,7 +166,8 @@ export class ThinkUpgradeChatTurnAgent extends Think {
   async leaveReleasedStreamingTurnForTest(
     /** "none": the caller left the turn itself; only the stream is left. */
     as: "task" | "fiber" | "none",
-    streamed = "streamed before the upgrade; "
+    streamed = "streamed before the upgrade; ",
+    end = true
   ): Promise<void> {
     const streams = new ReplyStreams({
       streamStarted: () => {},
@@ -198,7 +199,7 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       this.ctx.abort("test: the upgrade");
       return;
     }
-    return this.leaveReleasedChatTurnForTest(as);
+    return this.leaveReleasedChatTurnForTest(as, false, 0, end);
   }
 
   /**
@@ -456,6 +457,162 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     this.ctx.abort("test: the upgrade");
   }
 
+  /**
+   * A submission this version holds open that the release was STREAMING
+   * when the roll-forward came: during the rollback the release took it
+   * up (its row says running, under the turn's request), stored its
+   * question and streamed part of the reply. The release's key is back.
+   * Then the isolate ends.
+   */
+  async leaveOpenSubmissionTheReleaseWasStreamingForTest(
+    streamed: string,
+    /**
+     * "finished": the release had stored the whole reply and only its
+     * response hook was owed. "queue": another submission waits behind
+     * this one here.
+     */
+    shape:
+      | "streaming"
+      | "finished"
+      | "finished-workflow"
+      | "queue" = "streaming",
+    /** How the release kept its turn: a sub-agent's is a fiber. */
+    turn: "task" | "fiber" = "task"
+  ): Promise<void> {
+    // What the release left of its turn: the question, the streamed part
+    // (or the whole reply and the owed hook), the turn's run and stash.
+    if (shape === "finished" || shape === "finished-workflow") {
+      await this.leaveReleasedChatTurnForTest(turn, true, 0, false);
+    } else {
+      await this.leaveReleasedStreamingTurnForTest(turn, streamed, false);
+    }
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_think_submissions (
+        submission_id TEXT PRIMARY KEY,
+        idempotency_key TEXT UNIQUE,
+        request_id TEXT,
+        stream_id TEXT,
+        status TEXT NOT NULL,
+        messages_json TEXT NOT NULL,
+        metadata_json TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        messages_applied_at INTEGER,
+        started_at INTEGER,
+        completed_at INTEGER,
+        result_status TEXT,
+        output_json TEXT,
+        message_id TEXT
+      )`);
+    const question = {
+      id: "u-open",
+      role: "user",
+      parts: [{ type: "text", text: "asked before the upgrade" }]
+    } as UIMessage;
+    // A workflow's prompt that asks for a structured answer: the release
+    // kept the answer with its row when the turn ended.
+    const metadata =
+      shape === "finished-workflow"
+        ? {
+            __thinkWorkflowPrompt: {
+              workflow: {
+                name: "ReportWorkflow",
+                id: "wf-1",
+                stepName: "draft",
+                eventType: "draft-done"
+              },
+              output: { schema: { type: "object" } }
+            }
+          }
+        : undefined;
+    // This version's own copy of it, still waiting to run.
+    const { submissionId } = await this.submitMessages(
+      [question],
+      metadata && { metadata }
+    );
+    const now = Date.now();
+    sql.exec(
+      `INSERT INTO cf_think_submissions (
+         submission_id, status, request_id, messages_json, created_at,
+         started_at, messages_applied_at, metadata_json, result_status,
+         output_json
+       ) VALUES (?, 'running', 'req-open', ?, ?, ?, ?, ?, ?, ?)`,
+      submissionId,
+      JSON.stringify([question]),
+      now - 3_000,
+      now - 2_000,
+      now - 2_000,
+      metadata ? JSON.stringify(metadata) : null,
+      metadata ? "completed" : null,
+      metadata ? JSON.stringify({ draft: "the release's answer" }) : null
+    );
+    this.ctx.storage.kv.put("test:held", submissionId);
+    if (shape === "queue") {
+      await this.submitMessages([
+        {
+          id: "u-behind",
+          role: "user",
+          parts: [{ type: "text", text: "queued behind it" }]
+        } as UIMessage
+      ]);
+    }
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the roll-forward");
+  }
+
+  protected override onSubmissionStatus(submission: {
+    submissionId: string;
+    status: string;
+  }): void {
+    const kv = this.ctx.storage.kv;
+    const seen = kv.get<string[]>("test:statuses") ?? [];
+    seen.push(`${submission.submissionId}:${submission.status}`);
+    kv.put("test:statuses", seen);
+  }
+
+  override async sendWorkflowEvent(
+    _workflowName: string,
+    _workflowId: string,
+    event: { type: string; payload?: unknown }
+  ): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    kv.put("test:workflow-events", [
+      ...(kv.get<unknown[]>("test:workflow-events") ?? []),
+      event
+    ]);
+  }
+
+  /** The release's row of a submission, as the release would read it. */
+  async releasedRowForTest(
+    id: string
+  ): Promise<{ status: string; request_id: string | null } | null> {
+    const [row] = this.ctx.storage.sql
+      .exec<{ status: string; request_id: string | null }>(
+        "SELECT status, request_id FROM cf_think_submissions WHERE submission_id = ?",
+        id
+      )
+      .toArray();
+    return row ?? null;
+  }
+
+  async workflowEventsForTest(): Promise<unknown[]> {
+    return this.ctx.storage.kv.get("test:workflow-events") ?? [];
+  }
+
+  async statusesForTest(): Promise<string[]> {
+    return this.ctx.storage.kv.get("test:statuses") ?? [];
+  }
+
+  async heldForTest(): Promise<string> {
+    return this.ctx.storage.kv.get<string>("test:held") ?? "";
+  }
+
+  async inspectForTest(id: string) {
+    return this.inspectSubmission(id);
+  }
+
   async repliesForTest(): Promise<{ id: string; text: string }[]> {
     return ((await this.session.getHistory()) as UIMessage[])
       .filter((message) => message.role === "assistant")
@@ -487,7 +644,9 @@ export class ThinkUpgradeChatTurnAgent extends Think {
      * was sent and kept its queue in memory, so the upgrade finds them in
      * the transcript with nothing to run them.
      */
-    queued = 0
+    queued = 0,
+    /** False: the caller leaves more, and ends the isolate itself. */
+    end = true
   ): Promise<void> {
     if (as === "fiber") return this.#leaveReleasedFiberTurn(finished);
     const question = {
@@ -530,6 +689,7 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       createdAt: now - 2_000,
       startedAt: now - 2_000
     });
+    if (!end) return;
     // The isolate ends here, as the upgrade's deploy ends it: nothing of
     // the old code runs the turn again first.
     await this.ctx.storage.sync();
