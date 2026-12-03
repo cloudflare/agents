@@ -111,21 +111,81 @@ export async function runScenarios(
     return { frames, bytes, offered };
   }
 
-  /** One turn asked for by a tab, to its end (bounded at 60 s). */
-  async function tabTurn(cls: string, room: string, text: string) {
+  /**
+   * Turns asked for by one tab, one after the other on one socket, each to
+   * its end (bounded at 60 s). Like the chat transport, each request carries
+   * the conversation the tab holds (the last list the server sent it) and
+   * the new message. `between` runs before every turn after the first.
+   */
+  async function tabTurns(
+    cls: string,
+    room: string,
+    texts: string[],
+    between?: () => Promise<unknown>
+  ) {
     const ws = new WebSocket(wsUrl(cls, room));
-    const id = `req-${Math.random().toString(16).slice(2, 10)}`;
+    let held: unknown[] = [];
+    let ended: ((error?: Error) => void) | undefined;
+    let current = "";
+    ws.onmessage = (e: MessageEvent) => {
+      if (typeof e.data !== "string") return;
+      const frame = JSON.parse(e.data) as {
+        type?: string;
+        id?: string;
+        done?: boolean;
+        error?: boolean;
+        body?: string;
+        messages?: unknown[];
+      };
+      if (frame.type === "cf_agent_chat_messages" && frame.messages) {
+        held = frame.messages;
+      }
+      if (
+        frame.type === "cf_agent_use_chat_response" &&
+        frame.id === current &&
+        frame.done === true
+      ) {
+        // A turn that ended in error measured nothing comparable.
+        ended?.(
+          frame.error === true
+            ? new Error(`the turn failed: ${frame.body ?? ""}`.slice(0, 200))
+            : undefined
+        );
+      }
+    };
     try {
       await new Promise<void>((res, rej) => {
         const timer = setTimeout(
-          () => rej(new Error("the tab's turn did not end within 60 s")),
+          () => rej(new Error("the tab's socket did not open within 60 s")),
           60_000
         );
+        ws.onopen = () => {
+          clearTimeout(timer);
+          res();
+        };
         ws.onerror = () => {
           clearTimeout(timer);
           rej(new Error("ws error"));
         };
-        ws.onopen = () =>
+      });
+      for (const [index, text] of texts.entries()) {
+        if (index > 0) await between?.();
+        const id = `req-${Math.random().toString(16).slice(2, 10)}`;
+        current = id;
+        await new Promise<void>((res, rej) => {
+          const timer = setTimeout(
+            () => rej(new Error("the tab's turn did not end within 60 s")),
+            60_000
+          );
+          ended = (error) => {
+            clearTimeout(timer);
+            if (error) rej(error);
+            else res();
+          };
+          ws.onerror = () => {
+            clearTimeout(timer);
+            rej(new Error("ws error"));
+          };
           ws.send(
             JSON.stringify({
               type: "cf_agent_use_chat_request",
@@ -134,6 +194,7 @@ export async function runScenarios(
                 method: "POST",
                 body: JSON.stringify({
                   messages: [
+                    ...held,
                     {
                       id: `u-${id}`,
                       role: "user",
@@ -144,34 +205,14 @@ export async function runScenarios(
               }
             })
           );
-        ws.onmessage = (e: MessageEvent) => {
-          if (typeof e.data !== "string") return;
-          const frame = JSON.parse(e.data) as {
-            type?: string;
-            id?: string;
-            done?: boolean;
-            error?: boolean;
-            body?: string;
-          };
-          if (
-            frame.type === "cf_agent_use_chat_response" &&
-            frame.id === id &&
-            frame.done === true
-          ) {
-            clearTimeout(timer);
-            // A turn that ended in error measured nothing comparable.
-            if (frame.error === true) {
-              rej(
-                new Error(`the turn failed: ${frame.body ?? ""}`.slice(0, 200))
-              );
-            } else res();
-          }
-        };
-      });
+        });
+      }
     } finally {
       ws.close();
     }
   }
+  const tabTurn = (cls: string, room: string, text: string) =>
+    tabTurns(cls, room, [text]);
 
   const chatHosts = ["think", "chat"];
   const scenarios: {
@@ -202,6 +243,14 @@ export async function runScenarios(
     add("turn-short-tab", cls, async (room) => {
       await run(cls, room, "noop");
       await tabTurn(cls, room, "hi");
+      return run(cls, room, "noop", undefined, false);
+    });
+    // A second turn on the same tab (no connect in the counts): the direct
+    // app's warm row's neighbour.
+    add("turn-short-tab-warm", cls, async (room) => {
+      await tabTurns(cls, room, ["hi", "hi again"], () =>
+        run(cls, room, "noop")
+      );
       return run(cls, room, "noop", undefined, false);
     });
     add("turn-long-2000", cls, async (room) => {
@@ -279,6 +328,15 @@ export async function runScenarios(
     add("turn-short", "direct", async (room) => {
       await run("direct", room, "noop");
       await tabTurn("direct", room, "hi");
+      return run("direct", room, "noop", undefined, false);
+    });
+    // A second turn on the same tab: the first one also makes the
+    // capabilities' tables (they are created on first use), and a connect
+    // reads the transcript, so this is the cost of a turn alone.
+    add("turn-short-warm", "direct", async (room) => {
+      await tabTurns("direct", room, ["hi", "hi again"], () =>
+        run("direct", room, "noop")
+      );
       return run("direct", room, "noop", undefined, false);
     });
     add("resume", "direct", async (room) => {
