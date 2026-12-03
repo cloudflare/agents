@@ -419,10 +419,14 @@ describe("Think agent tools", () => {
       }
     ).followThinkChildThroughResetForTest();
     expect(out.status).toBe("completed");
-    // Every event once, in order: no chunk is lost to, or repeated by, the
-    // re-attach after the reset.
-    expect(out.events.map((event) => event.sequence)).toEqual(
-      out.events.map((_event, index) => index)
+    // Every event once, in order: no chunk is repeated by the re-attach
+    // after the reset. A stored chunk's number is the child's own place
+    // for it, so the numbers rise without being dense: the recovered
+    // reply's places follow what the child's recovery discarded.
+    const sequences = out.events.map((event) => event.sequence);
+    expect(sequences[0]).toBe(0);
+    expect(sequences).toEqual(
+      [...new Set(sequences)].sort((left, right) => left - right)
     );
     // The recovered reply the child stored is what the parent forwarded,
     // delta by delta, after the reply's last start.
@@ -1727,12 +1731,13 @@ describe("Think agent tools", () => {
       await parent.reattachAfterChunkStoredDuringBreakForTest();
 
     expect(status).toBe("completed");
-    // The recovered attempt's first chunk (the child's 14) is the run's
-    // fourth stored chunk: event 4. It was counted and never sent.
+    // The recovered attempt's first chunk is the child's 14: event 15, the
+    // number a replay of the child's store gives it (`started` is 0 and
+    // the store's first chunk, the child's 0, is 1). It was never sent.
     expect(events).toEqual([
-      { sequence: 4, body: "chunk-14" },
-      { sequence: 5, body: "chunk-15" },
-      { sequence: 6, body: "chunk-16" }
+      { sequence: 15, body: "chunk-14" },
+      { sequence: 16, body: "chunk-15" },
+      { sequence: 17, body: "chunk-16" }
     ]);
     // The tail still starts after the last stored chunk: nothing twice.
     expect(tailedAfter).toEqual([14]);

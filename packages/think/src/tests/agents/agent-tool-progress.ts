@@ -63,6 +63,13 @@ export class ThinkProgressChild extends Think {
         250
       );
     }
+    // A reply a test resets this agent in the middle of.
+    if (this.ctx.storage.kv.get("test:reset-reply")) {
+      return createDelayedMultiChunkMockModel(
+        ["one ", "two ", "three ", "four ", "five ", "six "],
+        150
+      );
+    }
     // A reply long enough to still be streaming when a held report is let go.
     if (this.ctx.storage.kv.get("test:slow-reply")) {
       return createDelayedMultiChunkMockModel(["one ", "two ", "three "], 50);
@@ -261,6 +268,16 @@ export class ThinkProgressChild extends Think {
    * recovery budget on a slow machine: a reset, the restart and the rerun
    * can take seconds each.
    */
+  /** Its replies take about a second, so a test can reset it mid-reply. */
+  async streamToBeResetForTest(): Promise<void> {
+    this.ctx.storage.kv.put("test:reset-reply", true);
+  }
+
+  /** End this agent's isolate, as an eviction does. */
+  async resetChildForTest(): Promise<void> {
+    this.ctx.abort("test: forced reset");
+  }
+
   async streamForLongForTest(): Promise<void> {
     this.ctx.storage.kv.put("test:long-reply", true);
   }
@@ -585,6 +602,60 @@ export class ThinkProgressParent extends Think {
         .map((chunk) => chunk.delta)
         .join("")
     };
+  }
+
+  /**
+   * As {@link runChildThenReplayForTest}, with the child's isolate reset
+   * once the first of its text reached this agent: the parent follows the
+   * child's recovered reply to its end. `resetAt` is how many frames had
+   * been broadcast when the child was reset.
+   */
+  async runChildThroughItsResetThenReplayForTest(runId: string): Promise<{
+    status: string;
+    live: AgentToolEventMessage[];
+    replay: AgentToolEventMessage[];
+    resetAt: number;
+  }> {
+    this.events = [];
+    const child = await this.subAgent(ThinkProgressChild, runId);
+    await child.streamToBeResetForTest();
+    const running = this.runAgentTool(ThinkProgressChild, {
+      runId,
+      parentToolCallId: "progress-call",
+      input: "do the work",
+      inputPreview: "do the work"
+    });
+    const textReached = () =>
+      this.events.some(
+        (event) =>
+          event.event.kind === "chunk" &&
+          event.event.body.includes('"text-delta"')
+      );
+    const deadline = Date.now() + 10_000;
+    while (!textReached() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const resetAt = this.events.length;
+    await child.resetChildForTest().catch(() => {});
+    const result = await running;
+    const live = [...this.events];
+    const replay: AgentToolEventMessage[] = [];
+    const connection = {
+      id: "replay-capture",
+      send(body: string | ArrayBuffer | ArrayBufferView) {
+        if (typeof body !== "string") return;
+        const message = JSON.parse(body) as AgentToolEventMessage;
+        if (message.type === "agent-tool-event") replay.push(message);
+      }
+    };
+    await (
+      this as unknown as {
+        _agentTools: {
+          _replayAgentToolRuns(connection: unknown): Promise<void>;
+        };
+      }
+    )._agentTools._replayAgentToolRuns(connection);
+    return { status: result.status, live, replay, resetAt };
   }
 
   /**
