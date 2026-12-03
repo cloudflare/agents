@@ -21,7 +21,7 @@ Think.
 - A recovered turn keeps its request id and ends once: a client is sent one final frame for it, under the id it sent.
 - A submission waiting behind a running turn reads `pending` until its own turn starts, as documented; it read `running`.
 - `cancelSubmission()` reports `messagesApplied: false` for a submission that wrote nothing, also when a message with the same id was already in the conversation.
-- After an upgrade in the middle of a streaming reply, Think keeps the text already streamed and continues the reply under the same request id.
+- After an upgrade in the middle of a streaming reply, Think keeps the text already streamed and continues the reply under the same request id; a submission's reply continues under its submission id.
 - `StepConfig` (what `beforeStep` returns) is typed with every field of a step again: `providerOptions`, `toolChoice`, `activeTools`, `messages` and the rest. With AI SDK v7 the type held only `model`, so returning the others did not typecheck although they worked.
 - `beforeToolCall` is given the step's index as `stepNumber`.
 - The upgrade path for the workflow-notification table that 0.20.0 had already retired is removed, as 0.24.0 planned. An agent last started before 0.20.0 must start once on a release from 0.20.0 to 0.24.0 before this one, or its undelivered workflow notifications are not sent.
