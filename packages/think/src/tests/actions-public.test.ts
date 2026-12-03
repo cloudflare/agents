@@ -24,6 +24,8 @@ type ActionsStub = {
   ): Promise<void>;
   loseConnectionsForTest(count: number): Promise<void>;
   failWithProvider503ForTest(count: number): Promise<void>;
+  chatOutcomesForTest(text: string | null): Promise<string[]>;
+  breakMidwayForTest(count: number, how: "in band" | "throws"): Promise<void>;
   rewordErrorsForTest(): Promise<void>;
   saveForTest(text: string): Promise<void>;
   chatErrorsForTest(): Promise<
@@ -887,6 +889,90 @@ describe("Think: a lost connection to the model, through its turns", () => {
     await stub.say("send a receipt");
     expect((await stub.modelCallsForTest()) - before).toBe(1);
     expect(await stub.toolStates()).toEqual([]);
+  });
+});
+
+// docs/think/sub-agents.md: "Each call ends with exactly one of `onDone`,
+// `onError`, or `onInterrupted`." The stalled reply's case (`onInterrupted`)
+// is in think-session.test.ts.
+describe("Think: what a chat() callback hears at the end of its turn", () => {
+  it("hears onDone only for a plain turn", async () => {
+    const stub = await agent();
+    expect(await stub.chatOutcomesForTest("just talk")).toEqual([
+      "start",
+      "done"
+    ]);
+  });
+
+  it.each(["transient", "rate_limit"] as const)(
+    "hears onDone only when a model call that failed before it streamed (%s) is tried again and answers",
+    async (kind) => {
+      const stub = await agent();
+      await stub.classifyErrorsAsForTest(kind);
+      await stub.loseConnectionsForTest(1);
+      const before = await stub.modelCallsForTest();
+      // As think@0.24.0: a failure before the stream is retried inside the
+      // turn, which is not an interruption.
+      expect(await stub.chatOutcomesForTest("just talk")).toEqual([
+        "start",
+        "done"
+      ]);
+      expect((await stub.modelCallsForTest()) - before).toBe(2);
+    }
+  );
+
+  it.each(["in band", "throws"] as const)(
+    "hears onInterrupted only, once, when the model call fails after part of the reply (%s) and is tried again: one reply is stored",
+    async (how) => {
+      const stub = await agent();
+      await stub.classifyErrorsAsForTest("transient");
+      await stub.breakMidwayForTest(1, how);
+      const before = await stub.modelCallsForTest();
+      // As think@0.24.0 for a reply cut mid-stream by a failure worth
+      // another try: the caller is told once, and the recovered reply is
+      // stored and sent to the tabs, not to this callback. However the
+      // stream failed: with an error part, or by breaking.
+      expect(await stub.chatOutcomesForTest("break midway")).toEqual([
+        "start",
+        "interrupted"
+      ]);
+      await stub.idleForTest();
+      expect((await stub.modelCallsForTest()) - before).toBe(2);
+      expect(await stub.assistantMessagesForTest()).toBe(1);
+      // The half the caller was sent is kept, and the next call goes on
+      // from it.
+      expect(await stub.lastText()).toMatch(/^half continued/);
+    }
+  );
+
+  it("hears onInterrupted only, once, for a reply asked for with no new message", async () => {
+    const stub = await agent();
+    // A question whose reply failed for good: the history ends with it.
+    await stub.classifyErrorsAsForTest("fatal");
+    await stub.loseConnectionsForTest(1);
+    expect(await stub.chatOutcomesForTest("break midway")).toEqual([
+      "start",
+      "error"
+    ]);
+    // Asked again with nothing new; this reply is cut after its half.
+    await stub.classifyErrorsAsForTest("transient");
+    await stub.breakMidwayForTest(1, "in band");
+    expect(await stub.chatOutcomesForTest(null)).toEqual([
+      "start",
+      "interrupted"
+    ]);
+    await stub.idleForTest();
+    expect(await stub.assistantMessagesForTest()).toBe(1);
+  });
+
+  it("hears onError only when the turn fails", async () => {
+    const stub = await agent();
+    await stub.classifyErrorsAsForTest("fatal");
+    await stub.loseConnectionsForTest(1);
+    expect(await stub.chatOutcomesForTest("just talk")).toEqual([
+      "start",
+      "error"
+    ]);
   });
 });
 

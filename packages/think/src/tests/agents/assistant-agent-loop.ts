@@ -878,6 +878,8 @@ function createThrowingThenOkModel(
 type OverflowChatResult = {
   done: boolean;
   error?: string;
+  /** Times the caller's `onInterrupted` ran (set where a test reads it). */
+  interruptedCalls?: number;
   compactionCount: number;
   modelCalls: number;
   /** Count of `chat:context:compacted` observability events (dedupe guard). */
@@ -1887,6 +1889,7 @@ export class OverflowRecoveryTestAgent extends Think {
     return {
       done: cb.doneCalled,
       error: cb.errorMessage,
+      interruptedCalls: cb.interruptedCalls,
       compactionCount: this.compactionCount,
       modelCalls: this.modelCalls,
       compactionEvents: this.compactionEvents,

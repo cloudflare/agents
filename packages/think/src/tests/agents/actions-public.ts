@@ -48,6 +48,8 @@ function finish(controller: ReadableStreamDefaultController, reason: string) {
 /** Model calls to fail with a lost connection, and the calls made. */
 let lostConnections = 0;
 let providerUnavailable = 0;
+let breaksMidway = 0;
+let breaksByThrowing = false;
 /** The error object the model last threw for a 503 (this isolate). */
 let lastProviderError: unknown;
 let modelCalls = 0;
@@ -81,7 +83,11 @@ function actionModel(): LanguageModel {
       if (last.role === "tool" && prompt.includes("then fail")) {
         return Promise.reject(new Error("the follow-up reply failed"));
       }
+      let breakWhenRead: ReadableStreamDefaultController | undefined;
       const stream = new ReadableStream({
+        pull() {
+          breakWhenRead?.error(new Error("Network connection lost."));
+        },
         start(controller) {
           controller.enqueue({ type: "stream-start", warnings: [] });
           // Asked to continue a reply that already wrote text: an answer
@@ -100,6 +106,37 @@ function actionModel(): LanguageModel {
               delta: ` continued with ${[...new Set(seen)].join(",")}`
             });
             controller.enqueue({ type: "text-end", id: "k" });
+            finish(controller, "stop");
+            return;
+          }
+          // "break midway": while armed, a call loses its connection after
+          // half of the answer; the next one answers.
+          if (prompt.includes("break midway")) {
+            controller.enqueue({ type: "text-start", id: "b" });
+            if (breaksMidway > 0) {
+              breaksMidway--;
+              controller.enqueue({
+                type: "text-delta",
+                id: "b",
+                delta: "half"
+              });
+              if (breaksByThrowing) {
+                // The stream itself breaks, as a dropped connection does,
+                // once the half was read (an errored stream drops what
+                // nobody read yet).
+                breakWhenRead = controller;
+                return;
+              }
+              // In band, as a provider reports a failure mid-stream.
+              controller.enqueue({
+                type: "error",
+                error: new Error("Network connection lost.")
+              });
+              controller.close();
+              return;
+            }
+            controller.enqueue({ type: "text-delta", id: "b", delta: "whole" });
+            controller.enqueue({ type: "text-end", id: "b" });
             finish(controller, "stop");
             return;
           }
@@ -736,6 +773,32 @@ export class ThinkActionsAgent extends Think {
 
   async say(text: string): Promise<void> {
     await this.chat(text, quiet);
+  }
+
+  /**
+   * One `chat()` call, and what its callback heard besides chunks, in
+   * order: `start`, then `done`, `error` or `interrupted`.
+   */
+  async chatOutcomesForTest(text: string | null): Promise<string[]> {
+    const heard: string[] = [];
+    // No text: a new reply over the history as it stands.
+    await this.chat(text ?? [], {
+      onStart: () => void heard.push("start"),
+      onEvent() {},
+      onDone: () => void heard.push("done"),
+      onError: () => void heard.push("error"),
+      onInterrupted: () => void heard.push("interrupted")
+    });
+    return heard;
+  }
+
+  /**
+   * The next `count` "break midway" calls fail after half an answer: with
+   * an error part in the stream, or by the stream itself breaking.
+   */
+  breakMidwayForTest(count: number, how: "in band" | "throws"): void {
+    breaksMidway = count;
+    breaksByThrowing = how === "throws";
   }
 
   /** The next `count` model calls lose their connection. */
