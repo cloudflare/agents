@@ -1444,6 +1444,46 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       1
     );
   },
+  // A reply is cut off by a reset mid-stream; a returning tab stops the
+  // request as it reconnects: one end, `aborted`, to the tab and to the app.
+  async stopAtReconnectAfterReset(cls: Cls) {
+    const { room, tab } = await setup(cls, {
+      // The recovered attempt streams for seconds too, so the stop reaches
+      // the agent while a reply is still being written.
+      script: [
+        { kind: "text", tokens: 80, delayMs: 100 },
+        { kind: "text", tokens: 80, delayMs: 100 },
+        { kind: "text", tokens: 80, delayMs: 100 }
+      ]
+    });
+    const id = tab.request(rid("req"), [user("hello")], {
+      clientTools: CLIENT_TOOLS
+    });
+    await tab.waitFor(
+      (f: Frame) => isResp(f) && f.id === id && f.body?.includes("w3 "),
+      20000,
+      "w3"
+    );
+    await ctl(cls, room, "probeAbort");
+    tab.close();
+    const tab2 = await openTab(cls, room);
+    tab2.send({ type: MT.RESUME_REQUEST });
+    tab2.send({ type: MT.CANCEL, id });
+    return stoppedOnce(
+      restarted(
+        await finish(
+          cls,
+          room,
+          [tab2],
+          { reqId: id.slice(0, 14) },
+          {
+            maxMs: 60000
+          }
+        )
+      ),
+      id
+    );
+  },
   // A durable pause older than `actionPendingApprovalTtlMs` is gone after a
   // restart.
   async pauseTtlExpired(cls: Cls) {
@@ -1609,24 +1649,53 @@ async function pauseAfterRestart(
 }
 
 /**
- * The stop of request `id` was heard once: the first tab got one end for
- * it, `aborted`, and the app's response hook ran once, `aborted`. With
- * `modelCalls`, the model was called that many times and no more.
+ * A stop the agent received before the reply ended ends it `aborted`: the
+ * stopping tab hears one end for request `id`, and the app's response hook
+ * runs once, both `aborted`. The order is read on the server: when the stop
+ * reached the agent (the probe notes it) and when the model's last call
+ * ended. A stop that reached the agent after the reply had ended is not a
+ * failure: the tab hears the reply's own end. No end at all always is.
+ * With `modelCalls`, the model was called that many times and no more.
  */
 function stoppedOnce(run: Run, id: string, modelCalls?: number): Run {
   const ends = (run.tabs[0]?.frames ?? []).filter(
     (f) =>
       isResp(f) && f.id === id && f.done === true && f.outcome !== "recovering"
   );
-  if (ends.length !== 1 || ends[0].outcome !== "aborted") {
+  const told = run.state.responses.map((r) => r.status);
+  const stop = run.state.notes.find((n) => n.stopReceived === id) as
+    | { at: number }
+    | undefined;
+  const replyEnded = run.state.calls.filter((c) => c.end === "done").at(-1);
+  run.extra.stopOrder = {
+    stopReceivedAt: stop?.at ?? null,
+    replyEndedAt: replyEnded?.at ?? null
+  };
+  if (ends.length !== 1) {
     run.checks.push(
-      `the stopping tab heard ${JSON.stringify(ends.map((f) => f.outcome ?? "done"))} for ${id}, not one aborted`
+      `the stopping tab heard ${ends.length} end(s) for ${id}: ${JSON.stringify(ends.map((f) => f.outcome ?? "done"))}`
     );
   }
-  const told = run.state.responses.map((r) => r.status);
-  if (told.length !== 1 || told[0] !== "aborted") {
+  if (!stop) {
+    run.checks.push(`the stop for ${id} never reached the agent`);
+    return run;
+  }
+  const afterTheEnd = replyEnded !== undefined && replyEnded.at <= stop.at;
+  if (!afterTheEnd) {
+    if (ends[0]?.outcome !== "aborted") {
+      run.checks.push(
+        `a stop received before the reply ended did not abort it: the tab heard ${JSON.stringify(ends.map((f) => f.outcome ?? "done"))}`
+      );
+    }
+    if (told.length !== 1 || told[0] !== "aborted") {
+      run.checks.push(
+        `a stop received before the reply ended: the app's response hook ran ${JSON.stringify(told)}, not once aborted`
+      );
+    }
+  } else if (told.length !== 1 || told[0] === "aborted") {
+    // The reply had ended: its own end stands, and the app is told once.
     run.checks.push(
-      `the app's response hook ran ${JSON.stringify(told)}, not once aborted`
+      `a stop received after the reply ended: the app's response hook ran ${JSON.stringify(told)}, not once with the reply's own outcome`
     );
   }
   if (modelCalls !== undefined) {
