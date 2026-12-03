@@ -900,6 +900,14 @@ export class Agent<
     // The release's storage is reshaped into this version's, once, before
     // anything of this version reads or makes a table: every step in one
     // transaction. An object the release never ran on runs none.
+    // In a sub-agent too, though its fibers step does nothing here (it
+    // moves its rows later, in the fiber recovery's schema step): DO NOT
+    // skip this transaction for a sub-agent. Measured on a deployment
+    // (the lead's ruling of 3 Dec 20:18): with it opened here, even empty,
+    // a nested sub-agent's first start after the upgrade is clean (0 of
+    // 10, no reset in Workers Logs); the same later writes with no
+    // transaction opened here had that start reset by the platform (10 of
+    // 10).
     if (releaseKey) {
       migrateReleaseStorage(this.ctx.storage, [
         ...this._ownReleaseMigrationSteps(),
