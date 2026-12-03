@@ -48,7 +48,7 @@ import {
 } from "./recent-terminals";
 import { mergeUserMessages } from "./merge-user-messages";
 import { originMessageIds } from "./origin-message-ids";
-import { messageIdsOf } from "./chat-host";
+import { endedDeliveriesIn, messageIdsOf } from "./chat-host";
 import { sendIfOpen } from "./connection";
 import { CHAT_MESSAGE_TYPES, STREAM_RESUME_NONE_REASONS } from "./protocol";
 import { parseChatRequest } from "./parse-protocol";
@@ -246,6 +246,27 @@ export async function submitTurn(
     Object.keys(chat).length > 0
       ? { ...options.metadata, chat }
       : options.metadata;
+  // A request delivered again after its turn sent its end is a new
+  // delivery, even while that turn's run is still finishing (the host's
+  // response hook runs after the end; a run's report after it returned):
+  // joining that run would start nothing and say nothing. It waits for the
+  // run to be over, then runs as any delivery does.
+  // Looked up only for a request whose delivery ended in this isolate: a
+  // first delivery reads nothing.
+  if (
+    options.requestId !== undefined &&
+    endedDeliveriesIn(deps.streams).has(options.requestId)
+  ) {
+    const before = deps.tasks.peek(options.requestId);
+    if (
+      before !== undefined &&
+      before !== null &&
+      before.definition === lane.definition &&
+      !deps.tasks.isSettled(options.requestId)
+    ) {
+      await deps.tasks.wait(options.requestId, { timeoutMs: 60_000 });
+    }
+  }
   const receipt = await deps.tasks.run(lane.definition, run as never, {
     lane: lane.lane,
     retain: options.retain ?? false,

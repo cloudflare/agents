@@ -224,3 +224,88 @@ describe("a request id delivered again after its turn was given up", () => {
     });
   });
 });
+
+describe("a request id delivered again after the end, while the host's response hook still runs", () => {
+  it.each([
+    ["the same socket", true],
+    ["a new socket", false]
+  ] as const)(
+    "is a new delivery on %s: it runs once the first has returned, and ends",
+    async (_where, same) => {
+      const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+      await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        let calls = 0;
+        instance.host.respond = async () => {
+          const n = ++calls;
+          return new ReadableStream<UIMessageChunk>({
+            start(controller) {
+              controller.enqueue({ type: "start" });
+              controller.enqueue({ type: "text-start", id: "t" });
+              controller.enqueue({
+                type: "text-delta",
+                id: "t",
+                delta: `reply ${n}`
+              });
+              controller.enqueue({ type: "text-end", id: "t" });
+              controller.enqueue({ type: "finish" });
+              controller.close();
+            }
+          });
+        };
+        // The app's response hook is slow: the turn's end has been sent,
+        // its run has not settled.
+        let letGo!: () => void;
+        const held = new Promise<void>((resolve) => (letGo = resolve));
+        let inHook!: () => void;
+        const entered = new Promise<void>((resolve) => (inHook = resolve));
+        let hooked = 0;
+        const hooks = instance.host.hooks;
+        (instance.host as { hooks?: typeof hooks }).hooks = {
+          ...hooks,
+          onResponse: async () => {
+            if (++hooked > 1) return;
+            inHook();
+            await held;
+          }
+        };
+        const first: Frame[] = [];
+        const second: Frame[] = [];
+        const tab = (id: string, sent: Frame[]) =>
+          ({
+            id,
+            readyState: 1,
+            send: (text: string) => sent.push(JSON.parse(text))
+          }) as unknown as Connection;
+        const a = tab("tab-a", first);
+        instance.tabs.push(a);
+        await chatDispatch(instance.deps, instance.lane, a, request);
+        await entered;
+        expect(ends(first, "r1")).toHaveLength(1);
+        // The same request again, while the hook runs: it waits for the
+        // first delivery's run to be over.
+        const again = same ? a : tab("tab-b", second);
+        if (!same) instance.tabs.push(again);
+        const redelivered = chatDispatch(
+          instance.deps,
+          instance.lane,
+          again,
+          request
+        );
+        expect(calls).toBe(1);
+        letGo();
+        await redelivered;
+        const told = same ? first : second;
+        await vi.waitFor(
+          () => expect(ends(told, "r1")).toHaveLength(same ? 2 : 1),
+          { timeout: 3000 }
+        );
+        // It ran: the model was asked again, and its reply is the one kept.
+        expect(calls).toBe(2);
+        expect(
+          JSON.stringify(await instance.sessions.session("s1").getHistory())
+        ).toContain("reply 2");
+      });
+    }
+  );
+});

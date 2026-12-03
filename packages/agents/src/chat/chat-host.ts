@@ -770,6 +770,25 @@ export function tellEnd(
   return true;
 }
 
+const endedDeliveries = new WeakMap<Streams, Set<string>>();
+
+/**
+ * @internal The requests whose current delivery has sent its end in this
+ * isolate, while its run may still be finishing (the host's response hook,
+ * the run's report). A request delivered again then is a new delivery: it
+ * waits for that run, and runs.
+ */
+export function endedDeliveriesIn(streams: Streams): Set<string> {
+  let ended = endedDeliveries.get(streams);
+  if (!ended) endedDeliveries.set(streams, (ended = new Set()));
+  // The oldest goes: a delivery is looked up while its run finishes.
+  if (ended.size >= 1024) {
+    const oldest = ended.values().next().value;
+    if (oldest !== undefined) ended.delete(oldest);
+  }
+  return ended;
+}
+
 /**
  * @internal Forget that any tab was told how `requestId` ended: the request
  * was delivered again and runs again, and that delivery has an end of its
@@ -1976,6 +1995,11 @@ export function chatTurnDefinition(
       if (fields.done === true && sockets) {
         recordRecentChatTerminal(deps.kv, frame);
       }
+      // The delivery has ended, whoever heard it: what the host still does
+      // for it (its response hook, the run's report) comes after its end.
+      if (fields.done === true && fields.outcome !== "recovering") {
+        endedDeliveriesIn(deps.streams).add(requestId);
+      }
     };
     // A regenerated reply is a new branch under its question.
     // So is the reply to a question a tab sent again with the replies after
@@ -2490,6 +2514,7 @@ export function chatTurnDefinition(
       step.checkpoint.get(FAILED_CHECKPOINT) === undefined
     ) {
       forgetToldEnd(deps.streams, requestId);
+      endedDeliveriesIn(deps.streams).delete(requestId);
     }
     if (earlier && earlier.state !== "streaming") {
       // How the request ended is what the chat recorded when it did (one
