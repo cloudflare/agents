@@ -991,6 +991,8 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 - **A request delivered twice while its reply streams is answered once.** Before, it was answered twice.
 
+- **The current AI SDK 7.x releases work.** On `ai` 7.0.187 and `@ai-sdk/react` 4.0.192 (the newest when this was measured), 0.24 left a paused `execute` execution `input-available` after an approval or a rejection, and `chat()` client tools failed over RPC. Both work on this release.
+
 #### Rolling back
 
 You can roll back to the previous release (`agents` 0.34, `@cloudflare/ai-chat` 0.12, `@cloudflare/think` 0.24; measured on their latest patch versions) and forward again, more than once; roll all three packages back together. The previous release starts and serves each time.
