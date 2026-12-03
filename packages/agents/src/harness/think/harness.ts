@@ -3249,7 +3249,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       const reply =
         result.messageId === undefined
           ? undefined
-          : live.stored?.id === result.messageId
+          : live.stored?.id === result.messageId &&
+              // Inline media is stored apart from its message: read back.
+              !live.stored.parts.some((part) => part.type === "file")
             ? live.stored
             : await this.#storedReply(session, result.messageId);
       if (reply) this.#repliesAtEnd.set(run.id, reply);
@@ -6254,6 +6256,23 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // clients see them too. The harness's own writes already emitted theirs.
     this.#sessions.subscribe((change) => {
       const session = change.sessionId;
+      // The reply a running turn holds to read at its end (`LiveRun.stored`)
+      // follows every write of that message: a later write replaces it, and
+      // a write that removes it, or one this cannot follow, drops it.
+      const held = this.#live.get(session);
+      if (held?.stored) {
+        if (
+          change.type === "append" ||
+          change.type === "update" ||
+          change.type === "import"
+        ) {
+          if (change.message.id === held.stored.id) {
+            held.stored = asUIMessage(change.message);
+          }
+        } else {
+          held.stored = undefined;
+        }
+      }
       switch (change.type) {
         case "append":
         case "update":
