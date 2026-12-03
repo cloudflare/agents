@@ -274,6 +274,45 @@ describe("action-ledger rows think@0.24.0 left, and a rollback", () => {
     });
   });
 
+  it("replays the value 0.24.0 recorded during a rollback for a claim this version held open", async () => {
+    const name = `rb-ledger-settled-there-${crypto.randomUUID()}`;
+    // Cut off a moment ago: this version starts and carries the claim,
+    // still open (a call now would be answered 'in doubt').
+    await seedLedgerRow(name, { status: "pending", updatedAgoMs: 1_000 });
+    await upgraded(name);
+
+    // The rollback: 0.24.0 runs the action and records its value, in its
+    // own statement, and writes its schema version as at every start.
+    const stub = env.ThinkToolsTestAgent.get(
+      env.ThinkToolsTestAgent.idFromName(name)
+    );
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `UPDATE cf_think_action_ledger
+         SET status = 'settled', result_json = ?, updated_at = ?
+         WHERE key = ?`,
+        JSON.stringify({ valuePresent: true, value: "ran on 0.24.0" }),
+        Date.now(),
+        KEY
+      );
+      state.storage.kv.put("cf_agents:schema_version", 14);
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      try {
+        state.abort("roll forward");
+      } catch {
+        // The abort ends this isolate; the next request starts a new one.
+      }
+    }).catch(() => undefined);
+
+    // Rolled forward: the action is not run again, and its value is the
+    // one 0.24.0 recorded.
+    const agent = await upgraded(name);
+    expect((await agent.testChat("call echo action")).done).toBe(true);
+    expect((await agent.getActionProbe()).count).toBe(0);
+    expect(await lastEchoOutput(agent)).toBe("ran on 0.24.0");
+  });
+
   it("keeps a claim 0.24.0 left cut off in its row while its lease holds", async () => {
     const name = `rb-ledger-held-${crypto.randomUUID()}`;
     await seedLedgerRow(name, { status: "pending", updatedAgoMs: 1_000 });

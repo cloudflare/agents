@@ -544,17 +544,23 @@ export async function migrateLegacyActionRecords(
     for (const row of rows) {
       const runId = effectRunId(row.key);
       const existing = tasks.peek(runId);
-      if (existing) {
-        const open =
-          existing.status === "pending" || existing.status === "running";
-        if (!open || row.status !== "settled") continue;
-        // 0.24.0 ran the action since: its recorded value is the answer.
-        await tasks.settle(runId, TaskSettlement.aborted("settled-released"));
-        tasks.deleteRun(runId);
-      }
       const recorded = parseJson(row.result_json) as
         | { valuePresent?: boolean; value?: TaskJson }
         | undefined;
+      if (existing) {
+        if (existing.status === "completed" || row.status !== "settled") {
+          continue;
+        }
+        // 0.24.0 ran the action since (a rollback) and recorded its value:
+        // that is the answer, and the claim this version held goes. A
+        // reset between these steps leaves a run that is not completed
+        // beside a settled row, which the next start (the release's key is
+        // still there) replaces here the same way: the key is never free.
+        if (existing.status === "pending" || existing.status === "running") {
+          await tasks.cancel(runId, "settled-released");
+        }
+        tasks.deleteRun(runId);
+      }
       await tasks.importRun({
         runId,
         definition: EFFECT_TASK,
