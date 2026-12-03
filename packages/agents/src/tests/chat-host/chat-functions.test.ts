@@ -3231,11 +3231,16 @@ describe("chat functions over a minimal host", () => {
           nextAt: Date.now() + 60_000,
           retain: false
         });
+        const ended: Array<{ messageId?: string }> = [];
         const deps = {
           ...instance.deps,
-          // The host's rule for what a stored reply keeps.
+          turnEnded: (result: { messageId?: string }) =>
+            void ended.push(result),
+          // The host's rule for what a stored reply keeps: it may rename
+          // the reply too.
           sanitizeForPersistence: (message: UIMessage) => ({
             ...message,
+            id: "kept-id",
             parts:
               mode === "empty"
                 ? []
@@ -3259,6 +3264,10 @@ describe("chat functions over a minimal host", () => {
               .join("")
           )
         ).toEqual(mode === "stop" ? ["kept"] : []);
+        // The host is told the reply as it was stored, or none.
+        expect(ended.map((result) => result.messageId)).toEqual([
+          mode === "stop" ? "kept-id" : undefined
+        ]);
       }
     );
   });
