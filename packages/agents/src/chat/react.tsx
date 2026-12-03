@@ -1218,7 +1218,8 @@ export function useAgentChat<
     sendMessage,
     resumeStream: rawResumeStream,
     status,
-    stop
+    stop,
+    clearError
   } = useChatHelpers;
 
   const statusRef = useRef(status);
@@ -1402,14 +1403,18 @@ export function useAgentChat<
   const stopWithToolContinuationAbort: typeof stop = useCallback(async () => {
     try {
       // A stop is not a failure: the socket's error a reconnect was holding
-      // is dropped, not given to the app.
-      releaseHeldSocketError(false);
+      // is dropped, not given to the app, and the screen does not show it
+      // either (the status the stop leaves is `ready`).
+      if (heldSocketErrorRef.current !== null) {
+        clearError();
+        releaseHeldSocketError(false);
+      }
       customTransport.cancelActiveServerTurn();
       await stop();
     } finally {
       customTransport.abortActiveToolContinuation();
     }
-  }, [stop, customTransport, releaseHeldSocketError]);
+  }, [stop, clearError, customTransport, releaseHeldSocketError]);
 
   const processedToolCalls = useRef(new Set<string>());
   const isResolvingToolsRef = useRef(false);

@@ -425,12 +425,42 @@ describe("a reply recovered after a restart, on the tab that asked", () => {
     expect(h.read("status")).toBe("error");
   });
 
-  it("does not tell the app's onError when the user stops while the tab is reconnecting", async () => {
+  it("does not tell the app's onError, or show an error, when the user stops while the tab is reconnecting", async () => {
     const { h } = await dropMidReply("recovered-stopped");
     h.click("stop");
-    // The stop settles the tab's question at once: nothing is an error.
-    await vi.waitFor(() => expect(h.read("status")).not.toBe("submitted"));
+    // The stop settles the tab's question at once: nothing is an error,
+    // to the app or on the screen.
+    await vi.waitFor(() => expect(h.read("status")).toBe("ready"));
     await sleep(50);
     expect(h.errors).toEqual([]);
+    expect(h.statuses).not.toContain("error");
   });
+
+  it("does the same when the server had said the turn's next stream is still to start", async () => {
+    const { h, probeId } = await dropMidReply("recovered-stopped-pending");
+    const requestId = h.sentMessages
+      .map((m) => JSON.parse(m) as { type?: string; id?: string })
+      .find((m) => m.type === "cf_agent_use_chat_request")?.id as string;
+    // The turn is accepted and its next stream has not started: the tab
+    // keeps waiting, and offers Stop.
+    dispatch(h.target, {
+      type: "cf_agent_stream_pending",
+      id: requestId,
+      probeId
+    });
+    await sleep(20);
+    expect(h.errors).toEqual([]);
+    h.click("stop");
+    // The turn is cancelled on the server, and the tab stops waiting.
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, "cf_agent_chat_request_cancel")).toBe(1)
+    );
+    await vi.waitFor(() => expect(h.read("status")).toBe("ready"));
+    // Long enough for the resume's own timeout to have told the app, had
+    // the error been kept. The time is the subject: that timeout.
+    await sleep(6_000);
+    expect(h.errors).toEqual([]);
+    expect(h.read("status")).toBe("ready");
+    expect(h.statuses).not.toContain("error");
+  }, 15_000);
 });
