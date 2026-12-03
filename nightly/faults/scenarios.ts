@@ -385,7 +385,10 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       sentAfterMs: number;
       afterTheCutMs: number | null;
     }> = [];
-    let last: Run | undefined;
+    // The run whose frames and transcript are kept: the first room that
+    // broke a rule, else the last room.
+    let kept: Run | undefined;
+    let keptBroke = false;
     for (const offset of [-380, -320, -260, -200, -140, -80, -20, 40]) {
       const { room, tab } = await setup(cls, {
         stallMs: STALL_MS,
@@ -415,6 +418,7 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
         afterTheCutMs:
           cutAt === null || answerAt === null ? null : answerAt - cutAt
       });
+      const before = checks.length;
       const say = (what: string) =>
         checks.push(
           `answer sent ${STALL_MS + offset} ms after the call: ${what}`
@@ -438,13 +442,34 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
         (c) => c.step !== undefined
       ).length;
       if (modelCalls !== 2) say(`the model was asked ${modelCalls} times`);
-      if (!parts.some((part) => part.type === "text" && part.text)) {
+      // Text the model wrote after the call: the two words before it do
+      // not count.
+      const after = call ? parts.slice(parts.indexOf(call) + 1) : [];
+      if (!after.some((part) => part.type === "text" && part.text)) {
         say("the reply has no text after the tool's answer");
       }
-      last = run;
+      const broke = checks.length > before;
+      if (!keptBroke) {
+        kept = run;
+        keptBroke = broke;
+      }
     }
-    if (!last) throw new Error("no room ran");
-    return { ...last, extra: { landed }, checks };
+    if (!kept) throw new Error("no room ran");
+    // The aim is only an aim: a night where no answer arrived soon after
+    // the cut proved nothing about the window, and says so.
+    if (
+      !landed.some(
+        (room) =>
+          room.afterTheCutMs !== null &&
+          room.afterTheCutMs >= 0 &&
+          room.afterTheCutMs <= 300
+      )
+    ) {
+      checks.push(
+        `no answer landed within 300 ms after the cut: ${JSON.stringify(landed)}`
+      );
+    }
+    return { ...kept, extra: { landed }, checks };
   },
   async stallPendingClientUnanswered(cls: Cls) {
     const { room, tab } = await setup(cls, {
