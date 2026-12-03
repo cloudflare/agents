@@ -1484,6 +1484,71 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       id
     );
   },
+  // A long reply streams; a second tab connects and is sent the replay; the
+  // first tab clears the chat while that replay is going out. Each tab is
+  // told the request ended once, both get the clear, and nothing is stored.
+  // (The release sent the second tab two or three ends.)
+  async clearDuringReplay(cls: Cls) {
+    const { room, tab } = await setup(cls, {
+      stallMs: 600_000,
+      // A sub-agent streams faster to its tab: a longer reply keeps it
+      // streaming when the second tab arrives.
+      script: [
+        { kind: "text", tokens: cls.startsWith("f") ? 9000 : 2000, delayMs: 4 },
+        TEXT(8)
+      ]
+    });
+    const id = tab.request(rid("req"), [user("a very long reply")], {
+      clientTools: CLIENT_TOOLS
+    });
+    const chunks = (t: Tab) =>
+      t.frames.filter((f) => isResp(f) && f.id === id && f.done !== true)
+        .length;
+    const streamed = Date.now() + 20_000;
+    while (chunks(tab) < 1500 && Date.now() < streamed) await sleep(25);
+    const tab2 = await openTab(cls, room);
+    tab2.send({ type: MT.RESUME_REQUEST });
+    await sleep(5);
+    const streamedBeforeTheClear = chunks(tab);
+    const endedBeforeTheClear = tab.frames.some(
+      (f) => isResp(f) && f.id === id && f.done === true
+    );
+    tab.send({ type: MT.CLEAR });
+    const run = await finish(cls, room, [tab, tab2], {
+      streamedBeforeTheClear
+    });
+    if (streamedBeforeTheClear < 1500 || endedBeforeTheClear) {
+      run.checks.push(
+        `the clear did not land mid-reply: ${streamedBeforeTheClear} chunks streamed, ended ${endedBeforeTheClear}`
+      );
+    }
+    const ends = (frames: Frame[]) =>
+      frames.filter((f) => isResp(f) && f.id === id && f.done === true).length;
+    const first = run.tabs[0]?.frames ?? [];
+    const second = run.tabs[1]?.frames ?? [];
+    if (ends(first) !== 1) {
+      run.checks.push(
+        `the clearing tab was sent ${ends(first)} ends for ${id}`
+      );
+    }
+    // A tab that was sent any of the request is told its end once, no more.
+    const sentAny = second.some((f) => isResp(f) && f.id === id);
+    if (sentAny ? ends(second) !== 1 : ends(second) > 1) {
+      run.checks.push(
+        `the second tab was sent ${ends(second)} ends for ${id} (sent some of it: ${sentAny})`
+      );
+    }
+    // (AIChatAgent does not send the clear back to the tab that sent it.)
+    if (!second.some((f) => f.type === MT.CLEAR)) {
+      run.checks.push("the second tab was not sent the clear");
+    }
+    if (run.state.messages.length !== 0) {
+      run.checks.push(
+        `${run.state.messages.length} message(s) stored after the clear`
+      );
+    }
+    return run;
+  },
   // A durable pause older than `actionPendingApprovalTtlMs` is gone after a
   // restart.
   async pauseTtlExpired(cls: Cls) {
