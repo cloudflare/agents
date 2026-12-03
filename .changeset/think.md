@@ -34,3 +34,4 @@ Think.
 - When recovery gives a reply up, `onChatError` and `onChatResponse` are called, with the provider's last error or, when no model call failed, the configured `terminalMessage`.
 - A messenger reply posted after a restart (the rest of the answer, or the apology for an interrupted one) whose post the platform fails is still not sent again, but the thread now gets the messenger's error text once instead of nothing.
 - A restart of the agent in the middle of a `ThinkWorkflow` `step.prompt()` turn no longer leaves the workflow waiting: the turn finishes after the restart and the workflow is told. A workflow 0.24.0 already left waiting this way is not repaired by the upgrade.
+- A durable pause that has waited for its approval longer than `actionPendingApprovalTtlMs` (30 days by default) is dropped when the agent starts; 0.24 kept such a pause across a restart.
