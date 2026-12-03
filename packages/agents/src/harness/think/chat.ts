@@ -146,8 +146,17 @@ export class ThinkChat extends LifecycleCapability {
    * The session's messages that are not a user's, as the server stores
    * them, by id: what a tab's copies are replaced by before its list is
    * handed on. Filled as they are read or stored and kept right by the
-   * session's events, so a turn reads none of them again; in memory, and
-   * the oldest go when it holds more than {@link KNOWN_MESSAGES}.
+   * session's `message` events (a message stored or changed), emptied by
+   * `transcript` and `reset`; in memory, and the oldest go when it holds
+   * more than {@link KNOWN_MESSAGES}.
+   *
+   * A running turn's own reply changes with no `message` event (a reply
+   * continued after a tool's answer), so a copy held here can be older
+   * than the stored one. That is safe for what it is used for: the list
+   * goes to the chat module's dispatch, which reads the ids and their
+   * order from it and stores only what the tab added; the turn reads the
+   * transcript it gives the model from storage. Nothing here may be given
+   * to the model or sent to a tab as the transcript.
    */
   readonly #known = new Map<string, UIMessage>();
   readonly #unobserve: () => void;
