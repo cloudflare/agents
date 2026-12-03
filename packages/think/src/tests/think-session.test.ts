@@ -5016,7 +5016,9 @@ describe("Think — onChatRecovery", () => {
 
       // Each attempt waits on the provider, with no progress, and is cut
       // off again, until the no-progress window gives the turn up.
-      const deadline = Date.now() + 15_000;
+      // On a loaded runner the resets it takes ran past 15 s once (17.5 s,
+      // 49 resets); the turn was given up all the same.
+      const deadline = Date.now() + 45_000;
       while (exhausted.length === 0 && Date.now() < deadline) {
         await vi.waitFor(
           async () =>
@@ -5059,7 +5061,7 @@ describe("Think — onChatRecovery", () => {
     } finally {
       unsubscribe();
     }
-  }, 60_000);
+  }, 90_000);
 
   it("keeps a server tool's settled result when onChatRecovery says persist: false after a reset (#1631)", async () => {
     const room = `persist-false-settled-${crypto.randomUUID()}`;
