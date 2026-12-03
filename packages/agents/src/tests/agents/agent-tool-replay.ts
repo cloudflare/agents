@@ -832,6 +832,37 @@ export class TestAgentToolReplayAgent extends Agent {
     };
   }
 
+  /**
+   * A released row with the release's schema version key, as a release that
+   * ran leaves them. `carriable: false`: the row's display metadata is
+   * larger than a run's metadata may be, so the carry cannot move it.
+   */
+  seedReleasedRowWithKeyForTest(options: { carriable: boolean }): void {
+    ensureReleasedAgentToolTable(this.ctx.storage.sql);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO cf_agent_tool_runs (
+         run_id, parent_tool_call_id, agent_type, status, summary,
+         display_metadata, display_order, started_at, completed_at, detached
+       ) VALUES (?, ?, 'TestAgentToolStubChild', 'completed', 'done', ?, 0, ?, ?, 0)`,
+      "released-for-gate",
+      "call-released-for-gate",
+      JSON.stringify(
+        options.carriable ? { name: "small" } : { blob: "x".repeat(2_000_000) }
+      ),
+      Date.now(),
+      Date.now()
+    );
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+  }
+
+  /** Whether the release's schema version key is still there, and the run. */
+  releaseKeyAndRunForTest(): { key: boolean; run: string | null } {
+    return {
+      key: this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined,
+      run: this.tasks.peek("released-for-gate")?.status ?? null
+    };
+  }
+
   /** Run the carry of the release's rows again, as a later start does. */
   async carryForwardAgainForTest(): Promise<number> {
     await this._agentTool._carryForwardAgentToolRuns();
