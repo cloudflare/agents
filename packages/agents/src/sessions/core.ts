@@ -53,10 +53,10 @@ const HISTORY_CONTENT_CHUNK_BYTES = 4 * 1024 * 1024;
  * The compactions table, keyed by where an overlay ends, so "does an
  * overlay end at this row" is a primary-key probe. `resume_id` is the row
  * the visible path continues at below the overlay: `''` for the root, NULL
- * while not yet derived (a row written by an earlier release). An overlay
- * applies only once `resume_id` is known. Same name and the same columns as
- * before schema version 2 plus one, so an earlier release still reads and
- * writes it after a rollback.
+ * for a row an earlier release wrote whose continuation could not be
+ * derived (its start is gone, or is not above its end). An overlay applies
+ * only once `resume_id` is known. The table keeps the name it had before
+ * schema version 2: the rebuild replaces it in place.
  */
 const COMPACTIONS_COLUMNS = `
   session_id TEXT NOT NULL,
