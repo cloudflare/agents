@@ -515,7 +515,8 @@ export function messengerChannels(options: {
   // nothing more.
   options.tasks.register(RELEASED_REPLY_DEFINITION, async (_input, step) => {
     const key = `__cf_messenger_recovery:${step.id}`;
-    const snapshot = releasedSnapshot(await options.storage.get(key));
+    const kept = await options.storage.get(key);
+    const snapshot = releasedSnapshot(kept);
     const event = snapshot && reviveMessengerEvent(snapshot.event);
     const definition =
       event && definitions.find((d) => d.id === event.messengerId);
@@ -534,8 +535,14 @@ export function messengerChannels(options: {
             definition.delivery?.interruptedResponseText ??
               INTERRUPTED_MESSENGER_RESPONSE,
             definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE,
-            // The reply is over: a restart does not apologize again.
-            () => options.storage.delete(key).then(() => undefined)
+            // The reply is over: a restart does not apologize again. The
+            // snapshot stays, as completed, so that restart still knows
+            // the thread whose queue it has to answer.
+            () =>
+              options.storage.put(key, {
+                ...(kept as object),
+                stage: "completed"
+              })
           );
         }
       } finally {
