@@ -972,6 +972,15 @@ export class Tasks<
   }
 
   /** Mirror every non-terminal run into the queue (startup reconcile). */
+  /**
+   * @internal Arm the wake of every open run that has none: for runs
+   * written after this capability started (an upgrade's steps in a
+   * sub-agent, which run later in the start than a root's).
+   */
+  async armWakes(): Promise<void> {
+    await this.#syncAllWakes();
+  }
+
   async #syncAllWakes(): Promise<void> {
     const rows = this.#store.sql<{ run_id: string }>`
       SELECT run_id FROM ${this.#tables.runs}

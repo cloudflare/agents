@@ -36,7 +36,6 @@ import { withFiberStash } from "./fiber-stash";
 import type { Tasks } from "./tasks/tasks";
 import { importTaskRun, TaskStore, taskTables } from "./tasks/store";
 import { removeReleaseTable } from "./release-migration";
-import { storedAsFacet } from "./dynamic-agents/facet-flag";
 import { TaskSettlement } from "./tasks/settlement";
 import type {
   TaskFrameworkDefinition,
@@ -909,19 +908,11 @@ function parseJson(text: string | null): TaskJson | undefined {
  * unsettled body comes back interrupted, so its next attempt is its
  * recovery.
  */
-export function migrateReleasedFibers(
-  storage: {
-    readonly sql: SqlStorage;
-    readonly kv: SyncKvStorage;
-  },
-  /** Called from the migration's transaction (the constructor). */
-  inFrame = true
-): void {
+export function migrateReleasedFibers(storage: {
+  readonly sql: SqlStorage;
+  readonly kv: SyncKvStorage;
+}): void {
   const { sql, kv } = storage;
-  // A sub-agent's fibers are moved later in its start, where they always
-  // were: a sub-agent whose first start after the upgrade did this work
-  // in the migration's transaction was reset by the platform.
-  if (inFrame && storedAsFacet(kv)) return;
   const tables = legacyTables(sql);
   const hasRuns = tables.has(LEGACY_RUNS);
   const hasLedger = tables.has("cf_agents_fibers");
@@ -1001,12 +992,6 @@ export async function carryReleasedFacetWakes(
   storage: DurableObjectStorage,
   lifecycle: object
 ): Promise<void> {
-  // A sub-agent's own fiber rows, here and not in the migration's
-  // transaction (see `migrateReleasedFibers`).
-  if (storedAsFacet(storage.kv)) {
-    migrateReleasedFibers(storage, false);
-    return;
-  }
   if (!legacyTables(storage.sql).has(LEGACY_FACET_INDEX)) return;
   await moveLegacyFacetWakes(storage, lifecycle);
   // The index is a root's: a facet has none.
