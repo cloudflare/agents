@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import type { TaskHarnessObject } from "../capabilities/tasks";
 
 const LANE = "trim-lane";
+/** A metadata key with every character a JSON path would read as syntax. */
+const KEY = 'kept.for "it" \\ too';
 
 describe("Tasks trimSettled", () => {
   /** `count` runs of one definition, at lane places 1..count. */
@@ -154,7 +156,7 @@ describe("Tasks trimSettled", () => {
       async (instance: TaskHarnessObject, state) => {
         // 120 runs to spare, more than a batch, then ordinary ones. A key
         // held with a JSON null is there too, and a dot in the key is part
-        // of its name.
+        // of its name, as a quote or a backslash is.
         const left = await seeded(
           instance,
           state.storage.sql,
@@ -167,15 +169,15 @@ describe("Tasks trimSettled", () => {
                   JSON.stringify({ kept: { for: true } })
                 : null
               : place === 7
-                ? JSON.stringify({ "kept.for": null })
-                : JSON.stringify({ "kept.for": { id: place } })
+                ? JSON.stringify({ [KEY]: null })
+                : JSON.stringify({ [KEY]: { id: place } })
         );
         // The first trim of this isolate reaches the ordinary runs behind
         // the window (places 121 to 134), past every spared one.
         expect(
           instance.tasks.trimSettled("run-150", {
             keep: 16,
-            spareMetadataKey: "kept.for"
+            spareMetadataKey: KEY
           })
         ).toEqual({ deleted: 14, read: 14 });
         expect(left().map((run) => run.run_id)).toEqual([
@@ -186,7 +188,7 @@ describe("Tasks trimSettled", () => {
         expect(
           instance.tasks.trimSettled("run-150", {
             keep: 16,
-            spareMetadataKey: "kept.for"
+            spareMetadataKey: KEY
           })
         ).toEqual({ deleted: 0, read: 0 });
       }

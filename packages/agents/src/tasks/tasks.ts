@@ -2579,9 +2579,8 @@ export class Tasks<
     // of them still gets a full batch of the others. A key that is there
     // with a JSON null counts as there.
     const spared = options.spareMetadataKey ?? null;
-    // The key as one quoted path step: a dot in it is part of the name.
-    const sparedPath =
-      spared === null ? null : `$."${spared.replaceAll('"', '\\"')}"`;
+    // The key is compared as a value, not written into a JSON path: a dot,
+    // a quote or a backslash in it is part of the name.
     const behind = this.#store.sql<{ run_id: string; seq: number }>`
       SELECT run_id, seq FROM ${this.#tables.runs}
       WHERE lane = ${row.lane} AND seq <= ${through}
@@ -2589,7 +2588,9 @@ export class Tasks<
         AND definition = ${row.definition}
         AND status IN ('completed', 'error', 'aborted', 'skipped')
         AND (${spared} IS NULL OR metadata IS NULL
-          OR json_type(metadata, ${sparedPath}) IS NULL)
+          OR NOT EXISTS (
+            SELECT 1 FROM json_each(metadata) WHERE key = ${spared}
+          ))
       ORDER BY seq LIMIT ${TRIM_BATCH}
     `;
     // A full batch leaves the rest for the next call.
