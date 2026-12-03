@@ -1,17 +1,1 @@
-[
-  {
-    "file": "packages/agents/src/react-tests/resume-overlap-race.test.tsx",
-    "test": "re-probes a real client error and clears only an explicitly idle result (#1914)",
-    "why": "the hook's status after a resume differs"
-  },
-  {
-    "file": "packages/agents/src/react-tests/resume-overlap-race.test.tsx",
-    "test": "queues an open that arrives while a local stream is still settling",
-    "why": "the hook's status after a resume differs"
-  },
-  {
-    "file": "packages/agents/src/react-tests/recovered-reply-no-error.test.tsx",
-    "test": "tells the app's onError once when the resume is never answered: the tab does not wait for good",
-    "why": "the hook's status after an unanswered resume differs"
-  }
-]
+[]

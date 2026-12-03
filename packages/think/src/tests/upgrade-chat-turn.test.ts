@@ -637,6 +637,44 @@ describe("Think rolled forward over a submission it holds open that the release 
     expect(await (await reachIt()).recoveriesForTest()).toHaveLength(1);
   }, 30_000);
 
+  it("says in the release's row that it holds a submission the release was streaming, as soon as it has carried it", async () => {
+    // The carry takes the release's stream and turn over at the start,
+    // before the submission is attempted (here it waits behind another
+    // turn). A rollback in that window must not find a row that says
+    // running with nothing left to recover it from: the release would end
+    // it as interrupted. It finds the status it leaves alone.
+    const name = `carried-at-import-${crypto.randomUUID()}`;
+    const reachIt = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeChatTurnAgent,
+        name
+      )) as unknown as {
+        leaveReleasedStreamingSubmissionBehindOwnTurnForTest(): Promise<void>;
+        hangStartedForTest(): Promise<boolean>;
+        releasedRowForTest(id: string): Promise<{ status: string } | null>;
+        inspectForTest(id: string): Promise<{ status: string } | null>;
+      };
+    await (
+      await reachIt()
+    )
+      .leaveReleasedStreamingSubmissionBehindOwnTurnForTest()
+      .catch(() => {});
+    // The turn ahead of it is being recovered, and does not end.
+    await vi.waitFor(
+      async () =>
+        expect(await (await reachIt()).hangStartedForTest()).toBe(true),
+      { timeout: 10_000, interval: 50 }
+    );
+    // Carried and held here behind that turn: open, not yet answered.
+    expect(["pending", "running"]).toContain(
+      (await (await reachIt()).inspectForTest("s-streaming"))?.status
+    );
+    expect(await (await reachIt()).releasedRowForTest("s-streaming")).toEqual({
+      status: "carried",
+      request_id: null
+    });
+  }, 30_000);
+
   it("keeps a submission it is running out of the release's hands, and answers it once after a rollback in the middle of the run", async () => {
     const name = `running-here-${crypto.randomUUID()}`;
     const reachIt = async () =>

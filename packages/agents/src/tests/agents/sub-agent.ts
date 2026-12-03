@@ -1598,6 +1598,16 @@ export class BroadcastSubAgent extends Agent<Cloudflare.Env, BroadcastState> {
   readonly closedIds: string[] = [];
 
   /**
+   * A socket that connects with `?hello=1` is broadcast to as soon as its
+   * connect is taken in: from `onConnect`.
+   */
+  onConnect(_connection: Connection, ctx: { request: Request }): void {
+    if (new URL(ctx.request.url).searchParams.get("hello") === "1") {
+      this.broadcast(JSON.stringify({ type: "connect-broadcast" }));
+    }
+  }
+
+  /**
    * A socket that connects with `?early=1` is broadcast to before this
    * sub-agent has taken its connect in: while its tags are read.
    */

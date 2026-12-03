@@ -3218,6 +3218,8 @@ export class Think<
             ...(row.started_at !== null && { startedAt: row.started_at }),
             submission
           });
+          // This version holds its turn now: see below.
+          this.#tellReleaseOfStart(row.submission_id);
           await this.#dropReleasedSubmission(row.submission_id);
           continue;
         }
@@ -3235,6 +3237,12 @@ export class Think<
             ...(row.started_at !== null && { startedAt: row.started_at }),
             submission
           });
+          // This version holds its turn now (its stream and its run are
+          // taken over here, before the turn is attempted): the release's
+          // row says so at once. Left as running, a rollback before the
+          // attempt would have the release end it as interrupted, with
+          // nothing left to recover it from.
+          this.#tellReleaseOfStart(row.submission_id);
           await this.#dropReleasedChatTurn(turn);
           await this.#dropReleasedSubmission(row.submission_id);
           continue;
@@ -5680,12 +5688,23 @@ export class Think<
     // cut off by it: it counts as a stop, so that turn is skipped as cleared.
     this.#stops++;
     this.#lastStop = "cleared";
+    // The chat's request context (the tab's last body and client tools)
+    // outlives a clear, as in 0.24: a turn the server starts afterwards
+    // still runs with it.
+    const requestContext = await (
+      await this.#rootHandle()
+    ).internal_config(CHAT_REQUEST_CONTEXT_KEY);
     const resetting = this.harness.session().reset();
     this.#stopping = resetting.catch(() => {});
     try {
       // A decision's continuation still queued answers the chat as it was.
       await this.dequeue(DECISION_CONTINUATION_QUEUE_ID);
       await resetting;
+      if (requestContext !== null) {
+        await (
+          await this.#rootHandle()
+        ).internal_setConfig(CHAT_REQUEST_CONTEXT_KEY, requestContext);
+      }
     } finally {
       this.#clearing--;
     }
