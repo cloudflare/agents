@@ -210,6 +210,9 @@ export class TurnHost {
   }
 
   /** How the chat module asks this agent for a reply and tells it the end. */
+  /** The errors `onChatMessage` threw, as opposed to its reply's stream. */
+  readonly #thrownByApp = new WeakSet<object>();
+
   host(): ChatHost {
     const agent = this.agent;
     return {
@@ -318,6 +321,9 @@ export class TurnHost {
               this.#onErrorReplaced.set(call.requestId, replaced);
             }
           }
+          if (typeof error === "object" && error !== null) {
+            this.#thrownByApp.add(error);
+          }
           throw error;
         } finally {
           if (asked !== transcript) {
@@ -417,9 +423,18 @@ export class TurnHost {
         // What the provider's error says: a rate limit or a transient
         // failure goes into bounded chat recovery, like a dropped stream
         // (#1964). An in-band error is the provider's answer.
+        // A provider's error thrown out of `onChatMessage` is not tried
+        // again: the host cannot know what the app's call did before it
+        // threw (a tool may have run), so the turn ends with the error, as
+        // in 0.12. One that fails the reply's stream is.
         classifyError: (error, inBand) =>
           (!inBand && isRecoverableStreamReadError(error)) ||
-          isTransientProviderError(error)
+          (isTransientProviderError(error) &&
+            !(
+              typeof error === "object" &&
+              error !== null &&
+              this.#thrownByApp.has(error)
+            ))
             ? "transient"
             : "terminal"
       },

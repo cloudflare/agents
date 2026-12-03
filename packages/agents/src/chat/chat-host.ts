@@ -43,6 +43,7 @@ import type { ChatRecoveryIncident } from "./recovery-incident";
 import { TaskSettlement } from "../tasks/settlement";
 import {
   continuationWaitsOnClient,
+  INTERRUPTED_TOOL_ERROR_TEXT,
   interruptedToolPartAsError,
   repairTranscriptBeforeTurn
 } from "./before-turn";
@@ -1138,6 +1139,36 @@ function repairCutOffTools(
       );
     })
   };
+}
+
+/**
+ * The reply with each approved call that has no result reported to the
+ * model as interrupted: the tool may have run. A call the tab runs waits
+ * for the tab's result. The same message when it holds none.
+ */
+function settleApprovedCalls(
+  message: UIMessage,
+  clientTools: readonly ClientToolSchema[]
+): UIMessage {
+  const answeredByClient = new Set(clientTools.map((tool) => tool.name));
+  let changed = false;
+  const parts = message.parts.map((part) => {
+    const name = toolNameOf(part);
+    if (
+      (part as { state?: unknown }).state !== "approval-responded" ||
+      !isCutOffTool(part) ||
+      (name !== undefined && answeredByClient.has(name))
+    ) {
+      return part;
+    }
+    changed = true;
+    return {
+      ...part,
+      state: "output-error",
+      errorText: INTERRUPTED_TOOL_ERROR_TEXT.interrupted
+    } as typeof part;
+  });
+  return changed ? { ...message, parts } : message;
 }
 
 /** The reason a stop carries: Tasks' cancellation, an Error, or a string. */
@@ -2253,9 +2284,21 @@ export function chatTurnDefinition(
         ? ((await session.getMessage(base.id)) as unknown as UIMessage | null)
         : null;
       // An attempt that failed before it streamed, and ended itself to be
-      // tried again, left nothing of the reply: there is no partial, and
-      // the reply it continues (a tool answer's) is not touched: its
-      // calls are still to run.
+      // tried again, left nothing of the reply: there is no partial. The
+      // reply it continues (a tool answer's) keeps its text and reasoning,
+      // but a call it approved has no result and may have run: the app's
+      // reply can throw the provider's error after it read the model's
+      // stream, in which the tool ran. The host cannot know, so the call
+      // is not run again: the model is told it was interrupted.
+      if (!earlier && endedItself && baseMessage) {
+        const settledBase = settleApprovedCalls(
+          baseMessage,
+          run.clientTools ?? []
+        );
+        if (settledBase !== baseMessage) {
+          await session.upsertMessage(settledBase as never);
+        }
+      }
       const built =
         !earlier && endedItself
           ? undefined

@@ -5245,6 +5245,15 @@ export class RecoveryThrowingAgent extends AIChatAgent<Env> {
     if (this._shouldThrow) {
       throw new Error("Simulated onChatMessage error");
     }
+    if (this._rateLimited) {
+      // A provider's rate limit, thrown out of the app's own code.
+      throw Object.assign(new Error("Too Many Requests"), {
+        name: "AI_APICallError",
+        statusCode: 429,
+        isRetryable: true,
+        responseHeaders: { "retry-after": "0" }
+      });
+    }
     return makeSSEChunkResponse([
       { type: "text-start" },
       { type: "text-delta", delta: "Success response." },
@@ -5255,6 +5264,16 @@ export class RecoveryThrowingAgent extends AIChatAgent<Env> {
 
   setShouldThrow(value: boolean): void {
     this._shouldThrow = value;
+  }
+
+  private _rateLimited = false;
+
+  setRateLimited(value: boolean): void {
+    this._rateLimited = value;
+  }
+
+  callCount(): number {
+    return this.onChatMessageCallCount;
   }
 
   private _onErrorSeen: string[] = [];

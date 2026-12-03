@@ -1822,7 +1822,7 @@ describe("chatTurnDefinition", () => {
     }
   );
 
-  it("leaves the reply a continuation extends as it is when its model call threw before it streamed", async () => {
+  it("settles an approved call with no result as interrupted before it tries again a continuation whose model call threw: the tool may have run", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
       await instance.lifecycle.start();
@@ -1833,7 +1833,9 @@ describe("chatTurnDefinition", () => {
         parts: [{ type: "text", text: "Hi" }]
       } as never);
       // The reply the tool answer continues: an answered call, an approved
-      // call still to run, and reasoning last.
+      // call with no result, and reasoning last. The app's reply threw the
+      // provider's error after it read the model's stream, so the approved
+      // tool may have run already: the host cannot know.
       const parts = [
         {
           type: "tool-ask",
@@ -1887,7 +1889,18 @@ describe("chatTurnDefinition", () => {
         },
         hooks
       })(input, step(2));
-      expect(seen).toEqual(parts);
+      // The approved call is not run again: the model is told it was
+      // interrupted. The answered call and the reasoning stay as they were.
+      expect(seen).toEqual([
+        parts[0],
+        {
+          ...parts[1],
+          state: "output-error",
+          errorText:
+            "The tool call was interrupted before a result was recorded. The tool may still have run."
+        },
+        parts[2]
+      ]);
     });
   });
 
