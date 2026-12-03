@@ -298,6 +298,17 @@ const MAX_OUTPUT_BYTES = 512 * 1024;
 /** How many schema-produced outputs wait in memory for their callers. */
 const MAX_OUTPUT_VALUES = 32;
 /**
+ * How many settled turns of a session keep their run: as many as the ends
+ * a chat keeps for a tab that asks late (`RECENT_TERMINALS_MAX`).
+ */
+const SETTLED_OPERATIONS_KEPT = 16;
+/**
+ * Runs past that window are looked for at every lane place this divides:
+ * a session holds up to one less than this many beyond the window, and a
+ * turn at any other place pays nothing for it.
+ */
+const SETTLED_OPERATIONS_LOOK_EVERY = 16;
+/**
  * The turn definition's run checkpoint naming the reply a turn continues,
  * read to rebuild what a turn streamed outside its attempt.
  */
@@ -1453,7 +1464,21 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           onStatus: (record) => this.#onStatus(record),
           // The terminal report of a run that ended outside its handler (an
           // abort, the memory-limit breaker) finishes it from its progress.
-          keepCheckpoint: true
+          keepCheckpoint: true,
+          // The user's messages, which the transcript holds.
+          dropInput: true,
+          // Of a session's settled turns only the most recent few keep
+          // their run, for a caller that waits on one just after it ended
+          // and for a request delivered twice. A submission stays until
+          // it is deleted, and an agent-tool turn's run stays for its
+          // parent.
+          ...(definition === OPERATION_DEFINITION && {
+            keepSettled: {
+              count: SETTLED_OPERATIONS_KEPT,
+              every: SETTLED_OPERATIONS_LOOK_EVERY,
+              spareMetadataKey: "agentTool"
+            }
+          })
         }
       );
     }
