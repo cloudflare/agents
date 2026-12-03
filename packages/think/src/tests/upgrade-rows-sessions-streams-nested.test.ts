@@ -69,6 +69,13 @@ describe(
           "seedReleasedRowsInSubAgentForTest"
         )
       ) as { compacted: string[]; chunked: { id: string; content: string } };
+      // The seeded storage still says it is a sub-agent's: its next start
+      // is a sub-agent's start, not a root's.
+      expect(
+        await (
+          await parent(name)
+        ).inNestedSubAgentForTest(VIA, CHILD, "storedAsFacetForTest")
+      ).toBe("true");
       // The parent's isolate ends, and its sub-agent's with it; the next
       // call to the sub-agent is its first start on this version.
       await restart(name);

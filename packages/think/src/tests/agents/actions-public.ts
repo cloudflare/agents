@@ -25,6 +25,13 @@ import {
   heldRows,
   withSessionsExtras
 } from "../../../../agents/src/tests/helpers/release-rows";
+
+/** The keys a parent stores on a sub-agent it makes: which one it is. */
+const SUB_AGENT_IDENTITY_KEYS = [
+  "cf_agents_facet_name",
+  "cf_agents_is_facet",
+  "cf_agents_parent_path"
+] as const;
 import type {
   ActionAuthorizationDecision,
   StreamCallback,
@@ -1021,6 +1028,7 @@ export class ThinkActionsAgent extends Think {
       | "heldRowsForTest"
       | "historyForTest"
       | "instanceIdForTest"
+      | "storedAsFacetForTest"
       | "say"
   ): Promise<string> {
     const child = await this.subAgent(ThinkActionsAgent, name);
@@ -1061,9 +1069,23 @@ export class ThinkActionsAgent extends Think {
     const { dump, compacted, chunked } = withSessionsExtras(
       releasedThinkStorage as ReleaseDump
     );
+    // The three keys that say which sub-agent this is stay this object's
+    // own: the seeding empties the key-value store, and without the flag
+    // the next start would take this object for a root.
+    const identity = SUB_AGENT_IDENTITY_KEYS.map(
+      (key) => [key, this.ctx.storage.kv.get(key)] as const
+    );
     await seedReleaseStorage(this.ctx, { ...dump, alarm: null });
+    for (const [key, value] of identity) {
+      if (value !== undefined) this.ctx.storage.kv.put(key, value);
+    }
     await this.ctx.storage.sync();
     return { compacted, chunked };
+  }
+
+  /** Whether this object's storage says it is a sub-agent (its parent's flag). */
+  async storedAsFacetForTest(): Promise<boolean> {
+    return this.ctx.storage.kv.get("cf_agents_is_facet") === true;
   }
 
   /** Every row of this object's Sessions and Streams tables. */
