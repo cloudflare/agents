@@ -2291,7 +2291,10 @@ export function chatTurnDefinition(
     if (earlier && earlier.state !== "streaming") {
       return report({
         requestId,
-        status: earlier.state === "completed" ? "completed" : "error"
+        status: earlier.state === "completed" ? "completed" : "error",
+        // What the stream ended with, for a tab told this end.
+        ...(earlier.state !== "completed" &&
+          earlier.error !== undefined && { error: earlier.error })
       });
     }
     let partial: UIMessage | undefined;

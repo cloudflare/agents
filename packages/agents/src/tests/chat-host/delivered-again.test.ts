@@ -9,6 +9,7 @@ import type { Connection } from "agents";
 import type { UIMessageChunk } from "ai";
 import type { ChatTurnHostObject } from "../capabilities/chat-turn";
 import { chatDispatch } from "../../chat/chat-functions";
+import { chatTurnStreamId } from "../../chat/chat-host";
 
 type Frame = Record<string, unknown>;
 const ends = (frames: Frame[], id: string) =>
@@ -156,12 +157,22 @@ describe("a request id delivered again after its turn failed", () => {
       instance.tabs.push(tab);
       await chatDispatch(instance.deps, instance.lane, tab, request);
       await vi.waitFor(() => expect(ends(sent, "r1")).toHaveLength(1));
+      // The first delivery left its stream, ended by the error: the second
+      // is answered from it, not by asking the model again.
+      expect(
+        (await instance.streams.status(chatTurnStreamId("r1")))?.state
+      ).toBe("errored");
       await chatDispatch(instance.deps, instance.lane, tab, request);
       // However the second delivery is answered (run again, or told how
       // the first ended), the socket is told an end for it.
       await vi.waitFor(() => expect(ends(sent, "r1")).toHaveLength(2), {
         timeout: 3000
       });
+      // The second end says why, as the first did.
+      expect(ends(sent, "r1").map((frame) => frame.body)).toEqual([
+        "The model is unavailable",
+        "The model is unavailable"
+      ]);
     });
   });
 });
