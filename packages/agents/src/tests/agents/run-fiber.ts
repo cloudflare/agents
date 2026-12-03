@@ -15,6 +15,9 @@ import type {
   StartFiberResult
 } from "../../index.ts";
 
+/** How many more times the probe migration's second step throws. */
+let migrationThrowsLeft = 0;
+
 export class TestRunFiberAgent extends Agent {
   static options = { keepAliveIntervalMs: 2_000 };
   // Stands in for a chat host's turn-fiber name, whose recovery owns its
@@ -24,6 +27,52 @@ export class TestRunFiberAgent extends Agent {
   executionLog: string[] = [];
   recoveredFibers: FiberRecoveryContext[] = [];
   internalRecovered: string[] = [];
+
+  /**
+   * Two steps of the release-storage migration, when a test asks for
+   * them: each notes that it ran; the second can be made to throw.
+   */
+  protected override _releaseMigrationSteps() {
+    const steps = super._releaseMigrationSteps();
+    if (this.ctx.storage.kv.get("test:migration") !== true) return steps;
+    const note = (kv: SyncKvStorage, name: string) =>
+      kv.put("test:migration:ran", [
+        ...(kv.get<string[]>("test:migration:ran") ?? []),
+        name
+      ]);
+    return [
+      ...steps,
+      ({ kv }: { kv: SyncKvStorage }) => note(kv, "first"),
+      ({ kv }: { kv: SyncKvStorage }) => {
+        if (migrationThrowsLeft > 0) {
+          migrationThrowsLeft--;
+          throw new Error("the second step failed");
+        }
+        note(kv, "second");
+      }
+    ];
+  }
+
+  /** Ask for the probe migration's steps; `throws`: the second fails that often. */
+  armMigrationForTest(throws = 0): void {
+    this.ctx.storage.kv.put("test:migration", true);
+    migrationThrowsLeft = throws;
+  }
+
+  /** The object as the release left it: its key is there at the next start. */
+  leaveAsReleasedForTest(): void {
+    storeAgentAsReleased(this.ctx.storage);
+  }
+
+  /** The probe migration's steps that ran, in order, across starts. */
+  migrationRanForTest(): string[] {
+    return this.ctx.storage.kv.get<string[]>("test:migration:ran") ?? [];
+  }
+
+  /** Whether the release's schema version key is there. */
+  releaseKeyForTest(): boolean {
+    return this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined;
+  }
 
   protected override async _handleInternalFiberRecovery(
     ctx: FiberRecoveryContext
