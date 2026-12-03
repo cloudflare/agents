@@ -164,7 +164,8 @@ export class ThinkUpgradeChatTurnAgent extends Think {
    * the text a tab was already shown. Then the isolate ends.
    */
   async leaveReleasedStreamingTurnForTest(
-    as: "task" | "fiber",
+    /** "none": the caller left the turn itself; only the stream is left. */
+    as: "task" | "fiber" | "none",
     streamed = "streamed before the upgrade; "
   ): Promise<void> {
     const streams = new ReplyStreams({
@@ -187,6 +188,16 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       streams.storeChunk(streamId, JSON.stringify(chunk));
     }
     streams.flushBuffer();
+    if (as === "none") {
+      await this.session.appendMessage({
+        id: "u-open",
+        role: "user",
+        parts: [{ type: "text", text: "asked before the upgrade" }]
+      } as UIMessage);
+      await this.ctx.storage.sync();
+      this.ctx.abort("test: the upgrade");
+      return;
+    }
     return this.leaveReleasedChatTurnForTest(as);
   }
 
@@ -197,14 +208,24 @@ export class ThinkUpgradeChatTurnAgent extends Think {
    * item it ran each from. Then the isolate ends.
    */
   async leaveReleasedStreamingTurnWithQueuedSubmissionsForTest(
-    as: "task" | "fiber",
+    as: "task" | "fiber" | "release-fiber",
     streamed: string,
     /**
      * The first one as 0.24.0 left a submission it had claimed (`running`,
      * with its request) while it still waited for the chat lane: its
      * messages not applied, no turn of its own.
      */
-    firstClaimed = false
+    firstClaimed = false,
+    /**
+     * The turn had stored its whole reply and only its response hook was
+     * owed when the deploy came: nothing was streaming.
+     */
+    finished = false,
+    /**
+     * The submissions are history: both completed on the release, nothing
+     * queued. The chat lane is idle when the start is over.
+     */
+    settled = false
   ): Promise<void> {
     const sql = this.ctx.storage.sql;
     sql.exec(`
@@ -243,9 +264,9 @@ export class ThinkUpgradeChatTurnAgent extends Think {
            created_at
          ) VALUES (?, ?, ?, ?, ?, ?)`,
         `s-queued-${n}`,
-        claimed ? "running" : "pending",
+        settled ? "completed" : claimed ? "running" : "pending",
         claimed ? "req-claimed" : null,
-        claimed ? now - 500 : null,
+        claimed || settled ? now - 500 : null,
         JSON.stringify([
           {
             id: `u-submitted-${n}`,
@@ -255,15 +276,81 @@ export class ThinkUpgradeChatTurnAgent extends Think {
         ]),
         now - 1_000 + n
       );
-      // A claimed one's item was taken off the queue when it was claimed.
-      if (claimed) continue;
+      if (settled) {
+        sql.exec(
+          `UPDATE cf_think_submissions
+           SET completed_at = ?, messages_applied_at = ?
+           WHERE submission_id = ?`,
+          now - 400,
+          now - 500,
+          `s-queued-${n}`
+        );
+      }
+      // A claimed one's item was taken off the queue when it was claimed;
+      // a settled one has none.
+      if (claimed || settled) continue;
       await this.queue(
         "_cfRunSubmission" as keyof this,
         { submissionId: `s-queued-${n}` },
         { id: `submission:s-queued-${n}` }
       );
     }
-    return this.leaveReleasedStreamingTurnForTest(as, streamed);
+    if (as !== "release-fiber") {
+      return finished
+        ? this.leaveReleasedChatTurnForTest(as, true)
+        : this.leaveReleasedStreamingTurnForTest(as, streamed);
+    }
+    // As think@0.24.0 kept a sub-agent's running turn: a row in that
+    // release's own fiber table, which this version carries at the
+    // restart (the host's schema version is put back to the release's).
+    const question = {
+      id: "u-open",
+      role: "user",
+      parts: [{ type: "text", text: "asked before the upgrade" }]
+    } as UIMessage;
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_agents_runs (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        snapshot TEXT,
+        created_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        outcome TEXT,
+        error_message TEXT
+      )`);
+    sql.exec(
+      `INSERT INTO cf_agents_runs (id, name, snapshot, created_at)
+       VALUES ('fiber-running', '__cf_internal_chat_turn:req-open', ?, ?)`,
+      JSON.stringify(
+        wrapChatFiberSnapshot(
+          "__cfThinkChatFiberSnapshot",
+          createChatFiberSnapshot({
+            kind: "think-chat-turn",
+            requestId: "req-open",
+            recoveryRootRequestId: "req-open",
+            continuation: false,
+            messages: [question]
+          }),
+          { note: "stashed before the upgrade" }
+        )
+      ),
+      now - 2_000
+    );
+    const kv = this.ctx.storage.kv;
+    const versions = {
+      ...kv.get<Record<string, number>>("cf_agents:schema_versions")
+    };
+    delete versions[" "];
+    kv.put("cf_agents:schema_versions", versions);
+    kv.put("cf_agents:schema_version", 14);
+    if (finished) {
+      await this.session.appendMessage(question);
+      await this.#storeReleasedReply();
+      await this.ctx.storage.sync();
+      this.ctx.abort("test: the upgrade");
+      return;
+    }
+    return this.leaveReleasedStreamingTurnForTest("none", streamed);
   }
 
   async repliesForTest(): Promise<{ id: string; text: string }[]> {

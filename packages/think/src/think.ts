@@ -236,6 +236,7 @@ import {
   SUPERSEDED_BY,
   TURN_NOT_CONTINUED,
   legacyFiberSnapshot,
+  legacyOpenFibers,
   mcpConnectionsExtension,
   mcpExtension,
   registerDeliverySink,
@@ -758,6 +759,8 @@ const RELEASED_CHAT_TURN_DEFINITION = "__cf_internal_chat_turn";
  * fiber's recovery has seen it.
  */
 const RELEASED_FIBER_SUBMISSION_PREFIX = "cf_think_released_fiber_turn:";
+/** The note's value for a turn that was found finished: no operation. */
+const RELEASED_FIBER_TURN_FINISHED = "\u0000finished";
 /** Where a release kept a response hook its turn still owed. */
 const RELEASED_OWED_RESPONSE_HOOK_PREFIX = "cf_think_pending_response_hook:";
 
@@ -2447,25 +2450,38 @@ export class Think<
     }
     const owned = this.#releasedRunningSubmissionRequests() ?? new Set();
     const prefix = `${RELEASED_CHAT_TURN_DEFINITION}:`;
+    // Still in the release's own fiber table (this start's carry of that
+    // table comes later), or already carried as a fiber run.
+    const fibers = new Map<string, { persisted: unknown; createdAt: number }>();
+    for (const fiber of legacyOpenFibers(this.ctx.storage, prefix)) {
+      fibers.set(fiber.name, {
+        persisted: fiber.snapshot,
+        createdAt: fiber.createdAt
+      });
+    }
     for (const record of this.tasks.peekList({
       definition: FIBER_TASK,
       status: ["pending", "running"]
     })) {
       const name = this.tasks.inputOf<{ name?: unknown }>(record.runId)?.name;
       if (typeof name !== "string" || !name.startsWith(prefix)) continue;
-      const requestId = name.slice(prefix.length);
-      if (owned.has(requestId)) continue;
-      const operationId = await this.#importReleasedTurn(requestId, {
+      fibers.set(name, {
         persisted: this.tasks.checkpointOf(record.runId, "snapshot"),
         createdAt: record.createdAt
       });
-      // Its fiber is told, durably, which operation the turn went on as.
-      if (operationId !== undefined) {
-        this.ctx.storage.kv.put(
-          RELEASED_FIBER_SUBMISSION_PREFIX + requestId,
-          operationId
-        );
-      }
+    }
+    for (const [name, fiber] of fibers) {
+      const requestId = name.slice(prefix.length);
+      if (owned.has(requestId)) continue;
+      const operationId = await this.#importReleasedTurn(requestId, fiber);
+      // Its fiber is told, durably, what became of the turn: the operation
+      // it went on as, or that it was already finished (its reply stored,
+      // only its response hook owed). Either way the fiber, recovered
+      // later, has nothing more to do.
+      this.ctx.storage.kv.put(
+        RELEASED_FIBER_SUBMISSION_PREFIX + requestId,
+        operationId ?? RELEASED_FIBER_TURN_FINISHED
+      );
     }
   }
 
@@ -2491,8 +2507,12 @@ export class Think<
     // The note is written before the submission's operation: when that
     // import failed there is no operation, and the turn is carried here.
     if (
-      submissionId === undefined ||
-      !(await this.harness.inspection(this.harness.session().id, submissionId))
+      submissionId !== RELEASED_FIBER_TURN_FINISHED &&
+      (submissionId === undefined ||
+        !(await this.harness.inspection(
+          this.harness.session().id,
+          submissionId
+        )))
     ) {
       await this.#importReleasedTurn(requestId, {
         persisted: ctx.snapshot,

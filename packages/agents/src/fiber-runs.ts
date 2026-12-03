@@ -841,6 +841,31 @@ export function legacyFiberSnapshot(
   return row ? parseJson((row.snapshot as string | null) ?? null) : undefined;
 }
 
+/**
+ * @internal The unsettled fibers such a release still holds in its own
+ * table whose names start with `prefix`, with what each stashed. For a
+ * host whose start must act on them before the carry runs.
+ */
+export function legacyOpenFibers(
+  storage: DurableObjectStorage,
+  prefix: string
+): { name: string; snapshot: TaskJson | undefined; createdAt: number }[] {
+  if (!legacyTables(storage).has(LEGACY_RUNS)) return [];
+  return storage.sql
+    .exec(`SELECT * FROM ${LEGACY_RUNS}`)
+    .toArray()
+    .filter(
+      (row) =>
+        (row.completed_at ?? null) === null &&
+        String(row.name).startsWith(prefix)
+    )
+    .map((row) => ({
+      name: String(row.name),
+      snapshot: parseJson((row.snapshot as string | null) ?? null),
+      createdAt: Number(row.created_at)
+    }));
+}
+
 /** Which of the old fiber tables exist, in one read of the schema. */
 function legacyTables(storage: DurableObjectStorage): Set<string> {
   return new Set(

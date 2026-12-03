@@ -189,10 +189,11 @@ describe("Think upgraded over the submissions a release kept", () => {
     // The same with a queued submission behind it: the running one is
     // carried at the start, ahead of it, and both are answered.
     ["legacy-fiber-oversized", [{ job: "provider-job-1" }], 4],
-    // A plain chat turn's fiber (no submission), taken up after the start,
-    // behind a queued submission that ran first: the conversation moved
-    // on, so the turn is not run. It would have extended that reply.
-    ["stray-fiber", [], 3]
+    // A plain chat turn's fiber (no submission) with a submission queued
+    // behind it: the cut turn is carried at the start, ahead of the queue,
+    // and recovered first with what it stashed (U29-1); the queued
+    // submission then runs. Each is a reply of its own.
+    ["stray-fiber", [{ job: "provider-job-1" }], 4]
   ] as const)(
     "in a sub-agent, a turn the release left as a fiber is carried once and extends no other reply (%s)",
     async (as, recoveries, replies) => {
