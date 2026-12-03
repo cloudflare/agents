@@ -235,6 +235,8 @@ const fakeScripts = new Map<string, FakePost[]>();
 export type FakePost =
   | "ok"
   | "retryable"
+  /** The answer broke off and was posted as far as it went. */
+  | "cut"
   | "refused"
   | "uncertain"
   /** The object resets after the provider saw the post. */
@@ -302,6 +304,15 @@ export class ChannelsDeliveryObject extends DurableObject<Cloudflare.Env> {
       switch (outcome) {
         case "ok":
           return { status: "delivered" };
+        case "cut":
+          return {
+            status: "failed",
+            retryable: false,
+            error: {
+              code: "CHANNEL_STREAM_INTERRUPTED",
+              message: "the answer broke off"
+            }
+          };
         case "retryable":
           return {
             status: "failed",
@@ -333,7 +344,12 @@ export class ChannelsDeliveryObject extends DurableObject<Cloudflare.Env> {
   readonly channels = Channels.forHarness(this.harness, {
     streams: new Streams({ maxChunkBytes: 1024 }),
     channels: {
-      fake: deliverToSurfaces(this.#fake, { tasks: this.tasks }),
+      fake: deliverToSurfaces(this.#fake, {
+        tasks: this.tasks,
+        onGiveUp: () => {
+          this.ctx.storage.kv.put("sendsGivenUp", this.sendsGivenUp() + 1);
+        }
+      }),
       // A Channel that cannot stream, whose first send throws.
       thrower: deliverToSurfaces(
         {
@@ -402,6 +418,11 @@ export class ChannelsDeliveryObject extends DurableObject<Cloudflare.Env> {
     .use(this.tasks)
     .use(this.channels.streams)
     .use(this.channels);
+
+  /** How often a delivery was given up because its send failed. */
+  sendsGivenUp(): number {
+    return this.ctx.storage.kv.get<number>("sendsGivenUp") ?? 0;
+  }
 
   setScript(script: FakePost[]): void {
     fakeScripts.set(this.ctx.id.toString(), script);
