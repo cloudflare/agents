@@ -458,7 +458,7 @@ describe("Tasks dropInput", () => {
     );
   });
 
-  it("leaves the pieces of a new run that took a deleted run's id while that run's report was under way", async () => {
+  it("leaves a new run that took a deleted run's id while that run's report was under way: its pieces, and its own report still owed", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
     await runInDurableObject(
       stub,
@@ -479,33 +479,50 @@ describe("Tasks dropInput", () => {
             await gate;
           }
         });
+        const row = () =>
+          sql
+            .exec<{
+              status: string;
+              notified: string | null;
+              input_parts: number | null;
+            }>(
+              "SELECT status, notified, input_parts FROM cf_agents_task_runs_2 WHERE run_id = 'same'"
+            )
+            .one();
         const pieces = () =>
           sql
             .exec<{ n: number }>(
               "SELECT COUNT(*) AS n FROM cf_agents_task_parts WHERE run_id = 'same'"
             )
             .one().n;
-        const first = instance.tasks.run(
-          definition,
-          { text: "a".repeat(600_000) } as never,
-          { runId: "same", start: "now" }
-        );
+        const run = (letter: string) =>
+          instance.tasks.run(
+            definition,
+            { text: letter.repeat(600_000) } as never,
+            { runId: "same", start: "now" }
+          );
+        const first = run("a");
         await inReport;
         // The first run is deleted while its report runs, and a new one
-        // with a large input takes its id; it has not started.
+        // with a large input takes its id and runs to its end: it is
+        // `completed`, as the first one was. Its own report waits for the
+        // one under way for that id.
         instance.tasks.deleteRun("same");
-        await instance.tasks.run(
-          definition,
-          { text: "b".repeat(600_000) } as never,
-          { runId: "same" }
-        );
-        expect(pieces()).toBe(2);
+        await run("b");
+        const replaced = {
+          status: "completed",
+          notified: null,
+          input_parts: 2
+        };
+        expect(row()).toEqual(replaced);
+
+        // The first run's report ends. Its write is for that run only: the
+        // new run, though it has the same id and the same status, keeps
+        // its pieces and is still owed its own report.
         open();
         await first;
-        // The first run's report ended: the new run's input is its own.
+        expect(row()).toEqual(replaced);
         expect(pieces()).toBe(2);
-        // And it runs: an input whose pieces were gone could not be read.
-        expect((await instance.tasks.wait("same"))?.status).toBe("completed");
       }
     );
   });
