@@ -196,6 +196,7 @@ import {
   isPendingDecision,
   parkDecision,
   pendingDecisions,
+  releasedActionsLeft,
   releasedActionsMigration,
   registerDecisionTask,
   registerEffectTask,
@@ -2400,8 +2401,15 @@ export class Think<
       // app's own start sees them as 0.24's did.
       await this.#bestEffortStartStep(
         "durable-work-recovery",
-        async () =>
-          this._releaseRanSince && (await this.tasks.runDue(DECISION_TASK)),
+        async () => {
+          if (!this._releaseRanSince) return;
+          // A row that could not become a run is still in 0.24's table:
+          // the next start tries it again.
+          if (releasedActionsLeft(this.ctx.storage.sql)) {
+            this._releaseCarryNotDone();
+          }
+          await this.tasks.runDue(DECISION_TASK);
+        },
         "Approvals an earlier version parked were not parked again."
       );
       await onStart(props);

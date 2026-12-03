@@ -1534,8 +1534,11 @@ export class Agent<
                 await this._recoverFibers();
                 // The release's detached runs are Task runs now: its own
                 // schedule rows for them go, at the start after an upgrade.
-                if (this._releaseRanSince) {
-                  await this._agentTools._cancelReleasedAgentToolSchedules();
+                if (
+                  this._releaseRanSince &&
+                  !(await this._agentTools._cancelReleasedAgentToolSchedules())
+                ) {
+                  this._releaseCarryNotDone();
                 }
                 // Interrupted Task runs (chat turns and awaited agent-tool
                 // runs included) recover via the Lifecycle job queue: their

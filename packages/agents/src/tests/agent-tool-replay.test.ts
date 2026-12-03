@@ -394,6 +394,25 @@ describe("the release's agent-tool rows at a start", () => {
       ).releaseKeyAndRunForTest()
     ).toEqual({ key: false, run: "completed" });
   });
+
+  it("keep a row that cannot become a run in the release's table, with its key, and carry the rest", async () => {
+    const name = `gate-uncarriable-${crypto.randomUUID()}`;
+    await (
+      await getAgentByName(env.TestAgentToolReplayAgent, name)
+    ).seedReleasedRowWithKeyForTest({ carriable: true, withUncarriable: true });
+    await restart(name);
+
+    const agent = await getAgentByName(env.TestAgentToolReplayAgent, name);
+    // The row that is a run here is gone from the table; the other is its
+    // only copy, and the key says the next start tries again.
+    expect(await agent.releaseKeyAndRunForTest()).toEqual({
+      key: true,
+      run: "completed"
+    });
+    expect(await agent.releasedRowsLeftForTest()).toEqual([
+      "released-uncarriable"
+    ]);
+  });
 });
 
 describe("agent-tool results the run's record cannot hold", () => {

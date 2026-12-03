@@ -805,8 +805,23 @@ export class TestAgentToolReplayAgent extends Agent {
    * ran leaves them. `carriable: false`: the row's display metadata is
    * larger than a run's metadata may be, so the carry cannot move it.
    */
-  seedReleasedRowWithKeyForTest(options: { carriable: boolean }): void {
+  seedReleasedRowWithKeyForTest(options: {
+    carriable: boolean;
+    /** A second row no run can hold: its hook name is larger than a run's metadata. */
+    withUncarriable?: true;
+  }): void {
     ensureReleasedAgentToolTable(this.ctx.storage.sql);
+    if (options.withUncarriable) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_agent_tool_runs (
+           run_id, agent_type, status, display_order, started_at, detached,
+           detached_on_finish
+         ) VALUES ('released-uncarriable', 'TestAgentToolStubChild',
+                   'running', 0, ?, 1, ?)`,
+        Date.now(),
+        "x".repeat(2_000_000)
+      );
+    }
     this.ctx.storage.sql.exec(
       `INSERT INTO cf_agent_tool_runs (
          run_id, parent_tool_call_id, agent_type, status, summary,
@@ -829,6 +844,15 @@ export class TestAgentToolReplayAgent extends Agent {
       key: this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined,
       run: this.tasks.peek("released-for-gate")?.status ?? null
     };
+  }
+
+  /** The run ids still in the release's table (`null`: no table). */
+  releasedRowsLeftForTest(): string[] | null {
+    if (!this.releasedTableLeftForTest()) return null;
+    return this.ctx.storage.sql
+      .exec<{ run_id: string }>("SELECT run_id FROM cf_agent_tool_runs")
+      .toArray()
+      .map((row) => row.run_id);
   }
 
   /** Run the carry of the release's rows again, as a later start does. */

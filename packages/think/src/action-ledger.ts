@@ -490,7 +490,9 @@ type ImportedRun = Parameters<Tasks["importRun"]>[0];
  * - `cf_think_deferred_resolved_pauses` entries become completed decisions
  *   carrying `resolvedPause`, which the next inference writes.
  * Both tables are dropped, and the three keys deleted with the two that
- * timed 0.24.0's sweeps.
+ * timed 0.24.0's sweeps. A row that cannot become a run stays in its
+ * table, which is then kept ({@link releasedActionsLeft}): the start after
+ * keeps the release's key, so the next start tries that row again.
  *
  * @param importRun - Tasks' synchronous import: false when the run exists.
  */
@@ -511,32 +513,41 @@ export function releasedActionsMigration(
         `SELECT key, action_name, input_hash, status, result_json, updated_at
          FROM ${RELEASED_LEDGER}`
       );
-      for (const row of rows) {
+      let left = 0;
+      for (const row of [...rows]) {
         const recorded = parseJson(row.result_json) as
           | { valuePresent?: boolean; value?: TaskJson }
           | undefined;
-        importRun(sql, {
-          runId: effectRunId(row.key),
-          definition: EFFECT_TASK,
-          status: row.status === "settled" ? "completed" : "running",
-          attempt: 1,
-          input: {
-            name: row.action_name,
-            inputHash: row.input_hash,
-            released: true
-          } satisfies EffectInput,
-          ...(row.status === "settled" && {
-            result:
-              recorded?.valuePresent === true
-                ? { value: recorded.value ?? null }
-                : {}
-          }),
-          // The claim's age is what a reclaim measures.
-          createdAt: row.updated_at,
-          settledAt: row.updated_at
-        });
+        const moved = moveRow(`action "${row.key}"`, () =>
+          importRun(sql, {
+            runId: effectRunId(row.key),
+            definition: EFFECT_TASK,
+            status: row.status === "settled" ? "completed" : "running",
+            attempt: 1,
+            input: {
+              name: row.action_name,
+              inputHash: row.input_hash,
+              released: true
+            } satisfies EffectInput,
+            ...(row.status === "settled" && {
+              result:
+                recorded?.valuePresent === true
+                  ? { value: recorded.value ?? null }
+                  : {}
+            }),
+            // The claim's age is what a reclaim measures.
+            createdAt: row.updated_at,
+            settledAt: row.updated_at
+          })
+        );
+        if (!moved) {
+          left += 1;
+          continue;
+        }
+        sql.exec(`DELETE FROM ${RELEASED_LEDGER} WHERE key = ?`, row.key);
       }
-      removeReleaseTable(storage, RELEASED_LEDGER);
+      // The table goes only when every row is a run here.
+      if (left === 0) removeReleaseTable(storage, RELEASED_LEDGER);
     }
     if (tableExists(sql, RELEASED_APPROVALS)) {
       const rows = sql.exec<{
@@ -551,28 +562,39 @@ export function releasedActionsMigration(
                 input_json, descriptor_json
          FROM ${RELEASED_APPROVALS}`
       );
-      for (const row of rows) {
+      let left = 0;
+      for (const row of [...rows]) {
         const descriptor = parseJson(row.descriptor_json);
         // Pending: Tasks' start runs it, and the decision parks itself.
-        importRun(sql, {
-          runId: decisionRunId(row.execution_id),
-          definition: DECISION_TASK,
-          status: "pending",
-          attempt: 0,
-          input: {
-            kind: "action",
-            action: row.action_name,
-            toolCallId: row.tool_call_id,
-            requestId: row.request_id,
-            // Only a missing or unreadable input becomes `{}`; JSON null
-            // stays.
-            input: inputOrEmpty(parseJson(row.input_json))
-          } satisfies DecisionInput,
-          ...(descriptor !== undefined && { metadata: { descriptor } }),
-          createdAt: Date.now()
-        });
+        const moved = moveRow(`approval "${row.execution_id}"`, () =>
+          importRun(sql, {
+            runId: decisionRunId(row.execution_id),
+            definition: DECISION_TASK,
+            status: "pending",
+            attempt: 0,
+            input: {
+              kind: "action",
+              action: row.action_name,
+              toolCallId: row.tool_call_id,
+              requestId: row.request_id,
+              // Only a missing or unreadable input becomes `{}`; JSON null
+              // stays.
+              input: inputOrEmpty(parseJson(row.input_json))
+            } satisfies DecisionInput,
+            ...(descriptor !== undefined && { metadata: { descriptor } }),
+            createdAt: Date.now()
+          })
+        );
+        if (!moved) {
+          left += 1;
+          continue;
+        }
+        sql.exec(
+          `DELETE FROM ${RELEASED_APPROVALS} WHERE execution_id = ?`,
+          row.execution_id
+        );
       }
-      removeReleaseTable(storage, RELEASED_APPROVALS);
+      if (left === 0) removeReleaseTable(storage, RELEASED_APPROVALS);
     }
     const deferred = kv.get<
       Array<[string, { executionId: string; output: TaskJson }]>
@@ -597,6 +619,27 @@ export function releasedActionsMigration(
     kv.delete(`${RELEASED_LEDGER}:last_swept_at`);
     kv.delete(`${RELEASED_APPROVALS}:last_swept_at`);
   };
+}
+
+/** Move one of 0.24.0's rows; false when it cannot become a run. */
+function moveRow(what: string, move: () => unknown): boolean {
+  try {
+    move();
+    return true;
+  } catch (error) {
+    console.error(
+      `[Think] The ${what} think@0.24.0 stored was not carried over; its row is kept`,
+      error
+    );
+    return false;
+  }
+}
+
+/** Whether a row of 0.24.0's action tables is still to be moved. */
+export function releasedActionsLeft(sql: SqlStorage): boolean {
+  return (
+    tableExists(sql, RELEASED_LEDGER) || tableExists(sql, RELEASED_APPROVALS)
+  );
 }
 
 function inputOrEmpty(input: TaskJson | undefined): TaskJson {

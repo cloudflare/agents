@@ -2265,7 +2265,9 @@ export class AgentToolParent {
   /**
    * The step of the one migration that moves the runs the released
    * version kept in `cf_agent_tool_runs` into Task runs, and drops the
-   * table. It runs once, inside the migration's transaction.
+   * table. It runs inside the migration's transaction. A row that cannot
+   * become a run stays in the table, which is then kept: the start after
+   * keeps the release's key, so the next start tries that row again.
    *
    * - A settled awaited row becomes a settled run with its result; a result
    *   too large for a Task value goes in the run's input (parted), and its
@@ -2295,7 +2297,8 @@ export class AgentToolParent {
         "SELECT * FROM cf_agent_tool_runs ORDER BY started_at ASC"
       ) as Iterable<ReleasedAgentToolRow>;
       const budget = detachedMaxBudgetMs();
-      for (const row of rows) {
+      let left = 0;
+      for (const row of [...rows]) {
         // The conversion reads the row alone, so it needs no parent.
         const carry = (released: ReleasedAgentToolRow) =>
           importRun(
@@ -2313,15 +2316,20 @@ export class AgentToolParent {
             // display: the run itself is carried without it.
             carry({ ...row, display_metadata: null, input_preview: null });
           } catch (error) {
-            // A row that cannot become a run does not stop the others.
+            // A row that cannot become a run does not stop the others. It
+            // stays in the release's table, its only copy.
+            left += 1;
             console.error(
-              `[Agent] The agent-tool run "${row.run_id}" of the previous release was not carried over`,
+              `[Agent] The agent-tool run "${row.run_id}" of the previous release was not carried over; its row is kept`,
               error
             );
+            continue;
           }
         }
+        sql.exec("DELETE FROM cf_agent_tool_runs WHERE run_id = ?", row.run_id);
       }
-      removeReleaseTable(storage, "cf_agent_tool_runs");
+      // The table goes only when every row is a run here.
+      if (left === 0) removeReleaseTable(storage, "cf_agent_tool_runs");
     };
   }
 
@@ -2329,13 +2337,17 @@ export class AgentToolParent {
    * Cancel the schedule rows of the released version's detached-run
    * backbone: Tasks runs those runs now. Called at the start after an
    * upgrade.
+   *
+   * @returns Whether every released row became a run (false: one is kept
+   * in the release's table, and the next start tries it again).
    */
-  async _cancelReleasedAgentToolSchedules(): Promise<void> {
+  async _cancelReleasedAgentToolSchedules(): Promise<boolean> {
     for (const schedule of await this.host.schedules.listSchedules()) {
       if (schedule.callback === LEGACY_DETACHED_RECONCILE_CALLBACK) {
         await this.host.schedules.cancelSchedule(schedule.id);
       }
     }
+    return !hasTable(this.host.ctx.storage.sql, "cf_agent_tool_runs");
   }
 
   /** The Task run a released `cf_agent_tool_runs` row becomes. */
