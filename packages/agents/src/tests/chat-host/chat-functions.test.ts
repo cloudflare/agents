@@ -3716,6 +3716,105 @@ describe("chat functions over a minimal host", () => {
     );
   });
 
+  /**
+   * A recovered reply that still waits on its calls, its turn ended, and an
+   * answer to "c1" left stored by an isolate that was reset before it was
+   * applied.
+   */
+  async function endedWithHeldAnswer(
+    name: string,
+    calls: string[],
+    answer: Record<string, unknown>,
+    approval = false
+  ): Promise<void> {
+    let requestId = "";
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        requestId = await cutOffAskingTheTab(instance, calls, approval);
+      }
+    );
+    await recover(env.ChatTurnHostObject.getByName(name), requestId);
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        expect(JSON.stringify(await stored(instance))).toContain("c1");
+        storeHeldAnswer(
+          instance.deps.kv,
+          {
+            key: "c1",
+            session: instance.deps.session ?? "",
+            requestId,
+            lane: {
+              definition: instance.lane.definition,
+              lane: instance.lane.lane
+            },
+            slot: "s1"
+          },
+          answer
+        );
+      }
+    );
+    await resetObject(name);
+  }
+
+  it("a clear that is a new isolate's first frame leaves the chat empty: a held answer does not put the reply back", async () => {
+    const name = crypto.randomUUID();
+    await endedWithHeldAnswer(
+      name,
+      ["c1"],
+      {
+        kind: "approval",
+        toolCallId: "c1",
+        approved: false,
+        approvalId: "ap-c1"
+      },
+      true
+    );
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        await chatDispatch(
+          instance.deps,
+          instance.lane,
+          tab,
+          JSON.stringify({ type: "cf_agent_chat_clear" })
+        );
+        expect(storedHeldAnswers(instance.deps.kv)).toEqual([]);
+        // Nothing is left to apply it, now or later.
+        await chatDispatch(
+          instance.deps,
+          instance.lane,
+          tab,
+          JSON.stringify({ type: "cf_agent_stream_resume_request" })
+        );
+        expect(await instance.sessions.session("s1").getHistory()).toEqual([]);
+      }
+    );
+  });
+
+  it("keeps a held answer and the answer a new isolate's first frame brings for another call of the reply, and continues once", async () => {
+    const name = crypto.randomUUID();
+    await endedWithHeldAnswer(name, ["c1", "c2"], {
+      kind: "result",
+      toolCallId: "c1",
+      output: "held-one"
+    });
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        await chatDispatch(instance.deps, instance.lane, tab, toolResult("c2"));
+        await vi.waitFor(async () => {
+          const reply = JSON.stringify(await stored(instance));
+          expect(reply).toContain("held-one");
+          expect(reply).toContain('{"ok":"c2"}');
+        });
+        await vi.waitFor(() => expect(instance.calls).toHaveLength(1));
+        expect(storedHeldAnswers(instance.deps.kv)).toEqual([]);
+      }
+    );
+  });
+
   it("a clear removes the answers held for the chat's cut-off turn", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
