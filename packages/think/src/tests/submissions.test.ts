@@ -175,6 +175,9 @@ type ThinkSubmissionTestStub = {
     }
   ): Promise<string>;
   testSubmitMessagesEmptyError(): Promise<string>;
+  holdNextResponseHookForTest(): Promise<void>;
+  isResponseHookHeldForTest(): Promise<boolean>;
+  releaseResponseHookForTest(): Promise<void>;
   inspectSubmissionForTest(
     submissionId: string
   ): Promise<ThinkSubmissionInspection | null>;
@@ -1398,6 +1401,31 @@ describe("Think durable submissions", () => {
     expect(lifecycle).toContain("pending");
     expect(lifecycle).toContain("running");
     expect(lifecycle).toContain("completed");
+  });
+
+  it("reads a submission as completed once its turn has ended, while the app's onChatResponse still runs", async () => {
+    const agent = await freshAgent();
+    await agent.setDelayedChunkResponse(["ok"], 1);
+    await agent.holdNextResponseHookForTest();
+    onTestFinished(() => agent.releaseResponseHookForTest());
+
+    await agent.testSubmitMessages("hello", { submissionId: "sub-in-hook" });
+    await vi.waitFor(
+      async () => expect(await agent.isResponseHookHeldForTest()).toBe(true),
+      { timeout: 10_000, interval: 10 }
+    );
+
+    // The hook has the reply and has not returned: the outcome is recorded.
+    expect(await agent.inspectSubmissionForTest("sub-in-hook")).toMatchObject({
+      status: "completed",
+      completedAt: expect.any(Number)
+    });
+
+    await agent.releaseResponseHookForTest();
+    await tasksIdle(agent);
+    expect(await agent.inspectSubmissionForTest("sub-in-hook")).toMatchObject({
+      status: "completed"
+    });
   });
 
   it("stores a submitted message over 1.8 MB whole", async () => {

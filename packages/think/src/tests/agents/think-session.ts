@@ -12457,7 +12457,31 @@ export class ThinkProgrammaticTestAgent extends Think {
     this.ctx.storage.kv.put("test:reset-in-response-hook", true);
   }
 
+  #responseHookGate: { held: boolean; release: () => void } | null = null;
+
+  /** The next `onChatResponse` call does not return until released. */
+  async holdNextResponseHookForTest(): Promise<void> {
+    this.#responseHookGate = { held: false, release: () => {} };
+  }
+
+  async isResponseHookHeldForTest(): Promise<boolean> {
+    return this.#responseHookGate?.held ?? false;
+  }
+
+  async releaseResponseHookForTest(): Promise<void> {
+    this.#responseHookGate?.release();
+    this.#responseHookGate = null;
+  }
+
   override onChatResponse(result: ChatResponseResult): void | Promise<void> {
+    const gate = this.#responseHookGate;
+    if (gate && !gate.held) {
+      this._responseLog.push(result);
+      gate.held = true;
+      return new Promise<void>((resolve) => {
+        gate.release = resolve;
+      });
+    }
     if (this.ctx.storage.kv.get<boolean>("test:reset-in-response-hook")) {
       this.ctx.storage.kv.delete("test:reset-in-response-hook");
       return this.ctx.storage.sync().then(() => {
