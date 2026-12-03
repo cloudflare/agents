@@ -27,6 +27,13 @@ import {
   routeAgentRequest
 } from "agents";
 import { MessageType } from "../types";
+import {
+  seedReleaseStorage,
+  storageShape,
+  type ReleaseDump,
+  type StorageShape
+} from "../../../agents/src/tests/helpers/release-storage";
+import releasedChatStorage from "../../../agents/src/tests/helpers/release-dumps/chat.json";
 import type {
   Connection,
   WSMessage,
@@ -2921,6 +2928,29 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
  */
 export class ResponseAgent extends AIChatAgent<Env> {
   private _responseResults: ChatResponseResult[] = [];
+
+  /**
+   * Replaces this object's storage with what an ai-chat@0.12.3 root left
+   * (a dump the release wrote).
+   * Returns what the storage is made of then, so a test can see the
+   * release's storage is there before the restart.
+   */
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
+    await seedReleaseStorage(this.ctx, releasedChatStorage as ReleaseDump);
+    // Written before the isolate ends, as a deploy finds it.
+    await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** What this object's storage is made of. */
+  async storageShapeForTest(): Promise<StorageShape> {
+    return storageShape(this.ctx);
+  }
 
   async onChatMessage(
     _onFinish: GenerateTextOnFinishCallback<ToolSet>,

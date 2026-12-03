@@ -12,6 +12,13 @@ import { DECISION_TASK, parkDecision } from "../../action-ledger";
 import { z } from "zod";
 import { action, type Action } from "../../actions";
 import { Think } from "../../think";
+import {
+  seedReleaseStorage,
+  storageShape,
+  type ReleaseDump,
+  type StorageShape
+} from "../../../../agents/src/tests/helpers/release-storage";
+import releasedThinkStorage from "../../../../agents/src/tests/helpers/release-dumps/think.json";
 import type {
   ActionAuthorizationDecision,
   StreamCallback,
@@ -952,6 +959,34 @@ export class ThinkActionsAgent extends Think {
   }
 
   /** A question through `chat()`: what its `onError` was told, if called. */
+  /**
+   * Replaces this object's storage with what a think@0.24.0 root left
+   * (a dump the release wrote).
+   * Returns what the storage is made of then, so a test can see the
+   * release's storage is there before the restart.
+   */
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
+    await seedReleaseStorage(this.ctx, releasedThinkStorage as ReleaseDump);
+    // Written before the isolate ends, as a deploy finds it.
+    await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** What this object's storage is made of (the Workspace's tables aside). */
+  async storageShapeForTest(): Promise<StorageShape> {
+    return storageShape(this.ctx, {
+      ignoreTable: (name) =>
+        name.startsWith("vfs_") ||
+        name.startsWith("_vfs_") ||
+        name === "computer_execution_runtime"
+    });
+  }
+
   async chatErrorTextForTest(text: string | null): Promise<string | undefined> {
     let told: string | undefined;
     // No text: a new reply over the history as it stands.

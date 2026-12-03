@@ -66,7 +66,11 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     this.ctx.storage.kv.put("test:at-start", what);
   }
 
+  /** Set by `onStart`: what an app's hooks find once it has started. */
+  #started = false;
+
   override async onStart(): Promise<void> {
+    this.#started = true;
     const kv = this.ctx.storage.kv;
     if (kv.get("test:at-start") !== "stop") return;
     kv.delete("test:at-start");
@@ -90,6 +94,35 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     const seen = kv.get<string[]>("test:statuses") ?? [];
     seen.push(`${submission.submissionId}:${submission.status}`);
     kv.put("test:statuses", seen);
+    // A status told before the app's `onStart` ran.
+    if (!this.#started) {
+      kv.put("test:statuses-before-start", [
+        ...(kv.get<string[]>("test:statuses-before-start") ?? []),
+        `${submission.submissionId}:${submission.status}`
+      ]);
+    }
+  }
+
+  statusesBeforeStartForTest(): string[] {
+    return this.ctx.storage.kv.get("test:statuses-before-start") ?? [];
+  }
+
+  override async sendWorkflowEvent(
+    workflowName: string,
+    workflowId: string,
+    event: { type: string; payload?: unknown }
+  ): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    kv.put("test:workflow-events", [
+      ...(kv.get<unknown[]>("test:workflow-events") ?? []),
+      // With the workflow it was sent to.
+      { ...event, to: `${workflowName}/${workflowId}` }
+    ]);
+  }
+
+  /** The events sent to workflows, across restarts. */
+  workflowEventsForTest(): unknown[] {
+    return this.ctx.storage.kv.get("test:workflow-events") ?? [];
   }
 
   /** Every `onSubmissionStatus` call, across restarts. */
@@ -124,6 +157,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       | "no-queue-item"
       | "legacy-fiber-oversized-alone"
       | "task-finished"
+      | "task-finished-error"
       | "legacy-fiber-finished"
       | "settled-oversized"
       | "again"
@@ -284,7 +318,11 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     }
     // `finished`: the release had stored the reply and was cut off in its
     // response hook, which it kept owed under the turn's request.
-    if (as === "task-finished" || as === "legacy-fiber-finished") {
+    if (
+      as === "task-finished" ||
+      as === "task-finished-error" ||
+      as === "legacy-fiber-finished"
+    ) {
       await this.session.appendMessage({
         id: "a-s-running",
         role: "assistant",
@@ -294,7 +332,10 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         requestId: "s-running",
         messageId: "a-s-running",
         continuation: false,
-        status: "completed"
+        // `error`: the model failed after it had streamed that much.
+        ...(as === "task-finished-error"
+          ? { status: "error", error: "the model broke" }
+          : { status: "completed" })
       });
     }
     // `stray-fiber`: the running turn is a plain chat turn, not a
@@ -309,7 +350,24 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         metadata:
           as === "legacy-fiber-oversized" || alone
             ? JSON.stringify({ kind: "live", blob: "x".repeat(1_950_000) })
-            : JSON.stringify({ kind: "live" }),
+            : as === "task-finished" ||
+                as === "task-finished-error" ||
+                as === "legacy-fiber-finished"
+              ? // `finished`: a workflow's prompt that asked for a
+                // structured answer, and waits for the submission's end.
+                JSON.stringify({
+                  kind: "live",
+                  __thinkWorkflowPrompt: {
+                    workflow: {
+                      name: "ReportWorkflow",
+                      id: "wf-1",
+                      stepName: "draft",
+                      eventType: "draft-done"
+                    },
+                    output: { schema: { type: "object" } }
+                  }
+                })
+              : JSON.stringify({ kind: "live" }),
         error: null,
         ago: 2_000,
         applied: as !== "not-applied",
@@ -318,7 +376,9 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         messageId: null,
         // `finished`: its turn had ended with a structured answer, which
         // the release wrote to the row before the submission's end.
-        ...((as === "task-finished" || as === "legacy-fiber-finished") && {
+        ...((as === "task-finished" ||
+          as === "task-finished-error" ||
+          as === "legacy-fiber-finished") && {
           output: JSON.stringify({ draft: "the release's answer" })
         })
       });
@@ -338,6 +398,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       as === "no-turn" ||
       as === "no-queue-item" ||
       as === "task-finished" ||
+      as === "task-finished-error" ||
       as === "legacy-fiber-finished" ||
       as === "settled-oversized" ||
       again
@@ -399,6 +460,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       as === "task" ||
       as === "task-retried" ||
       as === "task-finished" ||
+      as === "task-finished-error" ||
       as === "no-queue-item" ||
       as === "settled-oversized" ||
       // The running one's turn is still there too.

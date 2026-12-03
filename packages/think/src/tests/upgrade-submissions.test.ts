@@ -523,6 +523,9 @@ describe("Think upgraded over the submissions a release kept", () => {
           recoveriesForTest(): Promise<unknown[]>;
           submitAndWaitForTest(text: string): Promise<string>;
           answerKeptForTest(id: string): Promise<unknown>;
+          workflowEventsForTest(): Promise<unknown[]>;
+          statusesForTest(): Promise<string[]>;
+          statusesBeforeStartForTest(): Promise<string[]>;
         };
       };
       await (await agent()).leaveReleasedSubmissionsForTest(as).catch(() => {});
@@ -546,6 +549,34 @@ describe("Think upgraded over the submissions a release kept", () => {
       expect(await (await agent()).answerKeptForTest("s-running")).toEqual({
         draft: "the release's answer"
       });
+      // Its end is reported here, once: the workflow that waits for it is
+      // told, with the answer, and the app's status hook hears it.
+      await vi.waitFor(
+        async () => {
+          expect(await (await agent()).workflowEventsForTest()).toEqual([
+            {
+              type: "draft-done",
+              // To the workflow that asked.
+              to: "ReportWorkflow/wf-1",
+              payload: {
+                submissionId: "s-running",
+                status: "completed",
+                output: { draft: "the release's answer" }
+              }
+            }
+          ]);
+        },
+        { timeout: 10_000, interval: 100 }
+      );
+      expect(
+        (await (await agent()).statusesForTest()).filter(
+          (line) => line === "s-running:completed"
+        )
+      ).toHaveLength(1);
+      // Told after the app's `onStart`, as the owed response hook is.
+      expect(await (await agent()).statusesBeforeStartForTest()).not.toContain(
+        "s-running:completed"
+      );
       const transcript = await (await agent()).transcriptForTest();
       const asked = transcript.indexOf("user: a running question");
       expect(transcript.slice(asked + 1, asked + 3)).toEqual([
@@ -561,6 +592,45 @@ describe("Think upgraded over the submissions a release kept", () => {
     },
     30_000
   );
+
+  it("a running one whose turn ended in an error with a partial reply stored and its response hook owed is carried as failed, and its workflow is told so", async () => {
+    const name = `submissions-${crypto.randomUUID()}`;
+    const agent = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeSubmissionsAgent,
+        name
+      )) as unknown as {
+        leaveReleasedSubmissionsForTest(
+          as: "task-finished-error"
+        ): Promise<void>;
+        inspectForTest(id: string): Promise<Record<string, unknown> | null>;
+        workflowEventsForTest(): Promise<unknown[]>;
+        answerKeptForTest(id: string): Promise<unknown>;
+      };
+    await (
+      await agent()
+    )
+      .leaveReleasedSubmissionsForTest("task-finished-error")
+      .catch(() => {});
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).workflowEventsForTest()).toHaveLength(1);
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    expect(await (await agent()).inspectForTest("s-running")).toMatchObject({
+      status: "error",
+      error: "the model broke"
+    });
+    // The workflow hears the failure, not an answer.
+    expect(await (await agent()).workflowEventsForTest()).toMatchObject([
+      {
+        type: "draft-done",
+        payload: { submissionId: "s-running", status: "error" }
+      }
+    ]);
+    expect(await (await agent()).answerKeptForTest("s-running")).toBeNull();
+  }, 30_000);
 
   // Row 1's throw in the import's case table.
   it("a settled one whose metadata is too large to keep is carried without the field that cannot fit, reads as it ended, and the release's row stays", async () => {

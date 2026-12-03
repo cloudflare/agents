@@ -96,6 +96,13 @@ export interface ChatLane {
    * is stored, and the host reconciles it (a tab's own copy of a reply).
    */
   readonly trims?: boolean;
+  /**
+   * A question the tab sent again with its text changed (the same message
+   * id, edited) is answered anew: the replies stored after it leave the
+   * transcript, as they do when it is sent again unchanged. Without it the
+   * edit is stored and its reply is added after what the transcript holds.
+   */
+  readonly editRestarts?: boolean;
 }
 
 /**
@@ -227,9 +234,17 @@ export async function submitTurn(
     deps.session && rest.session === undefined
       ? { ...rest, session: deps.session }
       : rest;
-  const given: ChatTurnInput = fresh.length
-    ? { ...placed, messages: fresh }
-    : placed;
+  // The question was sent again with its text changed, on a host where an
+  // edit answers the question anew.
+  const editedQuestion =
+    lane.editRestarts === true &&
+    named !== undefined &&
+    [...edited].some((message) => message.id === named);
+  const given: ChatTurnInput = {
+    ...placed,
+    ...(fresh.length > 0 && { messages: fresh }),
+    ...(editedQuestion && { questionEdited: true })
+  };
   // The tools and body: a client's request stores them as the chat's
   // request context when its turn starts, and a turn that brings none reads
   // them then (`storeContext` makes a host turn store its own).

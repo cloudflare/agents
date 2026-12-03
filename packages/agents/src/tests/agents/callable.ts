@@ -1,4 +1,11 @@
 import { Agent, callable } from "../../index.ts";
+import {
+  seedReleaseStorage,
+  storageShape,
+  type ReleaseDump,
+  type StorageShape
+} from "../helpers/release-storage";
+import releasedParentStorage from "../helpers/release-dumps/hub-fthink.json";
 import type {
   Connection,
   ConnectionContext,
@@ -238,6 +245,29 @@ export class TestCallableAgent extends Agent<
 
 // Base class with @callable methods for testing prototype chain traversal
 export class TestParentAgent extends Agent {
+  /**
+   * Replaces this object's storage with what an agents@0.34 Agent that
+   * was the parent of a sub-agent left (a dump the release wrote).
+   * Returns what the storage is made of then, so a test can see the
+   * release's storage is there before the restart.
+   */
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
+    await seedReleaseStorage(this.ctx, releasedParentStorage as ReleaseDump);
+    // Written before the isolate ends, as a deploy finds it.
+    await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** What this object's storage is made of. */
+  async storageShapeForTest(): Promise<StorageShape> {
+    return storageShape(this.ctx);
+  }
+
   @callable({ description: "Parent method from base class" })
   parentMethod(): string {
     return "from parent";

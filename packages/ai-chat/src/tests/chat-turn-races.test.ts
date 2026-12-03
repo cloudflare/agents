@@ -621,6 +621,39 @@ describe("chat turn races", () => {
     ws.close(1000);
   });
 
+  it("answers an edited message anew: the old reply leaves the transcript, as in 0.12 (P45-1)", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.TestChatAgent, room);
+    const question = (text: string): ChatMessage => ({
+      id: "edited-user-1",
+      role: "user",
+      parts: [{ type: "text", text }]
+    });
+
+    sendChatRequest(ws, "edit-1", [question("first wording")]);
+    await waitUntil(() => responses(seen, "edit-1").some((m) => m.done));
+    await agent.waitForIdleForTest();
+    expect(
+      ((await agent.getMessagesForTest()) as ChatMessage[]).map((m) => m.id)
+    ).toEqual(["edited-user-1", "edit-1-reply"]);
+
+    // The tab edits the message: the same id, new text, the list ending
+    // at it.
+    sendChatRequest(ws, "edit-2", [question("second wording")]);
+    await waitUntil(() => responses(seen, "edit-2").some((m) => m.done));
+    await agent.waitForIdleForTest();
+    const held = (await agent.getMessagesForTest()) as ChatMessage[];
+    // The edited question and its new reply only.
+    expect(held.map((m) => m.id)).toEqual(["edited-user-1", "edit-2-reply"]);
+    expect(JSON.stringify(held[0])).toContain("second wording");
+    expect(
+      ((await agent.getPersistedMessages()) as ChatMessage[]).map((m) => m.id)
+    ).toEqual(["edited-user-1", "edit-2-reply"]);
+    ws.close(1000);
+  });
+
   it("a request whose onChatMessage throws gets an error frame", async () => {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(

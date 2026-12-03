@@ -1101,6 +1101,12 @@ export interface ChatTurnInput {
    * branch under it; one sent with the whole list is answered at the end.
    */
   readonly questionIsLast?: boolean;
+  /**
+   * @internal The question was stored before and the request brings it
+   * again with its text changed, on a host where an edit answers the
+   * question anew: its reply starts a new branch under it.
+   */
+  readonly questionEdited?: boolean;
   readonly replyId?: string;
   /** A host turn that stores its tools and body as the request context. */
   readonly storeContext?: true;
@@ -2013,7 +2019,9 @@ export function chatTurnDefinition(
     const resent =
       run.trigger === "submit-message" &&
       run.questionId !== undefined &&
-      !(run.messages ?? []).some((m) => m.id === run.questionId) &&
+      // Not carried to be stored, or carried because its text was edited.
+      (run.questionEdited === true ||
+        !(run.messages ?? []).some((m) => m.id === run.questionId)) &&
       // The tab's list ended at that question: with the messages after it
       // still in the list, nothing is taken off and the reply is added at
       // the end.
