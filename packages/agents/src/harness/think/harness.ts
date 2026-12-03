@@ -4963,6 +4963,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           for await (const chunk of stream) yield chunk;
         } catch (error) {
           modelError ??= error;
+          // A stream that breaks part way fails the attempt's span: also
+          // when the turn is then tried again in a new attempt, which has
+          // a span of its own.
+          turn.live.failure = modelError;
         }
       })(),
       error: () => modelError,

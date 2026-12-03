@@ -3388,6 +3388,21 @@ describe("ThinkHarness: tracing", () => {
     expect(turn.attributes["error.type"]).toEqual(expect.any(String));
   });
 
+  it("ends the span of an attempt whose stream broke as failed, though the turn is then tried again and answers", async () => {
+    const stub = fresh();
+    await stub.answerRecovery({});
+    expect(await stub.prompt("breaks once, tried again")).toMatchObject({
+      status: "done"
+    });
+    const turns = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+      (span) => span.operation === "invoke_agent"
+    );
+    // One span an attempt: the one that broke is failed, the one that
+    // answered is not.
+    expect(turns.map((turn) => turn.failed === true)).toEqual([true, false]);
+    expect(turns[0].attributes["error.type"]).toEqual(expect.any(String));
+  });
+
   it("ends the turn's span as cancelled when the turn is stopped", async () => {
     const stub = fresh();
     const receipt = await stub.submit("slow");
