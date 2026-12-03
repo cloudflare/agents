@@ -134,6 +134,17 @@ describe("Sessions tail index", () => {
     });
   });
 
+  it("names no leaf, as getLatestLeaf() does, when the newest message has an empty id", async () => {
+    const stub = env.SessionHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: SessionHarnessObject) => {
+      const session = instance.sessions.session("");
+      await session.appendMessage(text("a"));
+      await session.appendMessage(text(""));
+      expect(await session.getLatestLeaf()).toBeNull();
+      expect(await session.internal_latestLeafId()).toBeNull();
+    });
+  });
+
   it("does not index a session below 3,000 rows", async () => {
     const stub = await started();
     await runInDurableObject(stub, async (instance: SessionHarnessObject) => {

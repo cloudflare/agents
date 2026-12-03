@@ -3252,7 +3252,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           : live.stored?.id === result.messageId &&
               // Inline media is stored apart from its message: read back.
               !live.stored.parts.some((part) => part.type === "file")
-            ? live.stored
+            ? asStored(live.stored)
             : await this.#storedReply(session, result.messageId);
       if (reply) this.#repliesAtEnd.set(run.id, reply);
       const outcome = outcomeOf({}, reply);
@@ -6870,6 +6870,14 @@ async function* untilAborted<T>(
  * rate limit (429), a provider's transient failure (408, 5xx, overloaded)
  * and a platform transient are tried again; everything else ends the turn.
  */
+/**
+ * A message as a read of its row returns it: what JSON keeps of it (a `Date`
+ * in its metadata is the string that was stored).
+ */
+function asStored(message: UIMessage): UIMessage {
+  return JSON.parse(JSON.stringify(message)) as UIMessage;
+}
+
 function defaultErrorClass(error: unknown): ThinkErrorClass {
   const provider = classifyProviderError(error);
   return provider === "rate_limit" ||

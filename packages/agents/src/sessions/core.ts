@@ -1354,7 +1354,8 @@ export class SessionsCore {
       );
       leafId = row?.parent_id ?? null;
     }
-    return leafId;
+    // An empty id names no message, as for `getLatestLeaf`.
+    return leafId || null;
   }
 
   /** Children of a row in `seq` order, hidden overlay rows replaced by theirs. */

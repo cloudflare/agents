@@ -2895,8 +2895,34 @@ export class ThinkWithStreamsObject extends DurableObject<Cloudflare.Env> {
           })
         };
       }
-    })
+    }),
+    hooks: {
+      // A value JSON does not keep as it is: the reply's row holds a string.
+      finishMetadata: () =>
+        this.#dateInMetadata ? { completedAt: new Date(0) } : undefined,
+      onTurnEnd: ({ message }) => {
+        this.#endedWith = (
+          message?.metadata as { completedAt?: unknown }
+        )?.completedAt;
+      }
+    }
   });
+  #dateInMetadata = false;
+  #endedWith: unknown;
+
+  /**
+   * A turn whose reply's metadata holds a `Date`: what the turn-end hook
+   * was given for it, and what a read of the stored reply gives.
+   */
+  async turnEndMetadata(): Promise<{ hook: unknown; stored: unknown }> {
+    this.#dateInMetadata = true;
+    await this.harness.prompt("hello");
+    const reply = (await this.harness.session().messages()).at(-1);
+    return {
+      hook: this.#endedWith,
+      stored: (reply?.metadata as { completedAt?: unknown })?.completedAt
+    };
+  }
 
   /** The provider answers the next model calls with these statuses. */
   failNextCallsWith(statuses: number[]): void {
