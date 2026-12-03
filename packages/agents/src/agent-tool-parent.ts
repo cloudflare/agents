@@ -2504,10 +2504,16 @@ export class AgentToolParent {
 
   /**
    * What added to a stored chunk's place in the child's stream gives its
-   * event number: `started` is 0 and the store's first chunk is 1.
+   * event number: `started` is 0 and the store's first chunk is 1. Not
+   * known while the store is empty: the first chunk kept can have any
+   * place (a recovery discards chunks and the places stay), so nothing is
+   * assumed and the tail meets the numbers at the first chunk it gets.
    */
-  private _agentToolPlaceBase(stored: AgentToolStoredChunk[]): number {
-    return 1 - (stored[0]?.sequence ?? 0);
+  private _agentToolPlaceBase(
+    stored: AgentToolStoredChunk[]
+  ): number | undefined {
+    const first = stored[0];
+    return first === undefined ? undefined : 1 - first.sequence;
   }
 
   private _isTerminalOnlyAgentToolRun(runId: string): boolean {
@@ -3152,7 +3158,7 @@ export class AgentToolParent {
     stored: AgentToolStoredChunk[],
     sequence: number,
     delivered: number
-  ): Promise<{ next: number; delivered: number; base: number }> {
+  ): Promise<{ next: number; delivered: number; base: number | undefined }> {
     const missed = stored.filter((chunk) => chunk.sequence > delivered);
     // A stored chunk's number is the child's own place for it, from the
     // store's first (`started` is 0): what a replay gives it. Never below
@@ -3164,14 +3170,17 @@ export class AgentToolParent {
     const before = stored[stored.length - missed.length - 1];
     let next = Math.max(
       sequence,
-      before === undefined ? 1 : before.sequence + base + 1
+      before === undefined || base === undefined
+        ? 1
+        : before.sequence + base + 1
     );
     if (missed.length === 0) return { next, delivered, base };
     next = this._broadcastAgentToolChunks(
       row.parent_tool_call_id ?? undefined,
       row.run_id,
       missed,
-      Math.max(next, missed[0].sequence + base)
+      // `missed` is not empty, so the store is not: `base` is known.
+      Math.max(next, missed[0].sequence + (base ?? 0))
     );
     for (const chunk of missed) {
       this._observeForwardedProgress(row.run_id, chunk.body);
