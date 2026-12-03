@@ -1403,6 +1403,47 @@ export const SCENARIOS: Record<string, (cls: Cls) => Promise<Run>> = {
       "aborted"
     );
   },
+  // A request is retried after a 429 and waits out its backoff; the object
+  // is reset inside that wait, so the run now waits to be woken. A returning
+  // tab stops it: the tab and the app each hear one end, `aborted`, and the
+  // model is not called again. (The release ended neither.)
+  async stopWaitingRunAfterReset(cls: Cls) {
+    const { room, tab } = await setup(cls, {
+      classify: "rate_limit",
+      maxRetries: 0,
+      script: [
+        { kind: "status", status: 429, headers: { "retry-after": "10" } },
+        TEXT(8)
+      ]
+    });
+    const id = tab.request(rid("req"), [user("hello")], {
+      clientTools: CLIENT_TOOLS
+    });
+    await untilEvent(cls, room, "chat:recovery:scheduled");
+    await ctl(cls, room, "probeAbort");
+    tab.close();
+    const tab2 = await openTab(cls, room);
+    await until(cls, room, (s) => s.starts >= 2, "the restart");
+    tab2.send({ type: MT.RESUME_REQUEST });
+    tab2.send({ type: MT.CANCEL, id });
+    // Quiet past the 10 s the backoff asked for: a retry that ignored the
+    // stop would call the model.
+    return stoppedOnce(
+      restarted(
+        await finish(
+          cls,
+          room,
+          [tab2],
+          { reqId: id.slice(0, 14) },
+          {
+            quietMs: 12_000
+          }
+        )
+      ),
+      id,
+      1
+    );
+  },
   // A durable pause older than `actionPendingApprovalTtlMs` is gone after a
   // restart.
   async pauseTtlExpired(cls: Cls) {
@@ -1567,6 +1608,36 @@ async function pauseAfterRestart(
   return run;
 }
 
+/**
+ * The stop of request `id` was heard once: the first tab got one end for
+ * it, `aborted`, and the app's response hook ran once, `aborted`. With
+ * `modelCalls`, the model was called that many times and no more.
+ */
+function stoppedOnce(run: Run, id: string, modelCalls?: number): Run {
+  const ends = (run.tabs[0]?.frames ?? []).filter(
+    (f) =>
+      isResp(f) && f.id === id && f.done === true && f.outcome !== "recovering"
+  );
+  if (ends.length !== 1 || ends[0].outcome !== "aborted") {
+    run.checks.push(
+      `the stopping tab heard ${JSON.stringify(ends.map((f) => f.outcome ?? "done"))} for ${id}, not one aborted`
+    );
+  }
+  const told = run.state.responses.map((r) => r.status);
+  if (told.length !== 1 || told[0] !== "aborted") {
+    run.checks.push(
+      `the app's response hook ran ${JSON.stringify(told)}, not once aborted`
+    );
+  }
+  if (modelCalls !== undefined) {
+    const made = run.state.calls.filter((c) => c.step !== undefined).length;
+    if (made !== modelCalls) {
+      run.checks.push(`${made} model call(s), not ${modelCalls}`);
+    }
+  }
+  return run;
+}
+
 /** Scenarios only one class has the feature for. */
 export const THINK_ONLY = new Set(
   Object.keys(SCENARIOS).filter(
@@ -1583,6 +1654,8 @@ export const THINK_ONLY = new Set(
       k === "vTransientSqlWrapped" ||
       k === "vTransientRetryableFlag" ||
       k === "vTransientThenStopOrig" ||
+      // A 429 is retried after its wait on Think only.
+      k === "stopWaitingRunAfterReset" ||
       // Durable pauses are Think's.
       k === "pauseTtlExpired" ||
       k === "pauseTtlKept" ||
