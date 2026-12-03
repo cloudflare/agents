@@ -19,3 +19,4 @@ Experimental harnesses and Channels.
 - `ThinkHarness`: a stop (`abort`) of a turn that holds an approved tool call it has not started leaves the call `approval-responded`; it was settled as an error saying it was interrupted.
 - `ThinkHarness` traces its model calls and tool runs: new option `tracing` (agent name, span attributes, `storeMessages`, `storeTools`).
 - `ThinkHarness` takes two of Think's defaults: `recovery.stallTimeoutMs` is `0` (off; it was 120000), and without a `classifyError` hook a 429, a 408, a 5xx or an "overloaded" error from the provider is tried again within the recovery budget (it ended the turn). Set `recovery.stallTimeoutMs` or return `fail` from `classifyError` for the old behaviour.
+- `ThinkHarness`: of two new messages sent under one id in one call, the first is kept.
