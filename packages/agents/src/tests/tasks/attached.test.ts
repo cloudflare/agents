@@ -231,7 +231,7 @@ describe("Tasks attached definitions", () => {
           });
         }
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs SET notified = NULL"
+          "UPDATE cf_agents_task_runs_2 SET notified = NULL"
         );
 
         await instance.tasks.onJob({
@@ -314,7 +314,7 @@ describe("Tasks attached definitions", () => {
           });
         }
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs SET notified = NULL"
+          "UPDATE cf_agents_task_runs_2 SET notified = NULL"
         );
         await instance.tasks.onStart();
         // The report job is due now. Its alarm is moved out, so it does not
@@ -355,7 +355,7 @@ describe("Tasks attached definitions", () => {
           });
         }
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs SET notified = NULL"
+          "UPDATE cf_agents_task_runs_2 SET notified = NULL"
         );
         state.storage.sql.exec("DELETE FROM cf_agents_jobs");
 
