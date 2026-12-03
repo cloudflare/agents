@@ -5213,8 +5213,10 @@ export class Think<
       receipt.operationId,
       options?.signal
     );
-    // As on Think: while the reply still waits on a client there is nothing
-    // to continue; the client's answer continues it.
+    // While the reply still waits on a client (a client tool's call, an
+    // approval) there is nothing to continue: the client's answer continues
+    // it, and the waiting call is left as it is. think@0.24.0 called the
+    // model again here and ended the waiting call as an error.
     return result.status === "error" && result.error === "awaiting_client"
       ? { requestId: "", status: "skipped", reason: "awaiting-client" }
       : result;
