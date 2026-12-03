@@ -427,6 +427,12 @@ type LiveRun = {
   trace?: AISDKOperationTrace;
   /** Whether the span was described from a model call yet. */
   described?: true;
+  /**
+   * What `beforeTurn` was last told of this turn: whether its model call
+   * continues a reply. Kept in the run's result, for a turn-end report
+   * that is made again after a reset.
+   */
+  continued?: boolean;
   /** What failed the attempt's latest model call, or the attempt itself. */
   failure?: unknown;
   /** What the attempt's model calls used, for the span's totals. */
@@ -604,11 +610,14 @@ type OperationOutcome =
       readonly text: string;
       readonly messageId?: string;
       readonly output?: TaskJson;
+      /** The turn's last model call continued a reply. */
+      readonly continuation?: true;
     }
   | {
       readonly status: "unanswered";
       readonly reason: string;
       readonly messageId?: string;
+      readonly continuation?: true;
     };
 
 /**
@@ -3104,7 +3113,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           }
         }
         if (result instanceof TaskSettlement) return result;
-        const outcome = await this.#outcome(run, session, result, live);
+        const ended = await this.#outcome(run, session, result, live);
+        // Whether the turn continued a reply goes with its result, so a
+        // report made again after a reset still says so.
+        const outcome: OperationOutcome = live.continued
+          ? { ...ended, continuation: true }
+          : ended;
         // A turn that ends unanswered without a throw (its reply could not
         // be stored, say) is a failed attempt for its span too. A stop is
         // read from the run's signal below.
@@ -4571,6 +4585,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         sent
       );
     const shown = request;
+    if (!ahead) turn.live.continued = existing !== undefined;
     const config =
       ahead?.config ??
       (await hooks?.beforeTurn?.({
@@ -6008,6 +6023,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         ?.origin;
       await this.#extensions.hook("onTurnEnd", {
         ...result,
+        ...((record.result as OperationOutcome | undefined)?.continuation && {
+          continuation: true
+        }),
         ...(message && { message }),
         ...(typeof origin === "string" && { origin })
       });
