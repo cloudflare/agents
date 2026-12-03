@@ -169,7 +169,9 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       messageId: string | null;
     }) =>
       sql.exec(
-        `INSERT INTO cf_think_submissions (
+        // Over a row a start kept: the `again` seed puts the release's
+        // rows back as they were, open ones included.
+        `INSERT OR REPLACE INTO cf_think_submissions (
            submission_id, idempotency_key, request_id, stream_id, status,
            messages_json, metadata_json, error_message, created_at,
            messages_applied_at, started_at, completed_at, result_status,
@@ -454,6 +456,135 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     );
   }
 
+  /** The release's rows as they read now: id and status, oldest first. */
+  async releaseRowsForTest(): Promise<string[]> {
+    return this.ctx.storage.sql
+      .exec<{ submission_id: string; status: string }>(
+        "SELECT submission_id, status FROM cf_think_submissions ORDER BY created_at ASC, submission_id ASC"
+      )
+      .toArray()
+      .map((row) => `${row.submission_id}:${row.status}`);
+  }
+
+  async deleteOneForTest(id: string): Promise<boolean> {
+    return this.deleteSubmission(id);
+  }
+
+  async deleteSettledForTest(): Promise<number> {
+    return this.deleteSubmissions();
+  }
+
+  /**
+   * A submission this version holds open whose row in the release's table
+   * says the release completed it, as after a rollback during which the
+   * release ran it; the release's key is back. Then the isolate ends.
+   */
+  async leaveOpenOneTheReleaseEndedForTest(): Promise<string> {
+    const { submissionId } = await this.submitMessages([
+      user("u-held", "held open")
+    ]);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO cf_think_submissions (
+         submission_id, status, messages_json, created_at, started_at,
+         completed_at, messages_applied_at
+       ) VALUES (?, 'completed', ?, ?, ?, ?, ?)`,
+      submissionId,
+      JSON.stringify([user("u-held", "held open")]),
+      Date.now() - 50,
+      Date.now() - 40,
+      Date.now() - 10,
+      Date.now() - 40
+    );
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    this.ctx.storage.kv.put("test:held", submissionId);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the roll-forward");
+    return submissionId;
+  }
+
+  /**
+   * The same, cut short: this version had already stopped its copy for it
+   * (as a start does before it replaces the record) when the isolate
+   * ended. The release's row says completed; its key is still there.
+   */
+  async leaveStoppedOneTheReleaseEndedForTest(): Promise<void> {
+    const { submissionId } = await this.submitMessages([
+      user("u-cut", "cut short")
+    ]);
+    // The reason this version stops such a copy with (think.ts).
+    await this.cancelSubmission(submissionId, "\u0000cf:ended-by-the-release");
+    this.ctx.storage.sql.exec(
+      `INSERT INTO cf_think_submissions (
+         submission_id, status, messages_json, created_at, started_at,
+         completed_at, messages_applied_at
+       ) VALUES (?, 'completed', ?, ?, ?, ?, ?)`,
+      submissionId,
+      JSON.stringify([user("u-cut", "cut short")]),
+      Date.now() - 50,
+      Date.now() - 40,
+      Date.now() - 10,
+      Date.now() - 40
+    );
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    this.ctx.storage.kv.put("test:held", submissionId);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: a reset inside the carry");
+  }
+
+  /**
+   * A submission this version holds open that the release was recovering
+   * when the roll-forward came: its row says running under the request
+   * the release's recovery renamed it to, and the release's turn for that
+   * request is still open. The release's key is back. Then the isolate
+   * ends.
+   */
+  async leaveOpenOneTheReleaseWasRecoveringForTest(): Promise<void> {
+    const { submissionId } = await this.submitMessages([
+      user("u-twice", "asked once")
+    ]);
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO cf_think_submissions (
+         submission_id, status, request_id, messages_json, created_at,
+         started_at, messages_applied_at
+       ) VALUES (?, 'running', 'r-renamed', ?, ?, ?, ?)`,
+      submissionId,
+      JSON.stringify([user("u-twice", "asked once")]),
+      now - 50,
+      now - 40,
+      now - 40
+    );
+    // The release had applied the submission's messages: its question is
+    // in the transcript.
+    await this.session.appendMessage(user("u-twice", "asked once"));
+    await this.tasks.importRun({
+      runId: "chat_renamed",
+      definition: "__cf_internal_chat_turn",
+      status: "running",
+      attempt: 1,
+      input: { requestId: "r-renamed", continuation: false, nonce: "renamed" },
+      metadata: { requestId: "r-renamed" },
+      retain: false,
+      createdAt: now - 30,
+      startedAt: now - 30
+    });
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    this.ctx.storage.kv.put("test:held", submissionId);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the roll-forward");
+  }
+
+  async heldForTest(): Promise<string> {
+    return this.ctx.storage.kv.get<string>("test:held") ?? "";
+  }
+
+  /** The release's key is back, as after a rollback; the isolate ends. */
+  async releaseRanAgainForTest(): Promise<void> {
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the roll-forward");
+  }
+
   /** Whether the release's schema version key is still there. */
   async releaseKeyLeftForTest(): Promise<boolean> {
     return this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined;
@@ -468,7 +599,8 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     this.ctx.storage.sql.exec(
       `INSERT INTO cf_think_submissions (
          submission_id, status, messages_json, created_at
-       ) VALUES ('s-unseen', 'pending', '[]', ?)`,
+       ) VALUES ('s-unseen', 'pending', ?, ?)`,
+      JSON.stringify([user("u-unseen", "left by the release")]),
       Date.now()
     );
     await this.ctx.storage.sync();

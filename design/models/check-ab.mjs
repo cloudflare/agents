@@ -24,19 +24,11 @@ const models = {
     real: [
       // The root: the replay's reads are synchronous.
       { cfg: "ReplyEnd.cfg", breaks: [] },
-      // A sub-agent, as the code is today: the turn and a clear run between
-      // the replay's reads, and a tab mid-replay is left without its end
-      // (open; measured on a deployment).
-      {
-        cfg: "ReplyEndFacet.cfg",
-        breaks: ["EveryShownSocketEnds"],
-        finding: "a tab mid-replay in a sub-agent is left without an end"
-      },
-      // The same with the replay looking again when it is done.
-      { cfg: "ReplyEndFacetFixed.cfg", breaks: [] }
+      // A sub-agent: the turn and a clear run between the replay's reads.
+      { cfg: "ReplyEndFacet.cfg", breaks: [] }
     ],
     // Each on ReplyEnd.cfg with one guard set FALSE (the last on the
-    // sub-agent's fixed configuration).
+    // sub-agent's configuration).
     variants: {
       GHoldOffered: "ChunksInOrderOnce",
       // Since #3618 a socket is told an end once (GToldOnce), which alone
@@ -49,7 +41,7 @@ const models = {
       GWipeTerminals: "NothingAfterClear",
       GClearEndsRetrying: "EveryShownSocketEnds",
       GToldOnce: "AtMostOneEnd",
-      GReplayRechecks: ["EveryShownSocketEnds", "ReplyEndFacetFixed.cfg"]
+      GReplayRechecks: ["EveryShownSocketEnds", "ReplyEndFacet.cfg"]
     },
     base: "ReplyEnd.cfg",
     // Recorded runs of the real code (recorders/ReplyEnd.recorder.test.ts),
@@ -66,25 +58,30 @@ const models = {
   },
   ChildEvents: {
     rules: ["EveryStoredChunkShownOnce", "ChunksInOrder"],
-    real: [
-      // The code on main today: a socket accepted after a parent reset is
-      // sent live frames before its replay (open; measured on a deployment).
-      {
-        cfg: "ChildEvents.cfg",
-        breaks: ["ChunksInOrder"],
-        finding: "chunks out of order after a parent reset"
-      },
-      // With a socket's events held until its replay is out.
-      { cfg: "ChildEventsFixed.cfg", breaks: [] }
-    ],
+    real: [{ cfg: "ChildEvents.cfg", breaks: [] }],
     variants: {
       GNumberByPlace: "EveryStoredChunkShownOnce",
-      GHoldUntilReplay: "ChunksInOrder"
+      GReattachSendsStore: "ChunksInOrder"
     },
-    base: "ChildEventsFixed.cfg",
-    // recorders/ChildEvents.recorder.test.ts; the run has nine frames, so it
-    // is checked against a configuration with room for them.
-    traces: { "progress-before-text": { "ChildEventsTrace.cfg": 0 } }
+    base: "ChildEvents.cfg",
+    // recorders/ChildEvents.recorder.test.ts (nine frames: its own
+    // configuration) and recorders/ChildEvents.reattach.recorder.test.ts.
+    // The last run was recorded on the code BEFORE the re-attach fix: it must
+    // be a behaviour of the configuration without that guard and break the
+    // rule there (12), and not be a behaviour of the code today (20). A model
+    // whose old configuration does not conform to a recorded old run names
+    // the wrong mechanism.
+    traces: {
+      "progress-before-text": { "ChildEventsTrace.cfg": 0 },
+      "reattach-sends-store": {
+        "ChildEvents.cfg": 0,
+        "ChildEventsBeforeReattachFix.cfg": 20
+      },
+      "reattach-before-fix": {
+        "ChildEventsBeforeReattachFix.cfg": 12,
+        "ChildEvents.cfg": 20
+      }
+    }
   },
   RecoveryIncident: {
     rules: [

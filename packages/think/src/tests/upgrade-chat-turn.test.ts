@@ -356,6 +356,186 @@ describe.each(places)(
   }
 );
 
+describe("Think rolled forward over a submission it holds open that the release had taken up", () => {
+  const reach = (name: string) => async () =>
+    (await getAgentByName(
+      env.ThinkUpgradeChatTurnAgent,
+      name
+    )) as unknown as Upgraded & {
+      leaveOpenSubmissionTheReleaseWasStreamingForTest(
+        streamed: string,
+        shape: "streaming" | "finished" | "finished-workflow" | "queue",
+        turn?: "task" | "fiber"
+      ): Promise<void>;
+      workflowEventsForTest(): Promise<unknown[]>;
+      releasedRowForTest(
+        id: string
+      ): Promise<{ status: string; request_id: string | null } | null>;
+      recoverWithForTest(options: { continue?: boolean }): Promise<void>;
+      recoveriesForTest(): Promise<unknown[]>;
+      heldForTest(): Promise<string>;
+      inspectForTest(id: string): Promise<{ status: string } | null>;
+      promptsForTest(): Promise<string[][]>;
+      statusesForTest(): Promise<string[]>;
+      askAndWaitForTest(text: string): Promise<string>;
+    };
+
+  it.each(["streaming", "queue"] as const)(
+    "keeps what the release streamed and answers the submission once, in its place (%s)",
+    async (shape) => {
+      const agent = reach(`streamed-held-${crypto.randomUUID()}`);
+      const streamed = `the release said ${crypto.randomUUID()}; `;
+      await (
+        await agent()
+      )
+        .leaveOpenSubmissionTheReleaseWasStreamingForTest(streamed, shape)
+        .catch(() => {});
+      const held = await (await agent()).heldForTest();
+      await vi.waitFor(
+        async () => {
+          expect(await (await agent()).inspectForTest(held)).toMatchObject({
+            status: "completed"
+          });
+        },
+        { timeout: 10_000, interval: 100 }
+      );
+      // The release's row never says running with its turn gone, which the
+      // release would end as an error at another rollback: it says the
+      // submission's end.
+      expect(await (await agent()).releasedRowForTest(held)).toMatchObject({
+        status: "completed",
+        request_id: null
+      });
+      // The barrier: a submission sent after it has run.
+      expect(await (await agent()).askAndWaitForTest("and after")).toBe(
+        "completed"
+      );
+      const transcript = await (await agent()).transcriptForTest();
+      // What the user saw the release write is kept, and the submission
+      // is answered once, right after it: nothing queued behind it here
+      // runs first.
+      expect(transcript.slice(0, 3)).toEqual([
+        "user: asked before the upgrade",
+        `assistant: ${streamed}`,
+        "assistant: answered after the upgrade"
+      ]);
+      if (shape === "queue") {
+        expect(transcript.slice(3, 5)).toEqual([
+          "user: queued behind it",
+          "assistant: answered after the upgrade"
+        ]);
+      }
+      expect(
+        (await (await agent()).statusesForTest()).filter(
+          (seen) => seen === `${held}:completed`
+        )
+      ).toHaveLength(1);
+    },
+    30_000
+  );
+
+  it.each(["task", "fiber"] as const)(
+    "asks onChatRecovery, with what the release streamed, before it answers (the release's turn a %s)",
+    async (turn) => {
+      const agent = reach(`streamed-asked-${crypto.randomUUID()}`);
+      const streamed = `the release said ${crypto.randomUUID()}; `;
+      await (await agent()).recoverWithForTest({ continue: false });
+      await (
+        await agent()
+      )
+        .leaveOpenSubmissionTheReleaseWasStreamingForTest(
+          streamed,
+          "streaming",
+          turn
+        )
+        .catch(() => {});
+      const held = await (await agent()).heldForTest();
+      // The barrier: a submission sent after it has run.
+      expect(await (await agent()).askAndWaitForTest("and after")).toBe(
+        "completed"
+      );
+      // The app said not to go on: it was asked with the release's text,
+      // and the model was asked the later question only.
+      // and with what the release's turn had stashed for its recovery.
+      expect(await (await agent()).recoveriesForTest()).toEqual([
+        {
+          partialText: streamed,
+          recoveryData: { note: "stashed before the upgrade" }
+        }
+      ]);
+      const prompts = await (await agent()).promptsForTest();
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0].at(-1)).toBe("user: and after");
+      expect((await (await agent()).inspectForTest(held))?.status).not.toBe(
+        "pending"
+      );
+      expect((await (await agent()).transcriptForTest()).slice(0, 2)).toEqual([
+        "user: asked before the upgrade",
+        `assistant: ${streamed}`
+      ]);
+    },
+    30_000
+  );
+
+  it("gives a waiting workflow the structured answer the release had kept", async () => {
+    const agent = reach(`finished-answer-${crypto.randomUUID()}`);
+    await (
+      await agent()
+    )
+      .leaveOpenSubmissionTheReleaseWasStreamingForTest("", "finished-workflow")
+      .catch(() => {});
+    const held = await (await agent()).heldForTest();
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).workflowEventsForTest()).toEqual([
+          {
+            type: "draft-done",
+            payload: {
+              submissionId: held,
+              status: "completed",
+              output: { draft: "the release's answer" }
+            }
+          }
+        ]);
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    expect(await (await agent()).promptsForTest()).toHaveLength(0);
+  }, 30_000);
+
+  it("takes the release's finished reply as the submission's, reports its end once, and asks the model nothing", async () => {
+    const agent = reach(`finished-held-${crypto.randomUUID()}`);
+    await (
+      await agent()
+    )
+      .leaveOpenSubmissionTheReleaseWasStreamingForTest("", "finished")
+      .catch(() => {});
+    const held = await (await agent()).heldForTest();
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).inspectForTest(held)).toMatchObject({
+          status: "completed"
+        });
+        // Whoever waits for the submission's end (a workflow) hears it.
+        expect(await (await agent()).statusesForTest()).toContain(
+          `${held}:completed`
+        );
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    expect(await (await agent()).transcriptForTest()).toEqual([
+      "user: asked before the upgrade",
+      "assistant: answered before the upgrade"
+    ]);
+    expect(await (await agent()).promptsForTest()).toHaveLength(0);
+    const statuses = await (await agent()).statusesForTest();
+    expect(
+      statuses.filter((seen) => seen === `${held}:completed`)
+    ).toHaveLength(1);
+    expect(statuses).not.toContain(`${held}:aborted`);
+  }, 30_000);
+});
+
 describe("Think upgraded over a chat turn a release left running with questions queued behind it (F33)", () => {
   it("answers the latest question: the release's queue was in memory and is gone", async () => {
     const name = `chat-turn-queue-${crypto.randomUUID()}`;
