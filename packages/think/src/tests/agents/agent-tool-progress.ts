@@ -736,6 +736,57 @@ export class ThinkProgressParent extends Think {
   }
 
   /**
+   * Start the child as a DETACHED run; the call returns once it is
+   * started. `progressFirst`: as for `runChildThenReplayForTest`.
+   */
+  async startDetachedChildForTest(
+    runId: string,
+    progressFirst?: "tailed" | "early"
+  ): Promise<void> {
+    this.events = [];
+    if (progressFirst) {
+      await (
+        await this.subAgent(ThinkProgressChild, runId)
+      ).reportBeforeTheReplyForTest(progressFirst);
+    }
+    await this.runAgentTool(ThinkProgressChild, {
+      runId,
+      parentToolCallId: "progress-call",
+      input: "do the work",
+      inputPreview: "do the work",
+      detached: true
+    });
+  }
+
+  /**
+   * The frames broadcast since the run was started, and what a tab that
+   * connects now is replayed.
+   */
+  async liveAndReplayForTest(): Promise<{
+    live: AgentToolEventMessage[];
+    replay: AgentToolEventMessage[];
+  }> {
+    const live = [...this.events];
+    const replay: AgentToolEventMessage[] = [];
+    const connection = {
+      id: "replay-capture",
+      send(body: string | ArrayBuffer | ArrayBufferView) {
+        if (typeof body !== "string") return;
+        const message = JSON.parse(body) as AgentToolEventMessage;
+        if (message.type === "agent-tool-event") replay.push(message);
+      }
+    };
+    await (
+      this as unknown as {
+        _agentTools: {
+          _replayAgentToolRuns(connection: unknown): Promise<void>;
+        };
+      }
+    )._agentTools._replayAgentToolRuns(connection);
+    return { live, replay };
+  }
+
+  /**
    * Run the child as a tool: how it ended, the types of the chunks this
    * agent forwarded to its clients, and what the child reports of the run.
    */
