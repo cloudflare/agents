@@ -151,35 +151,48 @@ describe("EndedRequests", () => {
     // MADE, not the later time the root sent it: a socket taken in between
     // the two got nothing, and its resume must be told the end.
     vi.useFakeTimers();
-    vi.setSystemTime(10_000);
-    const kv = new Map<string, unknown>();
-    let report: ((sentAt: number) => void) | undefined;
-    const frames = new ChatFrames({
-      broadcast: () => {
-        report = takeDeliveryReport();
-      },
-      connections: () => [],
-      reachesUnlisted: () => true,
-      kv: {
-        get: (key: string) => kv.get(key),
-        put: (key: string, value: unknown) => void kv.set(key, value),
-        delete: (key: string) => kv.delete(key)
-      },
-      resuming: new Set<string>(),
-      storedOriginIds: () => undefined,
-      recoveryOriginIds: () => undefined,
-      clientView: (messages: unknown) => ({ messages })
-    } as unknown as ConstructorParameters<typeof ChatFrames>[0]);
-    frames.broadcast({
-      type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
-      id: "req-1",
-      body: "",
-      done: true
-    } as Parameters<ChatFrames["broadcast"]>[0]);
-    // Taken in at 10,500, while the broadcast made at 10,000 waited; the
-    // root sent it at 11,000, and the sub-agent reports 10,000.
+    // An end broadcast made at 10,000 whose delivery is reported as `at`.
+    const endReportedAt = (at: number) => {
+      vi.setSystemTime(10_000);
+      const kv = new Map<string, unknown>();
+      let report: ((sentAt: number) => void) | undefined;
+      const frames = new ChatFrames({
+        broadcast: () => {
+          report = takeDeliveryReport();
+        },
+        connections: () => [],
+        reachesUnlisted: () => true,
+        kv: {
+          get: (key: string) => kv.get(key),
+          put: (key: string, value: unknown) => void kv.set(key, value),
+          delete: (key: string) => kv.delete(key)
+        },
+        resuming: new Set<string>(),
+        storedOriginIds: () => undefined,
+        recoveryOriginIds: () => undefined,
+        clientView: (messages: unknown) => ({ messages })
+      } as unknown as ConstructorParameters<typeof ChatFrames>[0]);
+      frames.broadcast({
+        type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
+        id: "req-1",
+        body: "",
+        done: true
+      } as Parameters<ChatFrames["broadcast"]>[0]);
+      // The broadcast took the report: its delivery time comes from it.
+      expect(report).toBeDefined();
+      report?.(at);
+      return frames;
+    };
+    // Taken in at 10,500, while the broadcast waited; the root sent it at
+    // 11,000.
     const takenInMeanwhile = { id: "late", acceptedAt: 10_500 };
-    report?.(Math.min(11_000, 10_000));
+    // Reported with the root's send time, the socket would count as told,
+    // though it was left out: its resume would get no end.
+    expect(endReportedAt(11_000).ended.has(takenInMeanwhile, "req-1")).toBe(
+      true
+    );
+    // Reported with the time it was made, as the sub-agent does: not told.
+    const frames = endReportedAt(10_000);
     expect(frames.ended.has(takenInMeanwhile, "req-1")).toBe(false);
     // A socket that was a recipient before the broadcast was made got it.
     expect(frames.ended.has({ id: "early", acceptedAt: 9_000 }, "req-1")).toBe(
