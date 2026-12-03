@@ -167,9 +167,9 @@ export type StorageShape = {
       withoutRowid: boolean;
       strict: boolean;
       /**
-       * The table's CHECK constraints, as written, spaces squeezed. No
-       * pragma lists them, so they are read from the table's SQL text;
-       * a renamed column reads under its new name there.
+       * The table's CHECK constraints. No pragma lists them, so they are
+       * read from the table's SQL text (see `checkConstraints`); a renamed
+       * column reads under its new name there.
        */
       checks: string[];
       /** `PRAGMA table_info`, in column order. */
@@ -289,32 +289,99 @@ export function storageShape(
 
 const quotedText = (text: string) => `'${text.replaceAll("'", "''")}'`;
 
-/** Every `CHECK (...)` of a table's SQL text, spaces squeezed, in order. */
+/**
+ * Every `CHECK (...)` of a table's SQL text, in order of their text.
+ *
+ * Read as SQLite reads it: a string literal is one thing (a bracket or the
+ * word CHECK inside it is text, and its spaces are kept), and a quoted
+ * name is the name (`"state"`, `` `state` `` and `[state]` read `state`:
+ * `ALTER TABLE ... RENAME COLUMN` can leave the quotes). Outside those,
+ * runs of spaces read as one.
+ */
 export function checkConstraints(tableSql: string): string[] {
   const checks: string[] = [];
-  const pattern = /\bCHECK\s*\(/gi;
-  for (
-    let match = pattern.exec(tableSql);
-    match;
-    match = pattern.exec(tableSql)
-  ) {
-    let depth = 1;
-    let end = pattern.lastIndex;
-    while (end < tableSql.length && depth > 0) {
-      const character = tableSql[end];
-      if (character === "(") depth += 1;
-      if (character === ")") depth -= 1;
+  let at = 0;
+  // The end of the quoted thing that opens at `from`, past its closer.
+  const quotedEnd = (from: number): number => {
+    const open = tableSql[from];
+    const close = open === "[" ? "]" : open;
+    let end = from + 1;
+    while (end < tableSql.length) {
+      if (tableSql[end] === close) {
+        // A doubled closer is the character itself.
+        if (close !== "]" && tableSql[end + 1] === close) {
+          end += 2;
+          continue;
+        }
+        return end + 1;
+      }
       end += 1;
     }
-    checks.push(
-      tableSql
-        .slice(pattern.lastIndex, end - 1)
-        .replace(/\s+/g, " ")
-        .trim()
-    );
-    pattern.lastIndex = end;
+    return tableSql.length;
+  };
+  const opensQuote = (character: string) =>
+    character === "'" ||
+    character === '"' ||
+    character === "`" ||
+    character === "[";
+  while (at < tableSql.length) {
+    const character = tableSql[at];
+    if (opensQuote(character)) {
+      at = quotedEnd(at);
+      continue;
+    }
+    const word = /^CHECK\s*\(/i.exec(tableSql.slice(at, at + 64));
+    const startsWord = at === 0 || !/[A-Za-z0-9_]/.test(tableSql[at - 1]);
+    if (!word || !startsWord) {
+      at += 1;
+      continue;
+    }
+    at += word[0].length;
+    let depth = 1;
+    let text = "";
+    while (at < tableSql.length && depth > 0) {
+      const inside = tableSql[at];
+      if (opensQuote(inside)) {
+        const end = quotedEnd(at);
+        const quoted = tableSql.slice(at, end);
+        const name = quoted.slice(1, -1);
+        text +=
+          inside !== "'" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+            ? name
+            : quoted;
+        at = end;
+        continue;
+      }
+      if (inside === "(") depth += 1;
+      if (inside === ")") depth -= 1;
+      if (depth > 0) text += /\s/.test(inside) ? " " : inside;
+      at += 1;
+    }
+    checks.push(squeezeOutsideStrings(text).trim());
   }
   return checks.sort();
+}
+
+/** Runs of spaces as one, except inside a string literal. */
+function squeezeOutsideStrings(text: string): string {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const character = text[i];
+    if (character === "'") {
+      if (inString && text[i + 1] === "'") {
+        out += "''";
+        i += 1;
+        continue;
+      }
+      inString = !inString;
+      out += character;
+      continue;
+    }
+    if (!inString && character === " " && out.endsWith(" ")) continue;
+    out += character;
+  }
+  return out;
 }
 
 /**

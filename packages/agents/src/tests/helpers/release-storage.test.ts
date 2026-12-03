@@ -41,6 +41,32 @@ describe("the storage shape helper", () => {
     );
   });
 
+  it("reads a CHECK as SQLite does: a string is one thing, a quoted name is the name", () => {
+    // A bracket and the word CHECK inside a string are text.
+    expect(
+      checkConstraints(
+        `CREATE TABLE t (state TEXT DEFAULT 'CHECK (fake)' CHECK (state != ')'))`
+      )
+    ).toEqual(["state != ')'"]);
+    // Spaces inside a string are kept: these two accept different values.
+    expect(
+      checkConstraints("CREATE TABLE t (s TEXT CHECK (s = 'in  progress'))")
+    ).not.toEqual(
+      checkConstraints("CREATE TABLE t (s TEXT CHECK (s = 'in progress'))")
+    );
+    // The quotes a rename can leave around a name say nothing.
+    expect(
+      checkConstraints(`CREATE TABLE t (state TEXT CHECK ("state"  != ''))`)
+    ).toEqual(
+      checkConstraints("CREATE TABLE t (state TEXT CHECK (state != ''))")
+    );
+    expect(
+      checkConstraints("CREATE TABLE t (a INT, CHECK ([a] > 0 AND `a` < 9))")
+    ).toEqual(["a > 0 AND a < 9"]);
+    // A name that only ends in the word is not the keyword.
+    expect(checkConstraints("CREATE TABLE t (recheck (x) TEXT)")).toEqual([]);
+  });
+
   it("says a CHECK, a rowid and STRICT differ, though the columns are the same", () => {
     expect(
       shapeDifferences(
