@@ -564,6 +564,30 @@ describe("detached agent-tool runs a released version left", () => {
     expect(await agent.replayClearedRunForTest("run-cleared")).toBe(false);
   });
 
+  it("does not deliver again a run the release finished and delivered during a rollback", async () => {
+    const agent = await parent("detached-rollback-finished");
+    await agent.seedReleasedDetachedRowsForTest();
+    const { statuses: carried } =
+      await agent.carryForwardReleasedDetachedForTest();
+    // Carried open: its give-up went out, and this version waits for the
+    // child to deliver its finish.
+    expect(carried["released-may-run"]).toBe("running");
+
+    // The rollback: the release finishes the run and delivers its outcome.
+    await agent.releaseFinishesRunForTest("released-may-run", "done there");
+    // Rolled forward: the carry runs again.
+    await agent.carryForwardAgainForTest();
+
+    expect(await agent.carriedRunForTest("released-may-run")).toEqual({
+      status: "completed",
+      summary: "done there"
+    });
+    await agent.checkDetachedForTest("released-may-run");
+    expect(
+      statuses(await agent.getDetachedDeliveryLog(), "released-may-run")
+    ).toEqual([]);
+  });
+
   it("in a facet carries the rows and leaves them in the table", async () => {
     const agent = await parent("facet-carry");
     // The row stays, as at the root: the release reads it after a rollback.
