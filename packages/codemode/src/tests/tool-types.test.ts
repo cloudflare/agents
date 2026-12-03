@@ -71,15 +71,9 @@ describe("generateTypes edge cases", () => {
       }
     };
 
-    const generated = generateTypes(tools);
-    // The input schema is an open object (no `additionalProperties: false`).
-    // Whether the AI SDK's conversion says so decides whether the input type
-    // gets the index signature the output type has: newer versions say it,
-    // ai 7.0.18 does not. Both are right for a caller; the rest is exact.
-    const result = generated.replace(
-      "    includeForecast?: boolean;\n    [key: string]: unknown;\n}",
-      "    includeForecast?: boolean;\n}"
-    );
+    // The input schema is an open object (no `additionalProperties: false`):
+    // its type has the index signature, as the output type has.
+    const result = generateTypes(tools);
 
     expect(result).toBe(
       [
@@ -89,6 +83,7 @@ describe("generateTypes edge cases", () => {
         "    /** Temperature units */",
         '    units?: "celsius" | "fahrenheit";',
         "    includeForecast?: boolean;",
+        "    [key: string]: unknown;",
         "}",
         "type GetWeatherOutput = {",
         "    /** Current temp */",
