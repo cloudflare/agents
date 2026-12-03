@@ -706,6 +706,12 @@ describe("a recovered reply keeps what the tab held of it", () => {
       thenAnotherStep?: boolean;
       /** The server updates the stored message while the replay streams. */
       updateWhileStreaming?: boolean;
+      /**
+       * The tab loses its socket AGAIN once a live chunk of the recovered
+       * attempt is on screen: the stored list (which predates the attempt)
+       * and the attempt's replay come a second time.
+       */
+      secondReconnect?: boolean;
       /** The request ends and no completed list follows. */
       noFinalList?: boolean;
     }
@@ -796,7 +802,9 @@ describe("a recovered reply keeps what the tab held of it", () => {
             { id: "t0", type: "text-start" }
           ]
         : []),
-      delta("w3 ")
+      // (A deployed server's replay right after a reset holds the
+      // attempt's opening alone; its words follow live.)
+      ...(how.secondReconnect ? [] : [delta("w3 ")])
     ].entries()) {
       dispatch(
         h.target,
@@ -814,6 +822,70 @@ describe("a recovered reply keeps what the tab held of it", () => {
       type: CHAT_RESPONSE
     });
     await sleep(10);
+    if (how.secondReconnect) {
+      dispatch(
+        h.target,
+        frame(requestId, delta("w3 "), { seq: 29, ...continued })
+      );
+      await sleep(5);
+      dispatch(
+        h.target,
+        frame(requestId, delta("w3b "), { seq: 30, ...continued })
+      );
+      await vi.waitFor(() => expect(h.read("bubbles")).toContain("w3b "));
+      h.target.dispatchEvent(new Event("close"));
+      await sleep(20);
+      h.target.dispatchEvent(new Event("open"));
+      await vi.waitFor(() =>
+        expect(countType(h.sentMessages, RESUME_REQUEST)).toBe(3)
+      );
+      const secondProbeId = h.sentMessages
+        .map((m) => JSON.parse(m) as { type?: string; probeId?: string })
+        .filter((m) => m.type === RESUME_REQUEST)
+        .at(-1)?.probeId;
+      // As a deployed server sends it: the offer made to every socket
+      // that connects, then the answer to the tab's own question.
+      dispatch(h.target, { id: requestId, type: RESUMING });
+      await sleep(0);
+      dispatch(h.target, {
+        id: requestId,
+        type: RESUMING,
+        probeId: secondProbeId
+      });
+      await sleep(0);
+      dispatch(h.target, {
+        type: CHAT_MESSAGES,
+        messages: [question, reply("w1 w2 ")]
+      });
+      await sleep(0);
+      for (const [index, chunk] of [
+        { type: "start" },
+        { type: "start-step" },
+        { id: "t0", type: "text-start" },
+        delta("w3 "),
+        delta("w3b ")
+      ].entries()) {
+        dispatch(
+          h.target,
+          frame(requestId, chunk, {
+            replay: true,
+            seq: 26 + index,
+            ...continued
+          })
+        );
+        await step();
+      }
+      dispatch(h.target, {
+        body: "",
+        done: false,
+        id: requestId,
+        replay: true,
+        replayComplete: true,
+        continuation: true,
+        type: CHAT_RESPONSE
+      });
+      await sleep(10);
+    }
     if (how.updateWhileStreaming) {
       // The stored message so far: what the tab held and what streamed.
       dispatch(h.target, {
@@ -835,7 +907,10 @@ describe("a recovered reply keeps what the tab held of it", () => {
     ].entries()) {
       dispatch(
         h.target,
-        frame(requestId, chunk, { seq: 30 + index, ...continued })
+        frame(requestId, chunk, {
+          seq: (how.secondReconnect ? 31 : 30) + index,
+          ...continued
+        })
       );
       await sleep(5);
     }
@@ -865,7 +940,7 @@ describe("a recovered reply keeps what the tab held of it", () => {
                   { type: "step-start" },
                   {
                     type: "text",
-                    text: `${how.sameWords ? "w1 w2 " : ""}w3 w4 `
+                    text: `${how.sameWords ? "w1 w2 " : ""}w3 ${how.secondReconnect ? "w3b " : ""}w4 `
                   }
                 ]
           )
@@ -984,6 +1059,26 @@ describe("a recovered reply keeps what the tab held of it", () => {
         .slice(from)
         .filter((bubbles) => (bubbles[0] ?? "").startsWith("w1 w2 "))
     ).toEqual([]);
+  });
+
+  it("through a second reconnect during the recovered attempt: one message, each word once", async () => {
+    const { h } = await recover("kept-reconnected-again", {
+      secondReconnect: true
+    });
+    expect(Math.max(...h.renders.map((bubbles) => bubbles.length))).toBe(1);
+    const after = h.renders.slice(
+      h.renders.findIndex((bubbles) => bubbles[0] === "w1 w2 ")
+    );
+    // The kept part first, once, in every render, and no word twice.
+    expect(
+      after.filter(
+        (bubbles) =>
+          !bubbles[0]?.startsWith("w1 w2 ") ||
+          new Set(bubbles[0].trim().split(" ")).size !==
+            bubbles[0].trim().split(" ").length
+      )
+    ).toEqual([]);
+    expect(h.read("bubbles")).toBe(JSON.stringify(["w1 w2 w3 w3b w4 "]));
   });
 
   it("once, when the server updates the stored message while the continuation streams", async () => {
