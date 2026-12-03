@@ -36,6 +36,7 @@ import {
   type ChatTurnInput
 } from "./chat-host";
 import { frameText } from "./chat-frames";
+import { StreamNotFoundError } from "../streams/errors";
 import {
   clearRecentChatTerminals,
   lastChatTerminalError,
@@ -1229,6 +1230,11 @@ export async function replayTurn(
             if (stop.signal.aborted) break;
           }
         } catch (error) {
+          // A clear removed the stream while it was being read (in a
+          // sub-agent a clear can finish between two reads). There is
+          // nothing more to replay: the tab is told the request's end
+          // below, as when a turn ends under its replay.
+          if (error instanceof StreamNotFoundError) break;
           if (!stop.signal.aborted) throw error;
         }
       }
@@ -1262,6 +1268,28 @@ export async function replayTurn(
       if (text !== undefined) sendIfOpen(connection, text);
       if (tellEnd(deps.streams, connection.id, requestId)) {
         sendIfOpen(connection, endedFrame(ended));
+      }
+      return;
+    }
+    // No end is recorded any more and the request's run is gone or
+    // settled: a clear forgot the end with the chat, after the turn ended
+    // under this replay. The tab was held back from the end the other tabs
+    // were sent, and no live frame will follow: it is told here, once, that
+    // the request is over. A run that is still open (waiting to be retried,
+    // or cut by a reset and not woken yet) is not over: its end comes.
+    const run = deps.tasks.peek(requestId);
+    const open = run?.status === "pending" || run?.status === "running";
+    if (!ended && !open) {
+      if (tellEnd(deps.streams, connection.id, requestId)) {
+        const text = frameText({
+          type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
+          id: requestId,
+          body: "",
+          done: true,
+          outcome: "aborted",
+          replay: true
+        } as { type: string });
+        if (text !== undefined) sendIfOpen(connection, text);
       }
       return;
     }

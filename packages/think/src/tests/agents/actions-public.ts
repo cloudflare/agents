@@ -7,6 +7,7 @@
  * the tool result it got.
  */
 import type { LanguageModel, UIMessage } from "ai";
+import aiPackage from "ai/package.json";
 import { DECISION_TASK, parkDecision } from "../../action-ledger";
 import { z } from "zod";
 import { action, type Action } from "../../actions";
@@ -59,9 +60,16 @@ let breaksByThrowing = false;
 let lastProviderError: unknown;
 let modelCalls = 0;
 
+/**
+ * The provider spec the model declares: the one whose file shape it emits
+ * (`{ type: "data", data }`) where the installed AI SDK knows it (7), and
+ * v3 on AI SDK 6, which reads that shape from a v3 model.
+ */
+const MODEL_SPEC = Number(aiPackage.version.split(".")[0]) >= 7 ? "v4" : "v3";
+
 function actionModel(): LanguageModel {
   return {
-    specificationVersion: "v4",
+    specificationVersion: MODEL_SPEC,
     provider: "test",
     modelId: "mock-actions",
     supportedUrls: {},

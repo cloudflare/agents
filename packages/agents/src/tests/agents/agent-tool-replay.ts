@@ -1827,6 +1827,65 @@ export class TestAgentToolReplayAgent extends Agent {
     });
     return { seen, recovery };
   }
+  /**
+   * A run whose parent was away while its child stored `storedChunkBodies`:
+   * what the parent broadcasts at its first two checks, the child storing
+   * `laterChunkBodies` between them and still running.
+   */
+  async captureReattachWhileRunningForTest(options: {
+    runId: string;
+    storedChunkBodies: string[];
+    laterChunkBodies: string[];
+    /** The base kept with the run for a stream that is not its first. */
+    keptBase?: number;
+    /** The place of the first stored chunk; 0 unless given. */
+    firstPlace?: number;
+  }): Promise<{
+    between: AgentToolEventMessage[];
+    /** What is sent when the run then ends. */
+    atEnd: AgentToolEventMessage[];
+  }> {
+    const child = await this.subAgent(TestAgentToolStubChild, options.runId);
+    await child.startAgentToolRun(
+      { chunkBodies: options.storedChunkBodies, pendingChunkBodies: [] },
+      { runId: options.runId }
+    );
+    ensureReleasedAgentToolTable(this.ctx.storage.sql);
+    this.sql`
+      INSERT INTO cf_agent_tool_runs (
+        run_id, parent_tool_call_id, agent_type, status, display_order,
+        started_at, detached
+      ) VALUES (
+        ${options.runId}, ${`call-${options.runId}`}, 'TestAgentToolStubChild',
+        'running', 0, ${Date.now()}, 0
+      )
+    `;
+    if (options.firstPlace) {
+      await child.shiftPlacesForTest(options.runId, options.firstPlace);
+    }
+    await this._agentTool._carryForwardAgentToolRuns();
+    if (options.keptBase !== undefined) {
+      this.sql`
+        UPDATE cf_agents_task_runs_2
+        SET checkpoint = json_set(coalesce(checkpoint, '{}'),
+                                  '$.agentToolPlaceBase', ${options.keptBase})
+        WHERE run_id = ${options.runId}
+      `;
+    }
+    const between = await this._captureBroadcastsForTest(async () => {
+      await this.tasks.runDue("__cf_agent_tool");
+      await child.storeMoreForTest(options.runId, options.laterChunkBodies);
+      this.makeAgentToolRunsDueForTest();
+      await this.tasks.runDue("__cf_agent_tool");
+    });
+    const atEnd = await this._captureBroadcastsForTest(async () => {
+      child.stopRunForTest(options.runId, "test over");
+      this.makeAgentToolRunsDueForTest();
+      await this.tasks.runDue("__cf_agent_tool");
+      await this.tasks.wait(options.runId);
+    });
+    return { between, atEnd };
+  }
 }
 
 /**
@@ -2055,6 +2114,25 @@ export class TestAgentToolStubChild extends Agent {
       SET status = 'completed', completed_at = ${Date.now()},
           pending_json = NULL
       WHERE run_id = ${runId}
+    `;
+  }
+
+  /** Store more chunks for a run that goes on running. */
+  async storeMoreForTest(runId: string, bodies: string[]): Promise<void> {
+    this._ensureTables();
+    const stored = await this.getAgentToolChunks(runId);
+    this._storeChunks(runId, bodies, (stored.at(-1)?.sequence ?? -1) + 1);
+  }
+
+  /** Move a run's stored chunks `by` places on: a frame not kept came first. */
+  shiftPlacesForTest(runId: string, by: number): void {
+    this._ensureTables();
+    this.sql`
+      UPDATE cf_test_stub_chunks SET seq = -(seq + ${by}) - 1
+      WHERE run_id = ${runId}
+    `;
+    this.sql`
+      UPDATE cf_test_stub_chunks SET seq = -(seq + 1) WHERE run_id = ${runId}
     `;
   }
 
