@@ -1887,7 +1887,7 @@ Upgrade `agents`, `@cloudflare/ai-chat` and `@cloudflare/think` together. What c
 
 ### What the upgrade costs
 
-An agent that upgraded reads 25 more rows at each start than an agent created on this release, because the previous release's tables are kept. Its first start after the upgrade carries the old rows over once.
+An agent that upgraded reads 31 more rows at each start than an agent created on this release, because the previous release's tables are kept. Its first start after the upgrade carries the old rows over once.
 
 ### Rolling back
 
