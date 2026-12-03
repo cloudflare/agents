@@ -8,8 +8,9 @@ const open = (name: string) => getAgentByName(env.ModelAdmission, name);
 
 /** After both requests ended: the model's calls and the stored roles. */
 const AFTER: Record<string, { calls: number; roles: string }> = {
-  latest: { calls: 2, roles: "user,assistant,user,assistant" },
-  merge: { calls: 2, roles: "user,assistant,user,assistant" },
+  // The replaced request's message is stored; one turn answers after it.
+  latest: { calls: 2, roles: "user,assistant,user,user,assistant" },
+  merge: { calls: 2, roles: "user,assistant,user,user,assistant" },
   drop: { calls: 1, roles: "user,assistant" }
 };
 
@@ -69,7 +70,7 @@ describe("Admission: recorded runs over a socket", () => {
         );
       const obs = (arrived: number) => ({
         state: {
-          ends: [ends.r1 ?? 0, ends.r2 ?? 0, 0],
+          ends: [ends.r1 ?? 0, ends.r2 ?? 0, ends.r3 ?? 0],
           arrived,
           resets: 0,
           cancels: 0
@@ -91,12 +92,25 @@ describe("Admission: recorded runs over a socket", () => {
         });
       }
       trace.push(obs(2));
+      // Under latest and merge a third request, sent while the first still
+      // runs, replaces the second: the second ends before the first does.
+      // (Under queue it could not: that is what tells these runs apart.)
+      const sent = policy === "drop" ? 2 : 3;
+      if (sent === 3) {
+        send("r3", "three");
+        await vi.waitFor(() => expect(ends.r2).toBe(1), {
+          timeout: 10_000,
+          interval: 20
+        });
+        trace.push(obs(3));
+      }
       await (await open(room)).release();
-      await vi.waitFor(() => expect((ends.r1 ?? 0) + (ends.r2 ?? 0)).toBe(2), {
-        timeout: 20_000,
-        interval: 20
-      });
-      trace.push(obs(2));
+      await vi.waitFor(
+        () =>
+          expect((ends.r1 ?? 0) + (ends.r2 ?? 0) + (ends.r3 ?? 0)).toBe(sent),
+        { timeout: 20_000, interval: 20 }
+      );
+      trace.push(obs(sent));
       const stored = (await (await open(room)).getMessages()) as Array<{
         role: string;
       }>;
