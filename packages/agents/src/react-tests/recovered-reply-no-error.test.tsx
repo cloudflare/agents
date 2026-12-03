@@ -145,6 +145,21 @@ async function mount(name: string) {
         <div data-testid="status">{chat.status}</div>
         <button
           type="button"
+          data-testid="edit"
+          onClick={() =>
+            chat.setMessages((current) =>
+              current.map((m) =>
+                m.id === "reply-1"
+                  ? { ...m, parts: [{ type: "text", text: "edited " }] }
+                  : m
+              )
+            )
+          }
+        >
+          edit
+        </button>
+        <button
+          type="button"
           data-testid="stop"
           onClick={() => void chat.stop()}
         >
@@ -656,6 +671,260 @@ describe("a reply recovered after a restart, on the tab that asked", () => {
     expect(h.errors).toEqual([]);
     expect(h.read("status")).toBe("ready");
     expect(h.statuses).not.toContain("error");
+  });
+});
+
+describe("a recovered reply keeps what the tab held of it", () => {
+  let warnSpy: ReturnType<typeof vi.spyOn>;
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    warnSpy.mockRestore();
+    errorSpy.mockRestore();
+    cleanup();
+  });
+
+  /**
+   * A reply streams, the socket closes and comes back, the stored reply
+   * arrives and the recovered attempt continues it. `how` varies what a
+   * server may do: send the replay's first chunks and text in one burst,
+   * send the completed messages before the request's end frame, change the
+   * stored reply with a single-message update before the continuation.
+   */
+  async function recover(
+    name: string,
+    how: {
+      burst?: boolean;
+      listBeforeEnd?: boolean;
+      updatedText?: string;
+      /** The recovered attempt begins with the very words the tab holds. */
+      sameWords?: boolean;
+    }
+  ) {
+    const h = await mount(name);
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_REQUEST)).toBe(1)
+    );
+    dispatch(h.target, { type: "cf_agent_stream_resume_none" });
+    await sleep(20);
+    h.click("send");
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, "cf_agent_use_chat_request")).toBe(1)
+    );
+    const sent = h.sentMessages
+      .map(
+        (m) =>
+          JSON.parse(m) as {
+            type?: string;
+            id?: string;
+            init?: { body?: string };
+          }
+      )
+      .find((m) => m.type === "cf_agent_use_chat_request");
+    const requestId = sent?.id as string;
+    const question = (
+      JSON.parse(sent?.init?.body ?? "{}") as { messages: UIMessage[] }
+    ).messages.at(-1) as UIMessage;
+    for (const [seq, chunk] of [
+      { messageId: "reply-1", type: "start" },
+      { type: "start-step" },
+      { id: "t0", type: "text-start" },
+      delta("w1 "),
+      delta("w2 ")
+    ].entries()) {
+      dispatch(h.target, frame(requestId, chunk, { seq }));
+    }
+    await vi.waitFor(() =>
+      expect(h.read("bubbles")).toBe(JSON.stringify(["w1 w2 "]))
+    );
+    h.target.dispatchEvent(new Event("close"));
+    await sleep(20);
+    h.target.dispatchEvent(new Event("open"));
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_REQUEST)).toBe(2)
+    );
+    const probeId = h.sentMessages
+      .map((m) => JSON.parse(m) as { type?: string; probeId?: string })
+      .filter((m) => m.type === RESUME_REQUEST)
+      .at(-1)?.probeId;
+    const reply = (
+      text: string,
+      more: Array<Record<string, unknown>> = []
+    ) => ({
+      id: "reply-1",
+      role: "assistant",
+      parts: [{ type: "step-start" }, { type: "text", text }, ...more]
+    });
+    const step = async () => {
+      if (!how.burst) await sleep(0);
+    };
+    dispatch(h.target, { id: requestId, type: RESUMING, probeId });
+    await sleep(0);
+    dispatch(h.target, {
+      type: CHAT_MESSAGES,
+      messages: [question, reply("w1 w2 ")]
+    });
+    await sleep(0);
+    const held = how.updatedText ?? "w1 w2 ";
+    if (how.updatedText !== undefined) {
+      dispatch(h.target, {
+        type: "cf_agent_message_updated",
+        message: reply(how.updatedText)
+      });
+      await sleep(0);
+    }
+    const continued = { continuation: true, messageId: "reply-1" };
+    for (const [index, chunk] of [
+      { type: "start" },
+      { type: "start-step" },
+      { id: "t0", type: "text-start" },
+      ...(how.sameWords ? [delta("w1 "), delta("w2 ")] : []),
+      delta("w3 ")
+    ].entries()) {
+      dispatch(
+        h.target,
+        frame(requestId, chunk, { replay: true, seq: 26 + index, ...continued })
+      );
+      await step();
+    }
+    dispatch(h.target, {
+      body: "",
+      done: false,
+      id: requestId,
+      replay: true,
+      replayComplete: true,
+      continuation: true,
+      type: CHAT_RESPONSE
+    });
+    await sleep(10);
+    for (const [index, chunk] of [
+      delta("w4 "),
+      { id: "t0", type: "text-end" },
+      { type: "finish-step" },
+      { finishReason: "stop", type: "finish" }
+    ].entries()) {
+      dispatch(
+        h.target,
+        frame(requestId, chunk, { seq: 30 + index, ...continued })
+      );
+      await sleep(5);
+    }
+    const end = () =>
+      dispatch(h.target, {
+        body: "",
+        done: true,
+        id: requestId,
+        outcome: "completed",
+        type: CHAT_RESPONSE
+      });
+    const list = () =>
+      dispatch(h.target, {
+        type: CHAT_MESSAGES,
+        messages: [
+          question,
+          reply(held, [
+            { type: "step-start" },
+            { type: "text", text: `${how.sameWords ? "w1 w2 " : ""}w3 w4 ` }
+          ])
+        ]
+      });
+    if (how.listBeforeEnd) {
+      list();
+      await sleep(5);
+      end();
+    } else {
+      end();
+      await sleep(5);
+      list();
+    }
+    await vi.waitFor(() => expect(h.read("status")).toBe("ready"));
+    await sleep(60);
+    return { h, held };
+  }
+
+  /** What every render after the held reply was shown must satisfy. */
+  function expectKept(h: Awaited<ReturnType<typeof mount>>, held: string) {
+    expect(Math.max(...h.renders.map((bubbles) => bubbles.length))).toBe(1);
+    const after = h.renders.slice(
+      h.renders.findIndex((bubbles) => bubbles[0] === held)
+    );
+    expect(after.length).toBeGreaterThan(0);
+    // The held part first, once, in every render; then the continuation.
+    expect(
+      after.filter(
+        (bubbles) =>
+          !bubbles[0]?.startsWith(held) || bubbles[0].indexOf(held, 1) !== -1
+      )
+    ).toEqual([]);
+    expect(h.read("bubbles")).toBe(JSON.stringify([`${held}w3 w4 `]));
+  }
+
+  it("when the replay's first chunks and its text arrive in one burst", async () => {
+    const { h, held } = await recover("kept-burst", { burst: true });
+    expectKept(h, held);
+  });
+
+  it("when the completed messages arrive before the request's end frame", async () => {
+    const { h, held } = await recover("kept-list-first", {
+      listBeforeEnd: true
+    });
+    expectKept(h, held);
+  });
+
+  it("when the recovered attempt begins with the very words the tab holds", async () => {
+    const { h } = await recover("kept-same-words", { sameWords: true });
+    expect(Math.max(...h.renders.map((bubbles) => bubbles.length))).toBe(1);
+    // From the held reply on, the text never gets shorter: for one chunk
+    // the continuation's own text equals the held text.
+    const lengths = h.renders
+      .slice(h.renders.findIndex((bubbles) => bubbles[0] === "w1 w2 "))
+      .map((bubbles) => bubbles[0]?.length ?? 0);
+    expect(
+      lengths.filter((length, i) => i > 0 && length < lengths[i - 1])
+    ).toEqual([]);
+    expect(h.read("bubbles")).toBe(JSON.stringify(["w1 w2 w1 w2 w3 w4 "]));
+  });
+
+  it("and lets it go after the end: an edit of the reply, then a reply started anew under its id, show no old part", async () => {
+    const { h } = await recover("kept-then-edited", {});
+    const from = h.renders.length;
+    // The app replaces the reply's parts.
+    h.click("edit");
+    await vi.waitFor(() =>
+      expect(h.read("bubbles")).toBe(JSON.stringify(["edited "]))
+    );
+    // A reply started anew under the same id (a regenerate), watched here.
+    for (const [seq, chunk] of [
+      { messageId: "reply-1", type: "start" },
+      { type: "start-step" },
+      { id: "t0", type: "text-start" },
+      delta("again ")
+    ].entries()) {
+      dispatch(h.target, frame("req-regenerate", chunk, { seq }));
+      await sleep(5);
+    }
+    await sleep(40);
+    // Nothing held is in front of either.
+    expect(
+      h.renders
+        .slice(from)
+        .filter((bubbles) => bubbles[0]?.includes("w1 w2 edited"))
+    ).toEqual([]);
+    expect(
+      h.renders
+        .slice(from)
+        .filter((bubbles) => /w1 w2 .*again/.test(bubbles[0] ?? ""))
+    ).toEqual([]);
+  });
+
+  it("as a single-message update left it, when no full list follows the update", async () => {
+    const { h, held } = await recover("kept-updated", {
+      updatedText: "w1 w2 w2b "
+    });
+    expectKept(h, held);
   });
 });
 
