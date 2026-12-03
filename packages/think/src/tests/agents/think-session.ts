@@ -11706,6 +11706,78 @@ export class ThinkToolsTestAgent extends Think {
   }
 
   /**
+   * In sub-agent `child`: what think@0.24.0 stored for actions there (a
+   * parked approval, a settled keyed action), with the release's key.
+   */
+  async seedChildReleasedActionsForTest(child: string): Promise<void> {
+    const agent = await this.subAgent(ThinkToolsTestAgent, child);
+    await agent.insertLegacyActionPendingRowForTest({
+      executionId: "actpause_child",
+      message: "old"
+    });
+    await agent.insertLegacyKeyedActionRowForTest("recorded", { n: 1 });
+    await agent.markReleaseRanForTest();
+  }
+
+  /** A settled keyed action as think@0.24.0 recorded it. */
+  async insertLegacyKeyedActionRowForTest(
+    key: string,
+    input: { n: number }
+  ): Promise<void> {
+    this.sql`
+      CREATE TABLE IF NOT EXISTS cf_think_action_ledger (
+        key TEXT PRIMARY KEY,
+        action_name TEXT NOT NULL,
+        request_id TEXT,
+        tool_call_id TEXT,
+        input_hash TEXT NOT NULL,
+        status TEXT NOT NULL,
+        result_json TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `;
+    this.sql`
+      INSERT INTO cf_think_action_ledger (
+        key, action_name, request_id, tool_call_id, input_hash, status,
+        result_json, created_at, updated_at
+      ) VALUES (
+        ${key}, ${"keyed"}, ${null}, ${null}, ${stableHash(input)},
+        ${"settled"},
+        ${JSON.stringify({ valuePresent: true, value: "ran on 0.24.0" })},
+        ${Date.now()}, ${Date.now()}
+      )
+    `;
+  }
+
+  /** What sub-agent `child` has of the actions 0.24.0 stored there. */
+  async childReleasedActionsForTest(child: string): Promise<{
+    pending: string[];
+    keyed: string;
+    ran: number;
+  }> {
+    const agent = await this.subAgent(ThinkToolsTestAgent, child);
+    await agent.useDurablePauseActionForTest();
+    return {
+      pending: (await agent.pendingApprovals()).map(
+        (entry) => entry.executionId
+      ),
+      keyed: await agent.runKeyedEffectForTest("recorded", { n: 1 }),
+      ran: await agent.getDurablePauseExecCount()
+    };
+  }
+
+  /** Approve `executionId` in sub-agent `child`. */
+  async approveInChildForTest(
+    child: string,
+    executionId: string
+  ): Promise<unknown> {
+    const agent = await this.subAgent(ThinkToolsTestAgent, child);
+    await agent.useDurablePauseActionForTest();
+    return agent.approveExecutionForTest(executionId);
+  }
+
+  /**
    * Leave the release's schema key, as it does at each of its starts: the
    * next start of this version runs the one migration over what the
    * fixtures seeded.
