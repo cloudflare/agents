@@ -397,9 +397,16 @@ describe("Sessions carries released overlays forward", () => {
             shape(sqlOf(born))
           )
         );
+        // Sessions then starts on the release's schema version, as it does
+        // in an Agent after the migration: its own pass finds the overlay
+        // the step could not continue and counts it, once.
+        await instance.kvPut("cf_agents:sessions_schema_version", 1);
         expect(
           (await instance.sessions.session().getHistory()).map((m) => m.id)
         ).toEqual([...range(1, 3), "compaction_r1", ...range(21, 30)]);
+        expect(instance.eventsOfType("session:overlays:unresolved")).toEqual([
+          { type: "session:overlays:unresolved", payload: { count: 1 } }
+        ]);
       }
     );
   });

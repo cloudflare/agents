@@ -2543,9 +2543,10 @@ export class Think<
     readonly sql: SqlStorage;
     readonly kv: SyncKvStorage;
   }) => void)[] {
-    // A sub-agent runs no step in its constructor: the migration's runner
-    // gives it the step later in its start, once that path is in. Until
-    // then its streams are moved over as a carried turn asks for them.
+    // A sub-agent runs no step in its constructor (a write there at the
+    // first start after an upgrade resets a nested sub-agent). Its streams
+    // stay in the release's tables and are moved over one at a time, when
+    // a carried turn asks for one.
     if (storedAsFacet(this.ctx.storage.kv)) {
       return super._releaseMigrationSteps();
     }
