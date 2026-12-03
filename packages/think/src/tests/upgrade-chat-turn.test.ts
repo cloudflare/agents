@@ -178,6 +178,154 @@ describe.each(places)(
   }
 );
 
+describe.each(places)(
+  "Think upgraded over a reply a release was streaming with submissions queued behind it (U29-1), $where",
+  ({ open }) => {
+    it.each([
+      ["task", false],
+      ["fiber", false],
+      // The first submission claimed by the release, still waiting its turn.
+      ["task", true],
+      // The turn still in the release's own fiber table (0.24.0 in a
+      // sub-agent), which this version carries after its start.
+      ["release-fiber", false]
+    ] as const)(
+      "continues the cut reply first, then runs the submissions in their order (kept as a %s run; first one claimed: %s)",
+      async (as, claimed) => {
+        const { agent } = await open(`cut-first-${crypto.randomUUID()}`);
+        const reach = async () =>
+          (await agent()) as unknown as Upgraded & {
+            leaveReleasedStreamingTurnWithQueuedSubmissionsForTest(
+              as: "task" | "fiber" | "release-fiber",
+              streamed: string,
+              firstClaimed: boolean
+            ): Promise<void>;
+          };
+        const streamed = `the release said ${crypto.randomUUID()}; `;
+        await (
+          await reach()
+        )
+          .leaveReleasedStreamingTurnWithQueuedSubmissionsForTest(
+            as,
+            streamed,
+            claimed
+          )
+          .catch(() => {});
+
+        await vi.waitFor(
+          async () => {
+            expect(await (await reach()).transcriptForTest()).toEqual([
+              "user: asked before the upgrade",
+              `assistant: ${streamed}answered after the upgrade`,
+              "user: submitted 1",
+              "assistant: answered after the upgrade",
+              "user: submitted 2",
+              "assistant: answered after the upgrade"
+            ]);
+          },
+          { timeout: 10_000, interval: 100 }
+        );
+        // The cut request's hook is the first, for the reply it continued.
+        expect((await (await reach()).responsesForTest())[0]).toMatchObject({
+          requestId: "req-open",
+          messageId: "a-partial",
+          continuation: true
+        });
+      },
+      25_000
+    );
+  }
+);
+
+describe.each(places)(
+  "Think upgraded over a reply a release had finished, its hook owed, with submissions queued behind it, $where",
+  ({ open }) => {
+    it.each([
+      ["task", false],
+      ["fiber", false],
+      ["release-fiber", false],
+      // The submissions are only history: the lane is idle after the start.
+      ["task", true],
+      ["fiber", true],
+      ["release-fiber", true]
+    ] as const)(
+      "does not reopen the finished reply: its hook runs once and only the submissions call the model (kept as a %s run; submissions already settled: %s)",
+      async (as, settled) => {
+        const { agent } = await open(`finished-first-${crypto.randomUUID()}`);
+        const reach = async () =>
+          (await agent()) as unknown as Upgraded & {
+            leaveReleasedStreamingTurnWithQueuedSubmissionsForTest(
+              as: "task" | "fiber" | "release-fiber",
+              streamed: string,
+              firstClaimed: boolean,
+              finished: boolean,
+              settled: boolean
+            ): Promise<void>;
+            promptsForTest(): Promise<string[][]>;
+            askAndWaitForTest(text: string): Promise<string>;
+          };
+        await (
+          await reach()
+        )
+          .leaveReleasedStreamingTurnWithQueuedSubmissionsForTest(
+            as,
+            "",
+            false,
+            true,
+            settled
+          )
+          .catch(() => {});
+
+        const expected = settled
+          ? [
+              "user: asked before the upgrade",
+              "assistant: answered before the upgrade"
+            ]
+          : [
+              "user: asked before the upgrade",
+              "assistant: answered before the upgrade",
+              "user: submitted 1",
+              "assistant: answered after the upgrade",
+              "user: submitted 2",
+              "assistant: answered after the upgrade"
+            ];
+        // The barrier: the owed hook has run, and the queue with it.
+        await vi.waitFor(
+          async () => {
+            expect(
+              (await (await reach()).responsesForTest()).length
+            ).toBeGreaterThan(settled ? 0 : 2);
+            expect(await (await reach()).transcriptForTest()).toEqual(expected);
+          },
+          { timeout: 10_000, interval: 100 }
+        );
+        // A second restart, then a turn sent after it: by its end anything
+        // a start had to take up (the release's fiber) was taken up.
+        await (await reach()).resetIsolateForTest().catch(() => {});
+        expect(await (await reach()).askAndWaitForTest("and after")).toBe(
+          "completed"
+        );
+        // The finished reply stands, and the model was called only for the
+        // submissions and the turn just sent.
+        expect(
+          (await (await reach()).transcriptForTest()).slice(0, expected.length)
+        ).toEqual(expected);
+        expect(await (await reach()).promptsForTest()).toHaveLength(
+          settled ? 1 : 3
+        );
+        expect(
+          (await (await reach()).responsesForTest()).filter(
+            (seen) => (seen as { requestId?: string }).requestId === "req-open"
+          )
+        ).toEqual([
+          expect.objectContaining({ messageId: "a-done", recovered: true })
+        ]);
+      },
+      30_000
+    );
+  }
+);
+
 describe("Think upgraded over a chat turn a release left running with questions queued behind it (F33)", () => {
   it("answers the latest question: the release's queue was in memory and is gone", async () => {
     const name = `chat-turn-queue-${crypto.randomUUID()}`;

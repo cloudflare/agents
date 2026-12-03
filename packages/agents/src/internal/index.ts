@@ -128,5 +128,6 @@ export { REPLAY_PAGE_BYTES, utf8Length } from "./platform-limits";
 export {
   FIBER_TASK,
   legacyFiberOpen,
-  legacyFiberSnapshot
+  legacyFiberSnapshot,
+  legacyOpenFibers
 } from "../fiber-runs";

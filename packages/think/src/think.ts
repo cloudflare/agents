@@ -236,6 +236,7 @@ import {
   SUPERSEDED_BY,
   TURN_NOT_CONTINUED,
   legacyFiberSnapshot,
+  legacyOpenFibers,
   mcpConnectionsExtension,
   mcpExtension,
   registerDeliverySink,
@@ -758,6 +759,8 @@ const RELEASED_CHAT_TURN_DEFINITION = "__cf_internal_chat_turn";
  * fiber's recovery has seen it.
  */
 const RELEASED_FIBER_SUBMISSION_PREFIX = "cf_think_released_fiber_turn:";
+/** The note's value for a turn that was found finished: no operation. */
+const RELEASED_FIBER_TURN_FINISHED = "\u0000finished";
 /** Where a release kept a response hook its turn still owed. */
 const RELEASED_OWED_RESPONSE_HOOK_PREFIX = "cf_think_pending_response_hook:";
 
@@ -2310,18 +2313,35 @@ export class Think<
         "The request context an earlier version stored was not carried " +
           "forward on this wake; the next successful wake will carry it."
       );
+      // A reply the release was in the middle of comes first: it holds
+      // the lane, and the submissions queued behind it follow it, as they
+      // did on the release. A running submission's own turn is carried
+      // with its submission.
+      let withSubmissions = false;
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        async () => {
+          withSubmissions = await this.#carryReleasedChatTurns("unowned");
+          await this.#carryReleasedFiberTurnsAhead();
+        },
+        "Chat turns an earlier version was running were not carried " +
+          "forward on this wake; the next successful wake will carry them."
+      );
       await this.#bestEffortStartStep(
         "durable-work-recovery",
         () => this.#carryReleasedSubmissions(),
         "Submissions an earlier version stored were not carried forward on " +
           "this wake; the next successful wake will carry them."
       );
-      await this.#bestEffortStartStep(
-        "durable-work-recovery",
-        () => this.#carryReleasedChatTurns(),
-        "Chat turns an earlier version was running were not carried " +
-          "forward on this wake; the next successful wake will carry them."
-      );
+      if (withSubmissions) {
+        // A turn whose submission was not moved is carried on its own.
+        await this.#bestEffortStartStep(
+          "durable-work-recovery",
+          () => this.#carryReleasedChatTurns("all"),
+          "Chat turns an earlier version was running were not carried " +
+            "forward on this wake; the next successful wake will carry them."
+        );
+      }
       await this.#bestEffortStartStep(
         "durable-work-recovery",
         () => this.#fireReleasedOwedHooks(),
@@ -2378,9 +2398,25 @@ export class Think<
    * asked, with the stash, and the question is answered. The release's run
    * and stash go.
    */
-  async #carryReleasedChatTurns(): Promise<void> {
-    for (const run of this.#releasedChatTurns()) {
+  /**
+   * @param which - "unowned": every turn but a running submission's (that
+   * one is carried with its submission). "all": what is left.
+   * @returns Whether a turn was left for its submission.
+   */
+  async #carryReleasedChatTurns(which: "unowned" | "all"): Promise<boolean> {
+    const runs = this.#releasedChatTurns();
+    if (runs.length === 0) return false;
+    const owned =
+      which === "unowned"
+        ? (this.#releasedRunningSubmissionRequests() ?? new Set<string>())
+        : new Set<string>();
+    let left = false;
+    for (const run of runs) {
       const requestId = this.#releasedRequestOf(run);
+      if (requestId !== undefined && owned.has(requestId)) {
+        left = true;
+        continue;
+      }
       if (requestId !== undefined) {
         await this.#importReleasedTurn(requestId, {
           persisted: await this.ctx.storage.get(
@@ -2392,6 +2428,60 @@ export class Think<
         });
       }
       await this.#dropReleasedChatTurn(run);
+    }
+    return left;
+  }
+
+  /**
+   * A turn the release kept as a fiber (a sub-agent's shape) is taken up
+   * when its fiber is recovered, after this start. With submissions queued
+   * behind it that is too late: they would run first. So it is carried
+   * here, ahead of them, and its fiber finds it carried. A running
+   * submission's own turn goes with its submission.
+   */
+  async #carryReleasedFiberTurnsAhead(): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    if (
+      !tableExists(sql, "cf_think_submissions") ||
+      sql.exec("SELECT 1 FROM cf_think_submissions LIMIT 1").toArray()
+        .length === 0
+    ) {
+      return;
+    }
+    const owned = this.#releasedRunningSubmissionRequests() ?? new Set();
+    const prefix = `${RELEASED_CHAT_TURN_DEFINITION}:`;
+    // Still in the release's own fiber table (this start's carry of that
+    // table comes later), or already carried as a fiber run.
+    const fibers = new Map<string, { persisted: unknown; createdAt: number }>();
+    for (const fiber of legacyOpenFibers(this.ctx.storage, prefix)) {
+      fibers.set(fiber.name, {
+        persisted: fiber.snapshot,
+        createdAt: fiber.createdAt
+      });
+    }
+    for (const record of this.tasks.peekList({
+      definition: FIBER_TASK,
+      status: ["pending", "running"]
+    })) {
+      const name = this.tasks.inputOf<{ name?: unknown }>(record.runId)?.name;
+      if (typeof name !== "string" || !name.startsWith(prefix)) continue;
+      fibers.set(name, {
+        persisted: this.tasks.checkpointOf(record.runId, "snapshot"),
+        createdAt: record.createdAt
+      });
+    }
+    for (const [name, fiber] of fibers) {
+      const requestId = name.slice(prefix.length);
+      if (owned.has(requestId)) continue;
+      const operationId = await this.#importReleasedTurn(requestId, fiber);
+      // Its fiber is told, durably, what became of the turn: the operation
+      // it went on as, or that it was already finished (its reply stored,
+      // only its response hook owed). Either way the fiber, recovered
+      // later, has nothing more to do.
+      this.ctx.storage.kv.put(
+        RELEASED_FIBER_SUBMISSION_PREFIX + requestId,
+        operationId ?? RELEASED_FIBER_TURN_FINISHED
+      );
     }
   }
 
@@ -2417,8 +2507,12 @@ export class Think<
     // The note is written before the submission's operation: when that
     // import failed there is no operation, and the turn is carried here.
     if (
-      submissionId === undefined ||
-      !(await this.harness.inspection(this.harness.session().id, submissionId))
+      submissionId !== RELEASED_FIBER_TURN_FINISHED &&
+      (submissionId === undefined ||
+        !(await this.harness.inspection(
+          this.harness.session().id,
+          submissionId
+        )))
     ) {
       await this.#importReleasedTurn(requestId, {
         persisted: ctx.snapshot,
@@ -2444,8 +2538,10 @@ export class Think<
       /** Drops the release's run of a turn that turns out to be finished. */
       finished?: () => Promise<void>;
     }
-  ): Promise<void> {
-    if (await this.#settleReleasedTurn(requestId, turn.finished)) return;
+  ): Promise<string | undefined> {
+    if (await this.#settleReleasedTurn(requestId, turn.finished)) {
+      return undefined;
+    }
     const session = this.harness.session().id;
     // The turn of an agent-tool run the release left open carries on as
     // that run's turn, so its parent still gets its result.
@@ -2481,6 +2577,7 @@ export class Think<
         : {}
     });
     if (toolRun) this.#turns.set(operationId, { trigger: "agent-tool" });
+    return operationId;
   }
 
   /**
@@ -3002,6 +3099,24 @@ export class Think<
       submissionId
     );
     await this.dequeue(`submission:${submissionId}`);
+  }
+
+  /**
+   * The requests of the submissions a release left running: their ids
+   * alone, not the rows' messages. None when no table.
+   */
+  #releasedRunningSubmissionRequests(): Set<string> | undefined {
+    const sql = this.ctx.storage.sql;
+    if (!tableExists(sql, "cf_think_submissions")) return undefined;
+    return new Set(
+      sql
+        .exec<{ request_id: string }>(
+          `SELECT request_id FROM cf_think_submissions
+           WHERE status = 'running' AND request_id IS NOT NULL`
+        )
+        .toArray()
+        .map((row) => row.request_id)
+    );
   }
 
   /** The submissions a release kept, oldest first; none when no table. */
