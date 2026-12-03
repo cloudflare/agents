@@ -1614,8 +1614,14 @@ describe("SubAgent", () => {
 
     expect(await agent.subAgentRunningFiberCount("recover-child")).toBe(0);
     expect(await agent.fiberWakeOwners()).toEqual([]);
-    // The old tables went with the migration, in the sub-agent too.
-    expect(await agent.subAgentLegacyFiberTables("recover-child")).toEqual({});
+    // A sub-agent empties the old tables and leaves them: one that
+    // dropped them had its first start after the upgrade reset on a
+    // deployment. Only a root drops them.
+    const left = await agent.subAgentLegacyFiberTables("recover-child");
+    expect(Object.keys(left)).toEqual(
+      expect.arrayContaining(["cf_agents_runs", "cf_agents_fibers"])
+    );
+    expect(Object.values(left).every((rows) => rows === 0)).toBe(true);
     expect(await agent.subAgentRecoveredFibers("recover-child")).toEqual([
       expect.objectContaining({
         id: "fiber-recover-1",

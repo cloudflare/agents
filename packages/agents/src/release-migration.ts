@@ -47,12 +47,15 @@ export function migrateReleaseStorage(
 
 /**
  * Whether a facet (a sub-agent) drops a table of the release in its
- * migration, as a root does. Measured on a deployment: 40 trees of three
- * sibling sub-agents each, dropping and rebuilding release tables inside
- * the migration's transaction at their first start, all started. A facet
- * reshapes only there, never at a later start.
+ * migration, as a root does. OFF: a sub-agent only empties it. Measured
+ * on a deployment: a nested sub-agent that dropped the release's fiber
+ * tables at its first start after the upgrade, inside the migration's
+ * transaction or after it, had that start answered 'Internal error in
+ * Durable Object storage caused object to be reset' (10 of 10 trees with
+ * fibers at the root and in the sub-agent and the root aborted before the
+ * upgrade); with the tables left in place, emptied, it never was.
  */
-const FACET_DROPS_RELEASE_TABLES = true;
+const FACET_DROPS_RELEASE_TABLES = false;
 
 /**
  * Remove a table of the release once a step has moved its rows: dropped,
