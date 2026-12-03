@@ -124,17 +124,33 @@ const RELEASED_APPROVALS = "cf_think_action_pending_approvals";
  * with 0.24.0's own statement, so that after a rollback 0.24.0 neither
  * offers an approval that was decided nor runs a keyed action that ran.
  *
- * Each call is one statement by the row's key, so an item this version
- * created, which has no row there, changes nothing. Whether the tables
- * exist is read once, at the first call.
+ * Each call is one statement by the row's key. An approval this version
+ * parked has no row there, so deciding it changes nothing; a keyed action
+ * it ran is written there too, so 0.24.0 knows the key. An object that
+ * 0.24.0 never ran has no such tables, and nothing is written. Whether
+ * the tables exist is read once, at the first call.
  */
 export type ReleasedActionRows = {
   /** A parked approval was decided, or expired. */
   approvalDecided(executionId: string): void;
-  /** A keyed action ran and its value is recorded. */
-  effectSettled(key: string, result: unknown): void;
+  /**
+   * A keyed action ran and its value is recorded. Written for every keyed
+   * action on an object that has 0.24.0's ledger, also one 0.24.0 never
+   * saw: after a rollback 0.24.0 replays it and does not run it again.
+   */
+  effectSettled(
+    key: string,
+    result: unknown,
+    effect: { name: string; inputHash: string }
+  ): void;
   /** A keyed action's claim is gone: a later call runs it. */
   effectFreed(key: string): void;
+  /**
+   * Recorded actions older than the retention were deleted: 0.24.0's rows
+   * of that age go too, as its own sweep deletes them, so the table does
+   * not grow on an object that is never rolled back.
+   */
+  effectsSwept(settledBefore: number, limit: number): void;
 };
 
 export function releasedActionRows(
@@ -154,25 +170,47 @@ export function releasedActionRows(
         executionId
       );
     },
-    effectSettled(key, result) {
+    effectSettled(key, result, effect) {
       if (!has().ledger) return;
       // As 0.24.0 encodes a recorded value: a void result is not a null.
       const recorded =
         typeof result === "object" && result !== null && "value" in result
           ? { valuePresent: true, value: result.value }
           : { valuePresent: false };
+      const now = Date.now();
+      // 0.24.0's own row: its insert, or its settle when it has the key.
       storage.sql.exec(
-        `UPDATE ${RELEASED_LEDGER}
-         SET status = 'settled', result_json = ?, updated_at = ?
-         WHERE key = ?`,
+        `INSERT INTO ${RELEASED_LEDGER} (
+           key, action_name, request_id, tool_call_id, input_hash, status,
+           result_json, created_at, updated_at
+         ) VALUES (?, ?, NULL, NULL, ?, 'settled', ?, ?, ?)
+         ON CONFLICT (key) DO UPDATE SET
+           status = 'settled',
+           result_json = excluded.result_json,
+           updated_at = excluded.updated_at`,
+        key,
+        effect.name,
+        effect.inputHash,
         JSON.stringify(recorded),
-        Date.now(),
-        key
+        now,
+        now
       );
     },
     effectFreed(key) {
       if (!has().ledger) return;
       storage.sql.exec(`DELETE FROM ${RELEASED_LEDGER} WHERE key = ?`, key);
+    },
+    effectsSwept(settledBefore, limit) {
+      if (!has().ledger || limit <= 0) return;
+      storage.sql.exec(
+        `DELETE FROM ${RELEASED_LEDGER} WHERE key IN (
+           SELECT key FROM ${RELEASED_LEDGER}
+           WHERE status = 'settled' AND updated_at < ?
+           ORDER BY updated_at ASC LIMIT ?
+         )`,
+        settledBefore,
+        limit
+      );
     }
   };
 }
@@ -313,7 +351,10 @@ export async function runEffectOnce(
       const record = tasks.peek(runId);
       const kept = state.unrecorded.get(runId);
       if (record?.status === "completed") {
-        state.released?.effectSettled(options.key, record.result);
+        state.released?.effectSettled(options.key, record.result, {
+          name: options.name,
+          inputHash
+        });
         return reclaimedAge === undefined
           ? { status: "ran", value: recordedValue(record.result) }
           : {
@@ -364,6 +405,11 @@ export async function sweepEffects(
           settledBefore: new Date(options.settledBefore),
           limit: options.limit
         });
+  // Only when something was deleted here: a start that sweeps nothing
+  // makes no statement for 0.24.0's table.
+  if (settled > 0 && options.settledBefore !== null) {
+    released?.effectsSwept(options.settledBefore, options.limit);
+  }
   let pending = 0;
   if (options.pendingBefore !== null && options.limit > settled) {
     for (const record of tasks.peekList({
