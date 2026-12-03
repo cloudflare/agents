@@ -1614,12 +1614,14 @@ describe("SubAgent", () => {
 
     expect(await agent.subAgentRunningFiberCount("recover-child")).toBe(0);
     expect(await agent.fiberWakeOwners()).toEqual([]);
-    // A facet empties the old tables instead of dropping them: a facet's
-    // drop reset its tree's storage on a deployment (RUNTIME-FACTS).
-    expect(await agent.subAgentLegacyFiberTables("recover-child")).toEqual({
-      cf_agents_runs: 0,
-      cf_agents_fibers: 0
-    });
+    // A sub-agent empties the old tables and leaves them: one that
+    // dropped them had its first start after the upgrade reset on a
+    // deployment. Only a root drops them.
+    const left = await agent.subAgentLegacyFiberTables("recover-child");
+    expect(Object.keys(left)).toEqual(
+      expect.arrayContaining(["cf_agents_runs", "cf_agents_fibers"])
+    );
+    expect(Object.values(left).every((rows) => rows === 0)).toBe(true);
     expect(await agent.subAgentRecoveredFibers("recover-child")).toEqual([
       expect.objectContaining({
         id: "fiber-recover-1",
@@ -1836,8 +1838,8 @@ describe("SubAgent", () => {
     );
     await agent.restartFibers();
 
-    // The table stays, for a rollback: the release makes it only once.
-    expect(await agent.legacyFacetRunIndexExists()).toBe(true);
+    // The index is the root's own table: it goes once its wakes are armed.
+    expect(await agent.legacyFacetRunIndexExists()).toBe(false);
 
     // The index became a wake for the sub-agent's path, due now: the
     // sub-agent starts and recovers the fiber, and then the wake goes.

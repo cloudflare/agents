@@ -1,6 +1,6 @@
 import { Agent, getCurrentAgent } from "../../index.ts";
 import type { Tasks } from "../../tasks/tasks";
-import { importLegacyFibers } from "../../fiber-runs";
+import { migrateReleasedFibers } from "../../fiber-runs";
 import {
   createLegacyFiberTables,
   OPEN_FIBER_RUNS_SQL,
@@ -18,7 +18,52 @@ import type {
 /** How many more times the probe migration's second step throws. */
 let migrationThrowsLeft = 0;
 
+import {
+  alarmIsDue,
+  armReleaseAlarm,
+  seedReleaseStorage,
+  storageShape,
+  type ReleaseDump,
+  type StorageShape
+} from "../helpers/release-storage";
+import releasedFibers from "../helpers/release-dumps/plain-fibers.json";
+
 export class TestRunFiberAgent extends Agent {
+  /**
+   * Replaces this object's storage with what an agents@0.34 Agent left
+   * that had fibers running and settled (a dump the release wrote).
+   * Returns what the storage is made of then.
+   */
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
+    await seedReleaseStorage(this.ctx, releasedFibers as ReleaseDump);
+    // Written before the isolate ends, as a deploy finds it.
+    await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
+    // The release's alarm, set in the call that ends the isolate: it
+    // fires in the version that starts next, not in this one.
+    await armReleaseAlarm(this.ctx, releasedFibers as ReleaseDump);
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /**
+   * Whether work is waiting or under way: an alarm whose time has come,
+   * or a fiber run that is pending or running.
+   */
+  async workIsWaitingForTest(): Promise<boolean> {
+    if (await alarmIsDue(this.ctx)) return true;
+    const open = await this.listFibers({ status: ["pending", "running"] });
+    return open.length > 0;
+  }
+
+  /** What this object's storage is made of. */
+  async storageShapeForTest(): Promise<StorageShape> {
+    return storageShape(this.ctx);
+  }
+
   static options = { keepAliveIntervalMs: 2_000 };
   // Stands in for a chat host's turn-fiber name, whose recovery owns its
   // own budget.
@@ -320,12 +365,7 @@ export class TestRunFiberAgent extends Agent {
   /** Start a managed fiber under the id of a plain fiber's run; returns the error. */
   async startManagedWithRunCollision(fiberId: string): Promise<string> {
     await this.insertInterruptedFiber(fiberId, "preexisting-run");
-    await importLegacyFibers(
-      this.tasks,
-      this.ctx.storage,
-      false,
-      async () => {}
-    );
+    migrateReleasedFibers(this.ctx.storage);
     return this.startFiber(
       "managed-setup-failure",
       async () => {
@@ -850,6 +890,20 @@ export class TestRunFiberAgent extends Agent {
     `;
   }
 
+  /**
+   * What a start does first on an object the release left, for a test
+   * that seeds the release's rows on a live object: the migration's fiber
+   * step, then Tasks' own start, which arms the wakes of the runs it made.
+   * An object with no release key does neither, as at a real start.
+   */
+  private async _startAsUpgradedForTest(): Promise<void> {
+    if (this.ctx.storage.kv.get("cf_agents:schema_version") === undefined) {
+      return;
+    }
+    migrateReleasedFibers(this.ctx.storage);
+    await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
+  }
+
   private _legacyFiberTables(): void {
     createLegacyFiberTables(this.ctx.storage.sql);
     storeAgentAsReleased(this.ctx.storage);
@@ -1084,6 +1138,7 @@ export class TestRunFiberAgent extends Agent {
   }
 
   async triggerRecoveryCheck(): Promise<void> {
+    await this._startAsUpgradedForTest();
     await (
       this as unknown as { _recoverFibers(): Promise<void> }
     )._recoverFibers();
@@ -1116,6 +1171,7 @@ export class TestRunFiberAgent extends Agent {
       WHERE definition IN ('__cf_fiber', '__cf_managed_fiber')
         AND status = 'pending' AND next_at IS NOT NULL
     `;
+    await this._startAsUpgradedForTest();
     await (
       this as unknown as { _recoverFibers(): Promise<void> }
     )._recoverFibers();

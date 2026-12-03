@@ -187,7 +187,8 @@ import {
   createFiberTaskDefinition,
   deleteFibers,
   fiberByKey,
-  importLegacyFibers,
+  carryReleasedFacetWakes,
+  migrateReleasedFibers,
   inspectFiber,
   listFibers,
   resolveFiber,
@@ -929,7 +930,7 @@ export class Agent<
    * one that reshapes Tasks' table first, then those that make runs.
    */
   private _ownReleaseMigrationSteps(): readonly ReleaseMigrationStep[] {
-    return [];
+    return [migrateReleasedFibers];
   }
 
   /**
@@ -2438,13 +2439,10 @@ export class Agent<
   private async _recoverFibers(): Promise<void> {
     // Recorded once as the host's next version, so a later start reads no
     // table list. Only a release from before the record has these tables.
+    // The release's fiber rows became runs in the migration's step; what
+    // is left for here is a root's wakes for its facets' fibers.
     const importFibers = () =>
-      importLegacyFibers(
-        this.tasks,
-        this.ctx.storage,
-        this._isFacet,
-        this.lifecycle
-      );
+      carryReleasedFacetWakes(this.ctx.storage, this.lifecycle);
     await this.lifecycle.hostSchema.migrate({
       version: FIBERS_IMPORTED_SCHEMA_VERSION,
       legacyKey: SCHEMA_VERSION_KEY,
