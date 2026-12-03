@@ -241,7 +241,8 @@ export interface AgentToolParentDeps {
     payload: Record<string, unknown>
   ): void;
   /** Send a frame to every client of the agent. */
-  broadcast(message: string): void;
+  /** `without`: connection ids the message is not sent to. */
+  broadcast(message: string, without?: string[]): void;
   readonly hooks: AgentToolParentHooks;
 }
 
@@ -2536,10 +2537,32 @@ export class AgentToolParent {
     const body = JSON.stringify(message);
     if (connection) {
       connection.send(body);
-    } else {
-      this.host.broadcast(body);
+      return;
     }
+    // A connection being replayed a run is not sent that run's live events
+    // until its replay is out: they would arrive ahead of the stored
+    // chunks before them, and a client applies chunks as they arrive. They
+    // are kept and sent after the replay (those it did not hold).
+    const withheld: string[] = [];
+    if ("runId" in event) {
+      for (const [id, runs] of this._replayingAgentToolRuns) {
+        const held = runs.get(event.runId);
+        if (!held) continue;
+        held.push(message);
+        withheld.push(id);
+      }
+    }
+    this.host.broadcast(body, withheld.length > 0 ? withheld : undefined);
   }
+
+  /**
+   * By connection id, the runs a connect replay has still to send, each
+   * with the live events forwarded for it meanwhile.
+   */
+  private readonly _replayingAgentToolRuns = new Map<
+    string,
+    Map<string, AgentToolEventMessage[]>
+  >();
 
   private _broadcastAgentToolChunks(
     parentToolCallId: string | undefined,
@@ -3533,7 +3556,33 @@ export class AgentToolParent {
   }
 
   async _replayAgentToolRuns(connection: Connection): Promise<void> {
-    for (const row of this._listAgentToolRuns()) {
+    const rows = this._listAgentToolRuns();
+    const held = new Map<string, AgentToolEventMessage[]>(
+      rows.map((row) => [row.run_id, []])
+    );
+    this._replayingAgentToolRuns.set(connection.id, held);
+    try {
+      for (const row of rows) {
+        await this._replayAgentToolRun(connection, row);
+        // What was forwarded for the run meanwhile and the replay did not
+        // hold: after it, in the order it was forwarded.
+        const later = held.get(row.run_id) ?? [];
+        held.delete(row.run_id);
+        for (const message of later) connection.send(JSON.stringify(message));
+      }
+    } finally {
+      if (this._replayingAgentToolRuns.get(connection.id) === held) {
+        this._replayingAgentToolRuns.delete(connection.id);
+      }
+    }
+  }
+
+  /** Replay one run to a connection; see {@link _replayAgentToolRuns}. */
+  private async _replayAgentToolRun(
+    connection: Connection,
+    row: AgentToolRunStorageRow
+  ): Promise<void> {
+    {
       const parentToolCallId = row.parent_tool_call_id ?? undefined;
       let sequence = 0;
       this._broadcastAgentToolEvent(

@@ -1110,7 +1110,7 @@ export class Agent<
       },
       schedules: this,
       emit: (type, payload) => this._emit(type, payload),
-      broadcast: (message) => this.broadcast(message),
+      broadcast: (message, without) => this.broadcast(message, without),
       hooks: {
         onAgentToolStart: (run) => this.onAgentToolStart(run),
         onAgentToolFinish: (run, result) => this.onAgentToolFinish(run, result),
