@@ -204,6 +204,13 @@ export async function runScenarios(
       await tabTurn(cls, room, "hi");
       return run(cls, room, "noop", undefined, false);
     });
+    // A second turn from a tab: the direct app's warm row's neighbour.
+    add("turn-short-tab-warm", cls, async (room) => {
+      await tabTurn(cls, room, "hi");
+      await run(cls, room, "noop");
+      await tabTurn(cls, room, "hi again");
+      return run(cls, room, "noop", undefined, false);
+    });
     add("turn-long-2000", cls, async (room) => {
       await run(cls, room, "noop");
       return run(cls, room, "long", 2000);
@@ -279,6 +286,14 @@ export async function runScenarios(
     add("turn-short", "direct", async (room) => {
       await run("direct", room, "noop");
       await tabTurn("direct", room, "hi");
+      return run("direct", room, "noop", undefined, false);
+    });
+    // A second turn: the first one also makes the capabilities' tables
+    // (they are created on first use), so this is the cost of a turn.
+    add("turn-short-warm", "direct", async (room) => {
+      await tabTurn("direct", room, "hi");
+      await run("direct", room, "noop");
+      await tabTurn("direct", room, "hi again");
       return run("direct", room, "noop", undefined, false);
     });
     add("resume", "direct", async (room) => {
