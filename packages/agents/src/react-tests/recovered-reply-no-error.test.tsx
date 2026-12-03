@@ -1158,3 +1158,87 @@ describe("a continuation of a stored message that is not a recovery", () => {
     ]);
   });
 });
+
+describe("a failed reply's error is its chat's", () => {
+  let warnSpy: ReturnType<typeof vi.spyOn>;
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    warnSpy.mockRestore();
+    errorSpy.mockRestore();
+    cleanup();
+  });
+
+  it("is not reported for another chat the same hook is pointed at next", async () => {
+    const a = createFakeAgent("kept-chat-a");
+    const b = createFakeAgent("kept-chat-b");
+    function TestComponent() {
+      const [which, setWhich] = useState<"a" | "b">("a");
+      const chat = useAgentChat({
+        agent: which === "a" ? a.agent : b.agent,
+        getInitialMessages: null,
+        messages: [] as UIMessage[]
+      });
+      return (
+        <div>
+          <div data-testid="status">{chat.status}</div>
+          <div data-testid="error">{chat.error?.message ?? ""}</div>
+          <button
+            type="button"
+            data-testid="send"
+            onClick={() => void chat.sendMessage({ text: "go" })}
+          >
+            send
+          </button>
+          <button
+            type="button"
+            data-testid="switch"
+            onClick={() => setWhich("b")}
+          >
+            switch
+          </button>
+        </div>
+      );
+    }
+    const { container } = await render(<TestComponent />);
+    const read = (id: string) =>
+      container.querySelector(`[data-testid="${id}"]`)?.textContent ?? null;
+    const click = (id: string) =>
+      (container.querySelector(`[data-testid="${id}"]`) as HTMLElement).click();
+
+    await vi.waitFor(() =>
+      expect(countType(a.sentMessages, RESUME_REQUEST)).toBe(1)
+    );
+    dispatch(a.target, { type: "cf_agent_stream_resume_none" });
+    await sleep(20);
+    click("send");
+    await vi.waitFor(() =>
+      expect(countType(a.sentMessages, "cf_agent_use_chat_request")).toBe(1)
+    );
+    const requestId = a.sentMessages
+      .map((m) => JSON.parse(m) as { type?: string; id?: string })
+      .find((m) => m.type === "cf_agent_use_chat_request")?.id as string;
+    // The reply fails in chat A.
+    dispatch(a.target, {
+      body: "the model failed",
+      done: true,
+      error: true,
+      id: requestId,
+      type: CHAT_RESPONSE
+    });
+    await vi.waitFor(() => expect(read("status")).toBe("error"));
+
+    // The hook is pointed at chat B, where nothing has failed.
+    click("switch");
+    await vi.waitFor(() =>
+      expect(countType(b.sentMessages, RESUME_REQUEST)).toBe(1)
+    );
+    dispatch(b.target, { type: "cf_agent_stream_resume_none" });
+    await sleep(60);
+    expect(read("status")).toBe("ready");
+    expect(read("error")).toBe("");
+  });
+});
