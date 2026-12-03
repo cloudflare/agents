@@ -174,6 +174,7 @@ import {
   type ToolCallPart,
   isSettled
 } from "./turn";
+import { cancelledAt } from "./cancelled-at";
 import type {
   ThinkTracing,
   ThinkTurnConfig,
@@ -825,13 +826,30 @@ function stoppedBy<Model>(given: Model, signal: AbortSignal): Model {
       const call = value as (options: Record<string, unknown>) => unknown;
       return (options: Record<string, unknown>) => {
         const given = options.abortSignal;
-        return call.call(target, {
+        const made = call.call(target, {
           ...options,
           abortSignal:
             given instanceof AbortSignal
               ? AbortSignal.any([given, signal])
               : signal
         });
+        // A stream the provider keeps open after the stop (one that takes
+        // no notice of its signal) is cancelled here: nobody reads it.
+        return property === "doStream"
+          ? Promise.resolve(made).then((result) =>
+              result !== null &&
+              typeof result === "object" &&
+              (result as { stream?: unknown }).stream instanceof ReadableStream
+                ? {
+                    ...result,
+                    stream: cancelledAt(
+                      (result as { stream: ReadableStream<unknown> }).stream,
+                      signal
+                    )
+                  }
+                : result
+            )
+          : made;
       };
     }
   });
