@@ -898,6 +898,8 @@ const CONTEXT_CHECKPOINT = "chat:context";
 
 /** The run's checkpoint key holding the id of the reply it stored. */
 const REPLY_CHECKPOINT = "chat:reply";
+/** The run's checkpoint key for the id its reply takes when it brings none. */
+const REPLY_ID_CHECKPOINT = "chat:reply-id";
 
 /** The model's own error, sent as an `error` chunk in the stream. */
 class InBandStreamError extends Error {}
@@ -3238,7 +3240,32 @@ export function chatTurnDefinition(
         step.do(name, () => fn() as Promise<TaskValue>) as Promise<T>,
       checkpoint: step.checkpoint
     };
-    const fallbackId = `${requestId}-reply`;
+    // The id of a reply that brings none of its own: the request's. A
+    // request id delivered again finds that id stored (its first delivery's
+    // reply): its reply is a new message with an id of its own, so it is
+    // added, to the transcript and to what the host keeps of it, and does
+    // not overwrite a message the turn's transcript has left behind. The
+    // id is chosen once for the delivery: the attempts that recover it
+    // extend the same message.
+    let fallbackId = step.checkpoint.get<string>(REPLY_ID_CHECKPOINT);
+    if (fallbackId === undefined) {
+      fallbackId = `${requestId}-reply`;
+      if (
+        // Asked only for a question sent again (it is stored already, so
+        // the request does not carry it to store): a new question's turn
+        // reads nothing here.
+        run.trigger === "submit-message" &&
+        run.questionId !== undefined &&
+        !(run.messages ?? []).some((m) => m.id === run.questionId) &&
+        // Nothing of this delivery has streamed under an id yet: also true
+        // for an attempt that takes over one that died before it chose.
+        !earlier &&
+        (await session.getMessage(fallbackId)) !== null
+      ) {
+        fallbackId = `${requestId}-reply-${crypto.randomUUID().slice(0, 8)}`;
+        step.checkpoint.set(REPLY_ID_CHECKPOINT, fallbackId);
+      }
+    }
     let writer: StreamWriter | undefined;
     let reply: UIMessage | undefined;
     let overflowTried = false;

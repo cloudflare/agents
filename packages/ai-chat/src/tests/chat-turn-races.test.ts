@@ -469,7 +469,58 @@ describe("chat turn races", () => {
       () => responses(seen, "req-again").filter((m) => m.done).length === 2
     );
     await agent.waitForIdleForTest();
-    expect(responses(seen, "req-again").filter((m) => m.done)).toHaveLength(2);
+    const all = responses(seen, "req-again");
+    const ended = all.filter((m) => m.done);
+    expect(ended).toHaveLength(2);
+    // Neither end is an error, and the second delivery streamed a reply of
+    // its own after the first end.
+    expect(ended.filter((m) => m.error)).toEqual([]);
+    expect(
+      all.slice(all.indexOf(ended[0]) + 1).some(
+        (m) =>
+          !m.done &&
+          typeof m.body === "string" &&
+          m.body.length > 0 &&
+          // Text of the reply, not only the chunks that frame it.
+          !/"type":"(start|finish|start-step|finish-step)"/.test(m.body)
+      )
+    ).toBe(true);
+    ws.close(1000);
+  });
+
+  it("keeps the reply of a request id delivered again in the agent's messages, as 0.12 did (INT-1 b)", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.TestChatAgent, room);
+
+    sendChatRequest(ws, "req-twice", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-twice").filter((m) => m.done).length === 1
+    );
+    await agent.waitForIdleForTest();
+    expect(
+      ((await agent.getMessagesForTest()) as ChatMessage[]).map((m) => m.id)
+    ).toEqual([user1.id, "req-twice-reply"]);
+
+    // The hook sends the request again with the list as it has it: the
+    // question alone.
+    sendChatRequest(ws, "req-twice", [user1]);
+    await waitUntil(
+      () => responses(seen, "req-twice").filter((m) => m.done).length === 2
+    );
+    await agent.waitForIdleForTest();
+    // What the app reads, the tabs are sent and the next turn's model is
+    // given: the question and its reply, not the question alone.
+    expect(
+      ((await agent.getMessagesForTest()) as ChatMessage[]).map((m) => m.role)
+    ).toEqual(["user", "assistant"]);
+    // Stored: the question and the second delivery's reply, a message of
+    // its own (the first delivery's reply had the request's id).
+    const stored = (await agent.getPersistedMessages()) as ChatMessage[];
+    expect(stored.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(stored[1].id).not.toBe("req-twice-reply");
+    expect(stored[1].id.startsWith("req-twice-reply-")).toBe(true);
     ws.close(1000);
   });
 
