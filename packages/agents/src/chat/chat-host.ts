@@ -1235,8 +1235,11 @@ function unfinishedStream(
         : undefined
     ).catch(() => undefined);
     if (!built || built.parts.length === 0) return undefined;
+    // Stored as the turn would have stored it: through the host's rule
+    // for what a reply keeps.
+    const kept = deps.sanitizeForPersistence?.(built) ?? built;
     await session.upsertMessage(
-      repairCutOffTools(built, undefined, input?.clientTools ?? []) as never,
+      repairCutOffTools(kept, undefined, input?.clientTools ?? []) as never,
       input?.trigger === "regenerate-message" && input.questionId !== undefined
         ? { parentId: input.questionId }
         : {}
