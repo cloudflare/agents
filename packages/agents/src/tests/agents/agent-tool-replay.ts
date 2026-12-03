@@ -1838,6 +1838,8 @@ export class TestAgentToolReplayAgent extends Agent {
     laterChunkBodies: string[];
     /** The base kept with the run for a stream that is not its first. */
     keptBase?: number;
+    /** The place of the first stored chunk; 0 unless given. */
+    firstPlace?: number;
   }): Promise<{
     between: AgentToolEventMessage[];
     /** What is sent when the run then ends. */
@@ -1858,6 +1860,9 @@ export class TestAgentToolReplayAgent extends Agent {
         'running', 0, ${Date.now()}, 0
       )
     `;
+    if (options.firstPlace) {
+      await child.shiftPlacesForTest(options.runId, options.firstPlace);
+    }
     await this._agentTool._carryForwardAgentToolRuns();
     if (options.keptBase !== undefined) {
       this.sql`
@@ -2116,7 +2121,19 @@ export class TestAgentToolStubChild extends Agent {
   async storeMoreForTest(runId: string, bodies: string[]): Promise<void> {
     this._ensureTables();
     const stored = await this.getAgentToolChunks(runId);
-    this._storeChunks(runId, bodies, stored.length);
+    this._storeChunks(runId, bodies, (stored.at(-1)?.sequence ?? -1) + 1);
+  }
+
+  /** Move a run's stored chunks `by` places on: a frame not kept came first. */
+  shiftPlacesForTest(runId: string, by: number): void {
+    this._ensureTables();
+    this.sql`
+      UPDATE cf_test_stub_chunks SET seq = -(seq + ${by}) - 1
+      WHERE run_id = ${runId}
+    `;
+    this.sql`
+      UPDATE cf_test_stub_chunks SET seq = -(seq + 1) WHERE run_id = ${runId}
+    `;
   }
 
   /** End a still-running stub run `aborted` for a reason of its own. */

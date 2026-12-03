@@ -201,11 +201,13 @@ describe("agent-tool live/replay sequencing", () => {
   // The numbers are the ones a replay gives: by place from 1 for a run's
   // first stream, from the base kept with the run for a later one.
   it.each([
-    ["its first stream", undefined, 1],
-    ["a later stream, whose base is kept", 6, 6]
+    ["its first stream", undefined, 0, 1],
+    ["a later stream, whose base is kept", 6, 0, 6],
+    // A frame that is not kept (a progress frame) took place 0.
+    ["a later stream whose first stored chunk is at place 1", 6, 1, 7]
   ] as const)(
     "sends the chunks the child stored while the parent was away before the ones that follow them (%s)",
-    async (_label, keptBase, from) => {
+    async (_label, keptBase, firstPlace, from) => {
       const agent = await getAgentByName(
         env.TestAgentToolReplayAgent,
         `reattach-missed-${crypto.randomUUID()}`
@@ -215,7 +217,8 @@ describe("agent-tool live/replay sequencing", () => {
           runId: "run-reattach-missed",
           storedChunkBodies: [textStart, textDelta("A")],
           laterChunkBodies: [textDelta("B")],
-          ...(keptBase !== undefined && { keptBase })
+          ...(keptBase !== undefined && { keptBase }),
+          firstPlace
         });
 
       // A tab whose connect replay ran before the child stored "A" gets it
