@@ -4054,6 +4054,25 @@ describe("ThinkHarness: continuing the last reply", () => {
 });
 
 describe("ThinkHarness: a run the shared chat dispatch submitted", () => {
+  it("reads no more messages by id for a turn however long the list its tab sends, on a host that keeps the chat in memory", async () => {
+    const stub = fresh();
+    await stub.prompt("one");
+    const short = await stub.dispatchWholeListCountingPointReads(
+      "req-short",
+      "two"
+    );
+    for (const text of ["three", "four", "five", "six", "seven", "eight"]) {
+      await stub.prompt(text);
+    }
+    // Sixteen stored messages are sent back now, where two were.
+    const long = await stub.dispatchWholeListCountingPointReads(
+      "req-long",
+      "nine"
+    );
+    expect(long).toBe(short);
+    expect(await stub.messages()).toHaveLength(18);
+  });
+
   it("reads no more messages by id for a turn however many stored replies the tab sent back with it", async () => {
     const stub = fresh();
     await stub.prompt("one");

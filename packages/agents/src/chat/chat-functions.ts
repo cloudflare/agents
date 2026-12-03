@@ -190,8 +190,23 @@ export async function submitTurn(
   const sent = input.messages ?? [];
   const held: Array<unknown> = [];
   let lastHeld = -1;
+  // A host that keeps the chat in memory (its `transcript`) is asked first:
+  // a message the tab sent back exactly as that view holds it is held as
+  // it is, with no read. Only one the view lacks, or holds in another
+  // form, is read from the transcript. So a tab that sends its whole list
+  // costs one read for its new message, however long the chat is.
+  const view =
+    sent.length > 1 && deps.transcript
+      ? new Map(
+          (await deps.transcript(false)).map((message) => [message.id, message])
+        )
+      : undefined;
   for (let i = 0; i < sent.length; i++) {
-    held[i] = await session.getMessage(sent[i].id);
+    const seen = view?.get(sent[i].id);
+    held[i] =
+      seen !== undefined && JSON.stringify(seen) === JSON.stringify(sent[i])
+        ? seen
+        : await session.getMessage(sent[i].id);
     if (held[i]) lastHeld = i;
   }
   const removed = new Set<string>();
