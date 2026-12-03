@@ -506,6 +506,55 @@ export interface ContinueRequests {
   clear(): void;
 }
 
+/** The storage key of the tool answers held for a cut-off turn. */
+const HELD_ANSWERS_KEY = "cf:chat:held-answers";
+
+/**
+ * @internal A tab's answer to a tool call of a turn that was cut off, held
+ * until the attempt that recovers the turn has stored its reply. Stored, so
+ * that a reset before then keeps it: the tab does not send it twice.
+ */
+export interface HeldAnswer {
+  /** The call (and approval) it answers. */
+  readonly key: string;
+  readonly session: string;
+  /** The cut-off turn. */
+  readonly requestId: string;
+  readonly lane: { readonly definition: string; readonly lane: string };
+  readonly answer: unknown;
+  readonly autoContinue?: boolean;
+}
+
+/** @internal The held answers this chat host stored. */
+export function storedHeldAnswers(kv: ChatDeps["kv"]): HeldAnswer[] {
+  const stored = kv.get<HeldAnswer[]>(HELD_ANSWERS_KEY);
+  return Array.isArray(stored) ? stored : [];
+}
+
+/**
+ * @internal Store the held answers. One too large for a stored value is
+ * held by this isolate only.
+ */
+export function storeHeldAnswers(
+  kv: ChatDeps["kv"],
+  held: readonly HeldAnswer[]
+): void {
+  try {
+    kv.put(HELD_ANSWERS_KEY, held);
+  } catch {
+    // Not stored: applied if this isolate lives until the turn's end.
+  }
+}
+
+/**
+ * @internal Set by the module that applies tool answers: an attempt that
+ * goes on from a turn's stored stream gives it the answers held for the
+ * turn, to apply once the attempt has returned.
+ */
+export const heldAnswerRestorer: {
+  restore?: (deps: ChatDeps, turn: RunningTurn) => void;
+} = {};
+
 const continueRequests = new WeakMap<Streams, ContinueRequests>();
 
 /** @internal The replies of this chat host an answer asked to continue. */
@@ -559,7 +608,8 @@ export function liveTurnsOf(streams: Streams): Map<string, LiveTurn> {
 }
 
 /** A turn's attempt, from its start until it has returned. */
-interface RunningTurn {
+/** @internal */
+export interface RunningTurn {
   /** The turn's request. */
   readonly requestId: string;
   /** Aborted once the turn is stopped. */
@@ -2354,6 +2404,13 @@ export function chatTurnDefinition(
         requestId,
         status: earlier.state === "completed" ? "completed" : "error"
       });
+    }
+    // An attempt that goes on from what an earlier one stored: the answers
+    // its tabs sent meanwhile, held for it (by an isolate that may be
+    // gone), are applied when it has returned.
+    const recovering = runningTurnsOf(deps.streams).get(sessionId);
+    if (earlier && recovering?.requestId === requestId) {
+      heldAnswerRestorer.restore?.(deps, recovering);
     }
     let partial: UIMessage | undefined;
     // The cut-off reply holds a tool's result: the tool ran, so the reply

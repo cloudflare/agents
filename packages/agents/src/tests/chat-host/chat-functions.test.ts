@@ -36,7 +36,8 @@ import {
   runningTurnsOf,
   CHAT_CLEARED,
   offeredIn,
-  parkedIn
+  parkedIn,
+  storedHeldAnswers
 } from "../../chat/chat-host";
 import { TaskSettlement } from "../../tasks/settlement";
 
@@ -3436,6 +3437,102 @@ describe("chat functions over a minimal host", () => {
       await vi.waitFor(async () =>
         expect(JSON.stringify(await stored(instance))).toContain(
           "approval-responded"
+        )
+      );
+    });
+  });
+
+  it.each([
+    ["a result whose tab did not ask to continue", false],
+    ["an approval", true]
+  ] as const)(
+    "keeps %s, held for a cut-off turn, over a reset before the turn is recovered",
+    async (_what, approval) => {
+      const name = crypto.randomUUID();
+      let requestId = "";
+      await runInDurableObject(
+        env.ChatTurnHostObject.getByName(name),
+        async (instance: ChatTurnHostObject) => {
+          requestId = await cutOffAskingTheTab(instance, ["c1"], approval);
+          expect(
+            await answerTool(
+              instance.deps,
+              instance.lane,
+              approval
+                ? {
+                    kind: "approval",
+                    toolCallId: "c1",
+                    approved: true,
+                    approvalId: "ap-c1"
+                  }
+                : { kind: "result", toolCallId: "c1", output: "red" }
+            )
+          ).toBe(true);
+        }
+      );
+      // The reset: the isolate that held the answer is gone.
+      await runInDurableObject(
+        env.ChatTurnHostObject.getByName(name),
+        (_instance, state) => {
+          try {
+            state.abort("reset");
+          } catch {
+            // The abort ends this isolate.
+          }
+        }
+      ).catch(() => undefined);
+      const stub = env.ChatTurnHostObject.getByName(name);
+      await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        instance.reply = [
+          { type: "text-start", id: "t9" },
+          { type: "text-delta", id: "t9", delta: "Done" },
+          { type: "text-end", id: "t9" },
+          { type: "finish" }
+        ];
+      });
+      await recover(stub, requestId);
+      await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await vi.waitFor(async () =>
+          expect(JSON.stringify(await stored(instance))).toContain(
+            approval ? "approval-responded" : '"red"'
+          )
+        );
+        // Applied once, and no longer kept.
+        await vi.waitFor(() =>
+          expect(storedHeldAnswers(instance.deps.kv)).toEqual([])
+        );
+      });
+    }
+  );
+
+  it("holds one decision for a cut-off reply's approval when one tab names the approval and another does not", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    let requestId = "";
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      requestId = await cutOffAskingTheTab(instance, ["c1"], true);
+      expect(
+        await answerTool(instance.deps, instance.lane, {
+          kind: "approval",
+          toolCallId: "c1",
+          approved: true
+        })
+      ).toBe(true);
+      // The same approval, named: the first decision is the call's.
+      expect(
+        await answerTool(instance.deps, instance.lane, {
+          kind: "approval",
+          toolCallId: "c1",
+          approved: false,
+          approvalId: "ap-c1"
+        })
+      ).toBe(false);
+    });
+    await recover(stub, requestId);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await stored(instance))).toContain(
+          '"approved":true'
         )
       );
     });

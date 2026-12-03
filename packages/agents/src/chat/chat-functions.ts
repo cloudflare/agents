@@ -54,7 +54,11 @@ import { CHAT_MESSAGE_TYPES, STREAM_RESUME_NONE_REASONS } from "./protocol";
 import { parseChatRequest } from "./parse-protocol";
 import {
   CHAT_REQUEST_CONTEXT_KEY as REQUEST_CONTEXT_KEY,
-  storableRequestContext
+  heldAnswerRestorer,
+  storableRequestContext,
+  storedHeldAnswers,
+  storeHeldAnswers,
+  type HeldAnswer
 } from "./chat-host";
 import { parseProtocolMessage } from "./parse-protocol";
 import {
@@ -535,6 +539,10 @@ export async function clearChat(deps: ChatDeps, lane: ChatLane): Promise<void> {
   await deps.sessions.session(deps.session ?? "").clearMessages();
   continueRequestsOf(deps).clear();
   clearRecentChatTerminals(deps.kv);
+  // The answers held for its turns go with the chat.
+  const held = storedHeldAnswers(deps.kv);
+  const others = held.filter((one) => one.session !== (deps.session ?? ""));
+  if (others.length < held.length) storeHeldAnswers(deps.kv, others);
 }
 
 /** A client's answer to a tool call. */
@@ -578,11 +586,14 @@ function heldFor(deps: ChatDeps): HeldAnswers {
   return held;
 }
 
-/** The call an answer is for: a decision names its approval too. */
+/**
+ * The call an answer is held for. A decision is held only for the approval
+ * the cut-off turn's stream asks for (one that names another is refused
+ * before this), so one with the approval's id and one without are the
+ * same call's answer.
+ */
 function heldKey(answer: ToolAnswer): string {
-  return answer.kind === "approval"
-    ? `${answer.toolCallId}\u0000${answer.approvalId ?? ""}`
-    : answer.toolCallId;
+  return answer.toolCallId;
 }
 
 /**
@@ -595,7 +606,11 @@ function heldKey(answer: ToolAnswer): string {
  */
 function applyLater(
   deps: ChatDeps,
+  lane: ChatLane,
+  /** The cut-off turn the answer is held for. */
+  requestId: string,
   answer: ToolAnswer,
+  options: { autoContinue?: boolean },
   when: Promise<unknown>,
   apply: () => Promise<unknown>
 ): boolean {
@@ -603,6 +618,24 @@ function applyLater(
   const key = heldKey(answer);
   if (held.calls.has(key)) return false;
   held.calls.add(key);
+  // Stored too: a reset before the turn's end keeps it.
+  const session = deps.session ?? "";
+  const same = (other: HeldAnswer) =>
+    other.key === key && other.session === session;
+  const stored = storedHeldAnswers(deps.kv);
+  if (!stored.some(same)) {
+    storeHeldAnswers(deps.kv, [
+      ...stored,
+      {
+        key,
+        session,
+        requestId,
+        lane: { definition: lane.definition, lane: lane.lane },
+        answer,
+        ...(options.autoContinue && { autoContinue: true })
+      }
+    ]);
+  }
   const settled = when.then(
     () => undefined,
     () => undefined
@@ -617,9 +650,51 @@ function applyLater(
       (error: unknown) => {
         console.error("[chat] could not apply a tool answer:", error);
       }
-    );
+    )
+    .then(() => {
+      // Applied, or refused: unless it is held again (the turn has not
+      // ended yet), it is no longer kept.
+      if (held.calls.has(key)) return;
+      const kept = storedHeldAnswers(deps.kv);
+      if (kept.some(same)) {
+        storeHeldAnswers(
+          deps.kv,
+          kept.filter((other) => !same(other))
+        );
+      }
+    });
   return true;
 }
+
+// The answers held for a turn, given back to the attempt that goes on from
+// its stored stream: after a reset no isolate holds them.
+heldAnswerRestorer.restore = (deps, turn) => {
+  const session = deps.session ?? "";
+  const stored = storedHeldAnswers(deps.kv);
+  const mine = stored.filter((held) => held.session === session);
+  if (mine.length === 0) return;
+  // One held for a turn that is gone answers nothing.
+  const current = mine.filter((held) => held.requestId === turn.requestId);
+  if (current.length < mine.length) {
+    storeHeldAnswers(
+      deps.kv,
+      stored.filter((held) => !mine.includes(held) || current.includes(held))
+    );
+  }
+  for (const held of current) {
+    const answer = held.answer as ToolAnswer;
+    const options = { autoContinue: held.autoContinue };
+    applyLater(
+      deps,
+      held.lane,
+      turn.requestId,
+      answer,
+      options,
+      turn.ended,
+      () => answerTool(deps, held.lane, answer, options)
+    );
+  }
+};
 
 /** Tool answers being applied now, by chat, in this isolate. */
 const answering = new WeakMap<object, Map<string, number>>();
@@ -766,8 +841,14 @@ async function applyAnswer(
     ))
   ) {
     if (
-      !applyLater(deps, answer, running.ended, () =>
-        answerTool(deps, lane, answer, options)
+      !applyLater(
+        deps,
+        lane,
+        running.requestId,
+        answer,
+        options,
+        running.ended,
+        () => answerTool(deps, lane, answer, options)
       )
     ) {
       return false;
@@ -965,8 +1046,14 @@ async function applyAnswer(
     // continue with it.
     const afterTheTurn = async () => {
       if (
-        !applyLater(deps, answer, deps.tasks.wait(run.runId), () =>
-          answerTool(deps, lane, answer, options)
+        !applyLater(
+          deps,
+          lane,
+          run.runId,
+          answer,
+          options,
+          deps.tasks.wait(run.runId),
+          () => answerTool(deps, lane, answer, options)
         )
       ) {
         return false;
