@@ -14,3 +14,4 @@ Clients.
 - After a sub-agent's reply is recovered from an interruption, the chat shown in a tab that stayed connected to it matches the stored reply without a reload.
 - While a reply is recovered after the connection dropped, `useAgentChat` no longer reports the `error` status or calls `onError`; it reports them only if the reply cannot be resumed.
 - A sub-agent's `connection.setState()` is no longer undone by the next message on the same connection.
+- While a reply is recovered after an interruption, `useAgentChat` shows it as one message while it streams; with current AI SDK versions it showed a second message until the reply ended.

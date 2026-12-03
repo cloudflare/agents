@@ -601,6 +601,25 @@ export type UseAgentChatOptions<
  */
 const requestCache = new Map<string, Promise<Message[]>>();
 
+/**
+ * Whether `parts` starts with the parts of `prefix`: the same types in the
+ * same places, the same tool call where a part names one (whatever state
+ * it is in by now), and the same text where a part holds text.
+ */
+function beginsWithParts(
+  parts: readonly unknown[],
+  prefix: readonly unknown[]
+): boolean {
+  if (parts.length < prefix.length) return false;
+  return prefix.every((wanted, index) => {
+    const a = wanted as { type?: string; toolCallId?: string; text?: string };
+    const b = parts[index] as typeof a;
+    return (
+      a.type === b.type && a.toolCallId === b.toolCallId && a.text === b.text
+    );
+  });
+}
+
 function findLastAssistantMessage<ChatMessage extends UIMessage>(
   messages: ChatMessage[]
 ): { index: number; message: ChatMessage } | null {
@@ -1173,6 +1192,24 @@ export function useAgentChat<
   const appOnErrorRef = useRef(rest.onError);
   appOnErrorRef.current = rest.onError;
   const heldSocketErrorRef = useRef<Error | null>(null);
+  // The stored parts of the message a continuation continues, from that
+  // continuation's `start` until the next request's.
+  const continuedMessageRef = useRef<{
+    messageId: string;
+    parts: ChatMessage["parts"];
+    requestId: string;
+    /** The SDK put the continuation's own message in the message's place. */
+    replaced: boolean;
+    /** The continuation's request has ended. */
+    ended: boolean;
+    /** The message as it stood at that end. */
+    atEnd: ChatMessage | undefined;
+  } | null>(null);
+  const [continuedMessageTick, setContinuedMessageTick] = useState(0);
+  // The message objects the server sent (a full list, a single-message
+  // update as it is put into the list): one of them under the continued id is the stored message,
+  // whatever its parts look like.
+  const serverMessagesRef = useRef(new WeakSet<object>());
   // Whether one is held: the status reads `submitted` only while it is.
   const [socketErrorHeld, setSocketErrorHeld] = useState(false);
   /** Stop holding the socket's error; `tell` gives it to the app. */
@@ -2282,6 +2319,9 @@ export function useAgentChat<
           break;
 
         case MessageType.CF_AGENT_CHAT_MESSAGES: {
+          for (const message of data.messages) {
+            serverMessagesRef.current.add(message);
+          }
           // One-shot, consumed outside the updater so a re-invoked updater
           // sees the same ids. Only a connect transcript predates the buffered
           // sends; any other snapshot (e.g. a `drop` rollback after a
@@ -2388,10 +2428,12 @@ export function useAgentChat<
             if (idx >= 0) {
               const updated = [...prevMessages];
               // Preserve the client's message ID but update the content
-              updated[idx] = {
+              const stored = {
                 ...updatedMessage,
                 id: prevMessages[idx].id
               };
+              serverMessagesRef.current.add(stored);
+              updated[idx] = stored;
               return updated;
             }
             // Message not found — don't append. CF_AGENT_MESSAGE_UPDATED is
@@ -2583,6 +2625,81 @@ export function useAgentChat<
             setRecoveringRequestId(null);
           }
           reportTurnEnd(data);
+          if (
+            (data.done || data.error) &&
+            continuedMessageRef.current?.requestId === data.id
+          ) {
+            // The message as the continuation left it. After this, the held
+            // parts go in front of that very message only: any other one
+            // under its id (the stored message, a regenerated reply, an
+            // app's edit) is shown as it is.
+            const continued = continuedMessageRef.current;
+            setMessages((current: ChatMessage[]) => {
+              continued.atEnd = current.find(
+                (message) => message.id === continued.messageId
+              );
+              continued.ended = true;
+              return current;
+            });
+            setContinuedMessageTick((tick) => tick + 1);
+          }
+          // A reply that starts anew (not a continuation) ends whatever was
+          // held for an earlier continuation.
+          if (
+            !data.continuation &&
+            continuedMessageRef.current &&
+            data.body?.includes('"start"')
+          ) {
+            try {
+              if (
+                (JSON.parse(data.body) as { type?: string }).type === "start"
+              ) {
+                continuedMessageRef.current = null;
+                setContinuedMessageTick((tick) => tick + 1);
+              }
+            } catch {
+              // Not a chunk.
+            }
+          }
+          // A reply that continues a stored message (a recovered attempt):
+          // what is stored of that message is kept, to be shown in front
+          // of the continuation while it streams (see `displayedMessages`).
+          if (
+            data.continuation &&
+            typeof data.messageId === "string" &&
+            data.body?.includes('"start"')
+          ) {
+            const continuedId = data.messageId;
+            let startsMessage = false;
+            try {
+              startsMessage =
+                (JSON.parse(data.body) as { type?: string }).type === "start";
+            } catch {
+              // Not a chunk: nothing starts.
+            }
+            if (startsMessage) {
+              // As the tab holds the message now. This runs in the frame's
+              // own event, before the SDK has read the same `start` from
+              // its stream and put the continuation's message in its place.
+              setMessages((current: ChatMessage[]) => {
+                const held = current.find(
+                  (message) => message.id === continuedId
+                );
+                continuedMessageRef.current = held
+                  ? {
+                      messageId: continuedId,
+                      parts: held.parts,
+                      requestId: data.id,
+                      replaced: false,
+                      ended: false,
+                      atEnd: undefined
+                    }
+                  : null;
+                return current;
+              });
+              setContinuedMessageTick((tick) => tick + 1);
+            }
+          }
           if (localRequestIdsRef.current.has(data.id)) {
             if (data.body?.trim()) {
               try {
@@ -3116,13 +3233,66 @@ export function useAgentChat<
       addToolApprovalResponse(args);
     };
 
+  // A reply that continues a stored message is one message while it
+  // streams: what the tab held of it, then the continuation. An AI SDK that
+  // continues the message itself already shows it that way; one that
+  // starts the continuation as a message of its own (under the same id)
+  // shows only the continuation, so the held parts are put in front.
+  const withContinuedParts = useMemo(() => {
+    const continued = continuedMessageRef.current;
+    if (!continued) return chatMessages;
+    return chatMessages.map((message) => {
+      if (message.id !== continued.messageId) return message;
+      // A message the server sent (a list, an update) is the stored one:
+      // shown as it is, and it says nothing of what the SDK does.
+      if (serverMessagesRef.current.has(message)) return message;
+      // The SDK's own message for the continuation does not begin with
+      // the held parts when it first shows: from then on they go in front
+      // (told by what the SDK shows first, not later: a continuation may
+      // repeat the held text and go on).
+      if (
+        !continued.ended &&
+        !beginsWithParts(message.parts, continued.parts)
+      ) {
+        continued.replaced = true;
+      }
+      if (!continued.replaced) return message;
+      // After the request's end, any message but the one the continuation
+      // left is shown as it is too (an app's edit, a reply written again).
+      return continued.ended && message !== continued.atEnd
+        ? message
+        : { ...message, parts: [...continued.parts, ...message.parts] };
+    });
+    // The tick says the ref changed.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatMessages, continuedMessageTick]);
+
+  // Let the held parts go once the continuation has ended and the message
+  // is no longer the one it left (or holds them itself): nothing is put in
+  // front of whatever stands under that id afterwards.
+  useEffect(() => {
+    const continued = continuedMessageRef.current;
+    if (!continued?.ended) return;
+    const message = chatMessages.find(
+      (candidate) => candidate.id === continued.messageId
+    );
+    if (
+      !message ||
+      message !== continued.atEnd ||
+      serverMessagesRef.current.has(message)
+    ) {
+      continuedMessageRef.current = null;
+      setContinuedMessageTick((tick) => tick + 1);
+    }
+  }, [chatMessages, continuedMessageTick]);
+
   // Fix for issue #728: Merge client-side tool results with messages
   // so tool parts show output-available immediately after execution
   const messagesWithToolResults = useMemo(() => {
     if (clientToolResults.size === 0) {
-      return chatMessages;
+      return withContinuedParts;
     }
-    return chatMessages.map((msg) => ({
+    return withContinuedParts.map((msg) => ({
       ...msg,
       parts: msg.parts.map((p) => {
         if (
@@ -3140,7 +3310,7 @@ export function useAgentChat<
         };
       })
     })) as ChatMessage[];
-  }, [chatMessages, clientToolResults]);
+  }, [withContinuedParts, clientToolResults]);
 
   const displayedMessages = useMemo(
     () => drawQueuedLast(messagesWithToolResults, queuedMessages),
