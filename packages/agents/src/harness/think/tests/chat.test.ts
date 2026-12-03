@@ -449,4 +449,18 @@ describe("ThinkChat", () => {
     ]);
     client.close();
   });
+
+  it("a tab's clear forgets the session's finished operations with the chat", async () => {
+    const stub = fresh();
+    // A turn the app started itself: its record is kept for `wait`.
+    await stub.prompt("hello");
+    const [finished] = await stub.settledOperationIds();
+    expect(finished).toBeDefined();
+    const client = await connect(stub);
+    client.send({ type: "cf_agent_chat_clear" });
+    client.send({ type: "cf_agent_stream_resume_request", probeId: "p1" });
+    await client.until((f) => f.probeId === "p1");
+    expect(await stub.settledOperationIds()).toEqual([]);
+    client.close();
+  });
 });

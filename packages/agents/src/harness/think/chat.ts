@@ -301,16 +301,69 @@ export class ThinkChat extends LifecycleCapability {
         return true;
       }
     }
-    if (!(await chatDispatch(deps, this.#lane(), connection, raw))) {
+    // A tab answers only its own tools' calls: a result for a call the
+    // server runs (or that waits here for an approval) is not taken.
+    if (
+      event.type === "tool-result" &&
+      (await this.#harness.isClientCall(this.#session, event.toolCallId)) ===
+        false
+    ) {
       return true;
     }
-    // A clear drops the client tools the tabs declared, with the chat.
+    // A tab adds user messages only: anything else its list holds that
+    // the transcript does not is left out before the request is taken.
+    const frame =
+      event.type === "chat-request" ? await this.#ownMessagesOnly(raw) : raw;
+    if (!(await chatDispatch(deps, this.#lane(), connection, frame))) {
+      return true;
+    }
+    // A clear drops the client tools the tabs declared and the records of
+    // the session's finished operations, with the chat.
     if (event.type === "clear") {
       await this.#harness.forgetClientTools(this.#session);
+      this.#harness.forgetSettled(this.#session);
     }
     // A request that waits behind a turn shows on every tab at once.
     if (event.type === "chat-request") await this.showWaiting();
     return true;
+  }
+
+  /**
+   * A tab's chat request without the messages it may not add: every
+   * message of its list that is not a user's and that the transcript does
+   * not hold. The frame as it came when there is none.
+   */
+  async #ownMessagesOnly(raw: string): Promise<string> {
+    let frame: { init?: { body?: unknown } };
+    let body: { messages?: unknown };
+    try {
+      frame = JSON.parse(raw) as typeof frame;
+      const text = frame.init?.body;
+      if (typeof text !== "string") return raw;
+      body = JSON.parse(text) as typeof body;
+    } catch {
+      return raw;
+    }
+    if (!Array.isArray(body.messages)) return raw;
+    const messages = body.messages as Array<{ id?: unknown; role?: unknown }>;
+    const foreign = messages.filter(
+      (message) => message.role !== "user" && typeof message.id === "string"
+    );
+    if (foreign.length === 0) return raw;
+    const stored = await this.#harness.storedIds(
+      this.#session,
+      foreign.map((message) => message.id as string)
+    );
+    const kept = messages.filter(
+      (message) =>
+        message.role === "user" ||
+        (typeof message.id === "string" && stored.has(message.id))
+    );
+    if (kept.length === messages.length) return raw;
+    return JSON.stringify({
+      ...frame,
+      init: { ...frame.init, body: JSON.stringify({ ...body, messages: kept }) }
+    });
   }
 
   #onEvent(event: ThinkSessionEvent): void {
