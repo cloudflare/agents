@@ -1,8 +1,7 @@
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { forgetSchemaVersion } from "../../lifecycle/durable-object-lifecycle";
-import { seedTaskRun, type TaskHarnessObject } from "../capabilities/tasks";
+import type { TaskHarnessObject } from "../capabilities/tasks";
 
 /**
  * An upgrade: this version starting over a database agents 0.34.0 used.
