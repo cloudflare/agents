@@ -7,7 +7,7 @@ const testsDir = import.meta.dirname;
 export default defineConfig({
   plugins: [
     cloudflareTest({
-      wrangler: { configPath: path.join(testsDir, "wrangler.jsonc") }
+      config: path.join(testsDir, "cloudflare.config.ts")
     })
   ],
   resolve: {
