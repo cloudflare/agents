@@ -3301,7 +3301,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               !live.stored.parts.some((part) => part.type === "file")
             ? asStored(live.stored)
             : await this.#storedReply(session, result.messageId);
-      if (reply) this.#repliesAtEnd.set(run.id, reply);
+      if (reply) {
+        // A run whose report never comes (its row was removed first) would
+        // leave its reply here: the oldest goes, and its report reads the
+        // stored message.
+        if (this.#repliesAtEnd.size >= MAX_REPLIES_AT_END) {
+          const oldest = this.#repliesAtEnd.keys().next().value;
+          if (oldest !== undefined) this.#repliesAtEnd.delete(oldest);
+        }
+        this.#repliesAtEnd.set(run.id, reply);
+      }
       const outcome = outcomeOf({}, reply);
       // A recovery that reused the saved reply has the output its
       // placement kept.
@@ -6961,6 +6970,9 @@ async function* untilAborted<T>(
 function asStored(message: UIMessage): UIMessage {
   return JSON.parse(JSON.stringify(message)) as UIMessage;
 }
+
+/** The replies kept in memory between a run's end and its status report. */
+const MAX_REPLIES_AT_END = 64;
 
 function defaultErrorClass(error: unknown): ThinkErrorClass {
   const provider = classifyProviderError(error);
