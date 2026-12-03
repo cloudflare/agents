@@ -87,8 +87,10 @@ export async function deploy(opts: {
   }
   // The version this deploy made, said once its build answers ten times in
   // a row: what follows is measured on it unless another deploy comes in.
-  console.log(
-    `${opts.name}: build "${opts.build}" answers; this deploy made version ${version ?? "unknown"}`
+  // Written to stdout itself: vitest does not print a passing file's
+  // `console.log`, and the upgrade suite deploys inside one.
+  process.stdout.write(
+    `${opts.name}: build "${opts.build}" answers; this deploy made version ${version ?? "unknown"}\n`
   );
   return url;
 }
