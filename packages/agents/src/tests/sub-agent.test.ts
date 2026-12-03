@@ -1437,6 +1437,20 @@ describe("SubAgent", () => {
     expect(errors.filter((error) => error !== "")).toEqual([]);
   });
 
+  it("a sub-agent lets go of the channel to its root once it is quiet, so neither object is kept in memory by it", async () => {
+    // A sub-agent that kept the channel kept a live call path into its
+    // root: neither object was ever evicted (measured on a deployment, which
+    // is the proof: the pool evicts nothing). This pins the release; without
+    // the change it fails for the missing probe, and with the probe alone
+    // because the channel is still held after ten seconds.
+    const agent = await getAgentByName(env.TestSubAgentParent, uniqueName());
+    expect(await agent.subAgentLetsGoOfRootChannelForTest("quiet")).toEqual({
+      held: true,
+      released: true,
+      after: ""
+    });
+  });
+
   it("keepAliveWhile() runs to completion inside a sub-agent", async () => {
     // Mirror AIChatAgent._reply's exact call shape.
     const name = uniqueName();
@@ -2238,6 +2252,47 @@ describe("SubAgent", () => {
         );
 
         await expect(received).resolves.toEqual(expected);
+      } finally {
+        ws.close();
+      }
+    });
+
+    it("does not send a sub-agent's broadcast to a socket whose connect the sub-agent has not taken in", async () => {
+      const parentName = uniqueName();
+      const childName = uniqueName();
+      const ws = await connectWS(
+        `/agents/test-sub-agent-parent/${parentName}/sub/broadcast-sub-agent/${childName}?early=1`
+      );
+      const types: string[] = [];
+      ws.addEventListener("message", (event) => {
+        try {
+          types.push(
+            String(
+              (JSON.parse(event.data as string) as { type?: unknown }).type
+            )
+          );
+        } catch {
+          // Not JSON: not a frame this test reads.
+        }
+      });
+      try {
+        // A broadcast made once the connect is handled does reach it: by
+        // then everything sent before it has arrived.
+        const expected = {
+          type: "after-connect-broadcast",
+          value: crypto.randomUUID()
+        };
+        const received = waitForJsonMessage<typeof expected>(
+          ws,
+          (data) => data.type === expected.type && data.value === expected.value
+        );
+        const parent = await getAgentByName(env.TestSubAgentParent, parentName);
+        await parent.subAgentRelayBroadcastFromFreshContext(
+          childName,
+          JSON.stringify(expected)
+        );
+        await expect(received).resolves.toEqual(expected);
+        expect(types).not.toContain("early-broadcast");
       } finally {
         ws.close();
       }

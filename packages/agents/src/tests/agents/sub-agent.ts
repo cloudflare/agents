@@ -746,6 +746,27 @@ export class CounterSubAgent extends Agent {
     }
   }
 
+  /** Whether this sub-agent held its root's channel, and let go of it. */
+  async rootChannelReleasedForTest(): Promise<{
+    held: boolean;
+    released: boolean;
+  }> {
+    // SAFETY: the test reads the Agent's own sub-agent capability.
+    const own = (
+      this as unknown as {
+        _dynamicAgents: { holdsRootChannel(): boolean };
+      }
+    )._dynamicAgents;
+    const held = own.holdsRootChannel();
+    for (let waited = 0; waited < 10_000; waited += 100) {
+      if (!own.holdsRootChannel()) {
+        return { held, released: true };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return { held, released: false };
+  }
+
   async tryKeepAlive(): Promise<string> {
     try {
       const dispose = await this.keepAlive();
@@ -1575,6 +1596,20 @@ export class BroadcastSubAgent extends Agent<Cloudflare.Env, BroadcastState> {
 
   /** Ids of the connections this facet was told closed, in order. */
   readonly closedIds: string[] = [];
+
+  /**
+   * A socket that connects with `?early=1` is broadcast to before this
+   * sub-agent has taken its connect in: while its tags are read.
+   */
+  getConnectionTags(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): string[] {
+    if (new URL(ctx.request.url).searchParams.get("early") === "1") {
+      this.broadcast(JSON.stringify({ type: "early-broadcast" }));
+    }
+    return [];
+  }
 
   onClose(connection: Connection): void {
     this.closedIds.push(connection.id);
@@ -3036,6 +3071,20 @@ export class TestSubAgentParent extends Agent {
       errors.push(await this.subAgentTryKeepAlive(`ka-many-${i}`));
     }
     return errors;
+  }
+
+  /**
+   * Start a sub-agent, let it call its root, then wait in it until it has
+   * let go of the channel its root handed it.
+   */
+  async subAgentLetsGoOfRootChannelForTest(
+    subAgentName: string
+  ): Promise<{ held: boolean; released: boolean; after: string }> {
+    const child = await this.subAgent(CounterSubAgent, subAgentName);
+    await child.tryKeepAlive();
+    const { held, released } = await child.rootChannelReleasedForTest();
+    // Its next call to the root, made with no channel, still arrives.
+    return { held, released, after: await child.tryKeepAlive() };
   }
 
   async subAgentTryKeepAlive(subAgentName: string): Promise<string> {

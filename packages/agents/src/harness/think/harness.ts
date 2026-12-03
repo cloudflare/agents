@@ -48,15 +48,17 @@ import { Tasks } from "../../tasks/tasks";
 import { CONTINUE_CHECKPOINT_PROMPT } from "../../chat/continue-checkpoint";
 import { joinedDeltas } from "../../chat/joined-deltas";
 import { classifyProviderError } from "../../chat/provider-errors";
-import { MAX_FRAMEWORK_METADATA_BYTES } from "../../tasks/serialization";
+import {
+  MAX_FRAMEWORK_METADATA_BYTES,
+  MAX_SERIALIZED_BYTES
+} from "../../tasks/serialization";
 import { hasTable } from "../../lifecycle/schema";
 import type {
   TaskJson,
   TaskRecord,
   TaskStatus,
   TaskStep,
-  TaskStepAttempt,
-  TaskValue
+  TaskStepAttempt
 } from "../../tasks/types";
 import {
   createToolsFromClientSchemas,
@@ -437,6 +439,11 @@ type LiveRun = {
   /** The server tool calls this attempt started running. */
   started?: Set<string>;
   /**
+   * What tools that finished before a reset returned, by call, when the
+   * result was too large for the reply's stream and is read from its step.
+   */
+  journalled?: Map<string, ToolOutcome>;
+  /**
    * The model call the tools running now follow, counted from the
    * operation's first as `onStepFinish` counts: what the tool hooks are
    * told as the call's step.
@@ -630,7 +637,8 @@ type OperationRunInput = {
 type OperationOutcome =
   | {
       readonly status: "done";
-      readonly text: string;
+      /** The reply's text; left out when it is longer than a result holds. */
+      readonly text?: string;
       readonly messageId?: string;
       readonly output?: TaskJson;
       /** The turn's last model call continued a reply. */
@@ -1975,21 +1983,23 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   ): Promise<ThinkOperationInspection[]> {
     await this.lifecycle.ready();
     const after = options.after;
-    return this.#tasks
-      .peekList({
-        definition: SUBMISSION_DEFINITION,
-        lane: laneOf(session),
-        ...(options.status && { status: options.status }),
-        order: options.order ?? "newest",
-        ...(after && {
-          after: {
-            createdAt: after.createdAt,
-            runId: this.#runIdFor(session, after.operationId)
-          }
-        }),
-        limit: options.limit
-      })
-      .map((record) => this.#inspection(record));
+    return Promise.all(
+      this.#tasks
+        .peekList({
+          definition: SUBMISSION_DEFINITION,
+          lane: laneOf(session),
+          ...(options.status && { status: options.status }),
+          order: options.order ?? "newest",
+          ...(after && {
+            after: {
+              createdAt: after.createdAt,
+              runId: this.#runIdFor(session, after.operationId)
+            }
+          }),
+          limit: options.limit
+        })
+        .map((record) => this.#withText(this.#inspection(record)))
+    );
   }
 
   /**
@@ -2173,7 +2183,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     );
     signal?.throwIfAborted();
     return record
-      ? this.#result(record)
+      ? this.#withText(this.#result(record))
       : { operationId, session, status: "unanswered", reason: "not_found" };
   }
 
@@ -2197,7 +2207,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
     );
     signal?.throwIfAborted();
-    return record ? this.#inspection(record) : undefined;
+    return record ? this.#withText(this.#inspection(record)) : undefined;
   }
 
   /** @internal */
@@ -2207,7 +2217,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   ): Promise<ThinkOperationStatus | undefined> {
     await this.lifecycle.ready();
     const record = this.#recordFor(session, operationId);
-    return record && this.#status(record);
+    return record && this.#withText(this.#status(record));
   }
 
   /**
@@ -2220,7 +2230,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   ): Promise<ThinkOperationInspection | undefined> {
     await this.lifecycle.ready();
     const record = this.#recordFor(session, operationId);
-    return record && this.#inspection(record);
+    return record && this.#withText(this.#inspection(record));
   }
 
   /**
@@ -3109,6 +3119,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         this.#endUnrunChatTurn(run.id, placed.ended);
         return placed.ended;
       }
+      // Results an earlier attempt's tools returned that were too large
+      // for the reply's stream are read from their steps, for the calls
+      // the rebuilt reply shows unanswered.
+      const split = run.checkpoint.get<Record<string, true>>(PIECES_KEY);
+      for (const name of Object.keys(split ?? {})) {
+        const recorded = (await journalled(run, name, async () => ({
+          outcome: { ok: false, errorText: INTERRUPTED_TOOL_ERROR }
+        }))) as { outcome?: ToolOutcome } | undefined;
+        (live.journalled ??= new Map()).set(
+          name.slice(name.indexOf(":", 5) + 1),
+          recorded?.outcome ?? { ok: false, errorText: INTERRUPTED_TOOL_ERROR }
+        );
+      }
       let built = live.built ?? (await this.#build(session));
       // Tools a caller lent this turn, with the function that runs them:
       // client tools, so they go last, as in Think: one with the name of a
@@ -3661,6 +3684,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             !live.started?.has((part as ToolCallPart).toolCallId)
           ) {
             return part as InterruptedToolPart;
+          }
+          // Finished, with a result too large for the reply's stream: its
+          // step had it.
+          const journalledOutcome = live.journalled?.get(
+            (part as ToolCallPart).toolCallId
+          );
+          if (journalledOutcome) {
+            return withOutcome(
+              part as ToolCallPart,
+              journalledOutcome
+            ) as InterruptedToolPart;
           }
           const name = toolNameOf(part as ToolCallPart);
           const tool = toolOf(tools, built.overrides, part as ToolCallPart);
@@ -5241,9 +5275,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         // The approval a person gave was for this call.
         this.#traceOf(turn).approval(toolName, toolCallId, "approved");
       }
-      const step = run.do(
+      const step = journalled(
+        run,
         `tool:${stepIndex}:${toolCallId}`,
-        TOOL_STEP,
         // SAFETY: an outcome is the tool's JSON result or its error text,
         // as the transcript stores it.
         (async ({ attempt, signal }: TaskStepAttempt): Promise<KeptOutcome> => {
@@ -5365,11 +5399,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // The step keeps which call it ran, so a replay that reaches this
           // position with another call doesn't take its result.
           return { ...outcome, call: key };
-        }) as unknown as (attempt: TaskStepAttempt) => Promise<TaskValue>
+        }) as unknown as (attempt: TaskStepAttempt) => Promise<TaskJson>
       );
       scope.running.set(toolCallId, step);
       try {
-        const recorded = (await step) as unknown as KeptOutcome;
+        const recorded = ((await step) ?? {
+          // Its result did not reach the journal whole before a reset.
+          ok: false,
+          errorText: INTERRUPTED_TOOL_ERROR,
+          call: key
+        }) as unknown as KeptOutcome;
         if (recorded.call !== undefined && recorded.call !== key) {
           // The step's call ran: what it did is kept for its position, so
           // a park after this carries it, and it never runs again.
@@ -5659,9 +5698,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
         try {
           // SAFETY: the step returns what the function below returns.
-          const recorded = (await turn.run.do(
+          const recorded = ((await journalled(
+            turn.run,
             `tool:${stepIndex}:${toolCallId}`,
-            TOOL_STEP,
             async ({ attempt }) => {
               let input: unknown = part.input;
               // Removed since the model was offered it, or never offered.
@@ -5857,7 +5896,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   : outcome
               } as TaskJson;
             }
-          )) as unknown as
+          )) ?? {
+            // Its result did not reach the journal whole before a reset.
+            outcome: { ok: false, errorText: INTERRUPTED_TOOL_ERROR }
+          }) as unknown as
             | { outcome: ToolOutcome; input?: unknown; attempt?: number }
             | { parked: string; approval?: string };
           if (signal.aborted) return;
@@ -6105,7 +6147,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     await this.#reportStatus(record);
     if (record.definition !== SUBMISSION_DEFINITION) return;
     try {
-      await this.#options.onSubmissionStatus?.(this.#inspection(record));
+      await this.#options.onSubmissionStatus?.(
+        await this.#withText(this.#inspection(record))
+      );
     } catch (error) {
       console.error("ThinkHarness onSubmissionStatus failed", error);
     }
@@ -6128,7 +6172,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // A cut call whose next attempt never came (the turn ended instead).
     this.#cut.delete(operationId);
     this.#failedWith.delete(record.runId);
-    const result = this.#result(record);
+    let result = this.#result(record);
     let message: UIMessage | undefined;
     if (record.status === "completed") {
       const outcome = record.result as OperationOutcome | undefined;
@@ -6139,6 +6183,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           : atEnd?.id === outcome.messageId
             ? atEnd
             : await this.#storedReply(session, outcome.messageId);
+      // A reply's text too long for the run's result is the message's.
+      if (result.status === "done" && result.text === undefined && message) {
+        result = { ...result, text: textOf(message) };
+      }
     } else {
       // A stopped attempt still unwinding in this isolate keeps what it
       // streamed itself; anything it left is kept from the turn's stream.
@@ -6266,6 +6314,24 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   ): Promise<UIMessage | undefined> {
     const stored = await this.#handle(session).getMessage(messageId);
     return stored ? asUIMessage(stored) : undefined;
+  }
+
+  /**
+   * A result with its text: one whose reply was too long for the run's
+   * result has it read from the reply's message.
+   */
+  async #withText<T extends ThinkOperationStatus>(status: T): Promise<T> {
+    if (
+      status.status !== "done" ||
+      status.text !== undefined ||
+      status.messageId === undefined
+    ) {
+      return status;
+    }
+    const stored = await this.#handle(status.session).getMessage(
+      status.messageId
+    );
+    return { ...status, text: stored ? textOf(asUIMessage(stored)) : "" };
   }
 
   #result(record: TaskRecord): ThinkOperationResult {
@@ -7007,6 +7073,85 @@ function asStored(message: UIMessage): UIMessage {
   return JSON.parse(JSON.stringify(message)) as UIMessage;
 }
 
+/**
+ * The longest reply text a run's result carries, in UTF-16 code units: under
+ * the result's limit whatever its characters are (one that JSON escapes
+ * takes six bytes). A longer one is read from
+ * the reply's message.
+ */
+const RESULT_TEXT_UNITS = 150_000;
+
+/** A step's result in pieces: how many further steps hold its JSON. */
+const PIECES_KEY = "think:pieces";
+
+/** JSON of this length or less fits a step whatever its characters are. */
+const WHOLE_UNITS = Math.floor(MAX_SERIALIZED_BYTES / 3);
+
+/**
+ * A piece's length in UTF-16 code units. A piece is journalled as a JSON
+ * string, so a character takes at most three bytes there (two for one the
+ * string escapes).
+ */
+const PIECE_UNITS = 250_000;
+
+const utf8 = new TextEncoder();
+
+/**
+ * Run a tool's step, journalling its result. A result larger than one step
+ * holds is journalled as JSON in pieces, each a step of its own named after
+ * the tool's step, so a tool's result is bounded by what the reply's message
+ * can store, not by a step. A replay joins the pieces and does not run the
+ * tool again.
+ *
+ * @returns The step's result, or `undefined` when a reset fell between the
+ * step and its last piece: the result is gone and the tool has run.
+ */
+async function journalled(
+  run: TaskStep,
+  name: string,
+  fn: (attempt: TaskStepAttempt) => Promise<TaskJson>
+): Promise<TaskJson | undefined> {
+  let whole: string | undefined;
+  const recorded = await run.do(name, TOOL_STEP, async (attempt) => {
+    const value = await fn(attempt);
+    const json = JSON.stringify(value);
+    if (
+      json === undefined ||
+      json.length <= WHOLE_UNITS ||
+      (json.length <= MAX_SERIALIZED_BYTES &&
+        utf8.encode(json).byteLength <= MAX_SERIALIZED_BYTES)
+    ) {
+      return value;
+    }
+    whole = json;
+    return { [PIECES_KEY]: Math.ceil(json.length / PIECE_UNITS) };
+  });
+  const pieces =
+    typeof recorded === "object" && recorded !== null
+      ? (recorded as Record<string, unknown>)[PIECES_KEY]
+      : undefined;
+  if (typeof pieces !== "number") return recorded;
+  // The reply's stream cannot hold a result this size either, so after a
+  // reset the call looks unanswered: this names the step that has it.
+  const split = run.checkpoint.get<Record<string, true>>(PIECES_KEY);
+  if (split?.[name] === undefined) {
+    run.checkpoint.set(PIECES_KEY, { ...split, [name]: true });
+  }
+  let json = "";
+  let lost = false;
+  for (let piece = 0; piece < pieces; piece++) {
+    const held = whole;
+    const part = await run.do(`${name}:piece:${piece}`, TOOL_STEP, async () =>
+      held === undefined
+        ? null
+        : held.slice(piece * PIECE_UNITS, (piece + 1) * PIECE_UNITS)
+    );
+    if (typeof part === "string") json += part;
+    else lost = true;
+  }
+  return lost ? undefined : (JSON.parse(json) as TaskJson);
+}
+
 /** The replies kept in memory between a run's end and its status report. */
 const MAX_REPLIES_AT_END = 64;
 
@@ -7365,9 +7510,14 @@ function outcomeOf(
   message: UIMessage | undefined
 ): OperationOutcome {
   const messageId = message && { messageId: message.id };
-  return ended.reason === undefined
-    ? { status: "done", text: textOf(message), ...messageId }
-    : { status: "unanswered", reason: ended.reason, ...messageId };
+  if (ended.reason !== undefined) {
+    return { status: "unanswered", reason: ended.reason, ...messageId };
+  }
+  const text = textOf(message);
+  // A reply's text too long for the run's result is read from its message.
+  return text.length > RESULT_TEXT_UNITS && message
+    ? { status: "done", ...messageId }
+    : { status: "done", text, ...messageId };
 }
 
 /** A message as the shared harness interface carries it. */

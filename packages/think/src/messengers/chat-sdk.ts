@@ -48,6 +48,7 @@ import {
 import {
   deliverMessengerReply,
   EMPTY_MESSENGER_RESPONSE,
+  ERROR_MESSENGER_RESPONSE,
   INTERRUPTED_MESSENGER_RESPONSE,
   messengerReplyRecoveryMode,
   reviveMessengerEvent,
@@ -73,8 +74,12 @@ export function recoveredReplyPosts(
     outcome: "completed" | "interrupted";
     text?: string;
     partialPosted?: boolean;
+    notice?: true;
   }
 ): Array<string | { markdown: string }> {
+  if (input.notice) {
+    return [definition.delivery?.errorResponseText ?? ERROR_MESSENGER_RESPONSE];
+  }
   if (input.outcome === "interrupted") {
     return [
       definition.delivery?.interruptedResponseText ??
@@ -561,6 +566,7 @@ export class ThinkMessengerRuntime {
     text?: string;
     partialPosted?: boolean;
     chunk: number;
+    notice?: true;
   }): Promise<{ chunks: number }> {
     const definition = this.definitionsById.get(input.messengerId);
     const surface = await this.resolveDeliverySurface(

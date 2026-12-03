@@ -7,6 +7,10 @@ name: AI SDK compat
 # `@cloudflare/think`, then Think is type-checked and its workers tests run.
 
 on:
+  # Nightly: a new AI SDK release reaches users without any change here.
+  schedule:
+    - cron: "30 1 * * *"
+  workflow_dispatch:
   pull_request:
     paths:
       - "packages/agents/**"
@@ -14,10 +18,13 @@ on:
       - "packages/codemode/**"
       - "packages/think/**"
       - "scripts/use-ai-sdk-major.mjs"
+      - "scripts/use-ai-sdk-newest.mjs"
+      - "scripts/check-ai-sdk-newest.mjs"
+      - "scripts/ai-sdk-newest-expected.json"
       - ".github/workflows/ai-sdk-compat.yml"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -59,3 +66,65 @@ jobs:
 
       - name: Test @cloudflare/think (workers)
         run: cd packages/think && pnpm run test:workers
+
+  # The lockfile pins the AI SDK the repo was last moved to; the packages'
+  # ranges let a user install the newest 7.x. This leg runs the suites that
+  # touch the SDK most (Think, AIChatAgent, the React hooks) on the newest
+  # release. Known failures are listed by test name in
+  # scripts/ai-sdk-newest-expected.json: an unlisted failure, or a listed test
+  # that passes, fails the job. It is not a required check.
+  # Limits: Think's messenger replay suite (a second config) is not run here;
+  # and the workspace's one-day minimum release age applies, so "newest" is
+  # the newest release that is a day old.
+  newest:
+    name: newest ai 7.x
+    timeout-minutes: 40
+    runs-on: ubuntu-24.04
+    env:
+      REPORTS: ${{ github.workspace }}/ai-sdk-newest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          filter: tree:0
+
+      - uses: ./.github/actions/install
+
+      # Built against the lockfile's SDK, as the published packages are.
+      - run: pnpm exec nx run-many -t build -p @cloudflare/think @cloudflare/ai-chat
+
+      - name: Move to the newest AI SDK 7.x
+        run: node scripts/use-ai-sdk-newest.mjs
+
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install chromium
+
+      # Each run writes a report; the last step judges them all, so one
+      # suite's failures do not hide the next suite.
+      - name: Think (workers)
+        id: think_workers
+        continue-on-error: true
+        run: cd packages/think && pnpm exec vitest --run -c src/tests/vitest.config.ts --reporter=default --reporter=json --outputFile="$REPORTS/think-workers.json"
+
+      - name: Think (React)
+        id: think_react
+        continue-on-error: true
+        run: cd packages/think && pnpm exec vitest --run -c src/react-tests/vitest.config.ts --reporter=default --reporter=json --outputFile="$REPORTS/think-react.json"
+
+      - name: AIChatAgent (workers and React)
+        id: ai_chat
+        continue-on-error: true
+        run: cd packages/ai-chat && pnpm exec vitest --run --reporter=default --reporter=json --outputFile="$REPORTS/ai-chat.json"
+
+      - name: agents (React)
+        id: agents_react
+        continue-on-error: true
+        run: cd packages/agents && pnpm exec vitest --run --project react --reporter=default --reporter=json --outputFile="$REPORTS/agents-react.json"
+
+      - name: Compare with the expected failures
+        run: >-
+          node scripts/check-ai-sdk-newest.mjs
+          "$REPORTS/think-workers.json=${{ steps.think_workers.outcome }}"
+          "$REPORTS/think-react.json=${{ steps.think_react.outcome }}"
+          "$REPORTS/ai-chat.json=${{ steps.ai_chat.outcome }}"
+          "$REPORTS/agents-react.json=${{ steps.agents_react.outcome }}"

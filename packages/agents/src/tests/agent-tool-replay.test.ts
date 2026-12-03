@@ -198,6 +198,69 @@ describe("agent-tool live/replay sequencing", () => {
     expect(runText(state, runId)).toBe("AB");
     expect(state.runsById[runId]?.status).toBe("completed");
   });
+  // The numbers are the ones a replay gives: by place from 1 for a run's
+  // first stream, from the base kept with the run for a later one.
+  it.each([
+    ["its first stream", undefined, 0, 1],
+    ["a later stream, whose base is kept", 6, 0, 6],
+    // A frame that is not kept (a progress frame) took place 0.
+    ["a later stream whose first stored chunk is at place 1", 6, 1, 7]
+  ] as const)(
+    "sends the chunks the child stored while the parent was away before the ones that follow them (%s)",
+    async (_label, keptBase, firstPlace, from) => {
+      const agent = await getAgentByName(
+        env.TestAgentToolReplayAgent,
+        `reattach-missed-${crypto.randomUUID()}`
+      );
+      const { between: sent, atEnd } =
+        await agent.captureReattachWhileRunningForTest({
+          runId: "run-reattach-missed",
+          storedChunkBodies: [textStart, textDelta("A")],
+          laterChunkBodies: [textDelta("B")],
+          ...(keptBase !== undefined && { keptBase }),
+          firstPlace
+        });
+
+      // A tab whose connect replay ran before the child stored "A" gets it
+      // only from here, and a client applies chunks as they come: "A"
+      // before "B", while the run goes on.
+      expect(
+        sent.flatMap((message) =>
+          message.event.kind === "chunk"
+            ? [[message.sequence, message.event.body]]
+            : []
+        )
+      ).toEqual([
+        [from, textStart],
+        [from + 1, textDelta("A")],
+        [from + 2, textDelta("B")]
+      ]);
+      // The run's end sends the stored chunks again, and under the same
+      // numbers, so a client drops them.
+      expect(
+        atEnd.flatMap((message) =>
+          message.event.kind === "chunk"
+            ? [[message.sequence, message.event.body]]
+            : []
+        )
+      ).toEqual([
+        [from, textStart],
+        [from + 1, textDelta("A")],
+        [from + 2, textDelta("B")]
+      ]);
+      const numbers = new Map<string, Set<number>>();
+      for (const message of [...sent, ...atEnd]) {
+        if (message.event.kind !== "chunk") continue;
+        const of = numbers.get(message.event.body) ?? new Set<number>();
+        numbers.set(message.event.body, of.add(message.sequence));
+      }
+      expect([...numbers.values()].map((of) => [...of])).toEqual([
+        [from],
+        [from + 1],
+        [from + 2]
+      ]);
+    }
+  );
 });
 
 describe("agent-tool runs from a released version", () => {

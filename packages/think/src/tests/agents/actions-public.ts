@@ -61,7 +61,7 @@ let modelCalls = 0;
 
 function actionModel(): LanguageModel {
   return {
-    specificationVersion: "v3",
+    specificationVersion: "v4",
     provider: "test",
     modelId: "mock-actions",
     supportedUrls: {},

@@ -70,9 +70,12 @@ import { FACET_FLAG_KEY } from "./facet-flag";
 export const CF_SUB_AGENT_OUTER_URL_KEY = "_cf_subAgentOuterUrl";
 export const CF_SUB_AGENT_TAGS_KEY = "_cf_subAgentTags";
 /**
- * When the root accepted a socket for a sub-agent (ms). A facet compares it
- * with when it broadcast a frame during its start, before it knew its
- * sockets, to tell whether the socket got that frame.
+ * When a sub-agent's socket became a recipient of its broadcasts (ms): the
+ * root stamps it when it accepts the socket, and the sub-agent stamps it
+ * again when it takes the socket's connect in, since the root sends it no
+ * broadcast before that. A facet compares it with when it broadcast a frame
+ * during its start, before it knew its sockets, to tell whether the socket
+ * got that frame.
  * Storage-frozen — never rename.
  */
 export const CF_SUB_AGENT_ACCEPTED_AT_KEY = "_cf_subAgentAcceptedAt";
@@ -145,6 +148,13 @@ export function rejectSubAgentWebSocket(response: Response): Response {
 
 /** A facet's stored copy of its root's jurisdiction. */
 const ROOT_JURISDICTION_KEY = "cf_agents_root_jurisdiction";
+
+/**
+ * How long a facet keeps the channel its root handed it after it was last
+ * handed or used. Long enough for the calls a root makes right after it
+ * starts a sub-agent; short, since both objects stay in memory meanwhile.
+ */
+const ROOT_CHANNEL_IDLE_MS = 2_000;
 
 /**
  * The facet-backed dynamic-agent machinery, extracted from the Agent
@@ -331,13 +341,64 @@ export class DynamicAgentsInternal extends LifecycleCapability {
    * its own, a facet the one it was handed.
    */
   #channelForChildren(): RootFacetRpcSurface | undefined {
-    if (this.#host._isFacet) return this.#rootChannel;
+    if (this.#host._isFacet) {
+      // Handing it on is a use of it: a facet that goes on starting
+      // sub-agents of its own keeps it while it does.
+      this.#holdRootChannel();
+      return this.#rootChannel;
+    }
     this.#rootChannel ??= new RootFacetChannel(
       this.#host as unknown as RootFacetRpcSurface,
       this.#host.ctx.id.toString(),
       (body) => this.#host._runFacetInitInvocation(body)
     );
     return this.#rootChannel;
+  }
+
+  /** Calls to the root through the channel that have not returned. */
+  #rootChannelCalls = 0;
+  #rootChannelTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * Keep the channel a facet was handed for a moment longer. A facet that
+   * holds it holds a live call path into its root, and neither object can
+   * leave memory while it does: so it is let go once the facet has been
+   * quiet, and the calls after that go through a stub of the root. The
+   * root hands a new one the next time it starts this facet.
+   */
+  #holdRootChannel(): void {
+    if (!this.#host._isFacet || !this.#rootChannel) return;
+    if (this.#rootChannelTimer !== undefined) {
+      clearTimeout(this.#rootChannelTimer);
+    }
+    this.#rootChannelTimer = setTimeout(() => {
+      this.#rootChannelTimer = undefined;
+      if (this.#rootChannelCalls > 0) this.#holdRootChannel();
+      else this.#releaseRootChannel();
+    }, ROOT_CHANNEL_IDLE_MS);
+  }
+
+  /** Let go of the channel a facet was handed: its calls go through a stub. */
+  #releaseRootChannel(): void {
+    if (!this.#host._isFacet) return;
+    const channel = this.#rootChannel as
+      | (RootFacetRpcSurface & { [Symbol.dispose]?: () => void })
+      | undefined;
+    this.#rootChannel = undefined;
+    if (this.#rootChannelTimer !== undefined) {
+      clearTimeout(this.#rootChannelTimer);
+      this.#rootChannelTimer = undefined;
+    }
+    try {
+      channel?.[Symbol.dispose]?.();
+    } catch {
+      // Already gone with the root that handed it.
+    }
+  }
+
+  /** @internal Whether this facet holds a channel to its root now. */
+  holdsRootChannel(): boolean {
+    return this.#host._isFacet && this.#rootChannel !== undefined;
   }
 
   async rootAlarmOwner(): Promise<RootFacetRpcSurface> {
@@ -359,12 +420,16 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         return async (...args: unknown[]) => {
           const channel = this.#rootChannel;
           if (!channel) return byName(this.rootStub(), prop)(...args);
+          this.#rootChannelCalls += 1;
           try {
             return await byName(channel, prop)(...args);
           } catch (error) {
             if (!isStaleRootChannelError(error)) throw error;
-            if (this.#rootChannel === channel) this.#rootChannel = undefined;
+            if (this.#rootChannel === channel) this.#releaseRootChannel();
             return byName(this.rootStub(), prop)(...args);
+          } finally {
+            this.#rootChannelCalls -= 1;
+            this.#holdRootChannel();
           }
         };
       }
@@ -1162,10 +1227,26 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         pending = Promise.reject(error);
       }
     } else {
+      // The sockets this sub-agent knows now, when the broadcast is made:
+      // one it takes in while the broadcast waits is not a recipient (its
+      // connect brings it up to date), though its mark at the root may be
+      // written before the broadcast gets there.
+      const known = this.#virtualConnectionsHydrated
+        ? new Set(this.#virtualConnections.keys())
+        : undefined;
       pending = Promise.all(previousOperations).then(async () => {
+        const takenInSince = known
+          ? [...this.#virtualConnections.keys()].filter((id) => !known.has(id))
+          : [];
         // A stub, for the same order as the connection operations above.
         const root = this.rootStub();
-        return root._cf_broadcastToSubAgent(ownerPath, message, without);
+        return root._cf_broadcastToSubAgent(
+          ownerPath,
+          message,
+          takenInSince.length > 0
+            ? [...(without ?? []), ...takenInSince]
+            : without
+        );
       });
     }
     const delivered = pending.catch((error: unknown) => {
@@ -1280,9 +1361,24 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       const targetPath = this.connectionTargetPath(connection);
       if (!targetPath) continue;
       if (!this.isSameAgentPath(targetPath, ownerPath)) continue;
+      // The sub-agent has not handled this socket's connect yet (it stores
+      // the socket's tags here when it does, before its `onConnect`): what
+      // it broadcasts now is not for a socket it does not know. Its connect
+      // brings the socket up to date.
+      if (!this.#connectHandledByChild(connection)) continue;
       connection.send(message);
     }
     return sentAt;
+  }
+
+  /** Whether the sub-agent a root socket is routed to has seen its connect. */
+  #connectHandledByChild(connection: Connection): boolean {
+    const raw = this.getRawConnectionState(connection);
+    return (
+      raw != null &&
+      typeof raw === "object" &&
+      (raw as Record<string, unknown>)[CF_SUB_AGENT_TAGS_KEY] !== undefined
+    );
   }
 
   async connectionMetas(
@@ -1850,6 +1946,16 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         connection.id,
         ...childTags.filter((tag) => tag !== connection.id)
       ];
+      // When this sub-agent took the socket in: its broadcasts reach the
+      // socket from now, not from when the root accepted it. What records a
+      // broadcast against that time (the chat's ends) compares with this.
+      const takenInAt = Date.now();
+      (connection as unknown as { acceptedAt?: number }).acceptedAt = takenInAt;
+      this.#host._unsafe_setConnectionFlag(
+        connection,
+        CF_SUB_AGENT_ACCEPTED_AT_KEY,
+        takenInAt
+      );
       this.storeVirtualConnection(connection);
       await this.#host.onConnect(connection, { request });
       this.storeVirtualConnection(connection);
@@ -2279,6 +2385,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     }
 
     this.#host._isFacet = true;
+    this.#holdRootChannel();
     this.#host._facetName = name;
     this.#host._parentPath = parentPath as AgentPathStep[];
     // The parent initializes the child on every `subAgent()` call, and its

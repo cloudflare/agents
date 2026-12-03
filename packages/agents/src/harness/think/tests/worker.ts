@@ -42,6 +42,10 @@ const GATE_RUNS_KEY = "test:gate:runs";
 const LENT_RUNS_KEY = "test:lent:runs";
 const RELEASE_KEY = "test:gate:release";
 const DANGEROUS_RUNS_KEY = "test:dangerous:runs";
+const BIG_RUNS_KEY = "test:big-runs";
+const DELTA_CHAR_KEY = "test:delta-char";
+const BIG_HOOK_KEY = "test:big-hook";
+const GATE_SIZE_KEY = "test:gate-size";
 const MULTIPLY_RUNS_KEY = "test:multiply:runs";
 const CONTINUE_CALLS_KEY = "test:continue-calls";
 const TOOL_ATTEMPTS_KEY = "test:tool-attempts";
@@ -293,6 +297,16 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             type: "text",
             value: (output as { ok: boolean }).ok ? "fine" : "not fine"
           })
+        }),
+        // A result of the size it is asked for.
+        big: tool({
+          description: "A text of a given size",
+          inputSchema: z.object({ size: z.number() }),
+          execute: async ({ size }) => {
+            const kv = this.ctx.storage.kv;
+            kv.put(BIG_RUNS_KEY, (kv.get<number>(BIG_RUNS_KEY) ?? 0) + 1);
+            return { text: "x".repeat(size) };
+          }
         }),
         measure: tool({
           description: "The length of a text",
@@ -896,9 +910,17 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         }
         return undefined;
       },
-      afterToolCall: async ({ toolName, attempt }) => {
+      afterToolCall: async (context) => {
+        const { toolName, attempt } = context;
         this.#recordAttempt(`after ${toolName}:${attempt}`);
         const kv = this.ctx.storage.kv;
+        // The size of what the `big` tool's hook was given.
+        if (toolName === "big" && context.ok) {
+          kv.put(
+            BIG_HOOK_KEY,
+            (context.output as { text: string }).text.length
+          );
+        }
         if (kv.get<string>(THROW_AFTER_KEY) === toolName) {
           throw new Error(`afterToolCall failed for ${toolName}`);
         }
@@ -1037,7 +1059,13 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         { type: "error", error: new Error("model exploded") }
       ];
     } else if (last?.role === "tool") {
-      parts = textReply(`tool said: ${toolResultText(last.content)}`);
+      const said = toolResultText(last.content);
+      // A large result is answered with its size, not said back.
+      parts = textReply(
+        said.length > 100_000
+          ? `tool said ${said.length} characters`
+          : `tool said: ${said}`
+      );
     } else if (
       last?.role === "assistant" &&
       firstText === "slow then multiply"
@@ -1125,6 +1153,17 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         parts = callReply([{ name: "formatted", id: "formatted-1" }]);
       } else if (text === "approve reused") {
         parts = callReply([{ name: "dangerous", id: "formatted-1" }]);
+      } else if (/^delta \d+$/.test(text)) {
+        // One text delta of that size.
+        parts = textReply(
+          (this.ctx.storage.kv.get<string>(DELTA_CHAR_KEY) ?? "y").repeat(
+            Number(text.slice(6))
+          )
+        );
+      } else if (/^big \d+$/.test(text)) {
+        parts = callReply([
+          { name: "big", input: { size: Number(text.slice(4)) } }
+        ]);
       } else if (text === "measure a large text") {
         // An input larger than one Tasks step holds.
         parts = callReply([
@@ -1404,7 +1443,49 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     while (!this.ctx.storage.kv.get(RELEASE_KEY)) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    return `released after ${runs} runs`;
+    const size = this.ctx.storage.kv.get<number>(GATE_SIZE_KEY);
+    return size === undefined
+      ? `released after ${runs} runs`
+      : "x".repeat(size);
+  }
+
+  /**
+   * Remove the last piece a large tool result was journalled in, as a reset
+   * between the tool's step and that piece leaves the journal.
+   */
+  dropLastPiece(): number {
+    const sql = this.ctx.storage.sql;
+    let dropped = 0;
+    for (const { name } of sql
+      .exec<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%task_steps%'"
+      )
+      .toArray()) {
+      const [last] = sql
+        .exec<{ step_name: string }>(
+          `SELECT step_name FROM ${name} WHERE step_name LIKE 'tool:%:piece:%'
+           ORDER BY created_at DESC, step_name DESC LIMIT 1`
+        )
+        .toArray();
+      if (!last) continue;
+      sql.exec(`DELETE FROM ${name} WHERE step_name = ?`, last.step_name);
+      dropped += 1;
+    }
+    return dropped;
+  }
+
+  /** The gate tool returns a text of `size` characters. */
+  gateReturns(size: number): void {
+    this.ctx.storage.kv.put(GATE_SIZE_KEY, size);
+  }
+
+  /** The length of what the last reply holds as the gate tool's result. */
+  async gateOutputLength(): Promise<number> {
+    const reply = (await this.harness.session().messages()).at(-1);
+    const part = reply?.parts.find((p) => p.type === "tool-gate") as
+      | { output?: unknown }
+      | undefined;
+    return typeof part?.output === "string" ? part.output.length : -1;
   }
 
   // ── RPC for the tests ────────────────────────────────────────────────────
@@ -1728,6 +1809,121 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         part.type === "tool" ? [part.owner] : []
       )
     );
+  }
+
+  /**
+   * A turn whose server tool returns `size` characters: how it ended, what
+   * the reply's tool part holds, and how often the tool ran.
+   */
+  async bigToolTurn(size: number): Promise<{
+    status: string;
+    reason?: string;
+    state?: string;
+    stored: number;
+    text: string;
+    runs: number;
+    hook: number;
+  }> {
+    const response = await this.harness.prompt(`big ${size}`);
+    return {
+      ...(await this.bigToolStored(response.status)),
+      ...this.#reason(response)
+    };
+  }
+
+  #reason(response: object): { reason?: string } {
+    const reason = (response as { reason?: unknown }).reason;
+    return reason === undefined ? {} : { reason: String(reason).slice(0, 300) };
+  }
+
+  /** A turn whose model answers in ONE text delta of `size` characters. */
+  async bigDeltaTurn(
+    size: number,
+    char = "y"
+  ): Promise<{
+    status: string;
+    reason?: string;
+    stored: number;
+    said: number;
+    waited: number;
+  }> {
+    this.ctx.storage.kv.put(DELTA_CHAR_KEY, char);
+    const response = await this.harness.prompt(`delta ${size}`);
+    // The same operation read again, as a later `wait()` reads it.
+    const again = await this.harness.session().wait(response.operationId);
+    const reply = (await this.harness.session().messages()).at(-1);
+    return {
+      status: response.status,
+      ...this.#reason(response),
+      said: (response as { text?: string }).text?.length ?? -1,
+      waited: (again as { text?: string }).text?.length ?? -1,
+      stored:
+        reply?.role === "assistant"
+          ? reply.parts.reduce(
+              (sum, p) => sum + (p.type === "text" ? p.text.length : 0),
+              0
+            )
+          : 0
+    };
+  }
+
+  /**
+   * A client tool's call answered with `size` characters: how the turn that
+   * continues ended, and what the reply holds of the answer.
+   */
+  async bigClientAnswer(size: number): Promise<{
+    status: string;
+    reason?: string;
+    stored: number;
+    text: string;
+  }> {
+    const session = this.harness.session();
+    await session.prompt("client");
+    const asked = (await session.messages())
+      .at(-1)
+      ?.parts.find((p) => p.type === "tool-ask") as
+      | { toolCallId: string }
+      | undefined;
+    const receipt = await session.submit({
+      type: "tool-result",
+      toolCallId: asked?.toolCallId ?? "",
+      result: { ok: true, output: "x".repeat(size) }
+    });
+    const response = await session.wait(receipt.operationId);
+    const reply = (await session.messages()).at(-1);
+    const part = reply?.parts.find((p) => p.type === "tool-ask") as
+      | { output?: unknown }
+      | undefined;
+    return {
+      status: response.status,
+      ...this.#reason(response),
+      stored: typeof part?.output === "string" ? part.output.length : -1,
+      text:
+        reply?.parts
+          .filter((p) => p.type === "text")
+          .map((p) => (p as { text: string }).text)
+          .join("") ?? ""
+    };
+  }
+
+  /** What the last reply holds of the `big` tool's call. */
+  async bigToolStored(status = "") {
+    const reply = (await this.harness.session().messages()).at(-1);
+    const part = reply?.parts.find((p) => p.type === "tool-big") as
+      | { state: string; output?: { text?: string } }
+      | undefined;
+    return {
+      status,
+      state: part?.state,
+      stored: part?.output?.text?.length ?? 0,
+      text:
+        reply?.parts
+          .filter((p) => p.type === "text")
+          .map((p) => (p as { text: string }).text)
+          .join("") ?? "",
+      runs: this.ctx.storage.kv.get<number>(BIG_RUNS_KEY) ?? 0,
+      hook: this.ctx.storage.kv.get<number>(BIG_HOOK_KEY) ?? 0
+    };
   }
 
   async prompt(text: string, session?: string) {
@@ -3383,6 +3579,12 @@ export class ThinkCodemodeObject extends DurableObject<Cloudflare.Env> {
         description: "Multiply by three",
         inputSchema: z.object({ value: z.number() }),
         execute: async ({ value }) => value * 3
+      }),
+      // A result of the size it is asked for.
+      big: tool({
+        description: "A text of a given size",
+        inputSchema: z.object({ size: z.number() }),
+        execute: async ({ size }) => "x".repeat(size)
       }),
       count: tool({
         description: "Count the calls",

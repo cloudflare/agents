@@ -1173,12 +1173,16 @@ export class AgentToolParent {
       inspection.status !== "starting"
     ) {
       let sequence = 1;
+      // By place from the base kept with the run, as the polls numbered
+      // them: a client drops what it has by number.
+      const keptBase = step.checkpoint.get<number>(AGENT_TOOL_PLACE_BASE);
       try {
         sequence = await this._broadcastAgentToolStoredChunksFromAdapter(
           adapter,
           {
             run_id: runId,
-            parent_tool_call_id: meta.parentToolCallId ?? null
+            parent_tool_call_id: meta.parentToolCallId ?? null,
+            ...(keptBase !== undefined && { place_base: keptBase })
           },
           sequence
         );
@@ -1271,6 +1275,19 @@ export class AgentToolParent {
           last !== undefined && base !== undefined
             ? last.sequence + base + 1
             : 1;
+        // What the child stored while this parent was away reached no
+        // client: one that connected before those chunks were stored was
+        // replayed the store as it was then, and the polls below send only
+        // what comes after them. Sent now, under the numbers a replay
+        // gives them, so a client that has them drops them.
+        if (stored.length > 0 && base !== undefined) {
+          this._broadcastAgentToolChunks(
+            meta.parentToolCallId,
+            runId,
+            stored,
+            stored[0].sequence + base
+          );
+        }
       } else {
         const fresh = await adapter.getAgentToolChunks(
           runId,
@@ -2866,7 +2883,7 @@ export class AgentToolParent {
     );
     // A recovered turn's own stream took the numbers after the first
     // stream's when it was forwarded: a replay gives its chunks the same.
-    const kept = replay ? row.place_base : undefined;
+    const kept = row.place_base;
     const first = chunks?.[0];
     const next = chunks
       ? this._broadcastAgentToolChunks(

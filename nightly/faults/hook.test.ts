@@ -211,19 +211,16 @@ describe.runIf(run && CLASSES.length > 0).each(CLASSES)(
               screen.shown[0].length < REPLY.length
           )
         ).toBe(true);
-        // Never text that is not the start of the reply. In a sub-agent a tab
-        // that attaches mid-reply can still be sent one chunk from the middle
-        // of the stream before its offer, and shows it for a moment (S32,
-        // open): that check is held for the root until S32 is fixed.
-        if (!isFacet(cls)) {
-          expect(
-            screens.filter(
-              (screen) =>
-                screen.shown[0] !== undefined &&
-                !REPLY.startsWith(screen.shown[0])
-            )
-          ).toEqual([]);
-        }
+        // Never text that is not the start of the reply: in a sub-agent
+        // too, where the root does not send a tab a chunk from the middle
+        // of the stream before the sub-agent has taken its connect in (S32).
+        expect(
+          screens.filter(
+            (screen) =>
+              screen.shown[0] !== undefined &&
+              !REPLY.startsWith(screen.shown[0])
+          )
+        ).toEqual([]);
         expect(screens.at(-1)).toEqual({ status: "ready", shown: [REPLY] });
       }
     );
