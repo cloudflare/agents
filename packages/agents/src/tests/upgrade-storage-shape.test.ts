@@ -49,10 +49,7 @@ describe("Agent upgraded over a release's storage", () => {
     // The work list. A migration unit deletes the lines it makes true.
     expect(shapeDifferences(migrated, bornHere)).toEqual([
       "table cf_agent_tool_runs: only in the upgraded object",
-      "table cf_agents_facet_runs: only in the upgraded object",
-      "table cf_agents_fibers: only in the upgraded object",
       "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
-      "table cf_agents_runs: only in the upgraded object",
       "table cf_agents_sub_agents: only in the upgraded object",
       "table cf_agents_task_runs: only in the upgraded object",
       "table cf_agents_task_steps: only in the upgraded object",
