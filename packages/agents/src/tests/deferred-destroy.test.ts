@@ -185,6 +185,32 @@ describe("deferred destroy (#1625)", () => {
     });
   });
 
+  it("a destroy agents 0.34 deferred before the upgrade still tears the object down", async () => {
+    const stub = await getAgentByName(
+      env.TestScheduleAgent,
+      crypto.randomUUID()
+    );
+    // As 0.34 leaves it (`_cf_scheduleDestroy`, index.ts:8545 at the tag):
+    // the marker with the time, and its exclusive `host` / `destroy` job.
+    // That job does nothing here; the marker is what tears down.
+    await runInDurableObject(stub, async (_instance, ctx) => {
+      const destroyAt = Date.now() - 1_000;
+      await ctx.storage.put(DESTROY_PENDING_KEY, destroyAt);
+      await ctx.storage.put("app:kept", "something the app stored");
+      ctx.storage.sql.exec(
+        "INSERT INTO cf_agents_jobs (id, capability, fn, time, exclusive) VALUES ('cf:destroy', 'host', 'destroy', ?, 1)",
+        destroyAt
+      );
+      // Far ahead, so only runDurableObjectAlarm below runs it.
+      await ctx.storage.setAlarm(Date.now() + 60_000);
+    });
+    await runDurableObjectAlarm(stub).catch(() => {});
+    await runInDurableObject(stub, async (_instance, ctx) => {
+      expect(await ctx.storage.get(DESTROY_PENDING_KEY)).toBeUndefined();
+      expect(await ctx.storage.get("app:kept")).toBeUndefined();
+    });
+  });
+
   it("a direct destroy leaves no marker behind (clean completion)", async () => {
     const name = crypto.randomUUID();
     const stub = await getAgentByName(env.TestScheduleAgent, name);
