@@ -518,6 +518,8 @@ export function liveTurnsOf(streams: Streams): Map<string, LiveTurn> {
 
 /** A turn's attempt, from its start until it has returned. */
 interface RunningTurn {
+  /** The turn's request. */
+  readonly requestId: string;
   /** Aborted once the turn is stopped. */
   readonly signal: AbortSignal;
   /** Resolves when the attempt has stored what it keeps and returned. */
@@ -1160,6 +1162,27 @@ export function retryingTurn(
 }
 
 /**
+ * @internal The turn `requestId` when a reset cut its attempt and none of
+ * its attempts runs in this isolate yet (it waits to be woken): cancelled
+ * now, its handler never runs again to say how it ended.
+ */
+export function interruptedTurn(
+  deps: ChatDeps,
+  requestId: string
+):
+  | {
+      keep(): Promise<string | undefined>;
+      settle(keep: boolean): Promise<void>;
+    }
+  | undefined {
+  if (deps.tasks.peek(requestId)?.status !== "running") return undefined;
+  for (const turn of runningTurnsOf(deps.streams).values()) {
+    if (turn.requestId === requestId) return undefined;
+  }
+  return unfinishedStream(deps, requestId);
+}
+
+/**
  * The stream of a turn whose handler will not run again: keep what it holds
  * as the turn's stored reply, and close it.
  */
@@ -1179,6 +1202,15 @@ function unfinishedStream(
   const input = deps.tasks.inputOf<ChatTurnInput>(requestId);
   const streamId = chatTurnStreamId(requestId);
   const session = deps.sessions.session(input?.session ?? deps.session ?? "");
+  // A turn whose stream a reader replays after it ended (an agent-tool
+  // run's parent, run metadata `chat.keepStream`) keeps it. Read now: the
+  // run's record may be gone once it is cancelled.
+  const keepStream =
+    (
+      deps.tasks.peek(requestId)?.metadata?.chat as
+        | { keepStream?: unknown }
+        | undefined
+    )?.keepStream === true;
   // What the turn streamed, as its stored reply.
   // The id of the reply it stored, if it stored one.
   const keep = async (): Promise<string | undefined> => {
@@ -1203,13 +1235,19 @@ function unfinishedStream(
         : undefined
     ).catch(() => undefined);
     if (!built || built.parts.length === 0) return undefined;
+    // Stored as the turn would have stored it: through the host's rule
+    // for what a reply keeps.
+    const kept = deps.sanitizeForPersistence?.(built) ?? built;
+    // The rule may leave nothing of it: then nothing is stored, as for a
+    // reply the turn itself stores.
+    if (kept.parts.length === 0) return undefined;
     await session.upsertMessage(
-      repairCutOffTools(built, undefined, input?.clientTools ?? []) as never,
+      repairCutOffTools(kept, undefined, input?.clientTools ?? []) as never,
       input?.trigger === "regenerate-message" && input.questionId !== undefined
         ? { parentId: input.questionId }
         : {}
     );
-    return built.id;
+    return kept.id;
   };
   return {
     keep,
@@ -1217,7 +1255,7 @@ function unfinishedStream(
       if ((await deps.streams.status(streamId))?.state !== "streaming") return;
       if (kept) await keep();
       const out = await deps.streams.open(streamId, { tag: requestId });
-      out.close({ discard: true });
+      out.close({ discard: !keepStream });
     }
   };
 }
@@ -3308,6 +3346,7 @@ export function chatTurnDefinition(
     const running = runningTurnsOf(deps.streams);
     let end!: () => void;
     const mine: RunningTurn = {
+      requestId: step.id,
       signal: step.signal,
       ended: new Promise<void>((resolve) => (end = resolve))
     };

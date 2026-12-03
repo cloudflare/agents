@@ -1,3 +1,4 @@
+import { seedTaskRun } from "../capabilities/tasks";
 import { CHAT_REQUEST_CONTEXT_KEY } from "../../chat";
 import {
   env,
@@ -6,7 +7,7 @@ import {
 } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import type { Connection } from "agents";
-import type { UIMessageChunk } from "ai";
+import type { UIMessage, UIMessageChunk } from "ai";
 import type { ChatTurnHostObject } from "../capabilities/chat-turn";
 import { backdateTaskWake } from "../capabilities/tasks";
 import { recentChatTerminal } from "../../chat/recent-terminals";
@@ -3083,6 +3084,162 @@ describe("chat functions over a minimal host", () => {
       await alarm.catch(() => undefined);
     }
   );
+
+  it("a stop of a turn a reset cut, before it is woken, ends it once: the tab and the host hear of it", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        await instance.lifecycle.start();
+        // A turn cut off by a reset while it streamed: its run is still
+        // marked running, under an isolate that is gone, and nothing has
+        // woken it yet.
+        const cut = await instance.streams.open(chatTurnStreamId("run-w"), {
+          tag: "run-w"
+        });
+        for (const chunk of [
+          { type: "start", messageId: "a1" },
+          { type: "text-start", id: "t1" },
+          { type: "text-delta", id: "t1", delta: "Hel" }
+        ]) {
+          cut.append(chunk as never);
+        }
+        seedTaskRun(state.storage, {
+          runId: "run-w",
+          definition: instance.lane.definition,
+          input: { trigger: "submit-message", session: "s1" },
+          status: "running",
+          generation: "dead",
+          attempt: 1,
+          nextAt: Date.now() + 60_000,
+          retain: false
+        });
+        const sent: Array<Record<string, unknown>> = [];
+        const asker = recordingTab("tab-woken", sent);
+        instance.tabs.push(asker);
+        const ended: unknown[] = [];
+        const deps = {
+          ...instance.deps,
+          turnEnded: (result: unknown) => void ended.push(result)
+        };
+        expect(await cancelTurn(deps, "run-w", undefined, asker)).toBe(true);
+        // No attempt will run again to say so: the stop says it, once.
+        expect(
+          sent.filter(
+            (frame) =>
+              frame.type === "cf_agent_use_chat_response" &&
+              frame.id === "run-w" &&
+              frame.done === true
+          )
+        ).toEqual([expect.objectContaining({ outcome: "aborted" })]);
+        expect(ended).toEqual([
+          expect.objectContaining({ requestId: "run-w", status: "aborted" })
+        ]);
+      }
+    );
+  });
+
+  it.each([
+    [
+      "stores what it streamed through the host's rule for a kept reply",
+      "stop"
+    ],
+    ["stores nothing when the host's rule leaves nothing of it", "empty"],
+    ["keeps nothing of it for a clear", "clear"]
+  ] as const)("a stop of a turn a reset cut %s", async (_what, mode) => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        await instance.lifecycle.start();
+        const cut = await instance.streams.open(chatTurnStreamId("run-s"), {
+          tag: "run-s"
+        });
+        cut.append({ type: "start", messageId: "a1" } as never);
+        cut.append({ type: "text-start", id: "t1" } as never);
+        cut.append({ type: "text-delta", id: "t1", delta: "Hel" } as never);
+        seedTaskRun(state.storage, {
+          runId: "run-s",
+          definition: instance.lane.definition,
+          input: { trigger: "submit-message", session: "s1" },
+          status: "running",
+          generation: "dead",
+          attempt: 1,
+          nextAt: Date.now() + 60_000,
+          retain: false
+        });
+        const ended: Array<{ messageId?: string }> = [];
+        const deps = {
+          ...instance.deps,
+          turnEnded: (result: { messageId?: string }) =>
+            void ended.push(result),
+          // The host's rule for what a stored reply keeps: it may rename
+          // the reply too.
+          sanitizeForPersistence: (message: UIMessage) => ({
+            ...message,
+            id: "kept-id",
+            parts:
+              mode === "empty"
+                ? []
+                : message.parts.map((part) =>
+                    part.type === "text" ? { ...part, text: "kept" } : part
+                  )
+          })
+        };
+        await cancelTurn(
+          deps,
+          "run-s",
+          mode === "clear" ? CHAT_CLEARED : undefined
+        );
+        const replies = (
+          await instance.sessions.session("s1").getHistory()
+        ).filter((message) => message.role === "assistant");
+        expect(
+          replies.map((message) =>
+            (message.parts as Array<{ type: string; text?: string }>)
+              .map((part) => part.text ?? "")
+              .join("")
+          )
+        ).toEqual(mode === "stop" ? ["kept"] : []);
+        // The host is told the reply as it was stored, or none.
+        expect(ended.map((result) => result.messageId)).toEqual([
+          mode === "stop" ? "kept-id" : undefined
+        ]);
+      }
+    );
+  });
+
+  it("a stop of an agent-tool child's turn a reset cut keeps the stream its parent replays", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        await instance.lifecycle.start();
+        const cut = await instance.streams.open(chatTurnStreamId("run-k"), {
+          tag: "run-k"
+        });
+        cut.append({ type: "start", messageId: "a1" } as never);
+        cut.append({ type: "text-start", id: "t1" } as never);
+        cut.append({ type: "text-delta", id: "t1", delta: "Hel" } as never);
+        seedTaskRun(state.storage, {
+          runId: "run-k",
+          definition: instance.lane.definition,
+          input: { trigger: "submit-message", session: "s1" },
+          status: "running",
+          generation: "dead",
+          attempt: 1,
+          nextAt: Date.now() + 60_000,
+          retain: false
+        });
+        // The run's parent reads its stream after it ends.
+        instance.tasks.patchMetadata("run-k", "chat", { keepStream: true });
+        expect(await cancelTurn(instance.deps, "run-k")).toBe(true);
+        expect(
+          await instance.streams.status(chatTurnStreamId("run-k"))
+        ).toMatchObject({ state: "completed" });
+      }
+    );
+  });
 
   it("a stop while a turn waits out its retry backoff tells every tab the request ended", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());

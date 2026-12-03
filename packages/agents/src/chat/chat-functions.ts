@@ -25,6 +25,7 @@ import {
   replayedIn,
   releaseParked,
   CHAT_CLEARED,
+  interruptedTurn,
   recoveryEndsIn,
   recoveryOpen,
   retryingTurn,
@@ -368,12 +369,16 @@ export async function cancelTurn(
     }
     return marked;
   }
-  const retrying = retryingTurn(deps, requestId);
+  // A turn that waits out its retry, or one a reset cut that has not been
+  // woken: neither has an attempt running, so neither says how it ended.
+  const waitsToRetry = retryingTurn(deps, requestId);
+  const retrying = waitsToRetry ?? interruptedTurn(deps, requestId);
   // Its reply is stored while the run still holds its place in the lane:
   // once the run ends, the next turn stores its question.
-  const kept = await retrying?.keep();
+  // A clear keeps nothing of the turn.
+  const kept = reason === CHAT_CLEARED ? undefined : await retrying?.keep();
   // Read before the cancel, which may drop the run's record.
-  const recovering = !retrying && recoveryOpen(deps, requestId);
+  const recovering = !waitsToRetry && recoveryOpen(deps, requestId);
   const cancelled = await deps.tasks.cancel(requestId, reason);
   // A running attempt says how its recovery ended as it returns. One that
   // never returns (its model call ignores the stop) cannot: the recovery
@@ -397,11 +402,12 @@ export async function cancelTurn(
     // its host hears of the end once.
     endUnstarted(deps, requestId, "aborted", undefined);
     // Its recovery is over too (the hosts' recovering status reads this).
-    deps.emit?.("chat:recovery:skipped", {
-      incidentId: requestId,
-      requestId,
-      reason: "user_cancelled"
-    });
+    if (waitsToRetry)
+      deps.emit?.("chat:recovery:skipped", {
+        incidentId: requestId,
+        requestId,
+        reason: "user_cancelled"
+      });
     await deps.turnEnded?.({
       requestId,
       status: "aborted",
