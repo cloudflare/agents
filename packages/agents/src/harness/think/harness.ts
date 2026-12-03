@@ -174,6 +174,7 @@ import {
   type ToolCallPart,
   isSettled
 } from "./turn";
+import { cancelledAt } from "./cancelled-at";
 import type {
   ThinkTracing,
   ThinkTurnConfig,
@@ -850,50 +851,6 @@ function stoppedBy<Model>(given: Model, signal: AbortSignal): Model {
             )
           : made;
       };
-    }
-  });
-}
-
-/**
- * `source`, read through a reader held here: when `signal` aborts the
- * source is cancelled and the stream handed out ends, whether or not the
- * source noticed the abort itself.
- */
-function cancelledAt<T>(
-  source: ReadableStream<T>,
-  signal: AbortSignal
-): ReadableStream<T> {
-  const reader = source.getReader();
-  let stop: () => void = () => {};
-  return new ReadableStream<T>({
-    start(controller) {
-      stop = () => {
-        void reader.cancel(signal.reason).catch(() => {});
-        try {
-          controller.close();
-        } catch {
-          // Already closed or errored.
-        }
-      };
-      if (signal.aborted) stop();
-      else signal.addEventListener("abort", stop, { once: true });
-    },
-    async pull(controller) {
-      try {
-        const next = await reader.read();
-        if (next.done) {
-          signal.removeEventListener("abort", stop);
-          controller.close();
-        } else controller.enqueue(next.value);
-      } catch (error) {
-        signal.removeEventListener("abort", stop);
-        // After the stop the stream has ended already.
-        if (!signal.aborted) controller.error(error);
-      }
-    },
-    cancel(reason) {
-      signal.removeEventListener("abort", stop);
-      return reader.cancel(reason);
     }
   });
 }
