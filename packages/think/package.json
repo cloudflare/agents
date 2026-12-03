@@ -123,6 +123,13 @@
   },
   "nx": {
     "targets": {
+      "test": {
+        "inputs": [
+          "default",
+          "^production",
+          "{workspaceRoot}/design/models/traces/**/*"
+        ]
+      },
       "build": {
         "inputs": [
           "production",
