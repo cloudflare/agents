@@ -3282,6 +3282,92 @@ describe("Think — auto-continuation", () => {
 
     await closeWS(ws);
   });
+  it("asks the model without a call that was approved and has no result yet", async () => {
+    // A client's tool that needed approval: once approved it still waits
+    // for the client to run it. A continuation that fires meanwhile sends
+    // the model a request a provider accepts: every call in it has its
+    // result, and the waiting call is not in it. The call itself stays as
+    // it is in the transcript.
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+    await agent.setTextOnlyMode(true);
+
+    await agent.persistToolCallMessage([
+      makeUserMessage("use a tool and ask approval for another"),
+      {
+        id: "assistant-approved-unrun",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-client_action",
+            toolCallId: "tc-done",
+            toolName: "client_action",
+            state: "input-available",
+            input: { action: "fast" }
+          },
+          {
+            type: "tool-client_action",
+            toolCallId: "tc-approved",
+            toolName: "client_action",
+            state: "approval-requested",
+            input: { action: "needs-approval" }
+          }
+        ]
+      } as unknown as UIMessage
+    ]);
+
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId: "tc-done",
+        toolName: "client_action",
+        output: "fast output",
+        autoContinue: true
+      })
+    );
+    await handled(agent, MSG_TOOL_RESULT);
+    const continuationDone = waitForDone(ws, 15000);
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_APPROVAL,
+        toolCallId: "tc-approved",
+        approved: true,
+        autoContinue: true
+      })
+    );
+    await continuationDone;
+    await settled(agent);
+
+    const prompts = (await agent.getTextOnlyPromptsForTest()) as Array<
+      Array<{ role: string; content: unknown }>
+    >;
+    expect(prompts).toHaveLength(1);
+    const parts = prompts[0].flatMap((message) =>
+      Array.isArray(message.content)
+        ? (message.content as Array<{ type: string; toolCallId?: string }>)
+        : []
+    );
+    const called = parts
+      .filter((part) => part.type === "tool-call")
+      .map((part) => part.toolCallId);
+    const answered = parts
+      .filter((part) => part.type === "tool-result")
+      .map((part) => part.toolCallId);
+    expect(called).toEqual(["tc-done"]);
+    expect(answered).toEqual(["tc-done"]);
+
+    const messages = (await agent.getMessages()) as UIMessage[];
+    const stored = messages
+      .find((message) => message.id === "assistant-approved-unrun")!
+      .parts.find(
+        (part) => (part as { toolCallId?: string }).toolCallId === "tc-approved"
+      ) as { state: string };
+    expect(stored.state).toBe("approval-responded");
+
+    await closeWS(ws);
+  });
 });
 
 // The client tools a turn is offered, read through `beforeTurn`'s
