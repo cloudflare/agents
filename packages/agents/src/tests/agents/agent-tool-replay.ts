@@ -913,6 +913,8 @@ export class TestAgentToolReplayAgent extends Agent {
   async carryForwardReleasedInFacetForTest(childName: string): Promise<{
     tableRows: number | null;
     status: string | null;
+    nothingLeft: boolean;
+    runsAfterSecond: number;
   }> {
     const child = await this.subAgent(TestAgentToolStubChild, childName);
     return child.carryForwardReleasedRowForTest();
@@ -1886,6 +1888,10 @@ export class TestAgentToolStubChild extends Agent {
   async carryForwardReleasedRowForTest(): Promise<{
     tableRows: number | null;
     status: string | null;
+    /** What the start reads to clear the release's key: no row is left. */
+    nothingLeft: boolean;
+    /** The runs here after the step ran a second time. */
+    runsAfterSecond: number;
   }> {
     ensureReleasedAgentToolTable(this.ctx.storage.sql);
     this.sql`
@@ -1898,6 +1904,18 @@ export class TestAgentToolStubChild extends Agent {
       )
     `;
     await migrateReleasedAgentToolRunsForTest(this);
+    const tools = (
+      this as unknown as {
+        _agentTools: {
+          _cancelReleasedAgentToolSchedules(): Promise<boolean>;
+          _listAgentToolRuns(): unknown[];
+        };
+      }
+    )._agentTools;
+    const nothingLeft = await tools._cancelReleasedAgentToolSchedules();
+    // The step again, as a start that repeats the migration runs it.
+    await migrateReleasedAgentToolRunsForTest(this);
+    const runsAfterSecond = tools._listAgentToolRuns().length;
     const table =
       this.sql<{ n: number }>`
         SELECT COUNT(*) AS n FROM sqlite_master
@@ -1911,7 +1929,9 @@ export class TestAgentToolStubChild extends Agent {
               .one().n
           )
         : null,
-      status: this.tasks.peek("released-in-facet")?.status ?? null
+      status: this.tasks.peek("released-in-facet")?.status ?? null,
+      nothingLeft,
+      runsAfterSecond
     };
   }
 

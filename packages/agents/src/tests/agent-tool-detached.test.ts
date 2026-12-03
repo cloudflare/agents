@@ -570,7 +570,14 @@ describe("detached agent-tool runs a released version left", () => {
     // deployment.
     expect(
       await agent.carryForwardReleasedInFacetForTest("facet-carry-child")
-    ).toEqual({ tableRows: 0, status: "completed" });
+    ).toEqual({
+      tableRows: 0,
+      status: "completed",
+      // An emptied table is nothing left: the start clears the release's
+      // key. The step run again makes no second run.
+      nothingLeft: true,
+      runsAfterSecond: 1
+    });
   });
 
   it("carries every ledger state into task runs, drops the table, and cancels the backbone's schedule", async () => {
