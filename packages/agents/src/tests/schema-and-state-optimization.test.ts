@@ -250,10 +250,12 @@ describe("schema version gating", () => {
 
     await agent.runSchemaMigration();
     expect(await agent.getSchemaVersion()).toBe(EXPECTED_SCHEMA_VERSION);
-    expect(await agent.hasReleasedSchemaVersionKey()).toBe(false);
+    // The key stays until a start has carried what the release left: it
+    // says the release ran since (the cold wake below ends with it gone).
+    expect(await agent.hasReleasedSchemaVersionKey()).toBe(true);
   });
 
-  it("folds the released key on a cold wake, in the constructor", async () => {
+  it("folds the released key on a cold wake, and removes it once the start carried the release's tables", async () => {
     const name = `released-key-cold-${crypto.randomUUID()}`;
     const agent = await getAgentByName(env.TestStateAgent, name);
     await agent.getState();
