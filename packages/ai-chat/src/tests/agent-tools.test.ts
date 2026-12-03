@@ -325,14 +325,14 @@ function getParent(name = crypto.randomUUID()) {
 }
 
 describe("AIChatAgent as an agent-tool child", () => {
-  it("a chat sub-agent empties the old request-context table at its next start instead of dropping it", async () => {
+  it("a chat sub-agent carries the old request context at its next start and leaves the table and its row", async () => {
     const parent = await getParent();
     const childName = `legacy-context-${crypto.randomUUID()}`;
     await parent.seedChildLegacyRequestContextForTest(childName);
     await parent.resetChildForTest(childName);
     const state = await parent.childLegacyRequestContextForTest(childName);
     expect(state.tableLeft).toBe(true);
-    expect(state.rowsLeft).toBe(0);
+    expect(state.rowsLeft).toBe(1);
     expect(JSON.parse(state.stored ?? "null")).toEqual({
       body: { theme: "dark" }
     });

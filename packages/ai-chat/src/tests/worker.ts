@@ -3348,15 +3348,21 @@ export class LogOnlyOnErrorAgent extends AIChatAgent<Env> {
  * The carry of a release's request context writes it through the session
  * and then empties its table: wait until the table holds no row.
  */
-async function untilRequestContextCarried(sql: SqlStorage): Promise<void> {
+async function untilRequestContextCarried(
+  storage: DurableObjectStorage
+): Promise<void> {
   for (let i = 0; i < 200; i++) {
     try {
-      const rows = sql
+      const rows = storage.sql
         .exec("SELECT 1 FROM cf_ai_chat_request_context LIMIT 1")
         .toArray();
       if (rows.length === 0) return;
     } catch {
-      return; // The table is gone.
+      return; // No table.
+    }
+    // The rows stay; a mark says they were carried.
+    if (storage.kv.get("cf_ai_chat:request_context_carried") !== undefined) {
+      return;
     }
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -4852,6 +4858,44 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     this.ctx.abort("test: forced reset");
   }
 
+  /**
+   * The request context ai-chat 0.12.3 would read from its table now, with
+   * its own statement (index.ts `_restoreRequestContext`).
+   */
+  releaseRequestContextRowsForTest(): Record<string, string> {
+    return Object.fromEntries(
+      this.ctx.storage.sql
+        .exec<{
+          key: string;
+          value: string;
+        }>("select key, value from cf_ai_chat_request_context")
+        .toArray()
+        .map((row) => [row.key, row.value])
+    );
+  }
+
+  /**
+   * What ai-chat 0.12.3 writes when a request brings a new body, after a
+   * rollback (its own statement), with this version's value gone as a clear
+   * leaves it.
+   */
+  async releaseWritesBodyForTest(body: string): Promise<void> {
+    this.ctx.storage.sql.exec(
+      "insert or replace into cf_ai_chat_request_context (key, value) values ('lastBody', ?)",
+      body
+    );
+    await this.sessions
+      .session()
+      .internal_setConfig("transcript:chat:request", null);
+  }
+
+  /** This version's request context cleared, as a chat clear leaves it. */
+  async clearRequestContextForTest(): Promise<void> {
+    await this.sessions
+      .session()
+      .internal_setConfig("transcript:chat:request", null);
+  }
+
   /** What this isolate holds, what is stored, and whether the old table is left. */
   async requestContextStateForTest(): Promise<{
     clientTools: string[] | null;
@@ -4859,7 +4903,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     stored: string | null;
     tableLeft: boolean;
   }> {
-    await untilRequestContextCarried(this.ctx.storage.sql);
+    await untilRequestContextCarried(this.ctx.storage);
     return {
       clientTools: this._lastClientTools?.map((tool) => tool.name) ?? null,
       body: JSON.stringify(this._lastBody ?? null),
@@ -5641,7 +5685,7 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
     rowsLeft: number;
     stored: string | null;
   }> {
-    await untilRequestContextCarried(this.ctx.storage.sql);
+    await untilRequestContextCarried(this.ctx.storage);
     const sql = this.ctx.storage.sql;
     const tableLeft =
       sql

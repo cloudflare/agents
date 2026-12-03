@@ -27,7 +27,6 @@ import {
   resolveChatRecoveryConfig,
   settleInterruptedReply,
   storableRequestContext,
-  storedAsFacet,
   submitTurn,
   unwrapChatFiberSnapshot,
   type ChatDeps,
@@ -311,20 +310,22 @@ export class ReleasedRows {
       return; // No table: nothing kept by an earlier release.
     }
     // Nothing to carry: an earlier release created the table on every
-    // start. The root drops it; a sub-agent keeps it empty (no DROP there).
-    if (rows.length === 0) {
-      if (!storedAsFacet(this.host.storage.kv)) {
-        this.host.storage.sql.exec("DROP TABLE cf_ai_chat_request_context");
-      }
-      return;
-    }
+    // start. It stays, as its rows do below: that release reads it again
+    // after a rollback.
+    if (rows.length === 0) return;
+    // Carried once: the rows stay, so what marks them as carried is kept,
+    // and a later clear here does not bring them back. Rows that release
+    // wrote since (after a rollback) are other rows, and are carried.
+    const kv = this.host.storage.kv;
+    const carried = rowsDigest(rows);
+    if (kv.get<string>(REQUEST_CONTEXT_CARRIED_KEY) === carried) return;
     const value = (key: string) => rows.find((row) => row.key === key)?.value;
     const json = requestContextFromLegacy(
       value("lastClientTools"),
       value("lastBody")
     );
-    // Written through the session once it is ready; the old rows go either
-    // way, so a later clear cannot bring them back.
+    // Written through the session once it is ready; the rows are marked
+    // carried either way, so a later clear cannot bring them back.
     void this.host.session
       .internal_setConfig(
         CHAT_REQUEST_CONTEXT_KEY,
@@ -337,13 +338,7 @@ export class ReleasedRows {
         );
       })
       .finally(() => {
-        // A sub-agent empties the table instead: a DROP at a facet's start
-        // after an upgrade can reset its tree's storage.
-        this.host.storage.sql.exec(
-          storedAsFacet(this.host.storage.kv)
-            ? "DELETE FROM cf_ai_chat_request_context"
-            : "DROP TABLE IF EXISTS cf_ai_chat_request_context"
-        );
+        kv.put(REQUEST_CONTEXT_CARRIED_KEY, carried);
       });
   }
 
@@ -661,4 +656,24 @@ export class ReleasedRows {
 
     return undefined;
   }
+}
+
+/** The KV key holding which earlier-release request context was carried. */
+const REQUEST_CONTEXT_CARRIED_KEY = "cf_ai_chat:request_context_carried";
+
+/** A short mark of the rows carried: their sizes and a hash of their text. */
+function rowsDigest(rows: ReadonlyArray<{ key: string; value: string }>) {
+  let hash = 5381;
+  let length = 0;
+  for (const { key, value } of [...rows].sort((a, b) =>
+    a.key < b.key ? -1 : 1
+  )) {
+    for (const text of [key, value]) {
+      length += text.length;
+      for (let at = 0; at < text.length; at++) {
+        hash = ((hash * 33) ^ text.charCodeAt(at)) | 0;
+      }
+    }
+  }
+  return `${rows.length}:${length}:${hash}`;
 }
