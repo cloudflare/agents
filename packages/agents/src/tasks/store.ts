@@ -8,12 +8,20 @@
 import { SqlName } from "../sql-name";
 import { splitPieces } from "../internal/platform-limits";
 import { SqlError } from "../sql-error";
-import { deserializeTaskValue, INLINE_INPUT_UNITS } from "./serialization";
+import {
+  deserializeTaskValue,
+  INLINE_INPUT_UNITS,
+  MAX_FRAMEWORK_METADATA_BYTES,
+  MAX_PARTED_INPUT_BYTES,
+  serializeTaskValue
+} from "./serialization";
+import { capabilityStore } from "../lifecycle/capability";
 import type {
   TaskJson,
   TaskRecord,
   TaskRunRow,
   TaskRunSnapshot,
+  TaskStatus,
   TaskValue
 } from "./types";
 
@@ -75,6 +83,75 @@ export type TaskTables = {
     readonly lane: SqlName;
   };
 };
+
+/**
+ * @internal The tables of the Tasks instance `instanceName` (the default
+ * one when undefined), by the names the capability's store gives them.
+ */
+export function taskTables(instanceName?: string): TaskTables {
+  const store = capabilityStore("tasks", instanceName);
+  const table = (name: string) => new SqlName(store.table(name));
+  const runs = "task_runs_2";
+  return {
+    runs: table(runs),
+    steps: table("task_steps_2"),
+    parts: table("task_parts"),
+    // Tasks' index names predate `store.index()`; kept as they are.
+    runsIndex: {
+      definition: table(`${runs}_definition`),
+      idempotencyKey: table(`${runs}_idempotency_key`),
+      lane: table(`${runs}_lane`)
+    }
+  };
+}
+
+/**
+ * @internal A run an adopter carries forward from its own older storage.
+ * A `running` one comes back as interrupted (its next attempt re-runs it);
+ * terminal ones count as reported.
+ */
+export type ImportedTaskRun = {
+  runId: string;
+  definition: string;
+  status: TaskStatus;
+  attempt: number;
+  input?: TaskJson;
+  metadata?: Record<string, TaskJson>;
+  idempotencyKey?: string;
+  lane?: string;
+  error?: string;
+  /** A completed run's result. */
+  result?: TaskJson;
+  retain?: boolean;
+  checkpoint?: Record<string, TaskJson>;
+  createdAt: number;
+  startedAt?: number;
+  settledAt?: number;
+};
+
+/**
+ * @internal Write a run carried forward from older storage into the Tasks
+ * instance `instanceName` (the default one when undefined), once: a run
+ * already under its id is left alone. For an upgrade's migration step: it
+ * needs no Tasks instance, makes the instance's tables if they are not
+ * there, and arms no wake (the Tasks start that follows arms it from the
+ * row; an open run not queued behind its lane is due at once).
+ *
+ * @returns False when a run with this id exists.
+ */
+export function importTaskRun(
+  sql: SqlStorage,
+  record: ImportedTaskRun,
+  instanceName?: string
+): boolean {
+  // SAFETY: the store reads `sql` only on the paths used here.
+  const store = new TaskStore(
+    { sql } as unknown as DurableObjectStorage,
+    taskTables(instanceName)
+  );
+  store.ensureTables();
+  return store.importRun(record, Date.now()).inserted;
+}
 
 /** @internal SQL-backed store for one Tasks capability instance. */
 export class TaskStore {
@@ -139,6 +216,57 @@ export class TaskStore {
     } catch (cause) {
       throw new SqlError(query, cause);
     }
+  }
+
+  /**
+   * Write an imported run's row (and its input pieces).
+   *
+   * @returns Whether it was written (false: its id is held), and whether
+   * it is due now (open and not queued behind its lane's head).
+   */
+  importRun(
+    record: ImportedTaskRun,
+    now: number
+  ): { inserted: boolean; wake: boolean } {
+    if (this.getRun(record.runId)) return { inserted: false, wake: false };
+    const open = record.status === "pending" || record.status === "running";
+    const lane = record.lane ?? null;
+    const queued = open && lane !== null && this.laneHead(lane) !== undefined;
+    const importedInput = this.placeInput(
+      record.runId,
+      serializeTaskValue(
+        record.input,
+        `input of imported run "${record.runId}"`,
+        MAX_PARTED_INPUT_BYTES
+      )
+    );
+    this.sql`
+      INSERT INTO ${this.tables.runs}
+        (run_id, definition, input, status, metadata, idempotency_key, retain,
+         attempt, generation, next_at, error_name, error_message,
+         cancel_requested, cancel_reason, created_at, started_at, updated_at,
+         settled_at, lane, seq, notified, input_parts, result, checkpoint)
+      VALUES
+        (${record.runId}, ${record.definition},
+         ${importedInput.input},
+         ${record.status},
+         ${serializeTaskValue(record.metadata, `metadata of imported run "${record.runId}"`, MAX_FRAMEWORK_METADATA_BYTES)},
+         ${record.idempotencyKey ?? null}, ${record.retain === false ? 0 : 1},
+         ${record.attempt},
+         ${record.status === "running" ? "imported" : null},
+         ${open && !queued ? now : null},
+         ${record.status === "error" ? "Error" : null},
+         ${record.status === "error" ? (record.error ?? null) : null},
+         0,
+         ${record.status === "aborted" || record.status === "skipped" ? (record.error ?? null) : null},
+         ${record.createdAt}, ${record.startedAt ?? null}, ${now},
+         ${open ? null : (record.settledAt ?? now)}, ${lane},
+         ${lane === null ? null : this.nextLaneSeq(lane)},
+         ${open ? null : record.status}, ${importedInput.parts},
+         ${record.status === "completed" ? serializeTaskValue(record.result, `result of imported run "${record.runId}"`) : null},
+         ${record.checkpoint && Object.keys(record.checkpoint).length > 0 ? JSON.stringify(record.checkpoint) : null})
+    `;
+    return { inserted: true, wake: open && !queued };
   }
 
   getRun(runId: string): TaskRunRow | undefined {
