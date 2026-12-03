@@ -634,6 +634,8 @@ describe("facet connection operations after frame completion (issue #2055)", () 
       other.addEventListener("message", note);
       const count = 40;
       const last = waitForTextMessage(other, `${tag}-${count - 1}`, 5000);
+      // Observed below; a failure before then must not leave it unhandled.
+      last.catch(() => {});
       const response = await callRPC(caller, "sendBroadcastsToOthersSendNow", [
         count,
         tag,

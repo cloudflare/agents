@@ -2037,7 +2037,12 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       this.#host.onClose(connection, code, reason, wasClean)
     );
     this.#virtualConnections.delete(meta.id);
-    this.#queuedBroadcastFor.delete(meta.id);
+    // A broadcast still queued for this id is kept: a socket that
+    // reconnects with the same id must not be sent its connect frames
+    // ahead of it.
+    if (this.#queuedBroadcastFor.get(meta.id)?.settled) {
+      this.#queuedBroadcastFor.delete(meta.id);
+    }
     this.#ownFlags.delete(meta.id);
     this.#ownStates.delete(meta.id);
   }
