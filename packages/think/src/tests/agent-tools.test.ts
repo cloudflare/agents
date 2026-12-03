@@ -433,8 +433,8 @@ describe("Think agent tools", () => {
     expect(sequences).toEqual(
       [...new Set(sequences)].sort((left, right) => left - right)
     );
-    // The recovered reply the child stored is what the parent forwarded,
-    // delta by delta, after the reply's last start.
+    // The reply the child stored is what the parent forwarded, delta by
+    // delta, over both attempts.
     const bodies = out.events
       .filter((event) => event.event.kind === "chunk")
       .map(
