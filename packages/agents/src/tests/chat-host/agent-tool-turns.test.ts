@@ -391,7 +391,7 @@ describe("agent-tool runs as chat turns", () => {
     );
   });
 
-  it("in a facet, empties the released tables instead of dropping them", async () => {
+  it("empties the released tables and never drops them", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(
       stub,
@@ -413,7 +413,6 @@ describe("agent-tool runs as chat turns", () => {
             sql,
             { runs: "released_runs", milestones: "released_milestones" },
             "chat",
-            () => false,
             () => false
           );
         await carry();

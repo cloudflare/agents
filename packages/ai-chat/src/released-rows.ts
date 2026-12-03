@@ -195,9 +195,7 @@ export class ReleasedRows {
       this.host.storage.sql,
       RELEASED_AI_CHAT_AGENT_TOOL_TABLES,
       this.host.definition,
-      (requestId) => this.turnWaits(requestId),
-      // A sub-agent (a facet) empties them; only a root drops them.
-      () => !this.host.isFacet()
+      (requestId) => this.turnWaits(requestId)
     );
   }
 
