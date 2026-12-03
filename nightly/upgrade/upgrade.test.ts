@@ -462,10 +462,11 @@ describe("an upgrade from the latest release, mid-turn", () => {
 // These phases depend on the ones before them, in the file's order: the file
 // runs whole, top to bottom (no `.only`, no filter by name).
 describe("a rollback to the release, and this build again", () => {
-  // Each chat's message ids as the phase before left them: the next build
-  // must still have every one, in order, before it adds its own.
+  // Each chat's messages (role and id) as the phase before left them: the
+  // next build must still have every one, in order, before it adds its own.
   const carried: Record<string, string[]> = {};
-  const idsOf = (p: Probe) => p.messages.map((m) => m.id);
+  // An id with its role: a message that kept its id and changed role fails.
+  const idsOf = (p: Probe) => p.messages.map((m) => `${m.role}:${m.id}`);
 
   beforeAll(async () => {
     if (!releaseDir) throw new Error("the release build is gone");
