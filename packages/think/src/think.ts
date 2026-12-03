@@ -2936,6 +2936,23 @@ export class Think<
   }
 
   /**
+   * A tab cleared the chat: the request context an earlier release kept
+   * goes with this version's (think 0.24's clear from a tab deleted both
+   * keys; `clearMessages()` leaves them, as its own did).
+   */
+  #clearReleasedRequestContext(): void {
+    if (
+      this.#config.get("lastClientTools") === undefined &&
+      this.#config.get("lastBody") === undefined
+    ) {
+      return;
+    }
+    this.#config.delete("lastClientTools");
+    this.#config.delete("lastBody");
+    this.ctx.storage.kv.delete(RELEASED_REQUEST_CONTEXT_CARRIED_KEY);
+  }
+
+  /**
    * Move the submissions a release kept in `cf_think_submissions` into the
    * harness's runs, once (the table stays, emptied): a pending one runs in its
    * turn, a settled one keeps its status, key, metadata and times. One the
@@ -8559,9 +8576,12 @@ export class Think<
           message
         )
       ) {
-        // A clear drops the client tools the tabs declared, with the chat.
+        // A clear drops the client tools the tabs declared, with the chat:
+        // the ones an earlier release kept too, as its own clear from a
+        // tab dropped them, so a rollback does not bring them back.
         if (isChatClear(message)) {
           await this.harness.forgetClientTools(session);
+          this.#clearReleasedRequestContext();
         }
         // A request the dispatch ended without a run (dropped, or refused)
         // is forgotten now; one that runs, when it settles.

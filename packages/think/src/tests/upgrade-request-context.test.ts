@@ -1,7 +1,7 @@
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 /**
  * Upgrade test for a released row (H11): the last request's client tools
@@ -66,7 +66,29 @@ describe("Think upgraded over the request context a release kept", () => {
       await releaseWrites("lastBody", JSON.stringify(body));
       await restart();
     };
-    return { agent, releaseWrites, releaseReads, restart, serverTurn, seed };
+    /** A tab clears the chat, as the Clear button does. */
+    const clearFromTab = async () => {
+      const res = await exports.default.fetch(
+        `http://example.com/agents/think-client-tools-agent/${name}`,
+        { headers: { Upgrade: "websocket" } }
+      );
+      const ws = res.webSocket as WebSocket;
+      ws.accept();
+      ws.send(JSON.stringify({ type: "cf_agent_chat_clear" }));
+      await vi.waitFor(async () =>
+        expect(await releaseReads("lastBody")).toBeUndefined()
+      );
+      ws.close();
+    };
+    return {
+      agent,
+      releaseWrites,
+      releaseReads,
+      restart,
+      serverTurn,
+      seed,
+      clearFromTab
+    };
   }
 
   it("runs a server turn with the tab's client tools and body, and leaves the release's keys for a rollback", async () => {
@@ -114,5 +136,51 @@ describe("Think upgraded over the request context a release kept", () => {
     // And not again at the start after that.
     await restart();
     expect((await serverTurn()).body).toEqual({ theme: "light" });
+  });
+
+  it("removes the release's keys when a tab clears the chat, as 0.24's clear from a tab did: a rollback does not bring them back", async () => {
+    const { releaseReads, restart, serverTurn, seed, clearFromTab } = chat();
+    await seed({ theme: "dark" });
+    await serverTurn();
+    await clearFromTab();
+    // What 0.24.0 reads after a rollback: nothing.
+    expect(await releaseReads("lastClientTools")).toBeUndefined();
+    expect(await releaseReads("lastBody")).toBeUndefined();
+    // And a later start here has nothing to carry.
+    await restart();
+    const turn = await serverTurn();
+    expect(turn.body).toBeNull();
+    expect(turn.tools).not.toContain("pick");
+  });
+
+  it("carries them at the first start on an object only that release ran on", async () => {
+    const name = `request-context-first-${crypto.randomUUID()}`;
+    const stub = env.ThinkClientToolsAgent.get(
+      env.ThinkClientToolsAgent.idFromName(name)
+    );
+    // What think 0.24.0 leaves: its schema mark, its config table and the
+    // two keys. This version has not started on the object.
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.kv.put("cf_agents:schema_version", 14);
+      state.storage.sql.exec(
+        "CREATE TABLE IF NOT EXISTS think_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+      );
+      for (const [key, value] of [
+        ["lastClientTools", JSON.stringify([{ name: "pick" }])],
+        ["lastBody", JSON.stringify({ theme: "dark" })]
+      ]) {
+        state.storage.sql.exec(
+          "INSERT OR REPLACE INTO think_config (key, value) VALUES (?, ?)",
+          key,
+          value
+        );
+      }
+    });
+    const agent = await getAgentByName(env.ThinkClientToolsAgent, name);
+    await agent.setTextOnlyMode(true);
+    await agent.saveMessagesForTest("a turn the server starts");
+    const bodies: unknown[] = await agent.getTurnBodiesForTest();
+    expect(bodies.at(-1)).toEqual({ theme: "dark" });
+    expect(await agent.getLastTurnToolNames()).toContain("pick");
   });
 });
