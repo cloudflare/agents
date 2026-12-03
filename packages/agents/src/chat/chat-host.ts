@@ -270,6 +270,41 @@ export interface ChatOptions {
 }
 
 /** Whether any tab is connected to the host. */
+
+/**
+ * The longest delta one chunk carries, in UTF-16 code units: its JSON is
+ * under a megabyte whatever its characters are, so it fits a stored chunk
+ * and a frame.
+ */
+const DELTA_UNITS = 250_000;
+
+/**
+ * A text, reasoning or tool-input delta longer than one chunk carries, as
+ * several deltas of the same part that say the same; any other chunk as it
+ * is.
+ */
+function deltasThatFit(chunk: UIMessageChunk): UIMessageChunk[] {
+  const field =
+    chunk.type === "text-delta" || chunk.type === "reasoning-delta"
+      ? "delta"
+      : chunk.type === "tool-input-delta"
+        ? "inputTextDelta"
+        : undefined;
+  if (field === undefined) return [chunk];
+  // SAFETY: the three delta chunks carry their text in that field.
+  const whole = (chunk as unknown as Record<string, string>)[field];
+  if (typeof whole !== "string" || whole.length <= DELTA_UNITS) return [chunk];
+  const pieces: UIMessageChunk[] = [];
+  for (let at = 0; at < whole.length; at += DELTA_UNITS) {
+    let end = Math.min(at + DELTA_UNITS, whole.length);
+    // Never between the two halves of one character.
+    const code = whole.charCodeAt(end - 1);
+    if (end < whole.length && code >= 0xd800 && code <= 0xdbff) end -= 1;
+    pieces.push({ ...chunk, [field]: whole.slice(at, end) } as UIMessageChunk);
+    at = end - DELTA_UNITS;
+  }
+  return pieces;
+}
 function hasConnection(sockets: NonNullable<ChatDeps["webSockets"]>): boolean {
   for (const _ of sockets.getConnections()) return true;
   return false;
@@ -2939,18 +2974,21 @@ export function chatTurnDefinition(
       /** The seq of the last chunk this attempt stored. */
       let lastSeq: number | undefined;
       /** Store `chunk`; its seq goes on the frame the tabs get (#1951). */
-      const record = (chunk: UIMessageChunk): number => {
+      const record = (chunk: UIMessageChunk): number | undefined => {
         const json = JSON.stringify(chunk);
         const bytes = utf8Length(json);
-        let seq: number;
-        // One past the capability's chunk limit goes through the writer,
-        // which refuses it as it always has.
+        // One past what a row of the log holds (a tool's large result: a
+        // large delta was split before this) is not stored there. The tabs
+        // get it now and the reply's message holds it; a tab that joins
+        // later gets it with the message.
         if (bytes > Math.min(sync.maxChunkBytes, ROW_VALUE_BYTES)) {
-          seq = out.append(chunk as never);
-        } else {
-          seq = sync.appendJson(streamId, json, bytes, CHUNK_BATCH);
-          flushWhenQuiet();
+          console.warn(
+            `[chat] A ${chunk.type} chunk of ${bytes} bytes is not kept for replay: it is larger than a stored chunk can be.`
+          );
+          return undefined;
         }
+        const seq = sync.appendJson(streamId, json, bytes, CHUNK_BATCH);
+        flushWhenQuiet();
         firstSeq ??= seq;
         lastSeq = seq;
         // A tool call's input and its outcome are written at once: a tool
@@ -3163,7 +3201,7 @@ export function chatTurnDefinition(
             // stored (the reader would reopen the settled part). Judged
             // against the reply as it was before this stream.
             if (!asked && host.hooks?.isReplay?.(replyBefore, next)) return;
-            for (const out of asked ? [next, asked] : [next]) {
+            for (const out of asked ? [next, asked] : deltasThatFit(next)) {
               const seq = record(out);
               seen.push(out);
               checkAnswered();

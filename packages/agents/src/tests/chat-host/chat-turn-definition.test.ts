@@ -3933,7 +3933,7 @@ describe("chatTurnDefinition", () => {
     });
   });
 
-  it("a chunk over the capability's chunk limit is refused, not buffered", async () => {
+  it("a text delta over the capability's chunk limit is stored as several, and the reply holds it whole", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
       await instance.lifecycle.start();
@@ -3953,7 +3953,13 @@ describe("chatTurnDefinition", () => {
             }
           })
       })({ trigger: "server" }, laterAttempt("big-1", 1));
-      expect(result).toMatchObject({ status: "error" });
+      expect(result).toMatchObject({ status: "completed", messageId: "a1" });
+      const stored = (await instance.sessions
+        .session("s1")
+        .getMessage("a1")) as { parts: Array<{ type: string; text?: string }> };
+      expect(stored.parts.map((part) => part.text?.length)).toEqual([
+        1_100_000
+      ]);
     });
   });
 
