@@ -3216,6 +3216,8 @@ export class Think<
             ...(row.started_at !== null && { startedAt: row.started_at }),
             submission
           });
+          // This version holds its turn now: see below.
+          this.#tellReleaseOfStart(row.submission_id);
           await this.#dropReleasedSubmission(row.submission_id);
           continue;
         }
@@ -3233,6 +3235,12 @@ export class Think<
             ...(row.started_at !== null && { startedAt: row.started_at }),
             submission
           });
+          // This version holds its turn now (its stream and its run are
+          // taken over here, before the turn is attempted): the release's
+          // row says so at once. Left as running, a rollback before the
+          // attempt would have the release end it as interrupted, with
+          // nothing left to recover it from.
+          this.#tellReleaseOfStart(row.submission_id);
           await this.#dropReleasedChatTurn(turn);
           await this.#dropReleasedSubmission(row.submission_id);
           continue;

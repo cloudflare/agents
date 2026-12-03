@@ -830,6 +830,77 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     return this.ctx.storage.kv.get("test:during") ?? null;
   }
 
+  /**
+   * A submission the release was streaming at the upgrade, carried here
+   * behind a turn of this version's own that does not end (so the carried
+   * one is held, not yet attempted). Then the isolate ends.
+   */
+  async leaveReleasedStreamingSubmissionBehindOwnTurnForTest(): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const sql = this.ctx.storage.sql;
+    // The model keeps saying nothing after the restart too.
+    kv.put("test:hang-model", true);
+    await this.submitMessages([
+      {
+        id: "u-own",
+        role: "user",
+        parts: [{ type: "text", text: "asked of this version" }]
+      } as UIMessage
+    ]);
+    while (kv.get("test:hang-started") !== true) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    kv.delete("test:hang-started");
+    await this.leaveReleasedStreamingTurnForTest(
+      "task",
+      "the release said; ",
+      false
+    );
+    kv.put("cf_agents:schema_version", 14);
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_think_submissions (
+        submission_id TEXT PRIMARY KEY,
+        idempotency_key TEXT UNIQUE,
+        request_id TEXT,
+        stream_id TEXT,
+        status TEXT NOT NULL,
+        messages_json TEXT NOT NULL,
+        metadata_json TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        messages_applied_at INTEGER,
+        started_at INTEGER,
+        completed_at INTEGER,
+        result_status TEXT,
+        output_json TEXT,
+        message_id TEXT
+      )`);
+    const now = Date.now();
+    sql.exec(
+      `INSERT INTO cf_think_submissions (
+         submission_id, status, request_id, messages_json, created_at,
+         started_at, messages_applied_at
+       ) VALUES ('s-streaming', 'running', 'req-open', ?, ?, ?, ?)`,
+      JSON.stringify([
+        {
+          id: "u-open",
+          role: "user",
+          parts: [{ type: "text", text: "asked before the upgrade" }]
+        }
+      ]),
+      now - 3_000,
+      now - 2_000,
+      now - 2_000
+    );
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** Whether the model that says nothing has been asked since the flag was cleared. */
+  async hangStartedForTest(): Promise<boolean> {
+    return this.ctx.storage.kv.get("test:hang-started") === true;
+  }
+
   /** The ids of the jobs in the job table. */
   async jobIdsForTest(): Promise<string[]> {
     return this.ctx.storage.sql
