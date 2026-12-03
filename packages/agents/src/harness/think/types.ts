@@ -223,6 +223,12 @@ export type ThinkStreamCallback = {
   onDone(): void | Promise<void>;
   /** The operation ended unanswered, with the reason. */
   onError(error: string): void | Promise<void>;
+  /**
+   * A model call was cut off and the harness tries again. The chunks that
+   * follow are the new attempt's; `onDone` or `onError` still ends the
+   * operation.
+   */
+  onInterrupted?(): void | Promise<void>;
 };
 
 /** A session the harness knows of. @experimental */

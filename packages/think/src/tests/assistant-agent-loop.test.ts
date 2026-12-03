@@ -244,6 +244,7 @@ describe("Think — agentic loop", () => {
     type OverflowResult = {
       done: boolean;
       error?: string;
+      interruptedCalls?: number;
       compactionCount: number;
       modelCalls: number;
       compactionEvents: number;
@@ -730,6 +731,10 @@ describe("Think — agentic loop", () => {
 
       expect(result.error).toBeUndefined();
       expect(result.done).toBe(true);
+      // A retry inside the turn (the overflow made room and the model was
+      // asked again) is not an interruption: the caller hears `onDone`,
+      // and only that.
+      expect(result.interruptedCalls).toBe(0);
       // One proactive + one reactive compaction.
       expect(result.compactionCount).toBe(2);
       // Two compaction events, one per layer.

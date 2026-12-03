@@ -2265,6 +2265,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
 
   /** The runs an attempt of which started in this isolate. In memory. */
   readonly #attemptedHere = new Set<string>();
+  /**
+   * Operations whose model call was cut in this isolate (it stalled, or
+   * failed in a way worth another try) and whose next attempt has not
+   * started: that attempt tells the caller it was cut. A context overflow
+   * that made room is not one: the turn goes on inside itself.
+   */
+  readonly #cut = new Set<string>();
 
   /** What each run names, once read (a read of the run's input each). */
   readonly #operations = new Map<string, [ThinkSessionId, string]>();
@@ -3450,6 +3457,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           ) {
             live.declinedLive = true;
           }
+          // A cut model call's run goes on with a new attempt: whoever
+          // follows the operation is told the one it was reading was cut.
+          // A context overflow that made room is tried again within the
+          // turn: no interruption, the caller hears it through to its end.
+          if (
+            this.#cut.delete(operationId) &&
+            !(typeof decision === "object" && decision.continue === false)
+          ) {
+            this.#events.emit(session, { type: "interrupted", operationId });
+          }
           return typeof decision === "object" ? decision : undefined;
         },
         // A server tool call an interruption cut off is reported to the
@@ -4164,6 +4181,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // app hears of it first, as Think publishes it, so a stop it
             // answers with is the turn's end.
             if (stalled) {
+              this.#cut.add(turn.operationId);
               this.#chatHostDeps?.emit?.("chat:stream:stalled", {
                 requestId: turn.operationId,
                 timeoutMs: stallTimeoutMs
@@ -4214,6 +4232,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 );
               }
               throw new ModelCallError("retry", failure);
+            }
+            // A failure worth another try, after part of the reply was
+            // streamed, hands the reply to recovery as a stall does: the
+            // attempt that follows was not this one's. A call that failed
+            // before it streamed anything is tried again inside the turn,
+            // and whoever follows hears that reply through to its end.
+            if (kind === "retry" && (streamed?.parts.length ?? 0) > 0) {
+              this.#cut.add(turn.operationId);
             }
             throw new ModelCallError(kind, failure);
           }
@@ -5894,6 +5920,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     }
     if (!TERMINAL.includes(record.status)) return;
     this.#cutoffs.delete(record.runId);
+    // A cut call whose next attempt never came (the turn ended instead).
+    this.#cut.delete(operationId);
     const result = this.#result(record);
     let message: UIMessage | undefined;
     if (record.status === "completed") {
@@ -7103,6 +7131,8 @@ function toSessionEvents(
       return [{ type: "run-start", operations: [event.operationId] }];
     case "run-end":
       return [{ type: "run-end", operations: [event.operationId] }];
+    case "interrupted":
+      return [];
     case "chunk": {
       const chunk = toResponseChunk(event.chunk, { tools, owner });
       return chunk ? [{ type: "chunk", chunk }] : [];
@@ -7305,6 +7335,9 @@ export class ThinkSession implements HarnessSession {
     const unsubscribe = this.subscribe((event) => {
       if (event.type === "chunk" && event.operationId === operationId) {
         deliver(() => callback.onEvent(JSON.stringify(event.chunk)));
+      }
+      if (event.type === "interrupted" && event.operationId === operationId) {
+        deliver(() => callback.onInterrupted?.());
       }
       if (
         event.type === "operation" &&

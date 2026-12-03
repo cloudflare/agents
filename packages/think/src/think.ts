@@ -4742,6 +4742,9 @@ export class Think<
       if (event.type === "chunk" && event.operationId === operationId) {
         deliver(() => callbacks.onEvent(JSON.stringify(event.chunk)));
       }
+      if (event.type === "interrupted" && event.operationId === operationId) {
+        deliver(() => callbacks.onInterrupted?.());
+      }
       if (
         event.type === "operation" &&
         event.status.operationId === operationId &&
@@ -5577,11 +5580,17 @@ export class Think<
           }
         : message
     );
+    // A messenger posts the rest of a reply that was cut itself: it goes
+    // on hearing the reply after `onInterrupted`.
+    this.#followsInterrupted.add(callback);
     await this.chat(messages, callback, {
       ...options,
       channel: context.messengerId
     });
   }
+
+  /** Callbacks that go on receiving a reply after `onInterrupted`. */
+  #followsInterrupted = new WeakSet<StreamCallback>();
 
   /** Each running operation's messenger context; dropped at its end. */
   #messengerContexts = new Map<string, MessengerContext>();
@@ -6317,6 +6326,11 @@ export class Think<
       { once: true }
     );
     this.#chatClears.set(operationId, false);
+    // As on Think: a caller told its reply was interrupted hears nothing
+    // more. The recovered reply is stored and sent to the tabs.
+    let interrupted = false;
+    const follows = this.#followsInterrupted.has(callback);
+    const silenced = () => interrupted && !follows;
     try {
       // As in 0.24: no message to add still streams a new reply over the
       // history as it stands.
@@ -6335,8 +6349,16 @@ export class Think<
       let doneFailed: { error: unknown } | undefined;
       await chat({
         onStart: () => callback.onStart({ requestId: operationId }),
-        onEvent: (json) => callback.onEvent(json),
+        onEvent: (json) => (silenced() ? undefined : callback.onEvent(json)),
+        onInterrupted: () => {
+          if (interrupted) return;
+          interrupted = true;
+          return callback.onInterrupted?.(
+            follows ? { deliversRecoveredReply: true } : undefined
+          );
+        },
         onDone: async () => {
+          if (silenced()) return;
           try {
             await callback.onDone();
           } catch (error) {
@@ -6370,12 +6392,14 @@ export class Think<
                   })
                 }
           );
-          return callback.onError(said);
+          // A caller told its reply was interrupted hears nothing more.
+          return silenced() ? undefined : callback.onError(said);
         }
       });
       if (
         this.#chatClears.get(operationId) === true &&
-        !options?.signal?.aborted
+        !options?.signal?.aborted &&
+        !silenced()
       ) {
         await callback.onError(CHAT_CLEARED_ERROR);
       }
