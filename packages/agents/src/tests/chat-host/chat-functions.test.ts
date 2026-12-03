@@ -3524,7 +3524,7 @@ describe("chat functions over a minimal host", () => {
     }
   );
 
-  it("a tab that acknowledges its offer after the reply ended and the chat was cleared is told the request is over (CDR-1)", async () => {
+  it("a tab that acknowledges its offer after the reply ended and the chat was cleared has the request's end once: the live one (CDR-1)", async () => {
     // Measured on a deployment: under load a sub-agent's second tab is sent
     // its offer late; by the time it acknowledges, the reply has ended and
     // another tab has cleared the chat, which forgot the recorded end.
@@ -3576,16 +3576,21 @@ describe("chat functions over a minimal host", () => {
       finish();
       await instance.resultFor("r1");
       await clearChat(instance.deps, instance.lane);
-      // Only now does the second tab's acknowledgement arrive.
-      await replayTurn(instance.deps, back, "r1");
-      expect(
+      // A tab that has not acknowledged its offer is sent the turn's end
+      // live, as it is sent: that is the one end it has.
+      const ends = () =>
         sent.filter(
           (frame) =>
             frame.type === "cf_agent_use_chat_response" &&
             frame.id === "r1" &&
             frame.done === true
-        )
-      ).toHaveLength(1);
+        );
+      expect(ends()).toHaveLength(1);
+      expect(ends()[0]).not.toHaveProperty("replay");
+      // Only now does its acknowledgement arrive: the stream and the
+      // recorded end are gone, and the replay does not tell it a second time.
+      await replayTurn(instance.deps, back, "r1");
+      expect(ends()).toHaveLength(1);
     });
   });
 
