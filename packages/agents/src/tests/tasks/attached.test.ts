@@ -231,9 +231,7 @@ describe("Tasks attached definitions", () => {
             settledAt
           });
         }
-        state.storage.sql.exec(
-          "UPDATE cf_agents_tasks SET notified = NULL"
-        );
+        state.storage.sql.exec("UPDATE cf_agents_tasks SET notified = NULL");
 
         await instance.tasks.onJob({
           job: { id: "tasks:reports", fn: "reports" }
@@ -314,9 +312,7 @@ describe("Tasks attached definitions", () => {
             settledAt: now - 1000 + i
           });
         }
-        state.storage.sql.exec(
-          "UPDATE cf_agents_tasks SET notified = NULL"
-        );
+        state.storage.sql.exec("UPDATE cf_agents_tasks SET notified = NULL");
         await instance.tasks.onStart();
         // The report job is due now. Its alarm is moved out, so it does not
         // fire on its own: the run below is the one that dispatches the
@@ -355,9 +351,7 @@ describe("Tasks attached definitions", () => {
             settledAt: now - 1000 + i
           });
         }
-        state.storage.sql.exec(
-          "UPDATE cf_agents_tasks SET notified = NULL"
-        );
+        state.storage.sql.exec("UPDATE cf_agents_tasks SET notified = NULL");
         state.storage.sql.exec("DELETE FROM cf_agents_jobs");
 
         await instance.tasks.onJob({

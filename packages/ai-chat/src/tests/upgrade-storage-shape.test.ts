@@ -59,14 +59,11 @@ describe("AIChatAgent upgraded over a release's storage", () => {
       "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
       "table cf_agents_runs: only in the upgraded object",
       "table cf_agents_stream_counters: only in the upgraded object",
-      "table cf_agents_task_runs: only in the upgraded object",
-      "table cf_agents_task_steps: only in the upgraded object",
       "table cf_ai_chat_agent_tool_milestones: only in the upgraded object",
       "table cf_ai_chat_agent_tool_runs: only in the upgraded object",
       "table cf_ai_chat_request_context: only in the upgraded object",
       "KV key cf:chat-recent-terminals: only in the upgraded object",
-      "KV key cf:chat-recovery:progress: only in the upgraded object",
-      "KV key cf_agents:tasks_carried_at: only in the upgraded object"
+      "KV key cf:chat-recovery:progress: only in the upgraded object"
     ]);
   }, 40_000);
 });

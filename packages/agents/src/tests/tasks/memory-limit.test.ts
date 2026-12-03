@@ -560,10 +560,7 @@ describe("Tasks under the alarm memory-limit breaker (#1825)", () => {
         });
 
         const runs = state.storage.sql
-          .exec(
-            "SELECT run_id FROM cf_agents_tasks WHERE run_id = ?",
-            runId
-          )
+          .exec("SELECT run_id FROM cf_agents_tasks WHERE run_id = ?", runId)
           .toArray();
         const steps = state.storage.sql
           .exec(
