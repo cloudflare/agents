@@ -326,6 +326,36 @@ describe.each(places)(
   }
 );
 
+describe.each(places)(
+  "Think upgraded over a request a release was waiting to retry (UPG-BO-1), $where",
+  ({ open }) => {
+    it("answers it once the release's retry comes due, under the request its tab named", async () => {
+      const { agent } = await open(`backoff-${crypto.randomUUID()}`);
+      const reach = async () =>
+        (await agent()) as unknown as Upgraded & {
+          leaveReleasedBackoffForTest(): Promise<void>;
+        };
+      await (await reach()).leaveReleasedBackoffForTest().catch(() => {});
+
+      await vi.waitFor(
+        async () => {
+          expect(await (await reach()).transcriptForTest()).toEqual([
+            "user: asked before the upgrade",
+            "assistant: answered after the upgrade"
+          ]);
+        },
+        { timeout: 10_000, interval: 100 }
+      );
+      // The app's hook hears the end, for the request the tab asked with.
+      await vi.waitFor(async () => {
+        expect(await (await reach()).responsesForTest()).toEqual([
+          expect.objectContaining({ requestId: "req-open" })
+        ]);
+      });
+    }, 25_000);
+  }
+);
+
 describe("Think upgraded over a chat turn a release left running with questions queued behind it (F33)", () => {
   it("answers the latest question: the release's queue was in memory and is gone", async () => {
     const name = `chat-turn-queue-${crypto.randomUUID()}`;
