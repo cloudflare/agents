@@ -43,7 +43,7 @@ export type ReleasedReplies = {
     incidentId: string,
     outcome: "completed" | "interrupted",
     text?: string
-  ): Promise<void>;
+  ): Promise<boolean>;
 };
 
 /**
@@ -56,6 +56,11 @@ export function releasedReplies(options: {
   tasks: Tasks;
   storage: DurableObjectStorage;
   post(): Promise<(input: RecoveredReplyPost) => Promise<{ chunks: number }>>;
+  /**
+   * A recovery job 0.24 queued has come due and held no messenger reply:
+   * the host takes up the request it was to retry or continue.
+   */
+  takeUp?(data: Record<string, unknown>): Promise<void>;
 }): ReleasedReplies {
   const { tasks, storage } = options;
 
@@ -83,25 +88,29 @@ export function releasedReplies(options: {
     incidentId: string,
     outcome: "completed" | "interrupted",
     text?: string
-  ): Promise<void> {
+  ): Promise<boolean> {
     const id = recoveredReplyId(incidentId);
     const claim = tasks.inputOf<RecoveredReplyClaim>(id);
-    if (!claim) return;
+    if (!claim) return false;
     await releaseDelivery(
       tasks,
       id,
       recoveredReplyOutcome(claim, outcome, text)
     );
+    return true;
   }
 
-  // A recovery job 0.24 queued: that recovery does not run after the move,
-  // so the reply held for its incident is released as interrupted.
+  // A recovery job 0.24 queued, come due (it waited out its backoff). A
+  // messenger reply held for its incident is released as interrupted: that
+  // thread is told. Any other request it was to retry or continue is taken
+  // up by the host, so it is answered and not lost.
   tasks.register(CHAT_RECOVERY_TASK_NAME, async (input: unknown) => {
-    const incidentId = (input as { data?: { incidentId?: unknown } } | null)
-      ?.data?.incidentId;
-    if (typeof incidentId === "string") {
-      await release(incidentId, "interrupted");
-    }
+    const data = (input as { data?: Record<string, unknown> } | null)?.data;
+    const incidentId = data?.incidentId;
+    const held =
+      typeof incidentId === "string" &&
+      (await release(incidentId, "interrupted"));
+    if (!held && data) await options.takeUp?.(data);
   });
 
   return {

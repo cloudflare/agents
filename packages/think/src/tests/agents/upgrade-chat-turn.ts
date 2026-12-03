@@ -353,6 +353,47 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     return this.leaveReleasedStreamingTurnForTest("none", streamed);
   }
 
+  /**
+   * Leave what think@0.24.0 left while a tab's request waited out a retry
+   * (the model's call failed with an error it retries after a backoff):
+   * the question stored, no turn running, and the recovery job it queued
+   * for the retry (a Tasks run of its recovery definition, with the data
+   * `scheduleRecovery` wrote). Then the isolate ends.
+   */
+  async leaveReleasedBackoffForTest(): Promise<void> {
+    await this.session.appendMessage({
+      id: "u-open",
+      role: "user",
+      parts: [{ type: "text", text: "asked before the upgrade" }]
+    } as UIMessage);
+    const runId = `chatrec_${crypto.randomUUID()}`;
+    // The Tasks tables exist before a row is written into them.
+    await this.tasks.get(runId);
+    const now = Date.now();
+    this.sql`
+      INSERT INTO cf_agents_task_runs
+        (run_id, definition, input, status, metadata, idempotency_key,
+         retain, attempt, next_at, cancel_requested, created_at, updated_at,
+         checkpoint)
+      VALUES
+        (${runId}, '__cf_internal_chat_recovery',
+         ${JSON.stringify({
+           callback: "_chatRecoveryRetry",
+           data: {
+             targetUserId: "u-open",
+             originalRequestId: "req-open",
+             incidentId: "incident-backoff",
+             lastBody: null,
+             lastClientTools: null
+           },
+           delaySeconds: 0
+         })},
+         'pending', NULL, NULL, 0, 0, ${now}, 0, ${now}, ${now}, NULL)
+    `;
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the upgrade");
+  }
+
   async repliesForTest(): Promise<{ id: string; text: string }[]> {
     return ((await this.session.getHistory()) as UIMessage[])
       .filter((message) => message.role === "assistant")

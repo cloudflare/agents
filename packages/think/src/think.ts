@@ -2117,7 +2117,8 @@ export class Think<
             } as unknown as SubAgentClass<Think>)) as unknown as Think)
           : this;
         return (input) => host._cf_deliverRecoveredMessengerReply(input);
-      }
+      },
+      takeUp: (data) => this.#takeUpReleasedRecovery(data)
     });
     const onStart = this.onStart.bind(this);
     this.onStart = async (props?: Props) => {
@@ -6975,16 +6976,38 @@ export class Think<
   // not run after the move, so the messenger reply held for it is
   // released as interrupted (the apology). TEMPORARY: remove in the next
   // minor.
-  async _chatRecoveryRetry(data?: { incidentId?: string }): Promise<void> {
+  async _chatRecoveryRetry(data?: Record<string, unknown>): Promise<void> {
     await this.#releaseHeldReply(data);
   }
-  async _chatRecoveryContinue(data?: { incidentId?: string }): Promise<void> {
+  async _chatRecoveryContinue(data?: Record<string, unknown>): Promise<void> {
     await this.#releaseHeldReply(data);
   }
 
-  async #releaseHeldReply(data?: { incidentId?: string }): Promise<void> {
-    if (typeof data?.incidentId !== "string") return;
-    await this.#releasedReplies.release(data.incidentId, "interrupted");
+  async #releaseHeldReply(data?: Record<string, unknown>): Promise<void> {
+    const held =
+      typeof data?.incidentId === "string" &&
+      (await this.#releasedReplies.release(data.incidentId, "interrupted"));
+    if (!held && data) await this.#takeUpReleasedRecovery(data);
+  }
+
+  /**
+   * A request think@0.24.0 was waiting to retry or continue when the
+   * upgrade came (a model error it retries after a backoff, a recovery it
+   * had scheduled): its job has come due here. The request is taken up as
+   * a turn cut off under its own id, so it is answered, or ends with an
+   * error its tab and the hooks hear. A submission's is carried with its
+   * submission; one already carried or ended here is left.
+   */
+  async #takeUpReleasedRecovery(data: Record<string, unknown>): Promise<void> {
+    const requestId = data.originalRequestId;
+    if (typeof requestId !== "string" || requestId === "") return;
+    if (typeof data.recoveredRequestId === "string") return;
+    const session = this.harness.session().id;
+    if (await this.harness.inspection(session, requestId)) return;
+    await this.#importReleasedTurn(requestId, {
+      persisted: undefined,
+      createdAt: Date.now()
+    });
   }
 
   /**
