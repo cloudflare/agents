@@ -435,4 +435,63 @@ describe("Tasks upgraded from agents 0.34.0", () => {
       ).toThrow();
     });
   });
+
+  it("leaves 0.34.0's table, its rows and the version key when the copy throws, names the table, and migrates once when the cause is gone", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        const sql = state.storage.sql;
+        const old = release(sql);
+        old.ensureTables();
+        state.storage.kv.put("cf_agents:tasks_schema_version", 1);
+        old.insert("kept", Date.now());
+        // Something the copy cannot get past: the name of its new table
+        // is taken by a view.
+        sql.exec("CREATE VIEW cf_agents_task_runs_next AS SELECT 1 AS one");
+        const columns = () =>
+          sql
+            .exec<{ name: string }>(
+              "SELECT name FROM pragma_table_info('cf_agents_task_runs')"
+            )
+            .toArray()
+            .map((row) => row.name);
+        let thrown: unknown;
+        try {
+          await instance.lifecycle.start();
+        } catch (error) {
+          thrown = error;
+        }
+        // The start failed and says which table.
+        expect(String((thrown as Error)?.message ?? thrown)).toContain(
+          "cf_agents_task_runs"
+        );
+        // Nothing of the release's was dropped or changed.
+        expect(columns()).toContain("state");
+        expect(old.get("kept")).toBeDefined();
+        expect(state.storage.kv.get("cf_agents:tasks_schema_version")).toBe(1);
+        // The cause removed: the copy is made at the migration's next run,
+        // once.
+        sql.exec("DROP VIEW cf_agents_task_runs_next");
+        state.storage.transactionSync(() => migrateReleasedTaskRuns({ sql }));
+        expect(columns()).toContain("status");
+        expect(columns()).not.toContain("state");
+        expect(
+          sql
+            .exec<{ n: number }>(
+              "SELECT COUNT(*) AS n FROM cf_agents_task_runs WHERE run_id = 'kept'"
+            )
+            .one().n
+        ).toBe(1);
+        state.storage.transactionSync(() => migrateReleasedTaskRuns({ sql }));
+        expect(
+          sql
+            .exec<{ n: number }>(
+              "SELECT COUNT(*) AS n FROM cf_agents_task_runs"
+            )
+            .one().n
+        ).toBe(1);
+      }
+    );
+  });
 });
