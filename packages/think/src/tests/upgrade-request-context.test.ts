@@ -196,4 +196,17 @@ describe("Think upgraded over the request context a release kept", () => {
     expect(bodies.at(-1)).toEqual({ theme: "dark" });
     expect(await agent.getLastTurnToolNames()).toContain("pick");
   });
+
+  it("keeps the chat's request context over a clear, as think 0.24 did: a server turn afterwards has the tab's body and tools", async () => {
+    const { agent, restart, serverTurn, seed } = chat();
+    await seed({ theme: "dark" });
+    expect((await serverTurn()).body).toEqual({ theme: "dark" });
+    await (await agent()).clearMessages();
+    // In the isolate that cleared, and in the one after it.
+    expect((await serverTurn()).body).toEqual({ theme: "dark" });
+    await restart();
+    const turn = await serverTurn();
+    expect(turn.body).toEqual({ theme: "dark" });
+    expect(turn.tools).toContain("pick");
+  });
 });
