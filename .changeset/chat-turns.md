@@ -17,7 +17,6 @@ Chat turns.
 - A tab that answers a tool call is no longer sent its continuation's end a second time when the continuation ends before the tab acknowledges the offer.
 - After a tool answer or an approval, the continuation's chunks reach each tab once, live; the tab that answered is no longer also sent a replay of them.
 - An `AIChatAgent` request whose `onChatMessage` returns no response ends with `outcome: "skipped"`.
-- A clear keeps nothing of an `AIChatAgent` turn it reaches, and a request that was still waiting ends with `outcome: "skipped"`.
 - An `AIChatAgent` turn that recovery gives up on reports its end to `onChatResponse` once, with `status: "error"` and the terminal message, after `onExhausted`.
 - `AIChatAgent` turns store their messages directly, so a `persistMessages` override no longer sees a turn's writes.
 - A request context over the row budget is no longer kept in memory.
