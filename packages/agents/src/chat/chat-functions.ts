@@ -269,7 +269,7 @@ export async function submitTurn(
       before.definition === lane.definition &&
       !deps.tasks.isSettled(options.requestId)
     ) {
-      const waiting = { stopped: false };
+      const waiting = { stopped: false, ...(metadata && { metadata }) };
       waitingDeliveriesIn(deps.streams).set(options.requestId, waiting);
       try {
         // However long the host's hook takes: joining the old run would
@@ -411,7 +411,7 @@ export async function cancelTurn(
     // It is told the stop, once: the end its tab was told before was the
     // earlier delivery's.
     forgetToldEnd(deps.streams, requestId);
-    endUnstarted(deps, requestId, "aborted", undefined, asker);
+    endUnstarted(deps, requestId, "aborted", waitingDelivery.metadata, asker);
     return true;
   }
   // A turn stopped before it started keeps its place in the lane: when its
@@ -555,6 +555,15 @@ export async function clearChat(deps: ChatDeps, lane: ChatLane): Promise<void> {
   heldHere.clears++;
   heldHere.restored = true;
   dropHeldAnswers(deps.kv, (held) => held.session === (deps.session ?? ""));
+  // A request delivered again that waits for its earlier delivery's run
+  // does not run into the cleared chat: it ends with the chat, as the
+  // turns that had not started do.
+  for (const [id, delivery] of waitingDeliveriesIn(deps.streams)) {
+    if (delivery.stopped) continue;
+    delivery.stopped = true;
+    forgetToldEnd(deps.streams, id);
+    endUnstarted(deps, id, "skipped", delivery.metadata);
+  }
   const waiting = deps.tasks.peekList({
     definition: lane.definition,
     lane: lane.lane,

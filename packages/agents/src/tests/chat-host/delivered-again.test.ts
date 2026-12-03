@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Connection } from "agents";
 import type { UIMessageChunk } from "ai";
 import type { ChatTurnHostObject } from "../capabilities/chat-turn";
-import { cancelTurn, chatDispatch } from "../../chat/chat-functions";
+import { cancelTurn, chatDispatch, clearChat } from "../../chat/chat-functions";
 import { chatTurnStreamId, waitingDeliveriesIn } from "../../chat/chat-host";
 import { recordRecentChatTerminal } from "../../chat/recent-terminals";
 
@@ -378,9 +378,78 @@ describe("a request id delivered again and stopped while it waits for the first 
         "completed",
         "aborted"
       ]);
+      // The stop's end names the delivery's messages, as any end does.
+      expect(ends(sent, "r1")[1].messageIds).toEqual(["u1"]);
       expect(await instance.sessions.session("s1").getHistory()).toHaveLength(
         2
       );
+    });
+  });
+});
+
+describe("a request id delivered again whose chat is cleared while it waits for the first delivery's run", () => {
+  it("does not run into the cleared chat", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      let calls = 0;
+      instance.host.respond = async () => {
+        calls++;
+        return new ReadableStream<UIMessageChunk>({
+          start(controller) {
+            controller.enqueue({ type: "start" });
+            controller.enqueue({ type: "text-start", id: "t" });
+            controller.enqueue({ type: "text-delta", id: "t", delta: "reply" });
+            controller.enqueue({ type: "text-end", id: "t" });
+            controller.enqueue({ type: "finish" });
+            controller.close();
+          }
+        });
+      };
+      let letGo!: () => void;
+      const held = new Promise<void>((resolve) => (letGo = resolve));
+      let inHook!: () => void;
+      const entered = new Promise<void>((resolve) => (inHook = resolve));
+      const hooks = instance.host.hooks;
+      (instance.host as { hooks?: typeof hooks }).hooks = {
+        ...hooks,
+        onResponse: async () => {
+          inHook();
+          await held;
+        }
+      };
+      const sent: Frame[] = [];
+      const tab = {
+        id: "tab-a",
+        readyState: 1,
+        send: (text: string) => sent.push(JSON.parse(text))
+      } as unknown as Connection;
+      instance.tabs.push(tab);
+      await chatDispatch(instance.deps, instance.lane, tab, request);
+      await entered;
+      const redelivered = chatDispatch(
+        instance.deps,
+        instance.lane,
+        tab,
+        request
+      );
+      await vi.waitFor(() =>
+        expect(waitingDeliveriesIn(instance.streams).has("r1")).toBe(true)
+      );
+      // The chat is cleared before it has run.
+      const cleared = clearChat(instance.deps, instance.lane);
+      letGo();
+      await redelivered;
+      await vi.waitFor(() =>
+        expect(instance.tasks.peek("r1")?.status ?? "gone").not.toBe("running")
+      );
+      await cleared;
+      // The model was asked once, by the first delivery only, and the
+      // cleared chat holds no reply of the waiting one.
+      expect(calls).toBe(1);
+      expect(
+        JSON.stringify(await instance.sessions.session("s1").getHistory())
+      ).not.toContain("reply");
     });
   });
 });

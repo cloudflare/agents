@@ -789,10 +789,15 @@ export function endedDeliveriesIn(streams: Streams): Set<string> {
   return ended;
 }
 
-const waitingDeliveries = new WeakMap<
-  Streams,
-  Map<string, { stopped: boolean }>
->();
+/** A request delivered again that waits for its earlier delivery's run. */
+interface WaitingDelivery {
+  /** Stopped, or its chat cleared, while it waited: it does not run. */
+  stopped: boolean;
+  /** What its run would have kept: the tab that sent it, its messages' ids. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+const waitingDeliveries = new WeakMap<Streams, Map<string, WaitingDelivery>>();
 
 /**
  * @internal The requests delivered again that wait, in this isolate, for
@@ -802,7 +807,7 @@ const waitingDeliveries = new WeakMap<
  */
 export function waitingDeliveriesIn(
   streams: Streams
-): Map<string, { stopped: boolean }> {
+): Map<string, WaitingDelivery> {
   let waiting = waitingDeliveries.get(streams);
   if (!waiting) waitingDeliveries.set(streams, (waiting = new Map()));
   return waiting;
