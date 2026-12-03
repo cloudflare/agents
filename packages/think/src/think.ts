@@ -768,6 +768,16 @@ const RELEASED_CHAT_TURN_DEFINITION = "__cf_internal_chat_turn";
  * for.
  */
 const ENDED_BY_RELEASE = "\u0000cf:ended-by-the-release";
+/**
+ * The status the release's row of a submission holds while THIS version is
+ * running it. The release acts on `pending` (it runs it) and on `running`
+ * (it ends it as interrupted when it finds no turn of its own for it): a
+ * row under this word it leaves alone, so a rollback in the middle of the
+ * run does not answer the submission a second time, and this version
+ * takes its own run up again after the roll-forward. The row gets its real
+ * end when the run ends here.
+ */
+const RELEASED_RUNNING_HERE = "carried";
 const RELEASED_FIBER_SUBMISSION_PREFIX = "cf_think_released_fiber_turn:";
 /**
  * What the release's turn of a submission had stashed for its recovery,
@@ -930,6 +940,35 @@ function taskStatusesFor(
 
 /** What a `chat()` caller is told when a reset cuts its turn off (as 0.24). */
 const CHAT_CLEARED_ERROR = "The chat was cleared before the turn finished.";
+
+/** The KV key holding which earlier-release request context was carried. */
+const RELEASED_REQUEST_CONTEXT_CARRIED_KEY = "cf_think:request_context_carried";
+
+/**
+ * A short mark of the request context an earlier release kept: the two
+ * values' lengths and two independent hashes of their text.
+ */
+function releasedContextMark(
+  lastClientTools: string | undefined,
+  lastBody: string | undefined
+): string {
+  let djb = 5381;
+  let fnv = 0x811c9dc5;
+  const texts = [lastClientTools ?? "", lastBody ?? ""];
+  for (const text of texts) {
+    for (let at = 0; at < text.length; at++) {
+      const code = text.charCodeAt(at);
+      djb = ((djb * 33) ^ code) | 0;
+      fnv = Math.imul(fnv ^ code, 0x01000193);
+    }
+    // The end of one value: the same text split otherwise marks otherwise.
+    djb = ((djb * 33) ^ 0x1f) | 0;
+    fnv = Math.imul(fnv ^ 0x1f, 0x01000193);
+  }
+  return `${lastClientTools === undefined ? "-" : texts[0].length}:${
+    lastBody === undefined ? "-" : texts[1].length
+  }:${djb}:${fnv}`;
+}
 
 /** What Think says when a turn is asked for with no message to send. */
 const NO_MESSAGES_TO_SEND =
@@ -2869,30 +2908,59 @@ export class Think<
   /**
    * A Think from an earlier release kept the last request's client tools
    * and body in `think_config` (`lastClientTools`, `lastBody`): carried
-   * once into the session's request context, which turns read, then
-   * deleted. One over the row budget is not kept; the old keys go either
-   * way, so they cannot come back.
+   * once into the session's request context, which turns read. The keys
+   * stay: that release reads them again after a rollback (a continuation
+   * pending there runs with its client tools). What marks them as carried
+   * is kept, so the same values are not carried twice; values that release
+   * writes after a rollback are other values, and are carried.
+   * `clearMessages()` leaves the keys, as 0.24's left them; a tab's clear
+   * removes them and the mark, as 0.24's removed them. One over the row
+   * budget is not kept.
    */
   async #carryReleasedRequestContext(): Promise<void> {
+    // Only that release writes these keys, and it leaves its mark when it
+    // starts: an object it has not run on since has nothing new to carry.
+    if (!this._releaseRanSince) return;
     const lastClientTools = this.#config.get("lastClientTools");
     const lastBody = this.#config.get("lastBody");
     if (lastClientTools === undefined && lastBody === undefined) return;
+    const kv = this.ctx.storage.kv;
+    const carried = releasedContextMark(lastClientTools, lastBody);
+    if (kv.get<string>(RELEASED_REQUEST_CONTEXT_CARRIED_KEY) === carried) {
+      return;
+    }
     try {
+      // Not the values carried before: that release wrote them since (a
+      // request it took after a rollback), so they are the chat's newest.
       const handle = await this.#rootHandle();
-      if ((await handle.internal_config(CHAT_REQUEST_CONTEXT_KEY)) === null) {
-        const context = requestContextFromLegacy(lastClientTools, lastBody);
-        const storable = storableRequestContext(context);
-        await handle.internal_setConfig(CHAT_REQUEST_CONTEXT_KEY, storable);
-        // Too large to store: this isolate still runs with it, as 0.24
-        // kept what it read in memory.
-        if (storable === null && context !== null) {
-          this.harness.keepRequestContext(this.harness.session().id, context);
-        }
+      const context = requestContextFromLegacy(lastClientTools, lastBody);
+      const storable = storableRequestContext(context);
+      await handle.internal_setConfig(CHAT_REQUEST_CONTEXT_KEY, storable);
+      // Too large to store: this isolate still runs with it, as 0.24
+      // kept what it read in memory.
+      if (storable === null && context !== null) {
+        this.harness.keepRequestContext(this.harness.session().id, context);
       }
     } finally {
-      this.#config.delete("lastClientTools");
-      this.#config.delete("lastBody");
+      kv.put(RELEASED_REQUEST_CONTEXT_CARRIED_KEY, carried);
     }
+  }
+
+  /**
+   * A tab cleared the chat: the request context an earlier release kept
+   * goes with this version's (think 0.24's clear from a tab deleted both
+   * keys; `clearMessages()` leaves them, as its own did).
+   */
+  #clearReleasedRequestContext(): void {
+    if (
+      this.#config.get("lastClientTools") === undefined &&
+      this.#config.get("lastBody") === undefined
+    ) {
+      return;
+    }
+    this.#config.delete("lastClientTools");
+    this.#config.delete("lastBody");
+    this.ctx.storage.kv.delete(RELEASED_REQUEST_CONTEXT_CARRIED_KEY);
   }
 
   /**
@@ -2939,6 +3007,15 @@ export class Think<
           const unfinished =
             !isTerminalSubmissionStatus(submissionInspection(mine).status) ||
             ("abortReason" in mine && mine.abortReason === ENDED_BY_RELEASE);
+          // The release left it alone: this version was running it when
+          // the rollback came. Its own run is taken up again, as any turn
+          // a reset cut; one that has ended since tells the row.
+          if ((row.status as string) === RELEASED_RUNNING_HERE) {
+            if (!unfinished) {
+              this.#tellReleaseOfEnd(submissionInspection(mine));
+            }
+            continue;
+          }
           const open = row.status === "pending" || row.status === "running";
           // The release's own turn for it: its recovery or its run during
           // the rollback, under whatever request it had renamed it to.
@@ -2978,6 +3055,9 @@ export class Think<
             // own copy stands, in its place in the queue, and answers after
             // it; the release's turn is not a second run.
             await this.#storeReleasedPartial(row.request_id, row.submission_id);
+            // The item the release was running it from goes, as for every
+            // carried submission: this version runs it.
+            await this.#dropReleasedSubmission(row.submission_id);
             // What the release's turn stashed for its recovery is kept for
             // this one's.
             const { stash } = releasedTurn
@@ -3017,7 +3097,9 @@ export class Think<
             }
             continue;
           } else {
-            // Ended here: the release's turn is not a second run of it.
+            // Ended here: the release's turn is not a second run of it,
+            // and the item the release ran it from goes.
+            await this.#dropReleasedSubmission(row.submission_id);
             if (releasedTurn) {
               await this.#dropReleasedChatTurn(releasedTurn);
             } else if (releasedFiber && row.request_id !== null) {
@@ -3300,6 +3382,11 @@ export class Think<
         : row.error_message !== null && { reason: row.error_message }),
       ...(row.message_id != null && { messageId: row.message_id })
     });
+    // What the release's turn of it had stashed for a recovery here has no
+    // reader left: the release ended the submission, and its record is in.
+    this.ctx.storage.kv.delete(
+      RELEASED_SUBMISSION_STASH_PREFIX + row.submission_id
+    );
   }
 
   /**
@@ -3326,6 +3413,23 @@ export class Think<
   #releasedSubmissionsTable: boolean | undefined;
 
   /**
+   * The release's row of a submission carried from it is told that this
+   * version is running it now ({@link RELEASED_RUNNING_HERE}). A submission
+   * made on this version has no row, and the statement changes nothing.
+   */
+  #tellReleaseOfStart(submissionId: string): void {
+    const sql = this.ctx.storage.sql;
+    this.#releasedSubmissionsTable ??= tableExists(sql, "cf_think_submissions");
+    if (!this.#releasedSubmissionsTable) return;
+    sql.exec(
+      `UPDATE cf_think_submissions
+       SET status = '${RELEASED_RUNNING_HERE}', request_id = NULL
+       WHERE submission_id = ? AND status IN ('pending', 'running')`,
+      submissionId
+    );
+  }
+
+  /**
    * The release's row of a submission carried from it is told how the
    * submission ended here, in the release's own words, so after a rollback
    * the release does not run it again. A submission made on this version
@@ -3335,12 +3439,18 @@ export class Think<
     const sql = this.ctx.storage.sql;
     this.#releasedSubmissionsTable ??= tableExists(sql, "cf_think_submissions");
     if (!this.#releasedSubmissionsTable) return;
+    // Ended without its recovery (cancelled while it waited): what the
+    // release's turn had stashed for that recovery has no reader left.
+    this.ctx.storage.kv.delete(
+      RELEASED_SUBMISSION_STASH_PREFIX + inspection.submissionId
+    );
     sql.exec(
       `UPDATE cf_think_submissions
        SET status = ?, error_message = ?, completed_at = ?,
            message_id = COALESCE(?, message_id),
            result_status = NULL, output_json = NULL
-       WHERE submission_id = ? AND status IN ('pending', 'running')`,
+       WHERE submission_id = ?
+         AND status IN ('pending', 'running', '${RELEASED_RUNNING_HERE}')`,
       inspection.status,
       inspection.error ?? null,
       inspection.completedAt ?? Date.now(),
@@ -3353,7 +3463,10 @@ export class Think<
   #forgetInRelease(submissionId: string): void {
     const sql = this.ctx.storage.sql;
     this.#releasedSubmissionsTable ??= tableExists(sql, "cf_think_submissions");
+    // An object the release never ran on holds nothing of it.
     if (!this.#releasedSubmissionsTable) return;
+    // What the release's turn of it had stashed goes with it.
+    this.ctx.storage.kv.delete(RELEASED_SUBMISSION_STASH_PREFIX + submissionId);
     sql.exec(
       "DELETE FROM cf_think_submissions WHERE submission_id = ?",
       submissionId
@@ -6516,6 +6629,7 @@ export class Think<
     // A workflow prompt that asks for structured output arms the turn's
     // final-answer tool before its tools are built.
     if (status.status === "running") {
+      this.#tellReleaseOfStart(submissionId);
       const schema = workflowPromptContext(inspection.metadata ?? null)?.output
         ?.schema;
       this.#finalAnswer =
@@ -8519,9 +8633,12 @@ export class Think<
           message
         )
       ) {
-        // A clear drops the client tools the tabs declared, with the chat.
+        // A clear drops the client tools the tabs declared, with the chat:
+        // the ones an earlier release kept too, as its own clear from a
+        // tab dropped them, so a rollback does not bring them back.
         if (isChatClear(message)) {
           await this.harness.forgetClientTools(session);
+          this.#clearReleasedRequestContext();
         }
         // A request the dispatch ended without a run (dropped, or refused)
         // is forgotten now; one that runs, when it settles.

@@ -50,6 +50,8 @@ const GATE_PROGRESS_KEY = "test:gate-progress";
 const MULTIPLY_RUNS_KEY = "test:multiply:runs";
 const STEP_FINISHES_KEY = "test:step-finishes";
 const WATCH_FINISH_KEY = "test:watch-finish";
+const MODEL_BY_ID_KEY = "test:model-by-id";
+const MODEL_BY_ID_STATE_KEY = "test:model-by-id:state";
 const METADATA_FINISH_KEY = "test:metadata-finish";
 const CONTINUE_CALLS_KEY = "test:continue-calls";
 const TOOL_ATTEMPTS_KEY = "test:tool-attempts";
@@ -898,6 +900,41 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           return {
             callSettings: { experimental_telemetry: { functionId } }
           };
+        }
+        // Asked to: this call's model is named by an id, which the app's
+        // default provider resolves to a model that streams the start of
+        // a reply and then waits for its call to be stopped.
+        if (this.ctx.storage.kv.get<boolean>(MODEL_BY_ID_KEY)) {
+          const kv = this.ctx.storage.kv;
+          (
+            globalThis as { AI_SDK_DEFAULT_PROVIDER?: unknown }
+          ).AI_SDK_DEFAULT_PROVIDER = {
+            languageModel: () =>
+              new MockLanguageModelV4({
+                doStream: async ({ abortSignal }) => ({
+                  stream: new ReadableStream<StreamPart>({
+                    start(controller) {
+                      controller.enqueue({
+                        type: "stream-start",
+                        warnings: []
+                      });
+                      controller.enqueue({ type: "text-start", id: "t" });
+                      controller.enqueue({
+                        type: "text-delta",
+                        id: "t",
+                        delta: "part"
+                      });
+                      kv.put(MODEL_BY_ID_STATE_KEY, "started");
+                      abortSignal?.addEventListener("abort", () => {
+                        kv.put(MODEL_BY_ID_STATE_KEY, "stopped");
+                        controller.close();
+                      });
+                    }
+                  })
+                })
+              })
+          };
+          return { model: "test/model-by-id" };
         }
         // Asked to: the finish reason the reply's metadata callback is given.
         if (this.ctx.storage.kv.get<boolean>(WATCH_FINISH_KEY)) {
@@ -2621,6 +2658,23 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   /** Make `afterToolCall` throw for `toolName`. */
   throwAfterToolCall(toolName: string): void {
     this.ctx.storage.kv.put(THROW_AFTER_KEY, toolName);
+  }
+
+  /** The next calls name their model by an id. */
+  useModelById(): void {
+    this.ctx.storage.kv.put(MODEL_BY_ID_KEY, true);
+  }
+
+  /** Models are no longer named by an id; the default provider is as it was. */
+  forgetModelById(): void {
+    this.ctx.storage.kv.delete(MODEL_BY_ID_KEY);
+    delete (globalThis as { AI_SDK_DEFAULT_PROVIDER?: unknown })
+      .AI_SDK_DEFAULT_PROVIDER;
+  }
+
+  /** Whether the model named by an id has started, or seen its stop. */
+  modelByIdState(): string | null {
+    return this.ctx.storage.kv.get(MODEL_BY_ID_STATE_KEY) ?? null;
   }
 
   /** Record the finish reason the reply's metadata callback is given. */

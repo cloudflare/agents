@@ -14,6 +14,8 @@ import type { TaskJson } from "../tasks/types";
 import {
   CONTINUATION_COALESCE_MS,
   chatClientView,
+  answerInStoredStream,
+  storedStreamAwaits,
   chatTurnStreamId,
   continueRequestsOf,
   runningTurnsOf,
@@ -555,6 +557,70 @@ function continueWanted(deps: ChatDeps): ContinueRequests {
   return continueRequestsOf(deps);
 }
 
+/** What is held for later for one chat (a session of a host). */
+interface HeldAnswers {
+  /** The last answer held: the next waits for it. */
+  last: Promise<void>;
+  /** The calls an answer is held for: the first answer is the one. */
+  readonly calls: Set<string>;
+}
+
+const heldAnswers = new WeakMap<object, Map<string, HeldAnswers>>();
+
+function heldFor(deps: ChatDeps): HeldAnswers {
+  let chats = heldAnswers.get(deps.streams);
+  if (!chats) heldAnswers.set(deps.streams, (chats = new Map()));
+  const chat = deps.session ?? "";
+  let held = chats.get(chat);
+  if (!held) {
+    chats.set(chat, (held = { last: Promise.resolve(), calls: new Set() }));
+  }
+  return held;
+}
+
+/** The call an answer is for: a decision names its approval too. */
+function heldKey(answer: ToolAnswer): string {
+  return answer.kind === "approval"
+    ? `${answer.toolCallId}\u0000${answer.approvalId ?? ""}`
+    : answer.toolCallId;
+}
+
+/**
+ * Apply a held answer once `when` has settled, and after the answers of
+ * this chat held before it: each reads the reply the one before stored, so
+ * two answers of one batch both land and the batch is seen complete once.
+ *
+ * @returns False when an answer is already held for the call: a call's
+ * first answer is its answer, as for a stored reply.
+ */
+function applyLater(
+  deps: ChatDeps,
+  answer: ToolAnswer,
+  when: Promise<unknown>,
+  apply: () => Promise<unknown>
+): boolean {
+  const held = heldFor(deps);
+  const key = heldKey(answer);
+  if (held.calls.has(key)) return false;
+  held.calls.add(key);
+  const settled = when.then(
+    () => undefined,
+    () => undefined
+  );
+  held.last = Promise.all([held.last, settled])
+    .then(() => {
+      held.calls.delete(key);
+      return apply();
+    })
+    .then(
+      () => undefined,
+      (error: unknown) => {
+        console.error("[chat] could not apply a tool answer:", error);
+      }
+    );
+  return true;
+}
+
 /** Tool answers being applied now, by chat, in this isolate. */
 const answering = new WeakMap<object, Map<string, number>>();
 
@@ -677,6 +743,39 @@ async function applyAnswer(
   // goes on the stored reply.
   const running = runningTurnsOf(deps.streams).get(deps.session ?? "");
   if (running?.signal.aborted) await running.ended;
+  // An attempt that is recovering a cut-off turn works on its own copy of
+  // the reply, rebuilt from the chunks the turn stored, and stores it when
+  // it returns: an answer applied to the stored reply meanwhile would be
+  // written over, and one put into the stream would be beside the
+  // attempt's own writer. The answer is applied to the reply that attempt
+  // stores, once it has returned. (A reply streaming now that holds the
+  // call takes the answer itself, below.)
+  if (
+    running &&
+    !running.signal.aborted &&
+    !liveTurnsOf(deps.streams)
+      .get(deps.session ?? "")
+      ?.waitingCalls()
+      .includes(answer.toolCallId) &&
+    (await storedStreamAwaits(
+      deps,
+      running.requestId,
+      answer.toolCallId,
+      answer.kind,
+      answer.kind === "approval" ? answer.approvalId : undefined
+    ))
+  ) {
+    if (
+      !applyLater(deps, answer, running.ended, () =>
+        answerTool(deps, lane, answer, options)
+      )
+    ) {
+      return false;
+    }
+    // Only an answer that is taken brings its tab's tools with it.
+    await storeTools();
+    return true;
+  }
   // A decision on a call of the reply streaming now: the reply is stored
   // when its turn returns, and the decision is applied to it then.
   if (
@@ -836,6 +935,81 @@ async function applyAnswer(
         }
       );
     }
+    return true;
+  }
+  // No reply holds the call. A turn whose attempt was cut (a stall, a
+  // reset) and whose reply has not been rebuilt yet has it only as the
+  // chunks it stored. The tab does not send an answer twice, so it is kept:
+  // The cut-off turn is the lane's oldest open run: the turns queued
+  // behind it have streamed nothing.
+  const [run] = deps.tasks.peekList({
+    definition: lane.definition,
+    lane: lane.lane,
+    status: ["running", "pending"],
+    order: "oldest",
+    limit: 1,
+    results: false
+  });
+  const held =
+    run &&
+    (await storedStreamAwaits(
+      deps,
+      run.runId,
+      answer.toolCallId,
+      answer.kind,
+      answer.kind === "approval" ? answer.approvalId : undefined
+    ));
+  if (run && held) {
+    // Applied to the reply the recovering attempt stores, once the turn
+    // has ended: as an answer to any stored reply is, the tab's wish to
+    // continue with it.
+    const afterTheTurn = async () => {
+      if (
+        !applyLater(deps, answer, deps.tasks.wait(run.runId), () =>
+          answerTool(deps, lane, answer, options)
+        )
+      ) {
+        return false;
+      }
+      await storeTools();
+      return true;
+    };
+    // An answer already held for this call is its answer.
+    if (heldFor(deps).calls.has(heldKey(answer))) return false;
+    if (answer.kind !== "result" || !options.autoContinue) {
+      // A decision has no chunk of its own. And a result whose tab did
+      // not ask to continue does not join the chunks: the recovery would
+      // go on from it.
+      return afterTheTurn();
+    }
+    // The tab asked to continue: the answer joins the stored chunks, so
+    // the attempt that recovers the turn rebuilds the reply with it and
+    // goes on from there (and a reset before then keeps it).
+    try {
+      await answerInStoredStream(
+        deps,
+        run.runId,
+        (answer.state === "output-error"
+          ? {
+              type: "tool-output-error",
+              toolCallId: answer.toolCallId,
+              errorText: answer.errorText ?? "The tool failed."
+            }
+          : {
+              type: "tool-output-available",
+              toolCallId: answer.toolCallId,
+              output: answer.output
+            }) as never
+      );
+    } catch {
+      // Larger than a stored chunk can be (the reply's message can hold
+      // it): applied to the stored reply instead.
+      return afterTheTurn();
+    }
+    await storeTools();
+    // If the recovery stops for another call of the batch, the answer to
+    // that one continues, as this tab asked.
+    if (held.replyId !== undefined) continueWanted(deps).add(held.replyId);
     return true;
   }
   return false;
