@@ -1192,6 +1192,22 @@ export function useAgentChat<
   const appOnErrorRef = useRef(rest.onError);
   appOnErrorRef.current = rest.onError;
   const heldSocketErrorRef = useRef<Error | null>(null);
+  // The error of a reply that failed, kept while the SDK reports `ready`
+  // without a request having started since (see the returned status).
+  // Both are a chat's: they name it, and say nothing about another chat
+  // this hook is pointed at later.
+  const keptErrorRef = useRef<{ chatId: string | null; error: Error } | null>(
+    null
+  );
+  // The chat whose request, sent from this tab, has not streamed, failed
+  // or ended yet.
+  const sendPendingRef = useRef<{ chatId: string | null } | null>(null);
+  // The chat the two above were last read for, and whether the SDK's
+  // `error` status is still the one it reported for the chat before it.
+  const statusChatIdRef = useRef<string | null>(null);
+  const lastChatsErrorRef = useRef(false);
+  // Bumped when either ref changes with nothing else to draw it.
+  const [, setSendPendingTick] = useState(0);
   // The stored parts of the message a continuation continues, from that
   // continuation's `start` until the next request's.
   const continuedMessageRef = useRef<{
@@ -1499,6 +1515,7 @@ export function useAgentChat<
       // is dropped, not given to the app, and the screen does not show it
       // either (the status the stop leaves is `ready`).
       if (heldSocketErrorRef.current !== null) {
+        keptErrorRef.current = null;
         clearError();
         releaseHeldSocketError(false);
       }
@@ -1815,7 +1832,12 @@ export function useAgentChat<
     customTransport.appliedChunks.clear();
     turnErrorsRef.current.clear();
     pendingTurnEndsRef.current = [];
+    // A cleared chat has no failed reply: neither the kept error nor the
+    // SDK's own, which would be kept again at the next render.
+    keptErrorRef.current = null;
+    clearError();
   }, [
+    clearError,
     markInitialMessagesSeeded,
     setMessages,
     setQueuedMessages,
@@ -1828,7 +1850,15 @@ export function useAgentChat<
       // Whether this send was buffered is detected at the real send site in the
       // transport (via `onRequestBuffered`), not here — the socket can drop
       // during the async request preparation between now and the actual send().
-      const request = sendMessage(message, options);
+      // Until this request streams, fails or ends, the status is not
+      // `ready` (see the returned status).
+      const pending = { chatId: stableChatIdRef.current };
+      sendPendingRef.current = pending;
+      setSendPendingTick((tick) => tick + 1);
+      const request = sendMessage(message, options).finally(() => {
+        if (sendPendingRef.current === pending) sendPendingRef.current = null;
+        setSendPendingTick((tick) => tick + 1);
+      });
 
       if (
         message !== undefined &&
@@ -3442,12 +3472,67 @@ export function useAgentChat<
     if (connectionGaveUp) releaseHeldSocketError(true);
   }, [connectionGaveUp, releaseHeldSocketError]);
 
+  // A failed reply stays failed until a request starts or the error is
+  // cleared. Older AI SDK versions keep the `error` status through a resume
+  // that finds nothing to resume; newer ones set `ready` then, which would
+  // show a failed reply as fine. The hook keeps the error itself and
+  // reports it while the SDK says `ready`.
+  const shownChatId = stableChatIdRef.current;
+  if (statusChatIdRef.current !== shownChatId) {
+    // Another chat: nothing kept for the last one says anything here. In
+    // the render that switches, newer AI SDK versions still report the
+    // last chat's status; an error seen in that render is the last chat's.
+    statusChatIdRef.current = shownChatId;
+    keptErrorRef.current = null;
+    sendPendingRef.current = null;
+    lastChatsErrorRef.current = useChatHelpers.status === "error";
+  } else if (useChatHelpers.status !== "error") {
+    lastChatsErrorRef.current = false;
+  }
+  if (lastChatsErrorRef.current) {
+    // Still the last chat's error: not this chat's to keep.
+  } else if (useChatHelpers.status === "error") {
+    keptErrorRef.current = {
+      chatId: shownChatId,
+      error: useChatHelpers.error ?? new Error("Chat error")
+    };
+  } else if (useChatHelpers.status !== "ready") {
+    keptErrorRef.current = null;
+  }
+  const keptError =
+    useChatHelpers.status === "ready"
+      ? (keptErrorRef.current?.error ?? null)
+      : null;
+  // A request this tab just sent is under way until it streams, fails or
+  // ends. Newer AI SDK versions set `ready` when an earlier resume probe
+  // finds nothing, even while that request runs: the status then still
+  // reads `submitted`.
+  if (
+    useChatHelpers.status !== "ready" &&
+    useChatHelpers.status !== "submitted"
+  ) {
+    sendPendingRef.current = null;
+  }
+  const sendPending =
+    useChatHelpers.status === "ready" && sendPendingRef.current !== null;
+  const sdkClearError = useChatHelpers.clearError;
+  const clearErrorAndKept = useCallback(() => {
+    keptErrorRef.current = null;
+    sdkClearError();
+    // The SDK may already say `ready` (the error was only kept): its own
+    // clear changes nothing then, so the hook draws again itself.
+    setSendPendingTick((tick) => tick + 1);
+  }, [sdkClearError]);
+
   return {
     ...useChatHelpers,
+    ...(keptError && { status: "error" as const, error: keptError }),
+    ...(sendPending && { status: "submitted" as const, error: undefined }),
     ...(reconnectingToReply && {
       status: "submitted" as const,
       error: undefined
     }),
+    clearError: clearErrorAndKept,
     resumeStream,
     messages: displayedMessages,
     isServerStreaming: effectiveIsServerStreaming,
