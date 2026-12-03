@@ -6067,6 +6067,27 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       );
       message = rebuilt && settledPartial(rebuilt);
     }
+    // A finished tool's result too large for the turn's stream is in its
+    // step: the rebuilt reply shows the call unanswered without it.
+    if (message && !live) {
+      const split = this.#tasks.checkpointOf<Record<string, true>>(
+        runId,
+        PIECES_KEY
+      );
+      for (const name of Object.keys(split ?? {})) {
+        const outcome = this.#journalledOutcome(runId, name);
+        if (!outcome) continue;
+        message = withToolPart(
+          message,
+          name.slice(name.indexOf(":", 5) + 1),
+          (part) =>
+            part.state === "input-available" ||
+            part.state === "approval-responded"
+              ? withOutcome(part, outcome)
+              : part
+        );
+      }
+    }
     const drop = () => {
       if (streamId !== undefined && streams.getStream(streamId)) {
         streams.deleteUnchecked(streamId);
@@ -6278,6 +6299,26 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   ): Promise<UIMessage | undefined> {
     const stored = await this.#handle(session).getMessage(messageId);
     return stored ? asUIMessage(stored) : undefined;
+  }
+
+  /**
+   * What a tool's step journalled in pieces, read from outside its run (a
+   * stop with no attempt running). `undefined` when a piece is missing.
+   */
+  #journalledOutcome(runId: string, name: string): ToolOutcome | undefined {
+    const recorded = this.#tasks.stepResultOf(runId, name);
+    const pieces =
+      typeof recorded === "object" && recorded !== null
+        ? (recorded as Record<string, unknown>)[PIECES_KEY]
+        : undefined;
+    if (typeof pieces !== "number") return undefined;
+    let json = "";
+    for (let piece = 0; piece < pieces; piece++) {
+      const part = this.#tasks.stepResultOf(runId, `${name}:piece:${piece}`);
+      if (typeof part !== "string") return undefined;
+      json += part;
+    }
+    return (JSON.parse(json) as { outcome?: ToolOutcome }).outcome;
   }
 
   /**

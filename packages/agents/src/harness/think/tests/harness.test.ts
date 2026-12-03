@@ -2491,6 +2491,28 @@ describe("ThinkHarness durability", () => {
     });
   });
 
+  it("keeps a finished tool's large result in the reply a stop leaves when no attempt is running", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    await stub.gateReturns(5_000_000);
+    const receipt = await stub.submit("gate then slow");
+    await stub.gateStarted(1);
+    await stub.release();
+    await stub.streamed("text-delta");
+
+    // The attempt is gone (a reset; a retry wait is the same): the stop
+    // keeps the reply from what was stored.
+    stub = await crash(name);
+    await stub.abort(receipt.operationId);
+    const result = await stub.wait(receipt.operationId);
+    expect(result.status).toBe("unanswered");
+    expect(await stub.gateRuns()).toBe(1);
+    expect((await stub.messages())[1]).toMatch(
+      /^assistant: \[gate output-available\]/
+    );
+    expect(await stub.gateOutputLength()).toBe(5_000_000);
+  });
+
   it("reports a tool as interrupted, and does not run it again, when a reset fell before the last piece of its large result was kept", async () => {
     const name = crypto.randomUUID();
     let stub = fresh(name);
