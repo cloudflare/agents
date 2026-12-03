@@ -364,10 +364,16 @@ describe("Think rolled forward over a submission it holds open that the release 
     )) as unknown as Upgraded & {
       leaveOpenSubmissionTheReleaseWasStreamingForTest(
         streamed: string,
-        shape: "streaming" | "finished" | "finished-workflow" | "queue",
+        shape:
+          | "streaming"
+          | "finished"
+          | "finished-workflow"
+          | "queue"
+          | "behind-a-cut-reply",
         turn?: "task" | "fiber"
       ): Promise<void>;
       workflowEventsForTest(): Promise<unknown[]>;
+      jobIdsForTest(): Promise<string[]>;
       releasedRowForTest(
         id: string
       ): Promise<{ status: string; request_id: string | null } | null>;
@@ -406,6 +412,11 @@ describe("Think rolled forward over a submission it holds open that the release 
         status: "completed",
         request_id: null
       });
+      // The item the release was running it from is gone: this version
+      // runs the submission itself.
+      expect(await (await agent()).jobIdsForTest()).not.toContain(
+        `submission:${held}`
+      );
       // The barrier: a submission sent after it has run.
       expect(await (await agent()).askAndWaitForTest("and after")).toBe(
         "completed"
@@ -476,6 +487,14 @@ describe("Think rolled forward over a submission it holds open that the release 
     },
     30_000
   );
+
+  it("drops what the release's turn had stashed when the submission is cancelled before its turn", async () => {
+    const agent = (await getAgentByName(
+      env.ThinkUpgradeChatTurnAgent,
+      `stash-cancelled-${crypto.randomUUID()}`
+    )) as unknown as { stashKeptAfterCancelForTest(): Promise<boolean> };
+    expect(await agent.stashKeptAfterCancelForTest()).toBe(false);
+  }, 30_000);
 
   it("gives a waiting workflow the structured answer the release had kept", async () => {
     const agent = reach(`finished-answer-${crypto.randomUUID()}`);

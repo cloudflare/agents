@@ -20,6 +20,35 @@ const RESPONSES_KEY = "test:responses";
  */
 export class ThinkUpgradeChatTurnAgent extends Think {
   override getModel(): LanguageModel {
+    // Asked to: the model streams the start of a reply and then says
+    // nothing more, so the turn is still running when the isolate ends.
+    if (this.ctx.storage.kv.get("test:hang-model") === true) {
+      const kv = this.ctx.storage.kv;
+      return {
+        specificationVersion: "v3",
+        provider: "test",
+        modelId: "mock-hangs",
+        supportedUrls: {},
+        doGenerate() {
+          throw new Error("doGenerate not implemented in mock");
+        },
+        doStream() {
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+              controller.enqueue({ type: "text-start", id: "long" });
+              controller.enqueue({
+                type: "text-delta",
+                id: "long",
+                delta: "the long reply began; "
+              });
+              kv.put("test:hang-started", true);
+            }
+          });
+          return Promise.resolve({ stream });
+        }
+      } as unknown as LanguageModel;
+    }
     return createMockModel((call) => {
       // Each model call's request, as `role: text` lines.
       const kv = this.ctx.storage.kv;
@@ -290,14 +319,22 @@ export class ThinkUpgradeChatTurnAgent extends Think {
           `s-queued-${n}`
         );
       }
-      // A claimed one's item was taken off the queue when it was claimed;
-      // a settled one has none.
-      if (claimed || settled) continue;
+      // A settled one has no item. A claimed one's item is still in the
+      // job table, marked running: the release's method had not returned.
+      if (settled) continue;
       await this.queue(
         "_cfRunSubmission" as keyof this,
         { submissionId: `s-queued-${n}` },
         { id: `submission:s-queued-${n}` }
       );
+      if (claimed) {
+        sql.exec(
+          "UPDATE cf_agents_jobs SET running = 1, execution_started_at = ?, time = ? WHERE id = ?",
+          now - 500,
+          now - 500,
+          `submission:s-queued-${n}`
+        );
+      }
     }
     if (as !== "release-fiber") {
       return finished
@@ -475,10 +512,27 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       | "streaming"
       | "finished"
       | "finished-workflow"
-      | "queue" = "streaming",
+      | "queue"
+      /** A reply of this version's own, cut off part way, is ahead of it. */
+      | "behind-a-cut-reply" = "streaming",
     /** How the release kept its turn: a sub-agent's is a fiber. */
     turn: "task" | "fiber" = "task"
   ): Promise<void> {
+    if (shape === "behind-a-cut-reply") {
+      // This version's own long reply, streaming and not finished.
+      this.ctx.storage.kv.put("test:hang-model", true);
+      await this.submitMessages([
+        {
+          id: "u-long",
+          role: "user",
+          parts: [{ type: "text", text: "a long question" }]
+        } as UIMessage
+      ]);
+      while (this.ctx.storage.kv.get("test:hang-started") !== true) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      this.ctx.storage.kv.delete("test:hang-model");
+    }
     // What the release left of its turn: the question, the streamed part
     // (or the whole reply and the owed hook), the turn's run and stash.
     if (shape === "finished" || shape === "finished-workflow") {
@@ -549,6 +603,26 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       metadata ? JSON.stringify({ draft: "the release's answer" }) : null
     );
     this.ctx.storage.kv.put("test:held", submissionId);
+    if (shape !== "finished" && shape !== "finished-workflow") {
+      // The release was running it from its queue item, which stays in
+      // the job table, marked running, until the release's method returns:
+      // it is still there at the roll-forward.
+      Object.defineProperty(this, "_cfRunSubmission", {
+        value: () => {},
+        configurable: true
+      });
+      await this.queue(
+        "_cfRunSubmission" as keyof this,
+        { submissionId },
+        { id: `submission:${submissionId}` }
+      );
+      sql.exec(
+        "UPDATE cf_agents_jobs SET running = 1, execution_started_at = ?, time = ? WHERE id = ?",
+        now - 2_000,
+        now - 2_000,
+        `submission:${submissionId}`
+      );
+    }
     if (shape === "queue") {
       await this.submitMessages([
         {
@@ -582,6 +656,58 @@ export class ThinkUpgradeChatTurnAgent extends Think {
       ...(kv.get<unknown[]>("test:workflow-events") ?? []),
       event
     ]);
+  }
+
+  /**
+   * A submission that waits behind a reply still streaming, holding what
+   * the release's turn of it stashed, is cancelled before its turn comes.
+   * Whether the stash is still kept afterwards.
+   */
+  async stashKeptAfterCancelForTest(): Promise<boolean> {
+    const kv = this.ctx.storage.kv;
+    // The release ran on this object: its table is there.
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_think_submissions (
+        submission_id TEXT PRIMARY KEY,
+        idempotency_key TEXT UNIQUE,
+        request_id TEXT,
+        stream_id TEXT,
+        status TEXT NOT NULL,
+        messages_json TEXT NOT NULL,
+        metadata_json TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        messages_applied_at INTEGER,
+        started_at INTEGER,
+        completed_at INTEGER,
+        result_status TEXT,
+        output_json TEXT,
+        message_id TEXT
+      )`);
+    kv.put("test:hang-model", true);
+    const message = (id: string) =>
+      ({
+        id,
+        role: "user",
+        parts: [{ type: "text", text: id }]
+      }) as UIMessage;
+    await this.submitMessages([message("u-ahead")]);
+    while (kv.get("test:hang-started") !== true) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const { submissionId } = await this.submitMessages([message("u-waits")]);
+    const key = `cf_think_released_stash:${submissionId}`;
+    kv.put(key, { note: "stashed on the release" });
+    await this.cancelSubmission(submissionId);
+    return kv.get(key) !== undefined;
+  }
+
+  /** The ids of the jobs in the job table. */
+  async jobIdsForTest(): Promise<string[]> {
+    return this.ctx.storage.sql
+      .exec<{ id: string }>("SELECT id FROM cf_agents_jobs")
+      .toArray()
+      .map((row) => row.id);
   }
 
   /** The release's row of a submission, as the release would read it. */

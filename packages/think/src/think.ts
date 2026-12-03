@@ -2978,6 +2978,9 @@ export class Think<
             // own copy stands, in its place in the queue, and answers after
             // it; the release's turn is not a second run.
             await this.#storeReleasedPartial(row.request_id, row.submission_id);
+            // The item the release was running it from goes, as for every
+            // carried submission: this version runs it.
+            await this.#dropReleasedSubmission(row.submission_id);
             // What the release's turn stashed for its recovery is kept for
             // this one's.
             const { stash } = releasedTurn
@@ -3017,7 +3020,9 @@ export class Think<
             }
             continue;
           } else {
-            // Ended here: the release's turn is not a second run of it.
+            // Ended here: the release's turn is not a second run of it,
+            // and the item the release ran it from goes.
+            await this.#dropReleasedSubmission(row.submission_id);
             if (releasedTurn) {
               await this.#dropReleasedChatTurn(releasedTurn);
             } else if (releasedFiber && row.request_id !== null) {
@@ -3335,6 +3340,11 @@ export class Think<
     const sql = this.ctx.storage.sql;
     this.#releasedSubmissionsTable ??= tableExists(sql, "cf_think_submissions");
     if (!this.#releasedSubmissionsTable) return;
+    // Ended without its recovery (cancelled while it waited): what the
+    // release's turn had stashed for that recovery has no reader left.
+    this.ctx.storage.kv.delete(
+      RELEASED_SUBMISSION_STASH_PREFIX + inspection.submissionId
+    );
     sql.exec(
       `UPDATE cf_think_submissions
        SET status = ?, error_message = ?, completed_at = ?,
@@ -3353,7 +3363,10 @@ export class Think<
   #forgetInRelease(submissionId: string): void {
     const sql = this.ctx.storage.sql;
     this.#releasedSubmissionsTable ??= tableExists(sql, "cf_think_submissions");
+    // An object the release never ran on holds nothing of it.
     if (!this.#releasedSubmissionsTable) return;
+    // What the release's turn of it had stashed goes with it.
+    this.ctx.storage.kv.delete(RELEASED_SUBMISSION_STASH_PREFIX + submissionId);
     sql.exec(
       "DELETE FROM cf_think_submissions WHERE submission_id = ?",
       submissionId
