@@ -283,6 +283,9 @@ function withNotes(
  */
 const RECONCILE_LOOKBACK = 10_001;
 
+/** How many of the newest messages are looked through for a waiting call. */
+const WAITING_CALL_WALK = 20;
+
 /**
  * The session value (Sessions config) that records a session the harness
  * knows of: `{ parent?, createdAt }`. Not a `transcript:` key, so a reset
@@ -3029,6 +3032,73 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     return undefined;
   }
 
+  /**
+   * @internal Whether the call `toolCallId` that waits in a session is a
+   * client's to answer: false for a server tool's call (one that runs
+   * here, or waits here for its approval), undefined when no such call
+   * waits. Looked for in the reply streaming now, then from the newest
+   * stored message back, a few messages: a waiting call sits at the end.
+   */
+  async isClientCall(
+    session: ThinkSessionId,
+    toolCallId: string
+  ): Promise<boolean | undefined> {
+    await this.lifecycle.ready();
+    const live = this.#live.get(session);
+    const waiting = (message: UIMessage | undefined) =>
+      message?.parts.find(
+        (part): part is ToolCallPart =>
+          isToolCallPart(part) &&
+          part.toolCallId === toolCallId &&
+          (part.state === "input-available" ||
+            part.state === "approval-requested" ||
+            part.state === "approval-responded")
+      );
+    const built = live?.built ?? (await this.#build(session));
+    // A call of the reply streaming now, before the reply holds it: by
+    // the name it was made under, with this turn's tools.
+    for (const chunk of live?.partial ?? []) {
+      if (
+        chunk.type === "tool-input-available" &&
+        chunk.toolCallId === toolCallId
+      ) {
+        return (
+          chunk.providerExecuted !== true &&
+          (built.overrides.has(chunk.toolName) ||
+            !isServerTool(built.tools, chunk.toolName))
+        );
+      }
+    }
+    let call = waiting(live?.reply);
+    if (!call) {
+      let seen = 0;
+      for await (const message of this.#handle(session).history({
+        newestFirst: true
+      })) {
+        call = waiting(asUIMessage(message));
+        if (call || ++seen >= WAITING_CALL_WALK) break;
+      }
+    }
+    return call && isClientCall(call, built.tools, built.overrides);
+  }
+
+  /**
+   * @internal A session's settled operations are forgotten, as a clear of
+   * its transcript forgets them: they answered messages that are gone.
+   */
+  forgetSettled(session: ThinkSessionId): void {
+    for (;;) {
+      const settled = this.#tasks.peekList({
+        definition: OPERATION_DEFINITION,
+        lane: laneOf(session),
+        status: TERMINAL,
+        results: false
+      });
+      for (const record of settled) this.#tasks.deleteRun(record.runId);
+      if (settled.length === 0) break;
+    }
+  }
+
   /** @internal Abort everything in a session and clear its transcript. */
   async reset(session: ThinkSessionId, handoff?: string): Promise<void> {
     await this.abort(session);
@@ -3047,16 +3117,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       else this.#ownClears.set(session, left);
     }
     // The settled operations answered the transcript just cleared.
-    for (;;) {
-      const settled = this.#tasks.peekList({
-        definition: OPERATION_DEFINITION,
-        lane: laneOf(session),
-        status: TERMINAL,
-        results: false
-      });
-      for (const record of settled) this.#tasks.deleteRun(record.runId);
-      if (settled.length === 0) break;
-    }
+    this.forgetSettled(session);
     // The session's context read records of the messages just cleared.
     this.#contexts.delete(session);
     // The tool answers held for its cut-off turns answered them.
