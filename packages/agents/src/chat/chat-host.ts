@@ -795,6 +795,8 @@ interface WaitingDelivery {
   stopped: boolean;
   /** What its run would have kept: the tab that sent it, its messages' ids. */
   readonly metadata?: Readonly<Record<string, unknown>>;
+  /** The lane of the chat it was sent to: a clear of another leaves it. */
+  readonly lane?: string;
 }
 
 const waitingDeliveries = new WeakMap<Streams, Map<string, WaitingDelivery>>();
