@@ -802,7 +802,7 @@ describe("ThinkHarness: what a settled turn leaves in storage", () => {
           input_parts: number | null;
         }>(
           `SELECT run_id, definition, status, input, input_parts
-           FROM cf_agents_task_runs
+           FROM cf_agents_task_runs_2
            WHERE definition LIKE '__cf_think_harness_%'
            ORDER BY created_at, run_id`
         )
