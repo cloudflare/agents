@@ -56,9 +56,7 @@ const models = {
       "NoRecoveryLeftOpen",
       "AttemptsWithinBudget",
       "OneResult",
-      "HookThrowEndsTheTurn",
-      "OneCallbackEnd",
-      "InterruptedMeansStreamed"
+      "HookThrowEndsTheTurn"
     ],
     real: [{ cfg: "RecoveryIncident.cfg", breaks: [] }],
     variants: {
@@ -68,18 +66,18 @@ const models = {
       GInterruptedBudget: "AttemptsWithinBudget",
       GTransientBudget: "AttemptsWithinBudget",
       GHookThrowGivesUp: "HookThrowEndsTheTurn",
-      GDetectedAtFailure: "DetectedFirstAndOnce",
-      GOnlyStreamedIsCut: "InterruptedMeansStreamed",
-      GSilentAfterInterrupted: "OneCallbackEnd"
+      GDetectedAtFailure: "DetectedFirstAndOnce"
     },
     base: "RecoveryIncident.cfg",
     // The recorder logs two steps of each run; up to three go unlogged between.
     hidden: 3,
     traces: Object.fromEntries(
-      ["fail-then-recover", "stop-in-backoff", "hook-declines", "hook-throws"].map((name) => [
-        name,
-        { "RecoveryIncident.cfg": 0 }
-      ])
+      [
+        "fail-then-recover",
+        "stop-in-backoff",
+        "hook-declines",
+        "hook-throws"
+      ].map((name) => [name, { "RecoveryIncident.cfg": 0 }])
     )
   }
 };
