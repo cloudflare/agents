@@ -226,6 +226,27 @@ describe("Exporter", () => {
     expect(warnings[0]?.fields.trace_ids).toMatch(/^[0-9a-f]{32}$/);
   });
 
+  it("does not wait for an answer's body to be cancelled", async () => {
+    const { target, memory } = sink(
+      () =>
+        new Response(
+          new ReadableStream({
+            cancel: () => new Promise<void>(() => {})
+          })
+        )
+    );
+    const { exporter, warnings } = exporterWith(target, { timeoutMs: 20 });
+    endSpan(exporter, "first");
+    endSpan(exporter, "second");
+    const flushed = await Promise.race([
+      exporter.flush().then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 200))
+    ]);
+    expect(flushed).toBe(true);
+    expect(memory.spans()).toHaveLength(2);
+    expect(warnings).toEqual([]);
+  });
+
   it("drops a batch the sink rejects, and sends the next, never quoting its answer", async () => {
     let calls = 0;
     const { target, memory } = sink(

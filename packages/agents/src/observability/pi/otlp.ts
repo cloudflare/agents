@@ -480,7 +480,9 @@ export class Exporter {
       // One that settles after the timeout has nobody waiting for it.
       ingest.catch(() => {});
       const response = await Promise.race([ingest, timeout]);
-      await response.body?.cancel();
+      // Not awaited: a cancellation that never settles would hold every
+      // later export.
+      response.body?.cancel().catch(() => {});
       if (!response.ok) throw new ExportError("http_error", response.status);
     } finally {
       clearTimeout(timer);
