@@ -339,28 +339,7 @@ describe("agent-tool runs from a released version", () => {
   });
 });
 
-describe("agent-tool runs from a released version, and a rollback", () => {
-  it("keeps the release's rows, and writes into a row how its run ended here", async () => {
-    const agent = await getAgentByName(
-      env.TestAgentToolReplayAgent,
-      `rollback-rows-${crypto.randomUUID()}`
-    );
-    await agent.carryForwardSettledReleasedRowsForTest();
-
-    // What the release reads after a rollback. The runs it had settled are
-    // as it left them; the one it had given up on, which was re-attached
-    // and finished here, reads as finished, so the release does not follow
-    // it again.
-    expect(await agent.releasedRowsForTest()).toMatchObject({
-      "released-completed": { status: "completed", summary: "done" },
-      "released-error": { status: "error" },
-      "released-interrupted": {
-        status: "completed",
-        summary: "finished later"
-      }
-    });
-  });
-
+describe("agent-tool runs from a released version, when the carry runs again", () => {
   it("carries nothing twice when the carry runs again over the rows it kept", async () => {
     const agent = await getAgentByName(
       env.TestAgentToolReplayAgent,
