@@ -606,6 +606,8 @@ If the agent is evicted mid-stream, the fiber row survives in SQLite. On the nex
 
 The same bounded recovery handles an `AIChatAgent` stream that fails while the agent stays up. If the response reader throws a platform transient error, such as `Network connection lost.`, the agent keeps the partial response and schedules a continuation instead of ending the turn with an error. If the error arrives before any response part, the agent re-runs the turn instead. The agent calls `onChatRecovery` first, so returning `{ continue: false }` ends the turn with the error. Each repeated transient error waits longer before the next attempt and counts against `maxAttempts`. A provider error that reaches the agent with its HTTP status (429, 408, 5xx or 529), or an in-stream error that says the provider is overloaded, is recovered the same way. Other reader errors still end the turn.
 
+An error thrown from `onChatMessage` itself ends the turn and is not tried again: the agent cannot know what your code had already done before it threw. Recovery applies to an error that fails the response's stream.
+
 By default, `toUIMessageStreamResponse()` replaces a provider error with the text `An error occurred.`, so the agent cannot tell a rate limit from any other failure, and the turn ends. To have rate limits and provider outages recovered, let a provider's error fail the stream:
 
 ```ts
