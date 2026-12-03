@@ -297,6 +297,11 @@ describe("a request id delivered again after the end, while the host's response 
         await vi.waitFor(() =>
           expect(waitingDeliveriesIn(instance.streams).has("r1")).toBe(true)
         );
+        // It waits as a delivery of THIS chat: a clear of another chat of
+        // the host would leave it.
+        expect(waitingDeliveriesIn(instance.streams).get("r1")?.lane).toBe(
+          instance.lane.lane
+        );
         expect(calls).toBe(1);
         letGo();
         await redelivered;
