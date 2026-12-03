@@ -5,21 +5,6 @@
     "why": "a file part written after a durable pause is not stored"
   },
   {
-    "file": "packages/think/src/tests/client-tools.test.ts",
-    "test": "holds the parallel barrier for an approval-requested sibling until it is approved (#1649)",
-    "why": "the SDK no longer exempts an approved call from its missing-result check"
-  },
-  {
-    "file": "packages/think/src/tests/client-tools.test.ts",
-    "test": "a tab's stop of a running continuation drops the answer that arrived while it ran",
-    "why": "the SDK no longer exempts an approved call from its missing-result check"
-  },
-  {
-    "file": "packages/think/src/tests/client-tools.test.ts",
-    "test": "an answer that arrives after a tab stopped a running continuation still continues",
-    "why": "the SDK no longer exempts an approved call from its missing-result check"
-  },
-  {
     "file": "packages/think/src/tests/submissions.test.ts",
     "test": "fails a structured workflow turn that ends without its final answer",
     "why": "the SDK's own error text arrives before Think's"
