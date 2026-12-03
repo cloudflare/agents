@@ -488,6 +488,35 @@ describe("Think rolled forward over a submission it holds open that the release 
     30_000
   );
 
+  it("drops what the release's turn had stashed when the release ended the submission during another rollback", async () => {
+    const reachIt = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeChatTurnAgent,
+        name
+      )) as unknown as {
+        leaveStashedSubmissionTheReleaseEndedForTest(): Promise<void>;
+        heldForTest(): Promise<string>;
+        inspectForTest(id: string): Promise<{ status: string } | null>;
+        stashKeptForTest(id: string): Promise<boolean>;
+      };
+    const name = `stash-ended-${crypto.randomUUID()}`;
+    await (
+      await reachIt()
+    )
+      .leaveStashedSubmissionTheReleaseEndedForTest()
+      .catch(() => {});
+    const held = await (await reachIt()).heldForTest();
+    await vi.waitFor(
+      async () => {
+        expect(await (await reachIt()).inspectForTest(held)).toMatchObject({
+          status: "completed"
+        });
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    expect(await (await reachIt()).stashKeptForTest(held)).toBe(false);
+  }, 30_000);
+
   it("drops what the release's turn had stashed when the submission is cancelled before its turn", async () => {
     const agent = (await getAgentByName(
       env.ThinkUpgradeChatTurnAgent,

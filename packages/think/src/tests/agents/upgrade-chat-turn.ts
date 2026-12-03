@@ -702,6 +702,73 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     return kv.get(key) !== undefined;
   }
 
+  /**
+   * A submission that waits here, holding what the release's turn of it
+   * stashed, which the release then ended during another rollback: its row
+   * says completed, and the release's key is back. Then the isolate ends.
+   */
+  async leaveStashedSubmissionTheReleaseEndedForTest(): Promise<void> {
+    const kv = this.ctx.storage.kv;
+    const sql = this.ctx.storage.sql;
+    kv.put("test:hang-model", true);
+    const message = (id: string) =>
+      ({
+        id,
+        role: "user",
+        parts: [{ type: "text", text: id }]
+      }) as UIMessage;
+    await this.submitMessages([message("u-ahead")]);
+    while (kv.get("test:hang-started") !== true) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    kv.delete("test:hang-model");
+    const waits = message("u-waits");
+    const { submissionId } = await this.submitMessages([waits]);
+    kv.put(`cf_think_released_stash:${submissionId}`, { note: "stashed" });
+    kv.put("test:held", submissionId);
+    kv.put("cf_agents:schema_version", 14);
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_think_submissions (
+        submission_id TEXT PRIMARY KEY,
+        idempotency_key TEXT UNIQUE,
+        request_id TEXT,
+        stream_id TEXT,
+        status TEXT NOT NULL,
+        messages_json TEXT NOT NULL,
+        metadata_json TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        messages_applied_at INTEGER,
+        started_at INTEGER,
+        completed_at INTEGER,
+        result_status TEXT,
+        output_json TEXT,
+        message_id TEXT
+      )`);
+    const now = Date.now();
+    sql.exec(
+      `INSERT INTO cf_think_submissions (
+         submission_id, status, messages_json, created_at, started_at,
+         messages_applied_at, completed_at
+       ) VALUES (?, 'completed', ?, ?, ?, ?, ?)`,
+      submissionId,
+      JSON.stringify([waits]),
+      now - 3_000,
+      now - 2_000,
+      now - 2_000,
+      now - 1_000
+    );
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the roll-forward");
+  }
+
+  /** Whether what the release's turn of `id` had stashed is still kept. */
+  async stashKeptForTest(id: string): Promise<boolean> {
+    return (
+      this.ctx.storage.kv.get(`cf_think_released_stash:${id}`) !== undefined
+    );
+  }
+
   /** The ids of the jobs in the job table. */
   async jobIdsForTest(): Promise<string[]> {
     return this.ctx.storage.sql
