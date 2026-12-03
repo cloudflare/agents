@@ -2625,6 +2625,28 @@ describe("SubAgent", () => {
       expect(await parent.has("CounterSubAgent", childName)).toBe(false);
     });
 
+    it("a nested sub-agent's broadcast in onConnect reaches the socket that connected", async () => {
+      // The sub-agent between the root and the nested one hands the connect
+      // on: the socket is not one of its own, and it must not hold it back
+      // from what the nested sub-agent broadcasts once it has taken it in.
+      const parentName = uniqueName();
+      const outerName = uniqueName();
+      const innerName = uniqueName();
+      const ws = await connectWS(
+        `/agents/test-sub-agent-parent/${parentName}/sub/outer-sub-agent/${outerName}/sub/broadcast-sub-agent/${innerName}?hello=1`
+      );
+      try {
+        await expect(
+          waitForJsonMessage<{ type: string }>(
+            ws,
+            (data) => data.type === "connect-broadcast"
+          )
+        ).resolves.toEqual({ type: "connect-broadcast" });
+      } finally {
+        ws.close();
+      }
+    });
+
     it("a nested facet's deleteSubAgent closes a socket routed to the deleted child", async () => {
       const parentName = uniqueName();
       const outerName = uniqueName();
