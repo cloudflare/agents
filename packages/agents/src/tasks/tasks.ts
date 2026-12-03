@@ -24,7 +24,7 @@ import type {
 import { isDurableObjectMemoryLimitReset, isPlatformFailure } from "../retries";
 import { SqlError } from "../sql-error";
 import { SqlName } from "../sql-name";
-import { RUN_LIST_COLUMNS, TaskStore } from "./store";
+import { COALESCED_BY_KEY, RUN_LIST_COLUMNS, TaskStore } from "./store";
 import { hasTable } from "../lifecycle/schema";
 import type { TaskTables } from "./store";
 import { createTaskStepEngine } from "./engine-port";
@@ -1070,7 +1070,7 @@ export class Tasks<
       "skipped"
     ];
     if (states.length === 0) return 0;
-    let query = `SELECT run_id, definition FROM ${this.#tables.runs} WHERE status IN (${states.map(() => "?").join(", ")})`;
+    let query = `SELECT run_id, definition, created_at FROM ${this.#tables.runs} WHERE status IN (${states.map(() => "?").join(", ")})`;
     const params: (string | number)[] = [...states];
     if (options.definition !== undefined) {
       query += " AND definition = ?";
@@ -1088,9 +1088,13 @@ export class Tasks<
     } catch (cause) {
       throw new SqlError(query, cause);
     }
-    for (const row of rows as Array<{ run_id: string; definition: string }>) {
+    for (const row of rows as Array<{
+      run_id: string;
+      definition: string;
+      created_at: number;
+    }>) {
       this.#store.deleteRun(row.run_id);
-      this.#forgetEarlier(row.run_id);
+      this.#forgetEarlier(row);
       this.#emit("task:deleted", {
         runId: row.run_id,
         definition: row.definition
@@ -1142,11 +1146,19 @@ export class Tasks<
       options.runId !== undefined
         ? this.#store.getRun(options.runId)
         : undefined;
-    const existing =
-      byRunId ??
-      (options.idempotencyKey !== undefined
+    const byKey = () =>
+      options.idempotencyKey !== undefined
         ? this.#store.getRunByKey(options.idempotencyKey)
-        : undefined);
+        : undefined;
+    // A run a carry folded into the one that holds its key (accepted first
+    // here, while agents 0.34 accepted this one during a rollback) answers
+    // by that run: a repeat under its own id and the key joins it.
+    const folded =
+      byRunId?.status === "skipped" &&
+      byRunId.idempotency_key === null &&
+      byRunId.cancel_reason === COALESCED_BY_KEY &&
+      options.idempotencyKey !== undefined;
+    const existing = (folded ? byKey() : undefined) ?? byRunId ?? byKey();
     if (existing) {
       if (existing.definition !== definition) {
         throw new Error(
@@ -2443,9 +2455,13 @@ export class Tasks<
    * a rollback does not show it again (only a run it settled: this
    * version holds every open one).
    */
-  #forgetEarlier(runId: string): void {
+  #forgetEarlier(row: { run_id: string; created_at: number }): void {
     if (this.#carriesReleased) {
-      this.#store.deleteEarlierCopy(this.#earlierRuns, runId);
+      this.#store.deleteEarlierCopy(
+        { runs: this.#earlierRuns, steps: this.#earlierSteps },
+        row.run_id,
+        row.created_at
+      );
     }
   }
 
@@ -2458,7 +2474,7 @@ export class Tasks<
     const row = this.#store.getRun(runId);
     if (!row || !TERMINAL_STATUSES.has(row.status)) return false;
     this.#store.deleteRun(runId);
-    this.#forgetEarlier(runId);
+    this.#forgetEarlier(row);
     this.#emit("task:deleted", { runId, definition: row.definition });
     // A report in flight resolves its waiters when it returns.
     if (!this.#reporting.has(runId)) {
