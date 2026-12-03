@@ -1020,6 +1020,7 @@ export class ThinkActionsAgent extends Think {
       | "seedReleasedRowsInSubAgentForTest"
       | "heldRowsForTest"
       | "historyForTest"
+      | "instanceIdForTest"
       | "say"
   ): Promise<string> {
     const child = await this.subAgent(ThinkActionsAgent, name);
@@ -1029,6 +1030,14 @@ export class ThinkActionsAgent extends Think {
     }
     const answer = await child[method]();
     return typeof answer === "string" ? answer : JSON.stringify(answer);
+  }
+
+  /** Made when this instance was: another value after the isolate ended. */
+  readonly #instanceId = crypto.randomUUID();
+
+  /** Which instance of the object answers: it changes when the isolate ends. */
+  async instanceIdForTest(): Promise<string> {
+    return this.#instanceId;
   }
 
   /** As `seedReleasedRowsForTest`, for a sub-agent: the dump without its alarm. */

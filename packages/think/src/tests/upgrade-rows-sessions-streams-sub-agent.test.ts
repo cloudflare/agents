@@ -39,6 +39,16 @@ describe(
         await (await parent(name)).inSubAgentForTest(CHILD, "heldRowsForTest")
       ) as Rows;
     const settled = (name: string) => settledRows(() => held(name));
+    const instance = async (name: string) =>
+      (await parent(name)).inSubAgentForTest(CHILD, "instanceIdForTest");
+    /** Ends the parent's isolate and says the sub-agent started again. */
+    const restart = async (name: string) => {
+      const before = await instance(name);
+      // The call's own answer is the broken stub: what counts is that
+      // another instance of the sub-agent answers afterwards.
+      await (await parent(name)).endIsolateForTest().catch(() => {});
+      expect(await instance(name)).not.toBe(before);
+    };
 
     const upgraded = async () => {
       const name = `rows-sub-agent-${crypto.randomUUID()}`;
@@ -49,7 +59,7 @@ describe(
       ) as { compacted: string[]; chunked: { id: string; content: string } };
       // The parent's isolate ends, and its sub-agent's with it; the next
       // call to the sub-agent is its first start on this version.
-      await (await parent(name)).endIsolateForTest().catch(() => {});
+      await restart(name);
       const rows = await settled(name);
       return { name, rows, ...extras };
     };
@@ -90,19 +100,37 @@ describe(
       for (const id of compacted) expect(ids).not.toContain(id);
       expect(JSON.stringify(history[0])).toContain(EXTRA_SUMMARY);
       expect(history[1]).toEqual(JSON.parse(chunked.content));
+      // Every later message of the release's transcript follows, in order.
+      const after = (
+        released.tables.cf_agents_session_messages.rows as Array<{
+          id: string;
+          seq: number;
+        }>
+      )
+        .sort((a, b) => a.seq - b.seq)
+        .map((row) => row.id)
+        .filter((id) => !compacted.includes(id));
+      expect(ids.filter((id) => after.includes(id))).toEqual(after);
     });
 
     it("knows where the release's compaction resumes after the first start", async () => {
       const { rows } = await upgraded();
-      const overlay = rows.cf_agents_session_compactions.find(
-        (row) => row.id === EXTRA_COMPACTION_ID
-      );
-      expect(overlay?.resume_id).toBe("");
+      // Wherever the sub-agent keeps its compactions.
+      const overlays = Object.entries(rows)
+        .filter(
+          ([table]) =>
+            table.startsWith("cf_agents_session_compactions") &&
+            READ_FROM(table)
+        )
+        .flatMap(([, held]) => held)
+        .filter((row) => row.id === EXTRA_COMPACTION_ID);
+      expect(overlays).toHaveLength(1);
+      expect(overlays[0].resume_id).toBe("");
     });
 
     it("writes nothing to Sessions or Streams at a second start", async () => {
       const { name, rows: before } = await upgraded();
-      await (await parent(name)).endIsolateForTest().catch(() => {});
+      await restart(name);
       expect(await settled(name)).toEqual(before);
     });
   }
