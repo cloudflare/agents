@@ -606,16 +606,26 @@ export class PerfParent extends Agent<Env> {
       FACET_CLASSES[cls as keyof typeof FACET_CLASSES] as typeof PerfAgent,
       `${cls}-child`
     )) as unknown as {
-      perf(scenario: string, arg?: unknown): Promise<unknown>;
+      perf(
+        scenario: string,
+        arg?: unknown,
+        opts?: { reset?: boolean }
+      ): Promise<unknown>;
     };
-    await child.perf("noop");
+    // `reset: false` reads what the child and this root have counted since
+    // their last reset (a tab drove the child meanwhile).
+    if (opts?.reset !== false) await child.perf("noop");
     let facet: unknown;
-    const root = await measure(this.host(), async () => {
-      facet =
-        cls === "parent"
-          ? await child.perf("facet", childArg)
-          : await child.perf(sc, childArg);
-    });
+    const root = await measure(
+      this.host(),
+      async () => {
+        facet =
+          cls === "parent"
+            ? await child.perf("facet", childArg, opts)
+            : await child.perf(sc, childArg, opts);
+      },
+      opts
+    );
     return { ...root, facet };
   }
   async perfAbort() {
