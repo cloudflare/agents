@@ -557,6 +557,16 @@ export class ThinkChat extends LifecycleCapability {
           event.operationId !== undefined &&
           this.#framing.has(event.operationId);
         if (running) return;
+        // A turn that frames itself carries what it stores (its question,
+        // its reply) to the tabs in its own lists: the session's change
+        // feed tells of them too, with no operation named.
+        if (
+          !this.#turnFrames &&
+          event.operationId === undefined &&
+          this.#harness.framedByTurn(this.#session, event.message.id)
+        ) {
+          return;
+        }
         // The tab that asked holds its own message: it is sent the
         // transcript once, with its turn's end.
         const requester =

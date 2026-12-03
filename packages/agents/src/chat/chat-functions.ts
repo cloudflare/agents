@@ -221,9 +221,15 @@ export async function submitTurn(
     named !== undefined && removed.has(named)
       ? unanchored
       : { ...unanchored, ...(named !== undefined && { questionId: named }) };
+  // A host that serves a session other than its default one: the run
+  // names it, so whoever reads the run alone knows whose turn it is.
+  const placed: Omit<ChatTurnInput, "messages"> =
+    deps.session && rest.session === undefined
+      ? { ...rest, session: deps.session }
+      : rest;
   const given: ChatTurnInput = fresh.length
-    ? { ...rest, messages: fresh }
-    : rest;
+    ? { ...placed, messages: fresh }
+    : placed;
   // The tools and body: a client's request stores them as the chat's
   // request context when its turn starts, and a turn that brings none reads
   // them then (`storeContext` makes a host turn store its own).
@@ -241,6 +247,9 @@ export async function submitTurn(
   const chat: Record<string, TaskJson> = {
     ...((options.metadata?.chat as Record<string, TaskJson>) ?? {}),
     ...(origins && { messageIds: origins }),
+    // Kept with the run after its input is gone: the session the turn
+    // runs in, as the input names it.
+    ...(placed.session && { session: placed.session }),
     ...(given.trigger === "regenerate-message" && {
       questions: ((await session.getHistory()) as UIMessage[])
         .filter((message) => message.role === "user")
