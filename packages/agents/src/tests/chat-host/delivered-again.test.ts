@@ -76,3 +76,53 @@ describe("a request id delivered again on the same socket", () => {
     });
   });
 });
+
+describe("a request id delivered again on a new socket", () => {
+  it("stores the reply of the second delivery and ends it once there", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      let calls = 0;
+      instance.host.respond = async () => {
+        const n = ++calls;
+        return new ReadableStream<UIMessageChunk>({
+          start(controller) {
+            controller.enqueue({ type: "start" });
+            controller.enqueue({ type: "text-start", id: "t" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "t",
+              delta: `reply ${n}`
+            });
+            controller.enqueue({ type: "text-end", id: "t" });
+            controller.enqueue({ type: "finish" });
+            controller.close();
+          }
+        });
+      };
+      const first: Frame[] = [];
+      const second: Frame[] = [];
+      const tab = (id: string, sent: Frame[]) =>
+        ({
+          id,
+          readyState: 1,
+          send: (text: string) => sent.push(JSON.parse(text))
+        }) as unknown as Connection;
+      const a = tab("tab-a", first);
+      instance.tabs.push(a);
+      await chatDispatch(instance.deps, instance.lane, a, request);
+      await vi.waitFor(() => expect(ends(first, "r1")).toHaveLength(1));
+      // The tab went away; its page comes back on a new socket and sends
+      // the request again.
+      instance.tabs.length = 0;
+      const b = tab("tab-b", second);
+      instance.tabs.push(b);
+      await chatDispatch(instance.deps, instance.lane, b, request);
+      await vi.waitFor(() => expect(ends(second, "r1")).toHaveLength(1));
+      const stored = JSON.stringify(
+        await instance.sessions.session("s1").getHistory()
+      );
+      expect(stored).toContain("reply 2");
+    });
+  });
+});
