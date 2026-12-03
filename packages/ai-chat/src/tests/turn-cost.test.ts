@@ -10,6 +10,8 @@ type Reads = {
   getHistory: number;
   getRecentHistory: number;
   getMessage: number;
+  internal_storedPathRows: number;
+  internal_latestLeafId: number;
 };
 
 /**
@@ -81,7 +83,9 @@ describe("AIChatAgent warm turn cost", () => {
       const reads: Reads = {
         getHistory: 0,
         getRecentHistory: 0,
-        getMessage: 0
+        getMessage: 0,
+        internal_storedPathRows: 0,
+        internal_latestLeafId: 0
       };
       // SAFETY: the test wraps the session handle the agent's turns use.
       const session = (
@@ -154,19 +158,39 @@ describe("AIChatAgent warm turn cost", () => {
       })
     );
     await expect.poll(() => agent.isResponseHeldForTest()).toBe(true);
+    // The stop is handled before the model is let go: it cannot answer
+    // first.
+    const stops = await agent.handledMessageCountForTest(
+      MessageType.CF_AGENT_CHAT_REQUEST_CANCEL
+    );
     ws.send(
       JSON.stringify({
         type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
         id: "regenerate"
       })
     );
+    await expect
+      .poll(() =>
+        agent.handledMessageCountForTest(
+          MessageType.CF_AGENT_CHAT_REQUEST_CANCEL
+        )
+      )
+      .toBeGreaterThan(stops);
     await agent.releaseResponseForTest();
     await ended("regenerate");
     await agent.waitForIdleForTest();
+    // The regeneration stored no reply: the old one is still the last.
+    const kept = await stored();
+    expect(kept.map((message) => message.role)).toEqual(["user", "assistant"]);
 
     // The next question: the model is given the stored path it ends.
     await turn(ws, seen, agent, 2, await stored());
     const path = (await stored()).map((message) => message.id);
+    expect(path).toEqual([
+      ...kept.map((message) => message.id),
+      "user-2",
+      expect.any(String)
+    ]);
     expect((await agent.getTranscriptsSeenForTest()).at(-1)).toEqual(
       path.slice(0, -1)
     );
