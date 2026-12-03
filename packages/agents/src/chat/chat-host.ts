@@ -1215,32 +1215,27 @@ function cancelReason(reason: unknown): string {
 }
 
 /**
- * @internal Put a tab's answer to a tool call into the stored stream of the
- * turn `requestId`, when that stream is still open, holds the call and holds
- * no answer to it: the reply of a turn whose attempt was cut (a stall, a
- * reset) exists only there until an attempt rebuilds it, and that attempt
- * then rebuilds it with the answer.
- *
- * @returns Whether the answer was put there.
+ * @internal Whether the stored stream of the turn `requestId` is still open
+ * and holds the tool call `toolCallId` with no answer to it (`"result"`) or
+ * its approval request with no decision stored (`"approval"`): the reply of
+ * a turn whose attempt was cut (a stall, a reset) exists only there until
+ * an attempt rebuilds it. What a recovery declined to keep is not looked at.
  */
-export async function answerInStoredStream(
+export async function storedStreamAwaits(
   deps: ChatDeps,
   requestId: string,
-  answer: Extract<
-    UIMessageChunk,
-    { type: "tool-output-available" | "tool-output-error" }
-  >
+  toolCallId: string,
+  kind: "result" | "approval"
 ): Promise<boolean> {
   const streamId = chatTurnStreamId(requestId);
   if ((await deps.streams.status(streamId))?.state !== "streaming") {
     return false;
   }
-  const chunks = await storedChunks(deps.streams, streamId);
+  const discarded =
+    deps.tasks.checkpointOf<number>(requestId, DISCARDED_CHECKPOINT) ?? 0;
+  const chunks = (await storedChunks(deps.streams, streamId)).slice(discarded);
   const of = (chunk: UIMessageChunk) =>
-    (chunk as { toolCallId?: unknown }).toolCallId === answer.toolCallId;
-  const asked = chunks.some(
-    (chunk) => chunk.type === "tool-input-available" && of(chunk)
-  );
+    (chunk as { toolCallId?: unknown }).toolCallId === toolCallId;
   const answered = chunks.some(
     (chunk) =>
       of(chunk) &&
@@ -1249,10 +1244,32 @@ export async function answerInStoredStream(
         chunk.type === "tool-output-error" ||
         chunk.type === "tool-output-denied")
   );
-  if (!asked || answered) return false;
-  const writer = await deps.streams.open(streamId, { tag: requestId });
+  if (answered) return false;
+  return chunks.some(
+    (chunk) =>
+      of(chunk) &&
+      chunk.type ===
+        (kind === "result" ? "tool-input-available" : "tool-approval-request")
+  );
+}
+
+/**
+ * @internal Put a tab's answer to a tool call into the stored stream of the
+ * turn `requestId`, which no attempt is writing: the attempt that recovers
+ * the turn rebuilds its reply with the answer.
+ */
+export async function answerInStoredStream(
+  deps: ChatDeps,
+  requestId: string,
+  answer: Extract<
+    UIMessageChunk,
+    { type: "tool-output-available" | "tool-output-error" }
+  >
+): Promise<void> {
+  const writer = await deps.streams.open(chatTurnStreamId(requestId), {
+    tag: requestId
+  });
   writer.append(answer as never);
-  return true;
 }
 
 /**
