@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { getAgentByName } from "../index";
 
@@ -586,6 +587,85 @@ describe("detached agent-tool runs a released version left", () => {
     expect(
       statuses(await agent.getDetachedDeliveryLog(), "released-may-run")
     ).toEqual([]);
+  });
+
+  /** End the isolate, so the next call starts the agent over its storage. */
+  async function restart(name: string): Promise<void> {
+    const stub = env.TestAgentToolReplayAgent.get(
+      env.TestAgentToolReplayAgent.idFromName(name)
+    );
+    await runInDurableObject(stub, (_instance, state) => {
+      try {
+        state.abort("restart");
+      } catch {
+        // The abort ends this isolate; the next request starts a new one.
+      }
+    }).catch(() => undefined);
+  }
+
+  it("at a cold start takes a run the release finished during a rollback as ended, and does not deliver it again", async () => {
+    const name = `detached-rollback-cold-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.TestAgentToolReplayAgent, name);
+    await (await agent()).seedReleasedDetachedRowsForTest();
+    await (await agent()).releaseRanForTest();
+    // The upgrade: this version starts and carries the rows.
+    await restart(name);
+    expect(
+      (await (await agent()).carriedRunForTest("released-may-run")).status
+    ).not.toBe("completed");
+
+    // The rollback: the release finishes the run and delivers its outcome.
+    await (
+      await agent()
+    ).releaseFinishesRunForTest("released-may-run", "done there");
+    // Rolled forward: this version starts again.
+    await restart(name);
+
+    expect(await (await agent()).carriedRunForTest("released-may-run")).toEqual(
+      { status: "completed", summary: "done there" }
+    );
+    expect(
+      statuses(
+        await (await agent()).getDetachedDeliveryLog(),
+        "released-may-run"
+      )
+    ).toEqual([]);
+    // The release's row is as the release left it.
+    expect(
+      (await (await agent()).releasedRowsForTest())["released-may-run"]
+    ).toEqual({ status: "completed", summary: "done there", delivered: true });
+
+    // Another start, and a read of the runs: both copies are still there
+    // (the run was ended in one write, not cleared and carried again).
+    await restart(name);
+    expect(await (await agent()).carriedRunForTest("released-may-run")).toEqual(
+      { status: "completed", summary: "done there" }
+    );
+    expect(
+      (await (await agent()).releasedRowsForTest())["released-may-run"]
+    ).toMatchObject({ status: "completed", delivered: true });
+  });
+
+  it("keeps a run the release finished with an output too large for a run's record", async () => {
+    const name = `detached-rollback-large-${crypto.randomUUID()}`;
+    const agent = () => getAgentByName(env.TestAgentToolReplayAgent, name);
+    await (await agent()).seedReleasedDetachedRowsForTest();
+    await (await agent()).releaseRanForTest();
+    await restart(name);
+
+    await (
+      await agent()
+    ).releaseFinishesRunForTest("released-may-run", "done there", 1_200_000);
+    await restart(name);
+
+    // The run is still here, ended as the release ended it; its output
+    // stays where the release stored it.
+    expect(await (await agent()).carriedRunForTest("released-may-run")).toEqual(
+      { status: "completed", summary: "done there" }
+    );
+    expect(
+      await (await agent()).releasedOutputCharsForTest("released-may-run")
+    ).toBeGreaterThan(1_200_000);
   });
 
   it("in a facet carries the rows and leaves them in the table", async () => {

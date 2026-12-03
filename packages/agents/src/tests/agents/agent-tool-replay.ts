@@ -805,18 +805,44 @@ export class TestAgentToolReplayAgent extends Agent {
    * The release, during a rollback, finishes a run and delivers it: its own
    * row, written as it writes one.
    */
-  releaseFinishesRunForTest(runId: string, summary: string): void {
+  releaseFinishesRunForTest(
+    runId: string,
+    summary: string,
+    /** The size of the output the release stored with it, in characters. */
+    outputChars?: number
+  ): void {
     const now = Date.now();
     this.ctx.storage.sql.exec(
       `UPDATE cf_agent_tool_runs
        SET status = 'completed', summary = ?, completed_at = ?,
-           finish_delivered_at = ?
+           finish_delivered_at = ?, output_json = ?
        WHERE run_id = ?`,
       summary,
       now,
       now,
+      outputChars === undefined
+        ? null
+        : JSON.stringify({ blob: "x".repeat(outputChars) }),
       runId
     );
+    // The release writes its schema version at every start it makes.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+  }
+
+  /** The release's key, as it writes it at every start it makes. */
+  releaseRanForTest(): void {
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+  }
+
+  /** The stored length of a released row's output, or null. */
+  releasedOutputCharsForTest(runId: string): number | null {
+    const row = this.ctx.storage.sql
+      .exec(
+        "SELECT length(output_json) AS n FROM cf_agent_tool_runs WHERE run_id = ?",
+        runId
+      )
+      .toArray()[0] as { n: number | null } | undefined;
+    return row?.n ?? null;
   }
 
   /** A run as this version holds it after a carry. */

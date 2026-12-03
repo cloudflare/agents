@@ -13,7 +13,7 @@ import { MAX_SERIALIZED_BYTES } from "./tasks/serialization";
 import { TaskCancellation } from "./tasks/replay";
 import { TaskSettlement } from "./tasks/settlement";
 import type { Tasks } from "./tasks/tasks";
-import type { TaskJson, TaskRecord, TaskStep } from "./tasks/types";
+import type { TaskJson, TaskValue, TaskRecord, TaskStep } from "./tasks/types";
 import { allChunks } from "./agent-tool-chunks";
 import {
   AGENT_TOOL_MILESTONE_PART,
@@ -773,6 +773,10 @@ export class AgentToolParent {
     const result = this._agentToolTaskResult(record);
     const meta = this._agentToolTaskMeta(record);
     if (!result || !meta) return;
+    // Ended by the release during a rollback: it reported the run itself.
+    if ((record.result as { released?: unknown } | undefined)?.released) {
+      return;
+    }
     this._settleReleasedAgentToolRow(record, false);
     // A run that ended without an attempt's result (cancelled while it
     // waited for its next check, say): no attempt sent its terminal frame.
@@ -1877,7 +1881,10 @@ export class AgentToolParent {
     if (!meta || !result) return;
     const stored = record.result as { delivered?: unknown } | undefined;
     if (stored?.delivered === true) {
-      this._settleReleasedAgentToolRow(record, true);
+      // The release's own outcome (a rollback) is already in its row.
+      if (!(stored as { released?: unknown }).released) {
+        this._settleReleasedAgentToolRow(record, true);
+      }
       return;
     }
     if (record.reason === AGENT_TOOL_CLEARED_REASON) return;
@@ -2166,7 +2173,7 @@ export class AgentToolParent {
     record: TaskRecord,
     delivered: boolean
   ): void {
-    // A cleared run's row is deleted, or the release's own (the carry).
+    // A cleared run's row is deleted.
     if (record.reason === AGENT_TOOL_CLEARED_REASON) return;
     const columns = this._releasedAgentToolColumns();
     if (!columns) return;
@@ -2267,11 +2274,40 @@ export class AgentToolParent {
             existing.status === "pending" || existing.status === "running";
           if (!open || run.status !== "completed") continue;
           // Carried open at an earlier start, and the release ended it
-          // since (a rollback): its row is how the run ended. The copy
-          // here goes as a cleared run does, so it reports and delivers
-          // nothing, and the row is carried in its place.
-          await this.host.tasks.cancel(row.run_id, AGENT_TOOL_CLEARED_REASON);
-          this.host.tasks.deleteRun(row.run_id);
+          // since (a rollback): its row is how the run ended. The run here
+          // is ended with that outcome in ONE write, marked as the
+          // release's: its report then calls no hook and delivers nothing
+          // (the release did both), and a reset at any point leaves either
+          // the open run, which the next start ends the same way, or the
+          // ended one. An output too large for a run's record stays in the
+          // release's row and on the child, where a re-issue reads it.
+          const { outputInInput: _held, ...outcome } = run.result as {
+            outputInInput?: boolean;
+            output?: unknown;
+          } & Record<string, unknown>;
+          let ended: Record<string, unknown> = {
+            ...outcome,
+            ...(_held ? { outputOnChild: true } : {}),
+            delivered: true,
+            released: true
+          };
+          if (
+            !this._fitsAgentToolRecord(ended as unknown as RunAgentToolResult)
+          ) {
+            const { output: _output, ...rest } = ended;
+            ended = { ...rest, outputOnChild: true };
+          }
+          // Not ended (an attempt of it runs, or it waits for its next
+          // check): it stays, and the next start tries again.
+          if (
+            !(await this.host.tasks.settle(
+              row.run_id,
+              ended as unknown as TaskValue
+            ))
+          ) {
+            carried = false;
+          }
+          continue;
         }
         await this.host.tasks.importRun(run);
       } catch (error) {
