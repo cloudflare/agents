@@ -273,10 +273,10 @@ export interface ChatOptions {
 
 /**
  * The longest delta one chunk carries, in UTF-16 code units: its JSON is
- * under a megabyte whatever its characters are, so it fits a stored chunk
- * and a frame.
+ * under a megabyte whatever its characters are (one that JSON escapes takes
+ * six bytes), so it fits a stored chunk and a frame.
  */
-const DELTA_UNITS = 250_000;
+const DELTA_UNITS = 150_000;
 
 /**
  * A text, reasoning or tool-input delta longer than one chunk carries, as
@@ -2333,6 +2333,16 @@ export function chatTurnDefinition(
           : undefined;
       if (repaired && !replyIsRemovedAsEmpty(repaired)) {
         partial = repaired;
+        // A result the host's repair gave a call (one too large for the
+        // stored stream, kept by the host) is work this run settled too.
+        settledWork ||= repaired.parts
+          .slice(base?.parts ?? 0)
+          .some(
+            (part) =>
+              "toolCallId" in part &&
+              part.state === "output-available" &&
+              (part as { preliminary?: unknown }).preliminary !== true
+          );
         await session.upsertMessage(partial as never, placement);
       } else if (removedReasoning > 0 || repaired) {
         // What it streamed is not part of the reply the next attempt writes.

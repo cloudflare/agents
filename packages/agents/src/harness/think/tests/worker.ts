@@ -43,6 +43,7 @@ const LENT_RUNS_KEY = "test:lent:runs";
 const RELEASE_KEY = "test:gate:release";
 const DANGEROUS_RUNS_KEY = "test:dangerous:runs";
 const BIG_RUNS_KEY = "test:big-runs";
+const DELTA_CHAR_KEY = "test:delta-char";
 const BIG_HOOK_KEY = "test:big-hook";
 const GATE_SIZE_KEY = "test:gate-size";
 const MULTIPLY_RUNS_KEY = "test:multiply:runs";
@@ -1154,7 +1155,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         parts = callReply([{ name: "dangerous", id: "formatted-1" }]);
       } else if (/^delta \d+$/.test(text)) {
         // One text delta of that size.
-        parts = textReply("y".repeat(Number(text.slice(6))));
+        parts = textReply(
+          (this.ctx.storage.kv.get<string>(DELTA_CHAR_KEY) ?? "y").repeat(
+            Number(text.slice(6))
+          )
+        );
       } else if (/^big \d+$/.test(text)) {
         parts = callReply([
           { name: "big", input: { size: Number(text.slice(4)) } }
@@ -1832,13 +1837,17 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   }
 
   /** A turn whose model answers in ONE text delta of `size` characters. */
-  async bigDeltaTurn(size: number): Promise<{
+  async bigDeltaTurn(
+    size: number,
+    char = "y"
+  ): Promise<{
     status: string;
     reason?: string;
     stored: number;
     said: number;
     waited: number;
   }> {
+    this.ctx.storage.kv.put(DELTA_CHAR_KEY, char);
     const response = await this.harness.prompt(`delta ${size}`);
     // The same operation read again, as a later `wait()` reads it.
     const again = await this.harness.session().wait(response.operationId);

@@ -2459,6 +2459,38 @@ describe("ThinkHarness durability", () => {
     }
   );
 
+  it("keeps a finished tool's large result when the recovery says not to keep what was streamed", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    await stub.gateReturns(5_000_000);
+    await stub.answerRecovery({ persist: false });
+    const receipt = await stub.submit("gate then slow");
+    await stub.gateStarted(1);
+    await stub.release();
+    await stub.streamed("text-delta");
+
+    stub = await crash(name);
+    await stub.answerRecovery({ persist: false });
+    await runDurableObjectAlarm(stub);
+    const result = await stub.wait(receipt.operationId);
+    expect(result.status).toBe("done");
+    // The tool's result is work the turn settled: kept, and not asked for
+    // again.
+    expect(await stub.gateRuns()).toBe(1);
+    expect(await stub.gateOutputLength()).toBe(5_000_000);
+  });
+
+  it("stores a reply of characters that JSON writes six times as long", async () => {
+    const stub = fresh();
+    // 200,000 NUL characters are 1.2 MB as JSON.
+    expect(await stub.bigDeltaTurn(200_000, "\u0000")).toEqual({
+      status: "done",
+      stored: 200_000,
+      said: 200_000,
+      waited: 200_000
+    });
+  });
+
   it("reports a tool as interrupted, and does not run it again, when a reset fell before the last piece of its large result was kept", async () => {
     const name = crypto.randomUUID();
     let stub = fresh(name);

@@ -7030,10 +7030,11 @@ function asStored(message: UIMessage): UIMessage {
 
 /**
  * The longest reply text a run's result carries, in UTF-16 code units: under
- * the result's limit whatever its characters are. A longer one is read from
+ * the result's limit whatever its characters are (one that JSON escapes
+ * takes six bytes). A longer one is read from
  * the reply's message.
  */
-const RESULT_TEXT_UNITS = 250_000;
+const RESULT_TEXT_UNITS = 150_000;
 
 /** A step's result in pieces: how many further steps hold its JSON. */
 const PIECES_KEY = "think:pieces";
