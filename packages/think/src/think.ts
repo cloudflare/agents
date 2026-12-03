@@ -196,8 +196,7 @@ import {
   isPendingDecision,
   parkDecision,
   pendingDecisions,
-  migrateLegacyActionRecords,
-  releasedActionRows,
+  releasedActionsMigration,
   registerDecisionTask,
   registerEffectTask,
   stableStringify,
@@ -239,6 +238,7 @@ import {
   TURN_NOT_CONTINUED,
   legacyFiberSnapshot,
   legacyOpenFibers,
+  importTaskRun,
   mcpConnectionsExtension,
   mcpExtension,
   registerDeliverySink,
@@ -1335,7 +1335,7 @@ export class Think<
   /** The latest turn's reply attachments, as in 0.24. */
   readonly #replyAttachments = new ReplyAttachments();
   /** The action ledger's coalescing, as in 0.24. */
-  readonly #effects = createEffectState(releasedActionRows(this.ctx.storage));
+  readonly #effects = createEffectState();
   /** Each approval-gated action's summary, permissions and risk. */
   readonly #actionMetadata = new Map<string, CompiledActionMetadata>();
   /**
@@ -2192,7 +2192,7 @@ export class Think<
       // sub-agent, where 0.24 kept them by default.
       await this.#bestEffortStartStep(
         "durable-work-recovery",
-        () => this.#releasedReplies.importAll(),
+        () => this.#importReleasedReplies(),
         "Messenger replies an earlier version kept were not carried " +
           "forward on this wake; the next successful wake will carry them."
       );
@@ -2399,16 +2399,14 @@ export class Think<
       await this.#runOwedHooksAfterStart();
       // Best-effort, as in 0.24: a getScheduledTasks() that throws must
       // not stop the agent from starting.
-      // As in 0.24: what a release stored for actions (ledger rows, parked
-      // approvals, resolved pauses) becomes runs, once, before the sweep.
+      // The approvals 0.24 had parked came over in the migration as
+      // decisions due at once: each parks now, so it is offered and can
+      // be decided from this start on.
       await this.#bestEffortStartStep(
         "durable-work-recovery",
-        // Read only when 0.24 ran since the last carry (the first start
-        // after an upgrade, and after each rollback).
         async () =>
-          this._releaseRanSince &&
-          (await migrateLegacyActionRecords(this.ctx.storage, this.tasks)),
-        "Action records an earlier version stored were not carried forward."
+          this._releaseRanSince && (await this.tasks.runDue(DECISION_TASK)),
+        "Approvals an earlier version parked were not parked again."
       );
       // As 0.24 did at the next interaction: the durable pauses a release
       // had resolved but not yet written into the transcript.
@@ -3334,6 +3332,18 @@ export class Think<
     }
   }
 
+  /**
+   * @internal Think's steps of the one migration of what think@0.24.0
+   * stored, run in the Agent's constructor: they read nothing of the
+   * instance.
+   */
+  protected override _releaseMigrationSteps(): readonly ((storage: {
+    readonly sql: SqlStorage;
+    readonly kv: SyncKvStorage;
+  }) => void)[] {
+    return [releasedActionsMigration(importTaskRun)];
+  }
+
   // ── Overridable configuration ─────────────────────────────────────
 
   getModel(): ThinkModel {
@@ -3525,14 +3535,7 @@ export class Think<
     ).call(this, "action:ledger:swept", { ...swept });
     const ttl = this.actionPendingApprovalTtlMs;
     const decisions =
-      ttl === false
-        ? 0
-        : await sweepDecisions(
-            this.tasks,
-            now - ttl,
-            500,
-            this.#effects.released
-          );
+      ttl === false ? 0 : await sweepDecisions(this.tasks, now - ttl, 500);
     if (decisions > 0) {
       (
         this._emit as unknown as (
@@ -4272,9 +4275,6 @@ export class Think<
     const toolCallId = this.tasks.inputOf<{ toolCallId?: string }>(
       runId
     )?.toolCallId;
-    // Decided in 0.24.0's own row too, in the same write: after a rollback
-    // it does not offer the approval again.
-    this.#effects.released?.approvalDecided(executionId);
     await this.tasks.settle(runId, {
       approved,
       ...(reason !== undefined && { reason }),
@@ -7226,7 +7226,15 @@ export class Think<
    * @internal
    */
   async _replayMessengerRecoveryDeliveries(): Promise<void> {
-    await this.#releasedReplies.importAll();
+    await this.#importReleasedReplies();
+  }
+
+  /** 0.24's recovered replies, read only at a start after it ran. */
+  async #importReleasedReplies(): Promise<void> {
+    const moved = await this.#releasedReplies.importAll(this._releaseRanSince);
+    // One that could not be moved is still in 0.24's record: the next
+    // start tries again.
+    if (!moved) this._releaseCarryNotDone();
   }
 
   /**

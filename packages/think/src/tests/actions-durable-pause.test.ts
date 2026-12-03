@@ -1,5 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { env, exports } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { getAgentByName } from "agents";
 import { subscribe } from "agents/observability";
 import type { UIMessage } from "ai";
@@ -10,6 +11,25 @@ const MSG_CHAT_RESPONSE = "cf_agent_use_chat_response";
 
 async function freshPauseAgent(name: string) {
   return getAgentByName(env.ThinkToolsTestAgent, name);
+}
+
+/** End the isolate as an upgrade from the release does, and start again. */
+async function upgradedPauseAgent(
+  before: Awaited<ReturnType<typeof freshPauseAgent>>,
+  name: string
+) {
+  await before.markReleaseRanForTest();
+  const stub = env.ThinkToolsTestAgent.get(
+    env.ThinkToolsTestAgent.idFromName(name)
+  );
+  await runInDurableObject(stub, (_instance, state) => {
+    try {
+      state.abort("the upgrade");
+    } catch {
+      // The abort ends this isolate; the next request starts a new one.
+    }
+  }).catch(() => undefined);
+  return freshPauseAgent(name);
 }
 
 async function connectWS(room: string) {
@@ -86,16 +106,14 @@ describe("durable-pause actions", () => {
   });
 
   it("keeps a parked approval an earlier version stored approvable", async () => {
-    const agent = await freshPauseAgent(`dp-legacy-${crypto.randomUUID()}`);
-    await agent.useDurablePauseActionForTest();
-    await agent.insertLegacyActionPendingRowForTest({
+    const name = `dp-legacy-${crypto.randomUUID()}`;
+    const before = await freshPauseAgent(name);
+    await before.insertLegacyActionPendingRowForTest({
       executionId: "actpause_legacy",
       message: "old"
     });
-
-    // Its row stays in the earlier version's table while it waits: that
-    // version reads it again after a rollback.
-    expect(await agent.migrateLegacyPauseRecordsForTest()).toBe(true);
+    const agent = await upgradedPauseAgent(before, name);
+    await agent.useDurablePauseActionForTest();
 
     const approvals = JSON.parse(
       await agent.pendingApprovalsForTest()
@@ -119,16 +137,14 @@ describe("durable-pause actions", () => {
   });
 
   it("keeps a parked approval's JSON null input when it moves forward", async () => {
-    const agent = await freshPauseAgent(
-      `dp-legacy-null-${crypto.randomUUID()}`
-    );
-    await agent.insertLegacyActionPendingRowForTest({
+    const name = `dp-legacy-null-${crypto.randomUUID()}`;
+    const before = await freshPauseAgent(name);
+    await before.insertLegacyActionPendingRowForTest({
       executionId: "actpause_null",
       message: "unused",
       inputJson: "null"
     });
-
-    await agent.migrateLegacyPauseRecordsForTest();
+    const agent = await upgradedPauseAgent(before, name);
 
     const [pending] = await agent.listActionPendingForTest();
     expect(pending.input_json).toBe("null");

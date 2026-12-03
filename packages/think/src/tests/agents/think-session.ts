@@ -94,10 +94,8 @@ import {
   effectKeyOf,
   effectRunId,
   recordedValue,
-  migrateLegacyActionRecords,
   pendingDecisions,
   createEffectState,
-  releasedActionRows,
   runEffectOnce,
   stableHash
 } from "../../action-ledger";
@@ -9184,6 +9182,8 @@ export class ThinkAgentToolParent extends Agent {
     this.events = [];
     this.finishes = [];
     this.startupObservedStatuses = [];
+    // The upgrade's migration, then the start that follows it.
+    await migrateReleasedAgentToolRunsForTest(this);
     const startedAt = Date.now();
     await this.onStart();
     const startupElapsedMs = Date.now() - startedAt;
@@ -9225,6 +9225,8 @@ export class ThinkAgentToolParent extends Agent {
     this.finishes = [];
     this.startupObservedStatuses = [];
     this.insertRunDuringOnStartId = onStartRunId;
+    // The upgrade's migration, then the start that follows it.
+    await migrateReleasedAgentToolRunsForTest(this);
     try {
       await this.onStart();
     } finally {
@@ -9270,9 +9272,46 @@ function listAgentToolRunsForTest(
 
 /** Carry the parent rows a released version left into their tasks. */
 async function carryForwardAgentToolRunsForTest(agent: unknown): Promise<void> {
-  await (
-    agentToolsOf(agent) as { _carryForwardAgentToolRuns(): Promise<void> }
-  )._carryForwardAgentToolRuns();
+  await migrateReleasedAgentToolRunsForTest(agent);
+}
+
+/**
+ * What the upgrade does with the released version's agent-tool rows, for
+ * an agent that is already running: the migration's step (rows to runs,
+ * the table dropped), with the runs written through Tasks so each is
+ * woken, then the start's cancel of the released schedule rows.
+ */
+async function migrateReleasedAgentToolRunsForTest(
+  agent: unknown
+): Promise<void> {
+  type Run = Parameters<Agent["tasks"]["importRun"]>[0];
+  const host = agent as {
+    ctx: DurableObjectState;
+    tasks: Agent["tasks"];
+    _resolvedOptions: { detachedMaxBudgetMs: number };
+    _agentTools: {
+      constructor: {
+        releasedRunsMigration(
+          budget: () => number,
+          importRun: (sql: SqlStorage, run: Run) => boolean
+        ): (storage: { sql: SqlStorage; kv: SyncKvStorage }) => void;
+      };
+      _cancelReleasedAgentToolSchedules(): Promise<void>;
+    };
+  };
+  const runs: Run[] = [];
+  const step = host._agentTools.constructor.releasedRunsMigration(
+    () => host._resolvedOptions.detachedMaxBudgetMs,
+    (_sql, run) => {
+      runs.push(run);
+      return true;
+    }
+  );
+  host.ctx.storage.transactionSync(() =>
+    step({ sql: host.ctx.storage.sql, kv: host.ctx.storage.kv })
+  );
+  for (const run of runs) await host.tasks.importRun(run);
+  await host._agentTools._cancelReleasedAgentToolSchedules();
 }
 
 type ThinkPropsTestProps = {
@@ -11364,31 +11403,17 @@ export class ThinkToolsTestAgent extends Think {
     /** `at: null`: an object with no keys where a Date could be. */
     input: { at?: number | null; n?: number }
   ): Promise<string> {
-    const outcome = await runEffectOnce(
-      this.tasks,
-      createEffectState(releasedActionRows(this.ctx.storage)),
-      {
-        key,
-        name: "keyed",
-        input:
-          input.at === undefined
-            ? { n: input.n }
-            : { at: input.at === null ? {} : new Date(input.at) },
-        run: async () => "ran",
-        reclaimAfterMs: false
-      }
-    );
+    const outcome = await runEffectOnce(this.tasks, createEffectState(), {
+      key,
+      name: "keyed",
+      input:
+        input.at === undefined
+          ? { n: input.n }
+          : { at: input.at === null ? {} : new Date(input.at) },
+      run: async () => "ran",
+      reclaimAfterMs: false
+    });
     return outcome.status;
-  }
-
-  async migrateLegacyActionLedgerForTest(): Promise<boolean> {
-    await migrateLegacyActionRecords(this.ctx.storage, this.tasks);
-    // True when the old table still holds a row; the table itself stays.
-    return (
-      this.sql<{ n: number }>`
-        SELECT COUNT(*) AS n FROM cf_think_action_ledger
-      `[0].n > 0
-    );
   }
 
   // ── Durable-pause action test helpers ───────────────────────────
@@ -11669,16 +11694,12 @@ export class ThinkToolsTestAgent extends Think {
   }
 
   /**
-   * Run the pause migration; true when the old table still holds a row.
-   * The table itself stays: the release reads it after a rollback.
+   * Leave the release's schema key, as it does at each of its starts: the
+   * next start of this version runs the one migration over what the
+   * fixtures seeded.
    */
-  async migrateLegacyPauseRecordsForTest(): Promise<boolean> {
-    await migrateLegacyActionRecords(this.ctx.storage, this.tasks);
-    return (
-      this.sql<{ n: number }>`
-        SELECT COUNT(*) AS n FROM cf_think_action_pending_approvals
-      `[0].n > 0
-    );
+  async markReleaseRanForTest(): Promise<void> {
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
   }
 
   /** The resolved pauses whose outcome waits for the transcript. */

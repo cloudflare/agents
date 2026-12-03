@@ -564,15 +564,14 @@ describe("detached agent-tool runs a released version left", () => {
     expect(await agent.replayClearedRunForTest("run-cleared")).toBe(false);
   });
 
-  it("in a facet carries the rows and leaves them in the table", async () => {
+  it("in a facet carries the rows and drops the table", async () => {
     const agent = await parent("facet-carry");
-    // The row stays, as at the root: the release reads it after a rollback.
     expect(
       await agent.carryForwardReleasedInFacetForTest("facet-carry-child")
-    ).toEqual({ tableRows: 1, status: "completed" });
+    ).toEqual({ tableRows: null, status: "completed" });
   });
 
-  it("carries every ledger state into task runs, keeps the table, and cancels the backbone's schedule", async () => {
+  it("carries every ledger state into task runs, drops the table, and cancels the backbone's schedule", async () => {
     const agent = await parent("detached-carry");
     await agent.seedReleasedDetachedRowsForTest();
     const {
@@ -587,8 +586,7 @@ describe("detached agent-tool runs a released version left", () => {
       "released-torn-down": "completed",
       "released-may-run": "running"
     });
-    // The table stays; the carry skips what it carried.
-    expect(tableLeft).toBe(true);
+    expect(tableLeft).toBe(false);
     expect(legacySchedules).toBe(0);
 
     // What is owed is delivered once; what went out is not sent again.
