@@ -3,6 +3,7 @@ import {
   migrateReleaseStorage,
   type ReleaseMigrationStep
 } from "./release-migration";
+import { storedAsFacet } from "./dynamic-agents/facet-flag";
 import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   type AgentEmail
@@ -900,11 +901,18 @@ export class Agent<
     // The release's storage is reshaped into this version's, once, before
     // anything of this version reads or makes a table: every step in one
     // transaction. An object the release never ran on runs none.
+    // At a root. A sub-agent runs the same steps later in its start
+    // (`_migrateReleaseStorageLate`): one whose first start after the
+    // upgrade wrote in this transaction was reset by the platform.
     if (releaseKey) {
-      migrateReleaseStorage(this.ctx.storage, [
-        ...this._ownReleaseMigrationSteps(),
-        ...this._releaseMigrationSteps()
-      ]);
+      if (storedAsFacet(this.ctx.storage.kv)) {
+        this._releaseStepsOwed = true;
+      } else {
+        migrateReleaseStorage(this.ctx.storage, [
+          ...this._ownReleaseMigrationSteps(),
+          ...this._releaseMigrationSteps()
+        ]);
+      }
     }
     const schemaVersion = this.lifecycle.hostSchema.migrateSync({
       version: TABLES_SCHEMA_VERSION,
@@ -923,6 +931,30 @@ export class Agent<
       currentVersion: CURRENT_SCHEMA_VERSION,
       migrated: schemaVersion < CURRENT_SCHEMA_VERSION
     };
+  }
+
+  /** A sub-agent's steps of that migration, still to run in this start. */
+  private _releaseStepsOwed = false;
+
+  /**
+   * In a sub-agent: the migration's steps, run in the start, after the
+   * constructor and outside any transaction of their own, where the
+   * release's rows were always carried. Each step asks first whether what
+   * it reshapes is still there, so a start that a reset cut short runs
+   * them again and repeats nothing. The runs they wrote get their wakes
+   * from Tasks, which had started before them.
+   */
+  private async _migrateReleaseStorageLate(): Promise<void> {
+    if (!this._releaseStepsOwed) return;
+    this._releaseStepsOwed = false;
+    const storage = { sql: this.ctx.storage.sql, kv: this.ctx.storage.kv };
+    for (const step of [
+      ...this._ownReleaseMigrationSteps(),
+      ...this._releaseMigrationSteps()
+    ]) {
+      step(storage);
+    }
+    await this.tasks.armWakes();
   }
 
   /**
@@ -1526,6 +1558,7 @@ export class Agent<
               "startup",
               {},
               async () => {
+                await this._migrateReleaseStorageLate();
                 await this._recoverFibers();
                 // The release's rows are read only when it ran since the
                 // last carry (the first start after an upgrade, and after

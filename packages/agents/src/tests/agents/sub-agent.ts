@@ -932,7 +932,7 @@ export class CounterSubAgent extends Agent {
     `;
     // Carried into an interrupted fiber run, as a restarted facet does; its
     // Task wake then reaches the root.
-    migrateReleasedFibers(this.ctx.storage, false);
+    migrateReleasedFibers(this.ctx.storage);
     // Tasks' own start arms the wakes of the runs that step made.
     await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
   }
@@ -942,7 +942,7 @@ export class CounterSubAgent extends Agent {
    * when it finds fibers an earlier isolate left behind.
    */
   async armOwnFiberWake(): Promise<void> {
-    migrateReleasedFibers(this.ctx.storage, false);
+    migrateReleasedFibers(this.ctx.storage);
     // Tasks' own start arms the wakes of the runs that step made.
     await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
   }
@@ -1166,7 +1166,7 @@ export class InnerSubAgent extends Agent {
     `;
     // Carried into an interrupted fiber run, as a restarted facet does; its
     // Task wake then reaches the root.
-    migrateReleasedFibers(this.ctx.storage, false);
+    migrateReleasedFibers(this.ctx.storage);
     // Tasks' own start arms the wakes of the runs that step made.
     await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
   }
@@ -1176,7 +1176,7 @@ export class InnerSubAgent extends Agent {
    * when it finds fibers an earlier isolate left behind.
    */
   async armOwnFiberWake(): Promise<void> {
-    migrateReleasedFibers(this.ctx.storage, false);
+    migrateReleasedFibers(this.ctx.storage);
     // Tasks' own start arms the wakes of the runs that step made.
     await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
   }
