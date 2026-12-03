@@ -221,6 +221,8 @@ export class TurnHost {
     const agent = this.agent;
     return {
       respond: async (call) => {
+        // What an earlier call threw is not this call's.
+        this.#thrownByApp = undefined;
         // Apps read the transcript the call is for from `this.agent.messages`.
         const before = this.agent.messages;
         this.agent.messages = [...call.transcript] as UIMessage[];

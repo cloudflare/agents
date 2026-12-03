@@ -1926,12 +1926,28 @@ describe("chatTurnDefinition", () => {
         role: "assistant",
         parts: [{ type: "text", text: "Let me." }, approved]
       } as never);
+      const sent: Array<Record<string, unknown>> = [];
+      const tab = {
+        id: "tab-1",
+        readyState: 1,
+        send: (text: string) => sent.push(JSON.parse(text))
+      };
       // The error is not one to try again: the turn ends with it.
-      await definitionOf(instance, {
-        respond: async () => {
-          throw new Error("rate limited");
+      await chatTurnDefinition(
+        {
+          tasks: instance.tasks,
+          streams: instance.streams,
+          sessions: instance.sessions,
+          kv: instance.kv,
+          session: "s1",
+          webSockets: { getConnections: () => [tab] } as never
+        },
+        {
+          respond: async () => {
+            throw new Error("rate limited");
+          }
         }
-      })({ trigger: "tool-answer", replyId: "a1" }, {
+      )({ trigger: "tool-answer", replyId: "a1" }, {
         ...laterAttempt("cont-e", 1, undefined, new Map()),
         createdAt: Date.now() - 1_000
       } as never);
@@ -1948,6 +1964,47 @@ describe("chatTurnDefinition", () => {
             "The tool call was interrupted before a result was recorded. The tool may still have run."
         }
       ]);
+      // The tabs are sent the list with it, after the end.
+      const end = sent.findIndex((f) => f.done === true);
+      const list = sent
+        .map((f) => f.type)
+        .lastIndexOf("cf_agent_chat_messages");
+      expect(end).toBeGreaterThanOrEqual(0);
+      expect(list).toBeGreaterThan(end);
+      expect(JSON.stringify(sent[list])).toContain('"state":"output-error"');
+    });
+  });
+
+  it("ends the stream an earlier attempt left open when a later attempt's reply throws an error not to try again", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      await instance.sessions.session("s1").appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Hi" }]
+      } as never);
+      // The earlier attempt streamed some text, then the object reset.
+      const cut = await instance.streams.open(chatTurnStreamId("q3n"), {
+        tag: "q3n"
+      });
+      for (const chunk of [
+        { type: "start", messageId: "a1" },
+        { type: "text-start", id: "t1" },
+        { type: "text-delta", id: "t1", delta: "Hel" }
+      ]) {
+        cut.append(chunk as never);
+      }
+      const result = await definitionOf(instance, {
+        respond: async () => {
+          throw new Error("rate limited");
+        }
+      })({ trigger: "server" }, laterAttempt("q3n", 2, undefined, new Map()));
+      expect(result).toMatchObject({ status: "error" });
+      // Its readers are not left waiting.
+      expect(
+        (await instance.streams.status(chatTurnStreamId("q3n")))?.state
+      ).toBe("errored");
     });
   });
 

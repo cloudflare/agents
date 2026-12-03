@@ -1778,6 +1778,9 @@ export function chatTurnDefinition(
     let finalReply: UIMessage | undefined;
     // The transcript the turn read (repaired), once it read it.
     let turnTranscript: UIMessage[] | undefined;
+    // The turn ended with an error and changed a stored message as it did
+    // (an approved call stored as interrupted): the tabs get the list.
+    let changedAtEnd = false;
     const report = async (
       result: ChatTurnResult,
       /** The model's own error chunk ended it: sent as an error frame. */
@@ -1906,7 +1909,8 @@ export function chatTurnDefinition(
         step.checkpoint.get(FAILED_CHECKPOINT) !== undefined;
       const transcriptAfterEnd =
         result.status === "aborted" ||
-        (recovered && result.messageId !== undefined);
+        (recovered && result.messageId !== undefined) ||
+        changedAtEnd;
       if (result.messageId !== undefined && !transcriptAfterEnd) {
         // A continuation's tab gets it too: it answered, it did not send
         // the reply's question.
@@ -2933,6 +2937,10 @@ export function chatTurnDefinition(
           );
           if (settledReply !== continuedReply) {
             await session.upsertMessage(settledReply as never);
+            turnTranscript = turnTranscript?.map((message) =>
+              message.id === settledReply.id ? settledReply : message
+            );
+            changedAtEnd = true;
           }
         }
         // A stream an earlier attempt left open ends with the error too:
