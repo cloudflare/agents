@@ -699,8 +699,8 @@ export class SessionsCore {
 
   /**
    * Derive `resume_id` for overlays that have none: rows from before schema
-   * version 2, and rows an earlier release wrote after a rollback. Runs on
-   * every start; normally it finds no row. An overlay is derived only when
+   * version 2. Runs once, with the rebuild that adds the column. An overlay
+   * is derived only when
    * its start and end rows exist and the start is not newer than the end;
    * for the newest pending overlay of each session the start must also be
    * an ancestor of the end. The rest stay NULL and never apply, as they
