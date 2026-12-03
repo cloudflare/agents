@@ -46,6 +46,7 @@ const BIG_RUNS_KEY = "test:big-runs";
 const DELTA_CHAR_KEY = "test:delta-char";
 const BIG_HOOK_KEY = "test:big-hook";
 const GATE_SIZE_KEY = "test:gate-size";
+const GATE_PROGRESS_KEY = "test:gate-progress";
 const MULTIPLY_RUNS_KEY = "test:multiply:runs";
 const CONTINUE_CALLS_KEY = "test:continue-calls";
 const TOOL_ATTEMPTS_KEY = "test:tool-attempts";
@@ -336,7 +337,16 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         gate: tool({
           description: "Wait until released",
           inputSchema: z.object({}),
-          execute: () => this.#gate()
+          execute: () => {
+            if (!this.ctx.storage.kv.get(GATE_PROGRESS_KEY))
+              return this.#gate();
+            // Reports progress first, then returns its result.
+            const gate = () => this.#gate();
+            return (async function* () {
+              yield "preparing";
+              yield await gate();
+            })();
+          }
         }),
         // Offered to other tools' code only.
         tripled: {
@@ -1474,9 +1484,23 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return dropped;
   }
 
+  /** The gate tool reports progress before it returns. */
+  gateReportsProgress(): void {
+    this.ctx.storage.kv.put(GATE_PROGRESS_KEY, true);
+  }
+
   /** The gate tool returns a text of `size` characters. */
   gateReturns(size: number): void {
     this.ctx.storage.kv.put(GATE_SIZE_KEY, size);
+  }
+
+  /** Whether the last reply marks the gate tool's output as progress. */
+  async gateOutputIsProgress(): Promise<boolean> {
+    const reply = (await this.harness.session().messages()).at(-1);
+    const part = reply?.parts.find((p) => p.type === "tool-gate") as
+      | { preliminary?: boolean }
+      | undefined;
+    return part?.preliminary === true;
   }
 
   /** The length of what the last reply holds as the gate tool's result. */
