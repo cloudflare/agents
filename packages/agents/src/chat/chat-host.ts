@@ -1926,6 +1926,13 @@ export function chatTurnDefinition(
       // continued only when the stream holds some of it (chunks that only
       // frame it are none), and the attempt is numbered as the turn's
       // budget numbers it.
+      // A stalled stream is tried again at once, as released: the budget
+      // bounds it. A provider's failure backs off, and a provider that
+      // says how long to wait is believed, up to the cap.
+      const wakeAt = isStall(error)
+        ? Date.now()
+        : Date.now() +
+          chatRecoveryBackoffSeconds(failures, retryAfterSeconds(error)) * 1000;
       const discarded = step.checkpoint.get<number>(DISCARDED_CHECKPOINT) ?? 0;
       const stored = (await deps.streams.status(streamId))
         ? (await storedChunks(deps.streams, streamId)).slice(discarded)
@@ -1945,7 +1952,8 @@ export function chatTurnDefinition(
                 discarded +
                   (holdsReply ? stored.length : 0) +
                   progressCreditOf(deps, requestId),
-                Date.now()
+                // As at the time the attempt runs: its own look is then.
+                wakeAt
               )
             : failures,
         maxAttempts,
@@ -1975,14 +1983,7 @@ export function chatTurnDefinition(
         maxAttempts,
         recoveryKind: "continue"
       });
-      // A stalled stream is tried again at once, as released: the budget
-      // bounds it. A provider's failure backs off, and a provider that
-      // says how long to wait is believed, up to the cap.
-      if (isStall(error)) return TaskSettlement.retry(Date.now());
-      return TaskSettlement.retry(
-        Date.now() +
-          chatRecoveryBackoffSeconds(failures, retryAfterSeconds(error)) * 1000
-      );
+      return TaskSettlement.retry(wakeAt);
     };
 
     // An earlier attempt of this run was cut off: what it streamed is the
