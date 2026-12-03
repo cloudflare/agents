@@ -67,18 +67,11 @@ const models = {
       "NoRecoveryLeftOpen",
       "AttemptsWithinBudget",
       "OneResult",
-      "HookThrowEndsTheTurn"
+      "HookThrowEndsTheTurn",
+      "OneCallbackEnd",
+      "InterruptedMeansStreamed"
     ],
-    real: [
-      // The code on main today publishes `scheduled` before `detected` (open, decided).
-      {
-        cfg: "RecoveryIncident.cfg",
-        breaks: ["DetectedFirstAndOnce"],
-        finding: "recovery events out of order"
-      },
-      // As decided: detected and attempt are said at the failure.
-      { cfg: "RecoveryIncidentFixed.cfg", breaks: [] }
-    ],
+    real: [{ cfg: "RecoveryIncident.cfg", breaks: [] }],
     variants: {
       GTerminalOnce: "OneEndAndNothingAfter",
       GStopSaysEnd: "NoRecoveryLeftOpen",
@@ -86,26 +79,17 @@ const models = {
       GInterruptedBudget: "AttemptsWithinBudget",
       GTransientBudget: "AttemptsWithinBudget",
       GHookThrowGivesUp: "HookThrowEndsTheTurn",
-      GDetectedAtFailure: "DetectedFirstAndOnce"
+      GDetectedAtFailure: "DetectedFirstAndOnce",
+      GOnlyStreamedIsCut: "InterruptedMeansStreamed",
+      GSilentAfterInterrupted: "OneCallbackEnd"
     },
-    base: "RecoveryIncidentFixed.cfg",
+    base: "RecoveryIncident.cfg",
     // The recorder logs two steps of each run; up to three go unlogged between.
     hidden: 3,
-    // Today.cfg = the code today without the rule of the open finding.
     traces: Object.fromEntries(
-      [
-        "fail-then-recover",
-        "stop-in-backoff",
-        "hook-declines",
-        "hook-throws"
-      ].map((name) => [
+      ["fail-then-recover", "stop-in-backoff", "hook-declines", "hook-throws"].map((name) => [
         name,
-        {
-          "RecoveryIncidentToday.cfg": 0,
-          // The open finding in the recorded run itself: scheduled is said before detected.
-          "RecoveryIncident.cfg": 12,
-          "RecoveryIncidentFixed.cfg": 20
-        }
+        { "RecoveryIncident.cfg": 0 }
       ])
     )
   }
