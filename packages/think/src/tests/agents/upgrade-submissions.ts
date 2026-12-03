@@ -127,6 +127,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       | "legacy-fiber-finished"
       | "settled-oversized"
       | "again"
+      | "again-queued"
       | "stray-fiber" = "task"
   ): Promise<void> {
     const sql = this.ctx.storage.sql;
@@ -201,7 +202,9 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     // The completed one's question and reply are in the transcript.
     // `again`: the rows only, as a start leaves them when it is cut off
     // after it carried them and before it deleted them.
-    const again = as === "again";
+    // `again-queued`: with the item the release queued to run the pending
+    // one still there too (the start was cut off before it removed it).
+    const again = as === "again" || as === "again-queued";
     if (!again) {
       await this.session.appendMessage(user("u-s-done", "an old question"));
       await this.session.appendMessage({
@@ -430,7 +433,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     });
     // `no-queue-item`: the release's item for it is gone (it had been
     // taken off the queue when the reset came).
-    if (as !== "no-queue-item" && !alone && !again) {
+    if (as !== "no-queue-item" && !alone && as !== "again") {
       await this.queue(
         "_cfRunSubmission" as keyof this,
         { submissionId: "s-pending" },

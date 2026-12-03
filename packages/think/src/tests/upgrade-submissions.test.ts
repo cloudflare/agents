@@ -725,6 +725,109 @@ describe("Think upgraded over the submissions a release kept", () => {
     ]);
   }, 40_000);
 
+  it("a start that carries again removes the item the release queued for a submission it already carried, and answers it no second time", async () => {
+    const name = `again-queued-${crypto.randomUUID()}`;
+    const agent = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeSubmissionsAgent,
+        name
+      )) as unknown as {
+        leaveReleasedSubmissionsForTest(
+          as: "task" | "again-queued"
+        ): Promise<void>;
+        inspectForTest(id: string): Promise<Record<string, unknown> | null>;
+        transcriptForTest(): Promise<string[]>;
+        submitAndWaitForTest(text: string): Promise<string>;
+        queuedItemLeftForTest(): Promise<boolean>;
+      };
+    await (
+      await agent()
+    )
+      .leaveReleasedSubmissionsForTest("task")
+      .catch(() => {});
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).inspectForTest("s-pending")).toMatchObject(
+          { status: "completed" }
+        );
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    expect(await (await agent()).submitAndWaitForTest("and after")).toBe(
+      "completed"
+    );
+    const before = await (await agent()).transcriptForTest();
+    // The rows and the release's queue item again, and another start.
+    await (
+      await agent()
+    )
+      .leaveReleasedSubmissionsForTest("again-queued")
+      .catch(() => {});
+    // The barrier: a submission sent after that start has run.
+    expect(await (await agent()).submitAndWaitForTest("and once more")).toBe(
+      "completed"
+    );
+    expect(await (await agent()).queuedItemLeftForTest()).toBe(false);
+    const after = await (await agent()).transcriptForTest();
+    expect(after.slice(0, before.length)).toEqual(before);
+    expect(after).toHaveLength(before.length + 2);
+  }, 40_000);
+
+  it("a submission deleted here goes from the release's table too, so a later carry does not bring it back", async () => {
+    const name = `deleted-${crypto.randomUUID()}`;
+    const agent = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeSubmissionsAgent,
+        name
+      )) as unknown as {
+        leaveReleasedSubmissionsForTest(as: "task"): Promise<void>;
+        releaseRowsForTest(): Promise<string[]>;
+        releaseKeyLeftForTest(): Promise<boolean>;
+        releaseRanAgainForTest(): Promise<void>;
+        inspectForTest(id: string): Promise<unknown>;
+        deleteOneForTest(id: string): Promise<boolean>;
+        deleteSettledForTest(): Promise<number>;
+      };
+    await (
+      await agent()
+    )
+      .leaveReleasedSubmissionsForTest("task")
+      .catch(() => {});
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).inspectForTest("s-pending")).toMatchObject(
+          { status: "completed" }
+        );
+        expect(await (await agent()).releaseKeyLeftForTest()).toBe(false);
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    // One deleted: its row in the release's table goes with it.
+    expect(await (await agent()).deleteOneForTest("s-done")).toBe(true);
+    expect(
+      (await (await agent()).releaseRowsForTest()).filter((row) =>
+        row.startsWith("s-done:")
+      )
+    ).toEqual([]);
+    // The table is read again (the key is there): it stays deleted.
+    await (await agent()).releaseRanAgainForTest().catch(() => {});
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).releaseKeyLeftForTest()).toBe(false);
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    expect(await (await agent()).inspectForTest("s-done")).toBeNull();
+    expect(await (await agent()).inspectForTest("s-error")).not.toBeNull();
+    // Every settled one deleted: their rows go too.
+    expect(await (await agent()).deleteSettledForTest()).toBeGreaterThan(0);
+    expect(
+      (await (await agent()).releaseRowsForTest()).filter((row) =>
+        row.startsWith("s-error:")
+      )
+    ).toEqual([]);
+  }, 40_000);
+
   it("reads the release's table only when the release ran since the last carry", async () => {
     const name = `gate-${crypto.randomUUID()}`;
     const agent = async () =>
