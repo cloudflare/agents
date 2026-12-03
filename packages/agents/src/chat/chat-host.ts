@@ -1144,6 +1144,15 @@ function unfinishedStream(
   const input = deps.tasks.inputOf<ChatTurnInput>(requestId);
   const streamId = chatTurnStreamId(requestId);
   const session = deps.sessions.session(input?.session ?? deps.session ?? "");
+  // A turn whose stream a reader replays after it ended (an agent-tool
+  // run's parent, run metadata `chat.keepStream`) keeps it. Read now: the
+  // run's record may be gone once it is cancelled.
+  const keepStream =
+    (
+      deps.tasks.peek(requestId)?.metadata?.chat as
+        | { keepStream?: unknown }
+        | undefined
+    )?.keepStream === true;
   // What the turn streamed, as its stored reply.
   // The id of the reply it stored, if it stored one.
   const keep = async (): Promise<string | undefined> => {
@@ -1182,7 +1191,7 @@ function unfinishedStream(
       if ((await deps.streams.status(streamId))?.state !== "streaming") return;
       if (kept) await keep();
       const out = await deps.streams.open(streamId, { tag: requestId });
-      out.close({ discard: true });
+      out.close({ discard: !keepStream });
     }
   };
 }
