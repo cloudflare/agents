@@ -970,6 +970,22 @@ export class AgentToolParent {
       // The start failed and the child has no such run: the run never
       // began, and the failure is its error.
       if (!inspection) throw startFailure?.error;
+      if (tailBroke && startFailure === undefined) {
+        // The child ended before the parent could ask again: what it
+        // stored after the tail broke reaches connected clients here.
+        try {
+          sequence = (
+            await this._broadcastMissedAgentToolChunks(
+              { run_id: runId, parent_tool_call_id: parentToolCallId ?? null },
+              await this._readAgentToolChunks(adapter, runId),
+              sequence,
+              cursor.delivered ?? -1
+            )
+          ).next;
+        } catch {
+          // The result stands; a replay shows the run.
+        }
+      }
       return {
         result: this._terminalResultFromInspection(agentType, inspection),
         sequence
@@ -3096,6 +3112,45 @@ export class AgentToolParent {
    * reached while the child is still non-terminal — the caller then seals
    * `interrupted`.
    */
+  /**
+   * Send connected clients the chunks a child stored that no tail
+   * delivered (those after `delivered`, the child's own number of the last
+   * one this parent broadcast), each under the number of its place in the
+   * store, as a replay gives it. They are observed as forwarded chunks
+   * are: a stored milestone reaches `onProgress`, and the parent's turn is
+   * credited with the progress.
+   * @returns The next event number and the last chunk now delivered.
+   */
+  private async _broadcastMissedAgentToolChunks(
+    row: Pick<AgentToolRunStorageRow, "run_id" | "parent_tool_call_id">,
+    stored: AgentToolStoredChunk[],
+    sequence: number,
+    delivered: number
+  ): Promise<{ next: number; delivered: number }> {
+    const missed = stored.filter((chunk) => chunk.sequence > delivered);
+    // Never below what this parent already broadcast for the run: a
+    // recovered turn streams into a stream of its own, which can hold
+    // fewer chunks than the first turn sent, and a client keys a chunk
+    // by its sequence, so a reused one is dropped as a repeat.
+    let next = Math.max(sequence, stored.length - missed.length + 1);
+    if (missed.length === 0) return { next, delivered };
+    next = this._broadcastAgentToolChunks(
+      row.parent_tool_call_id ?? undefined,
+      row.run_id,
+      missed,
+      next
+    );
+    for (const chunk of missed) {
+      this._observeForwardedProgress(row.run_id, chunk.body);
+    }
+    try {
+      await this.host.hooks.onAgentToolStreamProgress();
+    } catch {
+      // Best-effort, as for a forwarded chunk.
+    }
+    return { next, delivered: missed[missed.length - 1].sequence };
+  }
+
   private async _reattachAgentToolRunToTerminal<Output>(
     adapter: AgentToolChildAdapter<unknown, Output>,
     row: Pick<
@@ -3208,36 +3263,24 @@ export class AgentToolParent {
         let afterSequence = delivered;
         // Tailed chunks continue the stored-position numbering replay uses, so
         // clients that already saw the stored chunks don't dedupe new ones away.
-        let storedCount = 0;
-        // Stored since this parent last broadcast one, and so not delivered
-        // by a tail: a recovered child can store its first chunks before
-        // the parent asks again.
-        let missed: AgentToolStoredChunk[] = [];
         try {
           const existing = await this._readAgentToolChunks(adapter, row.run_id);
           const last = existing[existing.length - 1];
           if (last) afterSequence = last.sequence;
-          storedCount = existing.length;
-          missed = existing.filter((chunk) => chunk.sequence > delivered);
+          // Stored since this parent last broadcast one, and so not
+          // delivered by a tail: a recovered child can store its first
+          // chunks before the parent asks again.
+          const sent = await this._broadcastMissedAgentToolChunks(
+            row,
+            existing,
+            nextSequence,
+            delivered
+          );
+          nextSequence = sent.next;
+          delivered = sent.delivered;
         } catch {
           // Fall back to a tail from the last chunk delivered if the chunk
           // probe fails.
-        }
-        // Never below what this parent already broadcast for the run: a
-        // recovered turn streams into a stream of its own, which can hold
-        // fewer chunks than the first turn sent, and a client keys a chunk
-        // by its sequence, so a reused one is dropped as a repeat.
-        nextSequence = Math.max(nextSequence, storedCount - missed.length + 1);
-        if (missed.length > 0) {
-          // Each takes the number of its place in the store, as a replay
-          // gives it.
-          nextSequence = this._broadcastAgentToolChunks(
-            row.parent_tool_call_id ?? undefined,
-            row.run_id,
-            missed,
-            nextSequence
-          );
-          delivered = afterSequence;
         }
 
         // Defaults to a non-`done` end so a tail that throws below does NOT
