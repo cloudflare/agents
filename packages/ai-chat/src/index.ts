@@ -57,7 +57,6 @@ import {
 } from "agents/chat";
 import type { Streams } from "agents/streams";
 import { Sessions, type Session } from "agents/sessions";
-import { migrateReleaseSessions } from "agents/internal";
 import {
   CHAT_RECOVERY_TASK_NAME,
   broadcastReachesUnlistedSockets,
@@ -397,17 +396,6 @@ export class AIChatAgent<
     persistMessages: (messages) => this.persistMessages(messages),
     serverTurn: (input) => this._turns.serverTurn(input)
   });
-
-  /**
-   * @internal This class's steps of the one migration of a previous
-   * release's storage: its transcript's compaction overlays.
-   */
-  protected override _releaseMigrationSteps(): readonly ((storage: {
-    readonly sql: SqlStorage;
-    readonly kv: SyncKvStorage;
-  }) => void)[] {
-    return [...super._releaseMigrationSteps(), migrateReleaseSessions];
-  }
 
   /**
    * An agent-tool child this agent's turn waits on streamed: that counts as

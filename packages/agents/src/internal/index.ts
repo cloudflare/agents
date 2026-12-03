@@ -14,7 +14,7 @@
 
 export { TaskSettlement } from "../tasks/settlement";
 export { RECENT_MESSAGE_LIMIT } from "../sessions/core";
-export { migrateReleaseSessions } from "../sessions/release-migration";
+export { moveReleaseStreams } from "../streams/release-migration";
 export { SUPERSEDED_BY } from "../tasks/tasks";
 export {
   GAVE_UP_TEXT_MAX,
