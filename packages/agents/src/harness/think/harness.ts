@@ -1709,14 +1709,6 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           ...progress
         } = op;
         const runId = runIdOf(session, operationId);
-        // A version rolled back to before this one may have reused the id of
-        // a settled run: the open operation is the newer.
-        // Under either name: a session a host serves through the chat
-        // dispatch names its runs by the operation id alone.
-        const existing = this.#lookup(session, operationId).found;
-        if (existing && TERMINAL.includes(existing.status)) {
-          this.#tasks.deleteRun(existing.runId);
-        }
         const state: TurnState = {
           ...progress,
           ...(abandonReason !== null && { abandon: abandonReason }),
