@@ -78,7 +78,8 @@ import {
   startAgentToolTurn,
   tailAgentToolTurn,
   type ChatArrival,
-  type MessageConcurrency
+  type MessageConcurrency,
+  storedAsFacet
 } from "agents/chat";
 import {
   ThinkChat,
@@ -2542,6 +2543,12 @@ export class Think<
     readonly sql: SqlStorage;
     readonly kv: SyncKvStorage;
   }) => void)[] {
+    // A sub-agent runs no step in its constructor: the migration's runner
+    // gives it the step later in its start, once that path is in. Until
+    // then its streams are moved over as a carried turn asks for them.
+    if (storedAsFacet(this.ctx.storage.kv)) {
+      return super._releaseMigrationSteps();
+    }
     return [
       ...super._releaseMigrationSteps(),
       moveReleaseStreams("@think-harness")
