@@ -34,8 +34,8 @@ importers:
         specifier: ^2.31.0
         version: 2.31.0(@types/node@26.0.1)
       '@cloudflare/vite-plugin':
-        specifier: 1.62.3
-        version: 1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))
+        specifier: 2.0.0-rc.8
+        version: 2.0.0-rc.8(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(workerd@1.20261129.1)
       '@cloudflare/vitest-plugin':
         specifier: 1.10.2
         version: 1.10.2(@types/node@26.0.1)(vitest@4.1.11)
@@ -16558,20 +16558,6 @@ snapshots:
       unenv: 2.0.0-rc.24
     optionalDependencies:
       workerd: 1.20261129.1
-
-  '@cloudflare/vite-plugin@1.62.3(@types/node@26.0.1)(vite@8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))':
-    dependencies:
-      '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20260930.2)
-      miniflare: 5.20260930.0-alpha(@types/node@26.0.1)
-      unenv: 2.0.0-rc.24
-      vite: 8.1.6(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0)
-      workerd: 1.20260930.2
-      wrangler: 4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11)
-      ws: 8.21.0
-    transitivePeerDependencies:
-      - '@types/node'
-      - bufferutil
-      - utf-8-validate
 
   '@cloudflare/vite-plugin@1.62.3(@types/node@26.0.1)(vite@8.3.5(@types/node@26.0.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.0))(wrangler@4.170.0(@cloudflare/workers-types@5.20261014.1)(@types/node@26.0.1)(vitest@4.1.11))':
     dependencies:

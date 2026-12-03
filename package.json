@@ -39,7 +39,7 @@
     "@ai-sdk/react": "^4.0.0",
     "@changesets/changelog-github": "^0.7.0",
     "@changesets/cli": "^2.31.0",
-    "@cloudflare/vite-plugin": "1.62.3",
+    "@cloudflare/vite-plugin": "2.0.0-rc.8",
     "@cloudflare/vitest-plugin": "1.10.2",
     "@cloudflare/workers-types": "^5.20261014.1",
     "@modelcontextprotocol/sdk": "1.32.2",
@@ -77,10 +77,5 @@
     "wrangler": "^4.170.0",
     "zod": "^4.6.7"
   },
-  "packageManager": "pnpm@11.19.0",
-  "sherif": {
-    "ignoreDependency": [
-      "@cloudflare/vite-plugin"
-    ]
-  }
+  "packageManager": "pnpm@11.19.0"
 }
