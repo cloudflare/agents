@@ -25,6 +25,9 @@ import type { ThinkSessionEvent } from "./events";
 import { ROOT_SESSION, type ThinkHarness } from "./harness";
 import type { ThinkPendingOperation, ThinkSessionId } from "./types";
 
+/** How many of the server's messages a ThinkChat holds for a tab's lists. */
+const KNOWN_MESSAGES = 2000;
+
 /** `WebSocket.OPEN`; the constant is not defined on every runtime's global. */
 const OPEN = 1;
 
@@ -139,6 +142,14 @@ export class ThinkChat extends LifecycleCapability {
   readonly #recovering: ThinkChatOptions["recovering"];
   readonly #transcript: ThinkChatOptions["transcript"];
   readonly #session: ThinkSessionId;
+  /**
+   * The session's messages that are not a user's, as the server stores
+   * them, by id: what a tab's copies are replaced by before its list is
+   * handed on. Filled as they are read or stored and kept right by the
+   * session's events, so a turn reads none of them again; in memory, and
+   * the oldest go when it holds more than {@link KNOWN_MESSAGES}.
+   */
+  readonly #known = new Map<string, UIMessage>();
   readonly #unobserve: () => void;
 
   /** @param options - The harness, its WebSockets, and the session to serve. */
@@ -360,16 +371,25 @@ export class ThinkChat extends LifecycleCapability {
         typeof message === "object" && message !== null
     );
     if (messages.every((message) => message.role === "user")) return raw;
-    // Only the messages the list names that are not a user's are read,
-    // each by its id: not the transcript.
-    const stored = await this.#harness.storedMessages(
-      this.#session,
-      messages
-        .filter(
-          (message) => message.role !== "user" && typeof message.id === "string"
-        )
-        .map((message) => message.id)
-    );
+    // The server's copy of each: the one this object holds, and for one it
+    // does not hold yet a read by its id. A long chat's list costs nothing
+    // once its replies are held.
+    const unknown = messages
+      .filter(
+        (message) =>
+          message.role !== "user" &&
+          typeof message.id === "string" &&
+          !this.#known.has(message.id)
+      )
+      .map((message) => message.id);
+    if (unknown.length > 0) {
+      for (const message of (
+        await this.#harness.storedMessages(this.#session, unknown)
+      ).values()) {
+        this.#remember(message);
+      }
+    }
+    const stored = this.#known;
     const owned: UIMessage[] = [];
     for (const message of messages) {
       if (message.role === "user") {
@@ -389,11 +409,27 @@ export class ThinkChat extends LifecycleCapability {
     });
   }
 
+  /** Hold the server's copy of a message that is not a user's. */
+  #remember(message: UIMessage): void {
+    if (message.role === "user") return;
+    // The newest stay: a message set again moves to the end.
+    this.#known.delete(message.id);
+    this.#known.set(message.id, message);
+    if (this.#known.size > KNOWN_MESSAGES) {
+      for (const id of this.#known.keys()) {
+        this.#known.delete(id);
+        if (this.#known.size <= KNOWN_MESSAGES) break;
+      }
+    }
+  }
+
   #onEvent(event: ThinkSessionEvent): void {
     // The turns frame their own replies: the transcript when it changes
     // outside a turn, and a clear, are what is sent from here.
     switch (event.type) {
       case "message": {
+        // Stored now, or changed in place: the copy held is this one.
+        this.#remember(event.message);
         // Messages written while placing an operation (the user's, or a
         // tool answer applied); a running turn's arrive as chunks.
         // A turn carries what it stores (its question, its reply) to the
@@ -420,9 +456,13 @@ export class ThinkChat extends LifecycleCapability {
         return;
       }
       case "transcript":
+        // Messages were removed or rewritten (a compaction, a deletion):
+        // what is held is read again when a tab next lists it.
+        this.#known.clear();
         void this.#broadcastTranscript(undefined, true);
         return;
       case "reset":
+        this.#known.clear();
         for (const connection of this.#webSockets.getConnections()) {
           send(connection, { type: CHAT_MESSAGE_TYPES.CHAT_CLEAR });
         }

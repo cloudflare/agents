@@ -2975,6 +2975,21 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     this.#recovery.stallTimeoutMs = ms;
   }
 
+  /** How many messages have been read by id for ThinkChat's tabs. */
+  messagesReadById(): number {
+    return this.#messagesReadById;
+  }
+
+  #messagesReadById = (() => {
+    // Counted where ThinkChat asks the harness for stored messages.
+    const read = this.harness.storedMessages.bind(this.harness);
+    this.harness.storedMessages = async (session, ids) => {
+      this.#messagesReadById += ids.length;
+      return read(session, ids);
+    };
+    return 0;
+  })();
+
   dangerousRuns(): number {
     return this.ctx.storage.kv.get<number>(DANGEROUS_RUNS_KEY) ?? 0;
   }

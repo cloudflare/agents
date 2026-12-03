@@ -579,6 +579,89 @@ describe("ThinkChat", () => {
     client.close();
   });
 
+  it("reads no stored message by id for a tab's list once it holds the replies, however long the chat", async () => {
+    const stub = fresh();
+    const client = await connect(stub);
+    // Each request carries the whole conversation, as a tab's does.
+    const list = () =>
+      client.seen.filter((f) => f.type === "cf_agent_chat_messages").at(-1)
+        ?.messages ?? [];
+    const turn = async (n: number) => {
+      client.send({
+        type: "cf_agent_use_chat_request",
+        id: `req-${n}`,
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            trigger: "submit-message",
+            messages: [
+              ...list(),
+              {
+                id: `user-req-${n}`,
+                role: "user",
+                parts: [{ type: "text", text: `hello ${n}` }]
+              }
+            ]
+          })
+        }
+      });
+      await client.until((f) => f.done === true && f.id === `req-${n}`);
+    };
+    for (let n = 1; n <= 3; n++) await turn(n);
+    const before = await stub.messagesReadById();
+    for (let n = 4; n <= 8; n++) await turn(n);
+    // Five more turns, each listing every earlier reply: none read again.
+    expect(await stub.messagesReadById()).toBe(before);
+    expect(await stub.messages()).toHaveLength(16);
+    client.close();
+  });
+
+  it("hands on the stored copy of a reply that was edited in place after this object held it", async () => {
+    const stub = fresh();
+    const client = await connect(stub);
+    const list = () =>
+      client.seen.filter((f) => f.type === "cf_agent_chat_messages").at(-1)
+        ?.messages ?? [];
+    const turn = async (n: number, messages: unknown[]) => {
+      client.send({
+        type: "cf_agent_use_chat_request",
+        id: `req-${n}`,
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            trigger: "submit-message",
+            messages: [
+              ...messages,
+              {
+                id: `user-req-${n}`,
+                role: "user",
+                parts: [{ type: "text", text: `hello ${n}` }]
+              }
+            ]
+          })
+        }
+      });
+      await client.until((f) => f.done === true && f.id === `req-${n}`);
+    };
+    await turn(1, []);
+    await turn(2, list());
+    // What the tab holds now: the first reply as it was streamed.
+    const stale = list();
+    const reply = (stale as Array<{ id: string; role: string }>).find(
+      (m) => m.role === "assistant"
+    );
+    if (!reply) throw new Error("no reply listed");
+    // The app edits that reply in storage; this object held the old copy.
+    await stub.editMessage("", reply.id, "edited by the app");
+    // The tab sends its old copy of it with the next request.
+    await turn(3, stale);
+    const ids = await stub.messageIds();
+    expect((await stub.messages())[ids.indexOf(reply.id)]).toBe(
+      "assistant: edited by the app"
+    );
+    client.close();
+  });
+
   it("a tab's clear forgets the session's finished operations with the chat", async () => {
     const stub = fresh();
     // A turn the app started itself: its record is kept for `wait`.
