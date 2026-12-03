@@ -121,6 +121,12 @@ jobs:
         continue-on-error: true
         run: cd packages/agents && pnpm exec vitest --run --project react --reporter=default --reporter=json --outputFile="$REPORTS/agents-react.json"
 
+      # The harness-backed Think's own suite: its stop and model-call tests.
+      - name: ThinkHarness (workers)
+        id: think_harness
+        continue-on-error: true
+        run: cd packages/agents && pnpm exec vitest run -c src/harness/think/tests/vitest.config.ts --reporter=default --reporter=json --outputFile="$REPORTS/think-harness.json"
+
       - name: Compare with the expected failures
         run: >-
           node scripts/check-ai-sdk-newest.mjs
@@ -128,3 +134,4 @@ jobs:
           "$REPORTS/think-react.json=${{ steps.think_react.outcome }}"
           "$REPORTS/ai-chat.json=${{ steps.ai_chat.outcome }}"
           "$REPORTS/agents-react.json=${{ steps.agents_react.outcome }}"
+          "$REPORTS/think-harness.json=${{ steps.think_harness.outcome }}"
