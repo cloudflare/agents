@@ -1,6 +1,12 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { getAgentByName } from "agents";
+import type { AgentToolEventMessage } from "agents";
+import {
+  agentToolEventDedupeKey,
+  applyAgentToolEvent,
+  createAgentToolEventState
+} from "../../../agents/src/chat/agent-tools";
 
 /**
  * `reportProgress` from inside a child's agent-tool turn, through public
@@ -27,6 +33,67 @@ describe("Think — reportProgress in an agent-tool run", () => {
       progress: { message: "half way", fraction: 0.5 },
       milestones: [{ name: "indexed", data: { files: 3 } }]
     });
+  });
+});
+
+/** Reduce frames as `useAgentToolEvents` does: a frame seen once is applied once. */
+function reduceClient(frames: AgentToolEventMessage[]) {
+  const seen = new Set<string>();
+  let state = createAgentToolEventState();
+  for (const frame of frames) {
+    const key = agentToolEventDedupeKey(frame);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    state = applyAgentToolEvent(state, frame);
+  }
+  return state;
+}
+
+function runText(
+  state: ReturnType<typeof createAgentToolEventState>,
+  runId: string
+): string {
+  return (state.runsById[runId]?.parts ?? [])
+    .map((part) => ("text" in part ? String(part.text) : ""))
+    .join("");
+}
+
+describe("Think — a tab that watched a child's run and then reconnects", () => {
+  it("shows the child's text, once, when the child reported progress before it", async () => {
+    const parent = await getAgentByName(
+      env.ThinkProgressParent,
+      crypto.randomUUID()
+    );
+    const runId = crypto.randomUUID();
+    const { live, replay } = await parent.runChildThenReplayForTest(runId);
+
+    const positions = (frames: AgentToolEventMessage[]) =>
+      frames.flatMap((frame) =>
+        frame.event.kind === "chunk" &&
+        (JSON.parse(frame.event.body) as { type: string }).type === "text-delta"
+          ? [frame.sequence]
+          : []
+      );
+    const fresh = runText(reduceClient(replay), runId);
+    expect(fresh).not.toBe("");
+    // A stored chunk has one number, live and in a replay: the tab drops a
+    // replayed chunk it already has by that number.
+    expect(positions(replay)).toEqual(positions(live));
+    // A tab that left right after the text started, and one that saw the
+    // whole run, both show the text once after they reconnect.
+    const textStarted = live.findIndex(
+      (frame) =>
+        frame.event.kind === "chunk" &&
+        (JSON.parse(frame.event.body) as { type: string }).type === "text-start"
+    );
+    expect(textStarted).toBeGreaterThan(0);
+    expect(
+      runText(
+        reduceClient([...live.slice(0, textStarted + 1), ...replay]),
+        runId
+      )
+    ).toBe(fresh);
+    expect(runText(reduceClient([...live, ...replay]), runId)).toBe(fresh);
   });
 });
 
