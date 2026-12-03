@@ -1280,9 +1280,24 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       const targetPath = this.connectionTargetPath(connection);
       if (!targetPath) continue;
       if (!this.isSameAgentPath(targetPath, ownerPath)) continue;
+      // The sub-agent has not handled this socket's connect yet (it stores
+      // the socket's tags here when it does, before its `onConnect`): what
+      // it broadcasts now is not for a socket it does not know. Its connect
+      // brings the socket up to date.
+      if (!this.#connectHandledByChild(connection)) continue;
       connection.send(message);
     }
     return sentAt;
+  }
+
+  /** Whether the sub-agent a root socket is routed to has seen its connect. */
+  #connectHandledByChild(connection: Connection): boolean {
+    const raw = this.getRawConnectionState(connection);
+    return (
+      raw != null &&
+      typeof raw === "object" &&
+      (raw as Record<string, unknown>)[CF_SUB_AGENT_TAGS_KEY] !== undefined
+    );
   }
 
   async connectionMetas(
