@@ -253,6 +253,21 @@ const CHAT_STASH_CHECKPOINT = "chat:stash";
 const KEPT_REPLY_KEY = "think:kept-reply";
 
 /**
+ * The instructions a model call is sent: the session's own, then each
+ * stored system message. With none, the session's own as they are.
+ */
+function withNotes(
+  system: string | undefined,
+  notes: readonly string[]
+): string | undefined {
+  return notes.length === 0
+    ? system
+    : [system, ...notes]
+        .filter((text) => text !== undefined && text.length > 0)
+        .join("\n\n");
+}
+
+/**
  * How many of the newest messages a tab's resent list is matched against
  * for a reply it holds under another id, as Think's reconcile reads.
  */
@@ -4691,7 +4706,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // A stored system message is sent with the instructions (below), so
       // it is part of the prefix: a new one is a changed system prompt. A
       // session with none hashes as before.
-      const stored = (config.messages ?? request).flatMap((message) => {
+      // Read as the request is sent: a stored message the host sends in
+      // another role (`providerMessage`) is not part of the instructions.
+      const asSent = this.#options.providerMessage;
+      const stored = (
+        config.messages ??
+        request.map((message) => asSent?.(message) ?? message)
+      ).flatMap((message) => {
         if (message.role !== "system") return [];
         const text =
           "parts" in message
@@ -4703,7 +4724,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       });
       const tooled = await recordSent(
         await toolFingerprint(tools, Object.keys(offered)),
-        await textHash([effectiveSystem ?? "", ...stored].join("\n\n"))
+        await textHash(withNotes(effectiveSystem, stored) ?? "")
       );
       if (tooled.changed) {
         request = keep.cut(
@@ -4764,12 +4785,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       !kept.some((message) => message.role === "user")
         ? [{ role: "user", content: CONTINUE_CHECKPOINT_PROMPT }, ...kept]
         : kept;
-    const instructions =
-      notes.length === 0
-        ? effectiveSystem
-        : [effectiveSystem, ...notes]
-            .filter((text) => text !== undefined && text.length > 0)
-            .join("\n\n");
+    const instructions = withNotes(effectiveSystem, notes);
     let modelError: unknown;
     // Traced natively: the model call and each tool run are spans. What
     // `beforeTurn` set for telemetry wins over the harness's own naming.
