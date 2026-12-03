@@ -456,22 +456,22 @@ describe("chat turn races", () => {
     // from its request.
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(
-      `/agents/recovery-throwing-agent/${room}`
+      `/agents/chat-recovery-test-agent/${room}`
     );
     const seen = record(ws);
-    const agent = await getAgentByName(env.RecoveryThrowingAgent, room);
+    const agent = await getAgentByName(env.ChatRecoveryTestAgent, room);
 
+    // The reply is `streamText(...).toUIMessageStreamResponse()`.
+    await (
+      agent as unknown as { recordModelRequestsForTest(): Promise<void> }
+    ).recordModelRequestsForTest();
     sendChatRequest(ws, "req-again", [user1]);
     await waitUntil(
       () => responses(seen, "req-again").filter((m) => m.done).length === 1
     );
-    await agent.waitForIdleForTest();
-    expect(
-      ((await agent.getPersistedMessages()) as ChatMessage[]).map((m) => m.role)
-    ).toEqual(["user", "assistant"]);
 
-    // The hook sends the request again with the list as it has it: the
-    // question alone.
+    // The hook sends the request again as soon as it has the end, with the
+    // list as it has it: the question alone.
     sendChatRequest(ws, "req-again", [user1]);
     await waitUntil(
       () => responses(seen, "req-again").filter((m) => m.done).length === 2
