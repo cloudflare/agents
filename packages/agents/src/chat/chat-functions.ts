@@ -190,8 +190,21 @@ export async function submitTurn(
   const sent = input.messages ?? [];
   const held: Array<unknown> = [];
   let lastHeld = -1;
+  // A tab sends its whole list with every request. A message equal to the
+  // one the host holds in memory is stored as it is: only the others are
+  // read, so a long chat's request does not read every message again.
+  const inMemory = new Map(
+    ((await deps.transcript?.(false)) ?? []).map((message) => [
+      message.id,
+      message
+    ])
+  );
   for (let i = 0; i < sent.length; i++) {
-    held[i] = await session.getMessage(sent[i].id);
+    const own = inMemory.get(sent[i].id);
+    held[i] =
+      own !== undefined && JSON.stringify(own) === JSON.stringify(sent[i])
+        ? own
+        : await session.getMessage(sent[i].id);
     if (held[i]) lastHeld = i;
   }
   const removed = new Set<string>();

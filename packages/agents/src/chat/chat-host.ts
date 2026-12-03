@@ -116,11 +116,14 @@ export interface ChatDeps {
    */
   readonly sanitizeForPersistence?: (message: UIMessage) => UIMessage;
   /**
-   * @internal The host's own view of the chat, when it keeps one that is
-   * not the whole stored transcript (a window bounded in bytes): what a
-   * tab is sent as the message list. `reread` reads storage first (for a
+   * @internal The host's own view of the chat, when it keeps one in memory
+   * in step with every stored write (the whole stored path, or a window of
+   * it bounded in bytes): what a tab is sent as the message list, what a
+   * turn whose transcript ends at its newest message gives the model, and
+   * what a message a tab sends back is compared with, so none of these
+   * reads the stored messages again. `reread` reads storage first (for a
    * write made outside a turn), which re-windows the view; without it the
-   * view is sent as it stands.
+   * view is taken as it stands.
    */
   readonly transcript?: (reread: boolean) => Promise<readonly UIMessage[]>;
   /**
@@ -3010,6 +3013,19 @@ export function chatTurnDefinition(
               run.questionIsLast !== false
             ? { leafId: run.questionId }
             : {};
+      // The host's own list, when it ends where this transcript ends: the
+      // whole of a long chat is then not read again for every turn.
+      const held = await deps.transcript?.(false);
+      const newest = held?.at(-1);
+      if (
+        held &&
+        newest &&
+        (leaf.leafId ??
+          ((await session.getLatestLeaf()) as { id?: string } | null)?.id) ===
+          newest.id
+      ) {
+        return [...held];
+      }
       // A byte budget reads only the newest messages that fit it.
       const budget = host.options?.hydrationByteBudget;
       // Zero, a negative or no finite budget reads the whole path, as the
