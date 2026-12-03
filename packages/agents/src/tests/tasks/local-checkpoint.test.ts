@@ -381,10 +381,36 @@ describe("Tasks schema 4", () => {
       stub,
       async (instance: TaskHarnessObject, state) => {
         await instance.lifecycle.start();
-        // As schema 3 left it: no column, a checkpoint table with rows.
-        state.storage.sql.exec(
-          "ALTER TABLE cf_agents_task_runs_2 DROP COLUMN checkpoint"
-        );
+        // As schema 3 left it: the runs in the earlier table, without the
+        // column, and a checkpoint table with rows.
+        state.storage.sql.exec(`
+          CREATE TABLE cf_agents_task_runs (
+            run_id TEXT PRIMARY KEY,
+            definition TEXT NOT NULL,
+            input TEXT,
+            status TEXT NOT NULL,
+            result TEXT,
+            error_name TEXT,
+            error_message TEXT,
+            status_message TEXT,
+            metadata TEXT,
+            idempotency_key TEXT,
+            retain INTEGER NOT NULL DEFAULT 1,
+            attempt INTEGER NOT NULL DEFAULT 0,
+            generation TEXT,
+            next_at INTEGER,
+            wait_reason TEXT,
+            cancel_requested INTEGER NOT NULL DEFAULT 0,
+            cancel_reason TEXT,
+            created_at INTEGER NOT NULL,
+            started_at INTEGER,
+            updated_at INTEGER NOT NULL,
+            settled_at INTEGER,
+            lane TEXT,
+            seq INTEGER,
+            notified TEXT,
+            input_parts INTEGER
+          ) WITHOUT ROWID`);
         state.storage.sql.exec(`
           CREATE TABLE cf_agents_task_checkpoint (
             run_id TEXT NOT NULL,
@@ -393,7 +419,7 @@ describe("Tasks schema 4", () => {
             PRIMARY KEY (run_id, key)
           ) WITHOUT ROWID`);
         state.storage.sql.exec(
-          `INSERT INTO cf_agents_task_runs_2
+          `INSERT INTO cf_agents_task_runs
              (run_id, definition, status, retain, attempt, cancel_requested,
               created_at, updated_at)
            VALUES ('old', 'remembering', 'pending', 1, 0, 0, 1, 1)`
@@ -554,7 +580,7 @@ describe("Tasks step writes are fenced in their own statement", () => {
         for (let i = 0; i < 50; i++) {
           const [row] = state.storage.sql
             .exec(
-              "SELECT state FROM cf_agents_task_steps WHERE run_id = 'fenced'"
+              "SELECT state FROM cf_agents_task_steps_2 WHERE run_id = 'fenced'"
             )
             .toArray();
           if (row) break;
@@ -568,7 +594,7 @@ describe("Tasks step writes are fenced in their own statement", () => {
         await running;
         const [step] = state.storage.sql
           .exec<{ state: string }>(
-            "SELECT state FROM cf_agents_task_steps WHERE run_id = 'fenced'"
+            "SELECT state FROM cf_agents_task_steps_2 WHERE run_id = 'fenced'"
           )
           .toArray();
         expect(step.state).toBe("running");
@@ -648,7 +674,7 @@ describe("Tasks step cost", () => {
         }
         const stepWrites = queries.filter(
           (q) =>
-            /cf_agents_task_steps/.test(q) && /^\s*(INSERT|UPDATE)/i.test(q)
+            /cf_agents_task_steps_2/.test(q) && /^\s*(INSERT|UPDATE)/i.test(q)
         );
         expect(stepWrites.length).toBeGreaterThan(0);
         // Each journal write carries its own fence, so no run-row read is

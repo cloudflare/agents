@@ -688,7 +688,7 @@ export function seedTaskStep(
 ): void {
   const now = Date.now();
   storage.sql.exec(
-    `INSERT INTO cf_agents_task_steps
+    `INSERT INTO cf_agents_task_steps_2
        (run_id, step_name, kind, state, result, attempt, next_at,
         created_at, started_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -724,7 +724,7 @@ export function backdateTaskWake(
   );
   if (stepName !== undefined) {
     storage.sql.exec(
-      "UPDATE cf_agents_task_steps SET next_at = ? WHERE run_id = ? AND step_name = ?",
+      "UPDATE cf_agents_task_steps_2 SET next_at = ? WHERE run_id = ? AND step_name = ?",
       past,
       runId,
       stepName

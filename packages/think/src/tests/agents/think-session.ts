@@ -485,10 +485,10 @@ function waitingRunAttemptsForTest(
            json_extract(p.result, '$.delaySeconds') AS delay,
            p.updated_at AS at
     FROM cf_agents_task_runs_2 r
-    JOIN cf_agents_task_steps b
+    JOIN cf_agents_task_steps_2 b
       ON b.run_id = r.run_id AND b.kind = 'sleep' AND b.state = 'waiting'
          AND b.step_name LIKE 'backoff%'
-    JOIN cf_agents_task_steps p
+    JOIN cf_agents_task_steps_2 p
       ON p.run_id = r.run_id AND p.step_name = CASE
         WHEN b.step_name = 'backoff' THEN 'model-turn'
         WHEN b.step_name = 'backoff-2' THEN 'continuation'
@@ -578,7 +578,7 @@ function latestRecoveryAttemptForTest(
       : agent.sql<{ delay: number; at: number }>`
           SELECT json_extract(result, '$.delaySeconds') AS delay,
                  updated_at AS at
-          FROM cf_agents_task_steps
+          FROM cf_agents_task_steps_2
           WHERE (step_name = 'model-turn' OR step_name LIKE 'continuation%')
             AND json_extract(result, '$.callback') IS NOT NULL
         `
@@ -681,7 +681,7 @@ async function runQueuedRecoveryTaskForTest(
     WHERE run_id = ${runId}
   `;
   agent.sql`
-    UPDATE cf_agents_task_steps SET next_at = ${past}
+    UPDATE cf_agents_task_steps_2 SET next_at = ${past}
     WHERE run_id = ${runId} AND kind = 'sleep'
   `;
   agent.sql`
@@ -725,7 +725,7 @@ async function waitForThinkIdleForTest(agent: Think): Promise<void> {
 async function waitForRunStepsForTest(agent: Think): Promise<void> {
   for (let i = 0; i < 300; i++) {
     const [row] = agent.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_task_steps s
+      SELECT COUNT(*) AS count FROM cf_agents_task_steps_2 s
       JOIN cf_agents_task_runs_2 r ON r.run_id = s.run_id
       WHERE r.status = 'running' AND s.state = 'running'
     `;
@@ -17107,7 +17107,7 @@ export class ThinkRecoveryTestAgent extends Think {
     const runId = pendingRecoveryRunIds(this, callback)[0];
     const taskRows = this.sql<{ payload: string }>`
       SELECT COALESCE(
-        (SELECT json_extract(result, '$.data') FROM cf_agents_task_steps
+        (SELECT json_extract(result, '$.data') FROM cf_agents_task_steps_2
          WHERE run_id = ${runId ?? ""} AND step_name = 'model-turn'),
         (SELECT coalesce(json_extract(input, '$.attempt.data'),
                          json_extract(input, '$.data'))

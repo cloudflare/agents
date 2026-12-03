@@ -98,7 +98,7 @@ const EXPECTED_SCHEMA_DDL = [
         input_parts INTEGER,
         checkpoint TEXT
       ) WITHOUT ROWID`,
-  `CREATE TABLE cf_agents_task_steps (
+  `CREATE TABLE cf_agents_task_steps_2 (
         run_id TEXT NOT NULL,
         step_name TEXT NOT NULL,
         kind TEXT NOT NULL CHECK (kind IN ('do', 'sleep')),

@@ -65,7 +65,7 @@ describe("Tasks instances", () => {
         "cf_agents_task_runs_2_definition",
         "cf_agents_task_runs_2_idempotency_key",
         "cf_agents_task_runs_2_lane",
-        "cf_agents_task_steps"
+        "cf_agents_task_steps_2"
       ]);
       expect(
         storage.kv.get<Record<string, number>>("cf_agents:schema_versions")

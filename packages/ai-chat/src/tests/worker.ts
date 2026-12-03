@@ -213,7 +213,7 @@ function pendingRecoveryRunIds(sql: SqlStorage, callback: string): string[] {
          AND json_extract(metadata, '$.callback') = ?
        UNION
        SELECT r.run_id, r.created_at FROM cf_agents_task_runs_2 r
-       JOIN cf_agents_task_steps s
+       JOIN cf_agents_task_steps_2 s
          ON s.run_id = r.run_id AND s.step_name = 'model-turn'
        WHERE r.status IN ('pending', 'running')
          AND json_extract(s.result, '$.callback') = ?
@@ -4280,7 +4280,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     `;
     for (const { run_id } of waiting) {
       this.sql`
-        UPDATE cf_agents_task_steps SET next_at = ${past}
+        UPDATE cf_agents_task_steps_2 SET next_at = ${past}
         WHERE run_id = ${run_id} AND kind = 'sleep' AND state = 'waiting'
       `;
       this.sql`
@@ -4751,7 +4751,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       WHERE run_id = ${runId}
     `;
     this.sql`
-      UPDATE cf_agents_task_steps SET next_at = ${past}
+      UPDATE cf_agents_task_steps_2 SET next_at = ${past}
       WHERE run_id = ${runId} AND kind = 'sleep'
     `;
     this.sql`
@@ -5777,7 +5777,7 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
       UPDATE cf_agents_task_runs_2 SET next_at = ${now} WHERE run_id = ${runId}
     `;
     this.sql`
-      UPDATE cf_agents_task_steps SET next_at = ${now}
+      UPDATE cf_agents_task_steps_2 SET next_at = ${now}
       WHERE run_id = ${runId} AND step_name = 'armed'
     `;
   }

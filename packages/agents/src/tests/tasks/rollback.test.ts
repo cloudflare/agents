@@ -115,7 +115,7 @@ const release = (sql: SqlStorage) => {
       );
     },
     /** tasks.ts:1066, a run accepted. */
-    insert(runId: string, now: number) {
+    insert(runId: string, now: number, idempotencyKey: string | null = null) {
       exec(
         `
       INSERT INTO cf_agents_task_runs
@@ -130,7 +130,7 @@ const release = (sql: SqlStorage) => {
         "remembering",
         null,
         null,
-        null,
+        idempotencyKey,
         1,
         now,
         now,
@@ -377,6 +377,132 @@ describe("Tasks after a rollback to agents 0.34.0", () => {
         old.reconcile(Date.now());
         expect(old.open()).toEqual([]);
         expect(old.get("accepted")).toBeUndefined();
+      }
+    );
+  });
+
+  it("coalesces a run 0.34.0 accepted under an id or an idempotency key this version already holds: nothing runs twice, every id still answers", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        await instance.lifecycle.start();
+        const later = Date.now() + 3_600_000;
+        // This version holds an open run under a key, and one under an id.
+        seedTaskRun(state.storage, {
+          runId: "mine-keyed",
+          definition: "remembering",
+          status: "pending",
+          nextAt: later,
+          idempotencyKey: "report:42"
+        });
+        seedTaskRun(state.storage, {
+          runId: "same-id",
+          definition: "remembering",
+          status: "pending",
+          nextAt: later
+        });
+        // 0.34.0 cannot see either, and accepts both again.
+        const old = release(state.storage.sql);
+        old.ensureTables();
+        await state.storage.put("cf_agents:tasks_schema_version", 1);
+        old.insert("theirs-keyed", Date.now(), "report:42");
+        old.insert("same-id", Date.now());
+
+        await instance.tasks.onStart();
+
+        // The key's run is the one accepted first; the later one is kept
+        // as skipped, so its id answers, and it never runs.
+        expect(
+          (await instance.tasks.getByIdempotencyKey("report:42"))?.runId
+        ).toBe("mine-keyed");
+        expect(await instance.tasks.get("theirs-keyed")).toMatchObject({
+          status: "skipped"
+        });
+        expect((await instance.tasks.get("mine-keyed"))?.status).toBe(
+          "pending"
+        );
+        // One run under the id, this version's.
+        expect((await instance.tasks.get("same-id"))?.status).toBe("pending");
+        // Nothing of either is left open where 0.34.0 would run it.
+        expect(old.open()).toEqual([]);
+        await instance.tasks.cancel("mine-keyed");
+        await instance.tasks.cancel("same-id");
+      }
+    );
+  });
+
+  it("does not bring back a run this version deleted, and deletes 0.34.0's copy of it", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        await instance.lifecycle.start();
+        const old = release(state.storage.sql);
+        const rollBack = async () => {
+          old.ensureTables();
+          await state.storage.put("cf_agents:tasks_schema_version", 1);
+        };
+        // 0.34.0 completed a keyed run; this version carries it.
+        await rollBack();
+        const now = Date.now();
+        old.insert("report", now, "report:42");
+        old.claim("report", "g", now);
+        old.complete("report", "g", now);
+        await instance.tasks.onStart();
+        expect((await instance.tasks.get("report"))?.status).toBe("completed");
+
+        // Deleted here: gone there too, and still gone after a rollback
+        // and a roll-forward. Its key is free.
+        expect(instance.tasks.deleteRun("report")).toBe(true);
+        expect(old.get("report")).toBeUndefined();
+        await rollBack();
+        await instance.tasks.onStart();
+        expect(await instance.tasks.get("report")).toBeNull();
+        expect(
+          await instance.tasks.getByIdempotencyKey("report:42")
+        ).toBeNull();
+      }
+    );
+  });
+
+  it("keeps each version's step journal apart, and moves a carried run's steps with it", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        const sql = state.storage.sql;
+        const steps = (table: string, runId: string) =>
+          sql
+            .exec(`SELECT step_name FROM ${table} WHERE run_id = ?`, runId)
+            .toArray()
+            .map((row) => row.step_name);
+        const step = (table: string, runId: string, name: string) =>
+          sql.exec(
+            `INSERT INTO ${table}
+               (run_id, step_name, kind, state, attempt, created_at, updated_at)
+             VALUES (?, ?, 'do', 'completed', 1, 1, 1)`,
+            runId,
+            name
+          );
+        await instance.lifecycle.start();
+        // A step this version journaled for one of its runs.
+        step("cf_agents_task_steps_2", "shared-id", "mine");
+        const old = release(sql);
+        old.ensureTables();
+        await state.storage.put("cf_agents:tasks_schema_version", 1);
+        // 0.34.0 runs a run of the same id: it finds no step of this
+        // version's to replay, and journals its own.
+        expect(steps("cf_agents_task_steps", "shared-id")).toEqual([]);
+        old.insert("carried", Date.now());
+        step("cf_agents_task_steps", "carried", "theirs");
+
+        await instance.tasks.onStart();
+
+        expect(steps("cf_agents_task_steps_2", "carried")).toEqual(["theirs"]);
+        expect(steps("cf_agents_task_steps", "carried")).toEqual([]);
+        expect(steps("cf_agents_task_steps_2", "shared-id")).toEqual(["mine"]);
+        await instance.tasks.cancel("carried");
       }
     );
   });

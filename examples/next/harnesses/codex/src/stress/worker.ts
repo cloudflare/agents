@@ -101,7 +101,7 @@ export class StressCoder extends DurableObject<StressEnv> {
         .toArray(),
       steps: sql
         .exec(
-          "SELECT step_name, kind, state, attempt, error_name FROM cf_agents_task_steps WHERE run_id = ?",
+          "SELECT step_name, kind, state, attempt, error_name FROM cf_agents_task_steps_2 WHERE run_id = ?",
           `codex:${operationId}`
         )
         .toArray()

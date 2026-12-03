@@ -1,6 +1,6 @@
 /**
  * Durable replayable execution for Lifecycle Objects. `Tasks` owns the
- * `cf_agents_task_runs_2` and `cf_agents_task_steps` tables, the definitions registry, run
+ * `cf_agents_task_runs_2` and `cf_agents_task_steps_2` tables, the definitions registry, run
  * acceptance, generation-fenced claiming, and due-run processing.
  *
  * Tasks consumes only the standard capability services: storage, the job
@@ -319,6 +319,10 @@ export class Tasks<
   readonly #carriesReleased: boolean;
   /** The table earlier versions kept this instance's runs in. */
   readonly #earlierRuns: string;
+  /** And their steps. */
+  readonly #earlierSteps: string;
+  /** When the earlier tables were last carried from. */
+  readonly #carriedAtKey: string;
 
   /**
    * Create a Tasks capability.
@@ -338,10 +342,12 @@ export class Tasks<
     // knows.
     this.#carriesReleased = options.name === undefined;
     this.#earlierRuns = this.store.table("task_runs");
+    this.#earlierSteps = this.store.table("task_steps");
+    this.#carriedAtKey = this.store.key("tasks_carried_at");
     const runs = "task_runs_2";
     this.#tables = {
       runs: table(runs),
-      steps: table("task_steps"),
+      steps: table("task_steps_2"),
       parts: table("task_parts"),
       // Tasks' index names predate `store.index()`; kept as they are.
       runsIndex: {
@@ -582,11 +588,19 @@ export class Tasks<
     // Each step looks at what is there, so a step a reset repeats, or one
     // a newer table makes moot, does nothing.
     const sql = this.lifecycle.storage.sql;
-    const runs = this.#tables.runs.name;
-    const hasRuns = () => hasTable(sql, runs);
+    // Once a start: the tables are made, then the earlier table's runs
+    // are carried in.
+    let carried = false;
     const carry = () => {
+      if (carried) return;
+      carried = true;
       this.#store.ensureTables();
-      this.#store.carryEarlierRuns(this.#earlierRuns, this.#carriesReleased);
+      this.#store.carryEarlierRuns({
+        runs: this.#earlierRuns,
+        steps: this.#earlierSteps,
+        released: this.#carriesReleased,
+        carriedAtKey: this.#carriedAtKey
+      });
     };
     this.lifecycle.schema.migrateSync({
       version: CURRENT_FIBER_SCHEMA_VERSION,
@@ -595,14 +609,13 @@ export class Tasks<
         // Every earlier schema kept its runs in the table this one
         // carries them from, whatever its columns were.
         3: carry,
-        // 3 → 4: the checkpoint moves into the run row.
+        // 3 → 4: the checkpoint moves into the run row (the runs' own
+        // table has the column from the start).
         4: () => {
           carry();
-          if (hasRuns()) this.#store.addCheckpointColumn();
           if (hasTable(sql, this.store.table("task_checkpoint"))) {
             this.#store.moveCheckpointTable();
           }
-          this.#store.ensureTables();
         },
         // 4 → 5: the runs are in a table of their own name.
         5: carry
@@ -1077,6 +1090,7 @@ export class Tasks<
     }
     for (const row of rows as Array<{ run_id: string; definition: string }>) {
       this.#store.deleteRun(row.run_id);
+      this.#forgetEarlier(row.run_id);
       this.#emit("task:deleted", {
         runId: row.run_id,
         definition: row.definition
@@ -2425,6 +2439,17 @@ export class Tasks<
   }
 
   /**
+   * A run deleted here is deleted where agents 0.34 keeps its copy too, so
+   * a rollback does not show it again (only a run it settled: this
+   * version holds every open one).
+   */
+  #forgetEarlier(runId: string): void {
+    if (this.#carriesReleased) {
+      this.#store.deleteEarlierCopy(this.#earlierRuns, runId);
+    }
+  }
+
+  /**
    * @internal Delete one terminal run and what it kept.
    *
    * @returns False when the run is unknown or still open.
@@ -2433,6 +2458,7 @@ export class Tasks<
     const row = this.#store.getRun(runId);
     if (!row || !TERMINAL_STATUSES.has(row.status)) return false;
     this.#store.deleteRun(runId);
+    this.#forgetEarlier(runId);
     this.#emit("task:deleted", { runId, definition: row.definition });
     // A report in flight resolves its waiters when it returns.
     if (!this.#reporting.has(runId)) {

@@ -51,7 +51,7 @@ describe("Tasks retry settlement", () => {
         expect(await state.storage.getAlarm()).toBe(at);
         expect(
           state.storage.sql
-            .exec("SELECT 1 FROM cf_agents_task_steps WHERE run_id = 'r'")
+            .exec("SELECT 1 FROM cf_agents_task_steps_2 WHERE run_id = 'r'")
             .toArray()
         ).toEqual([]);
       }
