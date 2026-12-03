@@ -1490,7 +1490,15 @@ export class Agent<
               {},
               async () => {
                 await this._recoverFibers();
-                await this._agentTools._carryForwardAgentToolRuns();
+                // The release's rows are read only when it ran since the
+                // last carry (the first start after an upgrade, and after
+                // each rollback).
+                if (
+                  this._releaseRanSince &&
+                  !(await this._agentTools._carryForwardAgentToolRuns())
+                ) {
+                  this._releaseCarryNotDone();
+                }
                 // Interrupted Task runs (chat turns and awaited agent-tool
                 // runs included) recover via the Lifecycle job queue: their
                 // mirror jobs are overdue and re-fire on the post-startup

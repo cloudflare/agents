@@ -2194,9 +2194,10 @@ export class AgentToolParent {
    *   an awaited one re-attaches, a detached one asks its child and
    *   delivers what is owed (a give-up that went out is not sent again).
    */
-  private _carryingForwardAgentToolRuns: Promise<void> | undefined;
+  private _carryingForwardAgentToolRuns: Promise<boolean> | undefined;
 
-  _carryForwardAgentToolRuns(): Promise<void> {
+  /** @returns Whether every row was carried (false: a later start tries). */
+  _carryForwardAgentToolRuns(): Promise<boolean> {
     // One pass at a time: the pass empties the table it reads.
     this._carryingForwardAgentToolRuns ??=
       this._carryForwardAgentToolRunsOnce().finally(() => {
@@ -2205,9 +2206,9 @@ export class AgentToolParent {
     return this._carryingForwardAgentToolRuns;
   }
 
-  private async _carryForwardAgentToolRunsOnce(): Promise<void> {
+  private async _carryForwardAgentToolRunsOnce(): Promise<boolean> {
     const sql = this.host.ctx.storage.sql;
-    if (!hasTable(sql, "cf_agent_tool_runs")) return;
+    if (!hasTable(sql, "cf_agent_tool_runs")) return true;
     // `SELECT *`: a table from an old version may lack later columns.
     const rows = sql
       .exec("SELECT * FROM cf_agent_tool_runs ORDER BY started_at ASC")
@@ -2223,7 +2224,8 @@ export class AgentToolParent {
     // The table and its rows stay as the release left them: it reads them
     // again after a rollback. `importRun` writes a run once, so a row
     // carried at an earlier start is skipped here.
-    if (rows.length === 0) return;
+    if (rows.length === 0) return true;
+    let carried = true;
     for (const row of rows) {
       try {
         const run = this._agentToolRunFromLegacyRow(row);
@@ -2243,6 +2245,7 @@ export class AgentToolParent {
       } catch (error) {
         // A row that cannot be carried does not stop the others or the
         // start.
+        carried = false;
         await this._safeRunOnError(error);
       }
     }
@@ -2251,6 +2254,7 @@ export class AgentToolParent {
         await this.host.schedules.cancelSchedule(schedule.id);
       }
     }
+    return carried;
   }
 
   /** The Task run a released `cf_agent_tool_runs` row becomes. */
