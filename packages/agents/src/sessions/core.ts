@@ -1337,6 +1337,12 @@ export class SessionsCore {
   }
 
   getLatestLeaf(sessionId: string): SessionMessage | null {
+    const leafId = this.visibleLeafId(sessionId);
+    return leafId ? this.getMessage(sessionId, leafId) : null;
+  }
+
+  /** The id {@link getLatestLeaf} returns the message of, without reading it. */
+  visibleLeafId(sessionId: string): string | null {
     let leafId = this.latestLeafId(sessionId);
     while (
       leafId !== null &&
@@ -1348,7 +1354,7 @@ export class SessionsCore {
       );
       leafId = row?.parent_id ?? null;
     }
-    return leafId ? this.getMessage(sessionId, leafId) : null;
+    return leafId;
   }
 
   /** Children of a row in `seq` order, hidden overlay rows replaced by theirs. */
@@ -2080,11 +2086,13 @@ export class SessionsCore {
     sessionId: string,
     message: SessionMessage,
     parentId: string | null | undefined,
-    tokenEstimate: number
+    tokenEstimate: number,
+    /** The caller has just found no row under the id: it is not asked again. */
+    absent = false
   ): { inserted: boolean; message: SessionMessage } {
     // A repeated append is answered from storage; the common path (a fresh
     // id) costs a key-only probe rather than a content read.
-    if (this.exists(sessionId, message.id)) {
+    if (!absent && this.exists(sessionId, message.id)) {
       const existing = this.getMessage(sessionId, message.id);
       if (existing) return { inserted: false, message: existing };
     }

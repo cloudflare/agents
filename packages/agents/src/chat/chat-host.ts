@@ -1711,8 +1711,8 @@ export function chatTurnDefinition(
       run.trigger === "submit-message" &&
       run.questionId !== undefined &&
       !(run.messages ?? []).some((m) => m.id === run.questionId) &&
-      ((await session.getLatestLeaf()) as { id?: string } | null)?.id !==
-        run.questionId &&
+      // Only compared: the id, without reading the message.
+      (await session.internal_latestLeafId()) !== run.questionId &&
       (await session.getMessage(run.questionId)) !== null;
     const placement =
       (run.trigger === "regenerate-message" || resent) &&
