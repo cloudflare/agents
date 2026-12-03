@@ -22,6 +22,7 @@ import {
   type BroadcastStreamState
 } from "./broadcast-state";
 import {
+  SOCKET_CLOSED_MID_STREAM,
   WebSocketChatTransport,
   type AgentConnection
 } from "./ws-chat-transport";
@@ -1166,8 +1167,32 @@ export function useAgentChat<
   // resume effect wouldn't re-fire (deps are [resume, chatRef]).
   // Using the initial messages cache key (URL + agent + name) keeps
   // the Chat stable across socket recreations.
+  // The app's `onError` is not told of a socket that closed mid-reply while
+  // the reply can still be resumed: that is a reconnect. It is told if the
+  // resume then says nothing streams.
+  const appOnErrorRef = useRef(rest.onError);
+  appOnErrorRef.current = rest.onError;
+  const heldSocketErrorRef = useRef<Error | null>(null);
+  // Whether one is held: the status reads `submitted` only while it is.
+  const [socketErrorHeld, setSocketErrorHeld] = useState(false);
+  /** Stop holding the socket's error; `tell` gives it to the app. */
+  const releaseHeldSocketError = useCallback((tell: boolean) => {
+    const held = heldSocketErrorRef.current;
+    if (!held) return;
+    heldSocketErrorRef.current = null;
+    setSocketErrorHeld(false);
+    if (tell) appOnErrorRef.current?.(held);
+  }, []);
   const useChatHelpers = useChat<ChatMessage>({
     ...rest,
+    onError: (error: Error) => {
+      if (resume && error.message === SOCKET_CLOSED_MID_STREAM) {
+        heldSocketErrorRef.current = error;
+        setSocketErrorHeld(true);
+        return;
+      }
+      appOnErrorRef.current?.(error);
+    },
     ...chatThrottleOptions({ experimental_throttle, throttle }),
     onData,
     messages: initialMessages,
@@ -1193,7 +1218,8 @@ export function useAgentChat<
     sendMessage,
     resumeStream: rawResumeStream,
     status,
-    stop
+    stop,
+    clearError
   } = useChatHelpers;
 
   const statusRef = useRef(status);
@@ -1227,7 +1253,15 @@ export function useAgentChat<
       // synchronously so StrictMode cleanup can always cancel the resolver it
       // creates (rather than leaving an untracked queued invocation behind).
       resumeOperationRef.current = operation;
+      const heldAtStart = heldSocketErrorRef.current;
       operation.promise = rawResumeStream(...args).finally(() => {
+        // A resume that began with the socket's error held and ended with
+        // it still held was offered nothing (an offer clears it): its
+        // question got no answer at all and timed out. The app hears the
+        // error it was spared.
+        if (heldAtStart && heldSocketErrorRef.current === heldAtStart) {
+          releaseHeldSocketError(true);
+        }
         if (
           resumeOperationRef.current !== operation ||
           resumeGenerationRef.current !== operation.generation
@@ -1241,7 +1275,7 @@ export function useAgentChat<
       });
       return operation.promise;
     },
-    [rawResumeStream]
+    [rawResumeStream, releaseHeldSocketError]
   );
 
   // Read by the socket effect without re-registering listeners on ordinary
@@ -1368,12 +1402,19 @@ export function useAgentChat<
 
   const stopWithToolContinuationAbort: typeof stop = useCallback(async () => {
     try {
+      // A stop is not a failure: the socket's error a reconnect was holding
+      // is dropped, not given to the app, and the screen does not show it
+      // either (the status the stop leaves is `ready`).
+      if (heldSocketErrorRef.current !== null) {
+        clearError();
+        releaseHeldSocketError(false);
+      }
       customTransport.cancelActiveServerTurn();
       await stop();
     } finally {
       customTransport.abortActiveToolContinuation();
     }
-  }, [stop, customTransport]);
+  }, [stop, clearError, customTransport, releaseHeldSocketError]);
 
   const processedToolCalls = useRef(new Set<string>());
   const isResolvingToolsRef = useRef(false);
@@ -2327,6 +2368,9 @@ export function useAgentChat<
             streamStateRef.current = result.state;
             setIsServerStreaming(result.isStreaming);
             setUnresolvedObservedRequestId(null);
+            // Nothing is left to resume: the reply that was cut is lost
+            // to this tab, and the app hears the error it was spared.
+            releaseHeldSocketError(true);
             if (!serverReportsRecovery) setRecoveringRequestId(null);
             if (observedToolContinuationRequestIdRef.current !== null) {
               resetToolContinuation();
@@ -2409,6 +2453,8 @@ export function useAgentChat<
           // transport's replay is isolated from the broadcast accumulator
           // by localRequestIdsRef, so it cannot duplicate parts.
           if (customTransport.handleStreamResuming(data)) {
+            // The reply is being resumed: the close was a reconnect.
+            releaseHeldSocketError(false);
             return;
           }
           // Skip if the transport already handled this stream's resume
@@ -2894,7 +2940,8 @@ export function useAgentChat<
     resetLocalChatState,
     invalidateResumeGeneration,
     setRecoveringRequestId,
-    setQueuedMessages
+    setQueuedMessages,
+    releaseHeldSocketError
   ]);
 
   // Own mount/chat-generation resumption so StrictMode, reconnects, tool
@@ -3149,8 +3196,32 @@ export function useAgentChat<
     hasPendingClientToolCalls;
   const isStreaming = status === "streaming" || effectiveIsServerStreaming;
 
+  // A socket that closed while a reply streamed ends the local stream with
+  // an error (#2013). While this tab can still resume that reply (resume is
+  // on, its turn's end is unresolved, and the connection has not given up),
+  // it is reconnecting, not failed: the status reads `submitted` and no
+  // error is shown. A resume that says nothing streams shows the error.
+  const reconnectingToReply =
+    resume &&
+    useChatHelpers.status === "error" &&
+    useChatHelpers.error?.message === SOCKET_CLOSED_MID_STREAM &&
+    socketErrorHeld &&
+    unresolvedObservedRequestId !== null &&
+    !agent.connectionError;
+
+  // A connection that has given up will not resume the reply: the app
+  // hears the error it was spared.
+  const connectionGaveUp = Boolean(agent.connectionError);
+  useEffect(() => {
+    if (connectionGaveUp) releaseHeldSocketError(true);
+  }, [connectionGaveUp, releaseHeldSocketError]);
+
   return {
     ...useChatHelpers,
+    ...(reconnectingToReply && {
+      status: "submitted" as const,
+      error: undefined
+    }),
     resumeStream,
     messages: displayedMessages,
     isServerStreaming: effectiveIsServerStreaming,

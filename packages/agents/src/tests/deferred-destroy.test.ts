@@ -40,7 +40,10 @@ async function expectTeardownCompleted(
         expect(await ctx.storage.getAlarm()).toBeNull();
       });
     },
-    { timeout: 10_000 }
+    // Under the test's own 10 s, so a teardown that does not complete fails
+    // with what was still there (the marker, or an alarm), not as a bare
+    // test timeout.
+    { timeout: 8_000 }
   );
 }
 

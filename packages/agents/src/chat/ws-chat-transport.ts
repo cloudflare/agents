@@ -32,7 +32,8 @@ const RESUME_PROBE_TIMEOUT_MS = 5000;
  */
 const RESUME_PENDING_TIMEOUT_MS = 60000;
 
-const SOCKET_CLOSED_MID_STREAM = "WebSocket closed mid-stream";
+/** @internal The error a stream ends with when its socket closes before its end. */
+export const SOCKET_CLOSED_MID_STREAM = "WebSocket closed mid-stream";
 
 /**
  * Ends a stream whose socket closed before the terminal `done` frame, so the

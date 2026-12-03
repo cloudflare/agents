@@ -1,4 +1,8 @@
-import { hasTable } from "./lifecycle/schema";
+import {
+  HOST_SCHEMA_ID,
+  SCHEMA_VERSIONS_KEY,
+  hasTable
+} from "./lifecycle/schema";
 import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   type AgentEmail
@@ -38,7 +42,10 @@ import {
   SUB_AGENT_OUTER_URL_HEADER,
   rejectSubAgentWebSocket
 } from "./dynamic-agents/dynamic-agents";
-import { logicalNameFromPathV2Identity } from "./dynamic-agents/identity";
+import {
+  agentPathKey,
+  logicalNameFromPathV2Identity
+} from "./dynamic-agents/identity";
 import { DynamicAgentsInternal } from "./dynamic-agents/dynamic-agents";
 import { DynamicAgents as DynamicAgentsApi } from "./dynamic-agents/api";
 import type { DynamicAgentHostPort } from "./dynamic-agents/host";
@@ -73,6 +80,7 @@ import {
   type Connection,
   type ConnectionContext,
   Lifecycle,
+  armFacetWake,
   setLifecycleEventSink,
   setLifecycleHostInvoker,
   setLifecycleRouteTransport,
@@ -891,6 +899,16 @@ export class Agent<
     // rollback). The one check a start makes for the release's state.
     const releaseKey =
       this.ctx.storage.kv.get(SCHEMA_VERSION_KEY) !== undefined;
+    // Whether this version had run on the object before the release did:
+    // its own record of the host's schema is there. Read only when the
+    // release's key is, and before the migration below writes the entry.
+    // (The version the migration returns cannot tell: at a first upgrade
+    // it is the release's, read from that key.)
+    const ranHereBefore =
+      releaseKey &&
+      this.ctx.storage.kv.get<Record<string, number>>(SCHEMA_VERSIONS_KEY)?.[
+        HOST_SCHEMA_ID
+      ] !== undefined;
     const schemaVersion = this.lifecycle.hostSchema.migrateSync({
       version: TABLES_SCHEMA_VERSION,
       legacyKey: SCHEMA_VERSION_KEY,
@@ -901,6 +919,9 @@ export class Agent<
     });
 
     this._releaseRanSince = releaseKey || schemaVersion < TABLES_SCHEMA_VERSION;
+    // The release ran on an object this version had already run on: a
+    // rollback, then this start.
+    this._rolledForward = ranHereBefore;
     this._releaseKeyLeft = releaseKey;
 
     this._schemaInitialization = {
@@ -918,6 +939,38 @@ export class Agent<
    */
   protected _releaseRanSince = false;
   private _releaseKeyLeft = false;
+  private _releaseFibersRead = false;
+  private _rolledForward = false;
+
+  /**
+   * After a rollback this version's root holds no wake for its sub-agents:
+   * the release shares the job table and removes the wake rows, which it
+   * does not know. A sub-agent has no alarm of its own, so an idle one
+   * would not start, and its due work (a declared task, a turn a reset
+   * cut) would wait until somebody called it. Each sub-agent this agent
+   * registered is woken once: it starts, and picks up its own work.
+   */
+  private async _wakeSubAgentsAfterRollback(): Promise<void> {
+    if (!this._rolledForward || this._isFacet) return;
+    const exported = (this.ctx as { exports?: Record<string, unknown> })
+      .exports;
+    for (const entry of this.dynamicAgents.list()) {
+      // A class the Worker no longer exports cannot be started: no wake,
+      // which would only be tried again and again.
+      if (exported && exported[entry.className] === undefined) continue;
+      const path = [
+        ...this.selfPath,
+        { className: entry.className, name: entry.name }
+      ];
+      const key = agentPathKey(path);
+      if (!key) continue;
+      await armFacetWake(
+        this.lifecycle,
+        { key, data: JSON.stringify(path) },
+        Date.now()
+      );
+    }
+  }
   private _releaseCarryOpen = false;
 
   /**
@@ -1528,6 +1581,7 @@ export class Agent<
               () => _onStart(props)
             );
             // Every carrier ran, the subclass's included.
+            await this._wakeSubAgentsAfterRollback();
             this._releaseCarried();
 
             const chatRecoveryAfter = (this as { chatRecovery?: unknown })
@@ -2402,20 +2456,30 @@ export class Agent<
   private async _recoverFibers(): Promise<void> {
     // Recorded once as the host's next version, so a later start reads no
     // table list. Only a release from before the record has these tables.
-    await this.lifecycle.hostSchema.migrate({
+    const importFibers = () =>
+      importLegacyFibers(
+        this.tasks,
+        this.ctx.storage,
+        this._isFacet,
+        this.lifecycle
+      );
+    const found = await this.lifecycle.hostSchema.migrate({
       version: FIBERS_IMPORTED_SCHEMA_VERSION,
       legacyKey: SCHEMA_VERSION_KEY,
       keepLegacyKey: () => true,
-      steps: {
-        [FIBERS_IMPORTED_SCHEMA_VERSION]: () =>
-          importLegacyFibers(
-            this.tasks,
-            this.ctx.storage,
-            this._isFacet,
-            this.lifecycle
-          )
-      }
+      steps: { [FIBERS_IMPORTED_SCHEMA_VERSION]: importFibers }
     });
+    // After a rollback the release may have left fibers in its tables
+    // again: they are carried at the first start that finds it ran.
+    // Once in an isolate's life: at its start.
+    if (
+      found >= FIBERS_IMPORTED_SCHEMA_VERSION &&
+      this._releaseRanSince &&
+      !this._releaseFibersRead
+    ) {
+      await importFibers();
+    }
+    this._releaseFibersRead = true;
     const scanMs = this._resolvedOptions.fiberRecoveryScanDeadlineMs;
     const startedAt = Date.now();
     const deadline = scanMs > 0 ? startedAt + scanMs : undefined;
