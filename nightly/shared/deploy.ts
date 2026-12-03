@@ -46,7 +46,8 @@ export function wrangler(args: string[], cwd: string): string {
 
 /**
  * Deploy `config` (from `cwd`) as `name`. The Worker answers only requests
- * that carry `key`, and `/ready` answers `ready:<build>`.
+ * that carry `key`, and `/ready` answers `ready:<build>`. The version id of
+ * the deployment is printed, so a run's log says which version it measured.
  */
 export async function deploy(opts: {
   config: string;
@@ -75,6 +76,11 @@ export async function deploy(opts: {
       `no workers.dev URL in the deploy output:\n${out.slice(-1500)}`
     );
   }
+  // Which version served what follows: a result is read against it.
+  const version = out.match(/Current Version ID:\s*([0-9a-f-]{36})/)?.[1];
+  console.log(
+    `${opts.name}: build "${opts.build}" is version ${version ?? "unknown"}`
+  );
   await waitLive(url, opts.key, opts.build);
   return url;
 }
