@@ -5213,7 +5213,7 @@ export class Think<
       receipt.operationId,
       options?.signal
     );
-    // As in 0.24: while the reply still waits on a client there is nothing
+    // As on Think: while the reply still waits on a client there is nothing
     // to continue; the client's answer continues it.
     return result.status === "error" && result.error === "awaiting_client"
       ? { requestId: "", status: "skipped", reason: "awaiting-client" }
@@ -7801,7 +7801,7 @@ export class Think<
       else this.#overflowed.delete(operationId);
     }
     if (overflow) return "context-overflow";
-    // As in 0.24: a transient or rate-limited error is tried again within
+    // A transient or rate-limited error is tried again within
     // chatRecovery's budget. An app's own classification wins; without one,
     // a platform transient (a lost connection) is tried again too.
     // The app's verdict or, without one, the provider's: a 429 or a 503 is
