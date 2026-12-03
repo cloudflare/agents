@@ -1114,6 +1114,7 @@ export class Tasks<
       created_at: number;
     }>) {
       this.#store.deleteRun(row.run_id);
+      this.#forgetEarlier(row);
       this.#emit("task:deleted", {
         runId: row.run_id,
         definition: row.definition
@@ -2492,6 +2493,23 @@ export class Tasks<
   }
 
   /**
+   * A run deleted here is deleted from the table agents 0.34 kept it in
+   * too, where the upgrade left its settled rows: a deleted run's input,
+   * result and steps are gone from storage (only a run it settled: this
+   * version holds every open one). Goes when the upgrade stops leaving
+   * that table.
+   */
+  #forgetEarlier(row: { run_id: string; created_at: number }): void {
+    if (this.#carriesReleased) {
+      this.#store.deleteEarlierCopy(
+        { runs: this.#earlierRuns, steps: this.#earlierSteps },
+        row.run_id,
+        row.created_at
+      );
+    }
+  }
+
+  /**
    * @internal Delete one terminal run and what it kept.
    *
    * @returns False when the run is unknown or still open.
@@ -2500,6 +2518,7 @@ export class Tasks<
     const row = this.#store.getRun(runId);
     if (!row || !TERMINAL_STATUSES.has(row.status)) return false;
     this.#store.deleteRun(runId);
+    this.#forgetEarlier(row);
     this.#emit("task:deleted", { runId, definition: row.definition });
     // A report in flight resolves its waiters when it returns.
     if (!this.#reporting.has(runId)) {

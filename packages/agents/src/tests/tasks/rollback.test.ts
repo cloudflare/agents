@@ -381,6 +381,94 @@ describe("Tasks after a rollback to agents 0.34.0", () => {
     );
   });
 
+  it("does not bring back a run this version deleted, and deletes 0.34.0's copy of it", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        await instance.lifecycle.start();
+        const old = release(state.storage.sql);
+        const rollBack = async () => {
+          old.ensureTables();
+          await state.storage.put("cf_agents:tasks_schema_version", 1);
+        };
+        // 0.34.0 completed a keyed run; this version carries it.
+        await rollBack();
+        const now = Date.now();
+        old.insert("report", now, "report:42");
+        old.claim("report", "g", now);
+        old.complete("report", "g", now);
+        await instance.tasks.onStart();
+        expect((await instance.tasks.get("report"))?.status).toBe("completed");
+
+        // Deleted here: gone there too, and still gone after a rollback
+        // and a roll-forward. Its key is free.
+        expect(instance.tasks.deleteRun("report")).toBe(true);
+        expect(old.get("report")).toBeUndefined();
+        await rollBack();
+        await instance.tasks.onStart();
+        expect(await instance.tasks.get("report")).toBeNull();
+        expect(
+          await instance.tasks.getByIdempotencyKey("report:42")
+        ).toBeNull();
+      }
+    );
+  });
+
+  it("deleting a run here removes the copy and the steps 0.34.0 kept of THAT run, never another run it has under the same id", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        const sql = state.storage.sql;
+        const steps = (runId: string) =>
+          sql
+            .exec(
+              "SELECT step_name FROM cf_agents_task_steps WHERE run_id = ?",
+              runId
+            )
+            .toArray().length;
+        const step = (runId: string) =>
+          sql.exec(
+            `INSERT INTO cf_agents_task_steps
+               (run_id, step_name, kind, state, attempt, created_at, updated_at)
+             VALUES (?, 'draft', 'do', 'completed', 1, 1, 1)`,
+            runId
+          );
+        await instance.lifecycle.start();
+        // A run of this version's, completed, under a name an app chose.
+        const mine = await instance.tasks.run("remembering", undefined, {
+          runId: "daily"
+        });
+        await instance.tasks.wait(mine.runId);
+
+        const old = release(sql);
+        old.ensureTables();
+        await state.storage.put("cf_agents:tasks_schema_version", 1);
+        const now = Date.now() + 5;
+        // 0.34.0 completes another run under the same name, and one of
+        // its own, each with a journaled step.
+        for (const runId of ["daily", "theirs"]) {
+          old.insert(runId, now);
+          old.claim(runId, "g", now);
+          step(runId);
+          old.complete(runId, "g", now);
+        }
+        await instance.tasks.onStart();
+
+        // The run 0.34.0 has under the same name is not this one's copy.
+        expect(instance.tasks.deleteRun("daily")).toBe(true);
+        expect(old.get("daily")?.state).toBe("completed");
+        expect(steps("daily")).toBe(1);
+        // The carried run's copy goes, with the steps 0.34.0 would replay
+        // for a new run of that name.
+        expect(instance.tasks.deleteRun("theirs")).toBe(true);
+        expect(old.get("theirs")).toBeUndefined();
+        expect(steps("theirs")).toBe(0);
+      }
+    );
+  });
+
   it("keeps each version's step journal apart, and moves a carried run's steps with it", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
     await runInDurableObject(

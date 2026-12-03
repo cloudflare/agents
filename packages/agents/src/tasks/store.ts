@@ -227,6 +227,41 @@ export class TaskStore {
       .join("");
   }
 
+  /** Whether the earlier runs table is there; looked up once an isolate. */
+  #earlierThere: boolean | undefined;
+
+  /**
+   * Delete the copy agents 0.34 keeps of a settled run deleted here, and
+   * its steps there: the row the run was carried from (the same id and
+   * creation time), never another run 0.34 has under the same id.
+   */
+  deleteEarlierCopy(
+    earlier: { readonly runs: string; readonly steps: string },
+    runId: string,
+    createdAt: number
+  ): void {
+    this.#earlierThere ??=
+      [
+        ...this.#storage.sql.exec(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+          earlier.runs
+        )
+      ].length > 0;
+    if (!this.#earlierThere) return;
+    const deleted = this.write(
+      `DELETE FROM ${earlier.runs}
+       WHERE run_id = ? AND created_at = ?
+         AND state IN ('completed', 'failed', 'cancelled')`,
+      [runId, createdAt]
+    );
+    if (deleted === 0) return;
+    try {
+      this.write(`DELETE FROM ${earlier.steps} WHERE run_id = ?`, [runId]);
+    } catch {
+      // No steps table there: nothing to replay.
+    }
+  }
+
   deleteRun(runId: string): void {
     this.sql`DELETE FROM ${this.tables.parts} WHERE run_id = ${runId}`;
     this.sql`DELETE FROM ${this.tables.steps} WHERE run_id = ${runId}`;
@@ -334,6 +369,7 @@ export class TaskStore {
         ].map((row) => row.name)
       );
     const columns = columnsOf(earlier);
+    this.#earlierThere = released && columns.size > 0;
     if (columns.size === 0) return;
     const hasSteps = columnsOf(earlierSteps).size > 0;
     const rebuilt = columns.has("status");
