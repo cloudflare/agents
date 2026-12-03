@@ -1437,6 +1437,17 @@ describe("SubAgent", () => {
     expect(errors.filter((error) => error !== "")).toEqual([]);
   });
 
+  it("a sub-agent lets go of the channel to its root once it is quiet, so neither object is kept in memory by it", async () => {
+    // A sub-agent that kept the channel kept a live call path into its
+    // root: neither object was ever evicted (measured on a deployment).
+    const agent = await getAgentByName(env.TestSubAgentParent, uniqueName());
+    expect(await agent.subAgentLetsGoOfRootChannelForTest("quiet")).toEqual({
+      held: true,
+      released: true,
+      after: ""
+    });
+  });
+
   it("keepAliveWhile() runs to completion inside a sub-agent", async () => {
     // Mirror AIChatAgent._reply's exact call shape.
     const name = uniqueName();

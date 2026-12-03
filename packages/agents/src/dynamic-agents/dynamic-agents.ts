@@ -167,6 +167,13 @@ const ROOT_JURISDICTION_KEY = "cf_agents_root_jurisdiction";
  *
  * @internal
  */
+/**
+ * How long a facet keeps the channel its root handed it after it was last
+ * handed or used. Long enough for the calls a root makes right after it
+ * starts a sub-agent; short, since both objects stay in memory meanwhile.
+ */
+const ROOT_CHANNEL_IDLE_MS = 2_000;
+
 export class DynamicAgentsInternal extends LifecycleCapability {
   #host: DynamicAgentHostPort;
 
@@ -340,6 +347,52 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     return this.#rootChannel;
   }
 
+  /** Calls to the root through the channel that have not returned. */
+  #rootChannelCalls = 0;
+  #rootChannelTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * Keep the channel a facet was handed for a moment longer. A facet that
+   * holds it holds a live call path into its root, and neither object can
+   * leave memory while it does: so it is let go once the facet has been
+   * quiet, and the calls after that go through a stub of the root. The
+   * root hands a new one the next time it starts this facet.
+   */
+  #holdRootChannel(): void {
+    if (!this.#host._isFacet || !this.#rootChannel) return;
+    if (this.#rootChannelTimer !== undefined) {
+      clearTimeout(this.#rootChannelTimer);
+    }
+    this.#rootChannelTimer = setTimeout(() => {
+      this.#rootChannelTimer = undefined;
+      if (this.#rootChannelCalls > 0) this.#holdRootChannel();
+      else this.#releaseRootChannel();
+    }, ROOT_CHANNEL_IDLE_MS);
+  }
+
+  /** Let go of the channel a facet was handed: its calls go through a stub. */
+  #releaseRootChannel(): void {
+    if (!this.#host._isFacet) return;
+    const channel = this.#rootChannel as
+      | (RootFacetRpcSurface & { [Symbol.dispose]?: () => void })
+      | undefined;
+    this.#rootChannel = undefined;
+    if (this.#rootChannelTimer !== undefined) {
+      clearTimeout(this.#rootChannelTimer);
+      this.#rootChannelTimer = undefined;
+    }
+    try {
+      channel?.[Symbol.dispose]?.();
+    } catch {
+      // Already gone with the root that handed it.
+    }
+  }
+
+  /** @internal Whether this facet holds a channel to its root now. */
+  holdsRootChannel(): boolean {
+    return this.#host._isFacet && this.#rootChannel !== undefined;
+  }
+
   async rootAlarmOwner(): Promise<RootFacetRpcSurface> {
     if (!this.#host._isFacet || !this.#rootChannel) return this.rootStub();
     // Each call takes the channel current when it is made: an init between
@@ -359,12 +412,16 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         return async (...args: unknown[]) => {
           const channel = this.#rootChannel;
           if (!channel) return byName(this.rootStub(), prop)(...args);
+          this.#rootChannelCalls += 1;
           try {
             return await byName(channel, prop)(...args);
           } catch (error) {
             if (!isStaleRootChannelError(error)) throw error;
-            if (this.#rootChannel === channel) this.#rootChannel = undefined;
+            if (this.#rootChannel === channel) this.#releaseRootChannel();
             return byName(this.rootStub(), prop)(...args);
+          } finally {
+            this.#rootChannelCalls -= 1;
+            this.#holdRootChannel();
           }
         };
       }
@@ -2279,6 +2336,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     }
 
     this.#host._isFacet = true;
+    this.#holdRootChannel();
     this.#host._facetName = name;
     this.#host._parentPath = parentPath as AgentPathStep[];
     // The parent initializes the child on every `subAgent()` call, and its
