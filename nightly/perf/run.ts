@@ -571,6 +571,22 @@ export async function runScenarios(
     return tab;
   }
 
+  // A calibration row: the rows above store the conversation, so what a
+  // LIVED chat leaves behind (its runs, streams and recent ends) is not in
+  // them. Here the 50 exchanges are real turns on the tab.
+  add("turn-after-50-lived", "think", async (room) => {
+    const host = rootHost("think");
+    const tab = await openTab(host, room);
+    try {
+      for (let i = 0; i < 50; i++) await tab.turn("hi");
+      await host.reset(room);
+      await tab.turn("hi again");
+      return await host.counts(room);
+    } finally {
+      tab.close();
+    }
+  });
+
   for (const host of hosts) {
     for (const turns of [10, 50, 500]) {
       add(`${host.prefix}turn-after-${turns}`, host.cls, async (room) => {

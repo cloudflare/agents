@@ -321,8 +321,11 @@ async function upgradedStarts(scratch: string, port: number): Promise<string> {
       await get(`/run/${cls}/${room}/${cls === "agent" ? "noop" : "short"}`),
       ...(cls === "agent" ? [await get(`/run/agent/${room}/task`)] : [])
     ];
-    // A fixture whose turn failed is not the object the row is about.
-    const broken = setup.find(failed);
+    // A fixture whose turn failed is not the object the row is about. A
+    // task that ran out of time says so in its value, not as an error.
+    const timedOut = (r: Result) =>
+      (r.value as { state?: string } | undefined)?.state === "timeout";
+    const broken = setup.find((r) => failed(r) || timedOut(r));
     if (broken) {
       return { ok: false, error: `setup failed: ${broken.error ?? "?"}` };
     }
