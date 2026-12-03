@@ -415,4 +415,63 @@ describe("Tasks attached definitions", () => {
       }
     );
   });
+
+  it("runs a run importTaskRun wrote exactly once after the start, one queued behind its lane's head after it, and neither again at a later start", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    const ran: string[] = [];
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        // Before this version's Tasks has started: as a migration step.
+        const created = Date.now() - 1000;
+        for (const [runId, at] of [
+          ["head", created],
+          ["behind", created + 1]
+        ] as const) {
+          expect(
+            importTaskRun(state.storage.sql, {
+              runId,
+              definition: "__cf_test_carried_lane",
+              status: "pending",
+              attempt: 0,
+              lane: "carried",
+              createdAt: at
+            })
+          ).toBe(true);
+        }
+        instance.tasks.register(
+          "__cf_test_carried_lane",
+          async (_input, step) => {
+            ran.push(step.id);
+            return null;
+          }
+        );
+        await instance.lifecycle.start();
+      }
+    );
+    const settled = async () => {
+      await runInDurableObject(stub, async (instance: TaskHarnessObject) => {
+        for (let i = 0; i < 200; i++) {
+          if (
+            instance.tasks.peek("head")?.status === "completed" &&
+            instance.tasks.peek("behind")?.status === "completed"
+          ) {
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      });
+    };
+    await runDurableObjectAlarm(stub);
+    await settled();
+    await runDurableObjectAlarm(stub);
+    await settled();
+    expect(ran).toEqual(["head", "behind"]);
+    // A later start runs neither again.
+    await runInDurableObject(stub, async (instance: TaskHarnessObject) => {
+      await instance.tasks.onStart();
+    });
+    await runDurableObjectAlarm(stub);
+    expect(ran).toEqual(["head", "behind"]);
+  });
 });
