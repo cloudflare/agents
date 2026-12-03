@@ -31,7 +31,10 @@ describe("Think upgraded over a release's Sessions and Streams rows", () => {
   const held = async (name: string) =>
     JSON.parse(await (await agent(name)).heldRowsForTest()) as Rows;
   // Rows, once the work the object continues has stopped writing them.
-  const settled = (name: string) => settledRows(() => held(name));
+  const settled = (name: string) =>
+    settledRows(() => held(name), {
+      busy: async () => (await agent(name)).workIsWaitingForTest()
+    });
 
   const upgraded = async () => {
     const name = `rows-upgraded-${crypto.randomUUID()}`;

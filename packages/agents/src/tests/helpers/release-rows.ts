@@ -266,8 +266,9 @@ export function blocksNotBesideTheirStream(
 }
 
 /**
- * The rows once they have stopped changing: reads them until `still` reads
- * in a row are the same, `everyMs` apart, and returns that one. An upgraded
+ * The rows once they have stopped changing: reads them until no work is
+ * waiting (`busy` says so: a due alarm, for one) and `still` reads in a
+ * row, `everyMs` apart, are the same, and returns that one. An upgraded
  * object continues work after its start (the cut reply, a queued request),
  * which writes rows without changing what the storage is made of: a
  * comparison made while that runs would differ from run to run. Fails
@@ -275,13 +276,18 @@ export function blocksNotBesideTheirStream(
  */
 export async function settledRows(
   read: () => Promise<Record<string, Row[]>>,
-  options: { still?: number; everyMs?: number; timeoutMs?: number } = {}
+  options: {
+    busy?: () => Promise<boolean>;
+    still?: number;
+    everyMs?: number;
+    timeoutMs?: number;
+  } = {}
 ): Promise<Record<string, Row[]>> {
-  const { still = 5, everyMs = 100, timeoutMs = 15_000 } = options;
+  const { busy, still = 10, everyMs = 200, timeoutMs = 20_000 } = options;
   const deadline = Date.now() + timeoutMs;
   let last = await read();
   let same = 1;
-  while (same < still) {
+  while (same < still || (busy !== undefined && (await busy()))) {
     if (Date.now() > deadline) {
       throw new Error(`the rows were still changing after ${timeoutMs} ms`);
     }
