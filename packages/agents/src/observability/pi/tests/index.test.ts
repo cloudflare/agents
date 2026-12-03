@@ -4,7 +4,7 @@ import {
   fauxToolCall
 } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
-import type { Extension } from "@earendil-works/pi-durable";
+import type { Extension, HarnessSettings } from "@earendil-works/pi-durable";
 import { createRegistry } from "@earendil-works/pi-durable";
 import type {
   SpanOptions,
@@ -147,6 +147,37 @@ describe("instrument", () => {
       "later",
       "agents.tracing"
     ]);
+  });
+
+  it("reads the host's settings live when only their extensions are frozen", () => {
+    const tracing = piTracing({ exporter: memoryExporter() });
+    const tools: Extension = { name: "tools" };
+    // A host's settings object, whose `stream` it changes later.
+    const settings: { stream: HarnessSettings["stream"] } = {
+      stream: { deferred: false }
+    };
+    Object.defineProperty(settings, "extensions", {
+      value: [tools],
+      enumerable: true,
+      writable: false,
+      configurable: false
+    });
+    const options = tracing.instrument({
+      models: createModels(),
+      registry: createRegistry(),
+      settings
+    });
+    const ours =
+      typeof options.settings === "function"
+        ? options.settings()
+        : options.settings;
+    expect(ours?.extensions?.map((e) => e.name)).toEqual([
+      "tools",
+      "agents.tracing"
+    ]);
+    settings.stream = { deferred: true };
+    expect(ours?.stream).toEqual({ deferred: true });
+    expect(Object.keys(ours ?? {})).toEqual(["stream", "extensions"]);
   });
 
   it("keeps the host's telemetry: both adapters see pi's spans, each with its own parents", async () => {

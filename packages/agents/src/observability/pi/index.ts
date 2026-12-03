@@ -204,8 +204,7 @@ function agentNamer(
  * `settings` with `extension` added last to its `extensions`, when it lists
  * them: an explicit list replaces pi's default of every installed
  * extension. pi reads settings at every resolution and allows getters, so
- * this reads through to `settings` rather than copying it, unless its
- * `extensions` is frozen.
+ * this reads through to `settings` rather than copying it.
  */
 function withSettingsExtension(
   settings: HarnessOptions["settings"],
@@ -221,35 +220,29 @@ function withSettingsExtension(
     }
     return out;
   };
-  const copies = new WeakMap<HarnessSettings, HarnessSettings>();
-  const wrap = (base: HarnessSettings): HarnessSettings => {
-    const own = Object.getOwnPropertyDescriptor(base, "extensions");
-    if (own?.configurable === false && own.writable === false) {
-      // A proxy must answer a frozen property with its value. Frozen, it
-      // can't change, so a copy reads the same; getters are copied as such.
-      let copy = copies.get(base);
-      if (copy === undefined) {
-        const value: unknown = own.value;
-        copy = Object.create(Object.getPrototypeOf(base), {
-          ...Object.getOwnPropertyDescriptors(base),
-          extensions: {
-            ...own,
-            value: Array.isArray(value) ? withOurs(value) : value
-          }
-        }) as HarnessSettings;
-        copies.set(base, copy);
+  const ours = (key: string | symbol, value: unknown) =>
+    key === "extensions" && Array.isArray(value) ? withOurs(value) : value;
+  // Over an empty target, every read goes to `base`, live: a proxy must
+  // answer a frozen property of its target as it is, and this target has
+  // none. Its descriptors say they can be removed, as the target lacks them.
+  const wrap = (base: HarnessSettings): HarnessSettings =>
+    new Proxy<HarnessSettings>(
+      {},
+      {
+        get: (_target, key) => ours(key, Reflect.get(base, key)),
+        set: (_target, key, value) => Reflect.set(base, key, value),
+        has: (_target, key) => Reflect.has(base, key),
+        ownKeys: () => Reflect.ownKeys(base),
+        getOwnPropertyDescriptor: (_target, key) => {
+          const own = Reflect.getOwnPropertyDescriptor(base, key);
+          if (own === undefined) return undefined;
+          return "value" in own
+            ? { ...own, value: ours(key, own.value), configurable: true }
+            : { ...own, configurable: true };
+        },
+        getPrototypeOf: () => Reflect.getPrototypeOf(base)
       }
-      return copy;
-    }
-    return new Proxy(base, {
-      get: (target, key, receiver) => {
-        const value: unknown = Reflect.get(target, key, receiver);
-        return key === "extensions" && Array.isArray(value)
-          ? withOurs(value)
-          : value;
-      }
-    });
-  };
+    );
   if (typeof settings === "function") {
     return () => {
       const base = settings();
