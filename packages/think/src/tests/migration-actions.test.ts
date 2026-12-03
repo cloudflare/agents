@@ -195,4 +195,54 @@ describe("the migration of think@0.24.0's action storage", () => {
     ).toEqual(["actpause_m5"]);
     expect(await releasedLeft(name)).toEqual({ tables: [], keys: [] });
   });
+
+  it("keeps a recorded action that cannot become a run in 0.24.0's table, with the release's key, and moves the rest once", async () => {
+    const name = `m5-uncarriable-${crypto.randomUUID()}`;
+    await seedReleasedActions(name);
+    // A recorded value larger than a run's result may be.
+    await runInDurableObject(stubOf(name), (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO cf_think_action_ledger (
+           key, action_name, request_id, tool_call_id, input_hash, status,
+           result_json, created_at, updated_at
+         ) VALUES ('too-large', 'keyed', NULL, NULL, 'h', 'settled', ?, 1, 1)`,
+        JSON.stringify({ valuePresent: true, value: "x".repeat(1_200_000) })
+      );
+    });
+    const left = () =>
+      runInDurableObject(stubOf(name), (_instance, state) => ({
+        ledgerKeys: state.storage.sql
+          .exec<{ key: string }>("SELECT key FROM cf_think_action_ledger")
+          .toArray()
+          .map((row) => row.key),
+        releaseKey:
+          state.storage.kv.get("cf_agents:schema_version") !== undefined
+      }));
+    const pending = async () =>
+      (
+        JSON.parse(
+          await (
+            await getAgentByName(env.ThinkToolsTestAgent, name)
+          ).pendingApprovalsForTest()
+        ) as Array<{ executionId: string }>
+      ).map((entry) => entry.executionId);
+
+    for (const start of ["first", "second"]) {
+      await restart(name);
+      const agent = await getAgentByName(env.ThinkToolsTestAgent, name);
+      await agent.useDurablePauseActionForTest();
+      // The rows that became runs are here once, at either start.
+      expect(
+        await agent.runKeyedEffectForTest("recorded", { n: 1 }),
+        start
+      ).toBe("replayed");
+      expect(await pending(), start).toEqual(["actpause_m5"]);
+      // The row that could not is 0.24.0's only copy: its table and the
+      // release's key stay, so the next start tries it again.
+      expect(await left(), start).toEqual({
+        ledgerKeys: ["too-large"],
+        releaseKey: true
+      });
+    }
+  });
 });

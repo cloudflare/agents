@@ -2292,13 +2292,20 @@ export class AgentToolParent {
     return (storage) => {
       const { sql } = storage;
       if (!hasTable(sql, "cf_agent_tool_runs")) return;
-      // `SELECT *`: a table from an old version may lack later columns.
-      const rows = sql.exec(
-        "SELECT * FROM cf_agent_tool_runs ORDER BY started_at ASC"
-      ) as Iterable<ReleasedAgentToolRow>;
+      // One row in memory at a time: a row may hold an output of megabytes.
+      const ids = sql
+        .exec<{ run_id: string }>(
+          "SELECT run_id FROM cf_agent_tool_runs ORDER BY started_at ASC"
+        )
+        .toArray();
       const budget = detachedMaxBudgetMs();
       let left = 0;
-      for (const row of [...rows]) {
+      for (const { run_id } of ids) {
+        // `SELECT *`: a table from an old version may lack later columns.
+        const row = sql
+          .exec("SELECT * FROM cf_agent_tool_runs WHERE run_id = ?", run_id)
+          .toArray()[0] as ReleasedAgentToolRow | undefined;
+        if (!row) continue;
         // The conversion reads the row alone, so it needs no parent.
         const carry = (released: ReleasedAgentToolRow) =>
           importRun(

@@ -395,6 +395,26 @@ describe("the release's agent-tool rows at a start", () => {
     ).toEqual({ key: false, run: "completed" });
   });
 
+  it("carry a run whose output and display metadata are both too large: the output whole, without the display", async () => {
+    const name = `gate-big-both-${crypto.randomUUID()}`;
+    await (
+      await getAgentByName(env.TestAgentToolReplayAgent, name)
+    ).seedReleasedRowWithKeyForTest({
+      carriable: true,
+      withLargeOutputAndDisplay: true
+    });
+    await restart(name);
+
+    const agent = await getAgentByName(env.TestAgentToolReplayAgent, name);
+    const { status, keptBytes } =
+      await agent.runAndKeptOutputForTest("released-big-both");
+    expect(status).toBe("completed");
+    expect(keptBytes).toBeGreaterThan(1_200_000);
+    // Nothing is left of the release's: the table and its key are gone.
+    expect(await agent.releasedRowsLeftForTest()).toBeNull();
+    expect((await agent.releaseKeyAndRunForTest()).key).toBe(false);
+  });
+
   it("keep a row that cannot become a run in the release's table, with its key, and carry the rest", async () => {
     const name = `gate-uncarriable-${crypto.randomUUID()}`;
     await (

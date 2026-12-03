@@ -809,8 +809,29 @@ export class TestAgentToolReplayAgent extends Agent {
     carriable: boolean;
     /** A second row no run can hold: its hook name is larger than a run's metadata. */
     withUncarriable?: true;
+    /**
+     * A delivered detached row whose output is too large for a run's
+     * record and whose display metadata is too large for its metadata.
+     */
+    withLargeOutputAndDisplay?: true;
   }): void {
     ensureReleasedAgentToolTable(this.ctx.storage.sql);
+    if (options.withLargeOutputAndDisplay) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_agent_tool_runs (
+           run_id, agent_type, status, summary, output_json, display_metadata,
+           display_order, started_at, completed_at, detached,
+           detached_on_finish, detached_max_budget_at, finish_delivered_at
+         ) VALUES ('released-big-both', 'TestAgentToolStubChild', 'completed',
+                   'big', ?, ?, 0, ?, ?, 1, 'onDetachedDone', ?, ?)`,
+        JSON.stringify({ blob: "z".repeat(1_200_000) }),
+        JSON.stringify({ blob: "d".repeat(2_000_000) }),
+        Date.now(),
+        Date.now(),
+        Date.now() + 3_600_000,
+        Date.now()
+      );
+    }
     if (options.withUncarriable) {
       this.ctx.storage.sql.exec(
         `INSERT INTO cf_agent_tool_runs (
@@ -843,6 +864,18 @@ export class TestAgentToolReplayAgent extends Agent {
     return {
       key: this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined,
       run: this.tasks.peek("released-for-gate")?.status ?? null
+    };
+  }
+
+  /** A run's status here, and the size of the output its input keeps. */
+  runAndKeptOutputForTest(runId: string): {
+    status: string | null;
+    keptBytes: number;
+  } {
+    const kept = this.tasks.inputOf<{ output?: unknown }>(runId);
+    return {
+      status: this.tasks.peek(runId)?.status ?? null,
+      keptBytes: JSON.stringify(kept?.output ?? "").length
     };
   }
 

@@ -232,14 +232,26 @@ export class TaskStore {
     const open = record.status === "pending" || record.status === "running";
     const lane = record.lane ?? null;
     const queued = open && lane !== null && this.laneHead(lane) !== undefined;
-    const importedInput = this.placeInput(
-      record.runId,
-      serializeTaskValue(
-        record.input,
-        `input of imported run "${record.runId}"`,
-        MAX_PARTED_INPUT_BYTES
-      )
+    // Every value that can be refused is serialised before anything is
+    // written, so a refused import leaves no piece of its input behind.
+    const input = serializeTaskValue(
+      record.input,
+      `input of imported run "${record.runId}"`,
+      MAX_PARTED_INPUT_BYTES
     );
+    const metadata = serializeTaskValue(
+      record.metadata,
+      `metadata of imported run "${record.runId}"`,
+      MAX_FRAMEWORK_METADATA_BYTES
+    );
+    const result =
+      record.status === "completed"
+        ? serializeTaskValue(
+            record.result,
+            `result of imported run "${record.runId}"`
+          )
+        : null;
+    const importedInput = this.placeInput(record.runId, input);
     this.sql`
       INSERT INTO ${this.tables.runs}
         (run_id, definition, input, status, metadata, idempotency_key, retain,
@@ -250,7 +262,7 @@ export class TaskStore {
         (${record.runId}, ${record.definition},
          ${importedInput.input},
          ${record.status},
-         ${serializeTaskValue(record.metadata, `metadata of imported run "${record.runId}"`, MAX_FRAMEWORK_METADATA_BYTES)},
+         ${metadata},
          ${record.idempotencyKey ?? null}, ${record.retain === false ? 0 : 1},
          ${record.attempt},
          ${record.status === "running" ? "imported" : null},
@@ -263,7 +275,7 @@ export class TaskStore {
          ${open ? null : (record.settledAt ?? now)}, ${lane},
          ${lane === null ? null : this.nextLaneSeq(lane)},
          ${open ? null : record.status}, ${importedInput.parts},
-         ${record.status === "completed" ? serializeTaskValue(record.result, `result of imported run "${record.runId}"`) : null},
+         ${result},
          ${record.checkpoint && Object.keys(record.checkpoint).length > 0 ? JSON.stringify(record.checkpoint) : null})
     `;
     return { inserted: true, wake: open && !queued };
