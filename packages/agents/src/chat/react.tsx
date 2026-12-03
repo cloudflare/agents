@@ -2446,7 +2446,7 @@ export function useAgentChat<
           // by localRequestIdsRef, so it cannot duplicate parts.
           if (customTransport.handleStreamResuming(data)) {
             // The reply is being resumed: the close was a reconnect.
-            heldSocketErrorRef.current = null;
+            releaseHeldSocketError(false);
             return;
           }
           // Skip if the transport already handled this stream's resume
@@ -2932,7 +2932,8 @@ export function useAgentChat<
     resetLocalChatState,
     invalidateResumeGeneration,
     setRecoveringRequestId,
-    setQueuedMessages
+    setQueuedMessages,
+    releaseHeldSocketError
   ]);
 
   // Own mount/chat-generation resumption so StrictMode, reconnects, tool

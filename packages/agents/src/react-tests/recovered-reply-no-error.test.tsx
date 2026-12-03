@@ -10,6 +10,7 @@
  * `onError` is not told of it: the reply is recovered.
  */
 import type { UIMessage } from "ai";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render as _render } from "vitest-browser-react";
 import { useAgentChat } from "../chat/react";
@@ -110,10 +111,20 @@ async function mount(name: string) {
       );
     renders.push(bubbles);
     statuses.push(chat.status);
+    // The fake agent is a plain object: a change to it is seen at the next
+    // render.
+    const [, setTick] = useState(0);
     return (
       <div>
         <div data-testid="bubbles">{JSON.stringify(bubbles)}</div>
         <div data-testid="status">{chat.status}</div>
+        <button
+          type="button"
+          data-testid="render"
+          onClick={() => setTick((tick) => tick + 1)}
+        >
+          render
+        </button>
         <button
           type="button"
           data-testid="send"
@@ -134,7 +145,8 @@ async function mount(name: string) {
     statuses,
     errors,
     sentMessages,
-    target
+    target,
+    agent
   };
 }
 
@@ -363,4 +375,44 @@ describe("a reply recovered after a restart, on the tab that asked", () => {
       { timeout: 9_000 }
     );
   }, 15_000);
+
+  it("tells the app's onError once when the connection gives up: the reply will not be resumed", async () => {
+    const h = await mount("recovered-gave-up");
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, RESUME_REQUEST)).toBe(1)
+    );
+    dispatch(h.target, { type: "cf_agent_stream_resume_none" });
+    await sleep(20);
+    h.click("send");
+    await vi.waitFor(() =>
+      expect(countType(h.sentMessages, "cf_agent_use_chat_request")).toBe(1)
+    );
+    const requestId = h.sentMessages
+      .map((m) => JSON.parse(m) as { type?: string; id?: string })
+      .find((m) => m.type === "cf_agent_use_chat_request")?.id as string;
+    for (const [seq, chunk] of [
+      { messageId: "reply-1", type: "start" },
+      { type: "start-step" },
+      { id: "t0", type: "text-start" },
+      delta("w1 ")
+    ].entries()) {
+      dispatch(h.target, frame(requestId, chunk, { seq }));
+    }
+    await vi.waitFor(() =>
+      expect(h.read("bubbles")).toBe(JSON.stringify(["w1 "]))
+    );
+    h.target.dispatchEvent(new Event("close"));
+    await vi.waitFor(() => expect(h.read("status")).toBe("submitted"));
+    expect(h.errors).toEqual([]);
+    // The socket will not come back.
+    (h.agent as unknown as { connectionError: unknown }).connectionError = {
+      code: 1008,
+      reason: "gone"
+    };
+    h.click("render");
+    await vi.waitFor(() =>
+      expect(h.errors).toEqual(["WebSocket closed mid-stream"])
+    );
+    expect(h.read("status")).toBe("error");
+  });
 });
