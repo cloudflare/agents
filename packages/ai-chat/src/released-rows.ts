@@ -294,6 +294,20 @@ export class ReleasedRows {
     };
   }
 
+  /**
+   * A chat clear: the request context an earlier release kept goes with
+   * this version's, so neither that release after a rollback nor a later
+   * start here brings back what the user cleared.
+   */
+  clearRequestContext(): void {
+    try {
+      this.host.storage.sql.exec("DELETE FROM cf_ai_chat_request_context");
+    } catch {
+      // No table: nothing kept by an earlier release.
+    }
+    this.host.storage.kv.delete(REQUEST_CONTEXT_CARRIED_KEY);
+  }
+
   private restoreRequestContext(): void {
     const stored = this.host.session.internal_configNow(
       CHAT_REQUEST_CONTEXT_KEY
@@ -661,9 +675,14 @@ export class ReleasedRows {
 /** The KV key holding which earlier-release request context was carried. */
 const REQUEST_CONTEXT_CARRIED_KEY = "cf_ai_chat:request_context_carried";
 
-/** A short mark of the rows carried: their sizes and a hash of their text. */
+/**
+ * A short mark of the rows carried: their count, their length and two
+ * independent hashes of their text, so two different contexts do not share
+ * a mark by one hash's accident.
+ */
 function rowsDigest(rows: ReadonlyArray<{ key: string; value: string }>) {
-  let hash = 5381;
+  let djb = 5381;
+  let fnv = 0x811c9dc5;
   let length = 0;
   for (const { key, value } of [...rows].sort((a, b) =>
     a.key < b.key ? -1 : 1
@@ -671,9 +690,11 @@ function rowsDigest(rows: ReadonlyArray<{ key: string; value: string }>) {
     for (const text of [key, value]) {
       length += text.length;
       for (let at = 0; at < text.length; at++) {
-        hash = ((hash * 33) ^ text.charCodeAt(at)) | 0;
+        const code = text.charCodeAt(at);
+        djb = ((djb * 33) ^ code) | 0;
+        fnv = Math.imul(fnv ^ code, 0x01000193);
       }
     }
   }
-  return `${rows.length}:${length}:${hash}`;
+  return `${rows.length}:${length}:${djb}:${fnv}`;
 }

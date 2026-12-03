@@ -1048,6 +1048,7 @@ export class AIChatAgent<
     await clearChatTerminal(this.ctx.storage);
     clearRecentChatTerminals(this.ctx.storage.kv);
     this._released.streams.clearAll();
+    this._released.clearRequestContext();
     // `clearMessages()` above emptied `this.messages` through the
     // change feed.
     this._frames.broadcast({ type: MessageType.CF_AGENT_CHAT_CLEAR }, [

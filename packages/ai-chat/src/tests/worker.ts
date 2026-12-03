@@ -4879,11 +4879,15 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
    * rollback (its own statement), with this version's value gone as a clear
    * leaves it.
    */
-  async releaseWritesBodyForTest(body: string): Promise<void> {
+  async releaseWritesBodyForTest(
+    body: string,
+    keepOwnValue = false
+  ): Promise<void> {
     this.ctx.storage.sql.exec(
       "insert or replace into cf_ai_chat_request_context (key, value) values ('lastBody', ?)",
       body
     );
+    if (keepOwnValue) return;
     await this.sessions
       .session()
       .internal_setConfig("transcript:chat:request", null);
