@@ -1884,14 +1884,14 @@ Upgrade `agents`, `@cloudflare/ai-chat` and `@cloudflare/think` together. What c
 
 ### Rolling back
 
-You can roll back to `@cloudflare/ai-chat` 0.12 and forward again, more than once; roll all three packages back together. The previous release starts and serves each time.
+You can roll back to the previous release (`agents` 0.34, `@cloudflare/ai-chat` 0.12, `@cloudflare/think` 0.24; measured on their latest patch versions) and forward again, more than once; roll all three packages back together. The previous release starts and serves each time.
 
 - **Nothing the previous release wrote is lost or run twice.** The agent's state, its messages, its schedules and its MCP servers are there after a rollback and after the roll-forward. A schedule does not run twice. A tool approval the previous release asked for and this release answered is not offered again, and its tool runs once.
 - **What only this release knows waits for it.** A turn that was running at the moment of the rollback is not continued or ended by the previous release, and a returning tab is told there is nothing to resume. After the roll-forward, a reply that was streaming or waiting to retry is answered once; at the root, a turn that was running an agent tool (a sub-agent) ends with an error.
 
 One limit: this release rebuilds the table that holds compactions; the previous release works with it.
 
-An agent that upgraded reads 25 more rows at each start until a later release removes the previous release's tables; its first start after the upgrade carries the old rows over once.
+An agent that upgraded reads 25 more rows at each start than an agent created on this release, until a later release removes the previous release's tables; its first start after the upgrade carries the old rows over once.
 
 ## Related Docs
 
