@@ -834,6 +834,31 @@ export class TestAgentToolReplayAgent extends Agent {
     this.ctx.storage.kv.put("cf_agents:schema_version", 14);
   }
 
+  /**
+   * What a reader of a settled run is handed, output included: the size of
+   * the output in characters, and the keys of the result.
+   */
+  async settledResultForTest(
+    runId: string
+  ): Promise<{ outputChars: number; keys: string[] } | null> {
+    const record = this.tasks.peek(runId);
+    const self = this._agentTool as unknown as {
+      _agentToolTaskResult(record: unknown): unknown;
+      _agentToolResultWithOutput(
+        record: unknown,
+        settled: unknown
+      ): Promise<{ output?: unknown } & Record<string, unknown>>;
+    };
+    if (!record) return null;
+    const settled = self._agentToolTaskResult(record);
+    if (!settled) return null;
+    const result = await self._agentToolResultWithOutput(record, settled);
+    return {
+      outputChars: JSON.stringify(result.output ?? null).length,
+      keys: Object.keys(result).sort()
+    };
+  }
+
   /** The stored length of a released row's output, or null. */
   releasedOutputCharsForTest(runId: string): number | null {
     const row = this.ctx.storage.sql

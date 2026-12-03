@@ -695,6 +695,13 @@ describe("detached agent-tool runs a released version left", () => {
     expect(
       await (await agent()).releasedOutputCharsForTest("released-may-run")
     ).toBeGreaterThan(1_200_000);
+    // A reader of the run gets the whole output, from the release's row:
+    // the child is not asked (this run never had one here), and the marks
+    // the record keeps for itself are not part of the result.
+    const read = await (await agent()).settledResultForTest("released-may-run");
+    expect(read?.outputChars).toBeGreaterThan(1_200_000);
+    expect(read?.keys).not.toContain("released");
+    expect(read?.keys).not.toContain("outputOnChild");
   });
 
   it("in a facet carries the rows and leaves them in the table", async () => {

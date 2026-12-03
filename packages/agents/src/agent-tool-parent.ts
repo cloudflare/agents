@@ -580,6 +580,15 @@ export class AgentToolParent {
     if (settled.status !== "completed" || stored?.outputOnChild !== true) {
       return settled;
     }
+    // A run the release ended during a rollback: its output, too large for
+    // the run's record, is in the release's own row, which stays. Read
+    // there first: the child may be gone.
+    if ((stored as { released?: unknown }).released === true) {
+      const output = this._releasedAgentToolOutput(record.runId);
+      if (output !== undefined) {
+        return { ...settled, output: output as Output };
+      }
+    }
     const fromChild = await this._settleWithinRecoveryTimeout(
       (async () => {
         const adapter = this._asAgentToolChildAdapter<unknown, Output>(
@@ -659,11 +668,13 @@ export class AgentToolParent {
         outputOnChild: _onChild,
         outputInInput: _inInput,
         delivered: _delivered,
+        released: _released,
         ...result
       } = record.result as unknown as RunAgentToolResult<Output> & {
         outputOnChild?: true;
         outputInInput?: true;
         delivered?: true;
+        released?: true;
       };
       return result;
     }
@@ -2214,6 +2225,18 @@ export class AgentToolParent {
       ...names.map((name) => values[name]),
       record.runId
     );
+  }
+
+  /** The output the release stored for a run in its own row, if any. */
+  private _releasedAgentToolOutput(runId: string): unknown {
+    if (!this._releasedAgentToolColumns()?.has("output_json")) return undefined;
+    const row = this.host.ctx.storage.sql
+      .exec(
+        "SELECT output_json FROM cf_agent_tool_runs WHERE run_id = ?",
+        runId
+      )
+      .toArray()[0] as { output_json: string | null } | undefined;
+    return this._parseAgentToolJson(row?.output_json ?? null);
   }
 
   /** A run this version cleared is cleared in the release's table too. */
