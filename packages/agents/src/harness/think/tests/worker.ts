@@ -239,6 +239,12 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   readonly harness = new ThinkHarness({
     tasks: this.tasks,
     system: "You are a test.",
+    // The replies a tab sent back as stored with its request, when a test
+    // names them.
+    repliesSentWith: () => {
+      const ids = this.ctx.storage.kv.get<string[]>("test:replies-sent");
+      return ids ? new Set(ids) : undefined;
+    },
     // A host that sends some stored messages in another role than they
     // are stored in (Think sends an execution's outcome note, stored as a
     // system message, as user context).
@@ -2250,6 +2256,37 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
 
   statusIn(session: string, operationId: string) {
     return this.harness.session(session).inspect(operationId);
+  }
+
+  /**
+   * A turn through the dispatch whose tab sent every stored reply back as
+   * stored; returns how many statements read one message by its id.
+   */
+  async dispatchTurnCountingPointReads(
+    requestId: string,
+    text: string
+  ): Promise<number> {
+    const replies = (await this.harness.session().messages())
+      .filter((message) => message.role === "assistant")
+      .map((message) => message.id);
+    this.ctx.storage.kv.put("test:replies-sent", replies);
+    const sql = this.ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    let reads = 0;
+    sql.exec = ((query: string, ...bindings: SqlStorageValue[]) => {
+      if (/FROM cf_agents_session_messages\b[\s\S]*\bid = \?/.test(query)) {
+        reads++;
+      }
+      return exec(query, ...bindings);
+    }) as typeof sql.exec;
+    try {
+      await this.dispatchTurn(requestId, text);
+      await this.harness.session().wait(requestId);
+    } finally {
+      sql.exec = exec;
+      this.ctx.storage.kv.delete("test:replies-sent");
+    }
+    return reads;
   }
 
   /** An operation's status, by its id. */

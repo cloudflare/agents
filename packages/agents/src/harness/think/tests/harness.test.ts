@@ -4024,6 +4024,18 @@ describe("ThinkHarness: continuing the last reply", () => {
 });
 
 describe("ThinkHarness: a run the shared chat dispatch submitted", () => {
+  it("reads no more messages by id for a turn however many stored replies the tab sent back with it", async () => {
+    const stub = fresh();
+    await stub.prompt("one");
+    const short = await stub.dispatchTurnCountingPointReads("req-short", "two");
+    for (const text of ["three", "four", "five", "six", "seven", "eight"]) {
+      await stub.prompt(text);
+    }
+    // Eight replies are sent back now, where two were.
+    const long = await stub.dispatchTurnCountingPointReads("req-long", "nine");
+    expect(long).toBe(short);
+  });
+
   it("serves two sessions through the dispatch, each framed to its own host", async () => {
     const stub = fresh();
     await stub.dispatchTurnIn("", "req-root", "to the root");
