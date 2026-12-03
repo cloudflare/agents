@@ -155,8 +155,18 @@ export async function runScenarios(
     };
     try {
       await new Promise<void>((res, rej) => {
-        ws.onopen = () => res();
-        ws.onerror = () => rej(new Error("ws error"));
+        const timer = setTimeout(
+          () => rej(new Error("the tab's socket did not open within 60 s")),
+          60_000
+        );
+        ws.onopen = () => {
+          clearTimeout(timer);
+          res();
+        };
+        ws.onerror = () => {
+          clearTimeout(timer);
+          rej(new Error("ws error"));
+        };
       });
       for (const [index, text] of texts.entries()) {
         if (index > 0) await between?.();
