@@ -349,22 +349,31 @@ describe("Sessions carries released overlays forward", () => {
     });
   }, 120_000);
 
-  it("derives the continuation of an overlay an earlier release wrote after a rollback", async () => {
-    const stub = await started();
+  it("continues a release's overlays once, at the upgrade: a later start looks for none", async () => {
+    const stub = env.SessionHarnessObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: SessionHarnessObject) => {
+      instance.seedLegacy(releasedSchema());
       seed(sqlOf(instance), 1, 30);
-      // The released code's insert: seven columns, no `resume_id`.
       instance.seedLegacy([
-        `INSERT INTO cf_agents_session_compactions
-          (session_id, id, seq, summary, from_message_id, to_message_id, created_at)
-          VALUES ('', 'r1', 1, 'summary', 'm4', 'm20', 0)`
+        releasedOverlay("r1", 1, "m4", "m20"),
+        // Its start row is gone: it never applies, and is counted.
+        releasedOverlay("gone", 2, "deleted-row", "m25")
+      ]);
+      await instance.kvPut("cf_agents:sessions_schema_version", 1);
+      expect(
+        (await instance.sessions.session().getHistory()).map((m) => m.id)
+      ).toEqual([...range(1, 3), "compaction_r1", ...range(21, 30)]);
+      expect(instance.eventsOfType("session:overlays:unresolved")).toEqual([
+        { type: "session:overlays:unresolved", payload: { count: 1 } }
       ]);
     });
     await evictDurableObject(stub);
     await runInDurableObject(stub, async (instance: SessionHarnessObject) => {
+      // The same history, and nothing derived or counted again.
       expect(
         (await instance.sessions.session().getHistory()).map((m) => m.id)
       ).toEqual([...range(1, 3), "compaction_r1", ...range(21, 30)]);
+      expect(instance.eventsOfType("session:overlays:unresolved")).toEqual([]);
     });
   });
 
