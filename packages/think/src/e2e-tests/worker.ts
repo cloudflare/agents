@@ -1871,6 +1871,9 @@ export class ThinkSubmissionRecoveryE2EAgent extends Think<Env> {
     applied: boolean
   ): Promise<void> {
     // Written as an older release left it: the restart moves it into a run.
+    // The release's schema version key with it, which it writes at every
+    // start: the restart reads the release's tables only when it finds it.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     this.ctx.storage.sql.exec(LEGACY_SUBMISSIONS_TABLE);
     const now = Date.now();
     const messagesJson = JSON.stringify([
