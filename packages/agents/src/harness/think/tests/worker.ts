@@ -3657,6 +3657,26 @@ export class ThinkCodemodeObject extends DurableObject<Cloudflare.Env> {
   });
   readonly lifecycle = Lifecycle.install(this).use(this.harness);
 
+  /**
+   * Overwrite the first piece of a parked record kept in pieces, as a reset
+   * part way through a later write of it leaves it. Returns how many rows.
+   */
+  spoilParkedPiece(): number {
+    const sql = this.ctx.storage.sql;
+    let spoiled = 0;
+    for (const { name } of sql
+      .exec<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%annotation%'"
+      )
+      .toArray()) {
+      spoiled += sql.exec(
+        `UPDATE ${name} SET value = 'not the text that was there' WHERE kind = ?`,
+        "think:parked-calls#1"
+      ).rowsWritten;
+    }
+    return spoiled;
+  }
+
   async prompt(text: string) {
     const response = await this.harness.session().prompt(text);
     return { ...response, messages: summarize(response.messages) };

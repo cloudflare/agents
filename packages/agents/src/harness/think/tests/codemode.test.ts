@@ -216,6 +216,26 @@ describe("codemode as an extension", () => {
     expect(reply).toContain('Result: [10000001,"ran"]');
   });
 
+  it("reads a parked record whose pieces are of two writes as nothing kept, and still takes the approval", async () => {
+    const stub = fresh();
+    await stub.prompt(
+      "async () => { const a = await tools.big({ size: 5000000 }); return [a.length, await tools.dangerous({})]; }"
+    );
+    const [part] = await stub.lastParts();
+    expect(part).toMatch(/^tool-code approval-requested approval:/);
+    expect(await stub.spoilParkedPiece()).toBe(1);
+
+    // The approval is used: the script runs again from its start.
+    const receipt = await stub.answer({
+      type: "approval",
+      approvalId: part?.split(" ")[2] ?? "",
+      approved: true
+    });
+    expect((await stub.wait(receipt.operationId)).status).not.toBe(
+      "unanswered"
+    );
+  });
+
   it("runs a script a reset cut short again, answering the calls it made from their steps", async () => {
     const name = crypto.randomUUID();
     let stub = fresh(name);

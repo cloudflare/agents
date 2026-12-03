@@ -5468,7 +5468,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     messageId: string
   ): Promise<Record<string, ParkedCall>> {
     const stored = await this.#parkedJson(this.#handle(session), messageId);
-    return stored ? (JSON.parse(stored) as Record<string, ParkedCall>) : {};
+    if (!stored) return {};
+    try {
+      return JSON.parse(stored) as Record<string, ParkedCall>;
+    } catch {
+      // Pieces of two writes (a reset part way through one): nothing was
+      // kept whole, as when a piece is missing.
+      return {};
+    }
   }
 
   /**
