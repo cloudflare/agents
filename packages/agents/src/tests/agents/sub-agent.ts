@@ -3,7 +3,7 @@ import {
   OPEN_FIBER_RUNS_SQL,
   storeAgentAsReleased
 } from "./legacy-fibers";
-import { migrateReleasedFibers } from "../../fiber-runs";
+import { carryReleasedFacetWakes } from "../../fiber-runs";
 import { Agent, callable, getCurrentAgent } from "../../index.ts";
 import type {
   Connection,
@@ -49,6 +49,30 @@ const IDENTITY_KEYS = new Set([
   "cf_agents_facet_name",
   "cf_agents_parent_path"
 ]);
+
+/**
+ * What a sub-agent's start does with the fiber rows the previous release
+ * left, for a test that seeds them on a live sub-agent: the start's own
+ * steps, in its order. The schema step finds the release's key and runs
+ * the migration's transaction, in which a sub-agent's fibers step does
+ * nothing; the fibers' carry then moves the rows (the call the host
+ * schema's step makes in the fiber recovery, where they were always
+ * carried); Tasks' start arms the wakes of the runs that were written, so
+ * the test's own drain recovers them.
+ */
+async function startAsUpgradedSubAgent(agent: Agent): Promise<void> {
+  // SAFETY: the start's own private steps, for a test.
+  const start = agent as unknown as {
+    ctx: DurableObjectState;
+    lifecycle: object;
+    tasks: { onStart(): Promise<void> };
+    _ensureSchema(): void;
+  };
+  storeAgentAsReleased(start.ctx.storage);
+  start._ensureSchema();
+  await carryReleasedFacetWakes(start.ctx.storage, start.lifecycle);
+  await start.tasks.onStart();
+}
 
 export class CounterSubAgent extends Agent {
   /** The facet wipes its own storage, as an app's reset might. */
@@ -932,9 +956,7 @@ export class CounterSubAgent extends Agent {
     `;
     // Carried into an interrupted fiber run, as a restarted facet does; its
     // Task wake then reaches the root.
-    migrateReleasedFibers(this.ctx.storage, false);
-    // Tasks' own start arms the wakes of the runs that step made.
-    await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
+    await startAsUpgradedSubAgent(this);
   }
 
   /**
@@ -942,9 +964,7 @@ export class CounterSubAgent extends Agent {
    * when it finds fibers an earlier isolate left behind.
    */
   async armOwnFiberWake(): Promise<void> {
-    migrateReleasedFibers(this.ctx.storage, false);
-    // Tasks' own start arms the wakes of the runs that step made.
-    await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
+    await startAsUpgradedSubAgent(this);
   }
 
   async insertInterruptedManagedFiber(
@@ -1166,9 +1186,7 @@ export class InnerSubAgent extends Agent {
     `;
     // Carried into an interrupted fiber run, as a restarted facet does; its
     // Task wake then reaches the root.
-    migrateReleasedFibers(this.ctx.storage, false);
-    // Tasks' own start arms the wakes of the runs that step made.
-    await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
+    await startAsUpgradedSubAgent(this);
   }
 
   /**
@@ -1176,9 +1194,7 @@ export class InnerSubAgent extends Agent {
    * when it finds fibers an earlier isolate left behind.
    */
   async armOwnFiberWake(): Promise<void> {
-    migrateReleasedFibers(this.ctx.storage, false);
-    // Tasks' own start arms the wakes of the runs that step made.
-    await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
+    await startAsUpgradedSubAgent(this);
   }
 
   getRecoveredFibers(): Array<{

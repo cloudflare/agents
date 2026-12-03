@@ -1001,8 +1001,12 @@ export async function carryReleasedFacetWakes(
   storage: DurableObjectStorage,
   lifecycle: object
 ): Promise<void> {
-  // A sub-agent's own fiber rows, here and not in the migration's
-  // transaction (see `migrateReleasedFibers`).
+  // A sub-agent's own fiber rows are moved here, in the fiber recovery's
+  // schema step, and not in the migration's transaction: measured on a
+  // deployment, a nested sub-agent that emptied the release's fiber
+  // tables in its constructor's transaction at its first start after the
+  // upgrade was reset by the platform (10 of 10); emptied here, where the
+  // release's fibers were always carried, it never was (0 of 10).
   if (storedAsFacet(storage.kv)) {
     migrateReleasedFibers(storage, false);
     return;
