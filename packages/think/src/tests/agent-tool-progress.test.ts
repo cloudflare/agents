@@ -97,6 +97,39 @@ describe("Think — a tab that watched a child's run and then reconnects", () =>
   });
 });
 
+describe("Think — a tab that reconnects after a child's run was recovered", () => {
+  it("shows the child's text as a replay alone does, whether the tab saw the run live or left before the child's reset", async () => {
+    const parent = await getAgentByName(
+      env.ThinkProgressParent,
+      crypto.randomUUID()
+    );
+    const runId = crypto.randomUUID();
+    const { status, live, replay, resetAt } =
+      await parent.runChildThroughItsResetThenReplayForTest(runId);
+    expect(status).toBe("completed");
+
+    // The child's stored chunks, by body: each has one number, live and in
+    // a replay, so a tab drops a replayed chunk it already has.
+    const numbers = (frames: AgentToolEventMessage[]) =>
+      frames.flatMap((frame) =>
+        frame.event.kind === "chunk" &&
+        (JSON.parse(frame.event.body) as { type: string }).type === "text-delta"
+          ? [frame.sequence]
+          : []
+      );
+    expect(numbers(live)).toEqual(numbers(replay));
+
+    const fresh = runText(reduceClient(replay), runId);
+    expect(fresh).not.toBe("");
+    // A tab that saw the whole run, the child's recovery included.
+    expect(runText(reduceClient([...live, ...replay]), runId)).toBe(fresh);
+    // A tab that left when the child was reset.
+    expect(
+      runText(reduceClient([...live.slice(0, resetAt), ...replay]), runId)
+    ).toBe(fresh);
+  }, 30_000);
+});
+
 describe("Think — an app's broadcast override", () => {
   it("is handed a turn's reply frames, with no tab connected", async () => {
     const agent = await getAgentByName(

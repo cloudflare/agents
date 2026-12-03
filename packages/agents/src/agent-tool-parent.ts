@@ -2502,6 +2502,14 @@ export class AgentToolParent {
     return next;
   }
 
+  /**
+   * What added to a stored chunk's place in the child's stream gives its
+   * event number: `started` is 0 and the store's first chunk is 1.
+   */
+  private _agentToolPlaceBase(stored: AgentToolStoredChunk[]): number {
+    return 1 - (stored[0]?.sequence ?? 0);
+  }
+
   private _isTerminalOnlyAgentToolRun(runId: string): boolean {
     // Detached runs are always delivered in full.
     return (
@@ -2668,7 +2676,15 @@ export class AgentToolParent {
      * stream breaks still knows how far it got: `delivered` is the child's
      * own number of the last stored chunk forwarded.
      */
-    cursor?: { next: number; delivered?: number }
+    cursor?: { next: number; delivered?: number },
+    /**
+     * What added to a chunk's place in the child's stream gives its number,
+     * when the stream does not start the store (a re-attach): as a replay
+     * of the store numbers it. A chunk whose place is behind the numbers
+     * already given (a new stream, whose places start again) takes the
+     * next number instead.
+     */
+    base?: number
   ): Promise<{
     next: number;
     ended: "done" | "idle" | "aborted";
@@ -2725,7 +2741,7 @@ export class AgentToolParent {
     // parent still exhausts on its own no-progress timer).
     let forwardedSinceProgress = false;
     // Where the child's numbering meets this run's, at its first stored chunk.
-    let childBase: number | undefined;
+    let childBase: number | undefined = base;
     const terminalOnly = this._isTerminalOnlyAgentToolRun(runId);
     try {
       const forwardChunk = (chunk: AgentToolStoredChunk) => {
@@ -3128,26 +3144,34 @@ export class AgentToolParent {
    * store, as a replay gives it. They are observed as forwarded chunks
    * are: a stored milestone reaches `onProgress`, and the parent's turn is
    * credited with the progress.
-   * @returns The next event number and the last chunk now delivered.
+   * @returns The next event number, the last chunk now delivered, and what
+   * added to a chunk's place gives its number.
    */
   private async _broadcastMissedAgentToolChunks(
     row: Pick<AgentToolRunStorageRow, "run_id" | "parent_tool_call_id">,
     stored: AgentToolStoredChunk[],
     sequence: number,
     delivered: number
-  ): Promise<{ next: number; delivered: number }> {
+  ): Promise<{ next: number; delivered: number; base: number }> {
     const missed = stored.filter((chunk) => chunk.sequence > delivered);
-    // Never below what this parent already broadcast for the run: a
-    // recovered turn streams into a stream of its own, which can hold
-    // fewer chunks than the first turn sent, and a client keys a chunk
-    // by its sequence, so a reused one is dropped as a repeat.
-    let next = Math.max(sequence, stored.length - missed.length + 1);
-    if (missed.length === 0) return { next, delivered };
+    // A stored chunk's number is the child's own place for it, from the
+    // store's first (`started` is 0): what a replay gives it. Never below
+    // what this parent already broadcast for the run: a recovered turn
+    // can stream into a stream of its own, whose places start again, and
+    // a client keys a chunk by its number, so a reused one is dropped as
+    // a repeat.
+    const base = this._agentToolPlaceBase(stored);
+    const before = stored[stored.length - missed.length - 1];
+    let next = Math.max(
+      sequence,
+      before === undefined ? 1 : before.sequence + base + 1
+    );
+    if (missed.length === 0) return { next, delivered, base };
     next = this._broadcastAgentToolChunks(
       row.parent_tool_call_id ?? undefined,
       row.run_id,
       missed,
-      next
+      Math.max(next, missed[0].sequence + base)
     );
     for (const chunk of missed) {
       this._observeForwardedProgress(row.run_id, chunk.body);
@@ -3157,7 +3181,7 @@ export class AgentToolParent {
     } catch {
       // Best-effort, as for a forwarded chunk.
     }
-    return { next, delivered: missed[missed.length - 1].sequence };
+    return { next, delivered: missed[missed.length - 1].sequence, base };
   }
 
   private async _reattachAgentToolRunToTerminal<Output>(
@@ -3270,8 +3294,11 @@ export class AgentToolParent {
         // reducer appends by arrival order). Forwarding only chunks produced
         // after this point keeps the live stream correct without dupes.
         let afterSequence = delivered;
-        // Tailed chunks continue the stored-position numbering replay uses, so
-        // clients that already saw the stored chunks don't dedupe new ones away.
+        // Tailed chunks continue the numbering a replay uses (a stored
+        // chunk by the child's own place for it), so clients that already
+        // saw the stored chunks don't dedupe new ones away, and a later
+        // replay gives each chunk the number it had here.
+        let base: number | undefined;
         try {
           const existing = await this._readAgentToolChunks(adapter, row.run_id);
           const last = existing[existing.length - 1];
@@ -3287,6 +3314,7 @@ export class AgentToolParent {
           );
           nextSequence = sent.next;
           delivered = sent.delivered;
+          base = sent.base;
         } catch {
           // Fall back to a tail from the last chunk delivered if the chunk
           // probe fails.
@@ -3321,7 +3349,8 @@ export class AgentToolParent {
             nextSequence,
             ceilingController.signal,
             noProgressTimeoutMs,
-            tailed
+            tailed,
+            base
           );
           nextSequence = forwarded.next;
           streamEnded = forwarded.ended;
