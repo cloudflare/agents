@@ -820,6 +820,48 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("does not let a recovering attempt write over an answer that arrives after it stored the rebuilt reply", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const turn = await turnWaitingOnTab(instance, false);
+      // As a recovering attempt is while the app's recovery hook runs: it
+      // has stored the reply it rebuilt, with the call open, holds its own
+      // copy, and will store that copy again when it returns.
+      liveTurnsOf(instance.streams).delete("s1");
+      const session = instance.sessions.session("s1");
+      await session.upsertMessage({
+        id: "a1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-ask",
+            toolCallId: "c1",
+            state: "input-available",
+            input: {}
+          }
+        ]
+      } as never);
+      expect(
+        await answerTool(
+          instance.deps,
+          instance.lane,
+          { kind: "result", toolCallId: "c1", output: { ok: true } },
+          { autoContinue: true }
+        )
+      ).toBe(true);
+      await turn.finish();
+      // Applied to the reply the attempt stored last, and one continuation.
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await session.getMessage("a1"))).toContain(
+          "output-available"
+        )
+      );
+      await vi.waitFor(() => expect(turn.asked()).toBe(2));
+      turn.restore();
+    });
+  });
+
   it("applies a tab's approval of a call of a cut-off reply once the turn has stored the reply", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

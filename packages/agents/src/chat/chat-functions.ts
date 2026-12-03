@@ -679,6 +679,35 @@ async function applyAnswer(
   // goes on the stored reply.
   const running = runningTurnsOf(deps.streams).get(deps.session ?? "");
   if (running?.signal.aborted) await running.ended;
+  // An attempt that is recovering a cut-off turn works on its own copy of
+  // the reply, rebuilt from the chunks the turn stored, and stores it when
+  // it returns: an answer applied to the stored reply meanwhile would be
+  // written over, and one put into the stream would be beside the
+  // attempt's own writer. The answer is applied to the reply that attempt
+  // stores, once it has returned. (A reply streaming now that holds the
+  // call takes the answer itself, below.)
+  if (
+    running &&
+    !running.signal.aborted &&
+    !liveTurnsOf(deps.streams)
+      .get(deps.session ?? "")
+      ?.waitingCalls()
+      .includes(answer.toolCallId) &&
+    (await storedStreamAwaits(
+      deps,
+      running.requestId,
+      answer.toolCallId,
+      answer.kind
+    ))
+  ) {
+    await storeTools();
+    void running.ended.then(() => {
+      answerTool(deps, lane, answer, options).catch((error: unknown) => {
+        console.error("[chat] could not apply a tool answer:", error);
+      });
+    });
+    return true;
+  }
   // A decision on a call of the reply streaming now: the reply is stored
   // when its turn returns, and the decision is applied to it then.
   if (
@@ -864,16 +893,10 @@ async function applyAnswer(
       continue;
     }
     await storeTools();
-    const attempt = runningTurnsOf(deps.streams).get(deps.session ?? "");
-    if (attempt?.requestId === run.runId) {
-      // An attempt of the turn is rebuilding the reply now and writes its
-      // stream: the answer is applied to the reply it stores, once it has
-      // returned.
-      void attempt.ended.then(again);
-    } else if (answer.kind === "result") {
-      // No attempt runs: the answer joins the stored chunks, so the
-      // attempt that recovers the turn rebuilds the reply with it and
-      // goes on from there.
+    if (answer.kind === "result") {
+      // No attempt runs (one that does was waited for above): the answer
+      // joins the stored chunks, so the attempt that recovers the turn
+      // rebuilds the reply with it and goes on from there.
       await answerInStoredStream(
         deps,
         run.runId,
