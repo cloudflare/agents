@@ -235,8 +235,19 @@ describe("agent-tool live/replay sequencing", () => {
         [from + 1, textDelta("A")],
         [from + 2, textDelta("B")]
       ]);
-      // What the run's end sends again has the same numbers, so a client
-      // drops it.
+      // The run's end sends the stored chunks again, and under the same
+      // numbers, so a client drops them.
+      expect(
+        atEnd.flatMap((message) =>
+          message.event.kind === "chunk"
+            ? [[message.sequence, message.event.body]]
+            : []
+        )
+      ).toEqual([
+        [from, textStart],
+        [from + 1, textDelta("A")],
+        [from + 2, textDelta("B")]
+      ]);
       const numbers = new Map<string, Set<number>>();
       for (const message of [...sent, ...atEnd]) {
         if (message.event.kind !== "chunk") continue;
