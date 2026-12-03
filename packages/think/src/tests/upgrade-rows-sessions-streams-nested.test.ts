@@ -113,6 +113,11 @@ describe(
       const ids = history.map((message) => message.id);
       for (const id of compacted) expect(ids).not.toContain(id);
       expect(JSON.stringify(history[0])).toContain(EXTRA_SUMMARY);
+      expect(
+        history.filter((message) =>
+          JSON.stringify(message).includes(EXTRA_SUMMARY)
+        )
+      ).toHaveLength(1);
       expect(history[1]).toEqual(JSON.parse(chunked.content));
       // Every later message of the release's transcript follows, in order.
       const after = (
