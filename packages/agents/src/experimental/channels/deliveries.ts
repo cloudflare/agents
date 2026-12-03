@@ -44,15 +44,19 @@ export type DeliverToSurfacesOptions = {
    */
   sending?(startedBy: string, firstAttempt: Promise<void>): void;
   /**
-   * Told when a delivery is given up: it failed for good, or what reached
-   * the reader is not known, so it is not posted again. The response did
-   * not reach the surface whole; the owner can tell the reader so.
+   * Told when a delivery is given up because the Channel failed to send
+   * it: it failed for good, or what reached the reader is not known, so it
+   * is not posted again. The owner can tell the reader. Not told for an
+   * answer that broke off (what there was of it is posted) nor for an
+   * attempt a reset cut short.
    */
   onGiveUp?(delivery: SurfaceDelivery, error: unknown): void | Promise<void>;
 };
 
 /** Checkpoint key: a provider call of this delivery may have started. */
 const POSTING = "posting";
+/** Checkpoint key: the Channel answered that it failed to send. */
+const SEND_FAILED = "sendFailed";
 
 /**
  * Serve a gateway Channel that sends (email today) inside the agent: every
@@ -119,6 +123,11 @@ export function deliverToSurfaces(
           // The Channel answered: what reached the reader is known.
           attempt.checkpoint.set(POSTING, false);
           if (result.status === "delivered") return;
+          // An answer that broke off was posted as far as it went: that is
+          // not a failure to send.
+          if (result.error.code !== "CHANNEL_STREAM_INTERRUPTED") {
+            attempt.checkpoint.set(SEND_FAILED, true);
+          }
           const failure = `${result.error.code}: ${result.error.message}`;
           if (result.status === "failed" && result.retryable) {
             throw new Error(failure);
@@ -129,11 +138,12 @@ export function deliverToSurfaces(
               : failure
           );
         },
-        onGiveUp: (error, delivery) => {
+        onGiveUp: (error, delivery, checkpoint) => {
           console.error(
             `[channels] response ${delivery.responseId} was not delivered to ${delivery.surface.label}`,
             error
           );
+          if (checkpoint.get(SEND_FAILED) !== true) return;
           return options.onGiveUp?.(delivery, error);
         }
       });
