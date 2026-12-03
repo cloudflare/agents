@@ -2567,38 +2567,6 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   }
 
   /**
-   * Write a queued operation the way a rolled-back earlier version would:
-   * into its own tables, reusing an id the shared store already holds.
-   */
-  seedRollbackRecords(operationId: string): void {
-    // The earlier version kept no schema version for the harness.
-    forgetSchemaVersion(this.lifecycle, this.harness.capabilityId);
-    const sql = this.ctx.storage.sql;
-    createLegacyTables(sql);
-    sql.exec(
-      `INSERT INTO cf_think_harness_sessions (id, parent, client_tools, created_at)
-       VALUES ('', NULL, NULL, 1000)`
-    );
-    sql.exec(
-      `INSERT INTO cf_think_harness_operations
-         (session_id, operation_id, seq, input, status, source, created_at,
-          updated_at)
-       VALUES ('', ?, 1, ?, 'queued', 'server', 1000, 1000)`,
-      operationId,
-      JSON.stringify({
-        kind: "messages",
-        messages: [
-          {
-            id: "user-rollback",
-            role: "user",
-            parts: [{ type: "text", text: "after the rollback" }]
-          }
-        ]
-      })
-    );
-  }
-
-  /**
    * Move the open operations out of Tasks into the shared store, as the
    * released version kept them: progress in `meta`, the tool calls it
    * started in its session's state. The transcript and streams are
