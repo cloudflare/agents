@@ -77,5 +77,10 @@
     "wrangler": "^4.170.0",
     "zod": "^4.6.7"
   },
-  "packageManager": "pnpm@11.19.0"
+  "packageManager": "pnpm@11.19.0",
+  "sherif": {
+    "ignoreDependency": [
+      "@cloudflare/vite-plugin"
+    ]
+  }
 }
