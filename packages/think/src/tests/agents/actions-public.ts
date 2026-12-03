@@ -21,6 +21,10 @@ import {
   type StorageShape
 } from "../../../../agents/src/tests/helpers/release-storage";
 import releasedThinkStorage from "../../../../agents/src/tests/helpers/release-dumps/think.json";
+import {
+  heldRows,
+  withSessionsExtras
+} from "../../../../agents/src/tests/helpers/release-rows";
 import type {
   ActionAuthorizationDecision,
   StreamCallback,
@@ -985,6 +989,34 @@ export class ThinkActionsAgent extends Think {
   /** Whether work is waiting to run: an alarm whose time has come. */
   async workIsWaitingForTest(): Promise<boolean> {
     return alarmIsDue(this.ctx);
+  }
+
+  /**
+   * As `seedReleasedStorageForTest`, with a compaction over the first
+   * exchange and a message stored in continuation chunks added in the
+   * release's own table shapes (the recorded object had neither).
+   */
+  async seedReleasedRowsForTest(): Promise<{
+    compacted: string[];
+    chunked: { id: string; content: string };
+  }> {
+    const { dump, compacted, chunked } = withSessionsExtras(
+      releasedThinkStorage as ReleaseDump
+    );
+    await seedReleaseStorage(this.ctx, dump);
+    await this.ctx.storage.sync();
+    return { compacted, chunked };
+  }
+
+  /** Every row of this object's Sessions and Streams tables. */
+  async heldRowsForTest(): Promise<string> {
+    // As JSON: a row's values are not all of a type a stub returns.
+    return JSON.stringify(heldRows(this.ctx));
+  }
+
+  /** The history a turn would read: each message whole, in order. */
+  async historyForTest(): Promise<string> {
+    return JSON.stringify(await this.session.getHistory());
   }
 
   /**
