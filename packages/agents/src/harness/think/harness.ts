@@ -1627,8 +1627,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const byKey =
       key === undefined ? undefined : this.#tasks.peekByIdempotencyKey(key);
     const operationId = options.operationId ?? crypto.randomUUID();
-    const runId = this.#runIdFor(session, operationId);
-    const byId = this.#tasks.peek(runId);
+    // One lookup: the run that carries the operation, or the name a new
+    // one takes.
+    const { found, named } = this.#lookup(session, operationId);
+    const runId = found?.runId ?? this.#newRunId(session, operationId);
+    // The row under that id, as a read of it gives: also one that is not
+    // this operation's.
+    const byId = found ?? named;
     if (
       (byKey && byKey.runId !== runId) ||
       (key !== undefined &&
@@ -2152,12 +2157,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * its request id, which is the operation's id then.
    */
   #runIdFor(session: ThinkSessionId, operationId: string): string {
-    const found = this.#recordFor(session, operationId);
-    if (found) return found.runId;
-    // A new run. With a host on the shared chat dispatch, the dispatch's
-    // session names its runs by the operation id alone, as the dispatch
-    // names a tab's request: a turn's frames name it by its run, and a tab
-    // knows a turn by the request id the host reports.
+    return (
+      this.#recordFor(session, operationId)?.runId ??
+      this.#newRunId(session, operationId)
+    );
+  }
+
+  /**
+   * The name a new run takes. With a host on the shared chat dispatch, the
+   * dispatch's session names its runs by the operation id alone, as the
+   * dispatch names a tab's request: a turn's frames name it by its run, and
+   * a tab knows a turn by the request id the host reports.
+   */
+  #newRunId(session: ThinkSessionId, operationId: string): string {
     return this.#chatHostDeps !== undefined && session === ROOT_SESSION
       ? operationId
       : runIdOf(session, operationId);
@@ -2168,25 +2180,44 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     session: ThinkSessionId,
     operationId: string
   ): TaskRecord | undefined {
-    const dispatched = (): TaskRecord | undefined => {
-      const record = this.#tasks.peek(operationId);
-      return record &&
-        (DEFINITIONS as readonly string[]).includes(record.definition) &&
-        this.#operationOf(operationId)[0] === session
+    return this.#lookup(session, operationId).found;
+  }
+
+  /**
+   * The run that carries the operation (`found`), and whatever run is
+   * stored under the name a new run of it would take (`named`): the same
+   * row when found under that name, and otherwise a row that is not this
+   * operation's (another session's, another definition's), which a new run
+   * would still collide with.
+   */
+  #lookup(
+    session: ThinkSessionId,
+    operationId: string
+  ): { found?: TaskRecord; named?: TaskRecord } {
+    const matches = (record: TaskRecord | undefined) =>
+      record &&
+      (DEFINITIONS as readonly string[]).includes(record.definition) &&
+      this.#operationOf(operationId)[0] === session
         ? record
         : undefined;
-    };
     // The name its session's runs take is tried first: one read for the
     // run that is there, which is nearly every lookup.
     const byRequest =
       this.#chatHostDeps !== undefined && session === ROOT_SESSION;
     if (byRequest) {
-      const found = dispatched();
-      if (found) return found;
+      const raw = this.#tasks.peek(operationId);
+      const found = matches(raw);
+      if (found) return { found, named: found };
+      const own = this.#tasks.peek(runIdOf(session, operationId));
+      return {
+        ...(own && { found: own }),
+        ...(raw && { named: raw })
+      };
     }
     const own = this.#tasks.peek(runIdOf(session, operationId));
-    if (own || byRequest) return own;
-    return dispatched();
+    if (own) return { found: own, named: own };
+    const found = matches(this.#tasks.peek(operationId));
+    return { ...(found && { found }) };
   }
 
   /**

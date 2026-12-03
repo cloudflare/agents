@@ -436,6 +436,23 @@ async function finalAnswerCalls(
 }
 
 describe("Think durable submissions", () => {
+  it("joins a submission sent again under its id with a key it did not have, also when the id reads as a session and an operation", async () => {
+    const agent = await freshAgent();
+    // An app's own id, in the shape the harness names its own runs by.
+    const submissionId = '["billing","message-42"]';
+    const first = await agent.testSubmitMessages("answer", { submissionId });
+    expect(first.accepted).toBe(true);
+    // The repeat joins it: it is not refused for the key the first lacked.
+    const again = await agent.testSubmitMessages("answer", {
+      submissionId,
+      idempotencyKey: "invoice-42"
+    });
+    expect(again).toMatchObject({
+      submissionId: first.submissionId,
+      accepted: false
+    });
+  });
+
   it("never marks a live turn stale, however long it runs past the stale window (#2498)", async () => {
     const agent = await freshAgent();
     // The window only judges an interrupted turn's recovery evidence; a

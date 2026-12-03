@@ -2224,7 +2224,12 @@ export class Tasks<
    */
   isSettled(runId: string): boolean {
     const row = this.#store.getRun(runId);
-    if (!row || !TERMINAL_STATUSES.has(row.status)) return false;
+    return row !== undefined && this.#rowSettled(row);
+  }
+
+  /** {@link isSettled} for a row already read. */
+  #rowSettled(row: TaskRunRow): boolean {
+    if (!TERMINAL_STATUSES.has(row.status)) return false;
     const onStatus = this.#registeredOptions.get(row.definition)?.onStatus;
     return !onStatus || row.notified === row.status;
   }
@@ -2243,7 +2248,7 @@ export class Tasks<
     await this.lifecycle.ready();
     const row = this.#store.getRun(runId);
     if (!row) return null;
-    if (this.isSettled(runId)) return this.#store.rowToRecord(row);
+    if (this.#rowSettled(row)) return this.#store.rowToRecord(row);
     if (options.signal?.aborted) return null;
     return new Promise((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
