@@ -1532,8 +1532,6 @@ export class Think<
       }),
       repliesSentWith: (operationId) => this.#repliesSent.get(operationId),
       hydrationByteBudget: () => this.hydrationByteBudget,
-      // Read when a cut turn is recovered, after a rollback.
-      releaseRanSince: () => this._releaseRanSince,
       // As in 0.24: a browser's new user message is stored with its
       // channel, which only the server sets.
       questionMetadata: (operationId) =>
@@ -3268,11 +3266,6 @@ export class Think<
           }
         }
         const applied = row.messages_applied_at !== null || stored > 0;
-        // Its questions, when the release stored them, are part of the
-        // conversation the release left, answered or not (one it stopped
-        // before any reply): a turn of this version's own that a rollback
-        // cut before them is not taken up past them.
-        if (applied) this.harness.noteCarriedMessages(own.map((m) => m.id));
         const state =
           row.status === "completed"
             ? "done"
