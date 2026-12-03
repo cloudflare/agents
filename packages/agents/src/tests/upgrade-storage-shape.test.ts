@@ -8,7 +8,7 @@ import releasedParentStorage from "./helpers/release-dumps/hub-fthink.json";
  * The upgrade leaves the storage of an object born on this version: the
  * same tables, columns, indexes and KV keys. This test starts this version
  * over the storage an agents@0.34 Agent left that was the parent of a
- * sub-agent (the release's own DDL and KV keys, from a dump the release
+ * sub-agent (every table, row and KV key of a dump the release
  * wrote) and lists what differs from an object born here.
  *
  * Today the list is not empty: it is the migration's work list. A unit of
