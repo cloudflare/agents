@@ -931,6 +931,35 @@ function taskStatusesFor(
 /** What a `chat()` caller is told when a reset cuts its turn off (as 0.24). */
 const CHAT_CLEARED_ERROR = "The chat was cleared before the turn finished.";
 
+/** The KV key holding which earlier-release request context was carried. */
+const RELEASED_REQUEST_CONTEXT_CARRIED_KEY = "cf_think:request_context_carried";
+
+/**
+ * A short mark of the request context an earlier release kept: the two
+ * values' lengths and two independent hashes of their text.
+ */
+function releasedContextMark(
+  lastClientTools: string | undefined,
+  lastBody: string | undefined
+): string {
+  let djb = 5381;
+  let fnv = 0x811c9dc5;
+  const texts = [lastClientTools ?? "", lastBody ?? ""];
+  for (const text of texts) {
+    for (let at = 0; at < text.length; at++) {
+      const code = text.charCodeAt(at);
+      djb = ((djb * 33) ^ code) | 0;
+      fnv = Math.imul(fnv ^ code, 0x01000193);
+    }
+    // The end of one value: the same text split otherwise marks otherwise.
+    djb = ((djb * 33) ^ 0x1f) | 0;
+    fnv = Math.imul(fnv ^ 0x1f, 0x01000193);
+  }
+  return `${lastClientTools === undefined ? "-" : texts[0].length}:${
+    lastBody === undefined ? "-" : texts[1].length
+  }:${djb}:${fnv}`;
+}
+
 /** What Think says when a turn is asked for with no message to send. */
 const NO_MESSAGES_TO_SEND =
   "No messages to send to the model. This usually means the chat request " +
@@ -2869,14 +2898,22 @@ export class Think<
   /**
    * A Think from an earlier release kept the last request's client tools
    * and body in `think_config` (`lastClientTools`, `lastBody`): carried
-   * once into the session's request context, which turns read, then
-   * deleted. One over the row budget is not kept; the old keys go either
-   * way, so they cannot come back.
+   * once into the session's request context, which turns read. The keys
+   * stay: that release reads them again after a rollback (a continuation
+   * pending there runs with its client tools). What marks them as carried
+   * is kept, so they are not carried twice. A clear leaves them, as it
+   * leaves this version's request context and as 0.24 left its own. One
+   * over the row budget is not kept.
    */
   async #carryReleasedRequestContext(): Promise<void> {
     const lastClientTools = this.#config.get("lastClientTools");
     const lastBody = this.#config.get("lastBody");
     if (lastClientTools === undefined && lastBody === undefined) return;
+    const kv = this.ctx.storage.kv;
+    const carried = releasedContextMark(lastClientTools, lastBody);
+    if (kv.get<string>(RELEASED_REQUEST_CONTEXT_CARRIED_KEY) === carried) {
+      return;
+    }
     try {
       const handle = await this.#rootHandle();
       if ((await handle.internal_config(CHAT_REQUEST_CONTEXT_KEY)) === null) {
@@ -2890,8 +2927,7 @@ export class Think<
         }
       }
     } finally {
-      this.#config.delete("lastClientTools");
-      this.#config.delete("lastBody");
+      kv.put(RELEASED_REQUEST_CONTEXT_CARRIED_KEY, carried);
     }
   }
 
