@@ -1,6 +1,6 @@
 /**
  * Durable replayable execution for Lifecycle Objects. `Tasks` owns the
- * `cf_agents_task_runs_2` and `cf_agents_task_steps_2` tables, the definitions registry, run
+ * `cf_agents_task_runs` and `cf_agents_task_steps` tables, the definitions registry, run
  * acceptance, generation-fenced claiming, and due-run processing.
  *
  * Tasks consumes only the standard capability services: storage, the job
@@ -23,8 +23,13 @@ import type {
 } from "../lifecycle/job-queue";
 import { isDurableObjectMemoryLimitReset, isPlatformFailure } from "../retries";
 import { SqlError } from "../sql-error";
-import { SqlName } from "../sql-name";
-import { RUN_LIST_COLUMNS, TaskStore } from "./store";
+import {
+  RELEASED_TASK_RUNS,
+  RUN_LIST_COLUMNS,
+  TaskStore,
+  taskTables,
+  type ImportedTaskRun
+} from "./store";
 import { hasTable } from "../lifecycle/schema";
 import type { TaskTables } from "./store";
 import { createTaskStepEngine } from "./engine-port";
@@ -324,19 +329,12 @@ export class Tasks<
   readonly #onError: ((error: unknown) => void | Promise<void>) | undefined;
   /** When this isolate's start began: runs accepted before it are older. */
   #isolateStartedAt = 0;
+  /** Whether this is the default instance: the one agents 0.34 had. */
+  readonly #defaultInstance: boolean;
   /** This instance's tables, resolved once. */
   readonly #tables: TaskTables;
   /** This instance's schema version key. */
   readonly #schemaVersionKey: string;
-  /** Whether this instance carries agents 0.34's runs in (the default one). */
-  readonly #carriesReleased: boolean;
-  /** The table earlier versions kept this instance's runs in. */
-  readonly #earlierRuns: string;
-  /** And their steps. */
-  readonly #earlierSteps: string;
-  /** When the earlier tables were last carried from. */
-  readonly #carriedAtKey: string;
-
   /**
    * Create a Tasks capability.
    *
@@ -348,27 +346,8 @@ export class Tasks<
    */
   constructor(options: TasksOptions<Handlers> = {}) {
     super("tasks", options.name);
-    const table = (name: string) => new SqlName(this.store.table(name));
-    // Runs are kept in a table of their own name: agents 0.34 reads and
-    // writes the earlier one in its own shape, and must find it as it left
-    // it after a rollback. Only the default instance has a table 0.34
-    // knows.
-    this.#carriesReleased = options.name === undefined;
-    this.#earlierRuns = this.store.table("task_runs");
-    this.#earlierSteps = this.store.table("task_steps");
-    this.#carriedAtKey = this.store.key("tasks_carried_at");
-    const runs = "task_runs_2";
-    this.#tables = {
-      runs: table(runs),
-      steps: table("task_steps_2"),
-      parts: table("task_parts"),
-      // Tasks' index names predate `store.index()`; kept as they are.
-      runsIndex: {
-        definition: table(`${runs}_definition`),
-        idempotencyKey: table(`${runs}_idempotency_key`),
-        lane: table(`${runs}_lane`)
-      }
-    };
+    this.#tables = taskTables(options.name);
+    this.#defaultInstance = options.name === undefined;
     this.#schemaVersionKey = this.store.key("tasks_schema_version");
     this.#definitions = options.definitions ?? {};
     this.#stepDefaults = {
@@ -608,49 +587,36 @@ export class Tasks<
     // Each step looks at what is there, so a step a reset repeats, or one
     // a newer table makes moot, does nothing.
     const sql = this.lifecycle.storage.sql;
-    // Once a start: the tables are made, then the earlier table's runs
-    // are carried in.
-    let carried = false;
-    const carry = () => {
-      if (carried) return;
-      carried = true;
+    // Once a start: a runs table agents 0.34 left is made this version's
+    // (an Agent has done so already, in its one migration; a host without
+    // one does it here), then the tables are made.
+    let made = false;
+    const make = () => {
+      if (made) return;
+      made = true;
       this.#store.ensureTables();
-      this.#store.carryEarlierRuns({
-        runs: this.#earlierRuns,
-        steps: this.#earlierSteps,
-        released: this.#carriesReleased,
-        carriedAtKey: this.#carriedAtKey
-      });
+      // Emptied, never dropped, from here: this may be a sub-agent, and
+      // only the migration's own frame knows a root.
+      if (this.#defaultInstance) {
+        this.#store.carryReleasedRuns(RELEASED_TASK_RUNS, "empty");
+      }
     };
     this.lifecycle.schema.migrateSync({
       version: CURRENT_FIBER_SCHEMA_VERSION,
       legacyKey: this.#schemaVersionKey,
       steps: {
-        // Every earlier schema kept its runs in the table this one
-        // carries them from, whatever its columns were.
-        3: carry,
+        3: make,
         // 3 → 4: the checkpoint moves into the run row (the runs' own
         // table has the column from the start).
         4: () => {
-          carry();
+          make();
           if (hasTable(sql, this.store.table("task_checkpoint"))) {
             this.#store.moveCheckpointTable();
           }
         },
-        // 4 → 5: the runs are in a table of their own name.
-        5: carry
+        5: make
       }
     });
-    // agents 0.34 writes its version key back when it starts (this version
-    // keeps one record instead), so the key being there says it has run
-    // since: what it wrote is carried in.
-    if (
-      this.#carriesReleased &&
-      this.lifecycle.storage.kv.get(this.#schemaVersionKey) !== undefined
-    ) {
-      this.lifecycle.storage.transactionSync(carry);
-      this.lifecycle.storage.kv.delete(this.#schemaVersionKey);
-    }
     this.#reconcile();
     await this.#syncAllWakes();
     await this.#handOverSoon();
@@ -1114,7 +1080,6 @@ export class Tasks<
       created_at: number;
     }>) {
       this.#store.deleteRun(row.run_id);
-      this.#forgetEarlier(row);
       this.#emit("task:deleted", {
         runId: row.run_id,
         definition: row.definition
@@ -2493,23 +2458,6 @@ export class Tasks<
   }
 
   /**
-   * A run deleted here is deleted from the table agents 0.34 kept it in
-   * too, where the upgrade left its settled rows: a deleted run's input,
-   * result and steps are gone from storage (only a run it settled: this
-   * version holds every open one). Goes when the upgrade stops leaving
-   * that table.
-   */
-  #forgetEarlier(row: { run_id: string; created_at: number }): void {
-    if (this.#carriesReleased) {
-      this.#store.deleteEarlierCopy(
-        { runs: this.#earlierRuns, steps: this.#earlierSteps },
-        row.run_id,
-        row.created_at
-      );
-    }
-  }
-
-  /**
    * @internal Delete one terminal run and what it kept.
    *
    * @returns False when the run is unknown or still open.
@@ -2518,7 +2466,6 @@ export class Tasks<
     const row = this.#store.getRun(runId);
     if (!row || !TERMINAL_STATUSES.has(row.status)) return false;
     this.#store.deleteRun(runId);
-    this.#forgetEarlier(row);
     this.#emit("task:deleted", { runId, definition: row.definition });
     // A report in flight resolves its waiters when it returns.
     if (!this.#reporting.has(runId)) {
@@ -2643,67 +2590,24 @@ export class Tasks<
    *
    * @returns False when a run with this id exists.
    */
-  async importRun(record: {
-    runId: string;
-    definition: string;
-    status: TaskStatus;
-    attempt: number;
-    input?: TaskJson;
-    metadata?: Record<string, TaskJson>;
-    idempotencyKey?: string;
-    lane?: string;
-    error?: string;
-    /** A completed run's result. */
-    result?: TaskJson;
-    retain?: boolean;
-    checkpoint?: Record<string, TaskJson>;
-    createdAt: number;
-    startedAt?: number;
-    settledAt?: number;
-  }): Promise<boolean> {
+  async importRun(record: ImportedTaskRun): Promise<boolean> {
     await this.lifecycle.ready();
-    if (this.#store.getRun(record.runId)) return false;
-    const open = record.status === "pending" || record.status === "running";
-    const lane = record.lane ?? null;
-    const queued =
-      open && lane !== null && this.#store.laneHead(lane) !== undefined;
-    const now = Date.now();
-    const importedInput = this.#store.placeInput(
-      record.runId,
-      serializeTaskValue(
-        record.input,
-        `input of imported run "${record.runId}"`,
-        MAX_PARTED_INPUT_BYTES
-      )
-    );
-    this.#store.sql`
-      INSERT INTO ${this.#tables.runs}
-        (run_id, definition, input, status, metadata, idempotency_key, retain,
-         attempt, generation, next_at, error_name, error_message,
-         cancel_requested, cancel_reason, created_at, started_at, updated_at,
-         settled_at, lane, seq, notified, input_parts, result, checkpoint)
-      VALUES
-        (${record.runId}, ${record.definition},
-         ${importedInput.input},
-         ${record.status},
-         ${serializeTaskValue(record.metadata, `metadata of imported run "${record.runId}"`, MAX_FRAMEWORK_METADATA_BYTES)},
-         ${record.idempotencyKey ?? null}, ${record.retain === false ? 0 : 1},
-         ${record.attempt},
-         ${record.status === "running" ? "imported" : null},
-         ${open && !queued ? now : null},
-         ${record.status === "error" ? "Error" : null},
-         ${record.status === "error" ? (record.error ?? null) : null},
-         0,
-         ${record.status === "aborted" || record.status === "skipped" ? (record.error ?? null) : null},
-         ${record.createdAt}, ${record.startedAt ?? null}, ${now},
-         ${open ? null : (record.settledAt ?? now)}, ${lane},
-         ${lane === null ? null : this.#store.nextLaneSeq(lane)},
-         ${open ? null : record.status}, ${importedInput.parts},
-         ${record.status === "completed" ? serializeTaskValue(record.result, `result of imported run "${record.runId}"`) : null},
-         ${record.checkpoint && Object.keys(record.checkpoint).length > 0 ? JSON.stringify(record.checkpoint) : null})
-    `;
-    if (open && !queued) await this.#syncWake(record.runId);
-    return true;
+    const imported = this.#store.importRun(record, Date.now());
+    if (imported.wake) await this.#syncWake(record.runId);
+    return imported.inserted;
+  }
+
+  /**
+   * @internal {@link importRun} without the wake, for an upgrade's
+   * migration step: it runs before this capability has started, inside
+   * the step's transaction. The run's tables are made if they are not
+   * there; the start that follows arms the wake from the row.
+   *
+   * @returns False when a run with this id exists.
+   */
+  importRunSync(record: ImportedTaskRun): boolean {
+    this.#store.ensureTables();
+    return this.#store.importRun(record, Date.now()).inserted;
   }
 
   /** @internal Whether {@link holdLane} holds `lane` in this isolate. */

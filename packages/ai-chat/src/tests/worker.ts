@@ -216,13 +216,13 @@ function chatResponseDrainIdleForTest(agent: AIChatAgent): boolean {
 function pendingRecoveryRunIds(sql: SqlStorage, callback: string): string[] {
   return sql
     .exec<{ run_id: string }>(
-      `SELECT run_id, created_at FROM cf_agents_task_runs_2
+      `SELECT run_id, created_at FROM cf_agents_tasks
        WHERE definition IN (?, '__cf_internal_chat_turn')
          AND status IN ('pending', 'running')
          AND json_extract(metadata, '$.callback') = ?
        UNION
-       SELECT r.run_id, r.created_at FROM cf_agents_task_runs_2 r
-       JOIN cf_agents_task_steps_2 s
+       SELECT r.run_id, r.created_at FROM cf_agents_tasks r
+       JOIN cf_agents_task_steps s
          ON s.run_id = r.run_id AND s.step_name = 'model-turn'
        WHERE r.status IN ('pending', 'running')
          AND json_extract(s.result, '$.callback') = ?
@@ -301,7 +301,7 @@ async function insertInterruptedTurnForTest(
     snapshot && !legacySnapshot ? JSON.stringify({ snapshot }) : null;
   const now = Date.now();
   agent.sql`
-    INSERT INTO cf_agents_task_runs_2
+    INSERT INTO cf_agents_tasks
       (run_id, definition, input, status, metadata, idempotency_key, retain,
        attempt, next_at, cancel_requested, created_at, updated_at, checkpoint)
     VALUES
@@ -326,7 +326,7 @@ async function recoverInterruptedTurnsForTest(
     metadata: string;
     checkpoint: string | null;
   }>`
-    SELECT run_id, input, metadata, checkpoint FROM cf_agents_task_runs_2
+    SELECT run_id, input, metadata, checkpoint FROM cf_agents_tasks
     WHERE definition = ${AIChatAgent.CHAT_FIBER_NAME} AND status = 'pending'
       AND json_extract(metadata, '$.callback') IS NULL
     ORDER BY created_at
@@ -334,7 +334,7 @@ async function recoverInterruptedTurnsForTest(
   for (const run of runs) {
     // Accepted again under its id, so this invocation runs it; the
     // checkpoint it had goes back on the new row before the claim reads it.
-    agent.sql`DELETE FROM cf_agents_task_runs_2 WHERE run_id = ${run.run_id}`;
+    agent.sql`DELETE FROM cf_agents_tasks WHERE run_id = ${run.run_id}`;
     if (run.checkpoint !== null) {
       // The new row gets the checkpoint as it is inserted, before the
       // attempt's claim reads it (a trigger cannot take parameters).
@@ -348,9 +348,9 @@ async function recoverInterruptedTurnsForTest(
       `;
       agent.sql`
         CREATE TRIGGER IF NOT EXISTS cf_test_restore_checkpoint
-        AFTER INSERT ON cf_agents_task_runs_2
+        AFTER INSERT ON cf_agents_tasks
         BEGIN
-          UPDATE cf_agents_task_runs_2 SET checkpoint = (
+          UPDATE cf_agents_tasks SET checkpoint = (
             SELECT checkpoint FROM cf_test_checkpoints WHERE run_id = NEW.run_id
           )
           WHERE run_id = NEW.run_id
@@ -623,7 +623,7 @@ async function runAgentToolChecksForTest(agent: unknown): Promise<void> {
     if (open.length === 0) break;
     await new Promise((resolve) => setTimeout(resolve, 25));
     self.sql`
-      UPDATE cf_agents_task_runs_2 SET next_at = ${Date.now() - 1}
+      UPDATE cf_agents_tasks SET next_at = ${Date.now() - 1}
       WHERE definition = '__cf_agent_tool' AND status = 'pending'
     `;
   }
@@ -2230,7 +2230,7 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
   /** Make every admission record `ms` older, as a long wait would. */
   ageAdmissionsForTest(ms: number): void {
     this.sql`
-      UPDATE cf_agents_task_runs_2 SET created_at = created_at - ${ms}
+      UPDATE cf_agents_tasks SET created_at = created_at - ${ms}
       WHERE lane = 'chat'
     `;
   }
@@ -2243,7 +2243,7 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
       return this.sql<{ request_id: string; stopped: number | null }>`
         SELECT run_id AS request_id,
                json_extract(metadata, '$.chat.stopped') AS stopped
-        FROM cf_agents_task_runs_2
+        FROM cf_agents_tasks
         WHERE lane = 'chat' AND status = 'pending'
           AND definition = ${CHAT_TURN_DEFINITION}
         ORDER BY seq
@@ -3863,7 +3863,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
         run_id: string;
         generation: string | null;
         next_at: number;
-      }>`SELECT run_id, generation, next_at FROM cf_agents_task_runs_2
+      }>`SELECT run_id, generation, next_at FROM cf_agents_tasks
          WHERE status = 'pending' AND wait_reason = 'retry'
            AND lane IS NOT NULL`[0];
     // The transient was thrown once the fixture's switch is off again; the
@@ -3881,7 +3881,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     const alarm = await this.ctx.storage.getAlarm();
     const due = Date.now() - 1;
     this
-      .sql`UPDATE cf_agents_task_runs_2 SET next_at = ${due} WHERE run_id = ${waiting.run_id}`;
+      .sql`UPDATE cf_agents_tasks SET next_at = ${due} WHERE run_id = ${waiting.run_id}`;
     this
       .sql`UPDATE cf_agents_jobs SET time = ${due} WHERE id = ${`task:${waiting.run_id}`}`;
     await this.lifecycle.alarm();
@@ -4085,7 +4085,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       start: "alarm"
     });
     this.sql`
-      UPDATE cf_agents_task_runs_2
+      UPDATE cf_agents_tasks
       SET status = 'running', generation = 'dead-isolate', attempt = 2,
           next_at = ${Date.now() + 60_000}
       WHERE run_id = ${requestId}
@@ -4110,7 +4110,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       exhausted,
       run:
         this.sql<{ status: string }>`
-          SELECT status FROM cf_agents_task_runs_2 WHERE run_id = ${requestId}
+          SELECT status FROM cf_agents_tasks WHERE run_id = ${requestId}
         `[0]?.status ?? null,
       responses: this._endedResponses
     };
@@ -4241,7 +4241,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     const deadline = Date.now() + 10_000;
     for (;;) {
       const [waiting] = this.sql<{ run_id: string }>`
-        SELECT run_id FROM cf_agents_task_runs_2
+        SELECT run_id FROM cf_agents_tasks
         WHERE lane = 'chat' AND status IN ('pending', 'running')
           AND next_at > ${Date.now() + (options.waitsAtLeastMs ?? 5_000)}
       `;
@@ -4266,13 +4266,13 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   async endRetryWaitsForTest(): Promise<number> {
     const past = Date.now() - 1_000;
     const waiting = this.sql<{ run_id: string }>`
-      SELECT run_id FROM cf_agents_task_runs_2
+      SELECT run_id FROM cf_agents_tasks
       WHERE lane = 'chat' AND status IN ('pending', 'running')
         AND next_at > ${Date.now() + 1_000}
     `;
     for (const { run_id } of waiting) {
       this.sql`
-        UPDATE cf_agents_task_runs_2 SET next_at = ${past}
+        UPDATE cf_agents_tasks SET next_at = ${past}
         WHERE run_id = ${run_id}
       `;
       this.sql`
@@ -4288,7 +4288,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   openChatLaneRunsForTest(): number {
     return (
       this.sql<{ count: number }>`
-        SELECT COUNT(*) AS count FROM cf_agents_task_runs_2
+        SELECT COUNT(*) AS count FROM cf_agents_tasks
         WHERE lane = 'chat' AND status IN ('pending', 'running')
       `[0]?.count ?? 0
     );
@@ -4297,7 +4297,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   openChatTurnRunsForTest(): number {
     return (
       this.sql<{ count: number }>`
-        SELECT COUNT(*) AS count FROM cf_agents_task_runs_2
+        SELECT COUNT(*) AS count FROM cf_agents_tasks
         WHERE definition = '__cf_internal_chat_turn'
           AND json_extract(metadata, '$.callback') IS NULL
           AND status IN ('pending', 'running')
@@ -4320,17 +4320,17 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   async endRecoveryBackoffsForTest(): Promise<number> {
     const past = Date.now() - 1_000;
     const waiting = this.sql<{ run_id: string }>`
-      SELECT run_id FROM cf_agents_task_runs_2
+      SELECT run_id FROM cf_agents_tasks
       WHERE definition = '__cf_internal_chat_turn'
         AND status = 'pending' AND wait_reason = 'sleep'
     `;
     for (const { run_id } of waiting) {
       this.sql`
-        UPDATE cf_agents_task_steps_2 SET next_at = ${past}
+        UPDATE cf_agents_task_steps SET next_at = ${past}
         WHERE run_id = ${run_id} AND kind = 'sleep' AND state = 'waiting'
       `;
       this.sql`
-        UPDATE cf_agents_task_runs_2 SET next_at = ${past}
+        UPDATE cf_agents_tasks SET next_at = ${past}
         WHERE run_id = ${run_id}
       `;
       this.sql`
@@ -4374,7 +4374,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   openReleasedRecoveryRunsForTest(): number {
     return (
       this.sql<{ count: number }>`
-        SELECT COUNT(*) AS count FROM cf_agents_task_runs_2
+        SELECT COUNT(*) AS count FROM cf_agents_tasks
         WHERE definition = ${CHAT_RECOVERY_TASK_NAME}
           AND status IN ('pending', 'running')
       `[0]?.count ?? 0
@@ -4787,7 +4787,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     if (!runId) return false;
     const past = Date.now() - 1_000;
     this.sql`
-      UPDATE cf_agents_task_runs_2
+      UPDATE cf_agents_tasks
       SET next_at = ${past},
           input = CASE
             WHEN json_type(input, '$.attempt') = 'object'
@@ -4797,7 +4797,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       WHERE run_id = ${runId}
     `;
     this.sql`
-      UPDATE cf_agents_task_steps_2 SET next_at = ${past}
+      UPDATE cf_agents_task_steps SET next_at = ${past}
       WHERE run_id = ${runId} AND kind = 'sleep'
     `;
     this.sql`
@@ -5076,7 +5076,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
 
   getRunFiberCountForTest(): number {
     const rows = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_task_runs_2
+      SELECT COUNT(*) AS count FROM cf_agents_tasks
       WHERE definition IN ('__cf_fiber', '__cf_managed_fiber')
         AND status IN ('pending', 'running')
     `;
@@ -5171,7 +5171,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       : null;
     const now = Date.now();
     this.sql`
-      INSERT INTO cf_agents_task_runs_2
+      INSERT INTO cf_agents_tasks
         (run_id, definition, input, status, metadata, idempotency_key, retain,
          attempt, next_at, cancel_requested, created_at, updated_at, lane, seq,
          checkpoint)
@@ -5249,7 +5249,7 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   getActiveFibers(): Array<{ id: string; name: string }> {
     return (
       this.sql<{ id: string; name: string }>`
-        SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_task_runs_2
+        SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_tasks
       WHERE definition = '__cf_fiber' AND status IN ('pending', 'running')
       ` || []
     );
@@ -5304,7 +5304,7 @@ export class NonChatRecoveryTestAgent extends AIChatAgent<Env> {
   getActiveFibers(): Array<{ id: string; name: string }> {
     return (
       this.sql<{ id: string; name: string }>`
-        SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_task_runs_2
+        SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_tasks
       WHERE definition = '__cf_fiber' AND status IN ('pending', 'running')
       ` || []
     );
@@ -5416,7 +5416,7 @@ export class RecoveryThrowingAgent extends AIChatAgent<Env> {
       onErrorSeen: [...this._onErrorSeen],
       liveRecoveryTurns: open.length,
       checkpointEntries: this.sql<{ n: number }>`
-        SELECT COUNT(*) AS n FROM cf_agents_task_runs_2 WHERE checkpoint IS NOT NULL
+        SELECT COUNT(*) AS n FROM cf_agents_tasks WHERE checkpoint IS NOT NULL
       `[0].n,
       fibers: this.getActiveFibers().length,
       abortControllers: open.filter((run) => run.status === "running").length,
@@ -5435,7 +5435,7 @@ export class RecoveryThrowingAgent extends AIChatAgent<Env> {
   getActiveFibers(): Array<{ id: string; name: string }> {
     return (
       this.sql<{ id: string; name: string }>`
-        SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_task_runs_2
+        SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_tasks
       WHERE definition = '__cf_fiber' AND status IN ('pending', 'running')
       ` || []
     );
@@ -5521,14 +5521,14 @@ export class AsyncStartAdmissionAgent extends SlowStreamAgent {
     };
     const now = Date.now();
     this.sql`
-      INSERT INTO cf_agents_task_runs_2
+      INSERT INTO cf_agents_tasks
         (run_id, definition, input, status, metadata, idempotency_key, retain,
          attempt, next_at, cancel_requested, created_at, updated_at, lane, seq)
       VALUES
         (${requestId}, ${CHAT_TURN_DEFINITION},
          ${JSON.stringify(input)}, 'pending', NULL,
          NULL, 0, 0, ${now}, 0, ${now}, ${now}, 'chat',
-         (SELECT coalesce(MAX(seq), 0) + 1 FROM cf_agents_task_runs_2
+         (SELECT coalesce(MAX(seq), 0) + 1 FROM cf_agents_tasks
           WHERE lane = 'chat'))
     `;
   }
@@ -5542,7 +5542,7 @@ export class RecoverySlowStreamAgent extends SlowStreamAgent {
   getActiveFibers(): Array<{ id: string; name: string }> {
     return (
       this.sql<{ id: string; name: string }>`
-        SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_task_runs_2
+        SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_tasks
       WHERE definition = '__cf_fiber' AND status IN ('pending', 'running')
       ` || []
     );
@@ -5881,10 +5881,10 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
     // the still-not-due sleep step, which just re-suspends for another
     // hour unchanged.
     this.sql`
-      UPDATE cf_agents_task_runs_2 SET next_at = ${now} WHERE run_id = ${runId}
+      UPDATE cf_agents_tasks SET next_at = ${now} WHERE run_id = ${runId}
     `;
     this.sql`
-      UPDATE cf_agents_task_steps_2 SET next_at = ${now}
+      UPDATE cf_agents_task_steps SET next_at = ${now}
       WHERE run_id = ${runId} AND step_name = 'armed'
     `;
   }
@@ -5900,7 +5900,7 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
       generation: string | null;
       next_at: number | null;
     }>`
-      SELECT status, generation, next_at FROM cf_agents_task_runs_2
+      SELECT status, generation, next_at FROM cf_agents_tasks
       WHERE run_id = ${runId}
     `;
     return rows[0] ?? null;
@@ -5940,7 +5940,7 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
   }> {
     const open = () =>
       this.sql<{ count: number }>`
-        SELECT COUNT(*) AS count FROM cf_agents_task_runs_2
+        SELECT COUNT(*) AS count FROM cf_agents_tasks
         WHERE lane = 'chat' AND status IN ('pending', 'running')
       `[0]?.count ?? 0;
     const deadline = Date.now() + 10_000;
@@ -5957,7 +5957,7 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
         .join(""),
       releasedRuns:
         this.sql<{ count: number }>`
-          SELECT COUNT(*) AS count FROM cf_agents_task_runs_2
+          SELECT COUNT(*) AS count FROM cf_agents_tasks
           WHERE definition IN ('__cf_internal_chat_turn', '__cf_internal_chat_recovery')
             AND status IN ('pending', 'running')
         `[0]?.count ?? 0
@@ -6105,12 +6105,12 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
 
   private _turnStoreCountsForTest(): { taskRuns: number; fibers: number } {
     const taskRuns = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_task_runs_2
+      SELECT COUNT(*) AS count FROM cf_agents_tasks
       WHERE definition = ${CHAT_TURN_DEFINITION}
         AND status IN ('pending', 'running')
     `;
     const fibers = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_task_runs_2
+      SELECT COUNT(*) AS count FROM cf_agents_tasks
       WHERE definition IN ('__cf_fiber', '__cf_managed_fiber')
         AND status IN ('pending', 'running')
     `;
@@ -6150,7 +6150,7 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
    */
   markRunInterruptedForTest(runId: string, deadline: number): void {
     this.sql`
-      UPDATE cf_agents_task_runs_2
+      UPDATE cf_agents_tasks
       SET status = 'running', generation = 'dead-isolate', attempt = 1,
           next_at = ${deadline}
       WHERE run_id = ${runId}
@@ -6160,7 +6160,7 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
   getTaskRunStateForTest(runId: string): string | null {
     return (
       this.sql<{ status: string }>`
-        SELECT status FROM cf_agents_task_runs_2 WHERE run_id = ${runId}
+        SELECT status FROM cf_agents_tasks WHERE run_id = ${runId}
       `[0]?.status ?? null
     );
   }

@@ -26,7 +26,7 @@ type RunRow = {
 function runs(storage: DurableObjectStorage): RunRow[] {
   return storage.sql
     .exec<RunRow>(
-      "SELECT run_id, status, wait_reason, next_at, attempt FROM cf_agents_task_runs_2"
+      "SELECT run_id, status, wait_reason, next_at, attempt FROM cf_agents_tasks"
     )
     .toArray();
 }
@@ -85,7 +85,7 @@ describe("deliveries", () => {
             seen.push(
               state.storage.sql
                 .exec<{ checkpoint: string | null }>(
-                  "SELECT checkpoint FROM cf_agents_task_runs_2 WHERE run_id = 'k'"
+                  "SELECT checkpoint FROM cf_agents_tasks WHERE run_id = 'k'"
                 )
                 .one().checkpoint
             );
@@ -351,7 +351,7 @@ describe("deliveries", () => {
         await sendDelivery(tasksOf(instance), "held", "h", null);
         // Held for 13 h before recovery released it.
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs_2 SET created_at = ? WHERE run_id = 'h'",
+          "UPDATE cf_agents_tasks SET created_at = ? WHERE run_id = 'h'",
           Date.now() - 13 * 60 * 60 * 1000
         );
         expect(await releaseDelivery(tasksOf(instance), "h", { go: 1 })).toBe(

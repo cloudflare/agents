@@ -395,7 +395,7 @@ async function insertInterruptedTurnForTest(
     Object.keys(entries).length > 0 ? JSON.stringify(entries) : null;
   const now = Date.now();
   agent.sql`
-    INSERT INTO cf_agents_task_runs_2
+    INSERT INTO cf_agents_tasks
       (run_id, definition, input, status, metadata, idempotency_key, retain,
        attempt, next_at, cancel_requested, created_at, updated_at, checkpoint)
     VALUES
@@ -418,7 +418,7 @@ async function recoverInterruptedTurnsForTest(agent: Think): Promise<void> {
     metadata: string;
     checkpoint: string | null;
   }>`
-    SELECT run_id, input, metadata, checkpoint FROM cf_agents_task_runs_2
+    SELECT run_id, input, metadata, checkpoint FROM cf_agents_tasks
     WHERE definition = ${Think.CHAT_FIBER_NAME} AND status = 'pending'
       AND json_extract(metadata, '$.callback') IS NULL
     ORDER BY created_at
@@ -426,7 +426,7 @@ async function recoverInterruptedTurnsForTest(agent: Think): Promise<void> {
   for (const run of runs) {
     // Accepted again under its id, so this invocation runs it; the
     // checkpoint it had goes back on the new row before the claim reads it.
-    agent.sql`DELETE FROM cf_agents_task_runs_2 WHERE run_id = ${run.run_id}`;
+    agent.sql`DELETE FROM cf_agents_tasks WHERE run_id = ${run.run_id}`;
     if (run.checkpoint !== null) {
       // The new row gets the checkpoint as it is inserted, before the
       // attempt's claim reads it (a trigger cannot take parameters).
@@ -440,9 +440,9 @@ async function recoverInterruptedTurnsForTest(agent: Think): Promise<void> {
       `;
       agent.sql`
         CREATE TRIGGER IF NOT EXISTS cf_test_restore_checkpoint
-        AFTER INSERT ON cf_agents_task_runs_2
+        AFTER INSERT ON cf_agents_tasks
         BEGIN
-          UPDATE cf_agents_task_runs_2 SET checkpoint = (
+          UPDATE cf_agents_tasks SET checkpoint = (
             SELECT checkpoint FROM cf_test_checkpoints WHERE run_id = NEW.run_id
           )
           WHERE run_id = NEW.run_id
@@ -487,11 +487,11 @@ function waitingRunAttemptsForTest(
            json_extract(p.result, '$.callback') AS callback,
            json_extract(p.result, '$.delaySeconds') AS delay,
            p.updated_at AS at
-    FROM cf_agents_task_runs_2 r
-    JOIN cf_agents_task_steps_2 b
+    FROM cf_agents_tasks r
+    JOIN cf_agents_task_steps b
       ON b.run_id = r.run_id AND b.kind = 'sleep' AND b.state = 'waiting'
          AND b.step_name LIKE 'backoff%'
-    JOIN cf_agents_task_steps_2 p
+    JOIN cf_agents_task_steps p
       ON p.run_id = r.run_id AND p.step_name = CASE
         WHEN b.step_name = 'backoff' THEN 'model-turn'
         WHEN b.step_name = 'backoff-2' THEN 'continuation'
@@ -507,7 +507,7 @@ function pendingRecoveryRunIds(agent: Think, callback: string): string[] {
   // A run started only for the attempt, or a recovery Task run an earlier
   // version enqueued.
   const tasks = agent.sql<{ run_id: string }>`
-    SELECT run_id FROM cf_agents_task_runs_2
+    SELECT run_id FROM cf_agents_tasks
     WHERE definition IN (${CHAT_RECOVERY_TASK_NAME}, ${Think.CHAT_FIBER_NAME})
       AND status IN ('pending', 'running')
       AND json_extract(metadata, '$.callback') = ${callback}
@@ -568,7 +568,7 @@ function latestRecoveryAttemptForTest(
     SELECT coalesce(json_extract(input, '$.attempt.delaySeconds'),
                     json_extract(input, '$.delaySeconds')) AS delay,
            idempotency_key AS key, created_at AS at
-    FROM cf_agents_task_runs_2
+    FROM cf_agents_tasks
     WHERE definition IN (${CHAT_RECOVERY_TASK_NAME}, ${Think.CHAT_FIBER_NAME})
       AND json_extract(metadata, '$.callback') IS NOT NULL
       AND (${pendingOnly ? 1 : 0} = 0 OR status = 'pending')
@@ -581,7 +581,7 @@ function latestRecoveryAttemptForTest(
       : agent.sql<{ delay: number; at: number }>`
           SELECT json_extract(result, '$.delaySeconds') AS delay,
                  updated_at AS at
-          FROM cf_agents_task_steps_2
+          FROM cf_agents_task_steps
           WHERE (step_name = 'model-turn' OR step_name LIKE 'continuation%')
             AND json_extract(result, '$.callback') IS NOT NULL
         `
@@ -623,7 +623,7 @@ function holdRecoveryWakesForTest(agent: Think): void {
   const later = "(CAST(strftime('%s','now') AS INTEGER) + 86400) * 1000";
   const held = `((NEW.capability = 'scheduler' AND NEW.fn IN ('_chatRecoveryContinue', '_chatRecoveryRetry'))
       OR (NEW.id LIKE 'task:%' AND EXISTS (
-        SELECT 1 FROM cf_agents_task_runs_2
+        SELECT 1 FROM cf_agents_tasks
         WHERE run_id = substr(NEW.id, 6)
           AND (definition IN ('${Think.CHAT_FIBER_NAME}', '${CHAT_RECOVERY_TASK_NAME}')
             OR json_extract(metadata, '$.callback') IN ('_chatRecoveryContinue', '_chatRecoveryRetry'))
@@ -667,14 +667,14 @@ async function runQueuedRecoveryTaskForTest(
   // turn's step has ended: wait for that, so the wake below is its own.
   for (let i = 0; i < 200; i++) {
     const [run] = agent.sql<{ status: string }>`
-      SELECT status FROM cf_agents_task_runs_2 WHERE run_id = ${runId}
+      SELECT status FROM cf_agents_tasks WHERE run_id = ${runId}
     `;
     if (run?.status !== "running") break;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   const past = Date.now() - 1_000;
   agent.sql`
-    UPDATE cf_agents_task_runs_2
+    UPDATE cf_agents_tasks
     SET next_at = ${past},
         input = CASE
           WHEN json_type(input, '$.attempt') = 'object'
@@ -684,7 +684,7 @@ async function runQueuedRecoveryTaskForTest(
     WHERE run_id = ${runId}
   `;
   agent.sql`
-    UPDATE cf_agents_task_steps_2 SET next_at = ${past}
+    UPDATE cf_agents_task_steps SET next_at = ${past}
     WHERE run_id = ${runId} AND kind = 'sleep'
   `;
   agent.sql`
@@ -728,8 +728,8 @@ async function waitForThinkIdleForTest(agent: Think): Promise<void> {
 async function waitForRunStepsForTest(agent: Think): Promise<void> {
   for (let i = 0; i < 300; i++) {
     const [row] = agent.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_task_steps_2 s
-      JOIN cf_agents_task_runs_2 r ON r.run_id = s.run_id
+      SELECT COUNT(*) AS count FROM cf_agents_task_steps s
+      JOIN cf_agents_tasks r ON r.run_id = s.run_id
       WHERE r.status = 'running' AND s.state = 'running'
     `;
     if ((row?.count ?? 0) === 0) return;
@@ -2159,7 +2159,7 @@ async function runAgentToolChecksForTest(agent: unknown): Promise<void> {
     if (open.length === 0) break;
     await new Promise((resolve) => setTimeout(resolve, 25));
     self.sql`
-      UPDATE cf_agents_task_runs_2 SET next_at = ${Date.now() - 1}
+      UPDATE cf_agents_tasks SET next_at = ${Date.now() - 1}
       WHERE definition = '__cf_agent_tool' AND status = 'pending'
     `;
   }
@@ -4200,7 +4200,7 @@ export class ThinkTestAgent extends Think {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
     this.sql`
-      UPDATE cf_agents_task_runs_2 SET next_at = ${Date.now() - 1}
+      UPDATE cf_agents_tasks SET next_at = ${Date.now() - 1}
       WHERE run_id = ${runId}
     `;
     this.sql`UPDATE cf_agents_jobs SET time = ${Date.now() - 1000}`;
@@ -6392,7 +6392,7 @@ export class ThinkTestAgent extends Think {
       const [scheduled] = await this._recoveryIncidentsForTest();
       const backingOffAtStop =
         this.sql<{ count: number }>`
-          SELECT COUNT(*) AS count FROM cf_agents_task_runs_2
+          SELECT COUNT(*) AS count FROM cf_agents_tasks
           WHERE definition = '__cf_internal_chat_turn'
             AND status = 'pending' AND wait_reason = 'sleep'
         `[0]?.count ?? 0;
@@ -6421,7 +6421,7 @@ export class ThinkTestAgent extends Think {
   openChatTurnRunsForTest(): number {
     return (
       this.sql<{ count: number }>`
-        SELECT COUNT(*) AS count FROM cf_agents_task_runs_2
+        SELECT COUNT(*) AS count FROM cf_agents_tasks
         WHERE definition = '__cf_internal_chat_turn'
           AND json_extract(metadata, '$.callback') IS NULL
           AND status IN ('pending', 'running')
@@ -11608,7 +11608,7 @@ export class ThinkToolsTestAgent extends Think {
     createdAt: number
   ): Promise<void> {
     this.sql`
-      UPDATE cf_agents_task_runs_2 SET created_at = ${createdAt}
+      UPDATE cf_agents_tasks SET created_at = ${createdAt}
       WHERE run_id = ${decisionRunId(executionId)}
         AND definition = ${DECISION_TASK}
     `;
@@ -11710,7 +11710,7 @@ export class ThinkToolsTestAgent extends Think {
   ): Promise<void> {
     const now = Date.now();
     this.sql`
-      UPDATE cf_agents_task_runs_2
+      UPDATE cf_agents_tasks
       SET status = 'completed', result = ${JSON.stringify({ approved: true })},
           wait_reason = NULL, next_at = NULL, settled_at = ${now},
           updated_at = ${now},
@@ -11729,7 +11729,7 @@ export class ThinkToolsTestAgent extends Think {
   /** Age every effect run in doubt past any lease. */
   async ageEffectClaimsForTest(): Promise<void> {
     this.sql`
-      UPDATE cf_agents_task_runs_2 SET created_at = ${Date.now() - 3_600_000}
+      UPDATE cf_agents_tasks SET created_at = ${Date.now() - 3_600_000}
       WHERE definition = ${EFFECT_TASK} AND status IN ('pending', 'running')
     `;
   }
@@ -12160,7 +12160,7 @@ export class ThinkToolsTestAgent extends Think {
 
   async getActiveFibers(): Promise<Array<{ id: string; name: string }>> {
     return this.sql<{ id: string; name: string }>`
-      SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_task_runs_2
+      SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_tasks
       WHERE definition = '__cf_fiber' AND status IN ('pending', 'running')
     `;
   }
@@ -12682,7 +12682,7 @@ export class ThinkProgrammaticTestAgent extends Think {
     const running = runningSubmissionForRequest(this, result.requestId);
     const row = running
       ? this.sql<Record<string, string | number | null>>`
-          SELECT * FROM cf_agents_task_runs_2 WHERE run_id = ${running.runId}
+          SELECT * FROM cf_agents_tasks WHERE run_id = ${running.runId}
         `[0]
       : undefined;
     if (row) this._submissionSettlementRows.set(result.requestId, row);
@@ -12697,7 +12697,7 @@ export class ThinkProgrammaticTestAgent extends Think {
     const columns = Object.keys(row);
     // Column names and values come only from SELECT * on our own SQLite table.
     this.ctx.storage.sql.exec(
-      `INSERT OR REPLACE INTO cf_agents_task_runs_2 (${columns.join(", ")})
+      `INSERT OR REPLACE INTO cf_agents_tasks (${columns.join(", ")})
        VALUES (${columns.map(() => "?").join(", ")})`,
       ...Object.values(row)
     );
@@ -13410,14 +13410,14 @@ export class ThinkProgrammaticTestAgent extends Think {
     const runId = candidates.find(
       (id) =>
         this.ctx.storage.sql
-          .exec("SELECT 1 FROM cf_agents_task_runs_2 WHERE run_id = ?", id)
+          .exec("SELECT 1 FROM cf_agents_tasks WHERE run_id = ?", id)
           .toArray().length > 0
     );
     if (!runId) {
       throw new Error(`no run for submission ${submissionId}`);
     }
     this.ctx.storage.sql.exec(
-      "UPDATE cf_agents_task_runs_2 SET notified = NULL WHERE run_id = ?",
+      "UPDATE cf_agents_tasks SET notified = NULL WHERE run_id = ?",
       runId
     );
     await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
@@ -14030,7 +14030,7 @@ export class ThinkProgrammaticTestAgent extends Think {
     status: ThinkSubmissionStatus
   ): Promise<void> {
     this.sql`
-      UPDATE cf_agents_task_runs_2
+      UPDATE cf_agents_tasks
       SET status = ${status}, settled_at = ${Date.now()}, generation = NULL,
           next_at = NULL
       WHERE run_id = ${submissionId}
@@ -14187,7 +14187,7 @@ export class ThinkProgrammaticTestAgent extends Think {
     progress: SubmissionProgressForTest
   ): Promise<void> {
     this.ctx.storage.sql.exec(
-      `UPDATE cf_agents_task_runs_2
+      `UPDATE cf_agents_tasks
        SET status = 'pending', wait_reason = 'park', next_at = NULL,
            generation = NULL
        WHERE run_id = ?`,
@@ -14454,7 +14454,7 @@ export class ThinkProgrammaticTestAgent extends Think {
     requestId: string
   ): Promise<void> {
     this.sql`
-      UPDATE cf_agents_task_runs_2
+      UPDATE cf_agents_tasks
       SET status = 'completed', next_at = NULL
       WHERE definition IN (${CHAT_RECOVERY_TASK_NAME}, ${Think.CHAT_FIBER_NAME})
         AND json_extract(metadata, '$.recoveredRequestId') = ${requestId}
@@ -14647,7 +14647,7 @@ export class ThinkProgrammaticTestAgent extends Think {
     }>
   > {
     const runs = this.sql<{ run_id: string; input: string }>`
-      SELECT run_id, input FROM cf_agents_task_runs_2
+      SELECT run_id, input FROM cf_agents_tasks
       WHERE definition = '__cf_delivery:think-workflow-notification'
         AND status IN ('pending', 'running')
       ORDER BY created_at ASC
@@ -14692,7 +14692,7 @@ export class ThinkProgrammaticTestAgent extends Think {
     // fiber run left by a dead isolate.
     const now = Date.now();
     this.sql`
-      INSERT INTO cf_agents_task_runs_2
+      INSERT INTO cf_agents_tasks
         (run_id, definition, input, status, retain, attempt, generation,
          next_at, cancel_requested, created_at, updated_at)
       VALUES (
@@ -15855,7 +15855,7 @@ export class ThinkRecoveryTestAgent extends Think {
 
   async getActiveFibers(): Promise<Array<{ id: string; name: string }>> {
     return this.sql<{ id: string; name: string }>`
-      SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_task_runs_2
+      SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_tasks
       WHERE definition = '__cf_fiber' AND status IN ('pending', 'running')
     `;
   }
@@ -15863,7 +15863,7 @@ export class ThinkRecoveryTestAgent extends Think {
   /** Chat-turn Task runs that have not finished: live or interrupted turns. */
   async getUnfinishedChatTurnCountForTest(): Promise<number> {
     const rows = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_task_runs_2
+      SELECT COUNT(*) AS count FROM cf_agents_tasks
       WHERE definition = ${Think.CHAT_FIBER_NAME}
         AND json_extract(metadata, '$.callback') IS NULL
         AND status IN ('pending', 'running')
@@ -16825,7 +16825,7 @@ export class ThinkRecoveryTestAgent extends Think {
     // A chat turn an older release ran as a fiber, carried forward as a
     // fiber run (settled when `completed`).
     this.sql`
-      INSERT INTO cf_agents_task_runs_2
+      INSERT INTO cf_agents_tasks
         (run_id, definition, input, status, retain, attempt, generation,
          next_at, cancel_requested, created_at, updated_at, settled_at,
          notified)
@@ -16945,7 +16945,7 @@ export class ThinkRecoveryTestAgent extends Think {
         accepted = true;
         durableAtAcceptance =
           this.sql<{ run_id: string }>`
-              SELECT run_id FROM cf_agents_task_runs_2
+              SELECT run_id FROM cf_agents_tasks
               WHERE definition = ${ThinkRecoveryTestAgent.CHAT_FIBER_NAME}
                 AND status = 'running'
                 AND metadata = ${JSON.stringify({ requestId })}
@@ -17161,11 +17161,11 @@ export class ThinkRecoveryTestAgent extends Think {
     const runId = pendingRecoveryRunIds(this, callback)[0];
     const taskRows = this.sql<{ payload: string }>`
       SELECT COALESCE(
-        (SELECT json_extract(result, '$.data') FROM cf_agents_task_steps_2
+        (SELECT json_extract(result, '$.data') FROM cf_agents_task_steps
          WHERE run_id = ${runId ?? ""} AND step_name = 'model-turn'),
         (SELECT coalesce(json_extract(input, '$.attempt.data'),
                          json_extract(input, '$.data'))
-         FROM cf_agents_task_runs_2 WHERE run_id = ${runId ?? ""})
+         FROM cf_agents_tasks WHERE run_id = ${runId ?? ""})
       ) AS payload
     `.filter((row) => row.payload != null);
     const scheduledRows = this.sql<{ payload: string }>`
@@ -17241,7 +17241,7 @@ export class ThinkNonRecoveryTestAgent extends Think {
 
   async getActiveFibers(): Promise<Array<{ id: string; name: string }>> {
     return this.sql<{ id: string; name: string }>`
-      SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_task_runs_2
+      SELECT run_id AS id, json_extract(input, '$.name') AS name FROM cf_agents_tasks
       WHERE definition = '__cf_fiber' AND status IN ('pending', 'running')
     `;
   }
@@ -18777,7 +18777,7 @@ export class ThinkAdmissionTestAgent extends Think {
   /** Make every admission record `ms` older, as a long wait would. */
   ageAdmissionsForTest(ms: number): void {
     this.sql`
-      UPDATE cf_agents_task_runs_2 SET created_at = created_at - ${ms}
+      UPDATE cf_agents_tasks SET created_at = created_at - ${ms}
       WHERE lane = 'chat'
     `;
   }
@@ -18796,7 +18796,7 @@ export class ThinkAdmissionTestAgent extends Think {
       return this.sql<{ request_id: string; stopped: number | null }>`
         SELECT json_extract(metadata, '$.requestId') AS request_id,
                json_extract(metadata, '$.chat.stopped') AS stopped
-        FROM cf_agents_task_runs_2
+        FROM cf_agents_tasks
         WHERE lane = 'chat' AND status IN ('pending', 'running')
           AND json_type(input, '$.admission') IS NOT NULL
           AND json_type(checkpoint, '$.snapshot') IS NULL

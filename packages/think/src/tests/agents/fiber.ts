@@ -91,7 +91,7 @@ export class ThinkFiberTestAgent extends Think {
 
   async getRunningFiberCount(): Promise<number> {
     const rows = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_task_runs_2
+      SELECT COUNT(*) AS count FROM cf_agents_tasks
       WHERE definition IN ('__cf_fiber', '__cf_managed_fiber')
         AND status IN ('pending', 'running')
     `;

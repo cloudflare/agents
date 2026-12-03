@@ -471,7 +471,7 @@ export class ChannelsDeliveryObject extends DurableObject<Cloudflare.Env> {
   openDeliveries(): number {
     return this.ctx.storage.sql
       .exec<{ n: number }>(
-        "SELECT COUNT(*) AS n FROM cf_agents_task_runs_2 WHERE definition LIKE '__cf_delivery:channels:%' AND status IN ('pending', 'running')"
+        "SELECT COUNT(*) AS n FROM cf_agents_tasks WHERE definition LIKE '__cf_delivery:channels:%' AND status IN ('pending', 'running')"
       )
       .one().n;
   }

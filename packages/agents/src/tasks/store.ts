@@ -1,6 +1,6 @@
 /**
- * Storage layer for the Tasks capability: owns the `cf_agents_task_runs_2`,
- * `cf_agents_task_steps_2` and `cf_agents_task_parts` tables — DDL, row access, generation-fenced writes,
+ * Storage layer for the Tasks capability: owns the `cf_agents_tasks`,
+ * `cf_agents_task_steps` and `cf_agents_task_parts` tables — DDL, row access, generation-fenced writes,
  * and the snapshot projection. The engine in `tasks.ts` holds the state
  * machine; every byte that touches SQLite goes through here.
  */
@@ -8,16 +8,25 @@
 import { SqlName } from "../sql-name";
 import { splitPieces } from "../internal/platform-limits";
 import { SqlError } from "../sql-error";
-import { deserializeTaskValue, INLINE_INPUT_UNITS } from "./serialization";
+import {
+  deserializeTaskValue,
+  INLINE_INPUT_UNITS,
+  MAX_FRAMEWORK_METADATA_BYTES,
+  MAX_PARTED_INPUT_BYTES,
+  serializeTaskValue
+} from "./serialization";
+import { capabilityStore } from "../lifecycle/capability";
+import { storedAsFacet } from "../dynamic-agents/facet-flag";
 import type {
   TaskJson,
   TaskRecord,
   TaskRunRow,
   TaskRunSnapshot,
+  TaskStatus,
   TaskValue
 } from "./types";
 
-/** Columns of `cf_agents_task_runs_2`. */
+/** Columns of `cf_agents_tasks`. */
 const RUNS_COLUMNS = `
         run_id TEXT PRIMARY KEY,
         definition TEXT NOT NULL,
@@ -75,6 +84,105 @@ export type TaskTables = {
     readonly lane: SqlName;
   };
 };
+
+/**
+ * @internal The tables of the Tasks instance `instanceName` (the default
+ * one when undefined), by the names the capability's store gives them.
+ */
+export function taskTables(instanceName?: string): TaskTables {
+  const store = capabilityStore("tasks", instanceName);
+  const table = (name: string) => new SqlName(store.table(name));
+  // Not the name agents 0.34 used: its table cannot be made this version's
+  // in place, and a sub-agent may not drop or rename a table.
+  const runs = "tasks";
+  return {
+    runs: table(runs),
+    // 0.34's steps table is this version's, column for column: used as it
+    // is.
+    steps: table("task_steps"),
+    parts: table("task_parts"),
+    // Tasks' index names predate `store.index()`; kept as they are.
+    runsIndex: {
+      definition: table(`${runs}_definition`),
+      idempotencyKey: table(`${runs}_idempotency_key`),
+      lane: table(`${runs}_lane`)
+    }
+  };
+}
+
+/** The table agents 0.34 kept the default Tasks instance's runs in. */
+export const RELEASED_TASK_RUNS = "cf_agents_task_runs";
+
+/**
+ * @internal The step of an upgrade from agents 0.34 that carries the
+ * default Tasks instance's runs into this version's table (see
+ * {@link TaskStore.carryReleasedRuns}), having made the instance's tables.
+ * First of the steps: every step that writes a run comes after it. A root
+ * drops 0.34's table; a sub-agent empties it.
+ */
+export function migrateReleasedTaskRuns(storage: {
+  readonly sql: SqlStorage;
+  readonly kv: { get(key: string): unknown };
+}): void {
+  // SAFETY: the store reads `sql` only on the paths used here.
+  const store = new TaskStore(
+    { sql: storage.sql } as unknown as DurableObjectStorage,
+    taskTables()
+  );
+  store.ensureTables();
+  store.carryReleasedRuns(
+    RELEASED_TASK_RUNS,
+    storedAsFacet(storage.kv) ? "empty" : "drop"
+  );
+}
+
+/**
+ * @internal A run an adopter carries forward from its own older storage.
+ * A `running` one comes back as interrupted (its next attempt re-runs it);
+ * terminal ones count as reported.
+ */
+export type ImportedTaskRun = {
+  runId: string;
+  definition: string;
+  status: TaskStatus;
+  attempt: number;
+  input?: TaskJson;
+  metadata?: Record<string, TaskJson>;
+  idempotencyKey?: string;
+  lane?: string;
+  error?: string;
+  /** A completed run's result. */
+  result?: TaskJson;
+  retain?: boolean;
+  checkpoint?: Record<string, TaskJson>;
+  createdAt: number;
+  startedAt?: number;
+  settledAt?: number;
+};
+
+/**
+ * @internal Write a run carried forward from older storage into the Tasks
+ * instance `instanceName` (the default one when undefined), once: a run
+ * already under its id is left alone. For an upgrade's migration step: it
+ * needs no Tasks instance, makes the instance's tables if they are not
+ * there, and arms no wake (the Tasks start that follows arms it from the
+ * row; an open run not queued behind its lane is due at once).
+ *
+ * @returns False when a run with this id exists.
+ */
+export function importTaskRun(
+  sql: SqlStorage,
+  record: ImportedTaskRun,
+  instanceName?: string
+): boolean {
+  // SAFETY: the store reads `sql` only on the paths used here.
+  const store = new TaskStore(
+    { sql } as unknown as DurableObjectStorage,
+    taskTables(instanceName)
+  );
+  store.ensureTables();
+  return store.importRun(record, Date.now()).inserted;
+}
 
 /** @internal SQL-backed store for one Tasks capability instance. */
 export class TaskStore {
@@ -139,6 +247,57 @@ export class TaskStore {
     } catch (cause) {
       throw new SqlError(query, cause);
     }
+  }
+
+  /**
+   * Write an imported run's row (and its input pieces).
+   *
+   * @returns Whether it was written (false: its id is held), and whether
+   * it is due now (open and not queued behind its lane's head).
+   */
+  importRun(
+    record: ImportedTaskRun,
+    now: number
+  ): { inserted: boolean; wake: boolean } {
+    if (this.getRun(record.runId)) return { inserted: false, wake: false };
+    const open = record.status === "pending" || record.status === "running";
+    const lane = record.lane ?? null;
+    const queued = open && lane !== null && this.laneHead(lane) !== undefined;
+    const importedInput = this.placeInput(
+      record.runId,
+      serializeTaskValue(
+        record.input,
+        `input of imported run "${record.runId}"`,
+        MAX_PARTED_INPUT_BYTES
+      )
+    );
+    this.sql`
+      INSERT INTO ${this.tables.runs}
+        (run_id, definition, input, status, metadata, idempotency_key, retain,
+         attempt, generation, next_at, error_name, error_message,
+         cancel_requested, cancel_reason, created_at, started_at, updated_at,
+         settled_at, lane, seq, notified, input_parts, result, checkpoint)
+      VALUES
+        (${record.runId}, ${record.definition},
+         ${importedInput.input},
+         ${record.status},
+         ${serializeTaskValue(record.metadata, `metadata of imported run "${record.runId}"`, MAX_FRAMEWORK_METADATA_BYTES)},
+         ${record.idempotencyKey ?? null}, ${record.retain === false ? 0 : 1},
+         ${record.attempt},
+         ${record.status === "running" ? "imported" : null},
+         ${open && !queued ? now : null},
+         ${record.status === "error" ? "Error" : null},
+         ${record.status === "error" ? (record.error ?? null) : null},
+         0,
+         ${record.status === "aborted" || record.status === "skipped" ? (record.error ?? null) : null},
+         ${record.createdAt}, ${record.startedAt ?? null}, ${now},
+         ${open ? null : (record.settledAt ?? now)}, ${lane},
+         ${lane === null ? null : this.nextLaneSeq(lane)},
+         ${open ? null : record.status}, ${importedInput.parts},
+         ${record.status === "completed" ? serializeTaskValue(record.result, `result of imported run "${record.runId}"`) : null},
+         ${record.checkpoint && Object.keys(record.checkpoint).length > 0 ? JSON.stringify(record.checkpoint) : null})
+    `;
+    return { inserted: true, wake: open && !queued };
   }
 
   getRun(runId: string): TaskRunRow | undefined {
@@ -227,41 +386,6 @@ export class TaskStore {
       .join("");
   }
 
-  /** Whether the earlier runs table is there; looked up once an isolate. */
-  #earlierThere: boolean | undefined;
-
-  /**
-   * Delete the copy agents 0.34 keeps of a settled run deleted here, and
-   * its steps there: the row the run was carried from (the same id and
-   * creation time), never another run 0.34 has under the same id.
-   */
-  deleteEarlierCopy(
-    earlier: { readonly runs: string; readonly steps: string },
-    runId: string,
-    createdAt: number
-  ): void {
-    this.#earlierThere ??=
-      [
-        ...this.#storage.sql.exec(
-          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-          earlier.runs
-        )
-      ].length > 0;
-    if (!this.#earlierThere) return;
-    const deleted = this.write(
-      `DELETE FROM ${earlier.runs}
-       WHERE run_id = ? AND created_at = ?
-         AND state IN ('completed', 'failed', 'cancelled')`,
-      [runId, createdAt]
-    );
-    if (deleted === 0) return;
-    try {
-      this.write(`DELETE FROM ${earlier.steps} WHERE run_id = ?`, [runId]);
-    } catch {
-      // No steps table there: nothing to replay.
-    }
-  }
-
   deleteRun(runId: string): void {
     this.sql`DELETE FROM ${this.tables.parts} WHERE run_id = ${runId}`;
     this.sql`DELETE FROM ${this.tables.steps} WHERE run_id = ${runId}`;
@@ -329,30 +453,18 @@ export class TaskStore {
   }
 
   /**
-   * Carry the runs of `earlier`, the table earlier versions kept them in,
-   * into this instance's own (inside the caller's transaction). A row
-   * already carried is skipped, so this can run at any start.
+   * Carry the runs agents 0.34 left in its own table (`released`) into
+   * this version's, once, with its status words mapped. 0.34's table
+   * cannot be made this version's in place (its `state` column has a CHECK
+   * of its own words and its key column a UNIQUE of its own), so the rows
+   * are copied. Then 0.34's table is removed: dropped by a root, emptied
+   * by a sub-agent (`remove`: a sub-agent never drops a table). The steps
+   * table is the same in both versions and is left as it is.
    *
-   * `released`: the table is `cf_agents_task_runs`, which agents 0.34
-   * reads and writes. It is left as 0.34 reads it, so a rollback starts and
-   * serves: its settled rows are copied and stay; its open rows are MOVED,
-   * so no run is open in both tables and none runs twice. If an unreleased
-   * build had rebuilt it in its own shape (`status` in place of `state`),
-   * it is emptied into this instance's table and put back in 0.34's shape,
-   * with the settled rows under 0.34's words.
-   *
-   * A named instance's earlier table was never released: it is carried
-   * whole and dropped.
+   * Inside the caller's transaction, after {@link ensureTables}. Does
+   * nothing when 0.34's table is not there or holds no row.
    */
-  carryEarlierRuns(from: {
-    readonly runs: string;
-    readonly steps: string;
-    readonly released: boolean;
-    /** The KV key that holds when the earlier tables were last carried. */
-    readonly carriedAtKey: string;
-  }): void {
-    const { runs: earlier, steps: earlierSteps, released } = from;
-    if (this.tables.runs.name === earlier) return;
+  carryReleasedRuns(released: string, remove: "drop" | "empty"): void {
     const exec = (query: string) => {
       try {
         this.#storage.sql.exec(query);
@@ -360,137 +472,31 @@ export class TaskStore {
         throw new SqlError(query, cause);
       }
     };
-    const columnsOf = (table: string) =>
-      new Set(
-        [
-          ...this.#storage.sql.exec<{ name: string }>(
-            `SELECT name FROM pragma_table_info('${table}')`
-          )
-        ].map((row) => row.name)
-      );
-    const columns = columnsOf(earlier);
-    this.#earlierThere = released && columns.size > 0;
-    if (columns.size === 0) return;
-    const hasSteps = columnsOf(earlierSteps).size > 0;
-    const rebuilt = columns.has("status");
-    const status = rebuilt
-      ? "status"
-      : `CASE state
-           WHEN 'waiting' THEN 'pending'
-           WHEN 'failed' THEN 'error'
-           WHEN 'cancelled' THEN 'aborted'
-           ELSE state
-         END`;
-    const own = (name: string) => (columns.has(name) ? name : "NULL");
+    const columns = [
+      ...this.#storage.sql.exec<{ name: string }>(
+        `SELECT name FROM pragma_table_info('${released}')`
+      )
+    ].map((column) => column.name);
+    if (!columns.includes("state")) return;
     const shared = `run_id, definition, input, STATUS, result, error_name,
           error_message, status_message, metadata, idempotency_key, retain,
           attempt, generation, next_at, wait_reason, cancel_requested,
           cancel_reason, created_at, started_at, updated_at, settled_at`;
-    const target = this.tables.runs.name;
-    const open = rebuilt
-      ? "status IN ('pending', 'running')"
-      : "state IN ('pending', 'waiting', 'running')";
-    // Only what was written since the last carry: a run this version has
-    // since deleted is not brought back, and its key stays free.
-    const carriedAt = released
-      ? (this.#storage.kv.get<number>(from.carriedAtKey) ?? 0)
-      : 0;
-    const since = `updated_at >= ${Number(carriedAt)}`;
-    // The steps of the runs that move, before the runs do: a run whose id
-    // this version already holds is that run, and keeps its own journal.
-    if (hasSteps) {
-      exec(`
-        INSERT OR IGNORE INTO ${this.tables.steps.name}
-        SELECT * FROM ${earlierSteps}
-        WHERE run_id IN (
-          SELECT run_id FROM ${earlier}
-          WHERE ${released && !rebuilt ? open : "1 = 1"}
-            AND run_id NOT IN (SELECT run_id FROM ${target})
-        )`);
-    }
     exec(`
-      INSERT OR IGNORE INTO ${target} (
-        ${shared.replace("STATUS", "status")},
-        lane, seq, notified, input_parts, checkpoint
-      )
-      SELECT
-        ${shared.replace("STATUS", status)},
-        ${own("lane")}, ${own("seq")}, ${own("notified")},
-        ${own("input_parts")}, ${own("checkpoint")}
-      FROM ${earlier}
-      WHERE ${since}`);
-    if (released) this.#storage.kv.put(from.carriedAtKey, Date.now());
-    if (!released) {
-      if (hasSteps) exec(`DROP TABLE ${earlierSteps}`);
-      exec(`DROP TABLE ${earlier}`);
-      return;
-    }
-    if (hasSteps) {
-      // The moved runs' steps go with them; a rebuilt table held only
-      // this version's.
-      exec(
-        rebuilt
-          ? `DELETE FROM ${earlierSteps}`
-          : `DELETE FROM ${earlierSteps} WHERE run_id IN (
-               SELECT run_id FROM ${earlier} WHERE ${open}
-                 AND run_id IN (SELECT run_id FROM ${target})
-             )`
-      );
-    }
-    if (!rebuilt) {
-      // Only a run that is in this version's table now: one the insert
-      // did not take stays where 0.34 has it.
-      exec(
-        `DELETE FROM ${earlier}
-         WHERE state IN ('pending', 'waiting', 'running')
-           AND run_id IN (SELECT run_id FROM ${target})`
-      );
-      return;
-    }
-    exec(`
-      CREATE TABLE ${earlier}_released (
-        run_id TEXT PRIMARY KEY,
-        definition TEXT NOT NULL,
-        input TEXT,
-        state TEXT NOT NULL CHECK (state IN (
-          'pending', 'running', 'waiting',
-          'completed', 'failed', 'cancelled'
-        )),
-        result TEXT,
-        error_name TEXT,
-        error_message TEXT,
-        status_message TEXT,
-        metadata TEXT,
-        idempotency_key TEXT UNIQUE,
-        retain INTEGER NOT NULL DEFAULT 1,
-        attempt INTEGER NOT NULL DEFAULT 0,
-        generation TEXT,
-        next_at INTEGER,
-        wait_reason TEXT,
-        cancel_requested INTEGER NOT NULL DEFAULT 0,
-        cancel_reason TEXT,
-        created_at INTEGER NOT NULL,
-        started_at INTEGER,
-        updated_at INTEGER NOT NULL,
-        settled_at INTEGER
-      ) WITHOUT ROWID`);
-    exec(`
-      INSERT OR IGNORE INTO ${earlier}_released (
-        ${shared.replace("STATUS", "state")}
-      )
-      SELECT
-        ${shared.replace(
-          "STATUS",
-          `CASE status
-             WHEN 'error' THEN 'failed'
-             WHEN 'completed' THEN 'completed'
-             ELSE 'cancelled'
-           END`
-        )}
-      FROM ${earlier}
-      WHERE status IN ('completed', 'error', 'aborted', 'skipped')`);
-    exec(`DROP TABLE ${earlier}`);
-    exec(`ALTER TABLE ${earlier}_released RENAME TO ${earlier}`);
+      INSERT INTO ${this.tables.runs.name} (${shared.replace("STATUS", "status")})
+      SELECT ${shared.replace(
+        "STATUS",
+        `CASE state
+           WHEN 'waiting' THEN 'pending'
+           WHEN 'failed' THEN 'error'
+           WHEN 'cancelled' THEN 'aborted'
+           ELSE state
+         END`
+      )}
+      FROM ${released}`);
+    exec(
+      remove === "drop" ? `DROP TABLE ${released}` : `DELETE FROM ${released}`
+    );
   }
 
   ensureTables(): void {

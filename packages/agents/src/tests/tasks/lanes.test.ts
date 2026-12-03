@@ -53,7 +53,7 @@ describe("Tasks lanes", () => {
         // Another lane is not held up; b waits behind a.
         expect(instance.lanedStarted).toEqual(["a", "c"]);
         const queued = state.storage.sql
-          .exec("SELECT next_at FROM cf_agents_task_runs_2 WHERE run_id = 'b'")
+          .exec("SELECT next_at FROM cf_agents_tasks WHERE run_id = 'b'")
           .one();
         expect(queued.next_at).toBeNull();
         expect(jobFor(state.storage, "b")).toBe(0);
@@ -380,7 +380,7 @@ describe("Tasks lanes", () => {
           nextAt: Date.now() + 60_000
         });
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs_2 SET lane = 'l', seq = 1, created_at = 1 WHERE run_id = 'old'"
+          "UPDATE cf_agents_tasks SET lane = 'l', seq = 1, created_at = 1 WHERE run_id = 'old'"
         );
         state.storage.kv.put("startupLaneRun", true);
       }
@@ -446,7 +446,7 @@ describe("Tasks lanes", () => {
           nextAt: Date.now() - 1000
         });
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs_2 SET lane = 'l', seq = 1 WHERE run_id = 'a'"
+          "UPDATE cf_agents_tasks SET lane = 'l', seq = 1 WHERE run_id = 'a'"
         );
         await instance.tasks.run(
           "laned",
@@ -455,7 +455,7 @@ describe("Tasks lanes", () => {
         );
         expect(
           state.storage.sql
-            .exec("SELECT seq FROM cf_agents_task_runs_2 WHERE run_id = 'b'")
+            .exec("SELECT seq FROM cf_agents_tasks WHERE run_id = 'b'")
             .one().seq
         ).toBe(2);
         await instance.lifecycle.rearmAlarm();
@@ -520,7 +520,7 @@ describe("Tasks clear and the checkpoint", () => {
           ["plain", "__cf_echo", 2]
         ] as const) {
           state.storage.sql.exec(
-            `INSERT INTO cf_agents_task_runs_2
+            `INSERT INTO cf_agents_tasks
                (run_id, definition, status, retain, attempt, cancel_requested,
                 created_at, updated_at, lane, seq, checkpoint)
              VALUES (?, ?, 'pending', 1, 0, 0, ?, ?, 'l', ?, ?)`,
@@ -540,7 +540,7 @@ describe("Tasks clear and the checkpoint", () => {
               status: string;
               checkpoint: string | null;
             }>(
-              "SELECT run_id, status, checkpoint FROM cf_agents_task_runs_2 WHERE lane = 'l'"
+              "SELECT run_id, status, checkpoint FROM cf_agents_tasks WHERE lane = 'l'"
             )
             .toArray()
             .map((row) => [row.run_id, row])
