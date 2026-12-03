@@ -3711,7 +3711,9 @@ describe("chat functions over a minimal host", () => {
           type: "cf_agent_use_chat_response",
           id: "r1",
           done: true,
-          replay: true
+          replay: true,
+          // How the request ended, not that it was stopped: it was not.
+          outcome: "completed"
         })
       ]);
       // A second stop says nothing more.
