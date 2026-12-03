@@ -2026,13 +2026,7 @@ export class Think<
       // What a tab is sent is this agent's view of the chat, as in 0.24:
       // the messages it holds in memory, bounded by `hydrationByteBudget`.
       // Re-read first when something other than a turn wrote.
-      transcript: async (reread) => {
-        // As 0.24 sent `this.messages`: the view as it stands, which
-        // holds what this lifetime appended until its next re-window. A
-        // connect does not re-window it; a write outside a turn is read.
-        if (reread) await this.#transcript.sync();
-        return this.#transcript.messages;
-      },
+      transcript: (reread) => this.#clientTranscript(reread),
       webSockets: {
         getConnections: () => this.getConnections(),
         use: (handlers) => {
@@ -8064,9 +8058,24 @@ export class Think<
   }
 
   /** The host side of the shared chat dispatch: storage, sockets, events. */
+  /**
+   * What a tab is sent as the chat's messages. As 0.24 sent
+   * `this.messages`: the view as it stands, which holds what this
+   * lifetime appended until its next re-window. A connect does not
+   * re-window it; a write outside a turn is read first (`reread`).
+   */
+  async #clientTranscript(reread: boolean): Promise<readonly UIMessage[]> {
+    if (reread) await this.#transcript.sync();
+    return this.#transcript.messages;
+  }
+
   #chatHostDeps() {
     return {
       kv: this.ctx.storage.kv,
+      // The list a tab is sent by the shared dispatch (a request that
+      // ended while its tab was away) is this agent's view of the chat
+      // too, bounded by `hydrationByteBudget`, never the whole transcript.
+      transcript: (reread: boolean) => this.#clientTranscript(reread),
       webSockets: {
         getConnections: () => this.getConnections(),
         // Frames are made with no tab connected when something else reads
