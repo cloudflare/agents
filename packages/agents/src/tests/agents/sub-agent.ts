@@ -1576,6 +1576,20 @@ export class BroadcastSubAgent extends Agent<Cloudflare.Env, BroadcastState> {
   /** Ids of the connections this facet was told closed, in order. */
   readonly closedIds: string[] = [];
 
+  /**
+   * A socket that connects with `?early=1` is broadcast to before this
+   * sub-agent has taken its connect in: while its tags are read.
+   */
+  getConnectionTags(
+    _connection: Connection,
+    ctx: { request: Request }
+  ): string[] {
+    if (new URL(ctx.request.url).searchParams.get("early") === "1") {
+      this.broadcast(JSON.stringify({ type: "early-broadcast" }));
+    }
+    return [];
+  }
+
   onClose(connection: Connection): void {
     this.closedIds.push(connection.id);
   }

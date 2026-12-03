@@ -2243,6 +2243,47 @@ describe("SubAgent", () => {
       }
     });
 
+    it("does not send a sub-agent's broadcast to a socket whose connect the sub-agent has not taken in", async () => {
+      const parentName = uniqueName();
+      const childName = uniqueName();
+      const ws = await connectWS(
+        `/agents/test-sub-agent-parent/${parentName}/sub/broadcast-sub-agent/${childName}?early=1`
+      );
+      const types: string[] = [];
+      ws.addEventListener("message", (event) => {
+        try {
+          types.push(
+            String(
+              (JSON.parse(event.data as string) as { type?: unknown }).type
+            )
+          );
+        } catch {
+          // Not JSON: not a frame this test reads.
+        }
+      });
+      try {
+        // A broadcast made once the connect is handled does reach it: by
+        // then everything sent before it has arrived.
+        const expected = {
+          type: "after-connect-broadcast",
+          value: crypto.randomUUID()
+        };
+        const received = waitForJsonMessage<typeof expected>(
+          ws,
+          (data) => data.type === expected.type && data.value === expected.value
+        );
+        const parent = await getAgentByName(env.TestSubAgentParent, parentName);
+        await parent.subAgentRelayBroadcastFromFreshContext(
+          childName,
+          JSON.stringify(expected)
+        );
+        await expect(received).resolves.toEqual(expected);
+        expect(types).not.toContain("early-broadcast");
+      } finally {
+        ws.close();
+      }
+    });
+
     it("should persist state when setState is called in a sub-agent", async () => {
       const name = uniqueName();
       const agent = await getAgentByName(env.TestSubAgentParent, name);
