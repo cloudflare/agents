@@ -2134,6 +2134,8 @@ export class AgentToolParent {
     record: TaskRecord,
     delivered: boolean
   ): void {
+    // A cleared run's row is deleted, or the release's own (the carry).
+    if (record.reason === AGENT_TOOL_CLEARED_REASON) return;
     const columns = this._releasedAgentToolColumns();
     if (!columns) return;
     const row = this._agentToolRowFromTask(record);
@@ -2186,6 +2188,8 @@ export class AgentToolParent {
    * - A settled detached row whose delivery went out (`finish_delivered_at`,
    *   or a give-up with the child torn down) becomes a settled run marked
    *   delivered.
+   * - A row the release settled since an earlier carry (a rollback), while
+   *   the run carried from it was still open here, replaces that run.
    * - Every other row becomes an interrupted run, which Tasks runs again:
    *   an awaited one re-attaches, a detached one asks its child and
    *   delivers what is owed (a give-up that went out is not sent again).
@@ -2222,7 +2226,20 @@ export class AgentToolParent {
     if (rows.length === 0) return;
     for (const row of rows) {
       try {
-        await this.host.tasks.importRun(this._agentToolRunFromLegacyRow(row));
+        const run = this._agentToolRunFromLegacyRow(row);
+        const existing = this.host.tasks.peek(row.run_id);
+        if (existing) {
+          const open =
+            existing.status === "pending" || existing.status === "running";
+          if (!open || run.status !== "completed") continue;
+          // Carried open at an earlier start, and the release ended it
+          // since (a rollback): its row is how the run ended. The copy
+          // here goes as a cleared run does, so it reports and delivers
+          // nothing, and the row is carried in its place.
+          await this.host.tasks.cancel(row.run_id, AGENT_TOOL_CLEARED_REASON);
+          this.host.tasks.deleteRun(row.run_id);
+        }
+        await this.host.tasks.importRun(run);
       } catch (error) {
         // A row that cannot be carried does not stop the others or the
         // start.

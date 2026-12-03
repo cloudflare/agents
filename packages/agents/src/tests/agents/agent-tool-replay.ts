@@ -801,6 +801,37 @@ export class TestAgentToolReplayAgent extends Agent {
     );
   }
 
+  /**
+   * The release, during a rollback, finishes a run and delivers it: its own
+   * row, written as it writes one.
+   */
+  releaseFinishesRunForTest(runId: string, summary: string): void {
+    const now = Date.now();
+    this.ctx.storage.sql.exec(
+      `UPDATE cf_agent_tool_runs
+       SET status = 'completed', summary = ?, completed_at = ?,
+           finish_delivered_at = ?
+       WHERE run_id = ?`,
+      summary,
+      now,
+      now,
+      runId
+    );
+  }
+
+  /** A run as this version holds it after a carry. */
+  carriedRunForTest(runId: string): {
+    status: string | null;
+    summary?: string;
+  } {
+    const record = this.tasks.peek(runId);
+    const result = record?.result as { summary?: string } | undefined;
+    return {
+      status: record?.status ?? null,
+      ...(result?.summary !== undefined ? { summary: result.summary } : {})
+    };
+  }
+
   /** Run the carry of the release's rows again, as a later start does. */
   async carryForwardAgainForTest(): Promise<number> {
     await this._agentTool._carryForwardAgentToolRuns();
