@@ -35,6 +35,7 @@ import type {
   MessengerAction,
   MessengerAuthor,
   MessengerCapabilities,
+  MessengerContext,
   MessengerEvent,
   MessengerEventKind,
   MessengerMessage,
@@ -287,7 +288,7 @@ export interface MessengerThinkTarget {
   chatWithMessengerContext?(
     userMessage: string | UIMessage,
     callback: StreamCallback,
-    context: MessengerEvent
+    context: MessengerContext
   ): Promise<void>;
 }
 

@@ -6,8 +6,12 @@ import type {
   ChatStartEvent,
   StreamCallback
 } from "../think";
-import type { MessengerEvent, MessengerMessage } from "./events";
-import { toMessengerUserMessage } from "./events";
+import type {
+  MessengerContext,
+  MessengerEvent,
+  MessengerMessage
+} from "./events";
+import { messengerContextFromEvent, toMessengerUserMessage } from "./events";
 
 export const EMPTY_MESSENGER_RESPONSE =
   "I couldn't produce a text response. Please try again.";
@@ -310,7 +314,7 @@ export interface MessengerDeliveryTarget {
   chatWithMessengerContext?(
     userMessage: string | UIMessage,
     callback: StreamCallback,
-    context: MessengerEvent
+    context: MessengerContext
   ): Promise<void>;
   /**
    * Bind the live delivery surface for the duration of the model turn so the
@@ -466,7 +470,7 @@ export async function deliverMessengerReply(
         await options.target.chatWithMessengerContext(
           userMessage,
           callback,
-          snapshotEvent
+          messengerContextFromEvent(snapshotEvent)
         );
       } else {
         await options.target.chat(userMessage, callback);

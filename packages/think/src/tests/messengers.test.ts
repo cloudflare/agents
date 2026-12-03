@@ -23,6 +23,7 @@ import {
   ThinkMessengerRuntime,
   toMessengerAttachment,
   toMessengerUserMessage,
+  type MessengerContext,
   type MessengerEvent,
   type MessengerMessage,
   type MessengerThinkHost
@@ -2522,7 +2523,7 @@ describe("think messengers core", () => {
 
   it("delivers successful replies with active messenger context and overflow chunks", async () => {
     const posts: string[] = [];
-    let seenContext: MessengerEvent | undefined;
+    let seenContext: MessengerContext | undefined;
 
     await deliverMessengerReply({
       event: baseEvent,
@@ -2559,6 +2560,8 @@ describe("think messengers core", () => {
     });
 
     expect(seenContext?.thread.id).toBe(baseEvent.thread.id);
+    expect(seenContext?.author).toEqual(baseEvent.message?.author);
+    expect(seenContext?.author).toBeDefined();
     expect(posts).toEqual(["he", "llo"]);
   });
 
