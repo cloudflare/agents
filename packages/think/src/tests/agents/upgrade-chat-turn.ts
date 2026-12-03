@@ -197,6 +197,7 @@ export class ThinkUpgradeChatTurnAgent extends Think {
    * item it ran each from. Then the isolate ends.
    */
   async leaveReleasedStreamingTurnWithQueuedSubmissionsForTest(
+    as: "task" | "fiber",
     streamed: string
   ): Promise<void> {
     const sql = this.ctx.storage.sql;
@@ -249,7 +250,7 @@ export class ThinkUpgradeChatTurnAgent extends Think {
         { id: `submission:s-queued-${n}` }
       );
     }
-    return this.leaveReleasedStreamingTurnForTest("task", streamed);
+    return this.leaveReleasedStreamingTurnForTest(as, streamed);
   }
 
   async repliesForTest(): Promise<{ id: string; text: string }[]> {

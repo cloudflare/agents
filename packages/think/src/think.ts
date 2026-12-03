@@ -2319,6 +2319,7 @@ export class Think<
         "durable-work-recovery",
         async () => {
           withSubmissions = await this.#carryReleasedChatTurns("unowned");
+          await this.#carryReleasedFiberTurnsAhead();
         },
         "Chat turns an earlier version was running were not carried " +
           "forward on this wake; the next successful wake will carry them."
@@ -2433,6 +2434,46 @@ export class Think<
   }
 
   /**
+   * A turn the release kept as a fiber (a sub-agent's shape) is taken up
+   * when its fiber is recovered, after this start. With submissions queued
+   * behind it that is too late: they would run first. So it is carried
+   * here, ahead of them, and its fiber finds it carried. A running
+   * submission's own turn goes with its submission.
+   */
+  async #carryReleasedFiberTurnsAhead(): Promise<void> {
+    const rows = this.#releasedSubmissionRows();
+    if (rows === undefined || rows.length === 0) return;
+    const owned = new Set(
+      rows.flatMap((row) =>
+        row.status === "running" && row.request_id !== null
+          ? [row.request_id]
+          : []
+      )
+    );
+    const prefix = `${RELEASED_CHAT_TURN_DEFINITION}:`;
+    for (const record of this.tasks.peekList({
+      definition: FIBER_TASK,
+      status: ["pending", "running"]
+    })) {
+      const name = this.tasks.inputOf<{ name?: unknown }>(record.runId)?.name;
+      if (typeof name !== "string" || !name.startsWith(prefix)) continue;
+      const requestId = name.slice(prefix.length);
+      if (owned.has(requestId)) continue;
+      const operationId = await this.#importReleasedTurn(requestId, {
+        persisted: this.tasks.checkpointOf(record.runId, "snapshot"),
+        createdAt: record.createdAt
+      });
+      // Its fiber is told, durably, which operation the turn went on as.
+      if (operationId !== undefined) {
+        this.ctx.storage.kv.put(
+          RELEASED_FIBER_SUBMISSION_PREFIX + requestId,
+          operationId
+        );
+      }
+    }
+  }
+
+  /**
    * A chat turn a release ran as a fiber (think@0.24.0 in a sub-agent, and
    * older releases everywhere), carried forward as a fiber run: recovered
    * like its Tasks run would be. Every other fiber is the app's.
@@ -2481,8 +2522,10 @@ export class Think<
       /** Drops the release's run of a turn that turns out to be finished. */
       finished?: () => Promise<void>;
     }
-  ): Promise<void> {
-    if (await this.#settleReleasedTurn(requestId, turn.finished)) return;
+  ): Promise<string | undefined> {
+    if (await this.#settleReleasedTurn(requestId, turn.finished)) {
+      return undefined;
+    }
     const session = this.harness.session().id;
     // The turn of an agent-tool run the release left open carries on as
     // that run's turn, so its parent still gets its result.
@@ -2518,6 +2561,7 @@ export class Think<
         : {}
     });
     if (toolRun) this.#turns.set(operationId, { trigger: "agent-tool" });
+    return operationId;
   }
 
   /**
