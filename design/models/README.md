@@ -23,7 +23,7 @@ Nothing here runs in CI. Run the check when you change the code a model describe
 
 ## What the models found
 
-`DurablePause` found one thing in the real code. An approved action that the app stops offering after the approval is checked, and before the action runs, still runs. The first cut of the model assumed otherwise and everystate broke the rule in five steps; a test on the real code showed the same (`packages/think/src/tests/actions-public.test.ts`, the two tests on an action offered for N reads). This was accepted as designed: the action is looked up once, when the approval is taken. The model now states the rule that way and names the case in `RunAction`.
+`DurablePause` found one thing in the real code. An approved action that the app stops offering after the approval is checked, and before the action runs, still runs. The first cut of the model assumed otherwise and everystate broke the rule in five steps; a test on the real code showed the same (`packages/think/src/tests/actions-public.test.ts`, the two tests on an action offered for N reads). This was accepted as designed: the action is looked up when the approval is taken, not again as that try runs it. A try after a restart reads `getActions()` again. The model now states the rule that way and names the case in `RunAction`.
 
 `ReplyEnd` and `RecoveryIncident` each carry a configuration that fails on purpose: it describes the code as it is, with a guard the code does not have yet. Their rows above name the rule that breaks, and `findings/` holds the test that shows it on the real code. The `Fixed` configurations are the same models with that guard on.
 
