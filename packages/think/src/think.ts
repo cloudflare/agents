@@ -2399,6 +2399,15 @@ export class Think<
       await this.#runOwedHooksAfterStart();
       // Best-effort, as in 0.24: a getScheduledTasks() that throws must
       // not stop the agent from starting.
+      // The approvals 0.24 had parked came over in the migration as
+      // decisions due at once: each parks now, so it is offered and can
+      // be decided from this start on.
+      await this.#bestEffortStartStep(
+        "durable-work-recovery",
+        async () =>
+          this._releaseRanSince && (await this.tasks.runDue(DECISION_TASK)),
+        "Approvals an earlier version parked were not parked again."
+      );
       // As 0.24 did at the next interaction: the durable pauses a release
       // had resolved but not yet written into the transcript.
       await this.#bestEffortStartStep(

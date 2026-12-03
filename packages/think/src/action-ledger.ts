@@ -143,6 +143,9 @@ const RELEASED_LEDGER = "cf_think_action_ledger";
 const RELEASED_APPROVALS = "cf_think_action_pending_approvals";
 const RELEASED_RESOLVED_PAUSES = "cf_think_deferred_resolved_pauses";
 
+const EFFECT_RUN_PREFIX = "__cf_effect:";
+const DECISION_RUN_PREFIX = "__cf_decision:";
+
 /** The value an effect run recorded (`{}` for a void one). */
 export function recordedValue(result: unknown): unknown {
   return result !== null &&

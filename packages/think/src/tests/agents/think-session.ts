@@ -94,10 +94,8 @@ import {
   effectKeyOf,
   effectRunId,
   recordedValue,
-  migrateLegacyActionRecords,
   pendingDecisions,
   createEffectState,
-  releasedActionRows,
   runEffectOnce,
   stableHash
 } from "../../action-ledger";
@@ -11364,31 +11362,17 @@ export class ThinkToolsTestAgent extends Think {
     /** `at: null`: an object with no keys where a Date could be. */
     input: { at?: number | null; n?: number }
   ): Promise<string> {
-    const outcome = await runEffectOnce(
-      this.tasks,
-      createEffectState(releasedActionRows(this.ctx.storage)),
-      {
-        key,
-        name: "keyed",
-        input:
-          input.at === undefined
-            ? { n: input.n }
-            : { at: input.at === null ? {} : new Date(input.at) },
-        run: async () => "ran",
-        reclaimAfterMs: false
-      }
-    );
+    const outcome = await runEffectOnce(this.tasks, createEffectState(), {
+      key,
+      name: "keyed",
+      input:
+        input.at === undefined
+          ? { n: input.n }
+          : { at: input.at === null ? {} : new Date(input.at) },
+      run: async () => "ran",
+      reclaimAfterMs: false
+    });
     return outcome.status;
-  }
-
-  async migrateLegacyActionLedgerForTest(): Promise<boolean> {
-    await migrateLegacyActionRecords(this.ctx.storage, this.tasks);
-    // True when the old table still holds a row; the table itself stays.
-    return (
-      this.sql<{ n: number }>`
-        SELECT COUNT(*) AS n FROM cf_think_action_ledger
-      `[0].n > 0
-    );
   }
 
   // ── Durable-pause action test helpers ───────────────────────────
@@ -11669,16 +11653,12 @@ export class ThinkToolsTestAgent extends Think {
   }
 
   /**
-   * Run the pause migration; true when the old table still holds a row.
-   * The table itself stays: the release reads it after a rollback.
+   * Leave the release's schema key, as it does at each of its starts: the
+   * next start of this version runs the one migration over what the
+   * fixtures seeded.
    */
-  async migrateLegacyPauseRecordsForTest(): Promise<boolean> {
-    await migrateLegacyActionRecords(this.ctx.storage, this.tasks);
-    return (
-      this.sql<{ n: number }>`
-        SELECT COUNT(*) AS n FROM cf_think_action_pending_approvals
-      `[0].n > 0
-    );
+  async markReleaseRanForTest(): Promise<void> {
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
   }
 
   /** The resolved pauses whose outcome waits for the transcript. */
