@@ -12,8 +12,20 @@
  * The shape is read from `PRAGMA table_info`, `table_list` and the index
  * pragmas, not by comparing `sqlite_master.sql`: `ALTER TABLE ... RENAME`
  * rewrites that text, so two tables with the same columns can carry
- * different text. One thing no pragma gives is read from that text: a
- * table's CHECK constraints.
+ * different text. What no pragma gives is read from that text, as SQLite
+ * reads it: a table's CHECK constraints, a partial index's WHERE, and the
+ * text of a trigger or a view.
+ *
+ * COMPARED: the tables; per table whether it has a rowid, whether it is
+ * STRICT, its CHECK constraints, its columns (name, type, NOT NULL,
+ * default, place in the primary key, order); its indexes (name, the key
+ * columns with their order and collation, UNIQUE, a partial index's
+ * WHERE); triggers and views; the KV keys, ids masked; whether an alarm is
+ * set.
+ *
+ * NOT COMPARED: the rows (what a table holds is each migration unit's own
+ * test); the KV VALUES; the alarm's TIME; foreign keys and generated
+ * columns (none in these tables today); the page layout of the file.
  */
 import { expect } from "vitest";
 
@@ -77,23 +89,33 @@ function userTables(sql: Sql): string[] {
 
 /**
  * Replaces the object's storage with the dump: every table and KV key the
- * object has is removed, then the dump's tables and indexes are created
- * from the release's own DDL, its KV keys are written, and (for a complete
- * dump) its rows are inserted.
+ * object has is removed, then the dump's tables, indexes, views and
+ * triggers are created from the release's own DDL, its KV keys are
+ * written, (for a complete dump) its rows are inserted, and its alarm is
+ * set or cleared as the dump has it.
  *
  * Returns what it left out, so a test can say so: tables whose rows a sample
  * dump does not hold.
  */
-export function seedReleaseStorage(
+export async function seedReleaseStorage(
   ctx: DurableObjectState,
   dump: ReleaseDump
-): { tablesSeededEmpty: string[] } {
+): Promise<{ tablesSeededEmpty: string[] }> {
   const sql = ctx.storage.sql;
   for (const table of userTables(sql)) {
     sql.exec(`DROP TABLE IF EXISTS ${quoted(table)}`);
   }
   for (const [key] of [...ctx.storage.kv.list()]) {
     ctx.storage.kv.delete(key);
+  }
+  for (const entry of sql
+    .exec<{ type: string; name: string }>(
+      "SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'view')"
+    )
+    .toArray()) {
+    sql.exec(
+      `DROP ${entry.type.toUpperCase()} IF EXISTS ${quoted(entry.name)}`
+    );
   }
 
   const ddl = dump.master.filter(
@@ -105,6 +127,11 @@ export function seedReleaseStorage(
   }
   for (const entry of ddl) {
     if (entry.type === "index") sql.exec(entry.sql as string);
+  }
+  for (const entry of ddl) {
+    if (entry.type === "view" || entry.type === "trigger") {
+      sql.exec(entry.sql as string);
+    }
   }
 
   const tablesSeededEmpty: string[] = [];
@@ -127,6 +154,12 @@ export function seedReleaseStorage(
 
   for (const [key, value] of Object.entries(dump.kv)) {
     ctx.storage.kv.put(key, dump.rowsAreComplete ? value : kvValue(value));
+  }
+  // The alarm as the release left it: set (for the dump's time) or none.
+  if (dump.alarm === null) {
+    await ctx.storage.deleteAlarm();
+  } else {
+    await ctx.storage.setAlarm(dump.alarm);
   }
   return { tablesSeededEmpty: tablesSeededEmpty.sort() };
 }
@@ -187,13 +220,25 @@ export type StorageShape = {
       indexes: Array<{
         name: string;
         unique: boolean;
-        partial: boolean;
+        /**
+         * A partial index's WHERE, read from the index's SQL text as a
+         * CHECK is (see `checkConstraints`); `null` when it has none.
+         */
+        where: string | null;
+        /** Each key column with its order and collation, as it sorts. */
         columns: string[];
       }>;
     }
   >;
+  /**
+   * What `sqlite_master` holds that is neither a table nor an index: each
+   * trigger and view, with its SQL text read as a CHECK is.
+   */
+  others: string[];
   /** The KV keys, ids masked, each once, in order. */
   kvKeys: string[];
+  /** Whether an alarm is set. */
+  alarm: "set" | "none";
 };
 
 /**
@@ -214,10 +259,10 @@ export function maskIds(key: string): string {
 }
 
 /** What the object's storage is made of. Reads only. */
-export function storageShape(
+export async function storageShape(
   ctx: DurableObjectState,
   options: { ignoreTable?: (name: string) => boolean } = {}
-): StorageShape {
+): Promise<StorageShape> {
   const sql = ctx.storage.sql;
   const tables: StorageShape["tables"] = {};
   for (const table of userTables(sql)) {
@@ -248,13 +293,26 @@ export function storageShape(
       .map((index) => ({
         name: index.origin === "c" ? index.name : "(constraint)",
         unique: index.unique === 1,
-        partial: index.partial === 1,
+        where:
+          index.partial === 1
+            ? whereOfIndex(
+                sql
+                  .exec<{ sql: string | null }>(
+                    "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
+                    index.name
+                  )
+                  .toArray()[0]?.sql ?? ""
+              )
+            : null,
         columns: sql
-          .exec<{ name: string | null }>(
-            `SELECT name FROM pragma_index_info(${quotedText(index.name)}) ORDER BY seqno`
+          .exec<{ name: string | null; desc: number; coll: string | null }>(
+            `SELECT name, "desc", coll FROM pragma_index_xinfo(${quotedText(index.name)}) WHERE key = 1 ORDER BY seqno`
           )
           .toArray()
-          .map((column) => column.name ?? "(expression)")
+          .map(
+            (column) =>
+              `${column.name ?? "(expression)"}${column.desc === 1 ? " DESC" : ""}${column.coll && column.coll !== "BINARY" ? ` COLLATE ${column.coll}` : ""}`
+          )
       }))
       .sort((a, b) =>
         `${a.name} ${a.columns.join(",")}`.localeCompare(
@@ -281,10 +339,21 @@ export function storageShape(
       indexes
     };
   }
+  const others = sql
+    .exec<{ type: string; name: string; tbl_name: string; sql: string | null }>(
+      "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type NOT IN ('table', 'index') ORDER BY type, name"
+    )
+    .toArray()
+    .filter((entry) => isOurs(entry.name))
+    .map(
+      (entry) =>
+        `${entry.type} ${entry.name}${entry.type === "trigger" ? ` on ${entry.tbl_name}` : ""}: ${readAsSqlite(entry.sql ?? "")}`
+    );
   const kvKeys = [
     ...new Set([...ctx.storage.kv.list()].map(([key]) => maskIds(key)))
   ].sort();
-  return { tables, kvKeys };
+  const alarm = (await ctx.storage.getAlarm()) === null ? "none" : "set";
+  return { tables, others, kvKeys, alarm };
 }
 
 const quotedText = (text: string) => `'${text.replaceAll("'", "''")}'`;
@@ -360,6 +429,71 @@ export function checkConstraints(tableSql: string): string[] {
     checks.push(squeezeOutsideStrings(text).trim());
   }
   return checks.sort();
+}
+
+/**
+ * A piece of SQL text as SQLite reads it, for comparing: a quoted plain
+ * name reads as the name, a string literal is kept whole, and outside
+ * strings runs of spaces read as one.
+ */
+export function readAsSqlite(sqlText: string): string {
+  let text = "";
+  let at = 0;
+  while (at < sqlText.length) {
+    const character = sqlText[at];
+    if (
+      character === "'" ||
+      character === '"' ||
+      character === "`" ||
+      character === "["
+    ) {
+      const close = character === "[" ? "]" : character;
+      let end = at + 1;
+      while (end < sqlText.length) {
+        if (sqlText[end] === close) {
+          if (close !== "]" && sqlText[end + 1] === close) {
+            end += 2;
+            continue;
+          }
+          break;
+        }
+        end += 1;
+      }
+      const quoted = sqlText.slice(at, end + 1);
+      const name = quoted.slice(1, -1);
+      text +=
+        character !== "'" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+          ? name
+          : quoted;
+      at = end + 1;
+      continue;
+    }
+    text += /\s/.test(character) ? " " : character;
+    at += 1;
+  }
+  return squeezeOutsideStrings(text).trim();
+}
+
+/** A partial index's WHERE, from its `CREATE INDEX` text; `null` if none. */
+export function whereOfIndex(indexSql: string): string | null {
+  const read = readAsSqlite(indexSql);
+  let depth = 0;
+  let inString = false;
+  for (let at = 0; at < read.length; at += 1) {
+    const character = read[at];
+    if (character === "'") inString = !inString;
+    if (inString) continue;
+    if (character === "(") depth += 1;
+    if (character === ")") depth -= 1;
+    if (
+      depth === 0 &&
+      /^WHERE\b/i.test(read.slice(at, at + 6)) &&
+      (at === 0 || !/[A-Za-z0-9_]/.test(read[at - 1]))
+    ) {
+      return read.slice(at + 5).trim();
+    }
+  }
+  return null;
 }
 
 /** Runs of spaces as one, except inside a string literal. */
@@ -475,7 +609,7 @@ export function shapeDifferences(
     const indexes = (shape: typeof ours) =>
       shape.indexes.map(
         (index) =>
-          `${index.name}(${index.columns.join(", ")})${index.unique ? " UNIQUE" : ""}${index.partial ? " PARTIAL" : ""}`
+          `${index.name}(${index.columns.join(", ")})${index.unique ? " UNIQUE" : ""}${index.where === null ? "" : ` WHERE ${index.where}`}`
       );
     const [hadIndexes, hasIndexes] = [indexes(ours), indexes(theirs)];
     for (const index of hadIndexes) {
@@ -493,6 +627,16 @@ export function shapeDifferences(
       }
     }
   }
+  for (const other of migrated.others) {
+    if (!bornHere.others.includes(other)) {
+      differences.push(`${other}: only in the upgraded object`);
+    }
+  }
+  for (const other of bornHere.others) {
+    if (!migrated.others.includes(other)) {
+      differences.push(`${other}: only in the object born here`);
+    }
+  }
   for (const key of migrated.kvKeys) {
     if (!bornHere.kvKeys.includes(key)) {
       differences.push(`KV key ${key}: only in the upgraded object`);
@@ -502,6 +646,11 @@ export function shapeDifferences(
     if (!migrated.kvKeys.includes(key)) {
       differences.push(`KV key ${key}: only in the object born here`);
     }
+  }
+  if (migrated.alarm !== bornHere.alarm) {
+    differences.push(
+      `alarm: ${migrated.alarm} in the upgraded object, ${bornHere.alarm} born here`
+    );
   }
   return differences;
 }

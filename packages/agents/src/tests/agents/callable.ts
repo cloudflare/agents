@@ -252,7 +252,7 @@ export class TestParentAgent extends Agent {
    * release's storage is there before the restart.
    */
   async seedReleasedStorageForTest(): Promise<StorageShape> {
-    seedReleaseStorage(this.ctx, releasedParentStorage as ReleaseDump);
+    await seedReleaseStorage(this.ctx, releasedParentStorage as ReleaseDump);
     // Written before the isolate ends, as a deploy finds it.
     await this.ctx.storage.sync();
     return storageShape(this.ctx);

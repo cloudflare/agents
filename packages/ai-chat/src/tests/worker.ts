@@ -2936,7 +2936,7 @@ export class ResponseAgent extends AIChatAgent<Env> {
    * release's storage is there before the restart.
    */
   async seedReleasedStorageForTest(): Promise<StorageShape> {
-    seedReleaseStorage(this.ctx, releasedChatStorage as ReleaseDump);
+    await seedReleaseStorage(this.ctx, releasedChatStorage as ReleaseDump);
     // Written before the isolate ends, as a deploy finds it.
     await this.ctx.storage.sync();
     return storageShape(this.ctx);

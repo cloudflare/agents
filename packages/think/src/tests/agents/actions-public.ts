@@ -966,7 +966,7 @@ export class ThinkActionsAgent extends Think {
    * release's storage is there before the restart.
    */
   async seedReleasedStorageForTest(): Promise<StorageShape> {
-    seedReleaseStorage(this.ctx, releasedThinkStorage as ReleaseDump);
+    await seedReleaseStorage(this.ctx, releasedThinkStorage as ReleaseDump);
     // Written before the isolate ends, as a deploy finds it.
     await this.ctx.storage.sync();
     return storageShape(this.ctx);

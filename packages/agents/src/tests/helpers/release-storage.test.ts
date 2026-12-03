@@ -1,8 +1,12 @@
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import {
   checkConstraints,
   maskIds,
   shapeDifferences,
+  storageShape,
+  whereOfIndex,
   type StorageShape
 } from "./release-storage";
 
@@ -77,9 +81,16 @@ describe("the storage shape helper", () => {
               withoutRowid: true
             })
           },
-          kvKeys: []
+          others: [],
+          kvKeys: [],
+          alarm: "none"
         },
-        { tables: { t: table({ strict: true }) }, kvKeys: [] }
+        {
+          tables: { t: table({ strict: true }) },
+          others: [],
+          kvKeys: [],
+          alarm: "none"
+        }
       )
     ).toEqual([
       "table t: WITHOUT ROWID in the upgraded object, has a rowid born here",
@@ -98,5 +109,106 @@ describe("the storage shape helper", () => {
     expect(maskIds("think:failed-with:01JABCDEFGH234567")).toBe(
       "think:failed-with:<id>"
     );
+  });
+
+  it("reads a partial index's WHERE as SQLite does", () => {
+    expect(
+      whereOfIndex(
+        `CREATE UNIQUE INDEX one_running ON runs ("lane")  WHERE status = 'running' AND (seq > 0)`
+      )
+    ).toBe("status = 'running' AND (seq > 0)");
+    expect(whereOfIndex("CREATE INDEX by_lane ON runs (lane, seq)")).toBeNull();
+    // A column named like the keyword is not the clause.
+    expect(whereOfIndex(`CREATE INDEX w ON t ("where", a)`)).toBeNull();
+  });
+
+  /** The shape of a scratch object after `ddl`, and with `alarm` set. */
+  async function shapeOf(ddl: string[], alarm?: number): Promise<StorageShape> {
+    const stub = env.TestChildAgent.get(
+      env.TestChildAgent.idFromName(`shape-${crypto.randomUUID()}`)
+    );
+    return runInDurableObject(stub, async (_instance, state) => {
+      for (const statement of ddl) state.storage.sql.exec(statement);
+      if (alarm !== undefined) await state.storage.setAlarm(alarm);
+      return storageShape(state, {
+        ignoreTable: (name) => !name.startsWith("scratch")
+      });
+    });
+  }
+
+  const runs =
+    "CREATE TABLE scratch_runs (id TEXT PRIMARY KEY, lane TEXT, seq INTEGER, status TEXT)";
+
+  it("says a wrong predicate on a partial index, an index's order and its collation", async () => {
+    const one = (index: string) => shapeOf([runs, index]);
+    const bornHere = await one(
+      "CREATE UNIQUE INDEX scratch_one ON scratch_runs (lane) WHERE status = 'running'"
+    );
+    expect(bornHere.tables.scratch_runs.indexes).toContainEqual({
+      name: "scratch_one",
+      unique: true,
+      where: "status = 'running'",
+      columns: ["lane"]
+    });
+    // The same index, quoted and spaced another way: no difference.
+    expect(
+      shapeDifferences(
+        await one(
+          `CREATE UNIQUE INDEX scratch_one ON scratch_runs ("lane")   WHERE "status"  =  'running'`
+        ),
+        bornHere
+      )
+    ).toEqual([]);
+    // Another predicate, or none.
+    expect(
+      shapeDifferences(
+        await one(
+          "CREATE UNIQUE INDEX scratch_one ON scratch_runs (lane) WHERE status = 'waiting'"
+        ),
+        bornHere
+      )
+    ).toEqual([
+      "table scratch_runs: index scratch_one(lane) UNIQUE WHERE status = 'waiting' only in the upgraded object",
+      "table scratch_runs: index scratch_one(lane) UNIQUE WHERE status = 'running' only in the object born here"
+    ]);
+    expect(
+      shapeDifferences(
+        await one("CREATE UNIQUE INDEX scratch_one ON scratch_runs (lane)"),
+        bornHere
+      )
+    ).toHaveLength(2);
+    // The order and the collation of a key column.
+    expect(
+      shapeDifferences(
+        await one(
+          "CREATE INDEX scratch_by ON scratch_runs (lane COLLATE NOCASE, seq DESC)"
+        ),
+        await one("CREATE INDEX scratch_by ON scratch_runs (lane, seq)")
+      )
+    ).toEqual([
+      "table scratch_runs: index scratch_by(lane COLLATE NOCASE, seq DESC) only in the upgraded object",
+      "table scratch_runs: index scratch_by(lane, seq) only in the object born here"
+    ]);
+  });
+
+  it("says a trigger, a view and a set alarm", async () => {
+    const plain = await shapeOf([runs]);
+    expect(plain.others).toEqual([]);
+    expect(plain.alarm).toBe("none");
+    const more = await shapeOf(
+      [
+        runs,
+        "CREATE VIEW scratch_running AS SELECT id FROM scratch_runs WHERE status = 'running'",
+        "CREATE TRIGGER scratch_stamp AFTER INSERT ON scratch_runs BEGIN UPDATE scratch_runs SET seq = 1 WHERE id = NEW.id; END"
+      ],
+      Date.now() + 60_000
+    );
+    // Every object has the same view of what is neither table nor index:
+    // read without the scratch filter, a trigger or view is always said.
+    expect(shapeDifferences(more, plain)).toEqual([
+      "trigger scratch_stamp on scratch_runs: CREATE TRIGGER scratch_stamp AFTER INSERT ON scratch_runs BEGIN UPDATE scratch_runs SET seq = 1 WHERE id = NEW.id; END: only in the upgraded object",
+      "view scratch_running: CREATE VIEW scratch_running AS SELECT id FROM scratch_runs WHERE status = 'running': only in the upgraded object",
+      "alarm: set in the upgraded object, none born here"
+    ]);
   });
 });
