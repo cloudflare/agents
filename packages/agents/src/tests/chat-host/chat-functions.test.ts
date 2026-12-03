@@ -37,7 +37,8 @@ import {
   CHAT_CLEARED,
   offeredIn,
   parkedIn,
-  storedHeldAnswers
+  storedHeldAnswers,
+  storeHeldAnswer
 } from "../../chat/chat-host";
 import { TaskSettlement } from "../../tasks/settlement";
 
@@ -3650,6 +3651,69 @@ describe("chat functions over a minimal host", () => {
         expect(storedHeldAnswers(instance.deps.kv)).toEqual([])
       );
     });
+  });
+
+  it("applies an answer an isolate that is gone held, when its turn ended before the answer was applied", async () => {
+    const name = crypto.randomUUID();
+    let requestId = "";
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        requestId = await cutOffAskingTheTab(instance, ["c1"], true);
+      }
+    );
+    // The recovery stores the reply, its approval still open, and ends.
+    await recover(env.ChatTurnHostObject.getByName(name), requestId);
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        expect(JSON.stringify(await stored(instance))).toContain(
+          "approval-requested"
+        );
+        // What an isolate that held a denial for the turn, and was reset
+        // while the turn's end was reported, leaves behind.
+        storeHeldAnswer(
+          instance.deps.kv,
+          {
+            key: "c1",
+            session: instance.deps.session ?? "",
+            requestId,
+            lane: {
+              definition: instance.lane.definition,
+              lane: instance.lane.lane
+            },
+            slot: "s1"
+          },
+          {
+            kind: "approval",
+            toolCallId: "c1",
+            approved: false,
+            approvalId: "ap-c1"
+          }
+        );
+      }
+    );
+    await resetObject(name);
+    await runInDurableObject(
+      env.ChatTurnHostObject.getByName(name),
+      async (instance: ChatTurnHostObject) => {
+        // A tab is back: its first frame.
+        await chatDispatch(
+          instance.deps,
+          instance.lane,
+          tab,
+          JSON.stringify({ type: "cf_agent_stream_resume_request" })
+        );
+        await vi.waitFor(async () =>
+          expect(JSON.stringify(await stored(instance))).toContain(
+            '"approved":false'
+          )
+        );
+        await vi.waitFor(() =>
+          expect(storedHeldAnswers(instance.deps.kv)).toEqual([])
+        );
+      }
+    );
   });
 
   it("a clear removes the answers held for the chat's cut-off turn", async () => {

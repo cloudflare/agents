@@ -579,12 +579,12 @@ export function dropHeldAnswers(
 }
 
 /**
- * @internal Set by the module that applies tool answers: an attempt that
- * goes on from a turn's stored stream gives it the answers held for the
- * turn, to apply once the attempt has returned.
+ * @internal Set by the module that applies tool answers. Called when a
+ * turn's attempt starts: the first time in an isolate, the answers an
+ * isolate that is gone held for the chat are read back and applied.
  */
 export const heldAnswerRestorer: {
-  restore?: (deps: ChatDeps, turn: RunningTurn) => void;
+  restore?: (deps: ChatDeps) => void;
 } = {};
 
 const continueRequests = new WeakMap<Streams, ContinueRequests>();
@@ -640,8 +640,7 @@ export function liveTurnsOf(streams: Streams): Map<string, LiveTurn> {
 }
 
 /** A turn's attempt, from its start until it has returned. */
-/** @internal */
-export interface RunningTurn {
+interface RunningTurn {
   /** The turn's request. */
   readonly requestId: string;
   /** Aborted once the turn is stopped. */
@@ -2437,13 +2436,6 @@ export function chatTurnDefinition(
         status: earlier.state === "completed" ? "completed" : "error"
       });
     }
-    // An attempt that goes on from what an earlier one stored: the answers
-    // its tabs sent meanwhile, held for it (by an isolate that may be
-    // gone), are applied when it has returned.
-    const recovering = runningTurnsOf(deps.streams).get(sessionId);
-    if (earlier && recovering?.requestId === requestId) {
-      heldAnswerRestorer.restore?.(deps, recovering);
-    }
     let partial: UIMessage | undefined;
     // The cut-off reply holds a tool's result: the tool ran, so the reply
     // is kept even when the app says not to keep it (#1631).
@@ -3683,6 +3675,9 @@ export function chatTurnDefinition(
       ended: new Promise<void>((resolve) => (end = resolve))
     };
     running.set(sessionId, mine);
+    // The answers an isolate that is gone held for the chat's cut-off turn
+    // (this one, or one that has ended since) are applied by this one.
+    heldAnswerRestorer.restore?.(deps);
     // The run's own promise is returned: Tasks settles it no later than
     // before.
     const result = run(input, step);

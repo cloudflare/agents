@@ -573,6 +573,8 @@ interface HeldAnswers {
   readonly calls: Set<string>;
   /** The calls whose held answer is being applied now. */
   readonly applying: Set<string>;
+  /** Whether this isolate has read back what one before it stored. */
+  restored: boolean;
 }
 
 const heldAnswers = new WeakMap<object, Map<string, HeldAnswers>>();
@@ -588,7 +590,8 @@ function heldFor(deps: ChatDeps): HeldAnswers {
       (held = {
         last: Promise.resolve(),
         calls: new Set(),
-        applying: new Set()
+        applying: new Set(),
+        restored: false
       })
     );
   }
@@ -661,11 +664,6 @@ function applyLater(
     other.session === session &&
     other.requestId === requestId;
   if (!storedHeldAnswers(deps.kv).some(same)) {
-    // What was held for a turn that is gone answers nothing.
-    dropHeldAnswers(
-      deps.kv,
-      (other) => other.session === session && other.requestId !== requestId
-    );
     storeHeldAnswer(
       deps.kv,
       {
@@ -704,33 +702,43 @@ function applyLater(
   return true;
 }
 
-// The answers held for a turn, given back to the attempt that goes on from
-// its stored stream: after a reset no isolate holds them. They are applied
-// in the order they came, once the turn has ended.
-heldAnswerRestorer.restore = (deps, turn) => {
+/**
+ * Read back the answers an isolate that is gone held for this chat, once
+ * in an isolate: no waiter of that isolate is left to apply them. Each is
+ * applied in the order it came, when its turn has ended (now, if it has):
+ * to the reply the turn stored, as any answer to a stored reply is. One
+ * whose call is answered or gone is refused there, and no longer kept.
+ */
+function restoreHeldAnswers(deps: ChatDeps): void {
+  const mine = heldFor(deps);
+  if (mine.restored) return;
+  mine.restored = true;
   const session = deps.session ?? "";
-  // What was held for a turn that is gone answers nothing.
-  dropHeldAnswers(
-    deps.kv,
-    (held) => held.session === session && held.requestId !== turn.requestId
-  );
   for (const held of storedHeldAnswers(deps.kv)) {
     if (held.session !== session) continue;
     const answer = heldAnswerOf(deps.kv, held) as ToolAnswer | undefined;
-    if (answer === undefined) continue;
+    if (answer === undefined) {
+      dropHeldAnswers(deps.kv, (other) => other.slot === held.slot);
+      continue;
+    }
+    const status = deps.tasks.peek(held.requestId)?.status;
     const options = { autoContinue: held.autoContinue };
     applyLater(
       deps,
       held.lane,
-      turn.requestId,
+      held.requestId,
       answer,
       options,
-      deps.tasks.wait(turn.requestId),
+      status === "pending" || status === "running"
+        ? deps.tasks.wait(held.requestId)
+        : Promise.resolve(),
       () => answerTool(deps, held.lane, answer, options),
       true
     );
   }
-};
+}
+
+heldAnswerRestorer.restore = restoreHeldAnswers;
 
 /** Tool answers being applied now, by chat, in this isolate. */
 const answering = new WeakMap<object, Map<string, number>>();
@@ -1620,6 +1628,8 @@ export async function chatDispatch(
   if (typeof message !== "string") return false;
   const event = parseProtocolMessage(message);
   if (!event) return false;
+  // A tab's frame may be the first thing a new isolate sees of the chat.
+  restoreHeldAnswers(deps);
   switch (event.type) {
     case "chat-request": {
       const request = parseChatRequest(event.id, event.init.body);
