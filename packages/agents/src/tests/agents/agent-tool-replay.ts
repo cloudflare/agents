@@ -845,6 +845,28 @@ export class TestAgentToolReplayAgent extends Agent {
     return row?.n ?? null;
   }
 
+  /**
+   * Leave a detached run waiting for its next check, a minute away: open,
+   * neither parked nor running.
+   */
+  async detachedWaitsForNextCheckForTest(runId: string): Promise<{
+    status: string | null;
+    waitReason?: string;
+  }> {
+    await this.detachedAttemptEndedForTest(runId);
+    const record = this.tasks.peek(runId);
+    if (record?.waitReason === "park" || record?.status === "running") {
+      await this.tasks.settle(runId, TaskSettlement.retry(Date.now() + 60_000));
+    }
+    const after = this.tasks.peek(runId);
+    return {
+      status: after?.status ?? null,
+      ...(after?.waitReason !== undefined
+        ? { waitReason: after.waitReason }
+        : {})
+    };
+  }
+
   /** A run as this version holds it after a carry. */
   carriedRunForTest(runId: string): {
     status: string | null;

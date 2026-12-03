@@ -589,6 +589,35 @@ describe("detached agent-tool runs a released version left", () => {
     ).toEqual([]);
   });
 
+  it("does not deliver again a run the release finished during a rollback while the run here waited for its next check", async () => {
+    const agent = await parent("detached-rollback-waiting");
+    await agent.seedReleasedDetachedRowsForTest();
+    await agent.carryForwardReleasedDetachedForTest();
+    // Open, and neither parked nor running: a settle does not take it.
+    expect(
+      await agent.detachedWaitsForNextCheckForTest("released-may-run")
+    ).toEqual({ status: "pending", waitReason: "retry" });
+
+    await agent.releaseFinishesRunForTest("released-may-run", "done there");
+    await agent.carryForwardAgainForTest();
+
+    expect(await agent.carriedRunForTest("released-may-run")).toEqual({
+      status: "completed",
+      summary: "done there"
+    });
+    await agent.checkDetachedForTest("released-may-run");
+    expect(
+      statuses(await agent.getDetachedDeliveryLog(), "released-may-run")
+    ).toEqual([]);
+    // The release's row is untouched, and another carry changes nothing.
+    await agent.carryForwardAgainForTest();
+    expect((await agent.releasedRowsForTest())["released-may-run"]).toEqual({
+      status: "completed",
+      summary: "done there",
+      delivered: true
+    });
+  });
+
   /** End the isolate, so the next call starts the agent over its storage. */
   async function restart(name: string): Promise<void> {
     const stub = env.TestAgentToolReplayAgent.get(
