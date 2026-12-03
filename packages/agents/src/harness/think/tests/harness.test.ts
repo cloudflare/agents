@@ -2676,6 +2676,18 @@ describe("ThinkHarness context", () => {
     ]);
   });
 
+  it("reports a stored system message, which is sent with the instructions", async () => {
+    const stub = fresh();
+    await stub.prompt("hello", session);
+    await stub.appendSystemMessage("A note for the model.", session);
+    await stub.prompt("noted", session);
+    // The same note again: the prefix holds.
+    await stub.prompt("steady", session);
+    expect(await stub.prefixChanges()).toEqual([
+      { session, causes: [{ kind: "system" }] }
+    ]);
+  });
+
   it("reports no refresh a beforeTurn system prompt replaces", async () => {
     const stub = fresh();
     await stub.setSystem("Fixed.");

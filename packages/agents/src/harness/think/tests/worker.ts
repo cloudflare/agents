@@ -1875,8 +1875,8 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   }
 
   /** Store a system message with `text` at the end of the default session. */
-  async appendSystemMessage(text: string): Promise<void> {
-    await this.#handles.get("")?.appendMessage({
+  async appendSystemMessage(text: string, session = ""): Promise<void> {
+    await this.#handles.get(session)?.appendMessage({
       id: crypto.randomUUID(),
       role: "system",
       parts: [{ type: "text", text }]
