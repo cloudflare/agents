@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createCompactFunction } from "../../sessions";
 import type { SessionHarnessObject } from "../capabilities/sessions";
 import type { SessionMessage } from "../../sessions";
+import { migrateReleaseSessions } from "../../sessions/release-migration";
 import {
   OLDEST_PART,
   isCompactionMessage
@@ -348,6 +349,75 @@ describe("Sessions carries released overlays forward", () => {
       ).toBeUndefined();
     });
   }, 120_000);
+
+  it("the release migration's step leaves the table of an object born here, every overlay continued, before Sessions starts", async () => {
+    const upgraded = env.SessionHarnessObject.getByName(crypto.randomUUID());
+    const shape = (sql: SqlStorage) =>
+      [
+        ...sql.exec<{ name: string; type: string; pk: number }>(
+          "SELECT name, type, pk FROM pragma_table_info('cf_agents_session_compactions')"
+        )
+      ].map((column) => `${column.name} ${column.type} ${column.pk}`);
+    await runInDurableObject(
+      upgraded,
+      async (instance: SessionHarnessObject) => {
+        instance.seedLegacy(releasedSchema());
+        const sql = sqlOf(instance);
+        seed(sql, 1, 30);
+        instance.seedLegacy([
+          releasedOverlay("r1", 1, "m4", "m20"),
+          releasedOverlay("gone", 2, "deleted-row", "m25")
+        ]);
+        // SAFETY: tests read the object's own storage.
+        const storage = (instance as unknown as { ctx: DurableObjectState }).ctx
+          .storage;
+        storage.transactionSync(() =>
+          migrateReleaseSessions({ sql, kv: storage.kv })
+        );
+        // Sessions has not started: the step alone did this.
+        expect(
+          [
+            ...sql.exec<{ id: string; resume_id: string | null }>(
+              "SELECT id, resume_id FROM cf_agents_session_compactions ORDER BY seq"
+            )
+          ].map((row) => [row.id, row.resume_id])
+        ).toEqual([
+          ["r1", "m3"],
+          ["gone", null]
+        ]);
+        const migrated = shape(sql);
+        // A second run finds nothing to do.
+        storage.transactionSync(() =>
+          migrateReleaseSessions({ sql, kv: storage.kv })
+        );
+        expect(shape(sql)).toEqual(migrated);
+        const bornHere = await started();
+        expect(migrated).toEqual(
+          await runInDurableObject(bornHere, (born: SessionHarnessObject) =>
+            shape(sqlOf(born))
+          )
+        );
+        expect(
+          (await instance.sessions.session().getHistory()).map((m) => m.id)
+        ).toEqual([...range(1, 3), "compaction_r1", ...range(21, 30)]);
+      }
+    );
+  });
+
+  it("the release migration's step leaves an object with no session tables alone", async () => {
+    const stub = env.SessionHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, (instance: SessionHarnessObject) => {
+      // SAFETY: tests read the object's own storage.
+      const storage = (instance as unknown as { ctx: DurableObjectState }).ctx
+        .storage;
+      migrateReleaseSessions({ sql: storage.sql, kv: storage.kv });
+      expect([
+        ...storage.sql.exec(
+          "SELECT name FROM sqlite_master WHERE name LIKE 'cf_agents_session%'"
+        )
+      ]).toEqual([]);
+    });
+  });
 
   it("continues a release's overlays once, at the upgrade: a later start looks for none", async () => {
     const stub = env.SessionHarnessObject.getByName(crypto.randomUUID());
