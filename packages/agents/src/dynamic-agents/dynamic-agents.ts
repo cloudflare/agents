@@ -70,9 +70,12 @@ import { FACET_FLAG_KEY } from "./facet-flag";
 export const CF_SUB_AGENT_OUTER_URL_KEY = "_cf_subAgentOuterUrl";
 export const CF_SUB_AGENT_TAGS_KEY = "_cf_subAgentTags";
 /**
- * When the root accepted a socket for a sub-agent (ms). A facet compares it
- * with when it broadcast a frame during its start, before it knew its
- * sockets, to tell whether the socket got that frame.
+ * When a sub-agent's socket became a recipient of its broadcasts (ms): the
+ * root stamps it when it accepts the socket, and the sub-agent stamps it
+ * again when it takes the socket's connect in, since the root sends it no
+ * broadcast before that. A facet compares it with when it broadcast a frame
+ * during its start, before it knew its sockets, to tell whether the socket
+ * got that frame.
  * Storage-frozen — never rename.
  */
 export const CF_SUB_AGENT_ACCEPTED_AT_KEY = "_cf_subAgentAcceptedAt";
@@ -1162,10 +1165,26 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         pending = Promise.reject(error);
       }
     } else {
+      // The sockets this sub-agent knows now, when the broadcast is made:
+      // one it takes in while the broadcast waits is not a recipient (its
+      // connect brings it up to date), though its mark at the root may be
+      // written before the broadcast gets there.
+      const known = this.#virtualConnectionsHydrated
+        ? new Set(this.#virtualConnections.keys())
+        : undefined;
       pending = Promise.all(previousOperations).then(async () => {
+        const takenInSince = known
+          ? [...this.#virtualConnections.keys()].filter((id) => !known.has(id))
+          : [];
         // A stub, for the same order as the connection operations above.
         const root = this.rootStub();
-        return root._cf_broadcastToSubAgent(ownerPath, message, without);
+        return root._cf_broadcastToSubAgent(
+          ownerPath,
+          message,
+          takenInSince.length > 0
+            ? [...(without ?? []), ...takenInSince]
+            : without
+        );
       });
     }
     const delivered = pending.catch((error: unknown) => {
@@ -1865,6 +1884,16 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         connection.id,
         ...childTags.filter((tag) => tag !== connection.id)
       ];
+      // When this sub-agent took the socket in: its broadcasts reach the
+      // socket from now, not from when the root accepted it. What records a
+      // broadcast against that time (the chat's ends) compares with this.
+      const takenInAt = Date.now();
+      (connection as unknown as { acceptedAt?: number }).acceptedAt = takenInAt;
+      this.#host._unsafe_setConnectionFlag(
+        connection,
+        CF_SUB_AGENT_ACCEPTED_AT_KEY,
+        takenInAt
+      );
       this.storeVirtualConnection(connection);
       await this.#host.onConnect(connection, { request });
       this.storeVirtualConnection(connection);
