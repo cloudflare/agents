@@ -82,6 +82,10 @@ const AGENT_TOOL_REATTACH_POLL_MAX_MS = 5_000;
 const AGENT_TOOL_DETACHED_TASK = "__cf_agent_tool_detached";
 /** Both agent-tool definitions, for the reads that list every run. */
 const AGENT_TOOL_DEFINITIONS = [AGENT_TOOL_TASK, AGENT_TOOL_DETACHED_TASK];
+// The run's checkpoint for what turns a stored chunk's place in the child's
+// current stream into its event number, when that is not the first
+// stream's (a recovered turn wrote a stream of its own).
+const AGENT_TOOL_PLACE_BASE = "agentToolPlaceBase";
 // The cancel reason `clearAgentToolRuns` gives an open run.
 const AGENT_TOOL_CLEARED_REASON = "agent tool run cleared";
 // When a detached run's give-up callback failed, give up again this much
@@ -657,11 +661,13 @@ export class AgentToolParent {
         outputOnChild: _onChild,
         outputInInput: _inInput,
         delivered: _delivered,
+        [AGENT_TOOL_PLACE_BASE]: _placeBase,
         ...result
       } = record.result as unknown as RunAgentToolResult<Output> & {
         outputOnChild?: true;
         outputInInput?: true;
         delivered?: true;
+        [AGENT_TOOL_PLACE_BASE]?: number;
       };
       return result;
     }
@@ -714,13 +720,28 @@ export class AgentToolParent {
     const signal = stop.signal;
     let result: RunAgentToolResult;
     let sequence = 1;
+    // What turns a stored chunk's place into its number, when a recovered
+    // turn's own stream took the numbers after the first stream's. Kept
+    // in the checkpoint while the run is open and in its record after, so
+    // a replay numbers the stored chunks as they were numbered live.
+    let placeBase: number | undefined;
     try {
       const followed =
         local && !local.reissue
-          ? await this._followLiveAgentToolRun(meta, runId, local.input, signal)
+          ? await this._followLiveAgentToolRun(
+              meta,
+              runId,
+              local.input,
+              signal,
+              (kept) => {
+                placeBase = kept.base;
+                step.checkpoint.set(AGENT_TOOL_PLACE_BASE, kept.base);
+              }
+            )
           : await this._reattachAgentToolRun(meta, runId, signal, step);
       // Still running: the run asks the child again later.
       if (followed instanceof TaskSettlement) return followed;
+      placeBase ??= step.checkpoint.get<number>(AGENT_TOOL_PLACE_BASE);
       result = followed.result;
       sequence = followed.sequence;
     } catch (error) {
@@ -738,7 +759,14 @@ export class AgentToolParent {
     if (!step.signal.aborted) {
       this._broadcastAgentToolTerminal(meta.parentToolCallId, sequence, result);
     }
-    return this._agentToolResultForRecord(result, local);
+    const value = this._agentToolResultForRecord(result, local);
+    // Only when it is not the first stream's (1 for a store from place 0).
+    return placeBase === undefined || placeBase === 1
+      ? value
+      : ({
+          ...(value as Record<string, TaskJson>),
+          [AGENT_TOOL_PLACE_BASE]: placeBase
+        } as TaskJson);
   }
 
   /**
@@ -825,7 +853,9 @@ export class AgentToolParent {
     meta: AgentToolTaskMeta,
     runId: string,
     input: unknown,
-    signal: AbortSignal
+    signal: AbortSignal,
+    /** Keeps, with the run, what turns a stored chunk's place into its number. */
+    keep?: (kept: { base: number }) => void
   ): Promise<{ result: RunAgentToolResult; sequence: number }> {
     const { agentType, parentToolCallId } = meta;
     const resolveAdapter = async () =>
@@ -947,7 +977,8 @@ export class AgentToolParent {
           meta,
           runId,
           sequence,
-          cursor.delivered
+          cursor.delivered,
+          { stream: childStart?.streamId, keep }
         );
       }
       if (
@@ -962,7 +993,8 @@ export class AgentToolParent {
           meta,
           runId,
           sequence,
-          cursor.delivered
+          cursor.delivered,
+          { stream: childStart?.streamId, keep }
         );
       }
 
@@ -1166,6 +1198,7 @@ export class AgentToolParent {
         : undefined;
     const first = checkpoint.get<number>("reattachNextEvent") === undefined;
     let nextEvent = checkpoint.get<number>("reattachNextEvent") ?? 1;
+    let base = checkpoint.get<number>(AGENT_TOOL_PLACE_BASE);
     // Progress frames and milestones are progress too, though the child
     // stores them beside its chunks.
     const signalAt = Math.max(
@@ -1181,19 +1214,33 @@ export class AgentToolParent {
         // The first check: what the child stored so far reaches clients
         // through the connect replay; follow from its end.
         const stored = await this._readAgentToolChunks(adapter, runId);
-        cursor = stored.at(-1)?.sequence ?? -1;
-        nextEvent = stored.length + 1;
+        const last = stored.at(-1);
+        cursor = last?.sequence ?? -1;
+        // A stored chunk's number is its place plus the stream's base, as
+        // a replay numbers it: the one kept with the run when a recovered
+        // turn's stream took later numbers, else from the store's first.
+        base ??= this._agentToolPlaceBase(stored);
+        nextEvent =
+          last !== undefined && base !== undefined
+            ? last.sequence + base + 1
+            : 1;
       } else {
         const fresh = await adapter.getAgentToolChunks(
           runId,
           cursor === undefined ? undefined : { afterSequence: cursor }
         );
         if (fresh.length > 0) {
+          // Another stream than the one followed (its places start
+          // again), or the first chunks of the run: they take the numbers
+          // after the ones already given.
+          if (cursor === undefined || base === undefined) {
+            base = nextEvent - fresh[0].sequence;
+          }
           nextEvent = this._broadcastAgentToolChunks(
             meta.parentToolCallId,
             runId,
             fresh,
-            nextEvent
+            Math.max(nextEvent, fresh[0].sequence + base)
           );
           cursor = fresh[fresh.length - 1].sequence;
           progressAt = now;
@@ -1210,6 +1257,7 @@ export class AgentToolParent {
       // The chunks could not be read this time: the budgets still count.
     }
     checkpoint.set("reattachStream", streamId);
+    if (base !== undefined) checkpoint.set(AGENT_TOOL_PLACE_BASE, base);
     if (cursor !== undefined) checkpoint.set("reattachCursor", cursor);
     checkpoint.set("reattachNextEvent", nextEvent);
     const sequence = nextEvent;
@@ -1265,7 +1313,11 @@ export class AgentToolParent {
     runId: string,
     sequence: number,
     /** The child's number of the last stored chunk the tail delivered. */
-    delivered?: number
+    delivered?: number,
+    followed?: {
+      stream?: string | null;
+      keep?: (kept: { base: number }) => void;
+    }
   ): Promise<{ result: RunAgentToolResult; sequence: number }> {
     const reattach = await this._reattachAgentToolRunToTerminal(
       adapter,
@@ -1277,7 +1329,8 @@ export class AgentToolParent {
       sequence,
       this.host.options().agentToolReattachNoProgressTimeoutMs,
       this.host.options().agentToolReattachMaxWindowMs,
-      delivered
+      delivered,
+      followed
     );
     if (reattach.result) {
       return { result: reattach.result, sequence: reattach.sequence };
@@ -2581,12 +2634,25 @@ export class AgentToolParent {
       this._readAgentToolChunks(adapter, row.run_id),
       deadline?.()
     );
+    // A recovered turn's own stream took the numbers after the first
+    // stream's when it was forwarded: a replay gives its chunks the same.
+    const kept = replay
+      ? (this.host.tasks.checkpointOf(row.run_id, AGENT_TOOL_PLACE_BASE) ??
+        (
+          this.host.tasks.peek(row.run_id)?.result as
+            | Record<string, unknown>
+            | undefined
+        )?.[AGENT_TOOL_PLACE_BASE])
+      : undefined;
+    const first = chunks?.[0];
     const next = chunks
       ? this._broadcastAgentToolChunks(
           row.parent_tool_call_id ?? undefined,
           row.run_id,
           chunks,
-          sequence,
+          typeof kept === "number" && first
+            ? Math.max(sequence, first.sequence + kept)
+            : sequence,
           replay,
           connection
         )
@@ -3157,7 +3223,13 @@ export class AgentToolParent {
     row: Pick<AgentToolRunStorageRow, "run_id" | "parent_tool_call_id">,
     stored: AgentToolStoredChunk[],
     sequence: number,
-    delivered: number
+    delivered: number,
+    /**
+     * What turns a place into a number for a stream that is not the run's
+     * first: its places start again, so they take the numbers after the
+     * ones already given.
+     */
+    ahead?: number
   ): Promise<{ next: number; delivered: number; base: number | undefined }> {
     const missed = stored.filter((chunk) => chunk.sequence > delivered);
     // A stored chunk's number is the child's own place for it, from the
@@ -3166,7 +3238,7 @@ export class AgentToolParent {
     // can stream into a stream of its own, whose places start again, and
     // a client keys a chunk by its number, so a reused one is dropped as
     // a repeat.
-    const base = this._agentToolPlaceBase(stored);
+    const base = ahead ?? this._agentToolPlaceBase(stored);
     const before = stored[stored.length - missed.length - 1];
     let next = Math.max(
       sequence,
@@ -3208,7 +3280,15 @@ export class AgentToolParent {
      * before a tail opens is sent first: the tail that broke did not
      * deliver it, and connected clients get no replay.
      */
-    delivered = -1
+    delivered = -1,
+    /**
+     * The stream the caller's tail followed, as the child names it, and
+     * where to keep what turns a stored chunk's place into its number.
+     */
+    followed?: {
+      stream?: string | null;
+      keep?: (kept: { base: number }) => void;
+    }
   ): Promise<{
     sequence: number;
     result?: RunAgentToolResult<Output>;
@@ -3310,7 +3390,36 @@ export class AgentToolParent {
         let base: number | undefined;
         try {
           const existing = await this._readAgentToolChunks(adapter, row.run_id);
+          const first = existing[0];
           const last = existing[existing.length - 1];
+          // A recovered turn can write a stream of its own, whose places
+          // start again: none of it was delivered, whatever the place of
+          // the last chunk sent from the stream before, and its chunks
+          // take the numbers after the ones already given. The child names
+          // its stream; a child that does not is told apart by a store
+          // that ends before the last chunk delivered.
+          let current: string | null | undefined;
+          if (followed) {
+            try {
+              current =
+                (await adapter.inspectAgentToolRun(row.run_id))?.streamId ??
+                null;
+            } catch {
+              // Not known this time.
+            }
+          }
+          const renamed =
+            followed !== undefined &&
+            followed.stream !== undefined &&
+            current !== undefined &&
+            current !== followed.stream;
+          let ahead: number | undefined;
+          if (renamed || (last !== undefined && last.sequence < delivered)) {
+            delivered = -1;
+            afterSequence = -1;
+            if (first) ahead = nextSequence - first.sequence;
+          }
+          if (followed && current !== undefined) followed.stream = current;
           if (last) afterSequence = last.sequence;
           // Stored since this parent last broadcast one, and so not
           // delivered by a tail: a recovered child can store its first
@@ -3319,8 +3428,14 @@ export class AgentToolParent {
             row,
             existing,
             nextSequence,
-            delivered
+            delivered,
+            ahead
           );
+          // Kept with the run, so a replay numbers the stored chunks as
+          // they were numbered here.
+          if (sent.base !== undefined) {
+            followed?.keep?.({ base: sent.base });
+          }
           nextSequence = sent.next;
           delivered = sent.delivered;
           base = sent.base;

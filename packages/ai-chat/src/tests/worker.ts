@@ -6860,6 +6860,103 @@ export class AIChatAgentToolParent extends Agent<Env> {
   }
 
   /**
+   * As {@link runChildRecoveredOnAShorterStreamForTest}, with what a tab
+   * is sent: the frames broadcast while the run went on, and the replay a
+   * tab connecting afterwards gets. The first turn's stream (`s1`) holds
+   * a0..a4; the recovered turn's (`s2`) holds r0, r1 when the parent
+   * re-attaches, r2 and r3 after, and is all the child keeps at the end.
+   */
+  async runChildRecoveredOnANewStreamThenReplayForTest(): Promise<{
+    status: string;
+    runId: string;
+    live: AgentToolEventMessage[];
+    replay: AgentToolEventMessage[];
+  }> {
+    const runId = crypto.randomUUID();
+    const line = (sequence: number, body: string) =>
+      new TextEncoder().encode(`${JSON.stringify({ sequence, body })}\n`);
+    const chunk = (text: string) =>
+      JSON.stringify({ type: "text-delta", id: "t", delta: text });
+    const self = agentToolsOf(this) as {
+      _asAgentToolChildAdapter(child: unknown): unknown;
+      _replayAgentToolRuns(connection: unknown): Promise<void>;
+    };
+    const asAdapter = self._asAgentToolChildAdapter;
+    let tails = 0;
+    let done = false;
+    // The first turn's stream broke: the child's turn is recovered into s2.
+    let recovered = false;
+    const inspection = (): AgentToolRunInspection =>
+      ({
+        runId,
+        status: done ? "completed" : "running",
+        startedAt: Date.now(),
+        ...(done ? { summary: "ok" } : {}),
+        streamId: recovered ? "s2" : "s1"
+      }) as AgentToolRunInspection;
+    self._asAgentToolChildAdapter = () => ({
+      startAgentToolRun: async () => inspection(),
+      cancelAgentToolRun: async () => {},
+      inspectAgentToolRun: async () => inspection(),
+      getAgentToolChunks: async () =>
+        (done ? ["r0", "r1", "r2", "r3"] : ["r0", "r1"]).map(
+          (text, sequence) => ({ sequence, body: chunk(text) })
+        ),
+      tailAgentToolRun: async () => {
+        const first = ++tails === 1;
+        let sent = 0;
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (first) {
+              if (sent < 5) {
+                controller.enqueue(line(sent, chunk(`a${sent}`)));
+                sent++;
+                return;
+              }
+              recovered = true;
+              controller.error(
+                new Error(
+                  "ReadableStream received over RPC disconnected prematurely."
+                )
+              );
+              return;
+            }
+            if (sent < 2) {
+              controller.enqueue(line(2 + sent, chunk(`r${2 + sent}`)));
+              sent++;
+              return;
+            }
+            done = true;
+            controller.close();
+          }
+        });
+      }
+    });
+    this.events = [];
+    try {
+      const result = await this.runAgentTool(AIChatAgentToolChild, {
+        runId,
+        parentToolCallId: "test-tool-call",
+        input: { prompt: "recovers on a new stream" },
+        inputPreview: "recovers on a new stream"
+      });
+      const live = [...this.events];
+      const replay: AgentToolEventMessage[] = [];
+      await self._replayAgentToolRuns({
+        id: "replay-capture",
+        send(body: string | ArrayBuffer | ArrayBufferView) {
+          if (typeof body !== "string") return;
+          const message = JSON.parse(body) as AgentToolEventMessage;
+          if (message.type === "agent-tool-event") replay.push(message);
+        }
+      });
+      return { status: result.status, runId, live, replay };
+    } finally {
+      self._asAgentToolChildAdapter = asAdapter;
+    }
+  }
+
+  /**
    * The child never closes the parent's tail and never sends anything
    * through it. Its run is over by the second time the parent asks.
    */
