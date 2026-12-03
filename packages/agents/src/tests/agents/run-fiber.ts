@@ -493,6 +493,30 @@ export class TestRunFiberAgent extends Agent {
     `;
   }
 
+  /** Whether the release's schema version key is still there. */
+  releaseKeyLeft(): boolean {
+    return this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined;
+  }
+
+  /**
+   * A managed fiber the release accepted during a rollback under a key
+   * this version already holds a fiber for, with an id of its own; the
+   * release's schema version key is back.
+   */
+  async insertLedgerFiberAfterRollback(id: string, key: string): Promise<void> {
+    this._legacyFiberTables();
+    const now = Date.now();
+    this.sql`
+      INSERT INTO cf_agents_fibers
+        (fiber_id, idempotency_key, name, status, snapshot, metadata_json,
+         error_message, created_at, started_at, completed_at)
+      VALUES
+        (${id}, ${key}, ${"managed"}, 'completed', NULL, NULL, NULL,
+         ${now}, ${now}, ${now})
+    `;
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+  }
+
   /** A managed fiber's run accepted and not yet claimed (its wake far off). */
   async insertPendingManagedRun(id: string): Promise<void> {
     const now = Date.now();
