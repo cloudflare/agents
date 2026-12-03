@@ -355,21 +355,35 @@ export class ThinkChat extends LifecycleCapability {
     // (a body that is not an object ends there with its reason).
     if (typeof body !== "object" || body === null) return raw;
     if (!Array.isArray(body.messages)) return raw;
-    const messages = (body.messages as unknown[]).filter(
-      (message): message is UIMessage =>
-        typeof message === "object" && message !== null
-    );
+    // A list with an entry that is not a message is the chat module's to
+    // answer too, as it came.
+    if (
+      (body.messages as unknown[]).some(
+        (message) => typeof message !== "object" || message === null
+      )
+    ) {
+      return raw;
+    }
+    const messages = body.messages as UIMessage[];
     if (messages.every((message) => message.role === "user")) return raw;
     // Only the messages the list names that are not a user's are read,
     // each by its id: not the transcript.
+    const foreign = messages.filter(
+      (message) => message.role !== "user" && typeof message.id === "string"
+    );
     const stored = await this.#harness.storedMessages(
       this.#session,
-      messages
-        .filter(
-          (message) => message.role !== "user" && typeof message.id === "string"
-        )
-        .map((message) => message.id)
+      foreign.map((message) => message.id)
     );
+    // One the store does not hold under its id may still be the server's:
+    // what a tab is shown in place of compacted messages (a summary) is in
+    // the transcript as tabs are sent it, not a stored row. Read once, and
+    // only for a list that names such a message.
+    if (foreign.some((message) => !stored.has(message.id))) {
+      for (const message of await this.#messages()) {
+        if (!stored.has(message.id)) stored.set(message.id, message);
+      }
+    }
     const owned: UIMessage[] = [];
     for (const message of messages) {
       if (message.role === "user") {

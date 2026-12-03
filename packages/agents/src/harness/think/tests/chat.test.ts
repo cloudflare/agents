@@ -579,6 +579,38 @@ describe("ThinkChat", () => {
     client.close();
   });
 
+  it("hands a list with an entry that is not a message to the chat module as it came: the tab gets one end and still works", async () => {
+    const stub = fresh();
+    const client = await connect(stub);
+    client.send({
+      type: "cf_agent_use_chat_request",
+      id: "req-bad",
+      init: {
+        method: "POST",
+        body: JSON.stringify({
+          trigger: "submit-message",
+          messages: [
+            null,
+            { id: "a-x", role: "assistant", parts: [] },
+            {
+              id: "user-bad",
+              role: "user",
+              parts: [{ type: "text", text: "x" }]
+            }
+          ]
+        })
+      }
+    });
+    await client.until((f) => f.done === true && f.id === "req-bad");
+    client.send(chatRequest("req-1", "hello"));
+    await client.until((f) => f.done === true && f.id === "req-1");
+    expect(
+      client.seen.filter((f) => f.done === true && f.id === "req-bad")
+    ).toHaveLength(1);
+    expect((await stub.messages()).join("|")).not.toContain("assistant: |");
+    client.close();
+  });
+
   it("a tab's clear forgets the session's finished operations with the chat", async () => {
     const stub = fresh();
     // A turn the app started itself: its record is kept for `wait`.
