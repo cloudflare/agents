@@ -313,6 +313,65 @@ describe("Streams instances", () => {
     });
   });
 
+  it("the release migration's step run late in a sub-agent, after the instance started and holds streams: no duplicate, none lost, a stream it already holds untouched", async () => {
+    await withCapabilityHarness(async ({ install, storage }) => {
+      // What a parent stores on a sub-agent it creates.
+      storage.kv.put("cf_agents_is_facet", true);
+      // This version's instance has started and written: a stream of its
+      // own, and the release's live stream the host already moved over and
+      // went on with.
+      const own = new Streams({ name: "audit" });
+      await install(own).lifecycle.start();
+      (await own.open("made-here", { tag: "chat" })).close();
+      const moved = await own.open("live", { tag: "chat" });
+      moved.append({ type: "text", text: "c" });
+      moved.append({ type: "text", text: "d" });
+      moved.append({ type: "text", text: "e" });
+      moved.close();
+
+      seedReleasedStreams(storage.sql);
+      // The release's copy of that stream has a second block the instance's
+      // does not: it must not be added to the instance's stream.
+      storage.sql.exec(`INSERT INTO cf_agents_stream_blocks VALUES
+        ('live', 1, 1, 2, '{"type":"text","text":"stale"}', 3, 3)`);
+      storage.kv.put("cf_agents:streams_schema_version", 2);
+      const step = moveReleaseStreams("audit");
+      step({ sql: storage.sql, kv: storage.kv });
+      step({ sql: storage.sql, kv: storage.kv });
+
+      const ids = [
+        ...storage.sql.exec<{ stream_id: string; n: number }>(
+          `SELECT s.stream_id AS stream_id,
+             (SELECT COUNT(*) FROM cf_agents_stream_blocks__n_audit b
+              WHERE b.stream_id = s.stream_id) AS n
+           FROM cf_agents_streams__n_audit s ORDER BY s.stream_id`
+        )
+      ].map((row) => `${row.stream_id}:${row.n}`);
+      // Each stream once; the release's settled one came over with its
+      // block; the one the instance already held kept its own blocks.
+      expect(ids).toEqual(["done:1", "live:1", "made-here:0"]);
+      expect(await collect(own.read("done"))).toEqual([
+        { type: "text", text: "a" },
+        { type: "text", text: "b" }
+      ]);
+      expect(await collect(own.read("live"))).toEqual([
+        { type: "text", text: "c" },
+        { type: "text", text: "d" },
+        { type: "text", text: "e" }
+      ]);
+      expect((await own.status("live"))?.state).toBe("completed");
+      // The release's tables are there, holding no row.
+      expect(
+        [
+          ...storage.sql.exec<{ n: number }>(
+            `SELECT (SELECT COUNT(*) FROM cf_agents_streams) +
+               (SELECT COUNT(*) FROM cf_agents_stream_blocks) AS n`
+          )
+        ][0].n
+      ).toBe(0);
+    });
+  });
+
   it("the release migration's step leaves the tables while a per-chunk table older than the release is there", async () => {
     await withCapabilityHarness(async ({ storage }) => {
       seedReleasedStreams(storage.sql);
