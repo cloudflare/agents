@@ -71,9 +71,7 @@ export default defineConfig({
   plugins: [
     stripNodeModulesSourceMapReferences(),
     cloudflareTest({
-      wrangler: {
-        configPath: path.join(testsDir, "wrangler.jsonc")
-      },
+      config: path.join(testsDir, "cloudflare.config.ts"),
       miniflare: {
         // The fake Telegram Bot API the recorded-webhook replay points its
         // adapter at. Any other host fails. Its own config: an outbound

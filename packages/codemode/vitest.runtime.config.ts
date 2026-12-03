@@ -10,7 +10,7 @@ export default defineConfig({
   plugins: [
     stripNodeModulesSourceMapReferences(),
     cloudflareTest({
-      wrangler: { configPath: "./src/runtime-tests/wrangler.jsonc" }
+      config: "./src/runtime-tests/cloudflare.config.ts"
     })
   ],
   test: {
