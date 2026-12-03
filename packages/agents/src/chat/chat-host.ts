@@ -668,6 +668,15 @@ export function tellEnd(
 }
 
 /**
+ * @internal Forget that any tab was told how `requestId` ended: the request
+ * was delivered again and runs again, and that delivery has an end of its
+ * own.
+ */
+export function forgetToldEnd(streams: Streams, requestId: string): void {
+  for (const told of toldEndsIn(streams).values()) told.delete(requestId);
+}
+
+/**
  * Chunks after which the turn waits on work a replay must not repeat,
  * written at once rather than batched: a tool's call and outcome, and the
  * end of a step (the model is called again after it).
@@ -2274,6 +2283,16 @@ export function chatTurnDefinition(
         requestId,
         status: earlier.state === "completed" ? "completed" : "error"
       });
+    }
+    // A request id delivered again after its turn ended is a new delivery:
+    // it runs again, and its end is told once more, to each socket once.
+    // An attempt that recovers a turn is the same delivery.
+    if (
+      !earlier &&
+      step.attempt === 1 &&
+      step.checkpoint.get(FAILED_CHECKPOINT) === undefined
+    ) {
+      forgetToldEnd(deps.streams, requestId);
     }
     let partial: UIMessage | undefined;
     // The cut-off reply holds a tool's result: the tool ran, so the reply

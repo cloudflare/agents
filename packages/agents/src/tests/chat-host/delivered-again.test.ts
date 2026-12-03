@@ -1,0 +1,78 @@
+// INT-1 (audit-shell, 4 Dec): a request id delivered again on the SAME socket.
+// The request runs again (as on agents@0.34.0), its chunks are sent, and the
+// socket must be sent its end again: on main it is not (a socket is told a
+// request's end once, #3618), so the tab's request never ends.
+// Copy to packages/agents/src/tests/chat-host/ to run it.
+import { env, runInDurableObject } from "cloudflare:test";
+import { describe, expect, it, vi } from "vitest";
+import type { Connection } from "agents";
+import type { UIMessageChunk } from "ai";
+import type { ChatTurnHostObject } from "../capabilities/chat-turn";
+import { chatDispatch } from "../../chat/chat-functions";
+
+type Frame = Record<string, unknown>;
+const ends = (frames: Frame[], id: string) =>
+  frames.filter(
+    (f) =>
+      f.type === "cf_agent_use_chat_response" && f.id === id && f.done === true
+  );
+const request = JSON.stringify({
+  type: "cf_agent_use_chat_request",
+  id: "r1",
+  init: {
+    method: "POST",
+    body: JSON.stringify({
+      messages: [
+        { id: "u1", role: "user", parts: [{ type: "text", text: "one" }] }
+      ]
+    })
+  }
+});
+
+describe("a request id delivered again on the same socket", () => {
+  it("ends again on that socket when it runs again", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      let calls = 0;
+      instance.host.respond = async () => {
+        const n = ++calls;
+        return new ReadableStream<UIMessageChunk>({
+          start(controller) {
+            controller.enqueue({ type: "start", messageId: `a${n}` });
+            controller.enqueue({ type: "text-start", id: "t" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "t",
+              delta: `reply ${n}`
+            });
+            controller.enqueue({ type: "text-end", id: "t" });
+            controller.enqueue({ type: "finish" });
+            controller.close();
+          }
+        });
+      };
+      const sent: Frame[] = [];
+      const tab = {
+        id: "tab-a",
+        readyState: 1,
+        send: (text: string) => sent.push(JSON.parse(text))
+      } as unknown as Connection;
+      instance.tabs.push(tab);
+      await chatDispatch(instance.deps, instance.lane, tab, request);
+      await vi.waitFor(() => expect(ends(sent, "r1")).toHaveLength(1));
+
+      await chatDispatch(instance.deps, instance.lane, tab, request);
+      // The second delivery ran: its reply's text reached the socket.
+      await vi.waitFor(() =>
+        expect(sent.some((f) => String(f.body ?? "").includes("reply 2"))).toBe(
+          true
+        )
+      );
+      // And it must end there too.
+      await vi.waitFor(() => expect(ends(sent, "r1")).toHaveLength(2), {
+        timeout: 3000
+      });
+    });
+  });
+});
