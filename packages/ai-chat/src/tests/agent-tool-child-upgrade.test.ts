@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { getAgentByName } from "agents";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ChatRecoveryTestAgent } from "./worker";
 
 /**
@@ -35,21 +35,62 @@ describe("agent-tool child rows a released version left", () => {
     });
   });
 
-  it("are carried only as far back as this version keeps settled runs: the newest 16, however many that release left", async () => {
-    const agent = await getAgentByName(
-      env.ChatRecoveryTestAgent as unknown as DurableObjectNamespace<ChatRecoveryTestAgent>,
-      `child-upgrade-many-${crypto.randomUUID()}`
+  // More than two pages of the carry (it reads 200 runs at a time).
+  const MANY = 450;
+  const all = [
+    ...Array.from({ length: MANY }, (_, i) => `older-${i}`),
+    "released-done",
+    "released-failed",
+    "released-stopped"
+  ];
+  const upgradedWithMany = async (asSubAgent: boolean) => {
+    const name = `child-upgrade-many-${crypto.randomUUID()}`;
+    // A reset stub stays broken: each call takes a new one.
+    const agent = () =>
+      getAgentByName(
+        env.ChatRecoveryTestAgent as unknown as DurableObjectNamespace<ChatRecoveryTestAgent>,
+        name
+      );
+    await (
+      await agent()
+    )
+      .leaveReleasedAgentToolRunsForTest(MANY, asSubAgent)
+      .catch(() => {});
+    return agent;
+  };
+
+  it("are all carried at the first start after the upgrade, however many that release left: this version keeps every settled run, so none is dropped", async () => {
+    const agent = await upgradedWithMany(false);
+    // All inspect, as that many runs of an agent made on this version would.
+    await vi.waitFor(
+      async () => {
+        expect(
+          await (await agent()).inspectableAgentToolRunsForTest(all)
+        ).toHaveLength(all.length);
+      },
+      { timeout: 20_000, interval: 200 }
     );
-    await agent.seedReleasedAgentToolChildRowsForTest();
-    await agent.seedOlderReleasedAgentToolRunsForTest(40);
-    const older = Array.from({ length: 40 }, (_, i) => `older-${i}`);
-    const newest = ["released-done", "released-failed", "released-stopped"];
-    // The three newest and the thirteen before them; the 27 oldest are
-    // not carried.
-    expect(
-      await agent.carriedAgentToolRunsForTest([...older, ...newest])
-    ).toEqual([...older.slice(27), ...newest]);
-  });
+    // A root: the release's tables are gone.
+    expect(await (await agent()).releasedAgentToolRowsLeftForTest()).toEqual(
+      {}
+    );
+  }, 40_000);
+
+  it("are all carried in a sub-agent too, which keeps the release's tables, empty", async () => {
+    const agent = await upgradedWithMany(true);
+    await vi.waitFor(
+      async () => {
+        expect(
+          await (await agent()).inspectableAgentToolRunsForTest(all)
+        ).toHaveLength(all.length);
+      },
+      { timeout: 20_000, interval: 200 }
+    );
+    expect(await (await agent()).releasedAgentToolRowsLeftForTest()).toEqual({
+      cf_ai_chat_agent_tool_runs: 0,
+      cf_ai_chat_agent_tool_milestones: 0
+    });
+  }, 40_000);
 
   it("carry on when one was in flight: its cut-off turn runs as the run's turn", async () => {
     const agent = await getAgentByName(

@@ -3568,6 +3568,63 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   }
 
   /** Which of `runIds` inspect as runs here, after the carry. */
+  /**
+   * Mark this object's storage as a sub-agent's (the flag its parent
+   * stores): the carry then empties the release's tables and keeps them.
+   */
+  markStoredAsSubAgentForTest(): void {
+    this.ctx.storage.kv.put("cf_agents_is_facet", true);
+  }
+
+  /**
+   * Leave this object as ai-chat 0.12 left one that served many agent-tool
+   * runs (the three of the seed and `count` older ones) and end its
+   * isolate: its next start is the first on this version.
+   */
+  async leaveReleasedAgentToolRunsForTest(
+    count: number,
+    asSubAgent: boolean
+  ): Promise<void> {
+    if (asSubAgent) this.markStoredAsSubAgentForTest();
+    this.seedReleasedAgentToolChildRowsForTest();
+    this.seedOlderReleasedAgentToolRunsForTest(count);
+    // The release's key: this version migrates only an object that has it.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** Which of `runIds` inspect, read only: nothing is carried by this call. */
+  async inspectableAgentToolRunsForTest(runIds: string[]): Promise<string[]> {
+    const found: string[] = [];
+    for (const runId of runIds) {
+      if (await this.inspectAgentToolRun(runId)) found.push(runId);
+    }
+    return found;
+  }
+
+  /** The rows left in each of the release's agent-tool tables it still has. */
+  releasedAgentToolRowsLeftForTest(): Record<string, number> {
+    const sql = this.ctx.storage.sql;
+    const left: Record<string, number> = {};
+    for (const table of [
+      "cf_ai_chat_agent_tool_runs",
+      "cf_ai_chat_agent_tool_milestones"
+    ]) {
+      const there =
+        sql
+          .exec(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            table
+          )
+          .toArray().length > 0;
+      if (there) {
+        left[table] = sql.exec(`SELECT 1 FROM ${table}`).toArray().length;
+      }
+    }
+    return left;
+  }
+
   async carriedAgentToolRunsForTest(runIds: string[]): Promise<string[]> {
     await this["_released"].carryForwardAgentToolChildRuns();
     const carried: string[] = [];

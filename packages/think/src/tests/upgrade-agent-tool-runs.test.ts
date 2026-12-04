@@ -93,6 +93,64 @@ describe("Think upgraded over an agent-tool run a release kept", () => {
     });
   });
 
+  it("still reports every finished run a release kept, however many: none is dropped", async () => {
+    const name = `agent-tool-many-${crypto.randomUUID()}`;
+    const stub = () =>
+      env.ThinkProgressChild.get(env.ThinkProgressChild.idFromName(name));
+    // A reset stub stays broken: each call takes a new one.
+    const agent = () => getAgentByName(env.ThinkProgressChild, name);
+    expect(await (await agent()).inspectAgentToolRun("none")).toBeNull();
+    // More than the 16 an earlier build of the upgrade carried.
+    const ids = Array.from({ length: 40 }, (_, i) => `many-${i}`);
+    const now = Date.now();
+    await runInDurableObject(stub(), (_instance, state) => {
+      const sql = state.storage.sql;
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS cf_agent_tool_child_runs (
+          run_id TEXT PRIMARY KEY,
+          request_id TEXT,
+          stream_id TEXT,
+          status TEXT NOT NULL,
+          summary TEXT,
+          output_json TEXT,
+          error_message TEXT,
+          started_at INTEGER NOT NULL,
+          completed_at INTEGER,
+          progress_json TEXT,
+          last_signal_at INTEGER,
+          event_delivery TEXT
+        )`);
+      for (const [i, id] of ids.entries()) {
+        sql.exec(
+          `INSERT OR REPLACE INTO cf_agent_tool_child_runs (
+             run_id, request_id, status, summary, started_at, completed_at
+           ) VALUES (?, ?, 'completed', 'old', ?, ?)`,
+          id,
+          `req-${id}`,
+          now - (ids.length - i) * 1000,
+          now - (ids.length - i) * 1000
+        );
+      }
+    });
+    await runInDurableObject(stub(), (_instance, state) => {
+      try {
+        state.abort("upgrade");
+      } catch {
+        // The abort ends this isolate; the next request starts a new one.
+      }
+    }).catch(() => undefined);
+
+    const found: string[] = [];
+    for (const id of ids) {
+      // The same loose shape the cases below read a run by.
+      const run = (await (
+        await agent()
+      ).inspectAgentToolRun(id)) as unknown as { status?: string } | null;
+      if (run?.status) found.push(id);
+    }
+    expect(found).toEqual(ids);
+  });
+
   it.each(["task", "fiber", "legacy-fiber"] as const)(
     "settles a run the release was still running, for the parent that asks again (its turn kept as a %s run)",
     async (as) => {
