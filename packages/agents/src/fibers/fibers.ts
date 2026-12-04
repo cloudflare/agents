@@ -1041,10 +1041,8 @@ export class Fibers extends LifecycleCapability {
     if (next === null && armed === null) return;
     this.#armedAt = next;
     if (this.lifecycle.routes.source) {
-      await this.lifecycle.routes.toRoot({
-        type: "syncWake",
-        next
-      } satisfies FibersRouteMessage);
+      // PROBE 2953-noroute (not for merge): a sub-agent does not call its
+      // root to mirror its wake.
       return;
     }
     if (next === null) {
