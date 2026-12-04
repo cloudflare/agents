@@ -1913,7 +1913,23 @@ export class UnemptiableSubAgent extends CounterSubAgent {
   }
 }
 
+/** How many times each parent object was constructed in this worker. */
+const parentConstructions = new Map<string, number>();
+
 export class TestSubAgentParent extends Agent {
+  readonly #constructed = (() => {
+    const id = this.ctx.id.toString();
+    const count = (parentConstructions.get(id) ?? 0) + 1;
+    parentConstructions.set(id, count);
+    return count;
+  })();
+
+  /** How many times this object has been constructed: 1 unless it was reset. */
+  constructionsForTest(): number {
+    void this.#constructed;
+    return parentConstructions.get(this.ctx.id.toString()) ?? 0;
+  }
+
   /**
    * Hold the `nth` facet init call from now on for `ms`, as a slow facet
    * start does to one forwarded frame (F11).
