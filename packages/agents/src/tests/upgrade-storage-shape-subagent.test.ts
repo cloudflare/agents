@@ -77,9 +77,7 @@ describe("a sub-agent upgraded over a release's storage", () => {
 
     // The work list. A migration unit deletes the lines it makes true. The
     // tables in `mayStayEmpty` are not on it while they hold no row.
-    expect(shapeDifferences(migrated, bornHere, { mayStayEmpty })).toEqual([
-      "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)"
-    ]);
+    expect(shapeDifferences(migrated, bornHere, { mayStayEmpty })).toEqual([]);
   }, 60_000);
 
   it("keeps every Task run the release left in a sub-agent, in one runs table under this version's words", async () => {
@@ -154,8 +152,6 @@ describe("a sub-agent upgraded over a release's storage", () => {
       await parent(`shape-nested-born-${crypto.randomUUID()}`)
     ).nestedStorageShape("outer", "born-here")) as unknown as StorageShape;
 
-    expect(shapeDifferences(migrated, bornHere, { mayStayEmpty })).toEqual([
-      "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)"
-    ]);
+    expect(shapeDifferences(migrated, bornHere, { mayStayEmpty })).toEqual([]);
   }, 60_000);
 });
