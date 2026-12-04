@@ -657,7 +657,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
    * now, with its row: what would be tried first at the next start. Then
    * the isolate ends.
    */
-  async leaveDueReleasedQueueItemForTest(): Promise<void> {
+  async leaveDueReleasedQueueItemForTest(end = true): Promise<void> {
     this.#releasedSubmissionsTable();
     this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     this.ctx.storage.sql.exec(
@@ -686,7 +686,37 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       }
     );
     await this.ctx.storage.sync();
+    // A sub-agent's isolate is ended by its parent.
+    if (end) this.ctx.abort("test: the upgrade");
+  }
+
+  /**
+   * As `leaveDueReleasedQueueItemForTest`, in this agent's sub-agent
+   * `name`: a sub-agent has no alarm of its own, so its item is woken
+   * through this root. The sub-agent's isolate ends with its parent's.
+   */
+  async leaveDueReleasedQueueItemInSubAgentForTest(
+    name: string
+  ): Promise<void> {
+    const child = await this.subAgent(ThinkUpgradeSubmissionsAgent, name);
+    await child.leaveDueReleasedQueueItemForTest(false);
+    await this.ctx.storage.sync();
     this.ctx.abort("test: the upgrade");
+  }
+
+  /** One of the fixture's reads on this agent's sub-agent `name`, as JSON. */
+  async inSubAgentForTest(
+    name: string,
+    method: "inspectDue" | "transcript" | "submitAfter"
+  ): Promise<string> {
+    const child = await this.subAgent(ThinkUpgradeSubmissionsAgent, name);
+    if (method === "inspectDue") {
+      return JSON.stringify((await child.inspectForTest("s-due")) ?? null);
+    }
+    if (method === "submitAfter") {
+      return JSON.stringify(await child.submitAndWaitForTest("after"));
+    }
+    return JSON.stringify(await child.transcriptForTest());
   }
 
   /** The release's rows as they read now: id and status, oldest first. */
