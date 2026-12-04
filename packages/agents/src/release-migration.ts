@@ -76,21 +76,3 @@ export function removeReleaseTable(
   const held = storage.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray();
   if (held.length > 0) storage.sql.exec(`DELETE FROM ${table}`);
 }
-
-/**
- * Remove a table of the release that holds no row (the caller looked): a
- * root drops it. A facet does nothing: it keeps the empty table, and a
- * step with nothing to move writes nothing in a facet (an empty DELETE
- * there, beside another step's writes, reset a nested sub-agent on a
- * deployment).
- *
- * @param storage - What the step was given.
- * @param table - The release's table: a name the step wrote, not input.
- */
-export function removeEmptyReleaseTable(
-  storage: { readonly sql: SqlStorage; readonly kv: SyncKvStorage },
-  table: string
-): void {
-  if (storedAsFacet(storage.kv)) return;
-  storage.sql.exec(`DROP TABLE ${table}`);
-}

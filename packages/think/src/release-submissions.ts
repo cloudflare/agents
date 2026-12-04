@@ -3,7 +3,7 @@
  * storage. Its rows are moved by Think's own carrier, which needs the
  * harness and the app's hooks and so runs in the start, not here.
  */
-import { removeEmptyReleaseTable } from "agents/internal";
+import { removeReleaseTable } from "agents/internal";
 
 /** The table think 0.24 kept its submissions in. */
 export const RELEASED_SUBMISSIONS = "cf_think_submissions";
@@ -69,5 +69,5 @@ export function removeEmptiedSubmissionsTable(storage: {
   } catch {
     return; // No table.
   }
-  if (rows === 0) removeEmptyReleaseTable(storage, RELEASED_SUBMISSIONS);
+  if (rows === 0) removeReleaseTable(storage, RELEASED_SUBMISSIONS);
 }
