@@ -455,6 +455,8 @@ export function releasedAgentToolRunOfRequest(
 
 /** The most released runs one page of the carry reads. */
 const CARRY_PAGE_ROWS = 200;
+/** The most run ids one delete of carried rows names. */
+const CARRY_DELETE_IDS = 50;
 /** About how much stored output one page of the carry reads. */
 const CARRY_PAGE_BYTES = 4 * 1024 * 1024;
 
@@ -596,14 +598,14 @@ export async function carryForwardAgentToolRuns(
   };
   const interrupted: string[] = [];
   // Runs whose released turn is still to be carried: kept for that step.
-  const waiting: string[] = [];
+  let waiting = 0;
   let after = "";
   for (;;) {
     const page = pageAfter(after);
     if (page.length === 0) break;
     const last = page[page.length - 1].run_id;
     const milestones = milestonesIn(after, last);
-    const waitingHere: string[] = [];
+    const waitingHere = new Set<string>();
     for (const row of page) {
       const fields: Record<string, unknown> = {
         runId: row.run_id,
@@ -640,8 +642,8 @@ export async function carryForwardAgentToolRuns(
         continue;
       }
       if (open && row.request_id !== null && pendingTurn(row.request_id)) {
-        waiting.push(row.run_id);
-        waitingHere.push(row.run_id);
+        waiting++;
+        waitingHere.add(row.run_id);
         continue;
       }
       if (status === "error" && row.request_id !== null && open) {
@@ -696,13 +698,20 @@ export async function carryForwardAgentToolRuns(
       }
     }
     // The page's rows are runs now: they go from the release's tables, so
-    // a start cut short carries on from here and holds no row twice.
-    const kept = waitingHere.map(() => "?").join(", ");
-    const carried = `run_id > ? AND run_id <= ?${waitingHere.length > 0 ? ` AND run_id NOT IN (${kept})` : ""}`;
-    if (exists(tables.milestones)) {
-      deleteRows(tables.milestones, carried, after, last, ...waitingHere);
+    // a start cut short carries on from here and holds no row twice. By
+    // id, a few at a time: a statement binds a limited number of values,
+    // and the rows that wait may be many.
+    const carried = page
+      .map((row) => row.run_id)
+      .filter((runId) => !waitingHere.has(runId));
+    for (let at = 0; at < carried.length; at += CARRY_DELETE_IDS) {
+      const ids = carried.slice(at, at + CARRY_DELETE_IDS);
+      const these = `run_id IN (${ids.map(() => "?").join(", ")})`;
+      if (exists(tables.milestones)) {
+        deleteRows(tables.milestones, these, ...ids);
+      }
+      deleteRows(tables.runs, these, ...ids);
     }
-    deleteRows(tables.runs, carried, after, last, ...waitingHere);
     after = last;
   }
   // A turn of a run carried as an error is not the run's any more: if the
@@ -717,15 +726,9 @@ export async function carryForwardAgentToolRuns(
       );
     }
   }
-  if (waiting.length > 0) {
-    // Everything else is carried: only the waiting rows stay.
-    const keep = waiting.map(() => "?").join(", ");
-    deleteRows(tables.runs, `run_id NOT IN (${keep})`, ...waiting);
-    if (exists(tables.milestones)) {
-      deleteRows(tables.milestones, `run_id NOT IN (${keep})`, ...waiting);
-    }
-    return;
-  }
+  // Everything else is carried: only the waiting rows stay, for the step
+  // that carries their turns.
+  if (waiting > 0) return;
   // Every row is a run here: the release's tables go (milestones first:
   // they name runs).
   if (exists(tables.milestones)) remove(tables.milestones);

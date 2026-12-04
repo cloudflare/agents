@@ -556,3 +556,138 @@ describe("agent-tool runs as chat turns", () => {
     });
   });
 });
+
+describe("the carry of a release's agent-tool runs, by pages", () => {
+  const TABLES = { runs: "released_runs", milestones: "released_milestones" };
+  const seed = (
+    sql: SqlStorage,
+    rows: { id: string; status: string; request?: string }[]
+  ) => {
+    sql.exec(
+      "CREATE TABLE released_runs (run_id TEXT PRIMARY KEY, request_id TEXT, status TEXT NOT NULL, input_json TEXT, output_json TEXT, summary TEXT, error_message TEXT, started_at INTEGER NOT NULL, completed_at INTEGER, progress_json TEXT, last_signal_at INTEGER, event_delivery TEXT)"
+    );
+    const now = Date.now();
+    for (const row of rows) {
+      sql.exec(
+        "INSERT INTO released_runs (run_id, request_id, status, started_at, completed_at) VALUES (?, ?, ?, ?, ?)",
+        row.id,
+        row.request ?? null,
+        row.status,
+        now,
+        row.status === "running" ? null : now
+      );
+    }
+  };
+  const left = (sql: SqlStorage) =>
+    sql.exec("SELECT 1 FROM released_runs").toArray().length;
+  const id = (prefix: string, i: number) =>
+    `${prefix}-${String(i).padStart(4, "0")}`;
+
+  it("leaves runs whose released turn still waits, however many there are, and carries the rest", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        await instance.lifecycle.start();
+        const sql = state.storage.sql;
+        // More waiting runs than one statement can name.
+        seed(sql, [
+          ...Array.from({ length: 150 }, (_, i) => ({
+            id: id("waiting", i),
+            status: "running",
+            request: id("req", i)
+          })),
+          ...Array.from({ length: 5 }, (_, i) => ({
+            id: id("done", i),
+            status: "completed"
+          }))
+        ]);
+        await carryForwardAgentToolRuns(
+          instance.deps,
+          sql,
+          TABLES,
+          "chat",
+          // Every running one's released turn is still to be carried.
+          () => true
+        );
+        for (let i = 0; i < 5; i++) {
+          expect(
+            inspectAgentToolTurn(instance.deps, id("done", i), collect)
+          ).toMatchObject({ status: "completed" });
+        }
+        // The waiting rows stay for the step that carries their turns.
+        expect(left(sql)).toBe(150);
+      }
+    );
+  });
+
+  it("carries on after a start cut short between two pages: every run once, none lost", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        await instance.lifecycle.start();
+        const sql = state.storage.sql;
+        // Three pages of settled runs.
+        seed(
+          sql,
+          Array.from({ length: 450 }, (_, i) => ({
+            id: id("run", i),
+            status: "completed"
+          }))
+        );
+        // The first carry stops in its second page: an import fails there.
+        const imported: string[] = [];
+        let cut = true;
+        const tasks = new Proxy(instance.deps.tasks, {
+          get(target, key) {
+            if (key !== "importRun") {
+              const value = Reflect.get(target, key, target);
+              return typeof value === "function" ? value.bind(target) : value;
+            }
+            return async (record: { runId: string }) => {
+              if (cut && record.runId === agentToolTurnId(id("run", 300))) {
+                throw new Error("test: the start is cut short");
+              }
+              imported.push(record.runId);
+              return target.importRun(
+                record as Parameters<typeof target.importRun>[0]
+              );
+            };
+          }
+        });
+        await expect(
+          carryForwardAgentToolRuns(
+            { ...instance.deps, tasks },
+            sql,
+            TABLES,
+            "chat"
+          )
+        ).rejects.toThrow("cut short");
+        // The first page's rows are runs and gone from the release's
+        // table; the second page's, and the third's, are all still there.
+        expect(left(sql)).toBe(250);
+        const firstPass = imported.length;
+        // The next start carries on: only what was left is imported.
+        imported.length = 0;
+        cut = false;
+        await carryForwardAgentToolRuns(
+          { ...instance.deps, tasks },
+          sql,
+          TABLES,
+          "chat"
+        );
+        expect(left(sql)).toBe(0);
+        for (let i = 0; i < 450; i++) {
+          expect(
+            inspectAgentToolTurn(instance.deps, id("run", i), collect)
+          ).toMatchObject({ status: "completed" });
+        }
+        // The first page was not carried again. The page that was cut is
+        // carried whole again: each of its runs is the same run (its id).
+        expect(firstPass).toBe(300);
+        expect(imported).toHaveLength(250);
+      }
+    );
+  });
+});
