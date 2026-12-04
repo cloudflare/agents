@@ -888,6 +888,26 @@ function hasOpenToolCall(message: UIMessage): boolean {
   });
 }
 
+const requestContexts = new WeakMap<
+  Streams,
+  Map<string, <T>(work: () => T) => T>
+>();
+
+/**
+ * @internal The context of each request whose turn has not started yet, by
+ * request id, for the chat that uses `streams`: the request's handler
+ * notes it when the turn is accepted (`AsyncLocalStorage.snapshot()`), and
+ * the turn runs inside it. In memory only: a turn recovered after a reset
+ * has no request here.
+ */
+export function requestContextsOf(
+  streams: Streams
+): Map<string, <T>(work: () => T) => T> {
+  let contexts = requestContexts.get(streams);
+  if (!contexts) requestContexts.set(streams, (contexts = new Map()));
+  return contexts;
+}
+
 const toldEnds = new WeakMap<Streams, Map<string, Set<string>>>();
 
 /**
@@ -4134,21 +4154,31 @@ export function chatTurnDefinition(
     // The run's own promise is returned: Tasks settles it no later than
     // before.
     const trigger = ((input ?? {}) as ChatTurnInput).trigger;
-    const result = spanned(
-      deps,
-      "chat_turn",
-      "turn",
-      {
-        "cloudflare.agents.turn.request_id": step.id,
-        ...(trigger !== undefined && {
-          "cloudflare.agents.turn.trigger": trigger
-        }),
-        "cloudflare.agents.turn.admission": "queue",
-        ...(step.attempt > 1 && {
-          "cloudflare.agents.turn.attempt": step.attempt
-        })
-      },
-      () => run(input, step)
+    // The turn runs in the context of the request that asked for it, when
+    // that request's handler is here: a turn that waited behind another is
+    // otherwise started by the one before it as that one ends, in the
+    // context of a request whose handler is about to return, and what it
+    // traces is cut off with that request.
+    const requests = requestContextsOf(deps.streams);
+    const inRequest = requests.get(step.id) ?? ((work) => work());
+    requests.delete(step.id);
+    const result = inRequest(() =>
+      spanned(
+        deps,
+        "chat_turn",
+        "turn",
+        {
+          "cloudflare.agents.turn.request_id": step.id,
+          ...(trigger !== undefined && {
+            "cloudflare.agents.turn.trigger": trigger
+          }),
+          "cloudflare.agents.turn.admission": "queue",
+          ...(step.attempt > 1 && {
+            "cloudflare.agents.turn.attempt": step.attempt
+          })
+        },
+        () => run(input, step)
+      )
     );
     const over = () => {
       if (running.get(sessionId) === mine) running.delete(sessionId);

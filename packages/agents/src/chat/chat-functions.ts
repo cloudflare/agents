@@ -8,6 +8,7 @@
  * @internal Sibling-package support, not a public API.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Connection } from "agents";
 import type { UIMessage } from "ai";
 import type { TaskJson } from "../tasks/types";
@@ -35,6 +36,7 @@ import {
   toldBefore,
   spanned,
   toldEndsIn,
+  requestContextsOf,
   newestQuestion,
   distrustHeld,
   heldTrustIn,
@@ -1853,6 +1855,9 @@ async function acceptChatRequest(
     .reverse()
     .find((m) => m.role === "user");
   let accepted: string | undefined;
+  // The request's turn runs in this handler's context, whenever it starts.
+  const contexts = requestContextsOf(deps.streams);
+  contexts.set(event.id, AsyncLocalStorage.snapshot());
   try {
     ({ requestId: accepted } = await submitTurn(
       deps,
@@ -1882,6 +1887,7 @@ async function acceptChatRequest(
       }
     ));
   } catch (error) {
+    contexts.delete(event.id);
     // A request that cannot be accepted (its record cannot be written)
     // ends at once on its tab, with the reason.
     const text = frameText({
@@ -1894,7 +1900,17 @@ async function acceptChatRequest(
     tellEnd(deps.streams, connection.id, event.id);
     if (text !== undefined) sendIfOpen(connection, text);
   }
+  // A request that was not accepted, or was accepted under another id,
+  // starts no turn under this one.
+  if (accepted !== event.id) contexts.delete(event.id);
   if (accepted !== undefined) {
+    // A turn that never starts (stopped or replaced while it waited)
+    // leaves nothing noted.
+    const noted = accepted;
+    void deps.tasks.wait(noted).then(
+      () => contexts.delete(noted),
+      () => contexts.delete(noted)
+    );
     await onAccepted?.(accepted);
     // In a sub-agent the frame's handler stays open until the request it
     // accepted has ended (its reply finished, it was stopped, failed,

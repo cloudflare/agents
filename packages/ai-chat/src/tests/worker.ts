@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   CHAT_REQUEST_CONTEXT_KEY,
   chatTurnStreamId,
@@ -102,12 +103,6 @@ class TestGate {
   }
 }
 
-/**
- * Records the type of each socket message once `agent` has handled it, so
- * a test can wait for the server to have seen one it sent, instead of
- * sleeping. Call from a field initializer: it wraps the handler the agent's
- * constructor installed.
- */
 /** A model whose call reports its usage. */
 const wrappedTestModel = {
   modelId: "test-model",
@@ -151,6 +146,15 @@ const wrappedTestSDK = wrapAISDK({
   }
 });
 
+/** The socket message being handled, by its id: what a turn runs inside. */
+const frameBeingHandled = new AsyncLocalStorage<string>();
+
+/**
+ * Records the type of each socket message once `agent` has handled it, so
+ * a test can wait for the server to have seen one it sent, instead of
+ * sleeping. Call from a field initializer: it wraps the handler the agent's
+ * constructor installed.
+ */
 function recordHandledMessages(agent: AIChatAgent): string[] {
   const handled: string[] = [];
   const handle = agent.onMessage;
@@ -169,7 +173,10 @@ function recordHandledMessages(agent: AIChatAgent): string[] {
         [frame.id]: Date.now()
       });
     }
-    await handle.call(agent, connection, message);
+    await frameBeingHandled.run(
+      typeof frame?.id === "string" ? frame.id : "",
+      () => handle.call(agent, connection, message)
+    );
     if (typeof frame?.type === "string") handled.push(frame.type);
   };
   return handled;
@@ -2430,6 +2437,15 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     return [...this._queuedMessageIds()];
   }
 
+  private _frameOfRequest: Record<string, string> = {};
+  /**
+   * For each request `onChatMessage` was called for, the id of the socket
+   * message in whose handling it ran.
+   */
+  frameOfRequestForTest(): Record<string, string> {
+    return this._frameOfRequest;
+  }
+
   private _lastContentSeen = "";
   /** The messages the last `onChatMessage` call saw, as JSON. */
   getLastContentSeenForTest(): string {
@@ -2471,6 +2487,8 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
       this._startedRequestIds.push(options.requestId);
       this._requestStartTimes.set(options.requestId, Date.now());
       this._requestBodies.set(options.requestId, options.body);
+      this._frameOfRequest[options.requestId] =
+        frameBeingHandled.getStore() ?? "none";
     }
 
     const body = options?.body as

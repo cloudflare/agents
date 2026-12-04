@@ -341,6 +341,23 @@ describe("AIChatAgent turn spans", () => {
       expect(
         firstFrames().some((m) => isUseChatResponseMessage(m) && m.done)
       ).toBe(false);
+      if (where === "root") {
+        // The first turn is stopped; the second then runs, inside the
+        // handling of the request that asked for it, not of the first
+        // (whose handler is over by then, and what the turn traced would
+        // be cut off with it).
+        const agent = await getAgentByName(env.SlowStreamAgent, parent);
+        tabA.send(
+          JSON.stringify({
+            type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+            id: "first"
+          })
+        );
+        await expect
+          .poll(async () => (await agent.frameOfRequestForTest()).second)
+          .toBe("second");
+        expect((await agent.frameOfRequestForTest()).first).toBe("first");
+      }
       for (const id of ["first", "second"]) {
         tabA.send(
           JSON.stringify({
