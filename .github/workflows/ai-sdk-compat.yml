@@ -121,12 +121,13 @@ jobs:
         continue-on-error: true
         run: cd packages/agents && pnpm exec vitest --run --project react --reporter=default --reporter=json --outputFile="$REPORTS/agents-react.json"
 
-      # The rest of agents that calls the AI SDK: the workers suite and
-      # voice (voice hands an AI SDK stream's errors to its client).
-      - name: agents (workers)
+      # The rest of agents that calls the AI SDK: the workers suite, the chat
+      # module's own tests, and voice (voice hands an AI SDK stream's errors
+      # to its client).
+      - name: agents (workers and chat)
         id: agents_workers
         continue-on-error: true
-        run: cd packages/agents && pnpm exec vitest --run --project workers --reporter=default --reporter=json --outputFile="$REPORTS/agents-workers.json"
+        run: cd packages/agents && pnpm exec vitest --run --project workers --project chat --reporter=default --reporter=json --outputFile="$REPORTS/agents-workers.json"
 
       - name: agents (voice, workers and React)
         id: agents_voice
