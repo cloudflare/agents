@@ -78,7 +78,8 @@ import {
   startAgentToolTurn,
   tailAgentToolTurn,
   type ChatArrival,
-  type MessageConcurrency
+  type MessageConcurrency,
+  storedAsFacet
 } from "agents/chat";
 import {
   ThinkChat,
@@ -243,7 +244,8 @@ import {
   mcpConnectionsExtension,
   mcpExtension,
   registerDeliverySink,
-  sendDelivery
+  sendDelivery,
+  moveReleaseStreams
 } from "agents/internal";
 import {
   WORKFLOW_NOTIFICATION_SINK,
@@ -3371,16 +3373,22 @@ export class Think<
   /**
    * @internal Think's steps of the one migration of what think@0.24.0
    * stored, run in the Agent's constructor: they read nothing of the
-   * instance.
+   * instance but whether it is a sub-agent.
    */
   protected override _releaseMigrationSteps(): readonly ((storage: {
     readonly sql: SqlStorage;
     readonly kv: SyncKvStorage;
   }) => void)[] {
-    return [
+    const steps = [
       releasedActionsMigration(importTaskRun),
       migrateReleasedSubmissions
     ];
+    // The release's ended streams move into the harness's own tables at a
+    // root only. A sub-agent's stay in the release's tables and are moved
+    // over one at a time, when a carried turn asks for one.
+    return storedAsFacet(this.ctx.storage.kv)
+      ? steps
+      : [...steps, moveReleaseStreams("@think-harness")];
   }
 
   // ── Overridable configuration ─────────────────────────────────────
