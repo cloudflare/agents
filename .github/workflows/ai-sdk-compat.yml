@@ -76,10 +76,53 @@ jobs:
   # Limits: Think's messenger replay suite (a second config) is not run here;
   # and the workspace's one-day minimum release age applies, so "newest" is
   # the newest release that is a day old.
+  # The suites run in parts on their own runners; each part judges its own
+  # runs against the list.
   newest:
-    name: newest ai 7.x
-    timeout-minutes: 60
+    name: newest ai 7.x (${{ matrix.name }})
+    timeout-minutes: 30
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      # The suites, split as the pull request workflow splits them, so no
+      # part takes much over ten minutes. `runs` is a list of
+      # `<report name>|<directory>|<vitest arguments>`, one per line.
+      matrix:
+        include:
+          - name: think
+            browsers: true
+            runs: |
+              think-workers|packages/think|-c src/tests/vitest.config.ts
+              think-react|packages/think|-c src/react-tests/vitest.config.ts
+          - name: ai-chat
+            browsers: true
+            runs: |
+              ai-chat|packages/ai-chat|
+          - name: agents workers 1/4
+            runs: |
+              agents-workers-1|packages/agents|--project workers --shard=1/4
+          - name: agents workers 2/4
+            runs: |
+              agents-workers-2|packages/agents|--project workers --shard=2/4
+          - name: agents workers 3/4
+            runs: |
+              agents-workers-3|packages/agents|--project workers --shard=3/4
+          - name: agents workers 4/4
+            runs: |
+              agents-workers-4|packages/agents|--project workers --shard=4/4
+          # The React hooks, the chat module's own tests, and the
+          # harness-backed Think's suite (its stop and model-call tests).
+          - name: agents other
+            browsers: true
+            runs: |
+              agents-react|packages/agents|--project react
+              agents-chat|packages/agents|--project chat
+              think-harness|packages/agents|-c src/harness/think/tests/vitest.config.ts
+          # Voice hands an AI SDK stream's errors to its client.
+          - name: voice
+            browsers: true
+            runs: |
+              agents-voice|packages/agents|--project voice-workers --project voice-react
     env:
       REPORTS: ${{ github.workspace }}/ai-sdk-newest
     steps:
@@ -97,56 +140,29 @@ jobs:
         run: node scripts/use-ai-sdk-newest.mjs
 
       - name: Install Playwright browsers
+        if: matrix.browsers
         run: pnpm exec playwright install chromium
 
-      # Each run writes a report; the last step judges them all, so one
-      # suite's failures do not hide the next suite.
-      - name: Think (workers)
-        id: think_workers
-        continue-on-error: true
-        run: cd packages/think && pnpm exec vitest --run -c src/tests/vitest.config.ts --reporter=default --reporter=json --outputFile="$REPORTS/think-workers.json"
+      # Each run writes a report and how it ended; the next step judges them
+      # all, so one suite's failures do not hide the next suite.
+      - name: Test
+        env:
+          RUNS: ${{ matrix.runs }}
+        run: |
+          mkdir -p "$REPORTS"
+          : > "$REPORTS/outcomes"
+          while IFS='|' read -r report directory arguments; do
+            [ -n "$report" ] || continue
+            echo "::group::$report"
+            if (cd "$directory" && eval "pnpm exec vitest --run $arguments --reporter=default --reporter=json --outputFile='$REPORTS/$report.json'"); then
+              echo "$REPORTS/$report.json=success" >> "$REPORTS/outcomes"
+            else
+              echo "$REPORTS/$report.json=failure" >> "$REPORTS/outcomes"
+            fi
+            echo "::endgroup::"
+          done <<< "$RUNS"
 
-      - name: Think (React)
-        id: think_react
-        continue-on-error: true
-        run: cd packages/think && pnpm exec vitest --run -c src/react-tests/vitest.config.ts --reporter=default --reporter=json --outputFile="$REPORTS/think-react.json"
-
-      - name: AIChatAgent (workers and React)
-        id: ai_chat
-        continue-on-error: true
-        run: cd packages/ai-chat && pnpm exec vitest --run --reporter=default --reporter=json --outputFile="$REPORTS/ai-chat.json"
-
-      - name: agents (React)
-        id: agents_react
-        continue-on-error: true
-        run: cd packages/agents && pnpm exec vitest --run --project react --reporter=default --reporter=json --outputFile="$REPORTS/agents-react.json"
-
-      # The rest of agents that calls the AI SDK: the workers suite, the chat
-      # module's own tests, and voice (voice hands an AI SDK stream's errors
-      # to its client).
-      - name: agents (workers and chat)
-        id: agents_workers
-        continue-on-error: true
-        run: cd packages/agents && pnpm exec vitest --run --project workers --project chat --reporter=default --reporter=json --outputFile="$REPORTS/agents-workers.json"
-
-      - name: agents (voice, workers and React)
-        id: agents_voice
-        continue-on-error: true
-        run: cd packages/agents && pnpm exec vitest --run --project voice-workers --project voice-react --reporter=default --reporter=json --outputFile="$REPORTS/agents-voice.json"
-
-      # The harness-backed Think's own suite: its stop and model-call tests.
-      - name: ThinkHarness (workers)
-        id: think_harness
-        continue-on-error: true
-        run: cd packages/agents && pnpm exec vitest run -c src/harness/think/tests/vitest.config.ts --reporter=default --reporter=json --outputFile="$REPORTS/think-harness.json"
-
+      # `--part`: this job ran some of the suites, so a listed test in a file
+      # that none of its runs loaded belongs to another part.
       - name: Compare with the expected failures
-        run: >-
-          node scripts/check-ai-sdk-newest.mjs
-          "$REPORTS/think-workers.json=${{ steps.think_workers.outcome }}"
-          "$REPORTS/think-react.json=${{ steps.think_react.outcome }}"
-          "$REPORTS/ai-chat.json=${{ steps.ai_chat.outcome }}"
-          "$REPORTS/agents-react.json=${{ steps.agents_react.outcome }}"
-          "$REPORTS/agents-workers.json=${{ steps.agents_workers.outcome }}"
-          "$REPORTS/agents-voice.json=${{ steps.agents_voice.outcome }}"
-          "$REPORTS/think-harness.json=${{ steps.think_harness.outcome }}"
+        run: xargs node scripts/check-ai-sdk-newest.mjs --part < "$REPORTS/outcomes"

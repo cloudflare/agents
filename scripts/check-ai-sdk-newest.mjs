@@ -8,8 +8,12 @@
 // `<report>=<success|failure>`. A run that ended in failure with no failed
 // test in its report (an unhandled error, a crash) is a problem too.
 //
+// With `--part` the reports are some of the suites (CI runs them in parts): a
+// listed test whose file none of these runs loaded is another part's, as long
+// as the file exists.
+//
 // Usage, from the repo root:
-//   node scripts/check-ai-sdk-newest.mjs <report>=<outcome>...
+//   node scripts/check-ai-sdk-newest.mjs [--part] <report>=<outcome>...
 
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -27,8 +31,11 @@ const known = new Map(
 
 const problems = [];
 const failedAsExpected = new Set();
+const filesRun = new Set();
 let total = 0;
+const part = process.argv.includes("--part");
 for (const argument of process.argv.slice(2)) {
+  if (argument === "--part") continue;
   const at = argument.lastIndexOf("=");
   const report = argument.slice(0, at);
   const outcome = argument.slice(at + 1);
@@ -43,6 +50,7 @@ for (const argument of process.argv.slice(2)) {
   }
   const { testResults } = JSON.parse(readFileSync(report, "utf8"));
   for (const file of testResults) {
+    filesRun.add(path.relative(process.cwd(), path.resolve(file.name)));
     if (file.assertionResults.length === 0 && file.status === "failed") {
       problems.push(`${file.name} did not load: ${file.message}`);
     }
@@ -79,10 +87,18 @@ for (const argument of process.argv.slice(2)) {
     );
   }
 }
-for (const id of known.keys()) {
-  if (!failedAsExpected.has(id) && !problems.some((p) => p.includes(id))) {
-    problems.push(`on the list, but no such test ran: ${id}`);
+for (const [id, entry] of known) {
+  if (failedAsExpected.has(id) || problems.some((p) => p.includes(id))) {
+    continue;
   }
+  const file = path.relative(process.cwd(), path.resolve(entry.file));
+  if (part && !filesRun.has(file)) {
+    if (!existsSync(file)) {
+      problems.push(`on the list, but there is no such file: ${id}`);
+    }
+    continue;
+  }
+  problems.push(`on the list, but no such test ran: ${id}`);
 }
 
 console.log(
