@@ -369,6 +369,28 @@ own work under spans that are not GenAI operations. Each carries
   the Agent's own `agent_start` (which has no `think` component attribute),
   `recover_think_durable_work` and `reconcile_think_schedules`.
 
+### Limits of a chat trace
+
+- **The tree of a turn.** On `AIChatAgent`, a request from a client gives
+  `chat_interaction`, with `chat_turn` under it and the turn's other spans
+  under `chat_turn`. On Think, `prepare_agent` and `chat_turn` are both
+  directly under `chat_interaction`, and so is `persist_incoming_messages`
+  when the turn stores messages the request brought: `prepare_agent` is beside
+  `chat_turn`, not under it.
+- **A turn cut at a root.** In an agent that is not a sub-agent, a later
+  message from a client (such as a stop, or a request from a second tab) cuts the
+  running turn's spans: they reach an exporter with their names only, and the
+  turn has no `persist_chat_result` span. A stopped `AIChatAgent` turn at a
+  root is not listed in the Agents pages of the dashboard. In a sub-agent the
+  same turns are exported whole, with the turn's attributes, and a stopped
+  turn is marked `cloudflare.agents.canceled`.
+- **`chat_turn` at a root.** On an `AIChatAgent` that is not a sub-agent, the
+  `chat_turn` of a turn that starts as a client's request is accepted ends
+  at that acceptance, and is marked `cloudflare.agents.span.truncated` =
+  `true`. Its
+  `invoke_agent` child runs on and keeps its attributes. The `chat_turn` of a
+  continuation is not truncated.
+
 ### AI SDK v6 and v7
 
 Wrap the SDK namespace and call the wrapped functions:
