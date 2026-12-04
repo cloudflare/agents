@@ -1868,6 +1868,42 @@ describe("Think — streaming tool preservation", () => {
     await closeWS(ws);
   });
 
+  // WHOCONN-6: a tab's turn must not hand a tool the connection of a tab
+  // that has closed.
+  it("runs a tool with no connection when the tab that asked closed before the tool ran", async () => {
+    const room = `gone-tab-connection-${crypto.randomUUID()}`;
+    const agent = await freshToolAgent(room);
+    await agent.setEchoExecuteMode("async-generator");
+    await agent.holdTurnForTest();
+    const ws = await connectWS("ThinkToolsTestAgent", room);
+    sendChatRequest(ws, "call echo");
+    await vi.waitFor(
+      async () => expect(await agent.turnHeldForTest()).toBe(true),
+      {
+        timeout: 10_000,
+        interval: 20
+      }
+    );
+    // The tab goes while its turn is being set up, before the tool runs.
+    await closeWS(ws);
+    await vi.waitFor(
+      async () =>
+        expect((await agent.echoConnectionForTest()).open).toEqual([]),
+      { timeout: 10_000, interval: 20 }
+    );
+    await agent.releaseTurnForTest();
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await agent.getToolResultChunkLog()).some(
+            (chunk) => !chunk.preliminary
+          )
+        ).toBe(true),
+      { timeout: 10_000, interval: 20 }
+    );
+    expect((await agent.echoConnectionForTest()).ran).toBeUndefined();
+  });
+
   it("runs a promised generator's body with the tab's connection in a tab's turn", async () => {
     const room = `promised-iterable-connection-${crypto.randomUUID()}`;
     const agent = await freshToolAgent(room);
