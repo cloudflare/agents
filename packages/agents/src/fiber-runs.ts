@@ -914,6 +914,26 @@ export async function importLegacyFibers(
   ) {
     return;
   }
+  // PROBE f3 (not for merge): a SUB-AGENT whose release fibers are all
+  // settled writes NOTHING for them in this start: no import, no delete,
+  // no schema key (the rows stay where the release left them).
+  if (facet) {
+    const open =
+      (tables.has(LEGACY_RUNS) &&
+        storage.sql
+          .exec(
+            `SELECT 1 FROM ${LEGACY_RUNS} WHERE completed_at IS NULL LIMIT 1`
+          )
+          .toArray().length > 0) ||
+      (tables.has("cf_agents_fibers") &&
+        storage.sql
+          .exec(
+            `SELECT 1 FROM cf_agents_fibers
+             WHERE status IN ('pending', 'running') LIMIT 1`
+          )
+          .toArray().length > 0);
+    if (!open) return;
+  }
   const discard = (table: string) => storage.sql.exec(`DELETE FROM ${table}`);
   if (tables.has(LEGACY_FACET_INDEX)) {
     await moveLegacyFacetWakes(storage, lifecycle);
