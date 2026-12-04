@@ -657,6 +657,9 @@ type PreparedAhead = {
   readonly prepared: PreparedTurn | undefined;
 };
 
+/** The turn was stopped before its model call was made. */
+class StoppedBeforeModelCall extends Error {}
+
 /** A model call's error, as the extensions classified it. */
 class ModelCallError extends Error {
   constructor(
@@ -4860,7 +4863,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               yield start;
             }
           }
-          const model = await calling;
+          let model: Awaited<typeof calling>;
+          try {
+            model = await calling;
+          } catch (error) {
+            if (error instanceof StoppedBeforeModelCall) return;
+            throw error;
+          }
           // The reply's parts as they stand before this call's chunks.
           const held = [...(reply?.parts ?? [])];
           // An error the model streamed in band, if it sent one.
@@ -5541,6 +5550,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       config
     } = prepared;
     let { request } = prepared;
+    // A turn stopped while it was being prepared (its `beforeTurn` was
+    // still running) does not ask the model.
+    if (stopSignal.aborted) throw new StoppedBeforeModelCall();
     const model = config.model ?? (await resolve(this.#options.model, session));
     if (model === undefined) throw new Error("ThinkHarness has no model");
     const offered = modelTools(tools, config.activeTools);
