@@ -33,7 +33,7 @@ async function clearFromTab(name: string): Promise<void> {
 }
 
 describe("AIChatAgent request context from an earlier release", () => {
-  it("is read on a cold start and carried into the session value once; the rows stay for that release", async () => {
+  it("is moved into the session value at the first start, and that release's table is gone", async () => {
     const { agent } = await legacyAgent(
       JSON.stringify([{ name: "pick" }]),
       JSON.stringify({ theme: "dark" })
@@ -45,15 +45,10 @@ describe("AIChatAgent request context from an earlier release", () => {
       clientTools: [{ name: "pick" }],
       body: { theme: "dark" }
     });
-    // A rollback finds what it left: its own read returns its rows.
-    expect(state.tableLeft).toBe(true);
-    expect(await (await agent()).releaseRequestContextRowsForTest()).toEqual({
-      lastClientTools: JSON.stringify([{ name: "pick" }]),
-      lastBody: JSON.stringify({ theme: "dark" })
-    });
+    expect(state.tableLeft).toBe(false);
   });
 
-  it("does not carry the same rows again after this version cleared its own value", async () => {
+  it("is not brought back at a later start once this version cleared its own value", async () => {
     const { agent } = await legacyAgent(
       JSON.stringify([{ name: "pick" }]),
       JSON.stringify({ theme: "dark" })
@@ -68,36 +63,17 @@ describe("AIChatAgent request context from an earlier release", () => {
     expect(after.clientTools).toBeNull();
   });
 
-  it("carries what that release wrote after a rollback", async () => {
-    const { agent } = await legacyAgent(
-      JSON.stringify([{ name: "pick" }]),
-      JSON.stringify({ theme: "dark" })
-    );
-    await (await agent()).requestContextStateForTest();
-    // Rolled back: the release takes a request with another body.
-    await (
-      await agent()
-    ).releaseWritesBodyForTest(JSON.stringify({ theme: "light" }));
-    await (await agent()).resetIsolateForTest().catch(() => {});
-    const state = await (await agent()).requestContextStateForTest();
-    expect(JSON.parse(state.stored ?? "null")).toEqual({
-      clientTools: [{ name: "pick" }],
-      body: { theme: "light" }
-    });
-  });
-
-  it("removes that release's rows at a chat clear: neither a rollback nor a later start brings back what was cleared", async () => {
+  it("is gone after a tab clears the chat, at a later start too", async () => {
     const { agent, name } = await legacyAgent(
       JSON.stringify([{ name: "pick" }]),
       JSON.stringify({ theme: "dark" })
     );
     await (await agent()).requestContextStateForTest();
     await clearFromTab(name);
-    // What 0.12.3 reads after a rollback: nothing.
     await vi.waitFor(async () =>
-      expect(await (await agent()).releaseRequestContextRowsForTest()).toEqual(
-        {}
-      )
+      expect(
+        (await (await agent()).requestContextStateForTest()).stored
+      ).toBeNull()
     );
     await (await agent()).resetIsolateForTest().catch(() => {});
     const after = await (await agent()).requestContextStateForTest();
@@ -105,73 +81,29 @@ describe("AIChatAgent request context from an earlier release", () => {
     expect(after.clientTools).toBeNull();
   });
 
-  it("does not carry, after a clear, rows that release wrote while this version held a value of its own", async () => {
-    const { agent, name } = await legacyAgent(
-      JSON.stringify([{ name: "pick" }]),
-      JSON.stringify({ theme: "dark" })
-    );
-    await (await agent()).requestContextStateForTest();
-    // Rolled back and forward again: the release's new body is not taken
-    // while this version holds its own.
-    await (
-      await agent()
-    ).releaseWritesBodyForTest(JSON.stringify({ theme: "light" }), true);
-    await (await agent()).resetIsolateForTest().catch(() => {});
-    expect(
-      JSON.parse(
-        (await (await agent()).requestContextStateForTest()).stored ?? "null"
-      )
-    ).toMatchObject({ body: { theme: "dark" } });
-    await clearFromTab(name);
-    await vi.waitFor(async () =>
-      expect(await (await agent()).releaseRequestContextRowsForTest()).toEqual(
-        {}
-      )
-    );
-    await (await agent()).resetIsolateForTest().catch(() => {});
-    expect(
-      (await (await agent()).requestContextStateForTest()).stored
-    ).toBeNull();
-  });
-
-  it("marks two different contexts differently", async () => {
-    // Two bodies one 32-bit hash gives the same value for.
-    const { agent } = await legacyAgent(
-      JSON.stringify([]),
-      JSON.stringify({ documentId: "oans8aaf" })
-    );
-    await (await agent()).requestContextStateForTest();
-    await (
-      await agent()
-    ).releaseWritesBodyForTest(JSON.stringify({ documentId: "5k0gnl1w" }));
-    await (await agent()).resetIsolateForTest().catch(() => {});
-    const state = await (await agent()).requestContextStateForTest();
-    expect(JSON.parse(state.stored ?? "null")).toMatchObject({
-      body: { documentId: "5k0gnl1w" }
-    });
-  });
-
-  it("does not bring back two rows that together are over the row budget", async () => {
-    const { agent } = await legacyAgent(
-      JSON.stringify([{ name: "pick" }]),
-      JSON.stringify({ big: "x".repeat(8_000_000) })
-    );
-    // One over the row budget is not kept, in storage or in memory: a
-    // server turn reads the context when it starts, from storage.
+  it("keeps that release's rows and table when the two together are over what one value holds", async () => {
+    const tools = JSON.stringify([{ name: "pick" }]);
+    const body = JSON.stringify({ big: "x".repeat(8_000_000) });
+    const { agent } = await legacyAgent(tools, body);
+    // Not stored here, and not thrown away: the rows stay where they are.
     const carried = await (await agent()).requestContextStateForTest();
     expect(carried.clientTools).toBeNull();
     expect(carried.stored).toBeNull();
     expect(carried.tableLeft).toBe(true);
+    expect(await (await agent()).releaseRequestContextRowsForTest()).toEqual({
+      lastClientTools: tools,
+      lastBody: body
+    });
     await (await agent()).resetIsolateForTest().catch(() => {});
     const after = await (await agent()).requestContextStateForTest();
-    expect(after.clientTools).toBeNull();
-    expect(after.body).toBe("null");
+    expect(after.stored).toBeNull();
+    expect(after.tableLeft).toBe(true);
   });
 
-  it("leaves the empty table an earlier release created when there was nothing to carry", async () => {
+  it("removes the empty table an earlier release created when there was nothing to move", async () => {
     const { agent } = await legacyAgent(null, null);
     const state = await (await agent()).requestContextStateForTest();
     expect(state.stored).toBeNull();
-    expect(state.tableLeft).toBe(true);
+    expect(state.tableLeft).toBe(false);
   });
 });

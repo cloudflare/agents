@@ -22,6 +22,7 @@ import { REPLAY_PAGE_BYTES, utf8Length } from "../internal/platform-limits";
 import type { TaskJson } from "../tasks/types";
 import { cancelTurn, submitTurn, type ChatLane } from "./chat-functions";
 import { AgentToolProgressEmitter } from "./agent-tools";
+import { RECENT_TERMINALS_MAX } from "./recent-terminals";
 import {
   chatTurnStreamId,
   liveTurnsOf,
@@ -455,8 +456,9 @@ export function releasedAgentToolRunOfRequest(
 
 /**
  * Carry the agent-tool runs a released version kept in its own tables onto
- * the chat turn runs this version reads, once, then empty the tables (the
- * release still reads them after a rollback). A run
+ * the chat turn runs this version reads, once, then remove the tables. Of
+ * the settled runs only the newest {@link RECENT_TERMINALS_MAX} are
+ * carried, the number of settled turns this version keeps. A run
  * that was still running is carried as an error: nothing of this version
  * owns its turn.
  */
@@ -470,7 +472,11 @@ export async function carryForwardAgentToolRuns(
    * carried: its run stays in the table until that step keys it under the
    * run's id (and calls this again).
    */
-  pendingTurn: (requestId: string) => boolean = () => false
+  pendingTurn: (requestId: string) => boolean = () => false,
+  /** Remove a release's table once its rows are carried. Default: empty it. */
+  remove: (table: string) => void = (table) => {
+    sql.exec(`DELETE FROM ${table}`);
+  }
 ): Promise<void> {
   const exists = (name: string) =>
     sql
@@ -507,6 +513,23 @@ export async function carryForwardAgentToolRuns(
       return undefined;
     }
   };
+  // Only the newest settled runs are carried: this version keeps that many
+  // settled turns (the window of the recent ends), so older ones would be
+  // removed at the next turn's end. Runs not yet over are all carried.
+  sql.exec(
+    `DELETE FROM ${tables.runs}
+     WHERE status NOT IN ('running', 'starting') AND run_id NOT IN (
+       SELECT run_id FROM ${tables.runs}
+       WHERE status NOT IN ('running', 'starting')
+       ORDER BY COALESCE(completed_at, started_at) DESC, run_id DESC
+       LIMIT ${RECENT_TERMINALS_MAX})`
+  );
+  if (exists(tables.milestones)) {
+    sql.exec(
+      `DELETE FROM ${tables.milestones}
+       WHERE run_id NOT IN (SELECT run_id FROM ${tables.runs})`
+    );
+  }
   const milestones = new Map<string, AgentToolMilestone[]>();
   if (exists(tables.milestones)) {
     for (const row of sql
@@ -651,10 +674,10 @@ export async function carryForwardAgentToolRuns(
     }
     return;
   }
-  // Emptied, never dropped: the release still reads the tables after a
-  // rollback, and it makes them only once.
-  sql.exec(`DELETE FROM ${tables.runs}`);
-  if (exists(tables.milestones)) sql.exec(`DELETE FROM ${tables.milestones}`);
+  // Every row is a run here: the release's tables go (milestones first:
+  // they name runs).
+  if (exists(tables.milestones)) remove(tables.milestones);
+  remove(tables.runs);
 }
 
 /**
