@@ -11,7 +11,8 @@
       { "class_name": "PerfChat", "name": "PerfChat" },
       { "class_name": "PerfAgent", "name": "PerfAgent" },
       { "class_name": "PerfParent", "name": "PerfParent" },
-      { "class_name": "PerfDirect", "name": "PerfDirect" }
+      { "class_name": "PerfDirect", "name": "PerfDirect" },
+      { "class_name": "PerfPi", "name": "PerfPi" }
     ]
   },
   "migrations": [
@@ -22,7 +23,8 @@
         "PerfChat",
         "PerfAgent",
         "PerfParent",
-        "PerfDirect"
+        "PerfDirect",
+        "PerfPi"
       ]
     }
   ]

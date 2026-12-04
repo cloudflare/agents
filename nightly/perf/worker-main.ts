@@ -5,20 +5,23 @@
  */
 import { routeAgentRequest } from "agents";
 import type { PerfDirect } from "./direct";
+import type { PerfPi } from "./pi";
 import base from "./worker";
 
 export { PerfAgent, PerfChat, PerfParent, PerfThink } from "./worker";
 export { PerfDirect } from "./direct";
+export { PerfPi } from "./pi";
 
 type Env = Parameters<typeof base.fetch>[1] & {
   PerfDirect: DurableObjectNamespace<PerfDirect>;
+  PerfPi: DurableObjectNamespace<PerfPi>;
 };
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const m = url.pathname.match(
-      /^\/(run|since|abort|streaming)\/direct\/([^/]+)(?:\/(\w+))?$/
+      /^\/(run|since|abort|streaming)\/(direct|pi)\/([^/]+)(?:\/(\w+))?$/
     );
     if (!m) {
       // The direct app's sockets, then everything worker.ts serves.
@@ -30,9 +33,15 @@ export default {
       }
       return base.fetch(request, env);
     }
-    const [, verb, room, scenario] = m;
+    const [, verb, cls, room, scenario] = m;
     const t0 = Date.now();
-    const stub = env.PerfDirect.getByName(room);
+    // Both apps answer the same four calls.
+    const stub: Pick<
+      DurableObjectStub<PerfDirect>,
+      "perf" | "perfAbort" | "perfStreaming" | "perfSinceStart"
+    > = cls === "pi"
+      ? (env.PerfPi.getByName(room) as unknown as DurableObjectStub<PerfDirect>)
+      : env.PerfDirect.getByName(room);
     try {
       const value =
         verb === "abort"
