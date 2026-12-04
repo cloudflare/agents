@@ -3072,6 +3072,7 @@ describe("chatTurnDefinition", () => {
       }
       heldTrustIn(instance.streams).trusted = true;
       const seen: string[][] = [];
+      const transcripts: string[][] = [];
       await chatTurnDefinition(
         {
           tasks: instance.tasks,
@@ -3084,6 +3085,7 @@ describe("chatTurnDefinition", () => {
         {
           respond: async (call) => {
             seen.push(call.messages.map((m) => JSON.stringify(m.parts)));
+            transcripts.push(call.transcript.map((m) => m.id));
             if (seen.length === 1) {
               return new ReadableStream({
                 start(controller) {
@@ -3112,6 +3114,11 @@ describe("chatTurnDefinition", () => {
         true
       ]);
       expect(seen[1]).toEqual(seen[0].slice(1));
+      // The transcript the host is handed for the call follows too.
+      expect(transcripts).toEqual([
+        ["u1", "u2", "u3"],
+        ["u2", "u3"]
+      ]);
     });
   });
 
