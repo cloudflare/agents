@@ -288,6 +288,10 @@ import {
 } from "./workspace-files";
 import { ThinkSession } from "./session";
 import { tableExists, ThinkConfigStore } from "./config-store";
+import {
+  migrateReleasedSubmissions,
+  removeEmptiedSubmissionsTable
+} from "./release-submissions";
 import { DEFAULT_SYSTEM_PROMPT, systemPromptForTurn } from "./system-prompt";
 import {
   isCompactionMessage,
@@ -2974,7 +2978,8 @@ export class Think<
 
   /**
    * Move the submissions a release kept in `cf_think_submissions` into the
-   * harness's runs, once (the table stays, emptied): a pending one runs in its
+   * harness's runs, once, each row deleted as it is moved and the table
+   * removed after the last: a pending one runs in its
    * turn, a settled one keeps its status, key, metadata and times. One the
    * release left running is recovered with its turn when the turn's run is
    * there (`#carryReleasedChatTurns`); with none, it is asked again from its
@@ -2986,7 +2991,6 @@ export class Think<
     // Read only when the release ran since the last carry.
     if (!this._releaseRanSince) return;
     const rows = this.#releasedSubmissionRows();
-    // An emptied table stays (below): nothing to move.
     if (rows === undefined || rows.length === 0) return;
     // The running one first: it holds the lane, and the pending ones follow.
     rows.sort(
@@ -3003,9 +3007,9 @@ export class Think<
     let failed = 0;
     for (const row of rows) {
       try {
-        // The rows stay in the release's table, so a start that carries
-        // again (a reset cut the one before) meets the ones it carried.
-        // Such a submission is left as it is here; what the release left
+        // A start that carries again (a reset cut the one before, between
+        // a submission's import and its row's removal) meets one it
+        // carried. Such a submission is left as it is here; what the release left
         // to run it (its queue item, its turn) goes: it is not a second
         // run.
         if (
@@ -3244,7 +3248,10 @@ export class Think<
     if (failed > 0) {
       console.error(`[Think] ${failed} submissions stay for the next start`);
       this._releaseCarryNotDone();
+      return;
     }
+    // Every row is a submission here: the release's table goes.
+    removeEmptiedSubmissionsTable(this.ctx.storage);
   }
 
   /**
@@ -3268,24 +3275,15 @@ export class Think<
 
   /** A carried submission's row goes, with the queue item that ran it. */
   async #dropReleasedSubmission(submissionId: string): Promise<void> {
-    // The row stays. The item the release queued to run it goes: this
-    // version runs it.
-    await this.dequeue(`submission:${submissionId}`);
-  }
-
-  /** Whether the release's submissions table is there; asked once. */
-  #releasedSubmissionsTable: boolean | undefined;
-
-  /** A deleted submission's row goes from the release's table too. */
-  #forgetInRelease(submissionId: string): void {
-    const sql = this.ctx.storage.sql;
-    this.#releasedSubmissionsTable ??= tableExists(sql, "cf_think_submissions");
-    // An object the release never ran on holds nothing of it.
-    if (!this.#releasedSubmissionsTable) return;
-    sql.exec(
+    // Moved: its row goes from the release's table. A start that carries
+    // again (a reset cut this one) no longer meets it.
+    this.ctx.storage.sql.exec(
       "DELETE FROM cf_think_submissions WHERE submission_id = ?",
       submissionId
     );
+    // The item the release queued to run it, where the migration's step
+    // did not take it (an object migrated before that step existed).
+    await this.dequeue(`submission:${submissionId}`);
   }
 
   /**
@@ -3364,7 +3362,10 @@ export class Think<
     readonly sql: SqlStorage;
     readonly kv: SyncKvStorage;
   }) => void)[] {
-    return [releasedActionsMigration(importTaskRun)];
+    return [
+      releasedActionsMigration(importTaskRun),
+      migrateReleasedSubmissions
+    ];
   }
 
   // ── Overridable configuration ─────────────────────────────────────
@@ -6379,7 +6380,6 @@ export class Think<
     );
     // The release's row of it goes too, so a later carry does not bring a
     // deleted submission back.
-    if (deleted) this.#forgetInRelease(submissionId);
     return deleted;
   }
 
@@ -6419,7 +6419,6 @@ export class Think<
         if (
           await this.harness.deleteSubmission(session, submission.submissionId)
         ) {
-          this.#forgetInRelease(submission.submissionId);
           deleted++;
         }
       }
