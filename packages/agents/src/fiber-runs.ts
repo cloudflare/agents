@@ -1024,7 +1024,15 @@ export async function carryReleasedFibersInSubAgent(
   ) {
     return;
   }
-  const discard = (table: string) => storage.sql.exec(`DELETE FROM ${table}`);
+  // Only a table that holds a row is emptied: a sub-agent's step issues
+  // no write when it has nothing to move.
+  const discard = (table: string) => {
+    if (
+      storage.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length > 0
+    ) {
+      storage.sql.exec(`DELETE FROM ${table}`);
+    }
+  };
   if (tables.has(LEGACY_FACET_INDEX)) {
     await moveLegacyFacetWakes(storage, lifecycle);
     discard(LEGACY_FACET_INDEX);

@@ -68,6 +68,9 @@ const IDENTITY_KEYS = new Set([
  * release's tables. (A real start runs Tasks' start BEFORE the carry;
  * here it is run after, which arms nothing more.)
  */
+/** The statements a sub-agent's fiber carry ran that remove rows. */
+const removalsAtUpgrade = new WeakMap<Agent, string[]>();
+
 async function startAsUpgradedSubAgent(agent: Agent): Promise<void> {
   // SAFETY: the start's own private steps, for a test.
   const start = agent as unknown as {
@@ -77,13 +80,31 @@ async function startAsUpgradedSubAgent(agent: Agent): Promise<void> {
     _ensureSchema(): void;
   };
   storeAgentAsReleased(start.ctx.storage);
-  start._ensureSchema();
-  await carryReleasedFibersInSubAgent(
-    start.tasks as unknown as Tasks,
-    start.ctx.storage,
-    true,
-    start.lifecycle
-  );
+  // Every DELETE / DROP from here to the end of the carry, for the tests.
+  const sql = start.ctx.storage.sql;
+  const exec = sql.exec.bind(sql);
+  const removals: string[] = [];
+  removalsAtUpgrade.set(agent, removals);
+  sql.exec = ((query: string, ...bindings: unknown[]) => {
+    const text = query.replace(/\s+/g, " ").trim();
+    if (
+      /^(DELETE FROM|DROP TABLE) cf_agents_(runs|fibers|facet_runs)/.test(text)
+    ) {
+      removals.push(text);
+    }
+    return exec(query, ...bindings);
+  }) as typeof sql.exec;
+  try {
+    start._ensureSchema();
+    await carryReleasedFibersInSubAgent(
+      start.tasks as unknown as Tasks,
+      start.ctx.storage,
+      true,
+      start.lifecycle
+    );
+  } finally {
+    sql.exec = exec;
+  }
   await start.tasks.onStart();
 }
 
@@ -970,6 +991,11 @@ export class CounterSubAgent extends Agent {
     // Carried into an interrupted fiber run, as a restarted facet does; its
     // Task wake then reaches the root.
     await startAsUpgradedSubAgent(this);
+  }
+
+  /** The release's fiber tables this sub-agent's last carry removed rows from. */
+  async fiberRemovalsAtUpgrade(): Promise<string[]> {
+    return removalsAtUpgrade.get(this) ?? [];
   }
 
   /**
