@@ -671,9 +671,34 @@ export async function clearChat(deps: ChatDeps, lane: ChatLane): Promise<void> {
   if (parked.size > 0) {
     releaseParked(parked, { type: CHAT_MESSAGE_TYPES.STREAM_RESUME_NONE });
   }
+  // The running turns whose recovery is open, read before the clear drops
+  // their runs' records.
+  const recovering = deps.tasks
+    .peekList({
+      definition: lane.definition,
+      lane: lane.lane,
+      status: ["running"],
+      results: false
+    })
+    .map((run) => run.runId)
+    .filter((id) => recoveryOpen(deps, id));
   await deps.tasks.clear(lane.lane, "chat cleared");
   for (const run of unstarted) {
     endUnstarted(deps, run.id, "skipped", run.metadata);
+  }
+  // A running attempt says how its recovery ended as it returns. One that
+  // never returns (its model call ignores the stop), or that returns once
+  // its run's record is gone, cannot: the recovery is over all the same,
+  // and is said to be, once (as a stop says it).
+  const ends = recoveryEndsIn(deps.streams);
+  for (const id of recovering) {
+    if (ends.has(id)) continue;
+    ends.add(id);
+    deps.emit?.("chat:recovery:skipped", {
+      incidentId: id,
+      requestId: id,
+      reason: "cleared"
+    });
   }
 
   for (const { id, turn } of retrying) {

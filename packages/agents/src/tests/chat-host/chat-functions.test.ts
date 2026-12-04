@@ -4435,7 +4435,9 @@ describe("chat functions over a minimal host", () => {
 
   it.each([
     ["a stop", undefined, "user_cancelled"],
-    ["a clear", CHAT_CLEARED, "cleared"]
+    ["a clear", CHAT_CLEARED, "cleared"],
+    // A tab's clear of the chat: it stops every turn of the lane at once.
+    ["a clear of the chat", "clear-chat", "cleared"]
   ] as const)(
     "%s of a recovery attempt whose model call never returns still ends the recovery",
     async (_what, reason, said) => {
@@ -4465,7 +4467,11 @@ describe("chat functions over a minimal host", () => {
           );
         // The attempt is inside its model call, which hangs.
         await vi.waitFor(() => expect(asked).toBe(1));
-        expect(await cancelTurn(instance.deps, requestId, reason)).toBe(true);
+        if (reason === "clear-chat") {
+          await clearChat(instance.deps, instance.lane);
+        } else {
+          expect(await cancelTurn(instance.deps, requestId, reason)).toBe(true);
+        }
         // Its recovery is over: a host showing it as recovering stops. A
         // clear says so as the attempt would have.
         expect(recoveryEvents("chat:recovery:skipped")).toEqual([
