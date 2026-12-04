@@ -14,6 +14,7 @@
  * before this forward.
  */
 
+import { storedAsFacet } from "./dynamic-agents/facet-flag";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { nanoid } from "nanoid";
 import type {
@@ -992,6 +993,8 @@ export async function carryReleasedFacetWakes(
   storage: DurableObjectStorage,
   lifecycle: object
 ): Promise<void> {
+  // PROBE r4 (never a PR): a sub-agent never reaches the DROP below.
+  if (storedAsFacet(storage.kv)) return;
   if (!legacyTables(storage.sql).has(LEGACY_FACET_INDEX)) return;
   await moveLegacyFacetWakes(storage, lifecycle);
   // The index is a root's: a facet has none.
