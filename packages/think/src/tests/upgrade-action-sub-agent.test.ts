@@ -25,11 +25,21 @@ async function restart(name: string): Promise<void> {
   }).catch(() => undefined);
 }
 
+/** End the tree's isolate, and show another instance of `child` answers. */
+async function restartedChild(name: string, child: string) {
+  const before = await (
+    await getAgentByName(env.ThinkToolsTestAgent, name)
+  ).childInstanceIdForTest(child);
+  await restart(name);
+  const parent = await getAgentByName(env.ThinkToolsTestAgent, name);
+  expect(await parent.childInstanceIdForTest(child)).not.toBe(before);
+  return parent;
+}
+
 async function upgradedParent(name: string, child: string) {
   const before = await getAgentByName(env.ThinkToolsTestAgent, name);
   await before.seedChildReleasedActionsForTest(child);
-  await restart(name);
-  return getAgentByName(env.ThinkToolsTestAgent, name);
+  return restartedChild(name, child);
 }
 
 describe("what think@0.24.0 stored for actions in a sub-agent, after the upgrade", () => {
@@ -58,8 +68,7 @@ describe("what think@0.24.0 stored for actions in a sub-agent, after the upgrade
     });
 
     // A second start of the tree: nothing is parked or run again.
-    await restart(name);
-    const again = await getAgentByName(env.ThinkToolsTestAgent, name);
+    const again = await restartedChild(name, "child");
     expect(await again.childReleasedActionsForTest("child")).toEqual({
       pending: [],
       keyed: "replayed",
@@ -76,8 +85,7 @@ describe("what think@0.24.0 stored for actions in a sub-agent, after the upgrade
     );
 
     // Its second start: still once.
-    await restart(name);
-    const again = await getAgentByName(env.ThinkToolsTestAgent, name);
+    const again = await restartedChild(name, "child");
     expect((await again.childReleasedActionsForTest("child")).pending).toEqual([
       "actpause_child"
     ]);
