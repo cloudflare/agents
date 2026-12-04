@@ -2054,6 +2054,10 @@ export class Agent<
           "initialization",
           {},
           (updateStorage) => {
+            // PROBE K2b (never a PR): ONE write in the constructor,
+            // synchronous, before any await (root and sub-agent: the
+            // constructor does not know which it is).
+            this.ctx.storage.kv.put("cf_probe:constructor", Date.now());
             this._ensureSchema();
             const schemaAttributes = {
               "cloudflare.agents.schema.version.previous":
