@@ -1,5 +1,13 @@
 # @cloudflare/think
 
+## 0.25.1
+
+### Patch Changes
+
+- [#3993](https://github.com/cloudflare/agents/pull/3993) [`010234f`](https://github.com/cloudflare/agents/commit/010234f9d527ce2279eb1fa4c23e74ab7c7be839) Thanks [@mattzcarey](https://github.com/mattzcarey)! - A submission whose turn was still working when a restart cut it is continued, however long ago the turn started: `submissionRecoveryStaleMs` now runs from the turn's last activity, not from its start.
+
+- [#3994](https://github.com/cloudflare/agents/pull/3994) [`3e7cc13`](https://github.com/cloudflare/agents/commit/3e7cc134d98dd759576e448b42df4dcc6f2e9c04) Thanks [@mattzcarey](https://github.com/mattzcarey)! - Think: a turn stopped while its `beforeTurn` hook is still running no longer makes a model call when the hook returns.
+
 ## 0.25.0
 
 ### Minor Changes
