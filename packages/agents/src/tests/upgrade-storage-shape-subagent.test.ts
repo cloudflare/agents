@@ -78,8 +78,7 @@ describe("a sub-agent upgraded over a release's storage", () => {
     // The work list. A migration unit deletes the lines it makes true. The
     // tables in `mayStayEmpty` are not on it while they hold no row.
     expect(shapeDifferences(migrated, bornHere, { mayStayEmpty })).toEqual([
-      "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
-      "KV key cf_agents:tasks_carried_at: only in the upgraded object"
+      "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)"
     ]);
   }, 60_000);
 
@@ -118,8 +117,7 @@ describe("a sub-agent upgraded over a release's storage", () => {
     ).nestedStorageShape("outer", "born-here")) as unknown as StorageShape;
 
     expect(shapeDifferences(migrated, bornHere, { mayStayEmpty })).toEqual([
-      "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
-      "KV key cf_agents:tasks_carried_at: only in the upgraded object"
+      "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)"
     ]);
   }, 60_000);
 });
