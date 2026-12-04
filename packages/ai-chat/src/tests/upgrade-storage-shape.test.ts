@@ -62,9 +62,6 @@ describe("AIChatAgent upgraded over a release's storage", () => {
         // The M2 exception: they stay, and must be empty.
         mayStayEmpty: RELEASE_FIBER_TABLES
       })
-    ).toEqual([
-      "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
-      "KV key cf:chat-recent-terminals: only in the upgraded object"
-    ]);
+    ).toEqual(["KV key cf:chat-recent-terminals: only in the upgraded object"]);
   }, 40_000);
 });

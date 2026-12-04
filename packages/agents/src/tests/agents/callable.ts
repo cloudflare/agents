@@ -260,6 +260,60 @@ export class TestParentAgent extends Agent {
     return storageShape(this.ctx);
   }
 
+  /**
+   * The release's storage with `count` more jobs in its jobs table, in the
+   * release's columns: one-off schedules far in the future.
+   */
+  async seedManyReleasedJobsForTest(count: number): Promise<void> {
+    await seedReleaseStorage(this.ctx, releasedParentStorage as ReleaseDump);
+    const due = Date.now() + 365 * 24 * 60 * 60 * 1000;
+    for (let at = 0; at < count; at++) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_agents_jobs (id, capability, fn, time, payload)
+         VALUES (?, 'scheduler', 'parentMethod', ?, ?)`,
+        `released-job-${at}`,
+        due + at,
+        JSON.stringify({ payload: { at }, type: "scheduled" })
+      );
+    }
+    await this.ctx.storage.sync();
+  }
+
+  /** The jobs seeded by `seedManyReleasedJobsForTest`, as stored now. */
+  async releasedJobsForTest(): Promise<{
+    count: number;
+    neverAttempted: number;
+    /** Rows whose callback and payload are still what was seeded. */
+    unchanged: number;
+    first: { fn: string; payload: string } | null;
+  }> {
+    const sql = this.ctx.storage.sql;
+    const one = <T extends Record<string, SqlStorageValue>>(query: string) =>
+      sql.exec<T>(query).toArray()[0];
+    return {
+      count:
+        one<{ n: number }>(
+          "SELECT COUNT(*) AS n FROM cf_agents_jobs WHERE id LIKE 'released-job-%'"
+        )?.n ?? 0,
+      neverAttempted:
+        one<{ n: number }>(
+          `SELECT COUNT(*) AS n FROM cf_agents_jobs
+           WHERE id LIKE 'released-job-%' AND attempts = 0 AND held_since IS NULL`
+        )?.n ?? 0,
+      unchanged:
+        one<{ n: number }>(
+          `SELECT COUNT(*) AS n FROM cf_agents_jobs
+           WHERE id LIKE 'released-job-%' AND capability = 'scheduler'
+             AND fn = 'parentMethod'
+             AND payload = '{"payload":{"at":' || substr(id, 14) || '},"type":"scheduled"}'`
+        )?.n ?? 0,
+      first:
+        one<{ fn: string; payload: string }>(
+          "SELECT fn, payload FROM cf_agents_jobs WHERE id = 'released-job-0'"
+        ) ?? null
+    };
+  }
+
   /** Ends the isolate as a deploy does: the next call starts this version. */
   async endIsolateForTest(): Promise<void> {
     // The release's alarm, set in the call that ends the isolate: it
