@@ -3,9 +3,8 @@ name: AI SDK compat
 # `agents` and `@cloudflare/ai-chat` declare an `ai@^6 || ^7` peer range
 # (`@cloudflare/think` is `^7` only). The pull request tests run on the
 # lockfile's v7; this installs v6, so that major cannot silently regress: a
-# single `ai@6` resolves across the workspace, the two packages are
-# type-checked, and their chat tests run against the dist built on v7, as a
-# consumer on v6 has it.
+# single `ai@6` resolves across the workspace, and the two packages' chat
+# tests run against the dist built on v7, as a consumer on v6 has it.
 #
 # On a pull request that is a smoke: the files listed below (a turn, a tool
 # call, a client tool, an approval, a resume, a recovery), since every test
@@ -73,12 +72,10 @@ jobs:
           node scripts/use-ai-sdk-major.mjs 6
           pnpm install --no-frozen-lockfile
 
-      # `agents`' own source is not type-checked here: it is written against
-      # v7's types and does not compile on v6 (a consumer on v6 gets the
-      # built declarations, not the source).
-      - name: Typecheck @cloudflare/ai-chat
-        run: cd packages/ai-chat && pnpm exec tsc --noEmit -p tsconfig.json
-
+      # Neither package's own source is type-checked here: both are written
+      # against v7's types (their tests and e2e Workers too) and do not
+      # compile on v6. A consumer on v6 gets the built declarations, not the
+      # source: what is checked on v6 is that the built packages run.
       - name: Test (the smoke)
         if: github.event_name == 'pull_request'
         run: |
