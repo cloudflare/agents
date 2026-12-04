@@ -55,20 +55,28 @@ export async function deploy(opts: {
   name: string;
   key: string;
   build: string;
+  /**
+   * A path of the Worker that accepts a WebSocket (an agent's URL). The
+   * deploy then also waits until a socket opens there: a new Worker has
+   * answered `/ready` and still refused the suite's first socket.
+   */
+  socket?: string;
 }): Promise<string> {
-  const out = wrangler(
-    [
-      "deploy",
-      "--config",
-      opts.config,
-      "--name",
-      opts.name,
-      "--var",
-      `PROBE_KEY:${opts.key}`,
-      "--var",
-      `BUILD:${opts.build}`
-    ],
-    opts.cwd
+  const out = await retried(opts.name, () =>
+    wrangler(
+      [
+        "deploy",
+        "--config",
+        opts.config,
+        "--name",
+        opts.name,
+        "--var",
+        `PROBE_KEY:${opts.key}`,
+        "--var",
+        `BUILD:${opts.build}`
+      ],
+      opts.cwd
+    )
   );
   const url = out.match(/https:\/\/[^\s]+\.workers\.dev/)?.[0];
   if (!url) {
@@ -79,6 +87,7 @@ export async function deploy(opts: {
   const version = out.match(/Current Version ID:\s*([0-9a-f-]{36})/)?.[1];
   try {
     await waitLive(url, opts.key, opts.build);
+    if (opts.socket) await waitSocket(url, opts.socket, opts.key);
   } catch (error) {
     throw new Error(
       `${String(error)} (this deploy made version ${version ?? "unknown"})`,
@@ -93,6 +102,35 @@ export async function deploy(opts: {
     `${opts.name}: build "${opts.build}" answers; this deploy made version ${version ?? "unknown"}\n`
   );
   return url;
+}
+
+/**
+ * What the platform answers when it refuses a deploy for a moment: the
+ * script it has just created "does not exist" (10007), or a 5xx. Anything
+ * else (a build error, a bad config) fails at once.
+ */
+const REFUSED =
+  /\b10007\b|does not exist|\b50[0-4]\b|\b52\d\b|internal error|fetch failed|timed out|ECONNRESET/i;
+const DEPLOY_ATTEMPTS = 3;
+
+/** Run a deploy, again when the platform refused it (never a build error). */
+export async function retried(
+  name: string,
+  run: () => string,
+  pause = 5000
+): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return run();
+    } catch (error) {
+      const said = error instanceof Error ? error.message : String(error);
+      if (attempt === DEPLOY_ATTEMPTS || !REFUSED.test(said)) throw error;
+      process.stdout.write(
+        `${name}: deploy ${attempt} of ${DEPLOY_ATTEMPTS} was refused, trying again: ${said.replace(/\s+/g, " ").slice(-300)}\n`
+      );
+      await new Promise((r) => setTimeout(r, pause));
+    }
+  }
 }
 
 export function remove(name: string, cwd: string) {
@@ -115,4 +153,43 @@ async function waitLive(url: string, key: string, build: string) {
     await new Promise((r) => setTimeout(r, 1000));
   }
   if (inARow < 10) throw new Error(`${url} did not serve ${build}`);
+}
+
+/**
+ * Wait until a WebSocket opens at `socket` twice in a row, as the suite's
+ * first tab will open one. A failed open says what a plain request to the
+ * same URL answers, so a Worker that never accepts one names its reason.
+ */
+async function waitSocket(url: string, socket: string, key: string) {
+  const target = `${url.replace(/^http/, "ws")}${socket}${socket.includes("?") ? "&" : "?"}key=${encodeURIComponent(key)}`;
+  let inARow = 0;
+  let last = "";
+  for (let i = 0; i < 60 && inARow < 2; i++) {
+    const opened = await new Promise<boolean>((resolve) => {
+      const ws = new WebSocket(target);
+      ws.addEventListener("open", () => {
+        ws.close();
+        resolve(true);
+      });
+      ws.addEventListener("error", () => resolve(false));
+    });
+    if (opened) {
+      inARow++;
+      continue;
+    }
+    inARow = 0;
+    try {
+      const res = await fetch(target.replace(/^ws/, "http"));
+      last = `a plain request answers ${res.status}: ${(await res.text()).replace(/\s+/g, " ").slice(0, 200)}`;
+    } catch (error) {
+      last = `a plain request fails too: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    process.stdout.write(
+      `${url}: a socket at ${socket} did not open; ${last}\n`
+    );
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  if (inARow < 2) {
+    throw new Error(`${url} did not accept a socket at ${socket}; ${last}`);
+  }
 }

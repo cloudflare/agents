@@ -161,7 +161,8 @@ beforeAll(async () => {
     cwd: release.dir,
     name: NAME,
     key: KEY,
-    build: "release"
+    build: "release",
+    socket: "/agents/probe-think/ready"
   });
   process.env.PROBE_URL = url;
   process.env.PROBE_KEY = KEY;
@@ -235,7 +236,8 @@ beforeAll(async () => {
     cwd: DIR,
     name: NAME,
     key: KEY,
-    build: "main"
+    build: "main",
+    socket: "/agents/probe-think/ready"
   });
 }, 900_000);
 

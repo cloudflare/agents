@@ -24,7 +24,8 @@ export default async function setup(project: TestProject) {
       cwd: DIR,
       name,
       key,
-      build: "faults"
+      build: "faults",
+      socket: "/agents/probe-think/ready"
     });
     project.provide("probeUrl", url);
     project.provide("probeKey", key);
