@@ -4871,13 +4871,26 @@ export class Think<
             ...tool,
             execute: (input: unknown, options: never) => {
               const connection = this.#turnConnectionNow();
-              if (!connection) return execute(input, options);
-              const store = {
-                agent: this,
-                connection,
-                request: undefined,
-                email: undefined
-              };
+              const ambient = agentContext.getStore();
+              // A tab that has gone gives none: the context the turn runs
+              // in may still hold the connection of the request that
+              // asked for it.
+              if (!connection && ambient?.connection === undefined) {
+                return execute(input, options);
+              }
+              const store = connection
+                ? {
+                    agent: this,
+                    connection,
+                    request: undefined,
+                    email: undefined
+                  }
+                : {
+                    agent: this,
+                    connection: undefined,
+                    request: ambient?.request,
+                    email: ambient?.email
+                  };
               const result = agentContext.run(store, () =>
                 execute(input, options)
               );
@@ -4903,10 +4916,29 @@ export class Think<
     return origin === undefined ? undefined : this.getConnection(origin);
   }
 
+  /**
+   * Run `run` with no connection: the tab whose turn calls it has gone, or
+   * no tab sent the turn. The context the turn runs in may still hold the
+   * connection of the request that asked for it.
+   */
+  #withoutConnection<T>(run: () => T): T {
+    const ambient = agentContext.getStore();
+    if (ambient?.connection === undefined) return run();
+    return agentContext.run(
+      {
+        agent: this,
+        connection: undefined,
+        request: ambient.request,
+        email: ambient.email
+      },
+      run
+    );
+  }
+
   /** Run `run` with the connection of the tab whose turn calls it, if any. */
   async #insideTurn<T>(run: () => Promise<T>): Promise<T> {
     const connection = this.#turnConnectionNow();
-    if (!connection) return run();
+    if (!connection) return this.#withoutConnection(run);
     return agentContext.run(
       { agent: this, connection, request: undefined, email: undefined },
       run
