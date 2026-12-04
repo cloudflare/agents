@@ -1153,6 +1153,24 @@ export class CounterSubAgent extends Agent {
     this.ctx.storage.sql.exec(
       "DELETE FROM cf_agents_fibers WHERE idempotency_key != 'k-completed'"
     );
+    // PROBE: the host jobs a 0.34 sub-agent could be left holding after
+    // it ran a fiber (its keep-alive and housekeeping), both due.
+    for (const [id, fn] of [
+      ["cf:housekeeping", "housekeeping"],
+      ["cf:keep-alive", "keepAlive"]
+    ]) {
+      this.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO cf_agents_jobs
+           (id, capability, fn, time, payload, retry_options, singleflight,
+            hung_timeout_seconds, exclusive, recovery_loop, running,
+            execution_started_at, created_at)
+         VALUES (?, 'host', ?, ?, NULL, NULL, 0, NULL, 0, 0, 0, NULL, ?)`,
+        id,
+        fn,
+        Date.now() - 1000,
+        Math.floor(Date.now() / 1000)
+      );
+    }
     await this.ctx.storage.sync();
   }
 
@@ -2012,6 +2030,27 @@ export class TestSubAgentParent extends Agent {
   constructor(...args: ConstructorParameters<typeof Agent>) {
     probeWrites(args[0], "PARENT");
     super(...args);
+    // PROBE: every internal method of the root that something calls.
+    {
+      const seen = new Set<string>();
+      for (
+        let proto: object | null = Object.getPrototypeOf(this);
+        proto && proto !== Object.prototype;
+        proto = Object.getPrototypeOf(proto)
+      ) {
+        for (const name of Object.getOwnPropertyNames(proto)) {
+          if (!name.startsWith("_cf_") || seen.has(name)) continue;
+          seen.add(name);
+          const self = this as unknown as Record<string, unknown>;
+          const original = self[name];
+          if (typeof original !== "function") continue;
+          self[name] = (...given: unknown[]) => {
+            PROBE.push(`PARENT CALLED ${name}`);
+            return (original as (...a: unknown[]) => unknown).apply(this, given);
+          };
+        }
+      }
+    }
     // SAFETY: the fixture counts the root's handling of sub-agent closes.
     const host = this as unknown as {
       _cf_forwardSubAgentWebSocketClose(...args: unknown[]): Promise<boolean>;
