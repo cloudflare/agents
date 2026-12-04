@@ -551,9 +551,10 @@ export async function carryForwardAgentToolRuns(
             ? ` + COALESCE((SELECT SUM(COALESCE(LENGTH(data_json), 0)) FROM ${tables.milestones} m WHERE m.run_id = r.run_id), 0)`
             : ""
         } AS size
-         FROM ${tables.runs} r WHERE (? IS NULL OR run_id > ?) ORDER BY run_id LIMIT ${CARRY_PAGE_ROWS}`,
-        after,
-        after
+         FROM ${tables.runs} r ${after === null ? "" : "WHERE run_id > ?"} ORDER BY run_id LIMIT ${CARRY_PAGE_ROWS}`,
+        // The first page has no lower bound; a later one seeks past the
+        // last id carried.
+        ...(after === null ? [] : [after])
       )
       .toArray() as { run_id: string; size: number }[];
     if (sizes.length === 0) return [];
