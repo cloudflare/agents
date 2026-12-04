@@ -2971,7 +2971,43 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
  * Test agent that records onChatResponse calls for verification.
  * Uses slow streaming so tests can cancel/abort mid-stream.
  */
+const PROBE: string[] = [];
+function probeWrites(ctx: DurableObjectState): void {
+  const storage = ctx.storage;
+  const sql = storage.sql;
+  const exec = sql.exec.bind(sql);
+  sql.exec = ((query: string, ...bindings: unknown[]) => {
+    const text = query.replace(/\s+/g, " ").trim();
+    const cursor = exec(query, ...bindings);
+    if (!/^(SELECT|PRAGMA|WITH)/i.test(text)) {
+      const at = PROBE.length;
+      PROBE.push(`ROOT SQL ${text.slice(0, 110)}`);
+      queueMicrotask(() => {
+        PROBE[at] += ` [rows written ${cursor.rowsWritten}]`;
+      });
+    }
+    return cursor;
+  }) as typeof sql.exec;
+}
+
 export class ResponseAgent extends AIChatAgent<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    probeWrites(ctx);
+    super(ctx, env);
+  }
+
+  async probeEnd(): Promise<void> {
+    await seedReleaseStorage(this.ctx, releasedChatStorage as ReleaseDump);
+    await this.ctx.storage.sync();
+    PROBE.length = 0;
+    this.ctx.abort("test: the upgrade");
+  }
+
+  async probeRead(): Promise<string[]> {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return [...PROBE];
+  }
+
   private _responseResults: ChatResponseResult[] = [];
 
   /**

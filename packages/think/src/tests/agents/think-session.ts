@@ -10274,7 +10274,103 @@ const KEPT_PENDING_APPROVAL_TTL_KEY = "test:kept-pending-approval-ttl";
 const PAUSE_NEXT_CALL_HANGS_KEY = "test:next-call-hangs";
 const DURABLE_PAUSE_RUNS_KEY = "test:durable-pause-runs";
 
+// PROBE (not for merge): every write an object issues, in order.
+const PROBE: string[] = [];
+function probeWrites(ctx: DurableObjectState): void {
+  const storage = ctx.storage;
+  const who = storage.kv.get("cf_agents_is_facet") ? "CHILD" : "PARENT";
+  const sql = storage.sql;
+  const exec = sql.exec.bind(sql);
+  sql.exec = ((query: string, ...bindings: unknown[]) => {
+    const text = query.replace(/\s+/g, " ").trim();
+    const cursor = exec(query, ...bindings);
+    if (!/^(SELECT|PRAGMA|WITH)/i.test(text)) {
+      const at = PROBE.length;
+      PROBE.push(`${who} SQL ${text.slice(0, 110)}`);
+      queueMicrotask(() => {
+        PROBE[at] += ` [rows written ${cursor.rowsWritten}]`;
+      });
+    }
+    return cursor;
+  }) as typeof sql.exec;
+  const kv = storage.kv;
+  const put = kv.put.bind(kv);
+  kv.put = ((key: string, value: unknown) => {
+    PROBE.push(`${who} KV put ${key}`);
+    return put(key, value as never);
+  }) as typeof kv.put;
+  const del = kv.delete.bind(kv);
+  kv.delete = ((key: string) => {
+    PROBE.push(
+      `${who} KV delete ${key}${kv.get(key) !== undefined ? "" : " (not there)"}`
+    );
+    return del(key);
+  }) as typeof kv.delete;
+  const setAlarm = storage.setAlarm.bind(storage);
+  storage.setAlarm = ((...given: Parameters<typeof setAlarm>) => {
+    PROBE.push(`${who} ALARM set`);
+    return setAlarm(...given);
+  }) as typeof storage.setAlarm;
+  const deleteAlarm = storage.deleteAlarm.bind(storage);
+  storage.deleteAlarm = ((...given: Parameters<typeof deleteAlarm>) => {
+    PROBE.push(`${who} ALARM delete`);
+    return deleteAlarm(...given);
+  }) as typeof storage.deleteAlarm;
+}
+
 export class ThinkToolsTestAgent extends Think {
+  async probeSeedChild(child: string): Promise<void> {
+    const kid = await this.subAgent(ThinkToolsTestAgent, child);
+    await kid.seedReleaseDumpAsSubAgentForTest();
+    await kid.probeLeaveCompletedKeyedFiber();
+  }
+
+  async probeLeaveCompletedKeyedFiber(): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM cf_agents_runs");
+    sql.exec("DELETE FROM cf_agents_fibers");
+    const columns = sql
+      .exec("PRAGMA table_info(cf_agents_fibers)")
+      .toArray()
+      .map((row) => String(row.name));
+    const values: Record<string, unknown> = {
+      fiber_id: "probe-fiber",
+      idempotency_key: "k-completed",
+      name: "m-completed",
+      status: "completed",
+      created_at: 1,
+      started_at: 1,
+      completed_at: 2,
+      updated_at: 2
+    };
+    const used = columns.filter((column) => column in values);
+    sql.exec(
+      `INSERT INTO cf_agents_fibers (${used.join(", ")}) VALUES (${used.map(() => "?").join(", ")})`,
+      ...used.map((column) => values[column])
+    );
+    await this.ctx.storage.sync();
+    PROBE.length = 0;
+    this.ctx.abort("test: the upgrade");
+  }
+
+  async probeFirstCall(child: string): Promise<string[]> {
+    PROBE.push("--- the parent's call into the sub-agent");
+    const kid = await this.subAgent(ThinkToolsTestAgent, child);
+    await kid.probeKeyed("k-completed");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return [...PROBE];
+  }
+
+  async probeKeyed(key: string): Promise<string> {
+    PROBE.push("--- the sub-agent's startFiber(same key)");
+    const result = await this.startFiber("probe", async () => {}, {
+      idempotencyKey: key,
+      waitForCompletion: true
+    });
+    PROBE.push("--- answered");
+    return result.fiberId;
+  }
+
   override maxSteps = 3;
 
   // Stored as JSON strings so the log can flow back over the DO RPC
@@ -10982,6 +11078,7 @@ export class ThinkToolsTestAgent extends Think {
   private _useEchoAction = false;
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
+    probeWrites(ctx);
     super(ctx, env);
     // Before this isolate's start, whose sweep reads the retention.
     this._applyKeptLedgerAction();
