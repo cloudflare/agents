@@ -914,7 +914,12 @@ export async function importLegacyFibers(
   ) {
     return;
   }
-  const discard = (table: string) => storage.sql.exec(`DELETE FROM ${table}`);
+  // PROBE f1 (not for merge): a SUB-AGENT removes nothing of the release
+  // in this start (rows, index and the fibers' schema key stay); the host
+  // schema step that calls this runs once, so nothing is imported twice.
+  const discard = (table: string) => {
+    if (!facet) storage.sql.exec(`DELETE FROM ${table}`);
+  };
   if (tables.has(LEGACY_FACET_INDEX)) {
     await moveLegacyFacetWakes(storage, lifecycle);
     discard(LEGACY_FACET_INDEX);
@@ -987,7 +992,7 @@ export async function importLegacyFibers(
 
   if (hasRuns) discard(LEGACY_RUNS);
   if (hasLedger) discard("cf_agents_fibers");
-  storage.kv.delete(LEGACY_SCHEMA_KEY);
+  if (!facet) storage.kv.delete(LEGACY_SCHEMA_KEY);
 }
 
 /**
