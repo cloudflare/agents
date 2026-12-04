@@ -8,6 +8,7 @@ import {
   CHAT_CLEARED,
   chatRecoveryGaveUp,
   chatTurnDefinition,
+  heldTrustIn,
   chatTurnStreamId,
   giveUpSealedTurn,
   tellEnd,
@@ -2994,6 +2995,56 @@ describe("chatTurnDefinition", () => {
       expect(seen[1]).toEqual(["u2", "u3"]);
     });
   });
+
+  it.each([
+    [1, true],
+    [2, false]
+  ] as const)(
+    "attempt %i of a turn on a host with a trusted list is given that list: %s",
+    async (attempt, fromHeld) => {
+      const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+      await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        const session = instance.sessions.session("s1");
+        // The host's list: the stored ids, with a text that says where a
+        // transcript came from.
+        const held: UIMessage[] = [];
+        for (const id of ["u1", "u2"]) {
+          await session.appendMessage({
+            id,
+            role: "user",
+            parts: [{ type: "text", text: id }]
+          } as never);
+          held.push({
+            id,
+            role: "user",
+            parts: [{ type: "text", text: `held ${id}` }]
+          });
+        }
+        heldTrustIn(instance.streams).trusted = true;
+        const seen: string[] = [];
+        await chatTurnDefinition(
+          {
+            tasks: instance.tasks,
+            streams: instance.streams,
+            sessions: instance.sessions,
+            kv: instance.kv,
+            session: "s1",
+            heldMessages: () => held
+          },
+          {
+            respond: async (call) => {
+              seen.push(JSON.stringify(call.messages));
+              return instance.host.respond(call);
+            }
+          }
+        )({ trigger: "server" }, laterAttempt(`a-${attempt}`, attempt));
+        // A recovered attempt reads the stored chat.
+        expect(seen).toHaveLength(1);
+        expect(seen[0].includes("held u1")).toBe(fromHeld);
+      });
+    }
+  );
 
   it("a regenerate of an older question sees nothing after it", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());

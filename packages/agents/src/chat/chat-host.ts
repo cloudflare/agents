@@ -3190,7 +3190,13 @@ export function chatTurnDefinition(
       // (two rows, whatever the chat's length): a held list that an earlier
       // turn cut short (a regenerate that stored no reply) or that an app
       // changed differs there, and storage is read as before.
-      const held = heldAtStart?.trusted ? deps.heldMessages?.() : undefined;
+      // Only a first attempt takes it: an attempt that recovers a turn
+      // reads the stored chat, which holds what the attempt before it
+      // stored, whatever a start has since read into the host's list.
+      const held =
+        heldAtStart?.trusted && step.attempt === 1
+          ? deps.heldMessages?.()
+          : undefined;
       const newest = held?.at(-1);
       const limit = host.options?.hydrationByteBudget;
       if (
