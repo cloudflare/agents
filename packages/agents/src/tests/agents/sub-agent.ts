@@ -1042,6 +1042,82 @@ export class CounterSubAgent extends Agent {
     return storageShape(this.ctx);
   }
 
+  /**
+   * Task runs as agents@0.34 left them, in its own table and words: one
+   * completed, one failed, one cancelled, and one waiting for a time far
+   * off. After {@link seedReleasedStorageForTest}, before the isolate ends.
+   */
+  async seedReleasedTaskRunsForTest(): Promise<void> {
+    const now = Date.now();
+    const insert = (
+      runId: string,
+      state: string,
+      nextAt: number | null,
+      waitReason: string | null
+    ) =>
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_agents_task_runs
+           (run_id, definition, input, state, retain, attempt, next_at,
+            wait_reason, cancel_requested, created_at, updated_at, settled_at)
+         VALUES (?, 'released-definition', '{"n":1}', ?, 1, 1, ?, ?, 0, ?, ?, ?)`,
+        runId,
+        state,
+        nextAt,
+        waitReason,
+        now,
+        now,
+        nextAt === null ? now : null
+      );
+    insert("done", "completed", null, null);
+    insert("bad", "failed", null, null);
+    insert("stopped", "cancelled", null, null);
+    insert("later", "waiting", now + 86_400_000, "sleep");
+    await this.ctx.storage.sync();
+  }
+
+  /**
+   * The default instance's runs tables (its own, and the two names an
+   * unfinished upgrade could leave), its columns and each seeded run's
+   * status.
+   */
+  async taskRunsForTest(): Promise<{
+    columns: string[];
+    runs: Record<string, string>;
+    tables: string[];
+  }> {
+    const sql = this.ctx.storage.sql;
+    const columns = sql
+      .exec<{
+        name: string;
+      }>("SELECT name FROM pragma_table_info('cf_agents_task_runs')")
+      .toArray()
+      .map((column) => column.name);
+    const word = columns.includes("status") ? "status" : "state";
+    return {
+      columns,
+      runs: Object.fromEntries(
+        sql
+          .exec<{
+            run_id: string;
+            word: string;
+          }>(
+            `SELECT run_id, ${word} AS word FROM cf_agents_task_runs
+             WHERE definition = 'released-definition'`
+          )
+          .toArray()
+          .map((row) => [row.run_id, row.word])
+      ),
+      tables: sql
+        .exec<{
+          name: string;
+        }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cf_agents_task_runs', 'cf_agents_task_runs_2', 'cf_agents_task_runs_next') ORDER BY name"
+        )
+        .toArray()
+        .map((row) => row.name)
+    };
+  }
+
   /** Ends the isolate as a deploy does: the next call starts this version. */
   async endIsolateForTest(): Promise<void> {
     this.ctx.abort("test: the upgrade");
@@ -3307,6 +3383,20 @@ export class TestSubAgentParent extends Agent {
   async subAgentSeedReleasedStorage(name: string): Promise<StorageShape> {
     const child = await this.subAgent(CounterSubAgent, name);
     return child.seedReleasedStorageForTest();
+  }
+
+  async subAgentSeedReleasedTaskRuns(name: string): Promise<void> {
+    const child = await this.subAgent(CounterSubAgent, name);
+    await child.seedReleasedTaskRunsForTest();
+  }
+
+  async subAgentTaskRuns(name: string): Promise<{
+    columns: string[];
+    runs: Record<string, string>;
+    tables: string[];
+  }> {
+    const child = await this.subAgent(CounterSubAgent, name);
+    return child.taskRunsForTest();
   }
 
   async subAgentEndIsolate(name: string): Promise<void> {
