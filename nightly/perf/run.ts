@@ -730,12 +730,11 @@ export async function runScenarios(
     // sub-agent inside its parent. 5,000 exchanges for AIChatAgent only: the
     // release's Think cannot be given 10,000 messages by `saveMessages`
     // inside one request.
-    const lengths =
-      host.prefix !== ""
-        ? []
-        : host.cls === "chat"
-          ? [50, 500, 5000]
-          : [50, 500];
+    const lengths = host.prefix.startsWith("facet/")
+      ? []
+      : host.cls === "chat"
+        ? [50, 500, 5000]
+        : [50, 500];
     for (const turns of lengths) {
       // The first turn an object runs after it starts: it holds nothing yet,
       // and the tab sends the whole conversation with its request.
