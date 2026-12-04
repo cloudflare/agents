@@ -187,6 +187,78 @@ describe("AIChatAgent turn spans", () => {
     }
   );
 
+  it.each(["root", "sub-agent"] as const)(
+    "a request that waits behind a streaming turn is shown to the other tab while that turn still streams (%s)",
+    async (where) => {
+      const parent = crypto.randomUUID();
+      const path =
+        where === "root"
+          ? parent
+          : `${parent}/sub/slow-stream-agent/${crypto.randomUUID()}`;
+      const tabA = (await connectChatWS(`/agents/slow-stream-agent/${path}`))
+        .ws;
+      const tabB = (await connectChatWS(`/agents/slow-stream-agent/${path}`))
+        .ws;
+      const seenA: (OutgoingMessage & { queuedMessageIds?: string[] })[] = [];
+      tabA.addEventListener("message", (event) => {
+        seenA.push(JSON.parse(event.data as string) as OutgoingMessage);
+      });
+      const request = (
+        ws: WebSocket,
+        id: string,
+        ids: string[],
+        body: Record<string, unknown>
+      ) =>
+        ws.send(
+          JSON.stringify({
+            type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+            id,
+            init: {
+              method: "POST",
+              body: JSON.stringify({
+                messages: ids.map((messageId) => ({
+                  id: messageId,
+                  role: "user",
+                  parts: [{ type: "text", text: messageId }]
+                })),
+                format: "plaintext",
+                useAbortSignal: true,
+                ...body
+              })
+            }
+          })
+        );
+      // Ten minutes of reply, unless it is stopped.
+      request(tabA, "first", ["u1"], { chunkCount: 6000, chunkDelayMs: 100 });
+      const firstFrames = () =>
+        seenA.filter((m) => isUseChatResponseMessage(m) && m.id === "first");
+      await expect.poll(() => firstFrames().length).toBeGreaterThan(0);
+      request(tabB, "second", ["u1", "u2"], { chunkCount: 1, chunkDelayMs: 0 });
+      await expect
+        .poll(() => seenA.some((m) => m.queuedMessageIds?.includes("u2")))
+        .toBe(true);
+      // The first turn has not ended.
+      expect(
+        firstFrames().some((m) => isUseChatResponseMessage(m) && m.done)
+      ).toBe(false);
+      for (const id of ["first", "second"]) {
+        tabA.send(
+          JSON.stringify({
+            type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+            id
+          })
+        );
+      }
+      await expect
+        .poll(() =>
+          firstFrames().some((m) => isUseChatResponseMessage(m) && m.done)
+        )
+        .toBe(true);
+      tabA.close(1000);
+      tabB.close(1000);
+    }
+  );
+
   it("a reply that carries the provider's error ends its invoke_agent as failed, not cancelled", async () => {
     const { ws, agent, send, ended } = await room();
     send("refused", {
