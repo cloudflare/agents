@@ -5718,6 +5718,11 @@ export class Agent<
     cls: SubAgentClass<T>,
     name: string
   ): Promise<SubAgentStub<T>> {
+    // PROBE K2 (never a PR): ONE write in a root's first request's method
+    // body (nothing is written in its start).
+    if (!this._isFacet) {
+      this.ctx.storage.kv.put("cf_probe:first_request", Date.now());
+    }
     return this.dynamicAgents.get(cls, name);
   }
 
