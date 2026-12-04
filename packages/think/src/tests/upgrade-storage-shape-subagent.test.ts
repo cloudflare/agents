@@ -41,6 +41,10 @@ describe("a Think sub-agent upgraded over a release's storage", () => {
       ...RELEASE_FIBER_TABLES,
       "cf_agent_tool_runs",
       "cf_agents_chat_progress",
+      // Empty for THIS dump: its one stream is the reply that was being
+      // streamed, which the upgrade continues. A sub-agent's ENDED reply
+      // streams are not moved at its first start; they stay here, with
+      // their rows, until a turn that is continued asks for one.
       "cf_agents_stream_blocks",
       "cf_agents_streams",
       "cf_think_action_ledger",
