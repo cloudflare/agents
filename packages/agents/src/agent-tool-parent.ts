@@ -84,6 +84,14 @@ const DEFAULT_AGENT_TOOL_RECOVERY_TIMEOUT_MS = 2_000;
  * deployment and lost its socket at 22,000.
  */
 export const AGENT_TOOL_CONNECT_REPLAY_CHUNKS = 5_000;
+
+/**
+ * How many runs that are over one connect asks for their chunks and finds
+ * too long for what is left of the budget. Each such ask wakes the run's
+ * child and reads up to the budget, and sends nothing: past this many, the
+ * older runs are told from the parent's own rows.
+ */
+const AGENT_TOOL_CONNECT_REPLAY_MISSES = 3;
 // An awaited agent-tool run is one run of this Task definition, keyed by the
 // run id. Its attempt follows the child; a reset re-runs it, which re-attaches.
 const AGENT_TOOL_TASK = "__cf_agent_tool";
@@ -3690,6 +3698,11 @@ export class AgentToolParent {
    * that does not is sent as `started` and its end only, never as a part
    * of its text: a reader cannot tell a cut text from a short one. A run
    * still running is sent in full, so a tab can join its stream.
+   *
+   * What a connect reads is bounded too: a run that is read counts at
+   * least one against the budget, and after
+   * {@link AGENT_TOOL_CONNECT_REPLAY_MISSES} runs that did not fit no
+   * older run's child is asked.
    */
   async _replayAgentToolRuns(connection: Connection): Promise<void> {
     const rows = this._listAgentToolRuns();
@@ -3698,7 +3711,12 @@ export class AgentToolParent {
       { adapter: AgentToolChildAdapter; chunks: AgentToolStoredChunk[] }
     >();
     let left = AGENT_TOOL_CONNECT_REPLAY_CHUNKS;
-    for (let index = rows.length - 1; index >= 0 && left > 0; index--) {
+    let misses = 0;
+    for (
+      let index = rows.length - 1;
+      index >= 0 && left > 0 && misses < AGENT_TOOL_CONNECT_REPLAY_MISSES;
+      index--
+    ) {
       const row = rows[index];
       if (!this._isAgentToolTerminal(row.status)) continue;
       try {
@@ -3709,11 +3727,16 @@ export class AgentToolParent {
           left,
           DEFAULT_AGENT_TOOL_RECOVERY_TIMEOUT_MS
         );
-        if (!read) continue;
+        if (!read) {
+          misses++;
+          continue;
+        }
         stored.set(row.run_id, read);
-        left -= read.chunks.length;
+        // A run with nothing stored still cost a call to its child.
+        left -= Math.max(1, read.chunks.length);
       } catch {
         // Keep replay best-effort per run.
+        misses++;
       }
     }
 

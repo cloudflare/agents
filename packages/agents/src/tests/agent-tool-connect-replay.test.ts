@@ -36,6 +36,19 @@ describe("what a connecting tab is sent of agent-tool runs that are over", () =>
     expect(chunks(sent["run-1"])).toBe(10);
   }, 60_000);
 
+  it("stops asking children once three runs did not fit: an older run is told by its start and end", async () => {
+    const agent = await parent("connect-budget-misses");
+    const over = AGENT_TOOL_CONNECT_REPLAY_CHUNKS + 1;
+    // Newest first: three runs too long for the budget, then a short one
+    // that would fit. Its child is not asked.
+    const sent = await agent.replayAfterRunsForTest([10, over, over, over]);
+    expect(sent["run-0"]).toEqual({ started: 1, finished: 1 });
+    // Two misses leave the third run asked: a short run there is sent.
+    const other = await parent("connect-budget-two-misses");
+    const two = await other.replayAfterRunsForTest([10, over, over]);
+    expect(chunks(two["run-0"])).toBe(10);
+  }, 90_000);
+
   it("sends a run that is still running in full, beside the budget", async () => {
     const agent = await parent("connect-budget-running");
     const sent = await agent.replayAfterRunsForTest(
