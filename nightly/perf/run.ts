@@ -597,14 +597,20 @@ export async function runScenarios(
         ];
         let callId: string | undefined;
         let ends = 0;
+        let failed: string | undefined;
         const seen = (event: MessageEvent) => {
           const frame = JSON.parse(String(event.data)) as {
             type?: string;
             body?: string;
             done?: boolean;
+            error?: boolean;
           };
           if (frame.type !== "cf_agent_use_chat_response") return;
-          if (frame.done === true) ends++;
+          if (frame.done === true) {
+            ends++;
+            // An end that is an error is not the turn this row is about.
+            if (frame.error === true) failed = frame.body ?? "error";
+          }
           if (!frame.body) return;
           try {
             const chunk = JSON.parse(frame.body) as {
@@ -650,6 +656,9 @@ export async function runScenarios(
           );
           for (let i = 0; i < 300 && ends < 2; i++) await sleep(100);
           if (ends < 2) throw new Error("the continuation did not end");
+          if (failed !== undefined) {
+            throw new Error(`the tool turn failed: ${failed}`.slice(0, 200));
+          }
         } finally {
           ws.removeEventListener("message", seen);
         }
@@ -759,7 +768,8 @@ export async function runScenarios(
       });
       // The start AND the first turn: nothing is reset after the object
       // restarts, so what its start reads (as the tab connects) is counted
-      // with the turn. (The statements of the class's own constructor run
+      // with the turn, and so is the tab's read of the stored chat, which
+      // the hook makes when it mounts, on both builds. (The statements of the class's own constructor run
       // before the meter exists, on both builds.)
       add(
         `${host.prefix}start-and-first-turn-after-${turns}`,
@@ -798,7 +808,11 @@ export async function runScenarios(
               await tab.settled();
               await host.reset(room);
               await tab.turn("hi again");
-              return await host.counts(room);
+              return keep(
+                `turn-after-client-tool-${turns}`,
+                host,
+                await host.counts(room)
+              );
             } finally {
               tab.close();
             }
