@@ -1499,15 +1499,21 @@ export class Think<
               this.#turns.get(call.operationId)?.trigger ??
               (this.#webRequests.has(call.operationId)
                 ? "ws-chat"
-                : call.submission
+                : call.origin === "submission"
                   ? "submission"
-                  : "programmatic"),
+                  : call.origin === "tool-answer"
+                    ? "auto-continuation"
+                    : "programmatic"),
+            // A tool's answer continues its turn on that turn's channel.
             ...(this.#turnChannel?.operationId === call.operationId &&
             this.#turnChannel.channelId !== undefined
               ? { channel: this.#turnChannel.channelId }
-              : this.#webRequests.has(call.operationId) && {
-                  channel: "web"
-                }),
+              : this.#webRequests.has(call.operationId)
+                ? { channel: "web" }
+                : call.origin === "tool-answer" &&
+                  this.#lastTurnChannel !== undefined && {
+                    channel: this.#lastTurnChannel
+                  }),
             continuation: call.continuation,
             generation: this.#clears
           })

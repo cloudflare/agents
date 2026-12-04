@@ -21,7 +21,14 @@ const model = {
     finishReason: "stop",
     response: { id: "response-1", model: "served-model" },
     text: "Hello",
-    usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 }
+    toolCalls: [{ toolCallId: "call-1", toolName: "lookup" }],
+    usage: {
+      inputTokens: 4,
+      outputTokens: 2,
+      totalTokens: 6,
+      inputTokenDetails: { cacheReadTokens: 3, cacheWriteTokens: 1 },
+      outputTokenDetails: { reasoningTokens: 2 }
+    }
   })
 };
 
@@ -97,9 +104,15 @@ describe("a wrapped AI SDK call inside an operation span its host opened", () =>
       (span) => span.attributes["gen_ai.operation.name"] === "invoke_agent"
     );
     expect(operations).toHaveLength(1);
+    // Every count a call reports adds up: the tokens, their details and
+    // the tool calls.
     expect(operations[0].attributes).toMatchObject({
       "gen_ai.usage.input_tokens": 8,
-      "gen_ai.usage.output_tokens": 4
+      "gen_ai.usage.output_tokens": 4,
+      "gen_ai.usage.cache_read.input_tokens": 6,
+      "gen_ai.usage.cache_creation.input_tokens": 2,
+      "gen_ai.usage.reasoning.output_tokens": 4,
+      "cloudflare.agents.tool.count": 2
     });
     expect(
       tracing.spans.filter(

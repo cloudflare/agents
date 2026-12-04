@@ -109,14 +109,16 @@ const WAIT_ON_SIGNAL_KEY = "test:before-turn-waits-on-signal";
 const SIGNAL_SEEN_KEY = "test:before-turn-signal-seen";
 const AFTER_KEY = "test:after-tool-call";
 
+// Every model call reports the same usage, its details too: the turn's
+// span sums them.
 const usage = {
   inputTokens: {
-    cacheRead: undefined,
-    cacheWrite: undefined,
+    cacheRead: 3,
+    cacheWrite: 2,
     noCache: 1,
-    total: 1
+    total: 6
   },
-  outputTokens: { reasoning: undefined, text: 1, total: 1 }
+  outputTokens: { reasoning: 4, text: 1, total: 5 }
 };
 
 type StreamPart =
@@ -263,7 +265,12 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         turn: {
           requestId: call.operationId,
           // As a host names it: told whether the operation is a submission.
-          trigger: call.submission ? "submission" : "programmatic",
+          trigger:
+            call.origin === "submission"
+              ? "submission"
+              : call.origin === "tool-answer"
+                ? "auto-continuation"
+                : "programmatic",
           admission: "queue",
           channel: "web",
           continuation: call.continuation
@@ -2541,6 +2548,28 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
 
   abort(operationId?: string, session?: string): Promise<boolean> {
     return this.harness.session(session).abort(operationId);
+  }
+
+  /**
+   * Run one prompt to its end and count the statements storage ran for it
+   * whose text matches `pattern`.
+   */
+  async statementsDuringPrompt(text: string, pattern: string): Promise<number> {
+    const sql = this.ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    const matches = new RegExp(pattern);
+    let count = 0;
+    sql.exec = ((query: string, ...bindings: unknown[]) => {
+      if (matches.test(query.replace(/\s+/g, " "))) count++;
+      return exec(query, ...bindings);
+    }) as typeof sql.exec;
+    try {
+      const receipt = await this.harness.session().submit(text);
+      await this.harness.session().wait(receipt.operationId);
+    } finally {
+      sql.exec = exec;
+    }
+    return count;
   }
 
   /**

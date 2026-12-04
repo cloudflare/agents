@@ -739,10 +739,11 @@ export type ThinkHarnessOptions<TOOLS extends ToolSet = ToolSet> = {
     /** Whether the turn continues a reply stored before it began. */
     readonly continuation: boolean;
     /**
-     * @internal Whether the operation is a submission: for a span opened
-     * before the host has heard of the turn.
+     * @internal What started the operation, when the harness knows it and
+     * the host may not yet: for a span opened before the host has heard of
+     * the turn (its setup).
      */
-    readonly submission?: boolean;
+    readonly origin?: "submission" | "tool-answer";
   }) => ThinkTracing;
   /**
    * The ids of the replies a tab's request sent, when the host still holds

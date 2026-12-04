@@ -3673,6 +3673,11 @@ describe("ThinkHarness sessions", () => {
   });
 });
 
+/** How often a warm turn reads its own run's row. */
+const RUN_READS_A_TURN = 15;
+/** The tools the `compose` prompt's turn calls. */
+const TOOL_CALLS_OF_COMPOSE = 1;
+
 type TracedSpan = {
   name?: string;
   operation?: string;
@@ -3795,11 +3800,12 @@ describe("ThinkHarness: tracing", () => {
       await stub.wait(receipt.operationId);
       // Each of the two turns had its setup: the one that asks, and the
       // continuation the answer starts.
+      // The second is named as the turn a tool's answer starts.
       expect(
-        (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
-          (span) => span.name === "prepare_agent"
-        )
-      ).toHaveLength(2);
+        (JSON.parse(await stub.spans()) as TracedSpan[])
+          .filter((span) => span.name === "prepare_agent")
+          .map((span) => span.attributes["cloudflare.agents.turn.trigger"])
+      ).toEqual(["programmatic", "auto-continuation"]);
       // The agent spans (a grouping span such as `prepare_agent` names no
       // operation), without the model calls.
       const spans = (JSON.parse(await stub.spans()) as TracedSpan[])
@@ -4002,6 +4008,38 @@ describe("ThinkHarness: tracing", () => {
     expect(at).toBeLessThan(
       spans.findIndex((span) => span.operation === "invoke_agent")
     );
+  });
+
+  it("reads the turn's run no more often for its setup span", async () => {
+    const stub = fresh();
+    await stub.prompt("hello");
+    // A warm turn's reads of its own run's row: the setup span is named
+    // from what the attempt already knows, not from another read.
+    expect(
+      await stub.statementsDuringPrompt(
+        "again",
+        "SELECT \\* FROM \\S*task_runs\\S* WHERE run_id = \\?"
+      )
+    ).toBe(RUN_READS_A_TURN);
+  });
+
+  it("puts the turn's tool calls and its summed token details on the turn's span", async () => {
+    const stub = fresh();
+    await stub.prompt("compose");
+    const [turn] = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+      (span) => span.operation === "invoke_agent"
+    );
+    // As think 0.24's span had them: how many tools the turn called.
+    expect(turn.attributes["cloudflare.agents.tool.count"]).toBe(
+      TOOL_CALLS_OF_COMPOSE
+    );
+    // And the token details of its two model calls, summed (each call
+    // reports 3 read from a cache, 2 written to it, 4 of reasoning).
+    expect(turn.attributes).toMatchObject({
+      "gen_ai.usage.cache_read.input_tokens": 6,
+      "gen_ai.usage.cache_creation.input_tokens": 4,
+      "gen_ai.usage.reasoning.output_tokens": 8
+    });
   });
 
   it("groups a submission's run as chat_submission with execute_chat_submission inside it", async () => {

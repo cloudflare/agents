@@ -383,18 +383,55 @@ type ParkedCall = {
   readonly provisional?: readonly string[];
 };
 
+/** A submission's attempt, among those running in an isolate. */
+function submissionAttemptKey(session: ThinkSessionId, operationId: string) {
+  return `${session}\u0000${operationId}`;
+}
+
 /** What an attempt's model calls used so far, as its span reports it. */
 function tracedTotals(live: LiveRun) {
+  const { traced, toolCalls } = live;
   return (
-    live.traced && {
+    traced && {
+      // In the AI SDK's result shape, which the span's attributes are
+      // read from: the sums of every model call, and the calls' count.
       totalUsage: {
-        inputTokens: live.traced.inputTokens,
-        outputTokens: live.traced.outputTokens,
-        totalTokens: live.traced.totalTokens
+        inputTokens: traced.inputTokens,
+        outputTokens: traced.outputTokens,
+        totalTokens: traced.totalTokens,
+        inputTokenDetails: {
+          cacheReadTokens: traced.cacheReadTokens,
+          cacheWriteTokens: traced.cacheWriteTokens
+        },
+        outputTokenDetails: { reasoningTokens: traced.reasoningTokens }
       },
-      finishReason: live.traced.finishReason
+      finishReason: traced.finishReason,
+      ...(toolCalls !== undefined &&
+        toolCalls > 0 && { toolCalls: Array.from({ length: toolCalls }) })
     }
   );
+}
+
+/** The token details one model call reported, whichever shape it used. */
+function usageDetails(usage: LanguageModelUsage): {
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
+} {
+  // SAFETY: read loosely: the details moved between AI SDK majors.
+  const given = usage as {
+    inputTokenDetails?: { cacheReadTokens?: number; cacheWriteTokens?: number };
+    outputTokenDetails?: { reasoningTokens?: number };
+    cachedInputTokens?: number;
+    reasoningTokens?: number;
+  };
+  return {
+    cacheReadTokens:
+      given.inputTokenDetails?.cacheReadTokens ?? given.cachedInputTokens,
+    cacheWriteTokens: given.inputTokenDetails?.cacheWriteTokens,
+    reasoningTokens:
+      given.outputTokenDetails?.reasoningTokens ?? given.reasoningTokens
+  };
 }
 
 /** What the `invoke`s under one tool call share. */
@@ -495,8 +532,14 @@ type LiveRun = {
     inputTokens: number;
     outputTokens: number;
     totalTokens: number;
+    /** Summed only when a model call reported them. */
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    reasoningTokens?: number;
     finishReason?: string;
   };
+  /** How many tool calls the attempt's model calls made, for the span. */
+  toolCalls?: number;
   /** The messages placing this operation stored (its question). */
   placed?: Set<string>;
   /**
@@ -4149,8 +4192,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       case "answer": {
         const history = asUIMessages(await handle.getHistory());
         // A continuation's setup: its attempt finds it built (`live.built`).
-        const built = await this.#prepared(session, operationId, true, () =>
-          this.#build(session)
+        const built = await this.#prepared(
+          session,
+          operationId,
+          true,
+          () => this.#build(session),
+          true
         );
         const { tools } = built;
         // The answered message is published before the model loop runs, if
@@ -4674,6 +4721,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 continue;
               }
               yield chunk;
+              // Each call the model made, for the turn's span.
+              if (chunk.type === "tool-input-available") {
+                live.toolCalls = (live.toolCalls ?? 0) + 1;
+              }
               // As on Think, whose stream asks for an approval right after
               // the call: the request goes out now, while the reply still
               // streams, so a tab can decide before the reply ends.
@@ -5442,6 +5493,18 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       totals.inputTokens += usage.inputTokens ?? 0;
       totals.outputTokens += usage.outputTokens ?? 0;
       totals.totalTokens += usage.totalTokens ?? 0;
+      // The details a call reported, summed as the turn's span had them.
+      const details = usageDetails(usage);
+      for (const key of [
+        "cacheReadTokens",
+        "cacheWriteTokens",
+        "reasoningTokens"
+      ] as const) {
+        const value = details[key];
+        if (typeof value === "number") {
+          totals[key] = (totals[key] ?? 0) + value;
+        }
+      }
       // A call that finished well ends an earlier call's failure (a
       // retry); one whose stream carried an error is the failure.
       live.failure = modelError;
@@ -7187,7 +7250,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       session: ThinkSessionId;
       operationId: string;
       continuation: boolean;
-      submission?: boolean;
+      origin?: "submission" | "tool-answer";
     },
     attributes: (
       tracing: ThinkTracing
@@ -7223,14 +7286,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * A submission's attempt as think 0.24 grouped it: `chat_submission`
    * with `execute_chat_submission` inside it, around the whole attempt.
    */
+  /** The submissions whose attempt is running in this isolate. */
+  readonly #submissionAttempts = new Set<string>();
+
   #asSubmission<T>(run: TaskStep, work: () => Promise<T>): Promise<T> {
     const [session, operationId] = this.#operationOf(run.id);
     const turn = {
       session,
       operationId,
       continuation: false,
-      submission: true
+      origin: "submission" as const
     };
+    // Held while the attempt runs, for the spans opened inside it.
+    const key = submissionAttemptKey(session, operationId);
+    this.#submissionAttempts.add(key);
+    const attempt = () =>
+      work().finally(() => this.#submissionAttempts.delete(key));
     const attributes = () => ({
       "cloudflare.agents.turn.request_id": operationId,
       "cloudflare.agents.turn.trigger": "submission",
@@ -7247,7 +7318,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           "submission",
           turn,
           attributes,
-          work
+          attempt
         )
     );
   }
@@ -7261,17 +7332,22 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     session: ThinkSessionId,
     operationId: string,
     continuation: boolean,
-    work: () => Promise<T>
+    work: () => Promise<T>,
+    /** A tool's answer started it (its placement knows). */
+    answered = false
   ): Promise<T> {
-    // Opened before the host has heard of the turn: it is told whether
-    // the operation is a submission, so it names the turn as it will.
-    const submission =
-      this.#recordFor(session, operationId)?.definition ===
-      SUBMISSION_DEFINITION;
+    // Opened before the host has heard of the turn: it is told what
+    // started the operation, so it names the turn as it will. Known from
+    // the attempt that is running (no read of the run).
+    const origin = answered
+      ? ("tool-answer" as const)
+      : this.#submissionAttempts.has(submissionAttemptKey(session, operationId))
+        ? ("submission" as const)
+        : undefined;
     return this.#grouped(
       "prepare_agent",
       "turn",
-      { session, operationId, continuation, submission },
+      { session, operationId, continuation, ...(origin && { origin }) },
       (tracing) => turnAttributes(tracing.turn),
       work
     );

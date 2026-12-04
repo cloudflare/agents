@@ -85,8 +85,11 @@ export function createAISDKWrapper<T extends Record<string, unknown>>(
   }) as T;
 }
 
-/** Token-count attributes: what adds up over an operation's calls. */
-const USAGE_PREFIX = "gen_ai.usage.";
+/** What adds up over an operation's calls: token counts, tool calls. */
+const SUMMED = (key: string) =>
+  key.startsWith("gen_ai.usage.") ||
+  key.startsWith("cloudflare.agents.usage.") ||
+  key === TraceAttribute.Cloudflare.ToolCount;
 
 /**
  * The operation span a host opened for the work running now, if it did:
@@ -234,7 +237,7 @@ export function openAISDKOperation(
         note: (attributes) => {
           const summed: Record<string, TraceAttributes[string]> = {};
           for (const [key, value] of Object.entries(attributes)) {
-            if (typeof value === "number" && key.startsWith(USAGE_PREFIX)) {
+            if (typeof value === "number" && SUMMED(key)) {
               const total = (counted.get(key) ?? 0) + value;
               counted.set(key, total);
               summed[key] = total;
