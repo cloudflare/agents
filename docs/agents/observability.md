@@ -310,6 +310,28 @@ to `true` in the Wrangler configuration, beside `traces`:
 Wrangler may warn about the key (`Unexpected fields found in observability
 field: "agents"`) and still deploys it.
 
+### What a Think trace shows
+
+Beside the `invoke_agent`, `chat` and `execute_tool` spans, Think groups its
+own work under spans that are not GenAI operations. Each carries
+`cloudflare.agents.component` set to `think`.
+
+- **A turn.** A `prepare_agent` span, with the turn's
+  `cloudflare.agents.turn.*` attributes, covers building the turn before its
+  `invoke_agent` span opens. The `invoke_agent` span carries
+  `cloudflare.agents.tool.count` and the turn's summed token details
+  (`gen_ai.usage.cache_creation.input_tokens`,
+  `gen_ai.usage.cache_read.input_tokens` and
+  `gen_ai.usage.reasoning.output_tokens`). When a turn is stopped, its span ends
+  at the stop.
+- **A submission.** `submitMessages()` accepts inside `chat_submission`, with
+  `accept_chat_submission` under it. The submission's run is a `chat_submission`
+  span with `execute_chat_submission` under it.
+- **A start.** `think_start` covers Think's start. Under it, in order:
+  `initialize_think_session`, `hydrate_think_session`, `initialize_think_chat`,
+  the Agent's own `agent_start`, `recover_think_durable_work` and
+  `reconcile_think_schedules`.
+
 ### AI SDK v6 and v7
 
 Wrap the SDK namespace and call the wrapped functions:
