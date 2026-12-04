@@ -144,6 +144,18 @@ export interface ChatDeps {
    */
   readonly heldIsWhole?: () => boolean;
   /**
+   * @internal Open one of the host's grouping spans around `run`: the
+   * host's own helper (the Agent's `_withAgentSpan`), which adds its
+   * component and identity. The chat module names the span and gives the
+   * turn's attributes. Absent: `run` is called bare.
+   */
+  readonly span?: <T>(
+    name: string,
+    phase: string,
+    attributes: Readonly<Record<string, string | number | boolean | undefined>>,
+    run: () => T
+  ) => T;
+  /**
    * How a turn ended that ended without its handler running again (stopped
    * while it waited to be retried), as `hooks.onResponse` hears of every
    * other end: a turn ends once, and its host is told once.
@@ -757,6 +769,20 @@ export function recoveryOpen(deps: ChatDeps, requestId: string): boolean {
     deps.tasks.checkpointOf(requestId, INCIDENT_CHECKPOINT) !== undefined ||
     deps.tasks.checkpointOf(requestId, FAILED_CHECKPOINT) !== undefined
   );
+}
+
+/**
+ * @internal Run `run` under the host's grouping span `name`, or bare when
+ * the host gives none. A span adds no stored write and nothing awaited.
+ */
+export function spanned<T>(
+  deps: ChatDeps,
+  name: string,
+  phase: string,
+  attributes: Readonly<Record<string, string | number | boolean | undefined>>,
+  run: () => T
+): T {
+  return deps.span ? deps.span(name, phase, attributes, run) : run();
 }
 
 const toldEnds = new WeakMap<Streams, Map<string, Set<string>>>();
@@ -1895,6 +1921,13 @@ export function chatTurnDefinition(
     const client =
       given.trigger === "submit-message" ||
       given.trigger === "regenerate-message";
+    // What the turn's grouping spans say of it.
+    const turnAttributes = {
+      "cloudflare.agents.turn.request_id": requestId,
+      ...(given.trigger !== undefined && {
+        "cloudflare.agents.turn.trigger": given.trigger
+      })
+    };
     // A regenerate a question sent after it overtook has nothing to answer:
     // it never runs, and leaves the stored tools and body alone.
     if (
@@ -2299,7 +2332,14 @@ export function chatTurnDefinition(
      * so a crash leaves the live stream or the stored reply, never neither,
      * and a replay after it does not answer again.
      */
-    const storeReply = async (
+    const storeReply = (
+      out: StreamWriter,
+      message: UIMessage | undefined
+    ): Promise<string | undefined> =>
+      spanned(deps, "persist_chat_result", "turn", turnAttributes, () =>
+        storeReplyNow(out, message)
+      );
+    const storeReplyNow = async (
       out: StreamWriter,
       message: UIMessage | undefined
     ): Promise<string | undefined> => {
@@ -2499,19 +2539,30 @@ export function chatTurnDefinition(
       )?.[STOPPED_METADATA.field] === true;
     // A reply a tab sent back is a snapshot from before it finished: the
     // stored one stands.
-    for (const message of run.messages ?? []) {
-      // A stopped client request still stores its question (the tab sent
-      // it); a stopped server turn stores nothing.
-      if (stopped && (message.role !== "user" || run.trigger === "server")) {
-        continue;
+    const incoming = async () => {
+      for (const message of run.messages ?? []) {
+        // A stopped client request still stores its question (the tab sent
+        // it); a stopped server turn stores nothing.
+        if (stopped && (message.role !== "user" || run.trigger === "server")) {
+          continue;
+        }
+        if (
+          message.role === "assistant" &&
+          (await session.getMessage(message.id)) !== null
+        ) {
+          continue;
+        }
+        await session.upsertMessage(message as never);
       }
-      if (
-        message.role === "assistant" &&
-        (await session.getMessage(message.id)) !== null
-      ) {
-        continue;
-      }
-      await session.upsertMessage(message as never);
+    };
+    if ((run.messages ?? []).length > 0) {
+      await spanned(
+        deps,
+        "persist_incoming_messages",
+        "turn",
+        turnAttributes,
+        incoming
+      );
     }
     // The run ends aborted, as a stop of a running turn does.
     // Its tab was told it ended when it was stopped.
@@ -3264,12 +3315,27 @@ export function chatTurnDefinition(
         })
       });
     }
-    for (let i = 0; i < repaired.messages.length; i++) {
-      const next = repaired.messages[i];
-      if (emptied.has(next.id)) continue;
-      if (next !== messages[i]) await session.upsertMessage(next as never);
+    const changedByRepair = repaired.messages.some(
+      (next, i) => !emptied.has(next.id) && next !== messages[i]
+    );
+    if (changedByRepair || emptied.size > 0) {
+      await spanned(
+        deps,
+        "repair_interrupted_tools",
+        "turn",
+        turnAttributes,
+        async () => {
+          for (let i = 0; i < repaired.messages.length; i++) {
+            const next = repaired.messages[i];
+            if (emptied.has(next.id)) continue;
+            if (next !== messages[i]) {
+              await session.upsertMessage(next as never);
+            }
+          }
+          if (emptied.size > 0) await session.deleteMessages([...emptied]);
+        }
+      );
     }
-    if (emptied.size > 0) await session.deleteMessages([...emptied]);
     messages.splice(
       0,
       messages.length,
@@ -3911,7 +3977,22 @@ export function chatTurnDefinition(
     heldAnswerRestorer.restore?.(deps);
     // The run's own promise is returned: Tasks settles it no later than
     // before.
-    const result = run(input, step);
+    const trigger = ((input ?? {}) as ChatTurnInput).trigger;
+    const result = spanned(
+      deps,
+      "chat_turn",
+      "turn",
+      {
+        "cloudflare.agents.turn.request_id": step.id,
+        ...(trigger !== undefined && {
+          "cloudflare.agents.turn.trigger": trigger
+        }),
+        ...(step.attempt > 1 && {
+          "cloudflare.agents.turn.attempt": step.attempt
+        })
+      },
+      () => run(input, step)
+    );
     const over = () => {
       if (running.get(sessionId) === mine) running.delete(sessionId);
       end();
