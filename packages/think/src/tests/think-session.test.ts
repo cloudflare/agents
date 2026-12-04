@@ -1264,6 +1264,131 @@ describe("Think — error handling", () => {
     expect(text).not.toContain("w19");
   }, 60_000);
 
+  // A reset cuts a reply; its recovery streams, and a second reset cuts
+  // that. A tab stops the request before the recovery is woken again: no
+  // attempt runs to say how the recovery ended, so the stop says it.
+  it("ends the recovery of a turn a tab stops after a second reset, before it is woken again", async () => {
+    const room = `stop-after-second-reset-${crypto.randomUUID()}`;
+    const requestId = "req-stop-after-second-reset";
+    const agent = () => getAgentByName(env.ThinkTestAgent, room);
+    await (
+      (await agent()) as unknown as {
+        keepAcrossResetsForTest(options: {
+          chunks: string[];
+          delayMs: number;
+          config: { maxAttempts?: number };
+        }): Promise<void>;
+      }
+    ).keepAcrossResetsForTest({
+      chunks: Array.from({ length: 40 }, (_, k) => `w${k} `),
+      delayMs: 150,
+      config: { maxAttempts: 5 }
+    });
+    const events: string[] = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.name === room && event.type.startsWith("chat:recovery:")) {
+        events.push(event.type);
+      }
+    });
+    /** A tab, counting the text pieces it is streamed. */
+    async function openTab() {
+      const ws = await connectThinkTestAgentWS(room);
+      const tab = { ws, deltas: 0, offered: false };
+      ws.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as {
+          type?: string;
+          id?: string;
+          body?: string;
+        };
+        if (frame.type === "cf_agent_stream_resuming") {
+          tab.offered = true;
+          ws.send(
+            JSON.stringify({ type: "cf_agent_stream_resume_ack", id: frame.id })
+          );
+        }
+        if (frame.body?.includes('"text-delta"')) tab.deltas++;
+      });
+      return tab;
+    }
+    try {
+      const first = await openTab();
+      first.ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: requestId,
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "u-stop-after-second-reset",
+                  role: "user",
+                  parts: [{ type: "text", text: "count" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      await vi.waitFor(() => expect(first.deltas).toBeGreaterThanOrEqual(2), {
+        timeout: 10_000,
+        interval: 20
+      });
+      await (await agent()).resetIsolateForTest().catch(() => undefined);
+      first.ws.close();
+
+      // The recovery's continuation streams: the recovery is open.
+      const back = await openTab();
+      back.ws.send(JSON.stringify({ type: "cf_agent_stream_resume_request" }));
+      await vi.waitFor(() => expect(back.offered).toBe(true), {
+        timeout: 15_000,
+        interval: 20
+      });
+      const replayed = back.deltas;
+      await vi.waitFor(
+        () => expect(back.deltas).toBeGreaterThanOrEqual(replayed + 2),
+        { timeout: 15_000, interval: 20 }
+      );
+      expect(events).toContain("chat:recovery:detected");
+      await (await agent()).resetIsolateForTest().catch(() => undefined);
+      back.ws.close();
+
+      // The stop is the first thing the object hears after the reset.
+      const last = await connectThinkTestAgentWS(room);
+      last.send(
+        JSON.stringify({ type: "cf_agent_chat_request_cancel", id: requestId })
+      );
+      await vi.waitFor(
+        async () =>
+          expect(
+            await (
+              (await agent()) as unknown as {
+                stableWithinForTest(timeout: number): Promise<boolean>;
+              }
+            ).stableWithinForTest(1_000)
+          ).toBe(true),
+        { timeout: 15_000, interval: 100 }
+      );
+      last.close();
+      const text = assistantText(
+        (await (await agent()).getMessages()) as UIMessage[]
+      );
+      expect(text).not.toContain("w39");
+      // Every recovery that began has ended, once.
+      const ends = events.filter((type) =>
+        [
+          "chat:recovery:completed",
+          "chat:recovery:exhausted",
+          "chat:recovery:skipped",
+          "chat:recovery:failed"
+        ].includes(type)
+      );
+      expect(ends).toEqual(["chat:recovery:skipped"]);
+    } finally {
+      unsubscribe();
+    }
+  }, 60_000);
+
   // Public successor of the test below: a reset cuts a reply; the
   // recovery's own attempt is stopped and its model then fails with an
   // error classified transient.

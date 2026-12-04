@@ -306,8 +306,9 @@ export class ThinkChat extends LifecycleCapability {
     if (!this.#dispatches) return true;
     const deps = this.#deps();
     // A stop of a turn that has started goes to the harness, the one keeper
-    // of what it streamed; a request still waiting, or one waiting out a
-    // retry, is the chat module's to end.
+    // of what it streamed; a request still waiting, one waiting out a
+    // retry, or one a reset cut that has not been woken (no attempt runs to
+    // end it) is the chat module's to end.
     if (event.type === "cancel") {
       const session = this.#harness.session(this.#session);
       const waiting = deps.tasks.peek(event.id);
@@ -315,7 +316,8 @@ export class ThinkChat extends LifecycleCapability {
         waiting?.status === "pending" && waiting.waitReason === "retry";
       if (
         !backingOff &&
-        (await session.inspect(event.id))?.status === "running"
+        (await session.inspect(event.id))?.status === "running" &&
+        this.#harness.attemptRuns(this.#session, event.id)
       ) {
         await session.abort(event.id);
         return true;

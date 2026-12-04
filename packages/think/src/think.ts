@@ -8527,7 +8527,13 @@ export class Think<
         const waiting = this.tasks.peek(stopped);
         const backingOff =
           waiting?.status === "pending" && waiting.waitReason === "retry";
-        if (status?.status === "running" && !backingOff) {
+        // Nor is one a reset cut that has not been woken: no attempt runs
+        // to end it, so the dispatch ends it, and its recovery with it.
+        if (
+          status?.status === "running" &&
+          !backingOff &&
+          this.harness.attemptRuns(session, stopped)
+        ) {
           await this.harness.session().abort(stopped);
           return;
         }

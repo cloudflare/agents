@@ -86,6 +86,7 @@ import {
   messageIdsOf,
   STOPPED_METADATA,
   continueRequestsOf,
+  runningTurnsOf,
   type ChatHost,
   type ChatModelCall,
   type ChatTurnInput,
@@ -2313,6 +2314,21 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       await this.#tasks.releaseLane(lane);
     }
     return true;
+  }
+
+  /**
+   * @internal Whether an attempt of `operationId` runs in this isolate. A
+   * run a reset cut is still recorded as running until it is woken, with
+   * no attempt here to end it: a stop of one is the chat dispatch's.
+   */
+  attemptRuns(session: ThinkSessionId, operationId: string): boolean {
+    const runId = this.#recordFor(session, operationId)?.runId;
+    for (const turn of runningTurnsOf(this.#streams).values()) {
+      if (turn.requestId === operationId || turn.requestId === runId) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
