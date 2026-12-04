@@ -106,4 +106,22 @@ describe("AIChatAgent request context from an earlier release", () => {
     expect(state.stored).toBeNull();
     expect(state.tableLeft).toBe(false);
   });
+
+  it("with nothing to move, a sub-agent's migration writes nothing, and a root drops the four empty tables", async () => {
+    const steps = async (facet: boolean) =>
+      (
+        await getAgentByName(
+          env.ChatRecoveryTestAgent as unknown as DurableObjectNamespace<ChatRecoveryTestAgent>,
+          crypto.randomUUID()
+        )
+      ).emptyMigrationWritesForTest(facet);
+    // No statement that writes: not an empty DELETE, not a CREATE.
+    expect(await steps(true)).toEqual([]);
+    expect((await steps(false)).sort()).toEqual([
+      "DROP TABLE cf_agents_chat_progress",
+      "DROP TABLE cf_ai_chat_agent_tool_milestones",
+      "DROP TABLE cf_ai_chat_agent_tool_runs",
+      "DROP TABLE cf_ai_chat_request_context"
+    ]);
+  });
 });

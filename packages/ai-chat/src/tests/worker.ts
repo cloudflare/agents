@@ -4977,6 +4977,47 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   }
 
   /**
+   * The statements that write, issued by this class's steps of the release
+   * migration over the release's four tables holding NO row, at a root or
+   * in a sub-agent (the flag a sub-agent's storage carries).
+   */
+  emptyMigrationWritesForTest(facet: boolean): string[] {
+    const sql = this.ctx.storage.sql;
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_ai_chat_request_context (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    );
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_agents_chat_progress (key TEXT PRIMARY KEY, retired INTEGER NOT NULL, legacy INTEGER NOT NULL DEFAULT 0)"
+    );
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_ai_chat_agent_tool_runs (run_id TEXT PRIMARY KEY, status TEXT NOT NULL, started_at INTEGER NOT NULL)"
+    );
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_ai_chat_agent_tool_milestones (run_id TEXT NOT NULL, sequence INTEGER NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (run_id, sequence))"
+    );
+    const writes: string[] = [];
+    const recording = {
+      exec: (query: string, ...bindings: unknown[]) => {
+        if (!/^\s*(SELECT|PRAGMA)\b/i.test(query)) {
+          writes.push(query.trim().split(/\s+/).slice(0, 3).join(" "));
+        }
+        return sql.exec(query, ...bindings);
+      }
+    };
+    const kv = {
+      get: (key: string) =>
+        facet && key === "cf_agents_is_facet" ? true : undefined
+    };
+    // SAFETY: the steps use `sql.exec` and `kv.get` only.
+    const storage = { sql: recording, kv } as unknown as {
+      sql: SqlStorage;
+      kv: SyncKvStorage;
+    };
+    for (const step of this._releaseMigrationSteps()) step(storage);
+    return writes;
+  }
+
+  /**
    * Leave the request context the way an earlier release did: rows in
    * `cf_ai_chat_request_context` and no session value. Reset the isolate
    * next, so the start reads them the way it does after an upgrade.

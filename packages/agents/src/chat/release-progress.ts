@@ -2,7 +2,10 @@
  * The recovery progress an earlier release counted for a chat, moved into
  * the Streams counters as a step of the release-storage migration.
  */
-import { removeReleaseTable } from "../release-migration";
+import {
+  removeEmptyReleaseTable,
+  removeReleaseTable
+} from "../release-migration";
 import {
   CHAT_LEGACY_COUNTER,
   CHAT_RETIRED_COUNTER
@@ -37,7 +40,17 @@ export function migrateReleasedChatProgress(storage: {
   } catch {
     return; // No table: that release kept nothing here.
   }
-  if (row && (row.retired > 0 || row.legacy > 0)) {
+  // Nothing to move: a root drops the empty table, a sub-agent writes
+  // nothing.
+  if (!row) {
+    if (rowsIn(sql, RELEASED_CHAT_PROGRESS) === 0) {
+      removeEmptyReleaseTable(storage, RELEASED_CHAT_PROGRESS);
+    } else {
+      removeReleaseTable(storage, RELEASED_CHAT_PROGRESS);
+    }
+    return;
+  }
+  if (row.retired > 0 || row.legacy > 0) {
     // The statement Streams makes its counters table with.
     sql.exec(`CREATE TABLE IF NOT EXISTS ${CHAT_STREAM_COUNTERS} (
       key TEXT PRIMARY KEY,
@@ -61,4 +74,9 @@ export function migrateReleasedChatProgress(storage: {
     }
   }
   removeReleaseTable(storage, RELEASED_CHAT_PROGRESS);
+}
+
+/** How many rows `table` holds. */
+function rowsIn(sql: SqlStorage, table: string): number {
+  return sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`).one().n;
 }
