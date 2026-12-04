@@ -3085,7 +3085,9 @@ describe("chatTurnDefinition", () => {
         {
           respond: async (call) => {
             seen.push(call.messages.map((m) => JSON.stringify(m.parts)));
-            transcripts.push(call.transcript.map((m) => m.id));
+            transcripts.push(
+              call.transcript.map((m) => `${m.id}: ${JSON.stringify(m.parts)}`)
+            );
             if (seen.length === 1) {
               return new ReadableStream({
                 start(controller) {
@@ -3115,10 +3117,15 @@ describe("chatTurnDefinition", () => {
       ]);
       expect(seen[1]).toEqual(seen[0].slice(1));
       // The transcript the host is handed for the call follows too.
-      expect(transcripts).toEqual([
-        ["u1", "u2", "u3"],
-        ["u2", "u3"]
+      // It is the host's list both times (its text says so), the second
+      // without `u1`.
+      expect(transcripts[0].map((line) => line.split(":")[0])).toEqual([
+        "u1",
+        "u2",
+        "u3"
       ]);
+      expect(transcripts[0].every((line) => line.includes("held"))).toBe(true);
+      expect(transcripts[1]).toEqual(transcripts[0].slice(1));
     });
   });
 
