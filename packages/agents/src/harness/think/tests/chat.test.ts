@@ -417,10 +417,11 @@ describe("ThinkChat", () => {
 
     await abortAllDurableObjects();
     stub = fresh(name);
-    // The stop is the first frame the object hears after the reset: the
-    // turn is recorded as running and no attempt of it runs.
+    // The stop is the first thing the object hears after the reset: the
+    // turn is recorded as running and no attempt of it runs. Nothing is
+    // asked of the object in between: a call would give the run time to be
+    // woken, and a stop of a woken run is the harness's.
     const again = await connect(stub);
-    expect(await stub.attemptRuns("req-1")).toBe(false);
     again.send({ type: "cf_agent_chat_request_cancel", id: "req-1" });
     await again.until((f) => f.done === true && f.id === "req-1");
     expect(again.seen.some((f) => f.done === true && f.id === "req-1")).toBe(
