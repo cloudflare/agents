@@ -91,7 +91,8 @@ import {
   type ChatTurnInput,
   type ChatTurnResult,
   type InterruptedToolPart,
-  type ChatDeps
+  type ChatDeps,
+  heldTrustIn
 } from "../../chat/chat-host";
 import type { ChatLane } from "../../chat/chat-functions";
 import { frameText } from "../../chat/chat-frames";
@@ -2923,6 +2924,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // message stays in the conversation, and one turn answers them all.
       merged: "each"
     };
+  }
+
+  /**
+   * @internal Whether the chat module may take the messages a host holds
+   * in memory for the stored chat (the chat module's `heldTrustIn`, for
+   * this harness's chat): a host that has just read the whole stored path
+   * into its list sets it.
+   */
+  heldTrust(): { trusted: boolean; epoch: number } {
+    return heldTrustIn(this.#streams);
   }
 
   /**

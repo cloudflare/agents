@@ -2316,6 +2316,12 @@ export class Think<
       });
       // As in 0.24: a transcript that cannot be read must not stop the
       // agent from starting; it starts with an empty view.
+      // The list just read IS the stored chat when the read was the whole
+      // path and nothing else touched the chat while it was read (a turn
+      // recovered during the start): the chat module may then take it for
+      // the stored chat without reading that again.
+      const heldTrust = this.harness.heldTrust();
+      const heldEpoch = heldTrust.epoch;
       const hydrated = await startSpan("hydrate_think_session", () =>
         this.#bestEffortStartStep(
           "transcript-hydration",
@@ -2324,7 +2330,20 @@ export class Think<
             "persisted history is untouched."
         )
       );
-      if (!hydrated) this.#transcript.replace([]);
+      if (!hydrated) {
+        // The view is empty, not the stored path: a read can have covered
+        // the path and the step still fail (what follows the read threw),
+        // so the view is marked stale; a turn then reads the stored chat.
+        this.#transcript.replace([]);
+        this.#transcript.markStale();
+      }
+      if (
+        hydrated &&
+        this.#transcript.coversActivePath &&
+        heldTrust.epoch === heldEpoch
+      ) {
+        heldTrust.trusted = true;
+      }
       // As in 0.24: the app's extensions load once the transcript is read
       // (after its skills), so `getExtensions()` sees the conversation.
       if (this.extensionLoader) {
