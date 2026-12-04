@@ -503,6 +503,13 @@ type LiveRun = {
   /** The server tool calls this attempt started running. */
   started?: Set<string>;
   /**
+   * What each tool that threw an `Error` in this attempt is reported as to
+   * the model, by call: the error with its name (`Error: <message>`), as
+   * the AI SDK wrote it into the next step of a think 0.24 turn. The
+   * stored part keeps the message alone, which a later turn sends.
+   */
+  thrown?: Map<string, string>;
+  /**
    * What tools that finished before a reset returned, by call, when the
    * result was too large for the reply's stream and is read from its step.
    */
@@ -1076,6 +1083,35 @@ function endsAttempt(error: unknown, run: TaskStep): boolean {
     isTaskCancellation(error) ||
     error instanceof AttemptSupersededError ||
     isPlatformFailure(error)
+  );
+}
+
+/**
+ * The model's messages with the error of each tool that threw in this
+ * attempt as the model is told it (see `LiveRun.thrown`).
+ */
+function withThrownErrors(
+  messages: ModelMessage[],
+  thrown: ReadonlyMap<string, string> | undefined
+): ModelMessage[] {
+  if (!thrown || thrown.size === 0) return messages;
+  return messages.map((message) =>
+    message.role !== "tool"
+      ? message
+      : {
+          ...message,
+          content: message.content.map((part) => {
+            const text =
+              part.type === "tool-result"
+                ? thrown.get(part.toolCallId)
+                : undefined;
+            return text !== undefined &&
+              part.type === "tool-result" &&
+              part.output.type === "error-text"
+              ? { ...part, output: { ...part.output, value: text } }
+              : part;
+          })
+        }
   );
 }
 
@@ -5186,12 +5222,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const asSent = this.#options.providerMessage;
     const convert = async (sent: UIMessage[]): Promise<ModelMessage[]> =>
       keep.cutResults(
-        await convertToModelMessages(
-          (asSent ? sent.map(asSent) : sent).map(withoutApprovedUnrun),
-          {
-            tools: toolsForResults(tools, built.overrides, sent),
-            ignoreIncompleteToolCalls: true
-          }
+        withThrownErrors(
+          await convertToModelMessages(
+            (asSent ? sent.map(asSent) : sent).map(withoutApprovedUnrun),
+            {
+              tools: toolsForResults(tools, built.overrides, sent),
+              ignoreIncompleteToolCalls: true
+            }
+          ),
+          turn.live.thrown
         ),
         sent
       );
@@ -6306,7 +6345,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   toolCallId,
                   messages: modelMessages,
                   abortSignal: toolSignal,
-                  onThrown: (error) => thrown.set(toolCallId, error),
+                  onThrown: (error) => {
+                    thrown.set(toolCallId, error);
+                    if (error instanceof Error) {
+                      (turn.live.thrown ??= new Map()).set(
+                        toolCallId,
+                        error.toString()
+                      );
+                    }
+                  },
                   invoke: this.#invoker(
                     turn,
                     stepIndex,

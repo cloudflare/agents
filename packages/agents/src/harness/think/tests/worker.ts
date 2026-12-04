@@ -296,6 +296,14 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     tools: () => {
       this.#toolBuilds++;
       return {
+        // A tool whose executor throws.
+        throws: tool({
+          description: "Always fails",
+          inputSchema: z.object({}),
+          execute: async (): Promise<string> => {
+            throw new Error("probe: the tool failed");
+          }
+        }),
         multiply: tool({
           description: "Multiply by three",
           inputSchema: z.object({ value: z.number() }),
@@ -1189,6 +1197,8 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             input: { label: "memory", content: remember[1] }
           }
         ]);
+      } else if (text === "throw") {
+        parts = callReply([{ name: "throws", input: {} }]);
       } else if (multiply) {
         parts = callReply([
           { name: "multiply", input: { value: Number(multiply[1]) } }

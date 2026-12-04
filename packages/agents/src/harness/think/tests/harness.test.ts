@@ -159,6 +159,19 @@ describe("ThinkHarness turns", () => {
     expect(order).toEqual(["onDone", "turn-end"]);
   });
 
+  it("tells the model a thrown tool's error as think 0.24 did in the same turn: 'Error: <message>'; the stored part keeps the message", async () => {
+    const stub = fresh();
+    const receipt = await stub.submit("throw");
+    await stub.wait(receipt.operationId);
+    expect(await stub.lastPromptToolResults()).toEqual([
+      JSON.stringify({
+        type: "error-text",
+        value: "Error: probe: the tool failed"
+      })
+    ]);
+    expect((await stub.messages()).at(-1)).toContain("[throws output-error]");
+  });
+
   it("lets a client tool with the name of a server tool replace it for that turn, and runs the server tool again once it is no longer declared", async () => {
     const stub = fresh();
     await stub.captureWarnings();
