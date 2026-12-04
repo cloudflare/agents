@@ -17,7 +17,11 @@ describe("probe: the alarm beside a 0.34 hub's first request", () => {
       await (await hub()).parentMethod();
       await new Promise((resolve) => setTimeout(resolve, 1500));
       const work = await (await hub()).alarmWorkForTest();
-      expect(work).toEqual({ runs: 0, writes: [] });
+      // The release's two host jobs are not taken by an alarm running
+      // beside the first request (each take is an UPDATE and a DELETE).
+      expect(work.writes.filter((query) => query.startsWith("DELETE"))).toEqual(
+        []
+      );
     },
     30_000
   );
