@@ -5,6 +5,7 @@ import {
   type ChatRecoveryOptions
 } from "agents/chat";
 import type { LanguageModel, UIMessage } from "ai";
+import { migrateReleasedSubmissions } from "../../release-submissions";
 import { Think } from "../../think";
 import { createMockModel } from "./think-session";
 
@@ -602,6 +603,36 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
         )
         .toArray().length > 0
     );
+  }
+
+  /**
+   * The statements that write, issued by the submissions step of the
+   * release migration over the release's table holding NO row and no job
+   * of the release's, at a root or in a sub-agent (the flag a sub-agent's
+   * storage carries).
+   */
+  emptyMigrationWritesForTest(facet: boolean): string[] {
+    this.#releasedSubmissionsTable();
+    const sql = this.ctx.storage.sql;
+    const writes: string[] = [];
+    const recording = {
+      exec: (query: string, ...bindings: unknown[]) => {
+        if (!/^\s*(SELECT|PRAGMA)\b/i.test(query)) {
+          writes.push(query.trim().split(/\s+/).slice(0, 3).join(" "));
+        }
+        return sql.exec(query, ...bindings);
+      }
+    };
+    const kv = {
+      get: (key: string) =>
+        facet && key === "cf_agents_is_facet" ? true : undefined
+    };
+    // SAFETY: the step uses `sql.exec` and `kv.get` only.
+    migrateReleasedSubmissions({ sql: recording, kv } as unknown as {
+      sql: SqlStorage;
+      kv: SyncKvStorage;
+    });
+    return writes;
   }
 
   /** What was logged, since this isolate began, about the release's callback. */

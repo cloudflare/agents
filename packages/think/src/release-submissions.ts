@@ -3,7 +3,7 @@
  * storage. Its rows are moved by Think's own carrier, which needs the
  * harness and the app's hooks and so runs in the start, not here.
  */
-import { removeReleaseTable } from "agents/internal";
+import { removeEmptyReleaseTable } from "agents/internal";
 
 /** The table think 0.24 kept its submissions in. */
 export const RELEASED_SUBMISSIONS = "cf_think_submissions";
@@ -30,20 +30,32 @@ export function migrateReleasedSubmissions(storage: {
   readonly kv: SyncKvStorage;
 }): void {
   const { sql } = storage;
+  let queued: boolean;
   try {
+    queued =
+      sql
+        .exec(
+          "SELECT 1 FROM cf_agents_jobs WHERE fn = ? LIMIT 1",
+          RELEASED_SUBMISSION_CALLBACK
+        )
+        .toArray().length > 0;
+  } catch {
+    queued = false; // No jobs table: that release queued nothing here.
+  }
+  // Only when there is one: a step with nothing to move writes nothing.
+  if (queued) {
     sql.exec(
       "DELETE FROM cf_agents_jobs WHERE fn = ?",
       RELEASED_SUBMISSION_CALLBACK
     );
-  } catch {
-    // No jobs table: that release queued nothing here.
   }
   removeEmptiedSubmissionsTable(storage);
 }
 
 /**
  * @internal Remove the release's submissions table when it is there and
- * holds no row. A root drops it; a sub-agent keeps it, empty.
+ * holds no row. A root drops it; a sub-agent keeps it, empty, and writes
+ * nothing.
  */
 export function removeEmptiedSubmissionsTable(storage: {
   readonly sql: SqlStorage;
@@ -57,5 +69,5 @@ export function removeEmptiedSubmissionsTable(storage: {
   } catch {
     return; // No table.
   }
-  if (rows === 0) removeReleaseTable(storage, RELEASED_SUBMISSIONS);
+  if (rows === 0) removeEmptyReleaseTable(storage, RELEASED_SUBMISSIONS);
 }
