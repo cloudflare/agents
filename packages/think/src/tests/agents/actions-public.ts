@@ -1028,6 +1028,7 @@ export class ThinkActionsAgent extends Think {
       | "heldRowsForTest"
       | "historyForTest"
       | "instanceIdForTest"
+      | "compactionsTablesForTest"
       | "say"
   ): Promise<string> {
     const child = await this.subAgent(ThinkActionsAgent, name);
@@ -1092,6 +1093,21 @@ export class ThinkActionsAgent extends Think {
   async heldRowsForTest(): Promise<string> {
     // As JSON: a row's values are not all of a type a stub returns.
     return JSON.stringify(heldRows(this.ctx));
+  }
+
+  /**
+   * The compactions tables this object holds, each with the statement it
+   * was made by: a rebuilt table has this version's key, and a rebuild in
+   * progress or left behind shows as a second table.
+   */
+  async compactionsTablesForTest(): Promise<string> {
+    return JSON.stringify(
+      this.ctx.storage.sql
+        .exec<{ name: string; sql: string }>(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name LIKE 'cf_agents_session_compactions%' ORDER BY name"
+        )
+        .toArray()
+    );
   }
 
   /** The history a turn would read: each message whole, in order. */

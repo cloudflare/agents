@@ -667,16 +667,28 @@ export class SessionsCore {
   }
 
   /**
-   * Schema version 2: rebuild the compactions table keyed by its end, with
-   * `resume_id` (NULL until derived). Every row is copied, summaries
-   * included. A no-op on a table that already has the column, so a start
-   * interrupted after the rebuild repeats nothing.
+   * Schema version 2: the compactions table gets `resume_id` (NULL until
+   * derived) and is keyed by its end. A root rebuilds it: every row is
+   * copied, summaries included, into a table with this version's key, which
+   * takes the old one's name. A sub-agent (`inPlace`) adds the column to
+   * the table it has and keeps that table's key: on a deployment, a
+   * sub-agent whose first start after an upgrade dropped and renamed a
+   * table while it also moved the previous release's fiber rows had its
+   * storage reset. A no-op on a table that already has the column, so a
+   * start interrupted after it repeats nothing.
    */
-  rebuildCompactions(): void {
+  rebuildCompactions(inPlace = false): void {
     const rebuilt = this.#probe(
       `SELECT [resume_id] FROM [${this.#t.compactions}] LIMIT 0`
     );
     if (rebuilt) return;
+    if (inPlace) {
+      this.io.sqlWrite(
+        `ALTER TABLE ${this.#t.compactions} ADD COLUMN resume_id TEXT`,
+        []
+      );
+      return;
+    }
     this.io.transaction(() => {
       this.io.sqlWrite(
         `CREATE TABLE ${this.#t.compactionsRebuild} (${COMPACTIONS_COLUMNS}) WITHOUT ROWID`,

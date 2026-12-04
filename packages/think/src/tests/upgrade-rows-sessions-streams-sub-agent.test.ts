@@ -141,6 +141,23 @@ describe(
       expect(overlays[0].resume_id).toBe("");
     });
 
+    it("gives the release's compactions table its new column in place: the table is not dropped, renamed or made again", async () => {
+      const { name } = await upgraded();
+      const tables = JSON.parse(
+        await (
+          await parent(name)
+        ).inSubAgentForTest(CHILD, "compactionsTablesForTest")
+      ) as Array<{ name: string; sql: string }>;
+      // The default instance's table: one, under its name, still made by
+      // the release's statement (its key), with the column added.
+      const own = tables.filter((table) => !table.name.includes("__"));
+      expect(own.map((table) => table.name)).toEqual([
+        "cf_agents_session_compactions"
+      ]);
+      expect(own[0].sql).toContain("PRIMARY KEY (session_id, id)");
+      expect(own[0].sql).toMatch(/resume_id/);
+    });
+
     it("writes nothing to Sessions or Streams at a second start", async () => {
       const { name, rows: before } = await upgraded();
       await restart(name);

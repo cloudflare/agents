@@ -13,6 +13,7 @@
  * @experimental The API surface may change before stabilizing.
  */
 
+import { storedAsFacet } from "../dynamic-agents/facet-flag";
 import { LifecycleCapability } from "../lifecycle/capability";
 import { SqlError } from "../sql-error";
 import { SessionsCore, sessionTables } from "./core";
@@ -75,6 +76,11 @@ export class Sessions extends LifecycleCapability {
 
   // ── Lifecycle capability hooks ───────────────────────────────────────────
 
+  /** Whether this object is a sub-agent: read from the flag its parent stored. */
+  #inSubAgent(): boolean {
+    return storedAsFacet(this.lifecycle.storage.kv);
+  }
+
   /** Migrate session storage during Lifecycle startup. */
   async onStart(): Promise<void> {
     this.#core.ensureTables();
@@ -103,13 +109,13 @@ export class Sessions extends LifecycleCapability {
             if (!this.#core.migrateLegacy()) throw LIFT_INCOMPLETE;
           },
           // A no-op on a table that already has the column.
-          2: () => this.#core.rebuildCompactions()
+          2: () => this.#core.rebuildCompactions(this.#inSubAgent())
         }
       });
     } catch (error) {
       if (error !== LIFT_INCOMPLETE) throw error;
       // Lifted overlays are rebuilt even while the lift retries.
-      this.#core.rebuildCompactions();
+      this.#core.rebuildCompactions(this.#inSubAgent());
     }
     // Not gated on the version: overlays an earlier release wrote (before
     // the rebuild, or after a rollback) get their continuation here.
