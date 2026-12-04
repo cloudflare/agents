@@ -652,7 +652,7 @@ export class Lifecycle<
     if (this.#jobQueue.hasJobs()) {
       for (const { capability } of this.#ctx.storage.sql
         .exec<{ capability: string }>(
-          "SELECT DISTINCT capability FROM cf_agents_jobs"
+          "SELECT DISTINCT capability FROM cf_agents_jobs_p"
         )
         .toArray()) {
         if (capability === HOST_JOB_CAPABILITY) continue;
@@ -923,7 +923,7 @@ export class Lifecycle<
     const prefix = `${FACET_WAKE}:`;
     const rows = this.#ctx.storage.sql
       .exec<{ capability: string; time: number }>(
-        `SELECT capability, time FROM cf_agents_jobs
+        `SELECT capability, time FROM cf_agents_jobs_p
          WHERE substr(capability, 1, ?) = ?`,
         prefix.length,
         prefix
@@ -965,7 +965,7 @@ export class Lifecycle<
     const owner = facetWakeOwner(key);
     const rows = this.#ctx.storage.sql
       .exec<{ capability: string }>(
-        `SELECT capability FROM cf_agents_jobs
+        `SELECT capability FROM cf_agents_jobs_p
          WHERE capability = ? OR substr(capability, 1, ?) = ?`,
         owner,
         owner.length + 1,
@@ -984,7 +984,7 @@ export class Lifecycle<
     // own jobs. Remove with the hand-overs, in the next minor release.
     const legacy = this.#ctx.storage.sql
       .exec<{ capability: string; id: string }>(
-        `SELECT capability, id FROM cf_agents_jobs
+        `SELECT capability, id FROM cf_agents_jobs_p
          WHERE capability IN (${LEGACY_HANDOVER_OWNERS.map(() => "?").join(", ")})
            AND (json_extract(payload, '$.owner_path_key') = ?
              OR substr(json_extract(payload, '$.owner_path_key'), 1, ?) = ?)`,

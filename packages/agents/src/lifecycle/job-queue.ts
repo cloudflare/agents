@@ -144,7 +144,7 @@ export type LifecycleJobs = {
   readonly attemptsCounted: (id: string) => void;
 };
 
-/** @internal Raw `cf_agents_jobs` SQLite row. */
+/** @internal Raw `cf_agents_jobs_p` SQLite row. */
 export type JobStorageRow = {
   id: string;
   capability: string;
@@ -243,7 +243,7 @@ export class JobQueue {
     } catch (cause) {
       // A transaction that rolled back the statement creating the table
       // dropped it again: create it once more and retry.
-      if (/no such table: cf_agents_jobs/.test(String(cause))) {
+      if (/no such table: cf_agents_jobs_p/.test(String(cause))) {
         this.#tableEnsured = false;
         this.#ensureTable();
         try {
@@ -259,7 +259,7 @@ export class JobQueue {
   #ensureTable(): void {
     if (this.#tableEnsured) return;
     this.#storage.sql.exec(`
-      CREATE TABLE IF NOT EXISTS cf_agents_jobs (
+      CREATE TABLE IF NOT EXISTS cf_agents_jobs_p (
         id TEXT PRIMARY KEY NOT NULL,
         capability TEXT NOT NULL,
         fn TEXT NOT NULL,
@@ -281,13 +281,13 @@ export class JobQueue {
     // columns in place reads nothing more.
     const addColumns = () => {
       const sql = this.#storage.sql;
-      if (!hasColumn(sql, "cf_agents_jobs", "attempts")) {
+      if (!hasColumn(sql, "cf_agents_jobs_p", "attempts")) {
         sql.exec(
-          "ALTER TABLE cf_agents_jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
+          "ALTER TABLE cf_agents_jobs_p ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
         );
       }
-      if (!hasColumn(sql, "cf_agents_jobs", "held_since")) {
-        sql.exec("ALTER TABLE cf_agents_jobs ADD COLUMN held_since INTEGER");
+      if (!hasColumn(sql, "cf_agents_jobs_p", "held_since")) {
+        sql.exec("ALTER TABLE cf_agents_jobs_p ADD COLUMN held_since INTEGER");
       }
     };
     if (this.#schema) {
@@ -303,10 +303,10 @@ export class JobQueue {
    * an object that never pushed a job gets no schema write from asking.
    */
   hasJobs(): boolean {
-    if (!this.#tableEnsured && !hasTable(this.#storage.sql, "cf_agents_jobs")) {
+    if (!this.#tableEnsured && !hasTable(this.#storage.sql, "cf_agents_jobs_p")) {
       return false;
     }
-    return this.#sql("SELECT 1 FROM cf_agents_jobs LIMIT 1").length > 0;
+    return this.#sql("SELECT 1 FROM cf_agents_jobs_p LIMIT 1").length > 0;
   }
 
   #revise(id: string): void {
@@ -351,7 +351,7 @@ export class JobQueue {
     return (
       this.#inFlight.get(claim.id) === claim.entry &&
       claim.entry.revision === claim.revision &&
-      this.#sql("SELECT id FROM cf_agents_jobs WHERE id = ?", claim.id).length >
+      this.#sql("SELECT id FROM cf_agents_jobs_p WHERE id = ?", claim.id).length >
         0
     );
   }
@@ -370,7 +370,7 @@ export class JobQueue {
     // error below), and it bumps the job's revision so this newer durable
     // intent wins over a concurrently returned drive result.
     this.#sql(
-      `INSERT INTO cf_agents_jobs
+      `INSERT INTO cf_agents_jobs_p
         (id, capability, fn, time, payload, retry_options, singleflight,
          hung_timeout_seconds, exclusive, recovery_loop, running,
          execution_started_at)
@@ -388,7 +388,7 @@ export class JobQueue {
          execution_started_at = NULL,
          attempts = 0,
          held_since = NULL
-       WHERE cf_agents_jobs.capability = excluded.capability`,
+       WHERE cf_agents_jobs_p.capability = excluded.capability`,
       id,
       capability,
       options.fn,
@@ -404,7 +404,7 @@ export class JobQueue {
     if (job) this.#revise(id);
     if (!job) {
       const owner = this.#sql<{ capability: string }>(
-        "SELECT capability FROM cf_agents_jobs WHERE id = ?",
+        "SELECT capability FROM cf_agents_jobs_p WHERE id = ?",
         id
       )[0]?.capability;
       throw new Error(
@@ -419,14 +419,14 @@ export class JobQueue {
 
   cancel(capability: string, id: string): boolean {
     const existing = this.#sql(
-      "SELECT id FROM cf_agents_jobs WHERE id = ? AND capability = ?",
+      "SELECT id FROM cf_agents_jobs_p WHERE id = ? AND capability = ?",
       id,
       capability
     );
     if (existing.length === 0) return false;
     this.#revise(id);
     this.#sql(
-      "DELETE FROM cf_agents_jobs WHERE id = ? AND capability = ?",
+      "DELETE FROM cf_agents_jobs_p WHERE id = ? AND capability = ?",
       id,
       capability
     );
@@ -438,7 +438,7 @@ export class JobQueue {
       throw new Error(`Invalid job time: ${String(time)}`);
     }
     const existing = this.#sql(
-      "SELECT id FROM cf_agents_jobs WHERE id = ? AND capability = ?",
+      "SELECT id FROM cf_agents_jobs_p WHERE id = ? AND capability = ?",
       id,
       capability
     );
@@ -446,7 +446,7 @@ export class JobQueue {
     this.#revise(id);
     // A reschedule is new intent, like a push: the count starts again.
     this.#sql(
-      `UPDATE cf_agents_jobs
+      `UPDATE cf_agents_jobs_p
        SET time = ?, running = 0, execution_started_at = NULL, attempts = 0,
            held_since = NULL
        WHERE id = ? AND capability = ?`,
@@ -459,7 +459,7 @@ export class JobQueue {
 
   get(capability: string, id: string): LifecycleJob | undefined {
     const rows = this.#sql(
-      "SELECT * FROM cf_agents_jobs WHERE id = ? AND capability = ?",
+      "SELECT * FROM cf_agents_jobs_p WHERE id = ? AND capability = ?",
       id,
       capability
     );
@@ -468,7 +468,7 @@ export class JobQueue {
 
   list(capability: string): LifecycleJob[] {
     return this.#sql(
-      "SELECT * FROM cf_agents_jobs WHERE capability = ? ORDER BY time ASC",
+      "SELECT * FROM cf_agents_jobs_p WHERE capability = ? ORDER BY time ASC",
       capability
     ).map(jobFromRow);
   }
@@ -476,7 +476,7 @@ export class JobQueue {
   /** Raw due rows at `nowMs`, ordered by due time. */
   due(nowMs: number): JobStorageRow[] {
     return this.#sql(
-      "SELECT * FROM cf_agents_jobs WHERE time <= ? ORDER BY time ASC",
+      "SELECT * FROM cf_agents_jobs_p WHERE time <= ? ORDER BY time ASC",
       Math.floor(nowMs)
     );
   }
@@ -484,7 +484,7 @@ export class JobQueue {
   /** One job's current row when it still exists and is still due. */
   dueRow(id: string, nowMs: number): JobStorageRow | undefined {
     return this.#sql(
-      "SELECT * FROM cf_agents_jobs WHERE id = ? AND time <= ?",
+      "SELECT * FROM cf_agents_jobs_p WHERE id = ? AND time <= ?",
       id,
       Math.floor(nowMs)
     )[0];
@@ -496,7 +496,7 @@ export class JobQueue {
    */
   markRunning(id: string, nowMs: number): void {
     this.#sql(
-      `UPDATE cf_agents_jobs
+      `UPDATE cf_agents_jobs_p
        SET running = 1, execution_started_at = ?, attempts = attempts + 1
        WHERE id = ?`,
       Math.floor(nowMs),
@@ -506,7 +506,7 @@ export class JobQueue {
 
   clearRunning(id: string): void {
     this.#sql(
-      `UPDATE cf_agents_jobs
+      `UPDATE cf_agents_jobs_p
        SET running = 0, execution_started_at = NULL
        WHERE id = ?`,
       id
@@ -519,7 +519,7 @@ export class JobQueue {
    */
   setAttempts(id: string, attempts: number): void {
     this.#sql(
-      "UPDATE cf_agents_jobs SET attempts = ? WHERE id = ?",
+      "UPDATE cf_agents_jobs_p SET attempts = ? WHERE id = ?",
       attempts,
       id
     );
@@ -531,7 +531,7 @@ export class JobQueue {
    */
   setTime(id: string, time: number): void {
     this.#sql(
-      "UPDATE cf_agents_jobs SET time = ? WHERE id = ?",
+      "UPDATE cf_agents_jobs_p SET time = ? WHERE id = ?",
       Math.floor(time),
       id
     );
@@ -544,14 +544,14 @@ export class JobQueue {
    */
   markHeld(id: string, nowMs: number): number {
     this.#sql(
-      `UPDATE cf_agents_jobs SET held_since = coalesce(held_since, ?)
+      `UPDATE cf_agents_jobs_p SET held_since = coalesce(held_since, ?)
        WHERE id = ?`,
       Math.floor(nowMs),
       id
     );
     return (
       this.#sql<{ held_since: number | null }>(
-        "SELECT held_since FROM cf_agents_jobs WHERE id = ?",
+        "SELECT held_since FROM cf_agents_jobs_p WHERE id = ?",
         id
       )[0]?.held_since ?? Math.floor(nowMs)
     );
@@ -560,14 +560,14 @@ export class JobQueue {
   /** One job's row, whoever owns it. */
   row(id: string): JobStorageRow | undefined {
     return this.#sql<JobStorageRow>(
-      "SELECT * FROM cf_agents_jobs WHERE id = ?",
+      "SELECT * FROM cf_agents_jobs_p WHERE id = ?",
       id
     )[0];
   }
 
   delete(id: string): void {
     this.#revise(id);
-    this.#sql("DELETE FROM cf_agents_jobs WHERE id = ?", id);
+    this.#sql("DELETE FROM cf_agents_jobs_p WHERE id = ?", id);
   }
 
   /**
@@ -578,7 +578,7 @@ export class JobQueue {
   retime(id: string, time: number): void {
     this.#revise(id);
     this.#sql(
-      `UPDATE cf_agents_jobs
+      `UPDATE cf_agents_jobs_p
        SET time = ?, running = 0, execution_started_at = NULL
        WHERE id = ?`,
       Math.floor(time),
@@ -595,7 +595,7 @@ export class JobQueue {
   delayRecoveryLoopJobs(time: number, except: readonly string[] = []): void {
     const keep = JSON.stringify(except);
     for (const { id } of this.#sql<{ id: string }>(
-      `SELECT id FROM cf_agents_jobs WHERE recovery_loop = 1 AND time <= ?
+      `SELECT id FROM cf_agents_jobs_p WHERE recovery_loop = 1 AND time <= ?
          AND capability NOT IN (SELECT value FROM json_each(?))`,
       Math.floor(time),
       keep
@@ -603,7 +603,7 @@ export class JobQueue {
       this.#revise(id);
     }
     this.#sql(
-      `UPDATE cf_agents_jobs
+      `UPDATE cf_agents_jobs_p
        SET time = ?, running = 0, execution_started_at = NULL
        WHERE recovery_loop = 1 AND time <= ?
          AND capability NOT IN (SELECT value FROM json_each(?))`,
@@ -621,13 +621,13 @@ export class JobQueue {
   /** The owners of recovery-loop jobs, each once; no payload is read. */
   recoveryLoopOwners(): string[] {
     return this.#sql<{ capability: string }>(
-      "SELECT DISTINCT capability FROM cf_agents_jobs WHERE recovery_loop = 1"
+      "SELECT DISTINCT capability FROM cf_agents_jobs_p WHERE recovery_loop = 1"
     ).map((row) => row.capability);
   }
 
   recoveryLoopJobs(except: readonly string[] = []): LifecycleJob[] {
     return this.#sql(
-      `SELECT * FROM cf_agents_jobs WHERE recovery_loop = 1
+      `SELECT * FROM cf_agents_jobs_p WHERE recovery_loop = 1
          AND capability NOT IN (SELECT value FROM json_each(?))
        ORDER BY time ASC`,
       JSON.stringify(except)
@@ -641,14 +641,14 @@ export class JobQueue {
   purgeRecoveryLoopJobs(except: readonly string[] = []): void {
     const keep = JSON.stringify(except);
     for (const { id } of this.#sql<{ id: string }>(
-      `SELECT id FROM cf_agents_jobs WHERE recovery_loop = 1
+      `SELECT id FROM cf_agents_jobs_p WHERE recovery_loop = 1
          AND capability NOT IN (SELECT value FROM json_each(?))`,
       keep
     )) {
       this.#revise(id);
     }
     this.#sql(
-      `DELETE FROM cf_agents_jobs WHERE recovery_loop = 1
+      `DELETE FROM cf_agents_jobs_p WHERE recovery_loop = 1
          AND capability NOT IN (SELECT value FROM json_each(?))`,
       keep
     );
@@ -666,13 +666,13 @@ export class JobQueue {
     if (!this.isCurrent(claim)) return;
     const { id } = claim;
     if (outcome === undefined) {
-      this.#sql("DELETE FROM cf_agents_jobs WHERE id = ?", id);
+      this.#sql("DELETE FROM cf_agents_jobs_p WHERE id = ?", id);
       return;
     }
     if (outcome === "yield") {
       // Due again at once, even if the driver moved it out before running.
       this.#sql(
-        `UPDATE cf_agents_jobs
+        `UPDATE cf_agents_jobs_p
          SET time = MIN(time, ?), running = 0, execution_started_at = NULL,
              attempts = 0, held_since = NULL
          WHERE id = ?`,
@@ -687,7 +687,7 @@ export class JobQueue {
       outcome.rescheduleAt >= 0
     ) {
       this.#sql(
-        `UPDATE cf_agents_jobs
+        `UPDATE cf_agents_jobs_p
          SET time = ?, running = 0, execution_started_at = NULL, attempts = 0,
              held_since = NULL
          WHERE id = ?`,
@@ -735,7 +735,7 @@ export class JobQueue {
         ? null
         : (this.#sql<{ time: number | null }>(
             `SELECT MIN(max(j.time, json_extract(h.value, '$[1]'))) AS time
-             FROM cf_agents_jobs j
+             FROM cf_agents_jobs_p j
              JOIN json_each(?) h ON j.capability = json_extract(h.value, '$[0]')
              ${
                exclusiveOnly
@@ -756,16 +756,16 @@ export class JobQueue {
       // An exclusive job suppresses the other two, and CASE leaves their
       // scans out then.
       `WITH ex AS (
-         SELECT MIN(time) AS time FROM cf_agents_jobs WHERE exclusive = 1${owners}
+         SELECT MIN(time) AS time FROM cf_agents_jobs_p WHERE exclusive = 1${owners}
        )
        SELECT
          ex.time AS exclusive,
-         CASE WHEN ex.time IS NULL THEN (SELECT MIN(time) FROM cf_agents_jobs
+         CASE WHEN ex.time IS NULL THEN (SELECT MIN(time) FROM cf_agents_jobs_p
            WHERE (singleflight = 0
               OR running = 0
               OR coalesce(execution_started_at, 0) + coalesce(hung_timeout_seconds, ?) * 1000 <= ?)${owners}) END AS ready,
          CASE WHEN ex.time IS NULL THEN (SELECT MIN(coalesce(execution_started_at, 0) + coalesce(hung_timeout_seconds, ?) * 1000)
-           FROM cf_agents_jobs
+           FROM cf_agents_jobs_p
            WHERE singleflight = 1
              AND running = 1
              AND coalesce(execution_started_at, 0) + coalesce(hung_timeout_seconds, ?) * 1000 > ?${owners}) END AS recheck

@@ -904,7 +904,8 @@ export class Agent<
     // transaction. An object the release never ran on runs none.
     // PROBE (Q) quiet sub-agent (never a PR): a sub-agent runs NO step of
     // the migration in its constructor.
-    if (releaseKey && !storedAsFacet(this.ctx.storage.kv)) {
+    // PROBE QH: no object runs a migration step.
+    if (releaseKey && storedAsFacet(this.ctx.storage.kv) && !releaseKey) {
       migrateReleaseStorage(this.ctx.storage, [
         ...this._ownReleaseMigrationSteps(),
         ...this._releaseMigrationSteps()

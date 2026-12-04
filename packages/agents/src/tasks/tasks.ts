@@ -598,7 +598,8 @@ export class Tasks<
       // Emptied, never dropped, from here: this may be a sub-agent, and
       // only the migration's own frame knows a root.
       if (this.#defaultInstance) {
-        this.#store.carryReleasedRuns(RELEASED_TASK_RUNS, "empty");
+        // PROBE QH: not carried.
+        void RELEASED_TASK_RUNS;
       }
     };
     this.lifecycle.schema.migrateSync({

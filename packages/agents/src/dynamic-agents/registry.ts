@@ -62,12 +62,8 @@ export class DynamicAgentRegistry {
         PRIMARY KEY (class, name)
       )
     `;
-    this.#addColumnIfNotExists(
-      "ALTER TABLE cf_agents_sub_agents ADD COLUMN identity_version TEXT"
-    );
-    this.#addColumnIfNotExists(
-      "ALTER TABLE cf_agents_sub_agents ADD COLUMN identity_name TEXT"
-    );
+    // PROBE QH: no ALTER on the release's table (it has the columns).
+    void this.#addColumnIfNotExists;
     this.#ready = true;
   }
 

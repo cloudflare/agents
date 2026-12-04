@@ -67,6 +67,8 @@ export function removeReleaseTable(
   storage: { readonly sql: SqlStorage; readonly kv: SyncKvStorage },
   table: string
 ): void {
+  // PROBE QH (never a PR): no statement at all.
+  if (Date.now() > 0) return;
   if (FACET_DROPS_RELEASE_TABLES || !storedAsFacet(storage.kv)) {
     storage.sql.exec(`DROP TABLE ${table}`);
     return;

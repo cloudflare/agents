@@ -901,7 +901,8 @@ export async function importLegacyFibers(
   lifecycle: object
 ): Promise<void> {
   const tables = legacyTables(storage);
-  if (tables.size === 0) return;
+  // PROBE QH: the release's fiber tables are not touched by anyone.
+  if (tables.size >= 0) return;
   // The tables are emptied, never dropped: no way of dropping them at a
   // start has measured clean on a deployment (a later release drops
   // them). An empty table stays, and is skipped here.
