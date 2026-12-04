@@ -1098,6 +1098,12 @@ export function useAgentChat<
    * Used by onAgentMessage to skip messages already handled by the transport.
    */
   const localRequestIdsRef = useRef<Set<string>>(new Set());
+  /**
+   * The requests whose reply was streaming here when the tab cleared the
+   * chat: their later frames are the cleared chat's, and are dropped until
+   * each one's last frame.
+   */
+  const clearedRequestIdsRef = useRef<Set<string>>(new Set());
   // Ids of sends the transport buffered (socket not OPEN when `send()` ran, so
   // the server hasn't seen them). Consumed by the next transcript snapshot to
   // rescue the optimistic messages from the reconnect replay.
@@ -1856,8 +1862,25 @@ export function useAgentChat<
     customTransport
   ]);
 
+  // Set by `clearHistory()` while a reply was streaming, until that reply's
+  // stream has ended here. The AI SDK writes the reply's message back with
+  // each chunk it still holds: while this is set, such a write is undone.
+  const clearedWhileActiveRef = useRef(false);
+  useEffect(() => {
+    if (!clearedWhileActiveRef.current) return;
+    if (chatMessages.length > 0) {
+      setMessages([]);
+      return;
+    }
+    if (status === "ready" || status === "error") {
+      clearedWhileActiveRef.current = false;
+    }
+  }, [chatMessages, status, setMessages]);
+
   const sendMessageWithStreamingProtection: typeof sendMessage = useCallback(
     async (message, options) => {
+      // A new message belongs to the chat as it is now.
+      clearedWhileActiveRef.current = false;
       // Whether this send was buffered is detected at the real send site in the
       // transport (via `onRequestBuffered`), not here — the socket can drop
       // during the async request preparation between now and the actual send().
@@ -2666,6 +2689,14 @@ export function useAgentChat<
         }
 
         case MessageType.CF_AGENT_USE_CHAT_RESPONSE: {
+          // A frame of a reply this tab cleared while it streamed: it is
+          // the cleared chat's, and is not drawn. Its last frame ends it.
+          if (clearedRequestIdsRef.current.has(data.id)) {
+            if (data.done || data.error) {
+              clearedRequestIdsRef.current.delete(data.id);
+            }
+            return;
+          }
           if (data.done || data.error) {
             setUnresolvedObservedRequestId((current) =>
               current === data.id ? null : current
@@ -3597,6 +3628,16 @@ export function useAgentChat<
      */
     addToolApprovalResponse: addToolApprovalResponseAndNotifyServer,
     clearHistory: () => {
+      // A reply that is streaming is the cleared chat's. Its stream ends
+      // here, in this tab; a chunk still on its way is not drawn into the
+      // empty chat (see `clearedWhileActiveRef`).
+      if (status === "streaming" || status === "submitted") {
+        clearedWhileActiveRef.current = true;
+        for (const id of localRequestIdsRef.current) {
+          clearedRequestIdsRef.current.add(id);
+        }
+        void stop();
+      }
       resetLocalChatState();
       agent.send(
         JSON.stringify({
