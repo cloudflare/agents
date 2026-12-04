@@ -2924,8 +2924,11 @@ export class Think<
    */
   #clearReleasedRequestContext(): void {
     if (!this._releaseRanSince) return;
-    this.#config.delete("lastClientTools");
-    this.#config.delete("lastBody");
+    // Read first: a key that is not there is not deleted (no statement
+    // with nothing to remove).
+    for (const key of ["lastClientTools", "lastBody"] as const) {
+      if (this.#config.get(key) !== undefined) this.#config.delete(key);
+    }
   }
 
   /**

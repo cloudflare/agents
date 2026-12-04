@@ -10,6 +10,7 @@
 
 import { hasTable } from "../lifecycle/schema";
 import { removeReleaseTable } from "../release-migration";
+import { storedAsFacet } from "../dynamic-agents/facet-flag";
 import { armFacetWake } from "../lifecycle/facet-wake";
 import type { LifecycleServices } from "../lifecycle/capability";
 import type {
@@ -491,10 +492,12 @@ export class DeclaredScheduleSet {
       await lifecycle.jobs.cancel(job.id);
     }
     const hasLegacyTable = hasTable(storage.sql, LEGACY_DECLARED_TABLE);
+    let legacyRows = 0;
     if (hasLegacyTable) {
       const rows = storage.sql
         .exec(`SELECT task_id, next_run_at FROM ${LEGACY_DECLARED_TABLE}`)
         .toArray() as Array<{ task_id: string; next_run_at: number | null }>;
+      legacyRows = rows.length;
       for (const row of rows) {
         if (typeof row.next_run_at === "number") {
           next[row.task_id] = row.next_run_at;
@@ -504,9 +507,10 @@ export class DeclaredScheduleSet {
     if (Object.keys(next).length > 0) {
       await storage.put(LEGACY_NEXT_RUN_KEY, { ...next });
     }
-    if (hasLegacyTable) {
-      // Its rows are this version's state now: the table goes (a
-      // sub-agent keeps it, emptied).
+    // Its rows are this version's state now: the table goes (a sub-agent
+    // keeps it, emptied). A sub-agent whose table holds no row writes
+    // nothing: a statement with nothing to move is not issued there.
+    if (hasLegacyTable && (legacyRows > 0 || !storedAsFacet(storage.kv))) {
       removeReleaseTable(storage, LEGACY_DECLARED_TABLE);
     }
   }

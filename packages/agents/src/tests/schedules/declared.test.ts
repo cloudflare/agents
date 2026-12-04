@@ -493,6 +493,76 @@ describe("Scheduler declared schedules", () => {
     ]);
   });
 
+  // In a sub-agent the release's table is emptied, not dropped; and with
+  // no row in it, no statement is issued against it at all.
+  it.each([
+    { name: "no row: no write statement", rows: 0, written: [] as string[] },
+    {
+      name: "a row: emptied, kept",
+      rows: 1,
+      written: ["DELETE FROM cf_think_scheduled_tasks"]
+    }
+  ])("a sub-agent's release table with $name", async ({ rows, written }) => {
+    const stub = env.SchedulerHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: SchedulerHarnessObject, state) => {
+        await instance.lifecycle.start();
+        const sql = state.storage.sql;
+        sql.exec(`CREATE TABLE cf_think_scheduled_tasks (
+          owner_key TEXT NOT NULL, task_id TEXT NOT NULL,
+          schedule_hash TEXT NOT NULL, task_hash TEXT NOT NULL,
+          schedule_id TEXT, next_run_at INTEGER,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+          PRIMARY KEY (owner_key, task_id))`);
+        for (let at = 0; at < rows; at++) {
+          sql.exec(
+            "INSERT INTO cf_think_scheduled_tasks VALUES ('owner', ?, 'h', 't', NULL, ?, 0, 0)",
+            `task-${at}`,
+            Date.now() + 60_000
+          );
+        }
+        // What a parent stores on a sub-agent it creates.
+        state.storage.kv.put("cf_agents_is_facet", true);
+        storeAsReleased(
+          state.storage,
+          "scheduler",
+          "cf_agents:schedules_schema_version",
+          2
+        );
+      }
+    );
+    await evictDurableObject(stub);
+    await runInDurableObject(
+      stub,
+      async (instance: SchedulerHarnessObject, state) => {
+        const sql = state.storage.sql;
+        const exec = sql.exec.bind(sql);
+        const statements: string[] = [];
+        sql.exec = ((query: string, ...bindings: unknown[]) => {
+          if (
+            /cf_think_scheduled_tasks/.test(query) &&
+            !/^\s*SELECT/i.test(query)
+          ) {
+            statements.push(query.trim());
+          }
+          return exec(query, ...bindings);
+        }) as typeof sql.exec;
+        try {
+          await instance.lifecycle.start();
+        } finally {
+          sql.exec = exec;
+        }
+        expect(statements).toEqual(written);
+        expect(
+          sql
+            .exec("SELECT COUNT(*) AS n FROM cf_think_scheduled_tasks")
+            .toArray()[0]?.n
+        ).toBe(0);
+      }
+    );
+  });
+
   it("carries Think's former declared-task rows forward on upgrade", async () => {
     const stub = env.SchedulerHarnessObject.getByName(crypto.randomUUID());
     // Think's exact occurrence has milliseconds; the old job time is rounded.
