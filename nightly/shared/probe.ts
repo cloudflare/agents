@@ -198,11 +198,22 @@ export class Tab {
       this.closed = true;
     });
     const url = ws.url;
+    let opened = false;
     await new Promise<void>((resolve, reject) => {
-      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener(
+        "open",
+        () => {
+          opened = true;
+          resolve();
+        },
+        { once: true }
+      );
       ws.addEventListener(
         "error",
         (event) => {
+          // An error after the open (a reset drops the socket) is not a
+          // failed open: asking the URL again would only wake the object.
+          if (opened) return;
           // A WebSocket says nothing about why its open failed, so the same
           // URL is asked again as a plain request: its status and body are
           // what the Worker (or the platform in front of it) answers there.

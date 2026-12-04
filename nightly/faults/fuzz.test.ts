@@ -222,10 +222,19 @@ async function fuzzRoom(cls: Cls, mode: string, seed: number) {
         const why = error instanceof Error ? error.message : String(error);
         refused.push(`${((Date.now() - t0) / 1000).toFixed(1)}s ${why}`);
         log(`open failed (attempt ${attempt}): ${why}`);
-        if (attempt === OPEN_ATTEMPTS)
+        if (attempt === OPEN_ATTEMPTS) {
+          // The room ends here, before its result file is written: leave
+          // the failed opens and the trace where a red run's files are kept.
+          const dir = path.join(import.meta.dirname, "results");
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(
+            path.join(dir, `fuzz-${room}.json`),
+            JSON.stringify({ seed, refused, trace }, null, 2)
+          );
           throw new Error(
             `${OPEN_ATTEMPTS} opens in a row failed in room ${room}:\n${refused.join("\n")}\nlast of the trace:\n${trace.slice(-60).join("\n")}`
           );
+        }
         await wait(250 * attempt);
       }
     }
