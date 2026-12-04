@@ -11721,6 +11721,9 @@ export class ThinkToolsTestAgent extends Think {
       message: "old"
     });
     await agent.insertLegacyKeyedActionRowForTest("recorded", { n: 1 });
+    // The action is there from each start on, so a count of 0 runs at a
+    // later start says nothing ran, not that there was nothing to run it.
+    await agent.keepDurablePauseActionForTest();
     await agent.markReleaseRanForTest();
   }
 
@@ -11755,6 +11758,9 @@ export class ThinkToolsTestAgent extends Think {
       alarm: null
     });
     for (const [key, value] of identity) this.ctx.storage.kv.put(key, value);
+    // The fixture's own setting, beside the release's keys: the action is
+    // there from each start on.
+    await this.keepDurablePauseActionForTest();
     await this.ctx.storage.sync();
   }
 
