@@ -209,6 +209,7 @@ type LegacyRecoveredReply = RecoveredReplyClaim & {
  *
  * TEMPORARY: one-shot upgrade path. Remove in the next minor.
  *
+ * @returns Whether every record was moved (false: a later start tries).
  * @internal
  */
 export async function migrateLegacyRecoveredReplies(
@@ -219,10 +220,11 @@ export async function migrateLegacyRecoveredReplies(
     claim: RecoveredReplyClaim,
     progress: Record<string, string | number>
   ) => Promise<unknown>
-): Promise<void> {
+): Promise<boolean> {
   const legacy = await storage.list<LegacyRecoveredReply>({
     prefix: LEGACY_PREFIX
   });
+  let moved = true;
   for (const [key, reply] of legacy) {
     try {
       const incidentId = key.slice(LEGACY_PREFIX.length);
@@ -240,7 +242,9 @@ export async function migrateLegacyRecoveredReplies(
       );
       await storage.delete(key);
     } catch (error) {
+      moved = false;
       console.error(`[Think] could not migrate recovered reply ${key}`, error);
     }
   }
+  return moved;
 }

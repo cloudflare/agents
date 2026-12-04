@@ -36,8 +36,13 @@ import {
 
 /** @internal */
 export type ReleasedReplies = {
-  /** Move the replies 0.24 kept into deliveries. Called at start. */
-  importAll(): Promise<void>;
+  /**
+   * Move the replies 0.24 kept into deliveries. Called at start.
+   *
+   * @param releaseRan - Whether 0.24 ran since its records were last moved.
+   * @returns Whether every record was moved (false: a later start tries).
+   */
+  importAll(releaseRan: boolean): Promise<boolean>;
   /** Release the reply held for a 0.24 recovery incident. */
   release(
     incidentId: string,
@@ -114,22 +119,25 @@ export function releasedReplies(options: {
   });
 
   return {
-    async importAll() {
+    async importAll(releaseRan) {
       // As Think moves them: settled ones are delivered; one whose incident
       // still recovers is held, at once, so a release finds it; the rest
-      // are apologized for.
-      await migrateLegacyRecoveredReplies(
-        storage,
-        incidentGone,
-        (id, claim, progress) =>
-          progress.outcome === undefined
-            ? sendDelivery(tasks, RECOVERED_REPLY_SINK, id, claim)
-            : sendDelivery(tasks, RECOVERED_REPLY_SINK, id, claim, {
-                sentAt: Date.now(),
-                attempts: 0,
-                progress
-              })
-      );
+      // are apologized for. 0.24's records are read only at a start after
+      // it ran: once moved they are gone.
+      const moved =
+        !releaseRan ||
+        (await migrateLegacyRecoveredReplies(
+          storage,
+          incidentGone,
+          (id, claim, progress) =>
+            progress.outcome === undefined
+              ? sendDelivery(tasks, RECOVERED_REPLY_SINK, id, claim)
+              : sendDelivery(tasks, RECOVERED_REPLY_SINK, id, claim, {
+                  sentAt: Date.now(),
+                  attempts: 0,
+                  progress
+                })
+        ));
       // A held reply whose incident is gone: nothing will release it now.
       const prefix = recoveredReplyId("");
       for (const held of tasks.peekList({
@@ -143,6 +151,7 @@ export function releasedReplies(options: {
           await release(incidentId, "interrupted");
         }
       }
+      return moved;
     },
     release
   };

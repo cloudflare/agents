@@ -216,6 +216,7 @@ export type { QueueItem } from "./queue/types";
 import { AgentToolParent } from "./agent-tool-parent";
 
 import { Tasks, setTaskDefinitionResolver } from "./tasks/tasks";
+import { importTaskRun } from "./tasks/store";
 import type { TaskCallbacks, TaskHandlers } from "./tasks/types";
 import type {
   Schedule,
@@ -934,7 +935,11 @@ export class Agent<
     return [
       // First: every step that writes a run comes after it.
       migrateReleasedTaskRuns,
-      migrateReleaseSessions
+      migrateReleaseSessions,
+      AgentToolParent.releasedRunsMigration(
+        () => this._resolvedOptions.detachedMaxBudgetMs,
+        importTaskRun
+      )
     ];
   }
 
@@ -983,8 +988,8 @@ export class Agent<
 
     // Queue and schedule schema and migrations are owned by the Queue and
     // Scheduler capabilities. Agent-tool runs are Task runs; the released
-    // `cf_agent_tool_runs` table is read once and dropped
-    // (`_carryForwardAgentToolRuns`).
+    // `cf_agent_tool_runs` table is moved into them and dropped by the
+    // release migration (`AgentToolParent.releasedRunsMigration`).
   }
 
   /**
@@ -1532,12 +1537,11 @@ export class Agent<
               {},
               async () => {
                 await this._recoverFibers();
-                // The release's rows are read only when it ran since the
-                // last carry (the first start after an upgrade, and after
-                // each rollback).
+                // The release's detached runs are Task runs now: its own
+                // schedule rows for them go, at the start after an upgrade.
                 if (
                   this._releaseRanSince &&
-                  !(await this._agentTools._carryForwardAgentToolRuns())
+                  !(await this._agentTools._cancelReleasedAgentToolSchedules())
                 ) {
                   this._releaseCarryNotDone();
                 }

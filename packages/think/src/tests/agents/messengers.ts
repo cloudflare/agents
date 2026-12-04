@@ -739,6 +739,9 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     incidentId: string,
     reply: Record<string, unknown>
   ): Promise<void> {
+    // 0.24.0 ran here: its key, and what a start reads from it.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    this._releaseRanSince = true;
     await this.ctx.storage.put(`cf_think_messenger_recovery:${incidentId}`, {
       messengerId: "fake",
       threadId: "fake:dm-split",
@@ -945,6 +948,10 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
 
   /** Write `value` under `key` in this object's storage. */
   async putForTest(key: string, value: unknown): Promise<void> {
+    // What 0.24.0 kept is read at a start after it ran: its key says so.
+    if (key.startsWith("cf_think_messenger_recovery:")) {
+      this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    }
     await this.ctx.storage.put(key, value);
   }
 
@@ -1542,6 +1549,10 @@ export class ThinkMessengerRouteTestAgent extends Think {
 export class ThinkThreadWithoutMessengersTestAgent extends Think {
   /** Write `value` under `key` in this object's storage. */
   async putForTest(key: string, value: unknown): Promise<void> {
+    // What 0.24.0 kept is read at a start after it ran: its key says so.
+    if (key.startsWith("cf_think_messenger_recovery:")) {
+      this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    }
     await this.ctx.storage.put(key, value);
   }
 
