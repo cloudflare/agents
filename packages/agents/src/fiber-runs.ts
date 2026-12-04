@@ -1024,7 +1024,10 @@ export async function carryReleasedFibersInSubAgent(
   ) {
     return;
   }
-  const discard = (table: string) => storage.sql.exec(`DELETE FROM ${table}`);
+  // CONTINGENCY k1 (not for merge as is): a sub-agent removes NOTHING of
+  // the release: the rows stay. This step runs once (the host schema
+  // records it), so they are not imported again.
+  const discard = (_table: string) => {};
   if (tables.has(LEGACY_FACET_INDEX)) {
     await moveLegacyFacetWakes(storage, lifecycle);
     discard(LEGACY_FACET_INDEX);
@@ -1097,7 +1100,7 @@ export async function carryReleasedFibersInSubAgent(
 
   if (hasRuns) discard(LEGACY_RUNS);
   if (hasLedger) discard(LEGACY_LEDGER);
-  storage.kv.delete(LEGACY_SCHEMA_KEY);
+  // k1: the schema key stays too.
 }
 
 /** A managed fiber's row, imported through the Tasks instance. */
