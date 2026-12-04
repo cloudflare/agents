@@ -71,6 +71,8 @@ describe("Think — fiber recovery", () => {
       "initialize_think_session",
       "hydrate_think_session",
       "initialize_think_chat",
+      // The Agent's own start (the app's `onStart` runs inside it).
+      "agent_start",
       "recover_think_durable_work",
       "reconcile_think_schedules"
     ]);
