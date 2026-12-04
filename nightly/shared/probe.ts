@@ -153,6 +153,20 @@ type Waiter = {
   resolve: (f: Frame) => void;
 };
 
+/** What a plain request to a WebSocket URL answers, for a failed open. */
+async function refusal(url: string): Promise<string> {
+  try {
+    const response = await fetch(url.replace(/^ws/, "http"), {
+      headers: { Upgrade: "websocket" },
+      signal: AbortSignal.timeout(10_000)
+    });
+    const body = (await response.text()).replace(/\s+/g, " ").slice(0, 300);
+    return `the same URL asked again answers ${response.status}${body ? `: ${body}` : ""}`;
+  } catch (error) {
+    return `the same URL asked again fails too: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
 /** One browser tab: a WebSocket that records every frame it receives. */
 export class Tab {
   readonly frames: Frame[] = [];
@@ -178,11 +192,26 @@ export class Tab {
     ws.addEventListener("close", () => {
       this.closed = true;
     });
+    const url = ws.url;
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => resolve(), { once: true });
-      ws.addEventListener("error", () => reject(new Error("ws error")), {
-        once: true
-      });
+      ws.addEventListener(
+        "error",
+        (event) => {
+          // A WebSocket says nothing about why its open failed, so the same
+          // URL is asked again as a plain request: its status and body are
+          // what the Worker (or the platform in front of it) answers there.
+          const said = (event as { message?: string }).message;
+          void refusal(url).then((answer) =>
+            reject(
+              new Error(
+                `ws error: the open of ${new URL(url).pathname} failed${said ? ` (${said})` : ""}; ${answer}`
+              )
+            )
+          );
+        },
+        { once: true }
+      );
     });
     ws.addEventListener("message", (e) => {
       let f: Frame;
