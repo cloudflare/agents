@@ -119,7 +119,8 @@ export class Sessions extends LifecycleCapability {
     }
     // Not gated on the version: overlays an earlier release wrote (before
     // the rebuild, or after a rollback) get their continuation here.
-    this.#core.resolveOverlays();
+    // PROBE (Q): not in a sub-agent (its table has no resume_id).
+    if (!this.#inSubAgent()) this.#core.resolveOverlays();
     // Not gated on the version: a lift that left rows behind retries on
     // every start until the table is gone.
     this.#core.liftLegacyFlatMessages();

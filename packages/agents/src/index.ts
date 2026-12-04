@@ -1,4 +1,5 @@
 import { hasTable } from "./lifecycle/schema";
+import { storedAsFacet } from "./dynamic-agents/facet-flag";
 import {
   migrateReleaseStorage,
   type ReleaseMigrationStep
@@ -901,7 +902,9 @@ export class Agent<
     // The release's storage is reshaped into this version's, once, before
     // anything of this version reads or makes a table: every step in one
     // transaction. An object the release never ran on runs none.
-    if (releaseKey) {
+    // PROBE (Q) quiet sub-agent (never a PR): a sub-agent runs NO step of
+    // the migration in its constructor.
+    if (releaseKey && !storedAsFacet(this.ctx.storage.kv)) {
       migrateReleaseStorage(this.ctx.storage, [
         ...this._ownReleaseMigrationSteps(),
         ...this._releaseMigrationSteps()

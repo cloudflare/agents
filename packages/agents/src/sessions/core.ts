@@ -682,13 +682,10 @@ export class SessionsCore {
       `SELECT [resume_id] FROM [${this.#t.compactions}] LIMIT 0`
     );
     if (rebuilt) return;
-    if (inPlace) {
-      this.io.sqlWrite(
-        `ALTER TABLE ${this.#t.compactions} ADD COLUMN resume_id TEXT`,
-        []
-      );
-      return;
-    }
+    // PROBE (Q) quiet sub-agent (never a PR): a sub-agent does not touch
+    // the release's compactions table at all (no column either; the
+    // overlays' resolve is skipped with it).
+    if (inPlace) return;
     this.io.transaction(() => {
       this.io.sqlWrite(
         `CREATE TABLE ${this.#t.compactionsRebuild} (${COMPACTIONS_COLUMNS}) WITHOUT ROWID`,
