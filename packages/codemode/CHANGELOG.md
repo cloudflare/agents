@@ -1,5 +1,12 @@
 # @cloudflare/codemode
 
+## 0.5.7
+
+### Patch Changes
+
+- [#3988](https://github.com/cloudflare/agents/pull/3988) [`17862ac`](https://github.com/cloudflare/agents/commit/17862ac99e4d9a9c73d1b48adfca68ca655c46c9) Thanks [@mattzcarey](https://github.com/mattzcarey)! - - `codeMcpServer` no longer throws on Workers when an upstream tool declares an `outputSchema`.
+  - Types generated from JSON Schema group unions correctly, and a `type` list such as `["array", "null"]` keeps its `items`.
+
 ## 0.5.6
 
 ### Patch Changes
