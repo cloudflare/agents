@@ -1,11 +1,16 @@
 name: Package Import Sizes
 
 on:
+  # Only what can change what `agents` imports: the package, its
+  # dependencies, and this workflow.
   pull_request:
-    paths-ignore:
-      - "design/**"
-      - "*.md"
-      - ".changeset/**"
+    paths:
+      - "packages/agents/**"
+      - "!packages/agents/**/*.md"
+      # A workspace package `agents` builds against.
+      - "packages/codemode/**"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/import-sizes.yml"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
