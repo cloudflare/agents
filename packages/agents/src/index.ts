@@ -933,11 +933,10 @@ export class Agent<
   private _ownReleaseMigrationSteps(): readonly ReleaseMigrationStep[] {
     return [
       // First: every step that writes a run comes after it.
-      migrateReleasedTaskRuns,
-      AgentToolParent.releasedRunsMigration(
-        () => this._resolvedOptions.detachedMaxBudgetMs,
-        importTaskRun
-      )
+      // PROBE (a) ONLY, never a PR: the agent-tool step is NOT registered:
+      // the object imports nothing from cf_agent_tool_runs and drops
+      // nothing of it in its constructor.
+      migrateReleasedTaskRuns
     ];
   }
 
