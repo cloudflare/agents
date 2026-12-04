@@ -9,7 +9,6 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { withInvocationScope } from "../observability/tracing/tracer";
 import { readUIMessageStream } from "ai";
 import { deltaJoiner } from "./joined-deltas";
 import type { UIMessage, UIMessageChunk } from "ai";
@@ -4163,37 +4162,24 @@ export function chatTurnDefinition(
     const requests = requestContextsOf(deps.streams);
     const inRequest = requests.get(step.id) ?? ((work) => work());
     requests.delete(step.id);
-    // A turn is one unit of traced work with its own boundary, as on the
-    // release: its spans end with the turn, not with the handler that
-    // admitted it (a frame's handler returns long before the reply ends).
-    const result = inRequest(() => {
-      let turn!: ReturnType<typeof run>;
-      // The scope ends when the turn has; the run's own promise is the
-      // one returned, so the turn settles no later than before.
-      void Promise.resolve(
-        withInvocationScope(
-          () =>
-            (turn = spanned(
-              deps,
-              "chat_turn",
-              "turn",
-              {
-                "cloudflare.agents.turn.request_id": step.id,
-                ...(trigger !== undefined && {
-                  "cloudflare.agents.turn.trigger": trigger
-                }),
-                "cloudflare.agents.turn.admission": "queue",
-                ...(step.attempt > 1 && {
-                  "cloudflare.agents.turn.attempt": step.attempt
-                })
-              },
-              () => run(input, step)
-            )),
-          { detached: true }
-        )
-      ).catch(() => {});
-      return turn;
-    });
+    const result = inRequest(() =>
+      spanned(
+        deps,
+        "chat_turn",
+        "turn",
+        {
+          "cloudflare.agents.turn.request_id": step.id,
+          ...(trigger !== undefined && {
+            "cloudflare.agents.turn.trigger": trigger
+          }),
+          "cloudflare.agents.turn.admission": "queue",
+          ...(step.attempt > 1 && {
+            "cloudflare.agents.turn.attempt": step.attempt
+          })
+        },
+        () => run(input, step)
+      )
+    );
     const over = () => {
       if (running.get(sessionId) === mine) running.delete(sessionId);
       end();

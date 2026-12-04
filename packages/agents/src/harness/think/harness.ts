@@ -3444,7 +3444,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         const legacy = run.checkpoint.get<TurnState>(TURN_KEY);
         placed = legacy
           ? await this.#carryTurn(run, session, legacy, live)
-          : await this.#place(run, session, operationId, stored, live);
+          : stored.input.kind === "messages" && stored.input.messages.length > 0
+            ? // The request's messages are stored here, as the turn starts.
+              await this.#groupedNow(
+                "persist_incoming_messages",
+                "turn",
+                { session, operationId, continuation: false },
+                {},
+                () => this.#place(run, session, operationId, stored, live)
+              )
+            : await this.#place(run, session, operationId, stored, live);
       }
       if ("ended" in placed) {
         this.#endUnrunChatTurn(run.id, placed.ended);
@@ -3539,8 +3548,30 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // does not read the stored path again.
             ...(host?.heldMessages && { heldMessages: host.heldMessages }),
             ...(host?.heldIsWhole && { heldIsWhole: host.heldIsWhole }),
-            // The host's grouping spans around the turn's steps.
-            ...(host?.span && { span: host.span })
+            // The chat module's grouping spans around the turn's steps
+            // (`chat_turn`, the store of the reply), with what this
+            // harness says of the turn: its trigger, channel and
+            // continuation, as its own spans carry them.
+            span: (name, phase, attributes, work) =>
+              this.#groupedNow(
+                name,
+                phase,
+                {
+                  session,
+                  operationId,
+                  continuation: placed.continues,
+                  ...(stored.toolAnswer === true ||
+                  placed.trigger === "tool-answer"
+                    ? { origin: "tool-answer" as const }
+                    : this.#submissionAttempts.has(
+                          submissionAttemptKey(session, operationId)
+                        )
+                      ? { origin: "submission" as const }
+                      : {})
+                },
+                attributes,
+                work
+              )
           },
           this.#chatHost(run, session, operationId, built, placed, live),
           // The transcript a turn sends names the waiting requests' messages.
@@ -7248,6 +7279,51 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       telemetry.experimental_telemetry = turnTelemetryV6(base, identity);
     }
     return { tracing, telemetry };
+  }
+
+  /**
+   * `work` as a grouping span the chat module (or this harness) names, with
+   * `given` and then the turn's attributes as this harness's own spans
+   * carry them. With no tracing asked for, `work` alone. `work` may answer
+   * at once or later: what it returns is returned.
+   */
+  #groupedNow<T>(
+    name: string,
+    phase: string,
+    turn: {
+      session: ThinkSessionId;
+      operationId: string;
+      continuation: boolean;
+      origin?: "submission" | "tool-answer";
+    },
+    given: Readonly<Record<string, string | number | boolean | undefined>>,
+    work: () => T
+  ): T {
+    const tracing = this.#options.tracing?.(turn);
+    if (tracing === undefined) return work();
+    const attributes: Record<string, string | number | boolean> = {};
+    for (const [key, value] of Object.entries(given)) {
+      if (value !== undefined) attributes[key] = value;
+    }
+    // SAFETY: `withSpan` returns what `work` returns, or its promise.
+    return (tracing.tracer ?? tracer).withSpan(
+      name,
+      {
+        ...agentSpanAttributes({
+          agentClassName: tracing.agentName ?? "",
+          sessionId: tracing.conversationId ?? "",
+          sessionName: tracing.agentId
+        }),
+        "cloudflare.agents.operation.name": name,
+        "cloudflare.agents.storage.grouped": true,
+        "cloudflare.agents.storage.system": "durable_object",
+        "cloudflare.agents.storage.phase": phase,
+        "cloudflare.agents.component": "think",
+        ...attributes,
+        ...turnAttributes(tracing.turn)
+      },
+      work
+    ) as T;
   }
 
   /**
