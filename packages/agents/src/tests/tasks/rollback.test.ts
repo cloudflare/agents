@@ -445,6 +445,66 @@ describe("Tasks upgraded from agents 0.34.0", () => {
     });
   });
 
+  it("undoes the copy and the drop when the last statement throws: 0.34.0's table, rows and key are as they were, and the next run migrates once", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        const sql = state.storage.sql;
+        const old = release(sql);
+        old.ensureTables();
+        state.storage.kv.put("cf_agents:tasks_schema_version", 1);
+        old.insert("kept", Date.now());
+        // Something only the LAST statement trips over: a view that reads
+        // the release's column. The new table is made, the rows copied and
+        // the release's table dropped before the rename finds the view
+        // broken.
+        sql.exec(
+          "CREATE VIEW reads_released AS SELECT state FROM cf_agents_task_runs"
+        );
+        const tables = () =>
+          sql
+            .exec<{ name: string }>(
+              "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cf_agents_task_runs', 'cf_agents_task_runs_next') ORDER BY name"
+            )
+            .toArray()
+            .map((row) => row.name);
+        const columns = () =>
+          sql
+            .exec<{ name: string }>(
+              "SELECT name FROM pragma_table_info('cf_agents_task_runs')"
+            )
+            .toArray()
+            .map((row) => row.name);
+        let thrown: unknown;
+        try {
+          await instance.lifecycle.start();
+        } catch (error) {
+          thrown = error;
+        }
+        expect((thrown as { query?: string })?.query).toContain("RENAME");
+        // All of it undone: the release's table in its own shape with its
+        // row, no half-made table beside it, the key still there.
+        expect(tables()).toEqual(["cf_agents_task_runs"]);
+        expect(columns()).toContain("state");
+        expect(old.get("kept")).toBeDefined();
+        expect(state.storage.kv.get("cf_agents:tasks_schema_version")).toBe(1);
+        // The cause removed: the next run migrates, once.
+        sql.exec("DROP VIEW reads_released");
+        state.storage.transactionSync(() => migrateReleasedTaskRuns({ sql }));
+        expect(tables()).toEqual(["cf_agents_task_runs"]);
+        expect(columns()).not.toContain("state");
+        expect(
+          sql
+            .exec<{ n: number }>(
+              "SELECT COUNT(*) AS n FROM cf_agents_task_runs WHERE run_id = 'kept'"
+            )
+            .one().n
+        ).toBe(1);
+      }
+    );
+  });
+
   it("leaves 0.34.0's table, its rows and the version key when the copy throws, names the table, and migrates once when the cause is gone", async () => {
     const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
     await runInDurableObject(
