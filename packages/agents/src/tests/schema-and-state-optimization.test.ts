@@ -68,7 +68,7 @@ const EXPECTED_SCHEMA_DDL = [
         data TEXT NOT NULL,
         PRIMARY KEY (run_id, piece)
       ) WITHOUT ROWID`,
-  `CREATE TABLE cf_agents_task_runs_2 (
+  `CREATE TABLE cf_agents_task_runs (
         run_id TEXT PRIMARY KEY,
         definition TEXT NOT NULL,
         input TEXT,
@@ -98,7 +98,7 @@ const EXPECTED_SCHEMA_DDL = [
         input_parts INTEGER,
         checkpoint TEXT
       ) WITHOUT ROWID`,
-  `CREATE TABLE cf_agents_task_steps_2 (
+  `CREATE TABLE cf_agents_task_steps (
         run_id TEXT NOT NULL,
         step_name TEXT NOT NULL,
         kind TEXT NOT NULL CHECK (kind IN ('do', 'sleep')),

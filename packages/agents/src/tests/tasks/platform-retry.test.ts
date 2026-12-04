@@ -30,7 +30,7 @@ describe("Tasks after a transient platform failure", () => {
               generation: string | null;
               next_at: number;
             }>(
-              "SELECT status, generation, next_at FROM cf_agents_task_runs_2 WHERE run_id = 'p'"
+              "SELECT status, generation, next_at FROM cf_agents_task_runs WHERE run_id = 'p'"
             )
             .one();
         const wake = () =>
@@ -63,7 +63,7 @@ describe("Tasks after a transient platform failure", () => {
         // alarm and it completes.
         const due = Date.now() - 1;
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs_2 SET next_at = ? WHERE run_id = 'p'",
+          "UPDATE cf_agents_task_runs SET next_at = ? WHERE run_id = 'p'",
           due
         );
         state.storage.sql.exec(
@@ -87,7 +87,7 @@ describe("Tasks after a transient platform failure", () => {
     const row = (state: DurableObjectState) =>
       state.storage.sql
         .exec<{ status: string; generation: string | null; next_at: number }>(
-          "SELECT status, generation, next_at FROM cf_agents_task_runs_2 WHERE run_id = 'p'"
+          "SELECT status, generation, next_at FROM cf_agents_task_runs WHERE run_id = 'p'"
         )
         .one();
     await runInDurableObject(

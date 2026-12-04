@@ -54,6 +54,30 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
   }
 
   /** A new submission, run to its end: every turn queued before it ran. */
+  /**
+   * A turn, counted: how many statements walked the stored path or loaded
+   * stored messages in bulk while it ran.
+   */
+  async walksDuringTurnForTest(text: string): Promise<number> {
+    const sql = this.ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    let walks = 0;
+    sql.exec = ((query: string, ...bindings: SqlStorageValue[]) => {
+      if (
+        /WITH RECURSIVE walk|SELECT id, content, content_chunks/.test(query)
+      ) {
+        walks++;
+      }
+      return exec(query, ...bindings);
+    }) as typeof sql.exec;
+    try {
+      await this.submitAndWaitForTest(text);
+    } finally {
+      sql.exec = exec;
+    }
+    return walks;
+  }
+
   async submitAndWaitForTest(text: string): Promise<string> {
     const { submissionId } = await this.submitMessages([
       user(`u-${crypto.randomUUID()}`, text)

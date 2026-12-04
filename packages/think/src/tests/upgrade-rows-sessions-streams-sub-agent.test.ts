@@ -56,7 +56,15 @@ describe(
         await (
           await parent(name)
         ).inSubAgentForTest(CHILD, "seedReleasedRowsInSubAgentForTest")
-      ) as { compacted: string[]; chunked: { id: string; content: string } };
+      ) as {
+        compacted: string[];
+        chunked: { id: string; content: string };
+        storedAsFacet: boolean;
+      };
+      // The seeded storage still says it is a sub-agent's (read in the
+      // call that seeded it, before anything could restore the flag): its
+      // next start is a sub-agent's start, not a root's.
+      expect(extras.storedAsFacet).toBe(true);
       // The parent's isolate ends, and its sub-agent's with it; the next
       // call to the sub-agent is its first start on this version.
       await restart(name);
@@ -99,6 +107,11 @@ describe(
       const ids = history.map((message) => message.id);
       for (const id of compacted) expect(ids).not.toContain(id);
       expect(JSON.stringify(history[0])).toContain(EXTRA_SUMMARY);
+      expect(
+        history.filter((message) =>
+          JSON.stringify(message).includes(EXTRA_SUMMARY)
+        )
+      ).toHaveLength(1);
       expect(history[1]).toEqual(JSON.parse(chunked.content));
       // Every later message of the release's transcript follows, in order.
       const after = (

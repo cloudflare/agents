@@ -4,6 +4,7 @@ import {
   migrateReleaseStorage,
   type ReleaseMigrationStep
 } from "./release-migration";
+import { migrateReleasedTaskRuns } from "./tasks/store";
 import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   type AgentEmail
@@ -930,7 +931,11 @@ export class Agent<
    * one that reshapes Tasks' table first, then those that make runs.
    */
   private _ownReleaseMigrationSteps(): readonly ReleaseMigrationStep[] {
-    return [migrateReleaseSessions];
+    return [
+      // First: every step that writes a run comes after it.
+      migrateReleasedTaskRuns,
+      migrateReleaseSessions
+    ];
   }
 
   /**

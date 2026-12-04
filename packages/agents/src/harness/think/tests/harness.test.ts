@@ -990,7 +990,7 @@ describe("ThinkHarness: what a settled turn leaves in storage", () => {
           input_parts: number | null;
         }>(
           `SELECT run_id, definition, status, input, input_parts
-           FROM cf_agents_task_runs_2
+           FROM cf_agents_task_runs
            WHERE definition LIKE '__cf_think_harness_%'
            ORDER BY created_at, run_id`
         )
@@ -2789,8 +2789,8 @@ describe("ThinkHarness's own Tasks", () => {
     const stub = env.THINK_WITH_STREAMS.getByName(crypto.randomUUID());
     expect(await stub.prompt("hello")).toBe("done");
     expect(await stub.taskRuns()).toEqual({
-      cf_agents_task_runs_2: 0,
-      cf_agents_task_runs_2__c_think_2dharness: 1
+      cf_agents_task_runs: 0,
+      cf_agents_task_runs__c_think_2dharness: 1
     });
     expect(await stub.ownRuns()).toBe(0);
   });
@@ -4071,6 +4071,25 @@ describe("ThinkHarness: a run the shared chat dispatch submitted", () => {
     );
     expect(long).toBe(short);
     expect(await stub.messages()).toHaveLength(18);
+  });
+
+  it("still compares a tab's list with the host's view when the host's held list is not the whole path: no read per message", async () => {
+    const stub = fresh();
+    await stub.prompt("one");
+    const short = await stub.dispatchWholeListCountingPointReads(
+      "req-short",
+      "two",
+      "not the whole path"
+    );
+    for (const text of ["three", "four", "five", "six", "seven", "eight"]) {
+      await stub.prompt(text);
+    }
+    const long = await stub.dispatchWholeListCountingPointReads(
+      "req-long",
+      "nine",
+      "not the whole path"
+    );
+    expect(long).toBe(short);
   });
 
   it("reads no more messages by id for a turn however many stored replies the tab sent back with it", async () => {

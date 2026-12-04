@@ -4,6 +4,14 @@ import {
   storeAgentAsReleased
 } from "./legacy-fibers";
 import { importLegacyFibers } from "../../fiber-runs";
+import {
+  alarmIsDue,
+  seedReleaseStorage,
+  storageShape,
+  type ReleaseDump,
+  type StorageShape
+} from "../helpers/release-storage";
+import releasedSubAgentStorage from "../helpers/release-dumps/plain-subagent.json";
 import { Agent, callable, getCurrentAgent } from "../../index.ts";
 import type {
   Connection,
@@ -120,7 +128,7 @@ export class CounterSubAgent extends Agent {
 
   checkpointRowCount(): number {
     return this.sql<{ n: number }>`
-      SELECT COUNT(*) AS n FROM cf_agents_task_runs_2 WHERE checkpoint IS NOT NULL
+      SELECT COUNT(*) AS n FROM cf_agents_task_runs WHERE checkpoint IS NOT NULL
     `[0].n;
   }
 
@@ -841,7 +849,7 @@ export class CounterSubAgent extends Agent {
   ): Promise<string> {
     this.sql`
       CREATE TRIGGER fail_run_fiber_cleanup
-      BEFORE DELETE ON cf_agents_task_runs_2
+      BEFORE DELETE ON cf_agents_task_runs
       WHEN json_extract(OLD.input, '$.name') = 'cleanup-failure'
       BEGIN
         SELECT RAISE(FAIL, 'simulated fiber cleanup failure');
@@ -997,6 +1005,41 @@ export class CounterSubAgent extends Agent {
     }));
   }
 
+  /**
+   * Replaces this sub-agent's storage with what an agents@0.34 Agent that
+   * was a sub-agent left (a dump the release wrote), fibers running and
+   * settled in it. The three keys that say which sub-agent this is stay
+   * this object's own. Returns what the storage is made of then.
+   */
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
+    await seedReleaseStorage(this.ctx, releasedSubAgentStorage as ReleaseDump, {
+      keepKey: (key) =>
+        key === "cf_agents_facet_name" ||
+        key === "cf_agents_is_facet" ||
+        key === "cf_agents_parent_path"
+    });
+    // Written before the isolate ends, as a deploy finds it.
+    await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** What this sub-agent's storage is made of. */
+  async storageShapeForTest(): Promise<StorageShape> {
+    return storageShape(this.ctx);
+  }
+
+  /** Whether work is waiting or under way here. */
+  async workIsWaitingForTest(): Promise<boolean> {
+    if (await alarmIsDue(this.ctx)) return true;
+    const open = await this.listFibers({ status: ["pending", "running"] });
+    return open.length > 0;
+  }
+
   legacyFiberTables(): Record<string, number> {
     const tables: Record<string, number> = {};
     for (const { name } of this.sql<{ name: string }>`
@@ -1104,6 +1147,41 @@ export class CounterSubAgent extends Agent {
 // A SubAgent that itself spawns a child SubAgent.
 
 export class InnerSubAgent extends Agent {
+  /**
+   * Replaces this sub-agent's storage with what an agents@0.34 Agent that
+   * was a sub-agent left (a dump the release wrote), fibers running and
+   * settled in it. The three keys that say which sub-agent this is stay
+   * this object's own. Returns what the storage is made of then.
+   */
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
+    await seedReleaseStorage(this.ctx, releasedSubAgentStorage as ReleaseDump, {
+      keepKey: (key) =>
+        key === "cf_agents_facet_name" ||
+        key === "cf_agents_is_facet" ||
+        key === "cf_agents_parent_path"
+    });
+    // Written before the isolate ends, as a deploy finds it.
+    await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** What this sub-agent's storage is made of. */
+  async storageShapeForTest(): Promise<StorageShape> {
+    return storageShape(this.ctx);
+  }
+
+  /** Whether work is waiting or under way here. */
+  async workIsWaitingForTest(): Promise<boolean> {
+    if (await alarmIsDue(this.ctx)) return true;
+    const open = await this.listFibers({ status: ["pending", "running"] });
+    return open.length > 0;
+  }
+
   async treeScheduleRows(): Promise<TreeScheduleRow[]> {
     return treeScheduleRows(this, false);
   }
@@ -1310,6 +1388,25 @@ export class InnerSubAgent extends Agent {
 }
 
 export class OuterSubAgent extends Agent {
+  /** The same four, for a sub-agent of this sub-agent. */
+  async innerSeedReleasedStorage(name: string): Promise<StorageShape> {
+    return (
+      await this.subAgent(InnerSubAgent, name)
+    ).seedReleasedStorageForTest();
+  }
+
+  async innerEndIsolate(name: string): Promise<void> {
+    await (await this.subAgent(InnerSubAgent, name)).endIsolateForTest();
+  }
+
+  async innerStorageShape(name: string): Promise<StorageShape> {
+    return (await this.subAgent(InnerSubAgent, name)).storageShapeForTest();
+  }
+
+  async innerWorkIsWaiting(name: string): Promise<boolean> {
+    return (await this.subAgent(InnerSubAgent, name)).workIsWaitingForTest();
+  }
+
   async treeScheduleRows(): Promise<TreeScheduleRow[]> {
     return treeScheduleRows(this, false);
   }
@@ -3168,6 +3265,66 @@ export class TestSubAgentParent extends Agent {
   ): Promise<string> {
     const child = await this.subAgent(CounterSubAgent, subAgentName);
     return child.runFiberWithFailingCleanup(value, failBody);
+  }
+
+  /** A sub-agent's sub-agent: `outer` is this agent's, `inner` is its. */
+  async nestedSeedReleasedStorage(
+    outer: string,
+    inner: string
+  ): Promise<StorageShape> {
+    return (await this.subAgent(OuterSubAgent, outer)).innerSeedReleasedStorage(
+      inner
+    );
+  }
+
+  async nestedEndIsolate(outer: string, inner: string): Promise<void> {
+    await (await this.subAgent(OuterSubAgent, outer)).innerEndIsolate(inner);
+  }
+
+  async nestedStorageShape(
+    outer: string,
+    inner: string
+  ): Promise<StorageShape> {
+    return (await this.subAgent(OuterSubAgent, outer)).innerStorageShape(inner);
+  }
+
+  async nestedWorkIsWaiting(outer: string, inner: string): Promise<boolean> {
+    if (await this.treeWorkIsWaiting()) return true;
+    return (await this.subAgent(OuterSubAgent, outer)).innerWorkIsWaiting(
+      inner
+    );
+  }
+
+  async subAgentSeedReleasedStorage(name: string): Promise<StorageShape> {
+    const child = await this.subAgent(CounterSubAgent, name);
+    return child.seedReleasedStorageForTest();
+  }
+
+  async subAgentEndIsolate(name: string): Promise<void> {
+    const child = await this.subAgent(CounterSubAgent, name);
+    await child.endIsolateForTest();
+  }
+
+  async subAgentStorageShape(name: string): Promise<StorageShape> {
+    const child = await this.subAgent(CounterSubAgent, name);
+    return child.storageShapeForTest();
+  }
+
+  /**
+   * Whether work is waiting here for a sub-agent: a sub-agent's wakes are
+   * this root's (its alarm, and the facet wakes it holds that are due), so
+   * the root says
+   * what the sub-agent's own storage cannot: a plain fiber left for its
+   * wake, for one.
+   */
+  async treeWorkIsWaiting(): Promise<boolean> {
+    return (await alarmIsDue(this.ctx)) || this.dueFiberWakeCount() > 0;
+  }
+
+  async subAgentWorkIsWaiting(name: string): Promise<boolean> {
+    if (await this.treeWorkIsWaiting()) return true;
+    const child = await this.subAgent(CounterSubAgent, name);
+    return child.workIsWaitingForTest();
   }
 
   /** Row counts of a sub-agent's old fiber tables that still exist. */
