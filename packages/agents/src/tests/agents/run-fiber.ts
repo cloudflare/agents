@@ -2,6 +2,15 @@ import { Agent, getCurrentAgent } from "../../index.ts";
 import type { Tasks } from "../../tasks/tasks";
 import { importLegacyFibers } from "../../fiber-runs";
 import {
+  alarmIsDue,
+  armReleaseAlarm,
+  seedReleaseStorage,
+  storageShape,
+  type ReleaseDump,
+  type StorageShape
+} from "../helpers/release-storage";
+import releasedFibers from "../helpers/release-dumps/plain-fibers.json";
+import {
   createLegacyFiberTables,
   OPEN_FIBER_RUNS_SQL,
   storeAgentAsReleased
@@ -19,6 +28,76 @@ import type {
 let migrationThrowsLeft = 0;
 
 export class TestRunFiberAgent extends Agent {
+  /**
+   * Replaces this object's storage with what an agents@0.34 Agent left
+   * that had fibers running and settled (a dump the release wrote).
+   * Returns what the storage is made of then.
+   */
+  async seedReleasedStorageForTest(): Promise<StorageShape> {
+    await seedReleaseStorage(this.ctx, releasedFibers as ReleaseDump);
+    // Written before the isolate ends, as a deploy finds it.
+    await this.ctx.storage.sync();
+    return storageShape(this.ctx);
+  }
+
+  /**
+   * The release's storage with one more row: a Task run the release
+   * settled, under the id a managed fiber's row also holds.
+   */
+  async seedReleasedTaskUnderFiberIdForTest(key: string): Promise<string> {
+    await seedReleaseStorage(this.ctx, releasedFibers as ReleaseDump);
+    const [fiber] = this.ctx.storage.sql
+      .exec<{
+        fiber_id: string;
+      }>("SELECT fiber_id FROM cf_agents_fibers WHERE idempotency_key = ?", key)
+      .toArray();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO cf_agents_task_runs
+         (run_id, definition, state, result, created_at, updated_at, settled_at)
+       VALUES (?, 'app-task', 'completed', '"the task"', 1, 2, 2)`,
+      fiber.fiber_id
+    );
+    await this.ctx.storage.sync();
+    return fiber.fiber_id;
+  }
+
+  /** A Task run as stored, by its id. */
+  async taskRunForTest(
+    runId: string
+  ): Promise<{ definition: string; status: string; result: unknown } | null> {
+    const run = await this.tasks.get(runId);
+    return run
+      ? {
+          definition: run.definition,
+          status: run.status,
+          result: run.status === "completed" ? run.result : undefined
+        }
+      : null;
+  }
+
+  /** Ends the isolate as a deploy does: the next call starts this version. */
+  async endIsolateForTest(): Promise<void> {
+    // The release's alarm, set in the call that ends the isolate: it
+    // fires in the version that starts next, not in this one.
+    await armReleaseAlarm(this.ctx, releasedFibers as ReleaseDump);
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /**
+   * Whether work is waiting or under way: an alarm whose time has come,
+   * or a fiber run that is pending or running.
+   */
+  async workIsWaitingForTest(): Promise<boolean> {
+    if (await alarmIsDue(this.ctx)) return true;
+    const open = await this.listFibers({ status: ["pending", "running"] });
+    return open.length > 0;
+  }
+
+  /** What this object's storage is made of. */
+  async storageShapeForTest(): Promise<StorageShape> {
+    return storageShape(this.ctx);
+  }
+
   static options = { keepAliveIntervalMs: 2_000 };
   // Stands in for a chat host's turn-fiber name, whose recovery owns its
   // own budget.
