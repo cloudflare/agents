@@ -84,6 +84,7 @@ describe("Agent upgraded over a release's storage", () => {
     expect(await (await agent(upgraded)).releasedJobsForTest()).toEqual({
       count: 10_000,
       neverAttempted: 10_000,
+      unchanged: 10_000,
       first: {
         fn: "parentMethod",
         payload: JSON.stringify({ payload: { at: 0 }, type: "scheduled" })

@@ -283,6 +283,8 @@ export class TestParentAgent extends Agent {
   async releasedJobsForTest(): Promise<{
     count: number;
     neverAttempted: number;
+    /** Rows whose callback and payload are still what was seeded. */
+    unchanged: number;
     first: { fn: string; payload: string } | null;
   }> {
     const sql = this.ctx.storage.sql;
@@ -297,6 +299,13 @@ export class TestParentAgent extends Agent {
         one<{ n: number }>(
           `SELECT COUNT(*) AS n FROM cf_agents_jobs
            WHERE id LIKE 'released-job-%' AND attempts = 0 AND held_since IS NULL`
+        )?.n ?? 0,
+      unchanged:
+        one<{ n: number }>(
+          `SELECT COUNT(*) AS n FROM cf_agents_jobs
+           WHERE id LIKE 'released-job-%' AND capability = 'scheduler'
+             AND fn = 'parentMethod'
+             AND payload = '{"payload":{"at":' || substr(id, 14) || '},"type":"scheduled"}'`
         )?.n ?? 0,
       first:
         one<{ fn: string; payload: string }>(
