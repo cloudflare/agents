@@ -64,10 +64,39 @@ describe("Agent upgraded over a release's storage", () => {
         mayStayEmpty: RELEASE_FIBER_TABLES
       })
     ).toEqual([
-      "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
       "table cf_agents_sub_agents: only in the upgraded object",
       "KV key cf_agents:facet_drives:ProbeHub:h-gf-fthink/ProbeThink:gf-fthink: only in the upgraded object",
       "alarm: set in the upgraded object, none born here"
     ]);
   }, 40_000);
+
+  // Large: the release's jobs table is the one this version uses. What
+  // this shows is the result: every row there, untouched in what it
+  // says, in a table of this version's columns. (That nothing copies the
+  // table is the code's: two ADD COLUMNs.)
+  it("keeps 10,000 jobs the release held, in a jobs table of this version's shape", async () => {
+    const upgraded = `shape-jobs-${crypto.randomUUID()}`;
+    const agent = (name: string) => getAgentByName(env.TestChildAgent, name);
+    await (await agent(upgraded)).seedManyReleasedJobsForTest(10_000);
+    await (await agent(upgraded)).endIsolateForTest().catch(() => {});
+    const { shape: migrated } = await settledShape(
+      async () => (await agent(upgraded)).storageShapeForTest(),
+      { busy: async () => (await agent(upgraded)).workIsWaitingForTest() }
+    );
+    const bornHere = await (
+      await agent(`shape-jobs-born-here-${crypto.randomUUID()}`)
+    ).storageShapeForTest();
+    expect(migrated.tables.cf_agents_jobs?.columns).toEqual(
+      bornHere.tables.cf_agents_jobs?.columns
+    );
+    expect(await (await agent(upgraded)).releasedJobsForTest()).toEqual({
+      count: 10_000,
+      neverAttempted: 10_000,
+      unchanged: 10_000,
+      first: {
+        fn: "parentMethod",
+        payload: JSON.stringify({ payload: { at: 0 }, type: "scheduled" })
+      }
+    });
+  }, 60_000);
 });

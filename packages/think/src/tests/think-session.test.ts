@@ -5449,12 +5449,12 @@ describe("Think request context from an earlier release", () => {
   }
 
   // Public successor of the test below, through real restarts.
-  it("does not bring back the release's request context when it is over the row budget; its keys stay for a rollback", async () => {
+  it("does not bring back the release's request context when it is over the row budget; its keys are gone all the same", async () => {
     const { first, later } = await upgradeOverBudgetRequestContext();
-    expect(first.oldKeys).toHaveLength(2);
+    expect(first.oldKeys).toHaveLength(0);
     // Too big to keep: after the next restart no turn is offered it.
     expect(later.tools).not.toContain("pick");
-    expect(later.oldKeys).toHaveLength(2);
+    expect(later.oldKeys).toHaveLength(0);
   }, 60_000);
 
   // The isolate that read the release's keys still runs with them, as on
