@@ -961,7 +961,12 @@ describe("Think upgraded over the submissions a release kept", () => {
     ]);
   }, 30_000);
 
-  it("does the same in a sub-agent, whose item is woken through its root: nothing is logged and the submission runs once", async () => {
+  // What reaches the no-op method here is the release's SCHEDULE: the
+  // carrier cancels the queue item before the queue dispatches it (with
+  // the item alone and no method, nothing is logged in this pool). A
+  // queue item dispatched in a sub-agent is measured on a deployment: the
+  // line on every upgraded sub-agent without the method, on none with it.
+  it("does the same in a sub-agent, whose schedule is woken through its root: nothing is logged and the submission runs once", async () => {
     const name = `due-parent-${crypto.randomUUID()}`;
     const CHILD = "due-child";
     const parent = async () =>
