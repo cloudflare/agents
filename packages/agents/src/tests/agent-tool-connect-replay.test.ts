@@ -14,16 +14,25 @@ const chunks = (kinds: Record<string, number> | undefined) => kinds?.chunk ?? 0;
 describe("what a connecting tab is sent of agent-tool runs that are over", () => {
   it("is bounded for the connect: the newest runs whole, an older one that does not fit as its start and end only", async () => {
     const agent = await parent("connect-budget");
-    // Three runs of 2,000 chunks: the budget holds two of them.
-    const sent = await agent.replayAfterRunsForTest([2_000, 2_000, 2_000]);
+    // Three runs of 4,000 chunks: the budget holds two of them.
+    const sent = await agent.replayAfterRunsForTest([4_000, 4_000, 4_000]);
     expect([
       chunks(sent["run-0"]),
       chunks(sent["run-1"]),
       chunks(sent["run-2"])
-    ]).toEqual([0, 2_000, 2_000]);
+    ]).toEqual([0, 4_000, 4_000]);
     // The run that did not fit is still told: it started and how it ended.
     expect(sent["run-0"]).toEqual({ started: 1, finished: 1 });
     expect(sent["run-2"]).toMatchObject({ started: 1, finished: 1 });
+  }, 60_000);
+
+  it("holds two long replies of a chat child, whole", async () => {
+    const agent = await parent("connect-budget-two-replies");
+    // One long reply of a chat child was measured at about 4,600 chunks.
+    const sent = await agent.replayAfterRunsForTest([4_600, 4_600]);
+    expect([chunks(sent["run-0"]), chunks(sent["run-1"])]).toEqual([
+      4_600, 4_600
+    ]);
   }, 60_000);
 
   it("sends a run larger than the whole budget as its start and end, not a part of its text", async () => {
