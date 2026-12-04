@@ -76,7 +76,8 @@ describe("a sub-agent upgraded over a release's storage", () => {
     );
 
     // A sub-agent keeps the release's fiber tables and the index of its
-    // sub-agents' fibers, emptied: it never drops them (only a root does).
+    // sub-agents' fibers, emptied: nothing drops them (a root keeps them
+    // empty too).
     for (const table of [
       "cf_agents_facet_runs",
       "cf_agents_fibers",

@@ -172,6 +172,31 @@ describe("Agent upgraded over a release's fibers", () => {
     }
   });
 
+  it("finds the release's fiber when a keyed startFiber is the first call after the upgrade: its body does not run again", async () => {
+    const name = await upgraded();
+    const released = releasedFibers.tables.cf_agents_fibers.rows.find(
+      (row) => row.idempotency_key === "k-completed"
+    );
+
+    // The very first call the upgraded object gets: the same key the
+    // release ran a fiber under, to its end.
+    const found = (await (
+      await agent(name)
+    ).completeManaged("k-completed")) as unknown as {
+      fiberId: string;
+      name: string;
+      status: string;
+    } | null;
+
+    // The release's fiber, as it ended: not a new one under the key (the
+    // call's own fiber would be named "done").
+    expect(found).toMatchObject({
+      fiberId: released?.fiber_id,
+      name: "m-completed",
+      status: "completed"
+    });
+  });
+
   it("runs once: a second start imports nothing, recovers nothing again and changes nothing", async () => {
     const name = await upgraded();
     const first = await atRest(name);
