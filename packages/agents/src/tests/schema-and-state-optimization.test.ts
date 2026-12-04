@@ -42,9 +42,9 @@ const EXPECTED_SCHEMA_DDL = [
         recovery_loop INTEGER NOT NULL DEFAULT 0,
         running INTEGER NOT NULL DEFAULT 0,
         execution_started_at INTEGER,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch()),
         attempts INTEGER NOT NULL DEFAULT 0,
-        held_since INTEGER,
-        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+        held_since INTEGER
       ) WITHOUT ROWID`,
   `CREATE TABLE cf_agents_mcp_servers (
       id TEXT PRIMARY KEY NOT NULL,

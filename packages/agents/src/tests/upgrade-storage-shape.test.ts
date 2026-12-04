@@ -62,8 +62,10 @@ describe("Agent upgraded over a release's storage", () => {
     ]);
   }, 40_000);
 
-  // Large: the release's jobs table is the one this version uses. Its
-  // rows are not rewritten, however many there are.
+  // Large: the release's jobs table is the one this version uses. What
+  // this shows is the result: every row there, untouched in what it
+  // says, in a table of this version's columns. (That nothing copies the
+  // table is the code's: two ADD COLUMNs.)
   it("keeps 10,000 jobs the release held, in a jobs table of this version's shape", async () => {
     const upgraded = `shape-jobs-${crypto.randomUUID()}`;
     const agent = (name: string) => getAgentByName(env.TestChildAgent, name);
