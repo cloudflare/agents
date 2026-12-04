@@ -2465,6 +2465,10 @@ export class Agent<
               "startup",
               {},
               async () => {
+                // PROBE (never a PR): ONE write at this object's start.
+                if (this._isFacet) {
+                  this.ctx.storage.kv.put("cf_probe:first_start", Date.now());
+                }
                 this._checkOrphanedWorkflows();
                 await this._checkRunFibers();
                 // Interrupted Task runs (including chat turns) recover via
