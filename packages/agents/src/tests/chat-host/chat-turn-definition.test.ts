@@ -3042,6 +3042,11 @@ describe("chatTurnDefinition", () => {
         // A recovered attempt reads the stored chat.
         expect(seen).toHaveLength(1);
         expect(seen[0].includes("held u1")).toBe(fromHeld);
+        // Either way it is the whole chat: both messages, in order.
+        const texts = (
+          JSON.parse(seen[0]) as { parts: { text: string }[] }[]
+        ).map((message) => message.parts[0].text);
+        expect(texts).toEqual(fromHeld ? ["held u1", "held u2"] : ["u1", "u2"]);
       });
     }
   );
@@ -3067,6 +3072,7 @@ describe("chatTurnDefinition", () => {
       }
       heldTrustIn(instance.streams).trusted = true;
       const seen: string[][] = [];
+      const transcripts: string[][] = [];
       await chatTurnDefinition(
         {
           tasks: instance.tasks,
@@ -3079,6 +3085,9 @@ describe("chatTurnDefinition", () => {
         {
           respond: async (call) => {
             seen.push(call.messages.map((m) => JSON.stringify(m.parts)));
+            transcripts.push(
+              call.transcript.map((m) => `${m.id}: ${JSON.stringify(m.parts)}`)
+            );
             if (seen.length === 1) {
               return new ReadableStream({
                 start(controller) {
@@ -3107,6 +3116,16 @@ describe("chatTurnDefinition", () => {
         true
       ]);
       expect(seen[1]).toEqual(seen[0].slice(1));
+      // The transcript the host is handed for the call follows too.
+      // It is the host's list both times (its text says so), the second
+      // without `u1`.
+      expect(transcripts[0]).toEqual(
+        ["u1", "u2", "u3"].map(
+          (id) =>
+            `${id}: ${JSON.stringify([{ type: "text", text: `held ${id}` }])}`
+        )
+      );
+      expect(transcripts[1]).toEqual(transcripts[0].slice(1));
     });
   });
 
