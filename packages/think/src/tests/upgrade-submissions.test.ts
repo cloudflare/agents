@@ -961,6 +961,51 @@ describe("Think upgraded over the submissions a release kept", () => {
     ]);
   }, 30_000);
 
+  it("does the same in a sub-agent, whose item is woken through its root: nothing is logged and the submission runs once", async () => {
+    const name = `due-parent-${crypto.randomUUID()}`;
+    const CHILD = "due-child";
+    const parent = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeSubmissionsAgent,
+        name
+      )) as unknown as {
+        leaveDueReleasedQueueItemInSubAgentForTest(name: string): Promise<void>;
+        inSubAgentForTest(
+          name: string,
+          method: "inspectDue" | "transcript" | "submitAfter"
+        ): Promise<string>;
+        missingCallbackLogsForTest(): Promise<string[]>;
+      };
+    await (
+      await parent()
+    )
+      .leaveDueReleasedQueueItemInSubAgentForTest(CHILD)
+      .catch(() => {});
+    await vi.waitFor(
+      async () => {
+        expect(
+          JSON.parse(
+            await (await parent()).inSubAgentForTest(CHILD, "inspectDue")
+          )
+        ).toMatchObject({ status: "completed" });
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    // The barrier: a submission sent after it has run.
+    expect(
+      JSON.parse(await (await parent()).inSubAgentForTest(CHILD, "submitAfter"))
+    ).toBe("completed");
+    expect(await (await parent()).missingCallbackLogsForTest()).toEqual([]);
+    expect(
+      JSON.parse(await (await parent()).inSubAgentForTest(CHILD, "transcript"))
+    ).toEqual([
+      "user: queued by the release",
+      "assistant: upgraded answer",
+      "user: after",
+      "assistant: upgraded answer"
+    ]);
+  }, 30_000);
+
   it("reads the release's table only when the release ran since the last carry", async () => {
     const name = `gate-${crypto.randomUUID()}`;
     const agent = async () =>
