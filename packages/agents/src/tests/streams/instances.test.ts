@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { Streams } from "../../streams";
-import { moveReleaseStreams } from "../../streams/release-migration";
+import {
+  dropEmptyReleaseStreams,
+  moveReleaseStreams
+} from "../../streams/release-migration";
 import type { StreamChunk } from "../../streams";
 import { withCapabilityHarness } from "../shared/capability-harness";
 import { describeInstanceConformance } from "../shared/instance-conformance";
@@ -228,35 +231,64 @@ describe("Streams instances", () => {
     };
   }
 
-  it("the release migration's step gives a host's instance the release's streams: a live one goes on, and the storage is a born-here object's", async () => {
+  /** How many rows the release's default stream tables hold. */
+  function releasedRows(storage: DurableObjectStorage): number[] {
+    return ["cf_agents_streams", "cf_agents_stream_blocks"].map(
+      (table) =>
+        [
+          ...storage.sql.exec<{ n: number }>(
+            `SELECT COUNT(*) AS n FROM ${table}`
+          )
+        ][0].n
+    );
+  }
+
+  it("the release migration's step gives a host's instance the release's ended streams; the one still streaming stays for the host to take", async () => {
+    await withCapabilityHarness(async ({ install, storage }) => {
+      seedReleasedStreams(storage.sql);
+      storage.kv.put("cf_agents:streams_schema_version", 2);
+      const step = moveReleaseStreams("audit");
+      storage.transactionSync(() => step({ sql: storage.sql, kv: storage.kv }));
+      // Run again, it finds nothing to do.
+      storage.transactionSync(() => step({ sql: storage.sql, kv: storage.kv }));
+
+      const own = new Streams({ name: "audit" });
+      await install(own).lifecycle.start();
+      expect(await collect(own.read("done"))).toEqual([
+        { type: "text", text: "a" },
+        { type: "text", text: "b" }
+      ]);
+      // The reply that was streaming is not this instance's yet: nothing
+      // of this version's start sees it, ends it or marks it.
+      expect(await own.status("live")).toBeNull();
+      expect(releasedRows(storage)).toEqual([1, 1]);
+      expect(
+        [
+          ...storage.sql.exec<{ stream_id: string; state: string }>(
+            "SELECT stream_id, state FROM cf_agents_streams"
+          )
+        ].map((row) => `${row.stream_id}:${row.state}`)
+      ).toEqual(["live:streaming"]);
+      expect(storage.kv.get("cf_agents:streams_schema_version")).toBe(2);
+    });
+  });
+
+  it("the release's stream tables and key go once they hold no stream, and the storage is a born-here object's", async () => {
     const upgraded = await withCapabilityHarness(
       async ({ install, storage }) => {
         seedReleasedStreams(storage.sql);
         storage.kv.put("cf_agents:streams_schema_version", 2);
-        const step = moveReleaseStreams("audit");
-        storage.transactionSync(() =>
-          step({ sql: storage.sql, kv: storage.kv })
-        );
-        // Run again, it finds nothing to do.
-        storage.transactionSync(() =>
-          step({ sql: storage.sql, kv: storage.kv })
-        );
+        moveReleaseStreams("audit")({ sql: storage.sql, kv: storage.kv });
+        // Still there while the streaming reply's stream is.
+        dropEmptyReleaseStreams({ sql: storage.sql, kv: storage.kv });
+        expect(releasedRows(storage)).toEqual([1, 1]);
+        // The host takes that stream (its rows leave the release's tables).
+        storage.sql.exec("DELETE FROM cf_agents_stream_blocks");
+        storage.sql.exec("DELETE FROM cf_agents_streams");
+        dropEmptyReleaseStreams({ sql: storage.sql, kv: storage.kv });
 
         const own = new Streams({ name: "audit" });
         await install(own).lifecycle.start();
-        expect(await collect(own.read("done"))).toEqual([
-          { type: "text", text: "a" },
-          { type: "text", text: "b" }
-        ]);
-        expect(
-          (await own.list({ tag: "chat" })).map((s) => s.streamId)
-        ).toEqual(expect.arrayContaining(["done", "live"]));
-        // The live stream goes on where it was.
-        const resumed = await own.open("live");
-        expect(resumed.cursor).toBe(1);
-        resumed.append({ type: "text", text: "d" });
-        resumed.close();
-        expect(await collect(own.read("live"))).toHaveLength(2);
         return streamStorage(storage);
       }
     );
@@ -271,69 +303,37 @@ describe("Streams instances", () => {
     expect(upgraded).toEqual(bornHere);
   });
 
-  it("the release migration's step in a sub-agent copies the release's streams and empties its tables: none is dropped or renamed", async () => {
-    await withCapabilityHarness(async ({ install, storage }) => {
+  it("the release's stream tables are never dropped in a sub-agent", async () => {
+    await withCapabilityHarness(async ({ storage }) => {
       seedReleasedStreams(storage.sql);
-      storage.kv.put("cf_agents:streams_schema_version", 2);
       // What a parent stores on a sub-agent it creates.
       storage.kv.put("cf_agents_is_facet", true);
-      const released = (streamStorage(storage) as { objects: string[] })
-        .objects;
-      const step = moveReleaseStreams("audit");
-      storage.transactionSync(() => step({ sql: storage.sql, kv: storage.kv }));
-
-      const rows = (table: string) =>
-        [...storage.sql.exec(`SELECT COUNT(*) AS n FROM ${table}`)][0].n;
-      // The release's tables and index are still there, holding no row.
-      expect((streamStorage(storage) as { objects: string[] }).objects).toEqual(
-        expect.arrayContaining(released)
-      );
-      expect([
-        rows("cf_agents_streams"),
-        rows("cf_agents_stream_blocks")
-      ]).toEqual([0, 0]);
-      expect(
-        storage.kv.get("cf_agents:streams_schema_version")
-      ).toBeUndefined();
-      // Run again, it copies nothing twice.
-      storage.transactionSync(() => step({ sql: storage.sql, kv: storage.kv }));
-      expect([
-        rows("cf_agents_streams__n_audit"),
-        rows("cf_agents_stream_blocks__n_audit")
-      ]).toEqual([2, 2]);
-
-      const own = new Streams({ name: "audit" });
-      await install(own).lifecycle.start();
-      expect(await collect(own.read("done"))).toEqual([
-        { type: "text", text: "a" },
-        { type: "text", text: "b" }
-      ]);
-      const resumed = await own.open("live");
-      expect(resumed.cursor).toBe(1);
+      storage.sql.exec("DELETE FROM cf_agents_stream_blocks");
+      storage.sql.exec("DELETE FROM cf_agents_streams");
+      dropEmptyReleaseStreams({ sql: storage.sql, kv: storage.kv });
+      expect(releasedRows(storage)).toEqual([0, 0]);
     });
   });
 
-  it("the release migration's step run late in a sub-agent, after the instance started and holds streams: no duplicate, none lost, a stream it already holds untouched", async () => {
+  it("the release migration's step leaves a stream the instance already holds as it is: no duplicate, none lost", async () => {
     await withCapabilityHarness(async ({ install, storage }) => {
-      // What a parent stores on a sub-agent it creates.
-      storage.kv.put("cf_agents_is_facet", true);
       // This version's instance has started and written: a stream of its
-      // own, and the release's live stream the host already moved over and
-      // went on with.
+      // own, and the release's ended stream under the same id, with other
+      // content.
       const own = new Streams({ name: "audit" });
       await install(own).lifecycle.start();
       (await own.open("made-here", { tag: "chat" })).close();
-      const moved = await own.open("live", { tag: "chat" });
-      moved.append({ type: "text", text: "c" });
-      moved.append({ type: "text", text: "d" });
-      moved.append({ type: "text", text: "e" });
-      moved.close();
+      const held = await own.open("done", { tag: "chat" });
+      held.append({ type: "text", text: "c" });
+      held.append({ type: "text", text: "d" });
+      held.append({ type: "text", text: "e" });
+      held.close();
 
       seedReleasedStreams(storage.sql);
       // The release's copy of that stream has a second block the instance's
       // does not: it must not be added to the instance's stream.
       storage.sql.exec(`INSERT INTO cf_agents_stream_blocks VALUES
-        ('live', 1, 1, 2, '{"type":"text","text":"stale"}', 3, 3)`);
+        ('done', 1, 2, 3, '{"type":"text","text":"stale"}', 3, 3)`);
       storage.kv.put("cf_agents:streams_schema_version", 2);
       const step = moveReleaseStreams("audit");
       step({ sql: storage.sql, kv: storage.kv });
@@ -347,28 +347,14 @@ describe("Streams instances", () => {
            FROM cf_agents_streams__n_audit s ORDER BY s.stream_id`
         )
       ].map((row) => `${row.stream_id}:${row.n}`);
-      // Each stream once; the release's settled one came over with its
-      // block; the one the instance already held kept its own blocks.
-      expect(ids).toEqual(["done:1", "live:1", "made-here:0"]);
+      expect(ids).toEqual(["done:1", "made-here:0"]);
       expect(await collect(own.read("done"))).toEqual([
-        { type: "text", text: "a" },
-        { type: "text", text: "b" }
-      ]);
-      expect(await collect(own.read("live"))).toEqual([
         { type: "text", text: "c" },
         { type: "text", text: "d" },
         { type: "text", text: "e" }
       ]);
-      expect((await own.status("live"))?.state).toBe("completed");
-      // The release's tables are there, holding no row.
-      expect(
-        [
-          ...storage.sql.exec<{ n: number }>(
-            `SELECT (SELECT COUNT(*) FROM cf_agents_streams) +
-               (SELECT COUNT(*) FROM cf_agents_stream_blocks) AS n`
-          )
-        ][0].n
-      ).toBe(0);
+      // Only the reply still streaming is left in the release's tables.
+      expect(releasedRows(storage)).toEqual([1, 1]);
     });
   });
 

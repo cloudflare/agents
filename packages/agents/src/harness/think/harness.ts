@@ -39,6 +39,7 @@ import {
 } from "../../internal/platform-limits";
 import { Sessions } from "../../sessions/sessions";
 import { byteLength } from "../../sessions/sanitize";
+import { dropEmptyReleaseStreams } from "../../streams/release-migration";
 import { Streams } from "../../streams/streams";
 import { isPlatformFailure, isPlatformTransientError } from "../../retries";
 import {
@@ -7362,6 +7363,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         seq = (rows.at(-1)?.seq ?? seq) + 1;
       }
       from.deleteUnchecked(streamId);
+    });
+    // The last stream the release left there: its tables go.
+    dropEmptyReleaseStreams({
+      sql: this.lifecycle.storage.sql,
+      kv: this.lifecycle.storage.kv
     });
     return true;
   }
