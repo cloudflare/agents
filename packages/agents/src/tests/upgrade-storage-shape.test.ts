@@ -16,8 +16,10 @@ import releasedParentStorage from "./helpers/release-dumps/hub-fthink.json";
  * sub-agent (every table, row and KV key of a dump the release
  * wrote) and lists what differs from an object born here.
  *
- * Today the list is not empty: it is the migration's work list. A unit of
- * the migration deletes the lines it makes true; the list ends empty.
+ * The object born here is compared after the same activity (it makes a
+ * sub-agent), and the list is empty: the migration leaves nothing but
+ * the release's three fiber tables, which stay, empty. Two lines that are
+ * this test's own are pinned apart from the list.
  */
 describe("Agent upgraded over a release's storage", () => {
   it("is made of what an Agent born on this version is made of", async () => {

@@ -15,12 +15,11 @@ import releasedThinkStorage from "../../../agents/src/tests/helpers/release-dump
  * over the storage a think@0.24.0 root left (every table, row and KV key
  * of a dump the release wrote, with work open: a reply streaming, a request
  * and a submission queued behind it, a parked pause) and lists what differs
- * from an object born here. The object born here is a fresh one: a table
- * this version makes on first use (the stream counters) is on the list
- * until a unit gives that object the same content.
- *
- * Today the list is not empty: it is the migration's work list. A unit of
- * the migration deletes the lines it makes true; the list ends empty.
+ * from an object born here. The object born here is compared after
+ * the same activity (it settles one turn, as the upgraded one does when it
+ * finishes the reply the release left), and the list is empty: the
+ * migration leaves nothing but the release's three fiber tables, which
+ * stay, empty.
  */
 describe("Think upgraded over a release's storage", () => {
   it("is made of what a Think born on this version is made of", async () => {
@@ -49,7 +48,9 @@ describe("Think upgraded over a release's storage", () => {
     );
     // Born here, after what the upgraded object did: it settled one turn.
     const born = `shape-born-here-${crypto.randomUUID()}`;
-    await (await agent(born)).saveForTest("a question");
+    expect(await (await agent(born)).saveForTest("a question")).toBe(
+      "completed"
+    );
     const bornHere = await (await agent(born)).storageShapeForTest();
 
     // Nothing differs: the migration leaves what an object born here has,
