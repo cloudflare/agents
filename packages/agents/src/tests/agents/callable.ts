@@ -260,6 +260,48 @@ export class TestParentAgent extends Agent {
     return storageShape(this.ctx);
   }
 
+  /**
+   * The release's hub storage, with only its two host jobs left in the
+   * jobs table (both due) and its alarm: what a 0.34 root whose sub-agent
+   * ran a fiber holds at a deploy.
+   */
+  async seedReleasedHubJobsForTest(): Promise<string[]> {
+    await seedReleaseStorage(this.ctx, releasedParentStorage as ReleaseDump);
+    this.ctx.storage.sql.exec(
+      "DELETE FROM cf_agents_jobs WHERE capability != 'host'"
+    );
+    await this.ctx.storage.sync();
+    return this.ctx.storage.sql
+      .exec<{ id: string }>("SELECT id FROM cf_agents_jobs ORDER BY id")
+      .toArray()
+      .map((row) => row.id);
+  }
+
+  /** The statements that wrote, issued while `alarm()` ran in this isolate. */
+  #alarmWrites: string[] = [];
+  #alarmRuns = 0;
+
+  override async alarm(): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    this.#alarmRuns++;
+    sql.exec = ((query: string, ...bindings: unknown[]) => {
+      if (/^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)/i.test(query)) {
+        this.#alarmWrites.push(query.trim().replace(/\s+/g, " ").slice(0, 60));
+      }
+      return exec(query, ...bindings);
+    }) as typeof sql.exec;
+    try {
+      await super.alarm();
+    } finally {
+      sql.exec = exec;
+    }
+  }
+
+  async alarmWorkForTest(): Promise<{ runs: number; writes: string[] }> {
+    return { runs: this.#alarmRuns, writes: [...this.#alarmWrites] };
+  }
+
   /** Ends the isolate as a deploy does: the next call starts this version. */
   async endIsolateForTest(): Promise<void> {
     // The release's alarm, set in the call that ends the isolate: it
