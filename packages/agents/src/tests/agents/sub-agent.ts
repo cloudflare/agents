@@ -1104,6 +1104,19 @@ export class CounterSubAgent extends Agent {
     this.ctx.abort("test: the upgrade");
   }
 
+  /** Start a managed fiber under `key` and wait for it; says how it ended. */
+  async keyedFiberForTest(key: string): Promise<string> {
+    let ran = false;
+    const result = await this.startFiber(
+      "done",
+      async () => {
+        ran = true;
+      },
+      { idempotencyKey: key, waitForCompletion: true }
+    );
+    return `${(result as { status?: string }).status ?? "?"}:${ran ? "ran" : "not-run"}`;
+  }
+
   /** What this sub-agent's storage is made of. */
   async storageShapeForTest(): Promise<StorageShape> {
     return storageShape(this.ctx);
@@ -3404,6 +3417,12 @@ export class TestSubAgentParent extends Agent {
   }> {
     const child = await this.subAgent(CounterSubAgent, name);
     return child.taskRunsForTest();
+  }
+
+  /** The first call of the deployed cell: the same key, through the parent. */
+  async subAgentKeyedFiber(name: string, key: string): Promise<string> {
+    const child = await this.subAgent(CounterSubAgent, name);
+    return child.keyedFiberForTest(key);
   }
 
   async subAgentEndIsolate(name: string): Promise<void> {
