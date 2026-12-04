@@ -136,3 +136,11 @@ export {
   legacyFiberSnapshot,
   legacyOpenFibers
 } from "../fiber-runs";
+export {
+  openAISDKOperation,
+  runInAISDKOperation,
+  type AISDKOperationTrace
+} from "../observability/ai/wrapper/wrap";
+export { tracer as agentTracer } from "../observability/tracing/cloudflare";
+export type { AgentTracer } from "../observability/tracing/tracer";
+export { turnTelemetryV6 } from "../harness/think/telemetry";

@@ -1926,7 +1926,8 @@ export function chatTurnDefinition(
       "cloudflare.agents.turn.request_id": requestId,
       ...(given.trigger !== undefined && {
         "cloudflare.agents.turn.trigger": given.trigger
-      })
+      }),
+      "cloudflare.agents.turn.admission": "queue"
     };
     // A regenerate a question sent after it overtook has nothing to answer:
     // it never runs, and leaves the stored tools and body alone.

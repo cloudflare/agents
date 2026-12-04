@@ -232,8 +232,25 @@ export async function submitTurn(
     lane.merged !== "each" &&
     fresh.filter(asked).length > 1
   ) {
-    const merged = mergeUserMessages(fresh.filter(asked));
-    fresh.splice(0, fresh.length, ...fresh.filter((m) => !asked(m)), merged);
+    spanned(
+      deps,
+      "merge_queued_messages",
+      "turn",
+      {
+        "cloudflare.agents.turn.request_id": options.requestId,
+        "cloudflare.agents.turn.trigger": input.trigger,
+        "cloudflare.agents.turn.admission": "queue"
+      },
+      () => {
+        const merged = mergeUserMessages(fresh.filter(asked));
+        fresh.splice(
+          0,
+          fresh.length,
+          ...fresh.filter((m) => !asked(m)),
+          merged
+        );
+      }
+    );
   }
   const { messages: _messages, questionId: named, ...unanchored } = input;
   // The question the request names was removed with the rest: the turn

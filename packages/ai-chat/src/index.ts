@@ -58,6 +58,12 @@ import {
 import type { Streams } from "agents/streams";
 import { Sessions, type Session } from "agents/sessions";
 import {
+  agentTracer,
+  openAISDKOperation,
+  turnTelemetryV6,
+  type AgentTracer
+} from "agents/internal";
+import {
   CHAT_RECOVERY_TASK_NAME,
   broadcastReachesUnlistedSockets,
   runAppStart,
@@ -537,9 +543,34 @@ export class AIChatAgent<
     void this.keepAliveWhile(() => settled);
   }
 
+  /** One of this agent's grouping spans around `run`. */
+  private _chatSpan<T>(
+    name: string,
+    phase: string,
+    attributes: Readonly<Record<string, string | number | boolean | undefined>>,
+    run: () => T
+  ): T {
+    const given: Record<string, string | number | boolean> = {
+      "cloudflare.agents.component": "ai_chat"
+    };
+    for (const [key, value] of Object.entries(attributes)) {
+      if (value !== undefined) given[key] = value;
+    }
+    return this._withAgentSpan(name, phase, given, run);
+  }
+
+  /**
+   * @internal What a turn's `invoke_agent` span is written with.
+   */
+  protected _chatTracer(): AgentTracer {
+    return agentTracer;
+  }
+
   /** What the chat module is given: the agent's capabilities and its tabs. */
   private _chatDeps(): ChatDeps {
     return {
+      span: (name, phase, attributes, run) =>
+        this._chatSpan(name, phase, attributes, run),
       tasks: this.tasks,
       streams: this.streams,
       sessions: this.sessions,
@@ -607,6 +638,21 @@ export class AIChatAgent<
       frames: this._frames,
       deps: () => this._chatDeps(),
       lane: () => this._chatLane(),
+      span: (name, phase, attributes, run) =>
+        this._chatSpan(name, phase, attributes, run),
+      operation: (turn) =>
+        openAISDKOperation(
+          {},
+          { tracer: this._chatTracer() },
+          {
+            experimental_telemetry: turnTelemetryV6(undefined, {
+              className: this.constructor.name,
+              agentId: this.name,
+              conversationId: this.name,
+              turn: { ...turn, admission: "queue" }
+            })
+          }
+        ),
       getConnections: () => this.getConnections(),
       emit: (type, payload) => this._emit(type, payload),
       keepAliveWhile: (fn) => this.keepAliveWhile(fn),

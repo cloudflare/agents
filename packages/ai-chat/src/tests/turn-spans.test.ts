@@ -1,0 +1,144 @@
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { getAgentByName } from "agents";
+import { MessageType, type OutgoingMessage } from "../types";
+import { connectChatWS, isUseChatResponseMessage } from "./test-utils";
+
+/**
+ * The spans of a chat turn: the grouping spans the chat module opens
+ * through the agent's own helper, and the turn's `invoke_agent` span.
+ */
+describe("AIChatAgent turn spans", () => {
+  async function room() {
+    const name = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/slow-stream-agent/${name}`);
+    const seen: OutgoingMessage[] = [];
+    ws.addEventListener("message", (event) => {
+      seen.push(JSON.parse(event.data as string) as OutgoingMessage);
+    });
+    const agent = await getAgentByName(env.SlowStreamAgent, name);
+    const send = (id: string, body: Record<string, unknown> = {}) =>
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+          id,
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: `user-${id}`,
+                  role: "user",
+                  parts: [{ type: "text", text: `question ${id}` }]
+                }
+              ],
+              format: "plaintext",
+              chunkCount: 2,
+              chunkDelayMs: 0,
+              ...body
+            })
+          }
+        })
+      );
+    const ended = (id: string) =>
+      expect
+        .poll(() =>
+          seen.some((m) => isUseChatResponseMessage(m) && m.id === id && m.done)
+        )
+        .toBe(true);
+    return { name, ws, agent, send, ended };
+  }
+
+  it("a tab's turn has its grouping spans, and one invoke_agent under its chat_turn that ends with the reply", async () => {
+    const { name, ws, agent, send, ended } = await room();
+    send("one");
+    await ended("one");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+
+    const grouping = (await agent.groupingSpansForTest()).filter(
+      (span) => span.attributes["cloudflare.agents.turn.request_id"] === "one"
+    );
+    expect(grouping.map((span) => [span.name, span.under])).toEqual([
+      ["chat_interaction", undefined],
+      ["chat_turn", undefined],
+      ["persist_incoming_messages", "chat_turn"],
+      // This agent waits for its MCP connections before the app is asked.
+      ["prepare_chat_context", "chat_turn"],
+      ["persist_chat_result", "chat_turn"]
+    ]);
+    for (const span of grouping.slice(1)) {
+      expect(span.attributes).toMatchObject({
+        "cloudflare.agents.component": "ai_chat",
+        "cloudflare.agents.turn.request_id": "one",
+        "cloudflare.agents.turn.trigger": "submit-message",
+        "cloudflare.agents.turn.admission": "queue"
+      });
+    }
+
+    const operations = await agent.operationSpansForTest();
+    expect(operations).toHaveLength(1);
+    expect(operations[0]).toMatchObject({
+      name: "invoke_agent SlowStreamAgent",
+      under: "chat_turn",
+      ended: true,
+      failed: false
+    });
+    expect(operations[0].attributes).toMatchObject({
+      "gen_ai.operation.name": "invoke_agent",
+      "gen_ai.agent.name": "SlowStreamAgent",
+      "gen_ai.agent.id": name,
+      "gen_ai.conversation.id": name,
+      "cloudflare.agents.turn.request_id": "one",
+      "cloudflare.agents.turn.trigger": "submit-message",
+      "cloudflare.agents.turn.admission": "queue",
+      "cloudflare.agents.turn.continuation": false
+    });
+    expect(operations[0].attributes["cloudflare.agents.canceled"]).toBe(
+      undefined
+    );
+  });
+
+  it("a stop ends the turn's invoke_agent at the stop, cancelled, with its attributes", async () => {
+    const { ws, agent, send, ended } = await room();
+    await agent.holdStreamForTest("held");
+    send("held");
+    await expect.poll(() => agent.isStreamHeldForTest("held")).toBe(true);
+    // The reply is still streaming: the span is open.
+    expect((await agent.operationSpansForTest())[0]).toMatchObject({
+      ended: false
+    });
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+        id: "held"
+      })
+    );
+    await expect
+      .poll(async () => (await agent.operationSpansForTest())[0].ended)
+      .toBe(true);
+    await agent.releaseStreamForTest("held");
+    await ended("held");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+    const operations = await agent.operationSpansForTest();
+    expect(operations).toHaveLength(1);
+    expect(operations[0].attributes).toMatchObject({
+      "cloudflare.agents.canceled": true,
+      "cloudflare.agents.turn.request_id": "held",
+      "gen_ai.agent.name": "SlowStreamAgent"
+    });
+  });
+
+  it("a reply whose stream fails ends its invoke_agent as failed", async () => {
+    const { ws, agent, send, ended } = await room();
+    send("failed", { throwError: true, chunkCount: 4 });
+    await ended("failed");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+    const operations = await agent.operationSpansForTest();
+    expect(operations.length).toBeGreaterThan(0);
+    for (const span of operations) expect(span.ended).toBe(true);
+    expect(operations[0].failed).toBe(true);
+  });
+});

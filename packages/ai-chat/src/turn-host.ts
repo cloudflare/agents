@@ -4,6 +4,7 @@
  * the caller of `saveMessages` or `continueLastTurn`).
  */
 import type { UIMessage } from "ai";
+import { runInAISDKOperation, type AISDKOperationTrace } from "agents/internal";
 import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   isPlatformTransientError,
@@ -67,6 +68,22 @@ type TurnHostAgent = {
   waitForMcpConnections(options?: { timeout: number }): Promise<void>;
   deps(): ChatDeps;
   lane(): ChatLane;
+  /** One of the agent's grouping spans around `run`. */
+  span<T>(
+    name: string,
+    phase: string,
+    attributes: Record<string, string | number | boolean>,
+    run: () => T
+  ): T;
+  /**
+   * The `invoke_agent` span of one call of `onChatMessage`, opened: the
+   * caller ends it.
+   */
+  operation(turn: {
+    requestId: string;
+    trigger: string;
+    continuation: boolean;
+  }): AISDKOperationTrace;
   getConnections(): Iterable<Connection>;
   emit(
     type: ObservabilityEvent["type"],
@@ -244,6 +261,13 @@ export class TurnHost {
           );
         }
         this.#callContinues.set(call.requestId, call.mode === "continue");
+        const turnAttributes = {
+          "cloudflare.agents.turn.request_id": call.requestId,
+          ...(call.trigger !== undefined && {
+            "cloudflare.agents.turn.trigger": call.trigger
+          }),
+          "cloudflare.agents.turn.admission": "queue"
+        };
         if (
           call.trigger === "submit-message" ||
           call.trigger === "regenerate-message"
@@ -254,8 +278,14 @@ export class TurnHost {
           const wait = this.agent.mcpWait;
           if (wait) {
             const timeout = typeof wait === "object" ? wait.timeout : undefined;
-            await this.agent.waitForMcpConnections(
-              timeout != null ? { timeout } : undefined
+            await this.agent.span(
+              "prepare_chat_context",
+              "turn",
+              turnAttributes,
+              () =>
+                this.agent.waitForMcpConnections(
+                  timeout != null ? { timeout } : undefined
+                )
             );
           }
         }
@@ -302,18 +332,41 @@ export class TurnHost {
           this.agent.messages = [...asked];
           this.continuePromptShown++;
         }
+        // The call's `invoke_agent` span: from here until the reply's
+        // stream has ended, or the stop or the error that ends it. A
+        // wrapped AI SDK call the app makes inside joins it.
+        const trace = this.agent.operation({
+          requestId: call.requestId,
+          trigger: call.trigger ?? "server",
+          continuation: call.mode === "continue"
+        });
+        const stopped = () =>
+          trace.fail(
+            new DOMException("The operation was aborted.", "AbortError")
+          );
+        if (trace.traced) {
+          // A stop ends the span at the stop itself, cancelled: a span
+          // still open when the request that carried the stop is over
+          // reaches an exporter with its name alone. Ending it again
+          // later does nothing.
+          if (call.signal.aborted) stopped();
+          else call.signal.addEventListener("abort", stopped, { once: true });
+        }
         let response: Awaited<ReturnType<typeof ask>>;
         try {
-          response = await agentContext.run(
-            {
-              agent: this.agent.self,
-              connection: originConnection,
-              request: undefined,
-              email: undefined
-            },
-            ask
+          response = await runInAISDKOperation(trace, () =>
+            agentContext.run(
+              {
+                agent: this.agent.self,
+                connection: originConnection,
+                request: undefined,
+                email: undefined
+              },
+              ask
+            )
           );
         } catch (error) {
+          trace.fail(error);
           // `onError` observes what `onChatMessage` threw and may replace it
           // by throwing; the turn ends with the original either way, and a
           // caller waiting on it (`saveMessages`, `continueLastTurn`) gets
@@ -338,7 +391,36 @@ export class TurnHost {
         // It answered with a reply: however that reply ends, the hook
         // hears of it.
         if (response) this.#answered.add(call.requestId);
-        return response;
+        if (!trace.traced) return response;
+        if (!response?.body) {
+          trace.finish();
+          return response;
+        }
+        // The span ends when the reply's stream does.
+        const reader = response.body.getReader();
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              try {
+                const { done, value } = await reader.read();
+                if (done) {
+                  trace.finish();
+                  controller.close();
+                } else {
+                  controller.enqueue(value);
+                }
+              } catch (error) {
+                trace.fail(error);
+                controller.error(error);
+              }
+            },
+            cancel(reason) {
+              stopped();
+              return reader.cancel(reason);
+            }
+          }),
+          response
+        );
       },
       hooks: {
         onResponse: async (result) => {

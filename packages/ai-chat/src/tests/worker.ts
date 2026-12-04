@@ -63,6 +63,7 @@ import {
   type ReplyFlushState,
   type ReplyStreams
 } from "agents/chat";
+import { RecordingTracer } from "../../../agents/src/tests/observability/recording-tracer";
 
 /** The agent's parent side of agent tools (an internal module). */
 function agentToolsOf(agent: unknown): unknown {
@@ -2232,6 +2233,87 @@ export class CustomSanitizeAgent extends AIChatAgent<Env> {
  */
 export class SlowStreamAgent extends AIChatAgent<Env> {
   private readonly _handledMessageTypes = recordHandledMessages(this);
+
+  /** The grouping spans the agent opened, each with the one it was under. */
+  private readonly _spansOpened: {
+    name: string;
+    under: string | undefined;
+    attributes: Record<string, string | number | boolean>;
+  }[] = [];
+  private readonly _spanStack: string[] = [];
+  /** What the turns' `invoke_agent` spans are written with. */
+  private readonly _recordingTracer = new RecordingTracer();
+  /** The grouping span each `invoke_agent` span was opened under. */
+  private readonly _operationsUnder: (string | undefined)[] = [];
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const open = this._withAgentSpan.bind(this);
+    // SAFETY: the helper's own overloads, recorded and passed through.
+    this._withAgentSpan = ((
+      ...args: Parameters<typeof open>
+    ): ReturnType<typeof open> => {
+      const [operation, , attributes] = args;
+      this._spansOpened.push({
+        name: operation,
+        under: this._spanStack.at(-1),
+        attributes: { ...attributes } as Record<
+          string,
+          string | number | boolean
+        >
+      });
+      this._spanStack.push(operation);
+      const left = () => {
+        this._spanStack.splice(this._spanStack.lastIndexOf(operation), 1);
+      };
+      let result: ReturnType<typeof open>;
+      try {
+        result = open(...args);
+      } catch (error) {
+        left();
+        throw error;
+      }
+      if (result instanceof Promise) return result.finally(left);
+      left();
+      return result;
+    }) as typeof this._withAgentSpan;
+  }
+
+  protected override _chatTracer() {
+    this._operationsUnder.push(this._spanStack.at(-1));
+    return this._recordingTracer;
+  }
+
+  /** The chat's grouping spans, in the order they were opened. */
+  groupingSpansForTest(): {
+    name: string;
+    under: string | undefined;
+    attributes: Record<string, string | number | boolean>;
+  }[] {
+    return this._spansOpened.filter(
+      (span) => span.attributes["cloudflare.agents.component"] === "ai_chat"
+    );
+  }
+
+  /** The turns' `invoke_agent` spans. */
+  operationSpansForTest(): {
+    name: string;
+    under: string | undefined;
+    ended: boolean;
+    failed: boolean;
+    attributes: Record<string, string | number | boolean>;
+  }[] {
+    return this._recordingTracer.spans.map((span, i) => ({
+      name: span.name,
+      under: this._operationsUnder[i],
+      ended: span.ended,
+      failed: span.status?.code === "error",
+      attributes: { ...span.attributes } as Record<
+        string,
+        string | number | boolean
+      >
+    }));
+  }
 
   /** How many socket messages of `type` the agent has handled. */
   handledMessageCountForTest(type: string): number {
