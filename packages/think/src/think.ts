@@ -5952,13 +5952,23 @@ export class Think<
     context: MessengerContext,
     options?: ChatOptions
   ): Promise<void> {
+    // The turn's context names its author, as the context stored on a
+    // messenger's user message does: the sender of a message, or the user
+    // who pressed an action. A caller that hands over the event itself has
+    // the author only inside its message or action.
+    const author =
+      context.author ?? context.message?.author ?? context.action?.user;
+    const messenger: MessengerContext =
+      context.author === undefined && author !== undefined
+        ? { ...context, author }
+        : context;
     const messages = toInput(userMessage).map((message) =>
       message.role === "user"
         ? {
             ...message,
             metadata: {
               ...(message.metadata as Record<string, unknown> | undefined),
-              messenger: context
+              messenger
             }
           }
         : message
