@@ -4729,6 +4729,31 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         );
       }
     }
+    // A reply that still holds an approved call the client runs, with no
+    // result yet, waits for the client: the approval is not the call's
+    // answer. The model is not asked (it would be asked without the call
+    // and answer past it); the client's result continues the reply, once.
+    const approved = (continuing ? lastStep(continuing) : []).filter(
+      (part): part is ToolCallPart =>
+        isToolCallPart(part) &&
+        part.state === "approval-responded" &&
+        part.approval.approved
+    );
+    if (
+      approved.some(
+        (part) =>
+          !part.providerExecuted &&
+          (built.overrides.has(toolNameOf(part)) ||
+            !isServerTool(tools, toolNameOf(part)))
+      ) &&
+      // An approved call its provider runs is run by the request that
+      // carries its approval: that request is still made.
+      !approved.some((part) => part.providerExecuted)
+    ) {
+      // It is a continuation all the same, and ends as one.
+      live.continued = true;
+      return;
+    }
     let reply = continuing;
     live.reply = reply;
     live.storedParts = continuing?.parts.length ?? 0;

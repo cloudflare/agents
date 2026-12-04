@@ -1535,6 +1535,10 @@ describe("Think — auto-continuation", () => {
           type: "tool-other_action",
           toolCallId: "tc-second",
           state: "approval-responded",
+          // Scaffolding: run by its provider, so the first continuation
+          // runs while this call's answer is still to come (an approved
+          // call the client runs would hold the continuation back).
+          providerExecuted: true,
           input: { action: "test" },
           approval: { id: "approval-second", approved: true }
         }
@@ -3282,12 +3286,13 @@ describe("Think — auto-continuation", () => {
 
     await closeWS(ws);
   });
-  it("asks the model without a call that was approved and has no result yet", async () => {
+  it("does not ask the model while an approved client call has no result, then asks once with it", async () => {
     // A client's tool that needed approval: once approved it still waits
-    // for the client to run it. A continuation that fires meanwhile sends
-    // the model a request a provider accepts: every call in it has its
-    // result, and the waiting call is not in it. The call itself stays as
-    // it is in the transcript.
+    // for the client to run it. The approval's continuation ends without
+    // asking the model, as in 0.24 (asked then, the model would answer
+    // without the call and never see its result). The client's result
+    // continues the reply once, and the model is sent both calls with
+    // their results.
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);
     const { ws } = await connectWS(room);
@@ -3340,9 +3345,34 @@ describe("Think — auto-continuation", () => {
     await continuationDone;
     await settled(agent);
 
-    const prompts = (await agent.getTextOnlyPromptsForTest()) as Array<
-      Array<{ role: string; content: unknown }>
-    >;
+    type Prompts = Array<Array<{ role: string; content: unknown }>>;
+    // The model was not asked, and the call is as it was approved.
+    expect((await agent.getTextOnlyPromptsForTest()) as Prompts).toHaveLength(
+      0
+    );
+    const partOf = async (toolCallId: string) =>
+      ((await agent.getMessages()) as UIMessage[])
+        .find((message) => message.id === "assistant-approved-unrun")!
+        .parts.find(
+          (part) => (part as { toolCallId?: string }).toolCallId === toolCallId
+        ) as { state: string };
+    expect((await partOf("tc-approved")).state).toBe("approval-responded");
+
+    // The client's result continues the reply, once.
+    const resultDone = waitForDone(ws, 15000);
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_RESULT,
+        toolCallId: "tc-approved",
+        toolName: "client_action",
+        output: "approved output",
+        autoContinue: true
+      })
+    );
+    await resultDone;
+    await settled(agent);
+
+    const prompts = (await agent.getTextOnlyPromptsForTest()) as Prompts;
     expect(prompts).toHaveLength(1);
     const parts = prompts[0].flatMap((message) =>
       Array.isArray(message.content)
@@ -3355,16 +3385,9 @@ describe("Think — auto-continuation", () => {
     const answered = parts
       .filter((part) => part.type === "tool-result")
       .map((part) => part.toolCallId);
-    expect(called).toEqual(["tc-done"]);
-    expect(answered).toEqual(["tc-done"]);
-
-    const messages = (await agent.getMessages()) as UIMessage[];
-    const stored = messages
-      .find((message) => message.id === "assistant-approved-unrun")!
-      .parts.find(
-        (part) => (part as { toolCallId?: string }).toolCallId === "tc-approved"
-      ) as { state: string };
-    expect(stored.state).toBe("approval-responded");
+    expect(called).toEqual(["tc-done", "tc-approved"]);
+    expect(answered).toEqual(["tc-done", "tc-approved"]);
+    expect((await partOf("tc-approved")).state).toBe("output-available");
 
     await closeWS(ws);
   });
@@ -5344,6 +5367,10 @@ describe("Think — stop means stop for continuations", () => {
           type: "tool-other_action",
           toolCallId: "tc-second",
           state: "approval-responded",
+          // Scaffolding: run by its provider, so the first continuation
+          // runs while this call's answer is still to come (an approved
+          // call the client runs would hold the continuation back).
+          providerExecuted: true,
           input: { action: "test" },
           approval: { id: "approval-second", approved: true }
         }
@@ -5513,6 +5540,10 @@ describe("Think — stop means stop for continuations", () => {
           type: "tool-other_action",
           toolCallId: "tc-second",
           state: "approval-responded",
+          // Scaffolding: run by its provider, so the first continuation
+          // runs while this call's answer is still to come (an approved
+          // call the client runs would hold the continuation back).
+          providerExecuted: true,
           input: { action: "test" },
           approval: { id: "approval-second", approved: true }
         }
@@ -5579,6 +5610,10 @@ describe("Think — stop means stop for continuations", () => {
           type: "tool-other_action",
           toolCallId: "tc-second",
           state: "approval-responded",
+          // Scaffolding: run by its provider, so the first continuation
+          // runs while this call's answer is still to come (an approved
+          // call the client runs would hold the continuation back).
+          providerExecuted: true,
           input: { action: "test" },
           approval: { id: "approval-second", approved: true }
         }
