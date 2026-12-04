@@ -6,9 +6,10 @@
  * This bundles the smallest Think Worker from the built packages, with every
  * optional peer of the packages it pulls in treated as absent: an optional
  * peer reached by a static import fails the check and names the chain to it.
- * One loaded with `import()` is reported as loaded on demand (it must sit in
- * a `try`, or wrangler still refuses to bundle it). Only our own packages'
- * files are walked; other packages are left out of the bundle.
+ * One loaded with `import()` is made unresolvable, as a package that is not
+ * installed is: the bundler lets that through only inside a `try`, so an
+ * `import()` outside one fails the check too. Only our own packages' files
+ * are walked; other packages are left out of the bundle.
  *
  * Needs the packages built (`pnpm run build`).
  */
@@ -78,6 +79,19 @@ const ours = new Set(pulledIn.map((pkg) => pkg.name));
 const reached: string[] = [];
 const lazy = new Set<string>();
 
+// An absent peer loaded with `import()` must be as unresolvable to the
+// bundler as a package that is not installed, so the bundler itself decides:
+// it lets an unresolved `import()` through only inside a `try`. The packages
+// are installed in this repo, so each such specifier is rewritten to one that
+// cannot resolve.
+const MISSING = "optional-peer-not-installed/";
+const DYNAMIC_IMPORT = /\bimport\(\s*(["'])([^"']+)\1\s*\)/g;
+
+type Failure = {
+  text: string;
+  location?: { file: string; line: number } | null;
+};
+
 const result = await build({
   stdin: {
     contents: `import { Think } from "@cloudflare/think";\nexport class MyAgent extends Think {}\nexport default { fetch: () => new Response("ok") };\n`,
@@ -98,25 +112,58 @@ const result = await build({
           path: thinkMain
         }));
         pluginBuild.onResolve({ filter: /^[^./]/ }, (args) => {
+          // Left to the bundler, which cannot resolve it.
+          if (args.path.startsWith(MISSING)) return undefined;
           const name = packageOf(args.path);
           // Only our own packages are walked: what a third-party package
           // imports is its own business.
           if (ours.has(name)) return undefined;
-          if (absent.includes(name)) {
-            if (args.kind === "dynamic-import") lazy.add(name);
-            else
-              reached.push(
-                `${name}: static import of "${args.path}" in ${relative(".", args.importer)}`
-              );
-          }
+          if (absent.includes(name))
+            reached.push(
+              `${name}: static import of "${args.path}" in ${relative(".", args.importer)}`
+            );
           return { path: args.path, external: true };
+        });
+        pluginBuild.onLoad({ filter: /\.m?js$/ }, (args) => {
+          const source = readFileSync(args.path, "utf8");
+          const contents = source.replace(
+            DYNAMIC_IMPORT,
+            (whole, quote: string, specifier: string) => {
+              const name = packageOf(specifier);
+              if (!absent.includes(name)) return whole;
+              lazy.add(name);
+              return `import(${quote}${MISSING}${specifier}${quote})`;
+            }
+          );
+          return contents === source ? undefined : { contents, loader: "js" };
         });
       }
     }
   ]
 }).catch((error: unknown) => {
-  console.error("Optional peers: the minimal Think Worker did not bundle.");
-  console.error(error instanceof Error ? error.message : String(error));
+  const failures =
+    (error as { errors?: Failure[] } | null)?.errors ?? ([] as Failure[]);
+  const unguarded = failures.filter((failure) =>
+    failure.text.includes(MISSING)
+  );
+  if (unguarded.length > 0) {
+    console.error(
+      "Optional peers: a Worker that only extends Think loads an optional peer with an `import()` that is not inside a `try`, so it cannot bundle without that package installed:"
+    );
+    for (const failure of unguarded) {
+      const specifier = failure.text.split(MISSING)[1]?.replace(/"$/, "");
+      const where = failure.location
+        ? ` in ${relative(".", failure.location.file)}:${failure.location.line}`
+        : "";
+      console.error(`  ${specifier}: import("${specifier}")${where}`);
+    }
+    console.error(
+      "Put the `import()` inside a `try` and say which package to install in the `catch`."
+    );
+  } else {
+    console.error("Optional peers: the minimal Think Worker did not bundle.");
+    console.error(error instanceof Error ? error.message : String(error));
+  }
   process.exit(1);
 });
 
