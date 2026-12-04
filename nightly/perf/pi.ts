@@ -41,7 +41,10 @@ function textOf(content: unknown): string {
  * with its result; `long <n>` answers with about `n` tokens; anything else
  * is echoed.
  */
-function script(context: TranscriptContext): AssistantMessage {
+function script(
+  context: TranscriptContext,
+  called: (long: boolean) => void
+): AssistantMessage {
   const messages = context.messages.filter((m) => m.role !== "system");
   const last = messages.at(-1);
   if (last?.role === "toolResult") {
@@ -50,6 +53,7 @@ function script(context: TranscriptContext): AssistantMessage {
     ]);
   }
   const prompt = last?.role === "user" ? textOf(last.content) : "";
+  called(prompt.startsWith("long "));
   if (prompt === "tool") {
     return fauxAssistantMessage([fauxToolCall("multiply", { value: 4 })], {
       stopReason: "toolUse"
@@ -76,8 +80,10 @@ export class PerfPi extends DurableObject {
     tokenSize: { min: 3, max: 3 }
   });
   readonly registry = createRegistry();
-  /** Turns in flight, for the driver that resets the object mid-turn. */
-  #running = 0;
+  /** When this instance's model began a long reply, for the driver that resets the object mid-reply. */
+  #longReplySince: number | undefined;
+  /** Model calls this instance has made: a recovery makes at least one. */
+  #modelCalls = 0;
   readonly harness = new PiHarness({
     harness: ({ storage, context, onWake }) => {
       const multiply: ToolRegistration<typeof MultiplyParameters> = {
@@ -104,21 +110,25 @@ export class PerfPi extends DurableObject {
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
-    this.#faux.setResponses(Array.from({ length: 5000 }, () => script));
+    const respond = (context: TranscriptContext) =>
+      script(context, (long) => {
+        this.#modelCalls++;
+        if (long) this.#longReplySince ??= Date.now();
+      });
+    this.#faux.setResponses(Array.from({ length: 5000 }, () => respond));
   }
 
   host(): Host {
     return { meter: this.meter, ctx: this.ctx };
   }
 
+  /** One turn; a turn Pi did not finish is a failed row. */
   async #turn(text: string) {
-    this.#running++;
-    try {
-      const response = await this.harness.prompt(text);
-      return { status: response.status, chars: (response.text ?? "").length };
-    } finally {
-      this.#running--;
+    const response = await this.harness.prompt(text);
+    if (response.status !== "done") {
+      throw new Error(`the turn ended ${response.status}, not done`);
     }
+    return { status: response.status, chars: (response.text ?? "").length };
   }
 
   /**
@@ -145,7 +155,7 @@ export class PerfPi extends DurableObject {
           h,
           async () => {
             for (let i = 0; i < Number(arg ?? 10); i++) {
-              await this.harness.prompt("hello");
+              await this.#turn("hello");
             }
             return null;
           },
@@ -164,7 +174,14 @@ export class PerfPi extends DurableObject {
                 active: boolean;
                 at?: number;
               };
-              if (!wake.active && wake.at === undefined) return { wake };
+              if (!wake.active && wake.at === undefined) {
+                // Idle with no model call here means nothing was recovered
+                // (the reset landed before the turn was stored).
+                if (this.#modelCalls === 0) {
+                  throw new Error("idle, but no turn was recovered");
+                }
+                return { wake, modelCalls: this.#modelCalls };
+              }
               // A recovery that never settles is a failed row, not a
               // finished one.
               if (Date.now() > deadline) {
@@ -176,6 +193,10 @@ export class PerfPi extends DurableObject {
           opts
         );
       case "noop":
+        // The harness opens on first use: opened here, outside the counts
+        // when they are reset, so a turn after it is a turn alone (its
+        // start is the `startup` rows').
+        await this.harness.pi();
         return measure(h, async () => null, opts);
       default:
         throw new Error(`unknown scenario ${scenario}`);
@@ -187,7 +208,13 @@ export class PerfPi extends DurableObject {
     this.ctx.abort("perf: reset");
   }
   async perfStreaming() {
-    return { streaming: this.#running > 0 };
+    // Only once the model has been streaming the long reply for a while:
+    // a reset before the turn is stored leaves nothing to recover.
+    return {
+      streaming:
+        this.#longReplySince !== undefined &&
+        Date.now() - this.#longReplySince > 300
+    };
   }
   async perfSinceStart() {
     // The harness opens lazily: open it, so a start's cost is counted.

@@ -387,12 +387,14 @@ export async function runScenarios(
       await pi(room, "short");
       return pi(room, "short");
     });
+    // On a started object with nothing stored, as Think's rows of the same
+    // name are.
     add("turn-server-tool", "pi", async (room) => {
-      await pi(room, "short");
+      await pi(room, "noop");
       return pi(room, "tool");
     });
     add("turn-long-2000", "pi", async (room) => {
-      await pi(room, "short");
+      await pi(room, "noop");
       return pi(room, "long", 2000);
     });
     for (const turns of [10, 50, 500]) {
@@ -416,7 +418,7 @@ export async function runScenarios(
       return pi(room, "short", undefined, false);
     });
     add("recovery-abort", "pi", async (room) => {
-      await pi(room, "short");
+      await pi(room, "noop");
       // A long reply, cut by a reset while it streams. Its own call fails
       // with the reset.
       const turn = pi(room, "long", 20000).then(
