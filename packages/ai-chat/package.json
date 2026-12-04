@@ -22,6 +22,7 @@
     "nanoid": "^5.1.16"
   },
   "devDependencies": {
+    "@ai-sdk/react": "^4.0.0",
     "@playwright/test": "^1.61.1",
     "@types/react": "^19.2.17",
     "agents": "workspace:*",
