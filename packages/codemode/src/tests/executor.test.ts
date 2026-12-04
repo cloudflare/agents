@@ -344,6 +344,28 @@ describe("DynamicWorkerExecutor", () => {
     expect(result.result).toEqual({ key: "api-key-123" });
   });
 
+  it("should pass limits to loader.load()", async () => {
+    const seen: unknown[] = [];
+    const loader = {
+      load: (code: unknown) => {
+        seen.push(code);
+        return env.LOADER.load(code as never);
+      }
+    } as unknown as WorkerLoader;
+    const executor = new DynamicWorkerExecutor({
+      loader,
+      limits: { cpuMs: 5_000, subRequests: 10 }
+    });
+    const result = await executor.execute("async () => 1", [
+      codemodeProvider({})
+    ]);
+    expect(result.result).toBe(1);
+    expect((seen[0] as { limits?: unknown }).limits).toEqual({
+      cpuMs: 5_000,
+      subRequests: 10
+    });
+  });
+
   it("should make custom modules importable in sandbox code", async () => {
     const executor = new DynamicWorkerExecutor({
       loader: env.LOADER,
