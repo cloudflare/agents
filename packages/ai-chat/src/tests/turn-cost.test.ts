@@ -479,7 +479,9 @@ describe("AIChatAgent warm turn cost", () => {
       expect(list).toHaveLength(8);
       const edited = {
         ...list[0],
-        parts: [{ type: "text", text: "the first question, corrected" }]
+        parts: [
+          { type: "text" as const, text: "the first question, corrected" }
+        ]
       };
       await agent.saveMessages([
         edited,
