@@ -4484,6 +4484,46 @@ describe("chat functions over a minimal host", () => {
     }
   );
 
+  it("a clear of the chat says the end of a running recovery once, though its attempt returns after the clear", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    let requestId = "";
+    let asked = 0;
+    let fail!: (error: Error) => void;
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        requestId = await cutOffIntoBackoff(instance);
+        // The next attempt's model call hangs until the test ends it.
+        instance.host.respond = () => {
+          asked++;
+          return new Promise((_resolve, reject) => {
+            fail = reject;
+          });
+        };
+        backdateTaskWake(state.storage, requestId);
+        await state.storage.setAlarm(Date.now());
+      }
+    );
+    const alarm = runDurableObjectAlarm(stub);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await vi.waitFor(() => expect(asked).toBe(1));
+      await clearChat(instance.deps, instance.lane);
+      // The call ends now, as a model that honours the stop late does: the
+      // attempt returns and would say how its recovery ended.
+      fail(new Error("aborted after stall"));
+    });
+    await alarm.catch(() => undefined);
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      expect(
+        instance.events.filter(
+          (event) =>
+            event.type === "chat:recovery:skipped" &&
+            event.payload.requestId === requestId
+        )
+      ).toHaveLength(1);
+    });
+  });
+
   it("a stop of a turn a reset cut, before it is woken, ends it once: the tab and the host hear of it", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(
