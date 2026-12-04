@@ -1552,6 +1552,13 @@ function repairCutOffTools(
 }
 
 /**
+ * The chunks a reply's stream holds before anything ran: its start, the
+ * error that ended it, metadata. A stream of only these did not reach the
+ * model and ran no tool.
+ */
+const CONTROL_CHUNKS = new Set<string>(["start", "error", "message-metadata"]);
+
+/**
  * The reply with each approved call that has no result reported to the
  * model as interrupted: the tool may have run. A call the tab runs waits
  * for the tab's result. The same message when it holds none.
@@ -4002,6 +4009,37 @@ export function chatTurnDefinition(
       ): Promise<string | undefined> => {
         // From the reply as it was before this stream: the reader has
         // already put what this stream sent into `continuing`.
+        // A reply that failed before it held anything (the app's call
+        // refused the request before the model was asked: nothing ran, no
+        // tool, no model) leaves a call the user approved as it was: the
+        // tab's result for it can still arrive and continue the reply.
+        const nothingRan =
+          failed !== undefined &&
+          seen.every((chunk) => CONTROL_CHUNKS.has(chunk.type));
+        const approvedBefore = new Map<string, UIMessage["parts"][number]>();
+        if (nothingRan) {
+          for (const part of continuingBefore) {
+            const call = part as { toolCallId?: unknown; state?: unknown };
+            if (
+              typeof call.toolCallId === "string" &&
+              call.state === "approval-responded"
+            ) {
+              approvedBefore.set(call.toolCallId, structuredClone(part));
+            }
+          }
+        }
+        const asApproved = <M extends UIMessage | undefined>(message: M): M =>
+          message && approvedBefore.size > 0
+            ? ({
+                ...message,
+                parts: message.parts.map(
+                  (part) =>
+                    approvedBefore.get(
+                      (part as { toolCallId?: string }).toolCallId ?? ""
+                    ) ?? part
+                )
+              } as M)
+            : message;
         const base = partial && {
           ...partial,
           parts: structuredClone(continuingBefore).map(
@@ -4020,10 +4058,11 @@ export function chatTurnDefinition(
               // A text part the model had only opened holds nothing.
               .filter((part) => !(part.type === "text" && part.text === ""))
           });
-        const keep =
+        const keep = asApproved(
           settled && !replyIsRemovedAsEmpty(settled)
             ? repairCutOffTools(settled, host.hooks, run.clientTools ?? [])
-            : undefined;
+            : undefined
+        );
         // A failure with nothing to keep leaves its stream errored.
         if (!keep && failed !== undefined) {
           out.error(failed);
