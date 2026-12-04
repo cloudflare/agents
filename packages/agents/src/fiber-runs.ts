@@ -902,9 +902,9 @@ export async function importLegacyFibers(
 ): Promise<void> {
   const tables = legacyTables(storage);
   if (tables.size === 0) return;
-  // The tables are emptied, never dropped: the release still reads them
-  // after a rollback, and it makes them only once (its schema version
-  // says they exist). An empty table stays, and is skipped here.
+  // The tables are emptied, never dropped: no way of dropping them at a
+  // start has measured clean on a deployment (a later release drops
+  // them). An empty table stays, and is skipped here.
   if (
     [...tables].every(
       (table) =>
