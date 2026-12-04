@@ -164,11 +164,11 @@ export class PerfPi extends DurableObject {
                 active: boolean;
                 at?: number;
               };
-              if (
-                (!wake.active && wake.at === undefined) ||
-                Date.now() > deadline
-              ) {
-                return { wake };
+              if (!wake.active && wake.at === undefined) return { wake };
+              // A recovery that never settles is a failed row, not a
+              // finished one.
+              if (Date.now() > deadline) {
+                throw new Error("the cut turn did not settle in 60 s");
               }
               await new Promise((resolve) => setTimeout(resolve, 100));
             }
