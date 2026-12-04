@@ -153,17 +153,22 @@ type Waiter = {
   resolve: (f: Frame) => void;
 };
 
-/** What a plain request to a WebSocket URL answers, for a failed open. */
+/**
+ * What a plain request to a WebSocket URL answers, for a failed open. It is
+ * not an upgrade (`fetch` cannot ask for one), so a healthy Worker answers
+ * its own "not a WebSocket" status; an error of the platform or of the
+ * object's start shows as itself.
+ */
 async function refusal(url: string): Promise<string> {
   try {
     const response = await fetch(url.replace(/^ws/, "http"), {
-      headers: { Upgrade: "websocket" },
       signal: AbortSignal.timeout(10_000)
     });
     const body = (await response.text()).replace(/\s+/g, " ").slice(0, 300);
-    return `the same URL asked again answers ${response.status}${body ? `: ${body}` : ""}`;
+    return `a plain request to the same URL then answers ${response.status}${body ? `: ${body}` : ""}`;
   } catch (error) {
-    return `the same URL asked again fails too: ${error instanceof Error ? error.message : String(error)}`;
+    const cause = (error as { cause?: { message?: string } }).cause?.message;
+    return `a plain request to the same URL then fails too: ${error instanceof Error ? error.message : String(error)}${cause ? ` (${cause})` : ""}`;
   }
 }
 
