@@ -4,6 +4,7 @@ import {
   type ReleaseMigrationStep
 } from "./release-migration";
 import { migrateReleasedTaskRuns } from "./tasks/store";
+import { storedAsFacet } from "./dynamic-agents/facet-flag";
 import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   type AgentEmail
@@ -939,6 +940,8 @@ export class Agent<
    * one that reshapes Tasks' table first, then those that make runs.
    */
   private _ownReleaseMigrationSteps(): readonly ReleaseMigrationStep[] {
+    // PROBE p5a (not for merge): a sub-agent skips Tasks' step.
+    if (storedAsFacet(this.ctx.storage.kv)) return [migrateReleasedFibers];
     return [
       // First: every step that writes a run comes after it.
       migrateReleasedTaskRuns,
