@@ -890,6 +890,21 @@ describe("Think upgraded over the submissions a release kept", () => {
     expect(await (await agent()).inspectForTest("s-error")).not.toBeNull();
   }, 40_000);
 
+  it("with nothing to move, the step writes nothing in a sub-agent, and a root only drops the empty table", async () => {
+    const step = async (facet: boolean) =>
+      (
+        (await getAgentByName(
+          env.ThinkUpgradeSubmissionsAgent,
+          `no-rows-${crypto.randomUUID()}`
+        )) as unknown as {
+          emptyMigrationWritesForTest(facet: boolean): Promise<string[]>;
+        }
+      ).emptyMigrationWritesForTest(facet);
+    // No statement that writes: not an empty DELETE of jobs or rows.
+    expect(await step(true)).toEqual([]);
+    expect(await step(false)).toEqual(["DROP TABLE cf_think_submissions"]);
+  });
+
   it("removes the release's empty table at the first start of an object that never took a submission", async () => {
     const name = `empty-${crypto.randomUUID()}`;
     const agent = async () =>
