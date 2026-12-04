@@ -583,7 +583,10 @@ Outside Think, import it from `agents/skills/runner`. It is a separate entry
 point because it loads `just-bash` and `@cloudflare/codemode`.
 
 The runner runs JavaScript, Python, and Bash scripts under `scripts/`. Python
-runs as Python Dynamic Workers and Bash runs through `just-bash`. There is no
+runs as Python Dynamic Workers and Bash runs through `just-bash`. `just-bash`
+is an optional peer dependency that the runner loads when a Bash script runs:
+install it if your skills have Bash scripts. A Worker that extends Think
+bundles without it. There is no
 in-Worker bundler: a JavaScript script must be one self-contained module, so
 compile TypeScript or multi-file scripts (for example with esbuild) before
 storing the skill.
