@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { getAgentByName } from "agents";
 import type { UIMessage as ChatMessage } from "ai";
@@ -58,7 +58,16 @@ describe("AIChatAgent warm turn cost", () => {
   }
 
   /** Something other than a plain turn that touches the chat. */
-  type Event = "stop" | "clear" | "tool-answer";
+  type Event =
+    | "stop"
+    | "clear"
+    | "tool-answer"
+    | "stop-of-nothing"
+    | "regenerate"
+    | "error"
+    | "tool-answer-mid-turn"
+    | "persist"
+    | "restart";
 
   /**
    * The stored-message reads of one turn made after `before` turns and,
@@ -69,14 +78,48 @@ describe("AIChatAgent warm turn cost", () => {
     event?: Event
   ): Promise<Reads> {
     const room = crypto.randomUUID();
-    const { ws } = await connectChatWS(`/agents/slow-stream-agent/${room}`);
     const seen: OutgoingMessage[] = [];
-    ws.addEventListener("message", (event) => {
-      seen.push(JSON.parse(event.data as string) as OutgoingMessage);
-    });
-    const agent = await getAgentByName(env.SlowStreamAgent, room);
+    const connect = async () => {
+      const socket = (await connectChatWS(`/agents/slow-stream-agent/${room}`))
+        .ws;
+      socket.addEventListener("message", (event) => {
+        seen.push(JSON.parse(event.data as string) as OutgoingMessage);
+      });
+      return socket;
+    };
+    let ws = await connect();
+    let agent = await getAgentByName(env.SlowStreamAgent, room);
     const stored = async () =>
       (await agent.getPersistedMessages()) as ChatMessage[];
+    /** Send a request and wait for its end and for the agent to be idle. */
+    const request = async (
+      id: string,
+      messages: ChatMessage[],
+      body: Record<string, unknown> = {}
+    ): Promise<void> => {
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+          id,
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages,
+              format: "plaintext",
+              chunkCount: 1,
+              chunkDelayMs: 0,
+              ...body
+            })
+          }
+        })
+      );
+      await expect
+        .poll(() =>
+          seen.some((m) => isUseChatResponseMessage(m) && m.id === id && m.done)
+        )
+        .toBe(true);
+      await agent.waitForIdleForTest();
+    };
     for (let n = 1; n <= before; n++) {
       await turn(ws, seen, agent, n, await stored());
     }
@@ -135,6 +178,97 @@ describe("AIChatAgent warm turn cost", () => {
           agent.handledMessageCountForTest(MessageType.CF_AGENT_CHAT_CLEAR)
         )
         .toBeGreaterThan(clears);
+    } else if (event === "stop-of-nothing") {
+      // A stop that names no running request.
+      const stops = await agent.handledMessageCountForTest(
+        MessageType.CF_AGENT_CHAT_REQUEST_CANCEL
+      );
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+          id: "no-such-request"
+        })
+      );
+      await expect
+        .poll(() =>
+          agent.handledMessageCountForTest(
+            MessageType.CF_AGENT_CHAT_REQUEST_CANCEL
+          )
+        )
+        .toBeGreaterThan(stops);
+    } else if (event === "regenerate") {
+      const list = await stored();
+      await request("regenerate", list.slice(0, -1), {
+        trigger: "regenerate-message"
+      });
+    } else if (event === "error") {
+      // A turn whose model call throws.
+      const list = await stored();
+      await request(
+        "failed",
+        [
+          ...list,
+          {
+            id: "user-failed",
+            role: "user",
+            parts: [{ type: "text", text: "failed" }]
+          }
+        ],
+        { throwError: true }
+      );
+    } else if (event === "tool-answer-mid-turn") {
+      // A plain turn that ends cleanly, with a tab's tool answer handled
+      // while its reply streams.
+      await agent.holdStreamForTest("mid");
+      const list = await stored();
+      const ended = request("mid", [
+        ...list,
+        {
+          id: "user-mid",
+          role: "user",
+          parts: [{ type: "text", text: "mid" }]
+        }
+      ]);
+      await expect.poll(() => agent.isStreamHeldForTest("mid")).toBe(true);
+      const answers = await agent.handledMessageCountForTest(
+        MessageType.CF_AGENT_TOOL_RESULT
+      );
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_TOOL_RESULT,
+          toolCallId: "no-such-call",
+          toolName: "testTool",
+          output: { ok: true },
+          autoContinue: false
+        })
+      );
+      await expect
+        .poll(() =>
+          agent.handledMessageCountForTest(MessageType.CF_AGENT_TOOL_RESULT)
+        )
+        .toBeGreaterThan(answers);
+      await agent.releaseStreamForTest("mid");
+      await ended;
+    } else if (event === "restart") {
+      // The object is evicted: the next thing it does is start again and
+      // read its messages.
+      ws.close(1000);
+      await evictDurableObject(
+        env.SlowStreamAgent.get(env.SlowStreamAgent.idFromName(room))
+      );
+      agent = await getAgentByName(env.SlowStreamAgent, room);
+      ws = await connect();
+    } else if (event === "persist") {
+      // The app stores a message itself, outside a turn.
+      const list = await stored();
+      await agent.persistMessages([
+        ...list,
+        {
+          id: "user-by-app",
+          role: "user",
+          parts: [{ type: "text", text: "by the app" }]
+        }
+      ]);
     } else if (event === "tool-answer") {
       // A tab's answer for a call the chat does not hold.
       const answers = await agent.handledMessageCountForTest(
@@ -260,18 +394,44 @@ describe("AIChatAgent warm turn cost", () => {
   // The held messages stand in for the stored chat only from the end of a
   // plain turn that ended cleanly until the next thing that is not one:
   // then the stored chat is read again, which is always right.
-  for (const event of ["stop", "clear", "tool-answer"] as const) {
-    it(`the turn after a ${event} reads the stored chat again`, async () => {
+  for (const event of [
+    "stop",
+    "clear",
+    "tool-answer",
+    "stop-of-nothing",
+    "error",
+    "tool-answer-mid-turn",
+    "persist"
+  ] as const) {
+    it(`the turn after ${event} reads the stored chat again, and each message its tab sent back`, async () => {
       // After three plain turns the next reads nothing of the transcript…
-      expect((await readsOfTurnAfter(3)).getRecentHistory).toBe(0);
-      // …but not after this.
-      expect((await readsOfTurnAfter(3, event)).getRecentHistory).toBe(1);
+      const plain = await readsOfTurnAfter(3);
+      expect(plain.getRecentHistory).toBe(0);
+      // …but not after this: the transcript is read from storage, and so
+      // is every message the tab's list holds.
+      const after = await readsOfTurnAfter(3, event);
+      expect(after.getRecentHistory).toBe(1);
+      // What the tab sent back is checked with a bounded read: no more
+      // messages are read for a longer chat.
+      if (event !== "clear") {
+        expect(after.getMessage).toBeGreaterThan(plain.getMessage);
+        expect((await readsOfTurnAfter(9, event)).getMessage).toBe(
+          after.getMessage
+        );
+      }
     });
   }
 
-  it("the first turn of an object that just started reads the stored chat", async () => {
-    expect((await readsOfTurnAfter(0)).getRecentHistory).toBe(1);
-  });
+  // A turn that read the stored chat and ended cleanly, and a start that
+  // has just read it, leave the held messages trusted.
+  for (const event of ["regenerate", "restart"] as const) {
+    it(`the turn after ${event} reads no more than a plain turn does`, async () => {
+      const plain = await readsOfTurnAfter(3);
+      const after = await readsOfTurnAfter(3, event);
+      expect(after.getRecentHistory).toBe(0);
+      expect(after.getMessage).toBe(plain.getMessage);
+    });
+  }
 
   it("a turn after 12 turns reads no more stored messages than a turn after 2", async () => {
     const short = await readsOfTurnAfter(2);

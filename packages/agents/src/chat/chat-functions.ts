@@ -122,6 +122,12 @@ export type ChatArrival =
   | { readonly debounceMs: number };
 
 /**
+ * How many of the newest messages a tab sends back are read from storage
+ * and compared, when the host's own list does not vouch for them.
+ */
+const COMPARED_TAIL = 4;
+
+/**
  * Start a chat turn: store the messages it brings, then start its run on the
  * lane. Returns the run id, which is the turn's request id.
  */
@@ -202,12 +208,34 @@ export async function submitTurn(
       []
     ).map((message) => [message.id, message])
   );
+  const asHeld = sent.map((message) => {
+    const own = inMemory.get(message.id);
+    return own !== undefined && JSON.stringify(own) === JSON.stringify(message)
+      ? own
+      : undefined;
+  });
+  // The others are compared with what is stored. Only the newest few are
+  // read for that: a tab changes the end of its list (a new question, an
+  // edited one with what followed it taken off). An older message it sends
+  // back is only looked up by id, all of them in one statement, and taken
+  // as stored when it is there: a long list never costs a read a message.
+  const firstCompared = Math.max(0, sent.length - COMPARED_TAIL);
+  const older = sent
+    .slice(0, firstCompared)
+    .filter((_, i) => asHeld[i] === undefined)
+    .map((message) => message.id);
+  const stored =
+    older.length > 0
+      ? await session.internal_existingIds(older)
+      : new Set<string>();
   for (let i = 0; i < sent.length; i++) {
-    const own = inMemory.get(sent[i].id);
     held[i] =
-      own !== undefined && JSON.stringify(own) === JSON.stringify(sent[i])
-        ? own
-        : await session.getMessage(sent[i].id);
+      asHeld[i] ??
+      (i >= firstCompared
+        ? await session.getMessage(sent[i].id)
+        : stored.has(sent[i].id)
+          ? sent[i]
+          : null);
     if (held[i]) lastHeld = i;
   }
   const removed = new Set<string>();

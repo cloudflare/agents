@@ -224,13 +224,15 @@ export class TurnHost {
         // What an earlier call threw is not this call's.
         this.#thrownByApp = undefined;
         // Apps read the transcript the call is for from `this.agent.messages`.
-        // The agent's own list stays when the transcript IS that list (the
-        // same messages in the same order): it follows every stored write,
-        // and a copy taken when the turn started would undo one made since.
+        // When the turn read the stored chat, or repaired what it read, the
+        // agent's list becomes that transcript. When the transcript IS the
+        // agent's list (the very same messages: the turn took it as it was),
+        // the list stays: it follows every stored write, and a copy taken
+        // when the turn started would undo one made since.
         const now = this.agent.messages;
         if (
           now.length !== call.transcript.length ||
-          now.some((message, i) => message.id !== call.transcript[i].id)
+          now.some((message, i) => message !== call.transcript[i])
         ) {
           this.agent.messages = [...call.transcript] as UIMessage[];
         }

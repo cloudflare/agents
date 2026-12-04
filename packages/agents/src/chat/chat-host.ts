@@ -771,9 +771,10 @@ const heldTrust = new WeakMap<Streams, { trusted: boolean; epoch: number }>();
  * ids. So it is trusted only from the end of a turn that read the stored
  * chat (or a trusted list) and ended cleanly, with nothing else having
  * touched the chat meanwhile, until the next thing that is not such a turn:
- * a start, a reset's recovery, a stop, a clear, an error, a tool answer or
- * approval, a regenerate, a continuation, a reply stored with a call still
- * open. Untrusted, the stored chat is read, which is always right.
+ * a reset's recovery, a stop, a clear, an error, a tool answer or approval,
+ * a write from outside a turn, a reply stored with a call still open. A
+ * host that has just read the stored chat into its list (at its start) may
+ * trust it too. Untrusted, the stored chat is read, which is always right.
  */
 export function heldTrustIn(streams: Streams): {
   trusted: boolean;
@@ -2188,16 +2189,15 @@ export function chatTurnDefinition(
         step.checkpoint.set(STASH_CHECKPOINT, null);
       }
       // The held messages stand in for the stored chat again only after a
-      // plain turn that ended cleanly with nothing else touching the chat.
+      // turn that ended cleanly with nothing else touching the chat: it
+      // read the stored chat or a trusted list, and the list now holds
+      // that and what the turn itself stored.
       if (heldAtStart !== undefined) {
         const trust = heldTrustIn(deps.streams);
         trust.trusted =
           trust.epoch === heldAtStart.epoch &&
           result.status === "completed" &&
           step.attempt === 1 &&
-          (run.trigger === undefined || run.trigger === "submit-message") &&
-          run.mode !== "continue" &&
-          !changedAtEnd &&
           finalReply !== undefined &&
           !hasOpenToolCall(finalReply);
       }
