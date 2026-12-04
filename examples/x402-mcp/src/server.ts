@@ -76,6 +76,7 @@ export class PayAgent extends Agent<Env> {
   }
 
   private async requestPaymentConfirmation(
+    resource: string,
     requirements: PaymentRequirements[]
   ): Promise<boolean> {
     const confirmationId = crypto.randomUUID().slice(0, 4);
@@ -84,6 +85,7 @@ export class PayAgent extends Agent<Env> {
       JSON.stringify({
         type: "payment_required",
         confirmationId,
+        resource,
         requirements
       })
     );
@@ -100,7 +102,8 @@ export class PayAgent extends Agent<Env> {
     }
 
     const res = await this.x402Client.callTool(
-      this.requestPaymentConfirmation.bind(this),
+      (requirements) =>
+        this.requestPaymentConfirmation(`x402://${toolName}`, requirements),
       { name: toolName, arguments: args }
     );
 
