@@ -702,7 +702,7 @@ function StepIcon({
         return (
           <motion.div
             key={i}
-            className="absolute w-10 h-10 ring ring-orange-400 ring-offset-2 rounded-full bg-orange-400 flex items-center justify-center text-white"
+            className="absolute w-10 h-10 ring ring-orange-400 ring-offset-2 ring-offset-white rounded-full bg-orange-400 flex items-center justify-center text-white"
             animate={{ x: isActive ? -1 * i * 36 - 48 : 0 }}
             transition={{
               type: "spring",
@@ -723,7 +723,7 @@ function StepIcon({
         return (
           <motion.div
             key={i}
-            className="absolute w-10 h-10 ring ring-orange-400 ring-offset-2 rounded-full bg-orange-400 flex items-center justify-center text-white"
+            className="absolute w-10 h-10 ring ring-orange-400 ring-offset-2 ring-offset-white rounded-full bg-orange-400 flex items-center justify-center text-white"
             animate={{ x: isActive ? i * 36 + 48 : 0 }}
             transition={{
               type: "spring",
