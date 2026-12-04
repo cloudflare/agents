@@ -1198,6 +1198,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         parts = callReply([
           { name: "multiply", input: { value: 5 }, id: "constructor" }
         ]);
+      } else if (text === "wrong input") {
+        // A call whose input does not fit the tool's schema.
+        parts = callReply([
+          { name: "multiply", input: { value: "five" }, id: "wrong-1" }
+        ]);
       } else if (text === "compose approve twice") {
         parts = callReply([
           { name: "compose", input: { approve: true }, id: "compose-1" },

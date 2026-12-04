@@ -3464,8 +3464,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
       let built =
         live.built ??
-        (await this.#prepared(session, operationId, placed.continues, () =>
-          this.#build(session)
+        (await this.#prepared(
+          session,
+          operationId,
+          placed.continues,
+          () => this.#build(session),
+          // A tab's answer through the chat dispatch places a continuing
+          // turn: its setup is named as the turn a tool's answer starts.
+          stored.toolAnswer === true || placed.trigger === "tool-answer"
         ));
       // Tools a caller lent this turn, with the function that runs them:
       // client tools, so they go last, as in Think: one with the name of a
@@ -4722,7 +4728,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               }
               yield chunk;
               // Each call the model made, for the turn's span.
-              if (chunk.type === "tool-input-available") {
+              // One whose input did not parse is a call too.
+              if (
+                chunk.type === "tool-input-available" ||
+                chunk.type === "tool-input-error"
+              ) {
                 live.toolCalls = (live.toolCalls ?? 0) + 1;
               }
               // As on Think, whose stream asks for an approval right after

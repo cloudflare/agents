@@ -1501,7 +1501,8 @@ export class Think<
                 ? "ws-chat"
                 : call.origin === "submission"
                   ? "submission"
-                  : call.origin === "tool-answer"
+                  : call.origin === "tool-answer" ||
+                      call.operationId.startsWith(DECISION_CONTINUE_PREFIX)
                     ? "auto-continuation"
                     : "programmatic"),
             // A tool's answer continues its turn on that turn's channel.
@@ -1510,7 +1511,8 @@ export class Think<
               ? { channel: this.#turnChannel.channelId }
               : this.#webRequests.has(call.operationId)
                 ? { channel: "web" }
-                : call.origin === "tool-answer" &&
+                : (call.origin === "tool-answer" ||
+                    call.operationId.startsWith(DECISION_CONTINUE_PREFIX)) &&
                   this.#lastTurnChannel !== undefined && {
                     channel: this.#lastTurnChannel
                   }),
