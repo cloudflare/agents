@@ -61,4 +61,31 @@ describe("Agent upgraded over a release's storage", () => {
       "alarm: set in the upgraded object, none born here"
     ]);
   }, 40_000);
+
+  // Large: the release's jobs table is the one this version uses. Its
+  // rows are not rewritten, however many there are.
+  it("keeps 10,000 jobs the release held, in a jobs table of this version's shape", async () => {
+    const upgraded = `shape-jobs-${crypto.randomUUID()}`;
+    const agent = (name: string) => getAgentByName(env.TestChildAgent, name);
+    await (await agent(upgraded)).seedManyReleasedJobsForTest(10_000);
+    await (await agent(upgraded)).endIsolateForTest().catch(() => {});
+    const { shape: migrated } = await settledShape(
+      async () => (await agent(upgraded)).storageShapeForTest(),
+      { busy: async () => (await agent(upgraded)).workIsWaitingForTest() }
+    );
+    const bornHere = await (
+      await agent(`shape-jobs-born-here-${crypto.randomUUID()}`)
+    ).storageShapeForTest();
+    expect(migrated.tables.cf_agents_jobs?.columns).toEqual(
+      bornHere.tables.cf_agents_jobs?.columns
+    );
+    expect(await (await agent(upgraded)).releasedJobsForTest()).toEqual({
+      count: 10_000,
+      neverAttempted: 10_000,
+      first: {
+        fn: "parentMethod",
+        payload: JSON.stringify({ payload: { at: 0 }, type: "scheduled" })
+      }
+    });
+  }, 60_000);
 });

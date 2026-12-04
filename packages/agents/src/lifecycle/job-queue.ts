@@ -258,6 +258,9 @@ export class JobQueue {
 
   #ensureTable(): void {
     if (this.#tableEnsured) return;
+    // The last two columns come after `created_at`: where they are in a
+    // table an earlier version made and this one added them to, so both
+    // are one shape.
     this.#storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS cf_agents_jobs (
         id TEXT PRIMARY KEY NOT NULL,

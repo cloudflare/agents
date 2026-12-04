@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
  * Upgrade test for a released row (H11): the last request's client tools
  * and body, which think@0.24.0 kept in `think_config` (`lastClientTools`,
  * `lastBody`). After a real restart a turn the server starts still runs
- * with them. The keys stay, for that release after a rollback. Public
+ * with them, and the two keys are gone: moved once, not kept. Public
  * behaviour only.
  */
 describe("Think upgraded over the request context a release kept", () => {
@@ -76,7 +76,9 @@ describe("Think upgraded over the request context a release kept", () => {
       ws.accept();
       ws.send(JSON.stringify({ type: "cf_agent_chat_clear" }));
       await vi.waitFor(async () =>
-        expect((await (await agent()).getMessages()).length).toBe(0)
+        expect(
+          ((await (await agent()).getMessages()) as unknown as unknown[]).length
+        ).toBe(0)
       );
       ws.close();
     };
