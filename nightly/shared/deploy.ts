@@ -94,7 +94,7 @@ export async function deploy(opts: {
       { cause: error }
     );
   }
-  // The version this deploy made, said once its build answers ten times in
+  // The version this deploy made, said once its build answers twenty times in
   // a row: what follows is measured on it unless another deploy comes in.
   // Written to stdout itself: vitest does not print a passing file's
   // `console.log`, and the upgrade suite deploys inside one.
@@ -139,39 +139,55 @@ export function remove(name: string, cwd: string) {
 
 /**
  * A new workers.dev name, or a new version, answers on some requests before
- * others: wait for ten answers in a row from `build`.
+ * others: some of the platform's machines know it before the rest, and for
+ * a while the others answer 404 for the whole host. A connection that is
+ * kept open keeps asking the same machine, so every request here opens its
+ * own (`connection: close`): wait for twenty answers in a row from `build`.
  */
 async function waitLive(url: string, key: string, build: string) {
+  const WANTED = 20;
   let inARow = 0;
-  for (let i = 0; i < 180 && inARow < 10; i++) {
+  for (let i = 0; i < 360 && inARow < WANTED; i++) {
     try {
-      const res = await fetch(`${url}/ready?key=${key}`);
+      const res = await fetch(`${url}/ready?key=${key}`, {
+        headers: { connection: "close" }
+      });
       inARow = (await res.text()) === `ready:${build}` ? inARow + 1 : 0;
     } catch {
       inARow = 0;
     }
-    await new Promise((r) => setTimeout(r, 1000));
+    await new Promise((r) => setTimeout(r, 500));
   }
-  if (inARow < 10) throw new Error(`${url} did not serve ${build}`);
+  if (inARow < WANTED) throw new Error(`${url} did not serve ${build}`);
 }
 
 /**
- * Wait until a WebSocket opens at `socket` twice in a row, as the suite's
+ * Wait until a WebSocket opens at `socket` five times in a row, as the suite's
  * first tab will open one. A failed open says what a plain request to the
  * same URL answers, so a Worker that never accepts one names its reason.
  */
 async function waitSocket(url: string, socket: string, key: string) {
   const target = `${url.replace(/^http/, "ws")}${socket}${socket.includes("?") ? "&" : "?"}key=${encodeURIComponent(key)}`;
+  const SOCKETS = 5;
   let inARow = 0;
   let last = "";
-  for (let i = 0; i < 60 && inARow < 2; i++) {
+  for (let i = 0; i < 120 && inARow < SOCKETS; i++) {
     const opened = await new Promise<boolean>((resolve) => {
       const ws = new WebSocket(target);
+      // An open that neither succeeds nor fails counts as a failed one.
+      const giveUp = setTimeout(() => {
+        ws.close();
+        resolve(false);
+      }, 10_000);
       ws.addEventListener("open", () => {
+        clearTimeout(giveUp);
         ws.close();
         resolve(true);
       });
-      ws.addEventListener("error", () => resolve(false));
+      ws.addEventListener("error", () => {
+        clearTimeout(giveUp);
+        resolve(false);
+      });
     });
     if (opened) {
       inARow++;
@@ -189,7 +205,7 @@ async function waitSocket(url: string, socket: string, key: string) {
     );
     await new Promise((r) => setTimeout(r, 1000));
   }
-  if (inARow < 2) {
+  if (inARow < SOCKETS) {
     throw new Error(`${url} did not accept a socket at ${socket}; ${last}`);
   }
 }
