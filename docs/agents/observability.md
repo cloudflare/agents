@@ -310,6 +310,31 @@ to `true` in the Wrangler configuration, beside `traces`:
 Wrangler may warn about the key (`Unexpected fields found in observability
 field: "agents"`) and still deploys it.
 
+### What an `AIChatAgent` trace shows
+
+Each call of `onChatMessage` is an `invoke_agent` span named for your class.
+It opens before the call and ends when the reply's stream ends. It carries
+`gen_ai.agent.name`, `gen_ai.agent.id` and `gen_ai.conversation.id` (the
+instance name) and the turn's `cloudflare.agents.turn.*` attributes. A stop
+ends it at the stop, marked `cloudflare.agents.canceled`. A turn recovered
+after a reset has one span for each attempt.
+
+When `onChatMessage` calls a wrapped `streamText` or `generateText`
+(`wrapAISDK`), that call's `chat` and `execute_tool` spans are children of
+this span, and its model, usage and finish reason are written on it. The
+wrapped call opens no `invoke_agent` span of its own.
+
+The turn's other work is grouped under spans that are not GenAI operations.
+Each carries `cloudflare.agents.component` set to `ai_chat`.
+
+- `chat_interaction` covers accepting a request from a client. When the
+  request joins waiting messages into one, `merge_queued_messages` is under it.
+- `chat_turn` covers one attempt of the turn. Under it, in order:
+  `persist_incoming_messages`, `prepare_chat_context` (the wait for MCP
+  connections), `repair_interrupted_tools` (only when a tool call left
+  unfinished is settled), the `invoke_agent` span, and `persist_chat_result`
+  (storing the finished reply).
+
 ### What a Think trace shows
 
 Beside the `invoke_agent`, `chat` and `execute_tool` spans, Think groups its
