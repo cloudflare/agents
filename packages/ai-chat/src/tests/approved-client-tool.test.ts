@@ -13,7 +13,99 @@ import { connectChatWS, isUseChatResponseMessage } from "./test-utils";
  * reply, once.
  */
 describe("an approved client tool whose continuation the AI SDK refuses", () => {
-  it("stays approved, and the tab's result continues the reply once", async () => {
+  it("stays approved, and the tab's result continues the reply once", () =>
+    approveThenAnswer(false));
+
+  // A tool the tab declared: the reply is not continued at the approval at
+  // all, so the SDK refuses nothing and the tab is sent no error. (This
+  // already held before the change above: it is pinned, not fixed, here.)
+  it("waits for the result of a tool the tab declared, with no error", () =>
+    approveThenAnswer(true));
+
+  // The other side of the rule: a continuation in which the approved tool
+  // RAN (the server's `execute`) and that then failed is not one in which
+  // nothing ran. The call keeps its result: put back to approved, the next
+  // continuation would run the tool a second time.
+  it("keeps the result of an approved server tool whose continuation then fails", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+    const agent = await getAgentByName(env.SlowStreamAgent, room);
+    const call = async () =>
+      ((await agent.getPersistedMessages()) as ChatMessage[])
+        .flatMap((message) => message.parts)
+        .find(
+          (part) =>
+            (part as { toolCallId?: string }).toolCallId === "call-location"
+        ) as { state?: string; output?: unknown } | undefined;
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+        id: "ask",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "user-1",
+                role: "user",
+                parts: [{ type: "text", text: "Where am I?" }]
+              }
+            ],
+            realApprovalTool: true,
+            serverRuns: true
+          })
+        }
+      })
+    );
+    await expect
+      .poll(async () => (await call())?.state)
+      .toBe("approval-requested");
+    await agent.waitForIdleForTest();
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_TOOL_APPROVAL,
+        toolCallId: "call-location",
+        approved: true,
+        autoContinue: true
+      })
+    );
+    // The tool ran, then the model failed.
+    await expect.poll(() => agent.realModelCallsForTest()).toBe(2);
+    await agent.waitForIdleForTest();
+    expect(await agent.realToolRunsForTest()).toBe(1);
+    // A further turn over the same chat does not run the tool again.
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+        id: "ask-again",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              ...((await agent.getPersistedMessages()) as ChatMessage[]),
+              {
+                id: "user-2",
+                role: "user",
+                parts: [{ type: "text", text: "And now?" }]
+              }
+            ],
+            realApprovalTool: true,
+            serverRuns: true
+          })
+        }
+      })
+    );
+    await expect.poll(() => agent.realModelCallsForTest()).toBe(3);
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+    expect(await agent.realToolRunsForTest()).toBe(1);
+    expect(await call()).toMatchObject({
+      state: "output-available",
+      output: { city: "Lisbon" }
+    });
+  });
+
+  async function approveThenAnswer(declared: boolean) {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/slow-stream-agent/${room}`);
     const seen: OutgoingMessage[] = [];
@@ -47,7 +139,8 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
                 parts: [{ type: "text", text: "Where am I?" }]
               }
             ],
-            realApprovalTool: true
+            realApprovalTool: true,
+            clientTools: declared ? [{ name: "getUserLocation" }] : undefined
           })
         }
       })
@@ -69,8 +162,20 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
         autoContinue: true
       })
     );
-    await expect.poll(() => ends()).toBeGreaterThan(before);
-    await agent.waitForIdleForTest();
+    if (declared) {
+      await expect
+        .poll(async () => (await call())?.state)
+        .toBe("approval-responded");
+      await agent.waitForIdleForTest();
+      // Nothing was continued: no request ended, none failed.
+      expect(ends()).toBe(before);
+      expect(
+        seen.filter((m) => isUseChatResponseMessage(m) && m.error).length
+      ).toBe(0);
+    } else {
+      await expect.poll(() => ends()).toBeGreaterThan(before);
+      await agent.waitForIdleForTest();
+    }
     // The SDK refused the continuation before the model was asked, and the
     // approved call is still approved: not settled as failed.
     expect(await agent.realModelCallsForTest()).toBe(1);
@@ -93,5 +198,5 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
     ws.close(1000);
     expect((await call())?.state).toBe("output-available");
     expect(await agent.realModelCallsForTest()).toBe(2);
-  });
+  }
 });

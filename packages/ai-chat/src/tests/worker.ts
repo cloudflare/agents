@@ -21,6 +21,7 @@ import type {
   ToolSet
 } from "ai";
 import {
+  createUIMessageStreamResponse,
   APICallError,
   convertToModelMessages,
   jsonSchema,
@@ -157,7 +158,7 @@ const wrappedTestSDK = wrapAISDK({
  * A language model for the real `streamText`: it calls `getUserLocation`
  * while the prompt holds no tool result, and answers in text once it does.
  */
-function approvalTestModel(called: () => void) {
+function approvalTestModel(called: () => void, failsOnResult = false) {
   const usage = {
     inputTokens: { total: 1 },
     outputTokens: { total: 1 }
@@ -170,6 +171,9 @@ function approvalTestModel(called: () => void) {
     async doStream(options: { prompt: { role: string }[] }) {
       called();
       const answered = options.prompt.some((entry) => entry.role === "tool");
+      if (answered && failsOnResult) {
+        throw new Error("the provider failed after the tool ran");
+      }
       const parts: unknown[] = answered
         ? [
             { type: "text-start", id: "t1" },
@@ -2534,7 +2538,17 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     return this._frameOfRequest;
   }
 
+  private _rv2Runs = 0;
+  /** How many times the approved server tool started (`rv2Server`). */
+  rv2Runs(): number {
+    return this._rv2Runs;
+  }
   private _realModelCalls: number | undefined;
+  private _realToolRuns: number | undefined;
+  /** How many times the approved tool's `execute` ran (`serverRuns`). */
+  realToolRunsForTest(): number {
+    return this._realToolRuns ?? 0;
+  }
   /** How many times the stand-in model was asked (`realApprovalTool`). */
   realModelCallsForTest(): number {
     return this._realModelCalls ?? 0;
@@ -2572,26 +2586,81 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     // the chat's messages, with a tool the TAB runs (no `execute`) that
     // needs the user's approval. The model is a stand-in: it calls the
     // tool until the prompt holds the tool's result, then answers.
-    if (
-      (options?.body as { realApprovalTool?: boolean } | undefined)
-        ?.realApprovalTool
-    ) {
+    const approvalBody = options?.body as
+      | { realApprovalTool?: boolean; serverRuns?: boolean }
+      | undefined;
+    if (approvalBody?.realApprovalTool) {
+      // `serverRuns`: the tool has an `execute` (the SERVER runs it once
+      // approved), and the model fails when asked with its result.
+      const serverRuns = approvalBody.serverRuns === true;
       this._realModelCalls = this._realModelCalls ?? 0;
       const called = () => {
         this._realModelCalls = (this._realModelCalls ?? 0) + 1;
       };
       const result = streamText({
+        model: approvalTestModel(called, serverRuns) as never,
+        messages: await convertToModelMessages(this.messages),
+        tools: {
+          getUserLocation: serverRuns
+            ? tool({
+                description: "Where the user is, looked up on the server",
+                inputSchema: jsonSchema({ type: "object", properties: {} }),
+                needsApproval: true,
+                execute: async () => {
+                  this._realToolRuns = (this._realToolRuns ?? 0) + 1;
+                  return { city: "Lisbon" };
+                }
+              })
+            : tool({
+                description: "Where the user is, from the browser",
+                inputSchema: jsonSchema({ type: "object", properties: {} }),
+                needsApproval: true
+              })
+        }
+      });
+      return result.toUIMessageStreamResponse();
+    }
+    // An approved tool the SERVER runs, whose reply fails while the tool's
+    // first run is still going: the stream holds no result for it.
+    if ((options?.body as { rv2Server?: boolean } | undefined)?.rv2Server) {
+      this._realModelCalls = this._realModelCalls ?? 0;
+      const called = () => {
+        this._realModelCalls = (this._realModelCalls ?? 0) + 1;
+      };
+      let fail: (e: Error) => void = () => {};
+      const failed = new Promise<never>((_, reject) => {
+        fail = reject;
+      });
+      failed.catch(() => {});
+      const result = streamText({
         model: approvalTestModel(called) as never,
         messages: await convertToModelMessages(this.messages),
         tools: {
           getUserLocation: tool({
-            description: "Where the user is, from the browser",
+            description: "server tool",
             inputSchema: jsonSchema({ type: "object", properties: {} }),
-            needsApproval: true
+            needsApproval: true,
+            execute: async () => {
+              this._rv2Runs++;
+              if (this._rv2Runs === 1) {
+                fail(new Error("boom while the tool runs"));
+                // The reply has failed: this run never ends.
+                await new Promise(() => {});
+              }
+              return { city: "Lisbon" };
+            }
           })
         }
       });
-      return result.toUIMessageStreamResponse();
+      const reader = result.toUIMessageStream().getReader();
+      const stream = new ReadableStream({
+        async pull(controller) {
+          const next = await Promise.race([reader.read(), failed]);
+          if (next.done) controller.close();
+          else controller.enqueue(next.value);
+        }
+      });
+      return createUIMessageStreamResponse({ stream });
     }
     const streamGate = this._takeStreamGate(options?.requestId);
     // The app makes a model call through the wrapped AI SDK, as an app

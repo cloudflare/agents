@@ -2202,11 +2202,20 @@ export function useAgentChat<
       return;
     }
 
-    // Find tool calls in input-available state that haven't been processed
+    // Find tool calls in input-available state that haven't been processed.
+    // A call the user approved is the page's to run too, when its tool is
+    // one the page declared in `tools`: the server has no `execute` for it,
+    // and waits for the page's result. An approved tool the page did not
+    // declare is the server's, which runs it in the continuation.
+    const declaredTools = toolsRef.current;
     const pendingToolCalls = lastMsg.parts.filter(
       (part) =>
         isToolUIPart(part) &&
-        part.state === "input-available" &&
+        (part.state === "input-available" ||
+          (part.state === "approval-responded" &&
+            part.approval.approved === true &&
+            declaredTools !== undefined &&
+            Object.hasOwn(declaredTools, getToolName(part)))) &&
         !processedToolCalls.current.has(part.toolCallId)
     );
 
@@ -3500,7 +3509,17 @@ export function useAgentChat<
     }
     for (const part of lastAssistantMessage.parts) {
       if (!isToolUIPart(part)) continue;
-      if (part.state !== "input-available") continue;
+      // An approved call of a tool the page declared is the page's to run.
+      if (
+        part.state !== "input-available" &&
+        !(
+          part.state === "approval-responded" &&
+          part.approval.approved === true &&
+          tools !== undefined &&
+          Object.hasOwn(tools, getToolName(part))
+        )
+      )
+        continue;
       const toolName = getToolName(part);
       if (toolsRequiringConfirmation.includes(toolName)) continue;
       if (pendingOnToolCallIds.has(part.toolCallId)) return true;
