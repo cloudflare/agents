@@ -71,5 +71,8 @@ export function removeReleaseTable(
     storage.sql.exec(`DROP TABLE ${table}`);
     return;
   }
-  storage.sql.exec(`DELETE FROM ${table}`);
+  // A sub-agent writes only when there is a row to delete: its start
+  // after an upgrade writes nothing it does not have to.
+  const held = storage.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray();
+  if (held.length > 0) storage.sql.exec(`DELETE FROM ${table}`);
 }
