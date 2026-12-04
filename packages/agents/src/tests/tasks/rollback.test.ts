@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { TaskHarnessObject } from "../capabilities/tasks";
-import { migrateReleasedTaskRuns } from "../../tasks/store";
+import { importTaskRun, migrateReleasedTaskRuns } from "../../tasks/store";
 import { FACET_FLAG_KEY } from "../../dynamic-agents/facet-flag";
 
 /**
@@ -561,25 +561,32 @@ describe("Tasks upgraded from agents 0.34.0", () => {
         old.ensureTables();
         state.storage.kv.put("cf_agents:tasks_schema_version", 1);
         old.insert("kept", Date.now());
-        // Something the copy cannot get past: this version's table is
-        // there already in a shape the rows do not fit.
-        sql.exec("CREATE TABLE cf_agents_tasks (run_id TEXT PRIMARY KEY)");
+        // Something the COPY cannot get past: this version's table holds
+        // a run under the same id already (the tables are made and the
+        // insert of the release's row is what fails).
+        importTaskRun(sql, {
+          runId: "kept",
+          definition: "remembering",
+          status: "completed",
+          attempt: 1,
+          createdAt: 1
+        });
         let thrown: unknown;
         try {
           await instance.lifecycle.start();
         } catch (error) {
           thrown = error;
         }
-        // The start failed and says which table.
-        expect((thrown as { query?: string })?.query).toContain(
-          "cf_agents_tasks"
+        // The start failed at the copy, and says so.
+        expect((thrown as { query?: string })?.query).toMatch(
+          /INSERT INTO cf_agents_tasks[\s\S]*FROM cf_agents_task_runs/
         );
         // Nothing of the release's was removed or changed.
         expect(columns(state, "cf_agents_task_runs")).toContain("state");
         expect(old.get("kept")).toBeDefined();
         expect(state.storage.kv.get("cf_agents:tasks_schema_version")).toBe(1);
         // The cause removed: the rows are carried at the next run, once.
-        sql.exec("DROP TABLE cf_agents_tasks");
+        sql.exec("DELETE FROM cf_agents_tasks WHERE run_id = 'kept'");
         const step = () =>
           migrateReleasedTaskRuns({ sql, kv: state.storage.kv });
         state.storage.transactionSync(step);

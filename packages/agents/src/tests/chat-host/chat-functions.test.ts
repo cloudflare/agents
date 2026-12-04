@@ -939,7 +939,7 @@ describe("chat functions over a minimal host", () => {
         const sql = state.storage.sql;
         for (const { name } of sql
           .exec<{ name: string }>(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%task_runs%'"
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'cf_agents_tasks%'"
           )
           .toArray()) {
           sql.exec(
