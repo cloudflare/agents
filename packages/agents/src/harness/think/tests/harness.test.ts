@@ -3792,8 +3792,12 @@ describe("ThinkHarness: tracing", () => {
         approved
       });
       await stub.wait(receipt.operationId);
+      // The agent spans (a grouping span such as `prepare_agent` names no
+      // operation), without the model calls.
       const spans = (JSON.parse(await stub.spans()) as TracedSpan[])
-        .filter((span) => span.operation !== "chat")
+        .filter(
+          (span) => span.operation !== undefined && span.operation !== "chat"
+        )
         .map((span) => [
           span.name,
           span.parent,
@@ -3970,6 +3974,38 @@ describe("ThinkHarness: tracing", () => {
     // A stop is not an error: the span says it was cancelled.
     expect(turn.attributes["cloudflare.agents.canceled"]).toBe(true);
     expect(turn.attributes["error.type"]).toBeUndefined();
+  });
+
+  it("opens a prepare_agent span with the turn's attributes before the turn's own span", async () => {
+    const stub = fresh();
+    await stub.prompt("compose");
+    const spans = JSON.parse(await stub.spans()) as TracedSpan[];
+    const at = spans.findIndex((span) => span.name === "prepare_agent");
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(spans[at].attributes).toMatchObject({
+      "cloudflare.agents.component": "think"
+    });
+    expect(
+      spans[at].attributes["cloudflare.agents.turn.request_id"]
+    ).toBeTypeOf("string");
+    // A grouping span: the platform's agent rule must not match it.
+    expect(spans[at].operation).toBeUndefined();
+    // The setup comes first; the model call's span follows it.
+    expect(at).toBeLessThan(
+      spans.findIndex((span) => span.operation === "invoke_agent")
+    );
+  });
+
+  it("ends the turn's span at the stop itself, not when the attempt has cleaned up", async () => {
+    const stub = fresh();
+    const receipt = await stub.submit("slow");
+    await stub.streamed();
+    // After a stop the attempt stores the reply it kept and reads it
+    // back. The span had ended before the first of those statements.
+    const seen = await stub.spanCancelledAtCleanup(receipt.operationId);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen).not.toContain(false);
+    await stub.wait(receipt.operationId);
   });
 
   it("stores the payloads on the spans when asked to", async () => {

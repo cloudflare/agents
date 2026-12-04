@@ -2162,44 +2162,56 @@ export class Think<
       takeUp: (data) => this.#takeUpReleasedRecovery(data)
     });
     const onStart = this.onStart.bind(this);
-    this.onStart = async (props?: Props) => {
+    // The start's steps as spans, under the names think 0.24 gave them: a
+    // reader of a trace sees each step's storage work as one block.
+    const startSpan = <T>(name: string, run: () => T): T =>
+      this._withAgentSpan(
+        name,
+        "startup",
+        { "cloudflare.agents.component": "think" },
+        run
+      );
+    const startThink = async (props: Props | undefined) => {
       if (!this.workspace) {
         this.workspace = new Workspace({ storage: this.ctx.storage });
       }
-      const handle = await this.#rootHandle();
-      this.session = await this.configureSession(
-        new ThinkSession(handle, () => this.context)
-      );
-      const sessionId = this.session.sessionId;
-      this.#context = new Context(handle, {
-        blocks: [
-          ...(await this.configureContext()),
-          ...this.session.internal_takePendingContext()
-        ],
-        sql: this,
-        // As in 0.24: the prompt a release froze (a custom store, or the
-        // `_system_prompt` row) is read, never written, so the turns sent
-        // before the upgrade are sent it.
-        promptStore:
-          this.session.internal_promptStore() ??
-          new AgentContextProvider(
-            this,
-            sessionId ? `_system_prompt_${sessionId}` : "_system_prompt"
-          )
+      const context = await startSpan("initialize_think_session", async () => {
+        const handle = await this.#rootHandle();
+        this.session = await this.configureSession(
+          new ThinkSession(handle, () => this.context)
+        );
+        const sessionId = this.session.sessionId;
+        this.#context = new Context(handle, {
+          blocks: [
+            ...(await this.configureContext()),
+            ...this.session.internal_takePendingContext()
+          ],
+          sql: this,
+          // As in 0.24: the prompt a release froze (a custom store, or the
+          // `_system_prompt` row) is read, never written, so the turns sent
+          // before the upgrade are sent it.
+          promptStore:
+            this.session.internal_promptStore() ??
+            new AgentContextProvider(
+              this,
+              sessionId ? `_system_prompt_${sessionId}` : "_system_prompt"
+            )
+        });
+        await this.#context.load();
+        // TEMPORARY: remove in the next minor. The recovered replies
+        // think@0.24.0 kept, delivered as deliveries: on the root, and in any
+        // sub-agent, where 0.24 kept them by default.
+        await this.#bestEffortStartStep(
+          "durable-work-recovery",
+          () => this.#importReleasedReplies(),
+          "Messenger replies an earlier version kept were not carried " +
+            "forward on this wake; the next successful wake will carry them."
+        );
+        // As in 0.24: the catalog is a block of the app's context from
+        // the start, so `this.context` shows it before any turn has run.
+        await this.#skills.initialize(() => this.getSkills(), this.#context);
+        return this.#context;
       });
-      await this.#context.load();
-      // TEMPORARY: remove in the next minor. The recovered replies
-      // think@0.24.0 kept, delivered as deliveries: on the root, and in any
-      // sub-agent, where 0.24 kept them by default.
-      await this.#bestEffortStartStep(
-        "durable-work-recovery",
-        () => this.#importReleasedReplies(),
-        "Messenger replies an earlier version kept were not carried " +
-          "forward on this wake; the next successful wake will carry them."
-      );
-      // As in 0.24: the catalog is a block of the app's context from
-      // the start, so `this.context` shows it before any turn has run.
-      await this.#skills.initialize(() => this.getSkills(), this.#context);
       this.harness.observe((session, event) => {
         if (session !== this.harness.session().id) return;
         if (event.type === "reset") {
@@ -2311,11 +2323,13 @@ export class Think<
       this.#onStartDegradations = [];
       // As in 0.24: a transcript that cannot be read must not stop the
       // agent from starting; it starts with an empty view.
-      const hydrated = await this.#bestEffortStartStep(
-        "transcript-hydration",
-        () => this.#sync(),
-        "The agent is starting with an empty in-memory message view; " +
-          "persisted history is untouched."
+      const hydrated = await startSpan("hydrate_think_session", () =>
+        this.#bestEffortStartStep(
+          "transcript-hydration",
+          () => this.#sync(),
+          "The agent is starting with an empty in-memory message view; " +
+            "persisted history is untouched."
+        )
       );
       if (!hydrated) this.#transcript.replace([]);
       // As in 0.24: the app's extensions load once the transcript is read
@@ -2335,7 +2349,7 @@ export class Think<
         await loadThinkExtensions(
           this.extensionManager,
           this.getExtensions(),
-          this.#context
+          context
         );
       }
       // As in 0.24: the channels and messengers, read once, on the root,
@@ -2353,7 +2367,7 @@ export class Think<
         }
         this.#messengers = slot && slot.ids.length > 0 ? slot : undefined;
       }
-      this.#installProtocol();
+      startSpan("initialize_think_chat", () => this.#installProtocol());
       // What a release left, carried before the app's onStart (it may read a
       // submission): the request context; the submissions, a running one
       // with its own turn's run; the chat turns left; the agent-tool runs,
@@ -2428,32 +2442,50 @@ export class Think<
         "Approvals an earlier version parked were not parked again."
       );
       await onStart(props);
-      await this.#runOwedHooksAfterStart();
-      // Best-effort, as in 0.24: a getScheduledTasks() that throws must
-      // not stop the agent from starting.
-      // As 0.24 did at the next interaction: the durable pauses a release
-      // had resolved but not yet written into the transcript.
-      await this.#bestEffortStartStep(
-        "durable-work-recovery",
-        () => this.#writeReleasedResolvedPauses(),
-        "Resolved durable pauses an earlier version kept were not written."
-      );
-      // Decisions a reset left waiting for their parking reply: that turn
-      // is recovered or gone now, so each is reported again.
-      this.#reportAwaitingDecisions();
-      // As in 0.24: expired action ledger rows are deleted at start.
-      try {
-        await this.#sweepActionLedger();
-      } catch (error) {
-        console.error("[Think] The action ledger was not swept", error);
-      }
-      await this.#bestEffortStartStep(
-        "scheduled-task-reconcile",
-        () => this.internal_reconcileScheduledTasks(),
-        "Declared scheduled tasks were not reconciled on this wake; the " +
-          "next successful wake will reconcile them."
+      await startSpan("recover_think_durable_work", async () => {
+        await this.#runOwedHooksAfterStart();
+        // Best-effort, as in 0.24: a getScheduledTasks() that throws must
+        // not stop the agent from starting.
+        // As 0.24 did at the next interaction: the durable pauses a release
+        // had resolved but not yet written into the transcript.
+        await this.#bestEffortStartStep(
+          "durable-work-recovery",
+          () => this.#writeReleasedResolvedPauses(),
+          "Resolved durable pauses an earlier version kept were not written."
+        );
+        // Decisions a reset left waiting for their parking reply: that turn
+        // is recovered or gone now, so each is reported again.
+        this.#reportAwaitingDecisions();
+        // As in 0.24: expired action ledger rows are deleted at start.
+        try {
+          await this.#sweepActionLedger();
+        } catch (error) {
+          console.error("[Think] The action ledger was not swept", error);
+        }
+      });
+      await startSpan("reconcile_think_schedules", () =>
+        this.#bestEffortStartStep(
+          "scheduled-task-reconcile",
+          () => this.internal_reconcileScheduledTasks(),
+          "Declared scheduled tasks were not reconciled on this wake; the " +
+            "next successful wake will reconcile them."
+        )
       );
     };
+    this.onStart = (props?: Props) =>
+      this._withAgentSpan(
+        "think_start",
+        "startup",
+        { "cloudflare.agents.component": "think" },
+        async (update) => {
+          await startThink(props);
+          // As 0.24 reported it: how many start steps were degraded.
+          update({
+            "cloudflare.agents.start.degradations":
+              this.#onStartDegradations.length
+          });
+        }
+      );
   }
 
   /**

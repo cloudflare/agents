@@ -21,7 +21,7 @@ import {
 import { tracer } from "../../observability/tracing/cloudflare";
 import { wrapTools } from "../../observability/ai/wrapper/tools";
 import * as aiSdk from "ai";
-import { turnTelemetryV6, turnTelemetryV7 } from "./telemetry";
+import { turnAttributes, turnTelemetryV6, turnTelemetryV7 } from "./telemetry";
 
 /** Whether the installed AI SDK takes `telemetry` and `runtimeContext` (v7). */
 const USES_AI_SDK_V7_TELEMETRY = "registerTelemetry" in aiSdk;
@@ -381,6 +381,20 @@ type ParkedCall = {
    */
   readonly provisional?: readonly string[];
 };
+
+/** What an attempt's model calls used so far, as its span reports it. */
+function tracedTotals(live: LiveRun) {
+  return (
+    live.traced && {
+      totalUsage: {
+        inputTokens: live.traced.inputTokens,
+        outputTokens: live.traced.outputTokens,
+        totalTokens: live.traced.totalTokens
+      },
+      finishReason: live.traced.finishReason
+    }
+  );
+}
 
 /** What the `invoke`s under one tool call share. */
 type InvokeScope = {
@@ -2170,6 +2184,25 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
     }
     if (targets.length === 0) return false;
+    // The running turn's span ends here, cancelled, before anything of the
+    // stop is awaited: a wrapped `streamText` call ends its span the
+    // moment it is aborted, and a span ended later than the request that
+    // owns it reaches an exporter with its name alone.
+    const running = this.#live.get(session);
+    if (
+      running?.trace &&
+      targets.some(
+        (record) => this.#operationOf(record.runId)[1] === running.operationId
+      )
+    ) {
+      const trace = running.trace;
+      trace.run(() =>
+        trace.fail(
+          new DOMException("The operation was aborted.", "AbortError"),
+          tracedTotals(running)
+        )
+      );
+    }
     // Held while the cancelled runs finish, so the next operation starts
     // after the partial answer of the one before it is in the transcript.
     const lane = laneOf(session);
@@ -3383,7 +3416,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           recorded?.outcome ?? { ok: false, errorText: INTERRUPTED_TOOL_ERROR }
         );
       }
-      let built = live.built ?? (await this.#build(session));
+      let built =
+        live.built ??
+        (await this.#prepared(session, operationId, placed.continues, () =>
+          this.#build(session)
+        ));
       // Tools a caller lent this turn, with the function that runs them:
       // client tools, so they go last, as in Think: one with the name of a
       // server tool, or of a tool a tab declared, is the tool for this
@@ -3571,14 +3608,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // cancelled, and one whose last model call (or the attempt itself)
       // failed is failed, as a wrapped `streamText` call ends its span.
       // What its model calls used is on the span however it ends.
-      const totals = live.traced && {
-        totalUsage: {
-          inputTokens: live.traced.inputTokens,
-          outputTokens: live.traced.outputTokens,
-          totalTokens: live.traced.totalTokens
-        },
-        finishReason: live.traced.finishReason
-      };
+      const totals = tracedTotals(live);
       if (run.signal.aborted) {
         live.trace?.fail(
           new DOMException("The operation was aborted.", "AbortError"),
@@ -7134,6 +7164,36 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
+   * `work`, which builds an attempt before its first model call (its
+   * tools, its prompt), as a `prepare_agent` span with the turn's
+   * attributes: a reader sees the setup apart from the model call. With
+   * no tracing asked for, `work` alone.
+   */
+  #prepared<T>(
+    session: ThinkSessionId,
+    operationId: string,
+    continuation: boolean,
+    work: () => Promise<T>
+  ): Promise<T> {
+    const tracing = this.#options.tracing?.({
+      session,
+      operationId,
+      continuation
+    });
+    if (tracing === undefined) return work();
+    return Promise.resolve(
+      (tracing.tracer ?? tracer).withSpan(
+        "prepare_agent",
+        {
+          "cloudflare.agents.component": "think",
+          ...turnAttributes(tracing.turn)
+        },
+        work
+      )
+    );
+  }
+
+  /**
    * The attempt's operation span, opened at its first use: a tool the
    * attempt runs before its first model call (an approved call a
    * continuation starts with) is under it too. Named for the agent; its
@@ -7160,6 +7220,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       telemetry as never
     );
     turn.live.trace = trace;
+    // A stop ends the span at the stop itself, cancelled, as a wrapped
+    // `streamText` call ends its own: not when the attempt has cleaned up
+    // after it (the kept reply is read first), which can be after the
+    // request that carried the stop is over, and a span still open then
+    // reaches an exporter with its name alone. Ending it again later is a
+    // no-op.
+    const cancelled = () =>
+      trace.fail(
+        new DOMException("The operation was aborted.", "AbortError"),
+        tracedTotals(turn.live)
+      );
+    if (turn.run.signal.aborted) cancelled();
+    else turn.run.signal.addEventListener("abort", cancelled, { once: true });
     return trace;
   }
 
