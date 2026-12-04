@@ -5,6 +5,7 @@ import type { ChatRecoveryContext, ChatRecoveryOptions } from "agents/chat";
 import type { Adapter, Chat, ChatInstance } from "chat";
 import { Message, parseMarkdown } from "chat";
 import { Think } from "../../think";
+import type { TurnContext } from "../../think";
 import { releaseDelivery, sendDelivery } from "agents/internal";
 import { recoveredReplyId } from "../../messengers/recovered-reply";
 import {
@@ -17,6 +18,7 @@ import { messengerChannel } from "../../channels";
 import type { ThinkChannels } from "../../channels";
 import {
   chatSdkMessenger,
+  serializableMessengerEvent,
   type MessengerEvent,
   type ThinkMessengerRuntime,
   type ThinkMessengers
@@ -946,6 +948,12 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
     return child.getRecorded(kind);
   }
 
+  /** The authors a thread's sub-agent saw in `beforeTurn`. */
+  async getThreadTurnAuthorsForTest(name: string): Promise<string[]> {
+    const child = await this.subAgent(ThinkMessengerDeliveryTestAgent, name);
+    return child.getTurnAuthorsForTest();
+  }
+
   /** Write `value` under `key` in this object's storage. */
   async putForTest(key: string, value: unknown): Promise<void> {
     // What 0.24.0 kept is read at a start after it ran: its key says so.
@@ -1188,7 +1196,11 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
   }
 
   /** The channel each turn ran on, as `beforeTurn` saw it. */
-  override beforeTurn(): void {
+  override beforeTurn(ctx: TurnContext): void {
+    this.ctx.storage.kv.put("turn-authors", [
+      ...this.getTurnAuthorsForTest(),
+      ctx.messenger?.author?.userId ?? ""
+    ]);
     this.ctx.storage.kv.put("turn-channels", [
       ...this.getTurnChannelsForTest(),
       this.activeChannel?.channelId ?? ""
@@ -1257,6 +1269,32 @@ export class ThinkMessengerDeliveryTestAgent extends Think {
   /** The messenger thread each turn had, as `beforeTurn` saw it. */
   getTurnThreadsForTest(): string[] {
     return this.ctx.storage.kv.get<string[]>("turn-threads") ?? [];
+  }
+
+  /** The author each turn's messenger context named, as `beforeTurn` saw it. */
+  getTurnAuthorsForTest(): string[] {
+    return this.ctx.storage.kv.get<string[]>("turn-authors") ?? [];
+  }
+
+  /** Run a turn for a button press by `userId`, as a messenger's delivery does. */
+  async runActionTurnForTest(userId: string): Promise<void> {
+    await this.chatWithMessengerContext(
+      "approve",
+      { onStart() {}, onEvent() {}, onDone() {}, onError() {} },
+      serializableMessengerEvent({
+        action: {
+          actionId: "approve",
+          messageId: "m1",
+          user: { fullName: "Grace", userId },
+          value: "yes"
+        },
+        capabilities: {},
+        kind: "action",
+        messengerId: "fake",
+        provider: "fake",
+        thread: { id: "fake:dm-action", isDM: true }
+      } as unknown as MessengerEvent)
+    );
   }
 
   getTurnChannelsForTest(): string[] {
