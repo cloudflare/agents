@@ -2588,8 +2588,19 @@ export class Agent<
    * every re-arm: drop them. On the root they complete when they fire.
    */
   private async _dropFacetHostJobs(): Promise<void> {
-    if (!this._isFacet) return;
     const work = this.lifecycle.jobs;
+    if (!this._isFacet) {
+      // PROBE h1 (not for merge): a ROOT drops the release's own host
+      // jobs at its start too (they do nothing when they fire), so the
+      // start arms no alarm for them: no alarm runs beside the first
+      // request.
+      for (const job of work.list()) {
+        if (["destroy", "keepAlive", "housekeeping"].includes(job.fn)) {
+          await work.cancel(job.id);
+        }
+      }
+      return;
+    }
     for (const job of work.list()) await work.cancel(job.id);
   }
 
