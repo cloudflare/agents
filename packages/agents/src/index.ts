@@ -189,6 +189,7 @@ import {
   deleteFibers,
   fiberByKey,
   carryReleasedFacetWakes,
+  carryReleasedFibersInSubAgent,
   migrateReleasedFibers,
   inspectFiber,
   listFibers,
@@ -2457,8 +2458,16 @@ export class Agent<
     // table list. Only a release from before the record has these tables.
     // The release's fiber rows became runs in the migration's step; what
     // is left for here is a root's wakes for its facets' fibers.
+    // A sub-agent's own rows are carried here, as they always were.
     const importFibers = () =>
-      carryReleasedFacetWakes(this.ctx.storage, this.lifecycle);
+      this._isFacet
+        ? carryReleasedFibersInSubAgent(
+            this.tasks,
+            this.ctx.storage,
+            this._isFacet,
+            this.lifecycle
+          )
+        : carryReleasedFacetWakes(this.ctx.storage, this.lifecycle);
     await this.lifecycle.hostSchema.migrate({
       version: FIBERS_IMPORTED_SCHEMA_VERSION,
       legacyKey: SCHEMA_VERSION_KEY,

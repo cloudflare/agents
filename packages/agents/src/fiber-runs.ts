@@ -914,19 +914,14 @@ function parseJson(text: string | null): TaskJson | undefined {
  * already holds the fiber's id (a Task of the app's under the same id):
  * that run stands as it is and the fiber is not carried.
  */
-export function migrateReleasedFibers(
-  storage: {
-    readonly sql: SqlStorage;
-    readonly kv: SyncKvStorage;
-  },
-  /** Called from the migration's transaction (the constructor). */
-  inFrame = true
-): void {
+export function migrateReleasedFibers(storage: {
+  readonly sql: SqlStorage;
+  readonly kv: SyncKvStorage;
+}): void {
   const { sql, kv } = storage;
-  // A sub-agent's fibers are moved later in its start, where they always
-  // were: a sub-agent whose first start after the upgrade did this work
-  // in the migration's transaction was reset by the platform.
-  if (inFrame && storedAsFacet(kv)) return;
+  // A sub-agent's fibers are carried later in its start, where they
+  // always were (`carryReleasedFibersInSubAgent`).
+  if (storedAsFacet(kv)) return;
   const tables = legacyTables(sql);
   const hasRuns = tables.has(LEGACY_RUNS);
   const hasLedger = tables.has("cf_agents_fibers");
@@ -998,6 +993,167 @@ export function migrateReleasedFibers(
 }
 
 /**
+ * A sub-agent's fiber rows from the previous release become fiber runs,
+ * and its fiber tables are emptied and left: exactly the statements, in
+ * the order and at the place in the start (the fiber recovery's schema
+ * step), that carried them before the one migration existed.
+ *
+ * Keep it as it is. A sub-agent's first start after the upgrade is reset
+ * by the platform on some routes to the same rows, and which difference
+ * matters is not known: this route is the one measured clean on a
+ * deployment beside Tasks' migration step.
+ */
+export async function carryReleasedFibersInSubAgent(
+  tasks: Tasks,
+  storage: DurableObjectStorage,
+  facet: boolean,
+  lifecycle: object
+): Promise<void> {
+  const tables = legacyTables(storage.sql);
+  if (tables.size === 0) return;
+  // The tables are emptied, never dropped: the release still reads them
+  // after a rollback, and it makes them only once (its schema version
+  // says they exist). An empty table stays, and is skipped here.
+  if (
+    [...tables].every(
+      (table) =>
+        storage.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length ===
+        0
+    )
+  ) {
+    return;
+  }
+  const discard = (table: string) => storage.sql.exec(`DELETE FROM ${table}`);
+  if (tables.has(LEGACY_FACET_INDEX)) {
+    await moveLegacyFacetWakes(storage, lifecycle);
+    discard(LEGACY_FACET_INDEX);
+  }
+  const hasRuns = tables.has(LEGACY_RUNS);
+  const hasLedger = tables.has("cf_agents_fibers");
+  if (!hasRuns && !hasLedger) return;
+  const runs = hasRuns
+    ? (storage.sql
+        .exec("SELECT * FROM cf_agents_runs")
+        .toArray() as FiberRunRow[])
+    : [];
+  const ledger = new Map<string, FiberLedgerRow>();
+  if (hasLedger) {
+    for (const row of storage.sql
+      .exec("SELECT * FROM cf_agents_fibers")
+      .toArray() as FiberLedgerRow[]) {
+      ledger.set(row.fiber_id, row);
+    }
+  }
+
+  for (const run of runs) {
+    const managed = ledger.get(run.id);
+    ledger.delete(run.id);
+    const snapshot = parseJson(run.snapshot ?? managed?.snapshot ?? null);
+    const checkpoint: Record<string, TaskJson> = {};
+    if (snapshot !== undefined) checkpoint[SNAPSHOT] = snapshot;
+    if (run.recovery_crashes) checkpoint[CRASHES] = run.recovery_crashes;
+    // A body that settled and whose cleanup failed (#2305) is not recovered.
+    // Rows from releases before these columns existed lack them.
+    const completedAt = run.completed_at ?? null;
+    const outcome = run.outcome ?? null;
+    const settledBody = completedAt !== null && outcome !== null;
+    if (!managed) {
+      if (completedAt !== null) continue;
+      await tasks.importRun({
+        runId: run.id,
+        definition: FIBER_TASK,
+        status: "running",
+        attempt: 1,
+        input: { name: run.name },
+        retain: false,
+        checkpoint,
+        createdAt: run.created_at
+      });
+      continue;
+    }
+    const terminal =
+      managed.status !== "pending" && managed.status !== "running";
+    await importManagedThroughTasks(tasks, managed, checkpoint, {
+      status: terminal
+        ? managed.status
+        : settledBody
+          ? (outcome ?? "completed")
+          : "running",
+      error: terminal ? managed.error_message : (run.error_message ?? null),
+      settledAt: terminal ? managed.completed_at : completedAt
+    });
+  }
+  for (const managed of ledger.values()) {
+    const snapshot = parseJson(managed.snapshot);
+    const checkpoint: Record<string, TaskJson> =
+      snapshot === undefined ? {} : { [SNAPSHOT]: snapshot };
+    await importManagedThroughTasks(tasks, managed, checkpoint, {
+      status: managed.status,
+      error: managed.error_message,
+      settledAt: managed.completed_at
+    });
+  }
+
+  if (hasRuns) discard(LEGACY_RUNS);
+  if (hasLedger) discard("cf_agents_fibers");
+  storage.kv.delete(LEGACY_SCHEMA_KEY);
+}
+
+/** A managed fiber's row, imported through the Tasks instance. */
+async function importManagedThroughTasks(
+  tasks: Tasks,
+  row: FiberLedgerRow,
+  checkpoint: Record<string, TaskJson>,
+  state: {
+    status: FiberStatus;
+    error: string | null;
+    settledAt: number | null;
+  }
+): Promise<void> {
+  const interrupted = state.status === "interrupted";
+  // A ledger row with no live body (`pending`/`running` and no run row)
+  // was interrupted before it ran: its next attempt is its recovery.
+  const status: TaskStatus =
+    state.status === "interrupted" || state.status === "pending"
+      ? "running"
+      : state.status;
+  // An `interrupted` row already had its one recovery: it stays parked,
+  // with its reason and the time it was interrupted.
+  if (interrupted) {
+    checkpoint[CRASHES] = 1;
+    if (state.settledAt !== null) checkpoint[INTERRUPTED_AT] = state.settledAt;
+    if (state.error !== null) checkpoint[INTERRUPTED_REASON] = state.error;
+  }
+  // The key already names a run here under another id (a Task the app
+  // ran under the same name as this fiber's key): the one held stands and
+  // this fiber is not carried. Two runs under one key cannot be stored,
+  // and the start must not fail on it.
+  if (row.idempotency_key !== null) {
+    const held = tasks.peekByIdempotencyKey(KEY_PREFIX + row.idempotency_key);
+    if (held && held.runId !== row.fiber_id) return;
+  }
+  await tasks.importRun({
+    runId: row.fiber_id,
+    definition: MANAGED_FIBER_TASK,
+    status,
+    attempt: 1,
+    input: { name: row.name },
+    metadata: parseJson(row.metadata_json) as
+      | Record<string, TaskJson>
+      | undefined,
+    idempotencyKey:
+      row.idempotency_key === null
+        ? undefined
+        : KEY_PREFIX + row.idempotency_key,
+    error: state.error ?? undefined,
+    checkpoint,
+    createdAt: row.created_at,
+    startedAt: row.started_at ?? undefined,
+    settledAt: state.settledAt ?? undefined
+  });
+}
+
+/**
  * The open work of that migration at a root: the index the release kept
  * of its facets' fibers becomes one wake per facet, due now, and the
  * table goes. The facet's own start migrates its rows.
@@ -1006,20 +1162,6 @@ export async function carryReleasedFacetWakes(
   storage: DurableObjectStorage,
   lifecycle: object
 ): Promise<void> {
-  // A sub-agent's own fiber rows are moved here, in the fiber recovery's
-  // schema step, and not in the migration's transaction: measured on a
-  // deployment, a nested sub-agent that emptied the release's fiber
-  // tables in its constructor's transaction at its first start after the
-  // upgrade was reset by the platform (10 of 10); emptied here, where the
-  // release's fibers were always carried, it never was (0 of 10).
-  if (storedAsFacet(storage.kv)) {
-    migrateReleasedFibers(storage, false);
-    // A sub-agent returns HERE, before the index below is dropped (the
-    // release made that table in every agent): every head on which a
-    // sub-agent went on to that DROP in the start that moved its fiber
-    // rows was reset on a deployment. It keeps the table, empty.
-    return;
-  }
   if (!legacyTables(storage.sql).has(LEGACY_FACET_INDEX)) return;
   await moveLegacyFacetWakes(storage, lifecycle);
   // The index is a root's: a facet has none.

@@ -3,7 +3,7 @@ import {
   OPEN_FIBER_RUNS_SQL,
   storeAgentAsReleased
 } from "./legacy-fibers";
-import { carryReleasedFacetWakes } from "../../fiber-runs";
+import { carryReleasedFibersInSubAgent } from "../../fiber-runs";
 import {
   alarmIsDue,
   seedReleaseStorage,
@@ -80,7 +80,12 @@ async function startAsUpgradedSubAgent(agent: Agent): Promise<void> {
   };
   storeAgentAsReleased(start.ctx.storage);
   start._ensureSchema();
-  await carryReleasedFacetWakes(start.ctx.storage, start.lifecycle);
+  await carryReleasedFibersInSubAgent(
+    start.tasks as unknown as Tasks,
+    start.ctx.storage,
+    true,
+    start.lifecycle
+  );
   await start.tasks.onStart();
 }
 
