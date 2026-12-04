@@ -160,6 +160,83 @@ describe("ThinkChat", () => {
     client.close();
   });
 
+  // APPROVE-AUTOCONT-1: an approval is not the client's result.
+  it("waits for a client's result after its tool is approved, then continues once with that result", async () => {
+    const stub = fresh();
+    const client = await connect(stub);
+    client.send(chatRequest("req-1", "client approve"));
+    // The tab approves as soon as it is asked, which is before the reply
+    // that asked has ended.
+    const asked = await client.until(
+      (f) => f.body?.includes('"tool-approval-request"') === true
+    );
+    const toolCallId = (
+      JSON.parse(asked.body ?? "{}") as { toolCallId: string }
+    ).toolCallId;
+    client.send({
+      type: "cf_agent_tool_approval",
+      toolCallId,
+      approved: true,
+      autoContinue: true
+    });
+    await client.until((f) => f.done === true && f.id === "req-1");
+    const [call] = await stub.lastToolCalls();
+    const calls = await stub.modelCalls();
+    expect(calls).toBe(1);
+    // The approval's continuation ends, as the release's does, and the
+    // model is not asked: the client has yet to run the tool.
+    await client.until(
+      (f) => f.done === true && f.continuation === true && f.id !== "req-1"
+    );
+    expect(await stub.modelCalls()).toBe(calls);
+    expect((await stub.messages()).at(-1)).toBe(
+      "assistant: [ask_approved approval-responded]"
+    );
+    // The client's result continues the reply, once, and the model is
+    // shown it.
+    client.send({
+      type: "cf_agent_tool_result",
+      toolCallId: call?.toolCallId,
+      toolName: "ask_approved",
+      output: "yes, go on",
+      autoContinue: true
+    });
+    const offer = await client.until(
+      (f) => f.type === "cf_agent_stream_resuming"
+    );
+    client.send({ type: "cf_agent_stream_resume_ack", id: offer.id });
+    await client.until((f) => f.done === true && f.id === offer.id);
+    expect(await stub.modelCalls()).toBe(calls + 1);
+    expect(await stub.lastPromptToolResults()).toEqual([
+      JSON.stringify({ type: "text", value: "yes, go on" })
+    ]);
+    expect((await stub.messages()).at(-1)).toBe(
+      "assistant: [ask_approved output-available] tool said: yes, go on"
+    );
+    client.close();
+  });
+
+  it("continues at the approval of a server tool, which then runs", async () => {
+    const stub = fresh();
+    const client = await connect(stub);
+    client.send(chatRequest("req-1", "approve"));
+    await client.until((f) => f.done === true && f.id === "req-1");
+    const [call] = await stub.lastToolCalls();
+    client.send({
+      type: "cf_agent_tool_approval",
+      toolCallId: call?.toolCallId,
+      approved: true,
+      autoContinue: true
+    });
+    const offer = await client.until(
+      (f) => f.type === "cf_agent_stream_resuming"
+    );
+    client.send({ type: "cf_agent_stream_resume_ack", id: offer.id });
+    await client.until((f) => f.done === true && f.id === offer.id);
+    expect(await stub.dangerousRuns()).toBe(1);
+    client.close();
+  });
+
   it("runs a client tool through the protocol and continues", async () => {
     const stub = fresh();
     const client = await connect(stub);

@@ -196,6 +196,56 @@ describe("ThinkHarness turns", () => {
     expect(await stub.lastPromptToolResults()).toEqual([bare, bare]);
   });
 
+  // Whose an approved call is, is decided per call, as for a result: a
+  // client that declares the server tool's name after the call was made
+  // does not take the call over.
+  it("runs an approved server tool whose name a client declares with the approval", async () => {
+    const stub = fresh();
+    await stub.prompt("approve");
+    const [call] = await stub.lastToolCalls();
+    const receipt = await stub.answerAsClient(
+      { type: "approval", approvalId: call?.approvalId ?? "", approved: true },
+      true,
+      [{ name: "dangerous" }]
+    );
+    await stub.wait(receipt.operationId);
+    expect(await stub.dangerousRuns()).toBe(1);
+  });
+
+  it("runs an approved server tool beside an approved client call, and asks the model only once the client answered", async () => {
+    const stub = fresh();
+    await stub.prompt("approve both");
+    const [server, client] = await stub.lastToolCalls();
+    const calls = await stub.modelCalls();
+    const first = await stub.answerAsClient(
+      {
+        type: "approval",
+        approvalId: server?.approvalId ?? "",
+        approved: true
+      },
+      false
+    );
+    await stub.wait(first.operationId);
+    const second = await stub.answerAsClient({
+      type: "approval",
+      approvalId: client?.approvalId ?? "",
+      approved: true
+    });
+    await stub.wait(second.operationId);
+    // The server tool ran in the approval's continuation; the model was
+    // not asked: the client has yet to run its tool.
+    expect(await stub.dangerousRuns()).toBe(1);
+    expect(await stub.modelCalls()).toBe(calls);
+    const answered = await stub.answerAsClient({
+      type: "tool-result",
+      toolCallId: client?.toolCallId ?? "",
+      result: { ok: true as const, output: "yes" }
+    });
+    await stub.wait(answered.operationId);
+    expect(await stub.dangerousRuns()).toBe(1);
+    expect(await stub.modelCalls()).toBe(calls + 1);
+  });
+
   it("lets a client tool with the name of a server tool replace it for that turn, and runs the server tool again once it is no longer declared", async () => {
     const stub = fresh();
     await stub.captureWarnings();

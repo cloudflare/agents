@@ -1799,6 +1799,7 @@ describe("useAgentChat approving a tool the page runs", () => {
         finish = resolve;
       });
       const runs = vi.fn();
+      const statuses: string[] = [];
       let chatInstance: ReturnType<typeof useAgentChat> | null = null;
       const TestComponent = () => {
         const chat = useAgentChat({
@@ -1815,6 +1816,7 @@ describe("useAgentChat approving a tool the page runs", () => {
           }
         });
         chatInstance = chat;
+        statuses.push(chat.status);
         return <div data-testid="streaming">{String(chat.isStreaming)}</div>;
       };
       await act(async () => {
@@ -1866,8 +1868,117 @@ describe("useAgentChat approving a tool the page runs", () => {
         autoContinue: true
       });
       expect(runs).toHaveBeenCalledTimes(1);
+      // The tab never showed an error, and holds the one reply, with the
+      // tool's result in it.
+      expect(statuses).not.toContain("error");
+      const shown = (chatInstance as ReturnType<typeof useAgentChat> | null)
+        ?.messages;
+      expect(shown?.map((message) => message.id)).toEqual(["msg-1"]);
+      expect(shown?.[0].parts).toMatchObject([
+        {
+          toolCallId: "tc-share",
+          state: "output-available",
+          output: { lat: 1, lng: 2 }
+        }
+      ]);
     }
   );
+
+  it("runs the approved call once when two tabs declare the tool", async () => {
+    const runs = vi.fn();
+    const approvalRequested: UIMessage = {
+      id: "msg-1",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-shareLocation",
+          toolCallId: "tc-share",
+          state: "approval-requested",
+          input: { service: "maps" },
+          approval: { id: "approval-share" }
+        }
+      ]
+    };
+    const tabs = ["a", "b"].map((tab) => {
+      const sent: Record<string, unknown>[] = [];
+      const agent = createAgent({
+        name: `two-tabs-${tab}`,
+        url: `ws://localhost:3000/agents/chat/two-tabs-${tab}?_pk=abc`,
+        send: (data: string) => {
+          sent.push(JSON.parse(data) as Record<string, unknown>);
+        }
+      });
+      return { tab, agent, sent };
+    });
+    const chats: Record<string, ReturnType<typeof useAgentChat>> = {};
+    const Tab = ({ index }: { index: number }) => {
+      const { tab, agent } = tabs[index];
+      chats[tab] = useAgentChat({
+        agent,
+        tools: { shareLocation: { description: "Share the user's location" } },
+        getInitialMessages: () => Promise.resolve([approvalRequested]),
+        onToolCall: ({ toolCall, addToolOutput }) => {
+          runs(tab);
+          addToolOutput({
+            toolCallId: toolCall.toolCallId,
+            output: { lat: 1, lng: 2 }
+          });
+        }
+      });
+      return <div>{chats[tab].messages.length}</div>;
+    };
+    await act(async () => {
+      render(
+        <>
+          <Tab index={0} />
+          <Tab index={1} />
+        </>,
+        {
+          wrapper: ({ children }) => (
+            <StrictMode>
+              <Suspense fallback="Loading...">{children}</Suspense>
+            </StrictMode>
+          )
+        }
+      );
+      await sleep(50);
+    });
+    // Tab A approves; the server tells tab B the call is approved.
+    await act(async () => {
+      chats.a.addToolApprovalResponse({ id: "approval-share", approved: true });
+      (
+        tabs[1].agent as unknown as { dispatchEvent(event: Event): void }
+      ).dispatchEvent(
+        new MessageEvent("message", {
+          data: JSON.stringify({
+            type: "cf_agent_message_updated",
+            message: {
+              ...approvalRequested,
+              parts: [
+                {
+                  ...approvalRequested.parts[0],
+                  state: "approval-responded",
+                  approval: { id: "approval-share", approved: true }
+                }
+              ]
+            }
+          })
+        })
+      );
+      await sleep(50);
+    });
+    expect(runs.mock.calls).toEqual([["a"]]);
+    expect(
+      tabs[0].sent.filter((f) => f.type === "cf_agent_tool_result")
+    ).toHaveLength(1);
+    expect(
+      tabs[1].sent.filter((f) => f.type === "cf_agent_tool_result")
+    ).toEqual([]);
+    // Tab B shows the call as approved.
+    expect(chats.b.messages[0].parts).toMatchObject([
+      { toolCallId: "tc-share", state: "approval-responded" }
+    ]);
+  });
 });
 
 describe("useAgentChat onToolCall", () => {
@@ -1931,92 +2042,58 @@ describe("useAgentChat onToolCall", () => {
     );
   });
 
-  // A tool the page runs that needs the user's approval: once approved, the
-  // page runs it and sends its result. An approved tool the page did not
-  // declare is the server's: the server runs it in the continuation.
-  it.each([
-    { declared: true, runs: 1 },
-    { declared: false, runs: 0 }
-  ])(
-    "runs an approved call in the page only for a tool the page declared (declared: $declared)",
-    async ({ declared, runs }) => {
-      const sent: Record<string, unknown>[] = [];
-      const agent = createAgent({
-        name: `approved-client-tool-${declared}`,
-        url: `ws://localhost:3000/agents/chat/approved-${declared}?_pk=abc`,
-        send: (data: string) => {
-          sent.push(JSON.parse(data) as Record<string, unknown>);
-        }
-      });
-      const toolCallReceived = vi.fn();
-      const initialMessages: UIMessage[] = [
-        {
-          id: "msg-approved-1",
-          role: "assistant",
-          parts: [
-            {
-              type: "tool-getLocation",
-              toolCallId: "tc-approved",
-              state: "approval-responded",
-              input: { query: "current" },
-              approval: { id: "approval-1", approved: true }
-            }
-          ]
-        }
-      ];
-      const tools: Record<string, { description: string }> = declared
-        ? { getLocation: { description: "Where the user is" } }
-        : { otherTool: { description: "Another tool" } };
-
-      const TestComponent = () => {
-        const chat = useAgentChat({
-          agent,
-          tools,
-          getInitialMessages: () => Promise.resolve(initialMessages),
-          onToolCall: ({ toolCall, addToolOutput }) => {
-            toolCallReceived(toolCall);
-            addToolOutput({
-              toolCallId: toolCall.toolCallId,
-              output: { lat: 40.7, lng: -74.0 }
-            });
-          }
-        });
-        return <div data-testid="messages-count">{chat.messages.length}</div>;
-      };
-
-      await act(async () => {
-        render(<TestComponent />, {
-          wrapper: ({ children }) => (
-            <StrictMode>
-              <Suspense fallback="Loading...">{children}</Suspense>
-            </StrictMode>
-          )
-        });
-        await sleep(50);
-      });
-
-      expect(toolCallReceived).toHaveBeenCalledTimes(runs);
-      const results = sent.filter(
-        (frame) =>
-          frame.type === "cf_agent_tool_result" &&
-          frame.toolCallId === "tc-approved"
-      );
-      expect(results).toHaveLength(runs);
-      if (runs === 1) {
-        expect(toolCallReceived).toHaveBeenCalledWith(
-          expect.objectContaining({
-            toolCallId: "tc-approved",
-            toolName: "getLocation",
-            input: { query: "current" }
-          })
-        );
-        expect(results[0]).toMatchObject({
-          output: { lat: 40.7, lng: -74.0 },
-          autoContinue: true
-        });
+  // Only the tab that SENT an approval runs the approved call. A tab that
+  // finds the call already approved (it loads the chat, or another tab
+  // approved) does not: the tool runs once.
+  it("does not run an approved call whose approval this tab did not send", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const agent = createAgent({
+      name: "approved-elsewhere",
+      url: "ws://localhost:3000/agents/chat/approved-elsewhere?_pk=abc",
+      send: (data: string) => {
+        sent.push(JSON.parse(data) as Record<string, unknown>);
       }
-    }
-  );
+    });
+    const toolCallReceived = vi.fn();
+    const initialMessages: UIMessage[] = [
+      {
+        id: "msg-approved-1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-getLocation",
+            toolCallId: "tc-approved",
+            state: "approval-responded",
+            input: { query: "current" },
+            approval: { id: "approval-1", approved: true }
+          }
+        ]
+      }
+    ];
+    const TestComponent = () => {
+      const chat = useAgentChat({
+        agent,
+        tools: { getLocation: { description: "Where the user is" } },
+        getInitialMessages: () => Promise.resolve(initialMessages),
+        onToolCall: ({ toolCall }) => {
+          toolCallReceived(toolCall);
+        }
+      });
+      return <div data-testid="messages-count">{chat.messages.length}</div>;
+    };
+    await act(async () => {
+      render(<TestComponent />, {
+        wrapper: ({ children }) => (
+          <StrictMode>
+            <Suspense fallback="Loading...">{children}</Suspense>
+          </StrictMode>
+        )
+      });
+      await sleep(50);
+    });
+    expect(toolCallReceived).not.toHaveBeenCalled();
+    expect(sent.filter((f) => f.type === "cf_agent_tool_result")).toEqual([]);
+  });
 
   it("does not fire onToolCall for a server tool that is still executing (#2195)", async () => {
     const target = new EventTarget();
