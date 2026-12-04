@@ -124,7 +124,13 @@ export class PerfPi extends DurableObject {
 
   /** One turn; a turn Pi did not finish is a failed row. */
   async #turn(text: string) {
-    const response = await this.harness.prompt(text);
+    let response: Awaited<ReturnType<PiHarness["prompt"]>>;
+    try {
+      response = await this.harness.prompt(text);
+    } finally {
+      // No reply is streaming once the turn is over.
+      this.#longReplySince = undefined;
+    }
     if (response.status !== "done") {
       throw new Error(`the turn ended ${response.status}, not done`);
     }
