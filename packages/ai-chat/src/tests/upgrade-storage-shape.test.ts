@@ -64,7 +64,6 @@ describe("AIChatAgent upgraded over a release's storage", () => {
       })
     ).toEqual([
       "table cf_agents_chat_progress: only in the upgraded object",
-      "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
       "table cf_agents_stream_counters: only in the upgraded object",
       "table cf_ai_chat_agent_tool_milestones: only in the upgraded object",
       "table cf_ai_chat_agent_tool_runs: only in the upgraded object",

@@ -10,6 +10,8 @@ type Reads = {
   getHistory: number;
   getRecentHistory: number;
   getMessage: number;
+  internal_storedPathRows: number;
+  internal_latestLeafId: number;
   internal_messagesById: number;
 };
 type Measured = Reads & {
@@ -83,7 +85,9 @@ describe("AIChatAgent warm turn cost", () => {
    */
   async function readsOfTurnAfter(
     before: number,
-    event?: Event
+    event?: Event,
+    /** The measured turn: a new question, or the last reply regenerated. */
+    kind: "question" | "regenerate" = "question"
   ): Promise<Measured> {
     const room = crypto.randomUUID();
     const seen: OutgoingMessage[] = [];
@@ -405,6 +409,8 @@ describe("AIChatAgent warm turn cost", () => {
         getHistory: 0,
         getRecentHistory: 0,
         getMessage: 0,
+        internal_storedPathRows: 0,
+        internal_latestLeafId: 0,
         internal_messagesById: 0
       };
       // SAFETY: the test wraps the session handle the agent's turns use.
@@ -425,7 +431,35 @@ describe("AIChatAgent warm turn cost", () => {
       }
       (instance as unknown as { readsForTest?: Reads }).readsForTest = reads;
     });
-    await turn(ws, seen, agent, before + 1, held);
+    if (kind === "question") {
+      await turn(ws, seen, agent, before + 1, held);
+    } else {
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+          id: "regenerate",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: held.slice(0, -1),
+              trigger: "regenerate-message",
+              format: "plaintext",
+              chunkCount: 1,
+              chunkDelayMs: 0
+            })
+          }
+        })
+      );
+      await expect
+        .poll(() =>
+          seen.some(
+            (m) =>
+              isUseChatResponseMessage(m) && m.id === "regenerate" && m.done
+          )
+        )
+        .toBe(true);
+      await agent.waitForIdleForTest();
+    }
     ws.close(1000);
     const reads = await runInDurableObject(
       stub,
@@ -434,8 +468,11 @@ describe("AIChatAgent warm turn cost", () => {
           ...(instance as unknown as { readsForTest: Reads }).readsForTest
         }) as Reads
     );
-    // The turn ran: its question and its reply are stored.
-    expect(await stored()).toHaveLength(held.length + 2);
+    // The turn ran: its question and its reply are stored (a regenerate
+    // leaves as many messages as there were).
+    expect(await stored()).toHaveLength(
+      kind === "question" ? held.length + 2 : held.length
+    );
     return {
       ...reads,
       messagesGiven: await agent.getLastContentSeenForTest()
@@ -481,23 +518,56 @@ describe("AIChatAgent warm turn cost", () => {
       })
     );
     await expect.poll(() => agent.isResponseHeldForTest()).toBe(true);
+    // The stop is handled before the model is let go: it cannot answer
+    // first.
+    const stops = await agent.handledMessageCountForTest(
+      MessageType.CF_AGENT_CHAT_REQUEST_CANCEL
+    );
     ws.send(
       JSON.stringify({
         type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
         id: "regenerate"
       })
     );
+    await expect
+      .poll(() =>
+        agent.handledMessageCountForTest(
+          MessageType.CF_AGENT_CHAT_REQUEST_CANCEL
+        )
+      )
+      .toBeGreaterThan(stops);
     await agent.releaseResponseForTest();
     await ended("regenerate");
     await agent.waitForIdleForTest();
+    // The regeneration stored no reply: the old one is still the last.
+    const kept = await stored();
+    expect(kept.map((message) => message.role)).toEqual(["user", "assistant"]);
 
     // The next question: the model is given the stored path it ends.
     await turn(ws, seen, agent, 2, await stored());
     const path = (await stored()).map((message) => message.id);
+    expect(path).toEqual([
+      ...kept.map((message) => message.id),
+      "user-2",
+      expect.any(String)
+    ]);
     expect((await agent.getTranscriptsSeenForTest()).at(-1)).toEqual(
       path.slice(0, -1)
     );
     ws.close(1000);
+  });
+
+  it("a regenerate after 12 turns reads no more stored messages than one after 2, and no transcript", async () => {
+    const short = await readsOfTurnAfter(2, undefined, "regenerate");
+    const long = await readsOfTurnAfter(12, undefined, "regenerate");
+    // The messages up to the regenerated question are the held ones: the
+    // stored path is not read for the model, nor to learn whether a newer
+    // question overtook the regenerate.
+    expect([long.getHistory, long.getRecentHistory]).toEqual([0, 0]);
+    expect({ ...long, messagesGiven: "" }).toEqual({
+      ...short,
+      messagesGiven: ""
+    });
   });
 
   // The held messages stand in for the stored chat only from the end of a

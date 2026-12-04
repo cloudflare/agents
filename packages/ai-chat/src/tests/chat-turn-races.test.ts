@@ -244,6 +244,65 @@ describe("chat turn races", () => {
     tabB.close(1000);
   });
 
+  it("a regenerate queued behind a regenerate of an EARLIER question still runs: the earlier question did not overtake it", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+    const seen = record(ws);
+    const agent = await getAgentByName(env.SlowStreamAgent, room);
+    const quick = { format: "plaintext", chunkCount: 1, chunkDelayMs: 0 };
+
+    // Two exchanges: question, reply, question, reply.
+    sendChatRequest(ws, "req-1", [user1], quick);
+    await waitUntil(() => responses(seen, "req-1").some((m) => m.done));
+    await agent.waitForIdleForTest();
+    const first = (await agent.getPersistedMessages()) as ChatMessage[];
+    sendChatRequest(ws, "req-2", [...first, user2], quick);
+    await waitUntil(() => responses(seen, "req-2").some((m) => m.done));
+    await agent.waitForIdleForTest();
+    const both = (await agent.getPersistedMessages()) as ChatMessage[];
+    expect(both.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant"
+    ]);
+
+    // The first reply is regenerated and waits on the model; the second
+    // reply's regenerate is sent meanwhile and waits behind it.
+    await agent.holdNextResponseForTest();
+    onTestFinished(() => agent.releaseResponseForTest());
+    sendChatRequest(ws, "regen-1", [both[0]], {
+      ...quick,
+      trigger: "regenerate-message"
+    });
+    await waitUntil(async () => await agent.isResponseHeldForTest());
+    sendChatRequest(ws, "regen-2", both.slice(0, 3), {
+      ...quick,
+      trigger: "regenerate-message"
+    });
+    await agent.releaseResponseForTest();
+    await waitUntil(() => responses(seen, "regen-2").some((m) => m.done), 6000);
+    await agent.waitForIdleForTest();
+
+    // The first regenerate moved the chat onto the branch that ends at the
+    // first question's new reply. That question is OLDER than the one the
+    // second regenerate answers: the second still runs, and answers.
+    for (const id of ["regen-1", "regen-2"]) {
+      expect(
+        responses(seen, id)
+          .filter((m) => m.done)
+          .map((m) => (m as { outcome?: string }).outcome)
+      ).not.toContain("skipped");
+    }
+    const stored = (await agent.getPersistedMessages()) as ChatMessage[];
+    expect(stored.map((m) => m.id).slice(0, 3)).toEqual(
+      both.slice(0, 3).map((m) => m.id)
+    );
+    expect(stored).toHaveLength(4);
+    expect(stored[3].id).not.toBe(both[3].id);
+    ws.close(1000);
+  });
+
   it("a regenerate waiting behind a reply never deletes a question sent after it", async () => {
     const room = crypto.randomUUID();
     const { ws: tabA } = await connectChatWS(
