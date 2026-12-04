@@ -1818,6 +1818,93 @@ describe("useAgentChat onToolCall", () => {
     );
   });
 
+  // A tool the page runs that needs the user's approval: once approved, the
+  // page runs it and sends its result. An approved tool the page did not
+  // declare is the server's: the server runs it in the continuation.
+  it.each([
+    { declared: true, runs: 1 },
+    { declared: false, runs: 0 }
+  ])(
+    "runs an approved call in the page only for a tool the page declared (declared: $declared)",
+    async ({ declared, runs }) => {
+      const sent: Record<string, unknown>[] = [];
+      const agent = createAgent({
+        name: `approved-client-tool-${declared}`,
+        url: `ws://localhost:3000/agents/chat/approved-${declared}?_pk=abc`,
+        send: (data: string) => {
+          sent.push(JSON.parse(data) as Record<string, unknown>);
+        }
+      });
+      const toolCallReceived = vi.fn();
+      const initialMessages: UIMessage[] = [
+        {
+          id: "msg-approved-1",
+          role: "assistant",
+          parts: [
+            {
+              type: "tool-getLocation",
+              toolCallId: "tc-approved",
+              state: "approval-responded",
+              input: { query: "current" },
+              approval: { id: "approval-1", approved: true }
+            }
+          ]
+        }
+      ];
+      const tools: Record<string, { description: string }> = declared
+        ? { getLocation: { description: "Where the user is" } }
+        : { otherTool: { description: "Another tool" } };
+
+      const TestComponent = () => {
+        const chat = useAgentChat({
+          agent,
+          tools,
+          getInitialMessages: () => Promise.resolve(initialMessages),
+          onToolCall: ({ toolCall, addToolOutput }) => {
+            toolCallReceived(toolCall);
+            addToolOutput({
+              toolCallId: toolCall.toolCallId,
+              output: { lat: 40.7, lng: -74.0 }
+            });
+          }
+        });
+        return <div data-testid="messages-count">{chat.messages.length}</div>;
+      };
+
+      await act(async () => {
+        render(<TestComponent />, {
+          wrapper: ({ children }) => (
+            <StrictMode>
+              <Suspense fallback="Loading...">{children}</Suspense>
+            </StrictMode>
+          )
+        });
+        await sleep(50);
+      });
+
+      expect(toolCallReceived).toHaveBeenCalledTimes(runs);
+      const results = sent.filter(
+        (frame) =>
+          frame.type === "cf_agent_tool_result" &&
+          frame.toolCallId === "tc-approved"
+      );
+      expect(results).toHaveLength(runs);
+      if (runs === 1) {
+        expect(toolCallReceived).toHaveBeenCalledWith(
+          expect.objectContaining({
+            toolCallId: "tc-approved",
+            toolName: "getLocation",
+            input: { query: "current" }
+          })
+        );
+        expect(results[0]).toMatchObject({
+          output: { lat: 40.7, lng: -74.0 },
+          autoContinue: true
+        });
+      }
+    }
+  );
+
   it("does not fire onToolCall for a server tool that is still executing (#2195)", async () => {
     const target = new EventTarget();
     const sentMessages: string[] = [];
