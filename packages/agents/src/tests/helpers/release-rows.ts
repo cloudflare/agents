@@ -152,7 +152,9 @@ export function withSessionsExtras(dump: ReleaseDump): {
         stream_id: EXTRA_ENDED_STREAM_ID,
         block: 0,
         seq_from: 0,
-        seq_to: 1,
+        // Two chunks, written in one go: positions 0 and 1, `seq_to` the
+        // position after the last, as `chunk_count` says.
+        seq_to: 2,
         body: JSON.stringify([
           JSON.stringify({ type: "text-delta", id: "t", delta: "ended " }),
           JSON.stringify({ type: "text-delta", id: "t", delta: "before" })
@@ -238,7 +240,9 @@ const same = (a: unknown, b: unknown) =>
  * no longer holds with the same values, one line a row, in a fixed order.
  * Only the release's columns are compared: a column this version adds is
  * not a difference. `except` names columns a unit is allowed to rewrite
- * (`"table.column"`); say why at the call. `readFrom` says which tables the
+ * (`"table.column"`); say why at the call. For a Streams table they hold
+ * only for a stream the release left still streaming and its blocks: one
+ * that had ended is compared in every column. `readFrom` says which tables the
  * class under test reads (the default ones and its own instance's): a row
  * held only in another instance's table is stored but never read, and
  * counts as gone. Without it every instance counts.
@@ -250,6 +254,14 @@ export function releaseRowsNotKept(
   readFrom: (table: string) => boolean = () => true
 ): string[] {
   const lines: string[] = [];
+  const stillStreaming = new Set(
+    ((dump.tables.cf_agents_streams?.rows ?? []) as Row[])
+      .filter((stream) => stream.state === "streaming")
+      .map((stream) => String(stream.stream_id))
+  );
+  const mayMove = (table: string, row: Row) =>
+    !(STREAMS_TABLES as readonly string[]).includes(table) ||
+    stillStreaming.has(String(row.stream_id));
   for (const table of [...SESSIONS_TABLES, ...STREAMS_TABLES]) {
     const released = (dump.tables[table]?.rows ?? []) as Row[];
     const everywhere = Object.entries(rows).filter(
@@ -280,7 +292,9 @@ export function releaseRowsNotKept(
         continue;
       }
       for (const column of Object.keys(row)) {
-        if (except.includes(`${table}.${column}`)) continue;
+        if (except.includes(`${table}.${column}`) && mayMove(table, row)) {
+          continue;
+        }
         if (!same(kept[0][column], row[column])) {
           lines.push(
             `${table} ${name}: ${column} was ${JSON.stringify(comparable(row[column]))?.slice(0, 80)}, is ${JSON.stringify(kept[0][column])?.slice(0, 80)}`

@@ -137,6 +137,44 @@ describe("releaseRowsNotKept", () => {
       'cf_agents_session_messages /a: content was "{\\"id\\":\\"a\\"}", is "{\\"id\\":\\"a\\",\\"changed\\":true}"'
     ]);
   });
+
+  it("excepts a Streams column only for a stream the release left streaming", () => {
+    const withEnded = dump({
+      cf_agents_streams: {
+        rows: [
+          { stream_id: "open", state: "streaming", metadata: "{}" },
+          { stream_id: "ended", state: "completed", metadata: "{}" }
+        ]
+      },
+      cf_agents_stream_blocks: {
+        rows: [
+          { stream_id: "open", block: 0, updated_at: 1 },
+          { stream_id: "ended", block: 0, updated_at: 1 }
+        ]
+      }
+    });
+    const rows = {
+      cf_agents_streams: [
+        { stream_id: "open", state: "completed", metadata: '{"o":1}' },
+        { stream_id: "ended", state: "aborted", metadata: '{"o":1}' }
+      ],
+      cf_agents_stream_blocks: [
+        { stream_id: "open", block: 0, updated_at: 2 },
+        { stream_id: "ended", block: 0, updated_at: 2 }
+      ]
+    };
+    expect(
+      releaseRowsNotKept(withEnded, rows, [
+        "cf_agents_streams.state",
+        "cf_agents_streams.metadata",
+        "cf_agents_stream_blocks.updated_at"
+      ])
+    ).toEqual([
+      'cf_agents_streams ended: state was "completed", is "aborted"',
+      'cf_agents_streams ended: metadata was "{}", is "{\\"o\\":1}"',
+      "cf_agents_stream_blocks ended/0: updated_at was 1, is 2"
+    ]);
+  });
 });
 
 describe("withSessionsExtras", () => {
@@ -213,7 +251,7 @@ describe("withSessionsExtras", () => {
       { stream_id: "open", state: "streaming" }
     ]);
     expect(extended.tables.cf_agents_stream_blocks.rows).toMatchObject([
-      { stream_id: EXTRA_ENDED_STREAM_ID, block: 0, seq_from: 0, seq_to: 1 },
+      { stream_id: EXTRA_ENDED_STREAM_ID, block: 0, seq_from: 0, seq_to: 2 },
       { stream_id: "open", block: 0 }
     ]);
   });
