@@ -759,6 +759,59 @@ export function recoveryOpen(deps: ChatDeps, requestId: string): boolean {
   );
 }
 
+const heldTrust = new WeakMap<Streams, { trusted: boolean; epoch: number }>();
+
+/**
+ * @internal Whether the messages a host holds in memory may stand in for
+ * the stored chat, for the chat that uses `streams`.
+ *
+ * The held list follows every stored write, but it is only as good as what
+ * was put in it: a list set from a snapshot, or one a write overtook while
+ * a turn ran, can differ from storage in a message's content with the same
+ * ids. So it is trusted only from the end of a turn that read the stored
+ * chat (or a trusted list) and ended cleanly, with nothing else having
+ * touched the chat meanwhile, until the next thing that is not such a turn:
+ * a start, a reset's recovery, a stop, a clear, an error, a tool answer or
+ * approval, a regenerate, a continuation, a reply stored with a call still
+ * open. Untrusted, the stored chat is read, which is always right.
+ */
+export function heldTrustIn(streams: Streams): {
+  trusted: boolean;
+  epoch: number;
+} {
+  let trust = heldTrust.get(streams);
+  if (!trust) heldTrust.set(streams, (trust = { trusted: false, epoch: 0 }));
+  return trust;
+}
+
+/**
+ * @internal Something other than a clean turn touched the chat: the held
+ * messages are not taken for the stored chat until a turn has read it again.
+ */
+export function distrustHeld(streams: Streams): void {
+  const trust = heldTrustIn(streams);
+  trust.trusted = false;
+  trust.epoch++;
+}
+
+/** A tool part's states after which nothing more happens to it. */
+const SETTLED_TOOL_STATES = new Set([
+  "output-available",
+  "output-error",
+  "output-denied"
+]);
+
+/** Whether `message` holds a tool call that has not ended. */
+function hasOpenToolCall(message: UIMessage): boolean {
+  return message.parts.some((part) => {
+    const { type, state } = part as { type: string; state?: string };
+    return (
+      (type.startsWith("tool-") || type === "dynamic-tool") &&
+      (state === undefined || !SETTLED_TOOL_STATES.has(state))
+    );
+  });
+}
+
 const toldEnds = new WeakMap<Streams, Map<string, Set<string>>>();
 
 /**
@@ -2110,6 +2163,10 @@ export function chatTurnDefinition(
     // The turn ended with an error and changed a stored message as it did
     // (an approved call stored as interrupted): the tabs get the list.
     let changedAtEnd = false;
+    // The held messages' trust when this attempt read its transcript, and
+    // the mark it left: the attempt trusts them again at its end only when
+    // nothing else touched the chat since (see `heldTrustIn`).
+    let heldAtStart: { trusted: boolean; epoch: number } | undefined;
     const report = async (
       result: ChatTurnResult,
       /** The model's own error chunk ended it: sent as an error frame. */
@@ -2129,6 +2186,20 @@ export function chatTurnDefinition(
       // A settled turn is not recovered: what it stashed for that goes.
       if (step.checkpoint.get(STASH_CHECKPOINT) != null) {
         step.checkpoint.set(STASH_CHECKPOINT, null);
+      }
+      // The held messages stand in for the stored chat again only after a
+      // plain turn that ended cleanly with nothing else touching the chat.
+      if (heldAtStart !== undefined) {
+        const trust = heldTrustIn(deps.streams);
+        trust.trusted =
+          trust.epoch === heldAtStart.epoch &&
+          result.status === "completed" &&
+          step.attempt === 1 &&
+          (run.trigger === undefined || run.trigger === "submit-message") &&
+          run.mode !== "continue" &&
+          !changedAtEnd &&
+          finalReply !== undefined &&
+          !hasOpenToolCall(finalReply);
       }
       // A turn that was being recovered ends its recovery with it, however
       // it ends (the hosts' recovering status reads this). A path that has
@@ -3061,7 +3132,7 @@ export function chatTurnDefinition(
       // (two rows, whatever the chat's length): a held list that an earlier
       // turn cut short (a regenerate that stored no reply) or that an app
       // changed differs there, and storage is read as before.
-      const held = deps.heldMessages?.();
+      const held = heldAtStart?.trusted ? deps.heldMessages?.() : undefined;
       const newest = held?.at(-1);
       const limit = host.options?.hydrationByteBudget;
       if (
@@ -3102,6 +3173,14 @@ export function chatTurnDefinition(
       }
       return (await session.getHistory(leaf)) as unknown as UIMessage[];
     };
+    // From here the held messages are not trusted until this attempt ends
+    // cleanly: whatever it was before decides what this attempt reads.
+    {
+      const trust = heldTrustIn(deps.streams);
+      const trusted = trust.trusted;
+      distrustHeld(deps.streams);
+      heldAtStart = { trusted, epoch: trust.epoch };
+    }
     const messages = await history();
     turnTranscript = messages;
     // "Continue the last turn", decided before anything is stored: with no
@@ -3821,6 +3900,8 @@ export function chatTurnDefinition(
           // Room was made: ask the model again, once, with the transcript
           // as it is now.
           overflowTried = true;
+          // Read from storage: room was made in it.
+          if (heldAtStart) heldAtStart = { ...heldAtStart, trusted: false };
           const transcript = await history();
           call = {
             ...call,

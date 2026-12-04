@@ -34,6 +34,8 @@ import {
   tellEnd,
   toldBefore,
   toldEndsIn,
+  distrustHeld,
+  heldTrustIn,
   type ChatDeps,
   type ChatTurnInput
 } from "./chat-host";
@@ -194,9 +196,11 @@ export async function submitTurn(
   // one the host holds in memory is stored as it is: only the others are
   // read, so a long chat's request does not read every message again.
   const inMemory = new Map(
-    (deps.heldMessages?.() ?? (await deps.transcript?.(false)) ?? []).map(
-      (message) => [message.id, message]
-    )
+    (
+      (heldTrustIn(deps.streams).trusted ? deps.heldMessages?.() : undefined) ??
+      (await deps.transcript?.(false)) ??
+      []
+    ).map((message) => [message.id, message])
   );
   for (let i = 0; i < sent.length; i++) {
     const own = inMemory.get(sent[i].id);
@@ -443,6 +447,9 @@ export async function cancelTurn(
   /** The tab that asked for the stop: it is told the request ended. */
   asker?: Connection
 ): Promise<boolean> {
+  // A stop: the held messages are not taken for the stored chat until a
+  // turn has read it again.
+  distrustHeld(deps.streams);
   // A delivery of this id that waits for the earlier one's run to be over
   // is the one being stopped: it does not run when its wait ends.
   const waitingDelivery = waitingDeliveriesIn(deps.streams).get(requestId);
@@ -589,6 +596,9 @@ export function forgetTab(deps: ChatDeps, connectionId: string): void {
 
 /** Clear the chat: no waiting or running turn goes on, and the transcript is emptied. */
 export async function clearChat(deps: ChatDeps, lane: ChatLane): Promise<void> {
+  // A clear: the held messages are not taken for the stored chat until a
+  // turn has read it again.
+  distrustHeld(deps.streams);
   // The answers held for the chat's turns go with it: the ones stored are
   // not read back, and the ones this isolate holds are not applied.
   const heldHere = heldFor(deps);
@@ -897,6 +907,10 @@ export async function answerTool(
     connection?: Connection;
   } = {}
 ): Promise<boolean> {
+  // An answer or an approval changes a stored reply or a streaming one:
+  // the held messages are not taken for the stored chat until a turn has
+  // read it again.
+  distrustHeld(deps.streams);
   const counts = answeringIn(deps);
   const key = deps.session ?? "";
   if (options.autoContinue && options.connection) {
