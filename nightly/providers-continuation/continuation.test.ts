@@ -25,7 +25,7 @@
 // the repository or the CI config.
 
 import type { UIMessage } from "ai";
-import { describe, expect, inject, it } from "vitest";
+import { afterAll, describe, expect, inject, it } from "vitest";
 import { TEST_MODEL } from "../../scripts/test-model";
 import { MT, Tab, ctl, rid, sleep, user } from "../shared/probe";
 
@@ -96,14 +96,21 @@ function seam(partial: string, continuation: string) {
   const kept = numbers(partial);
   const lastKept = kept.at(-1) ?? 0;
   // A partial that ends in a digit and a continuation that starts with one
-  // can be read two ways: one number cut in two ("12" then "3" is 123), or
-  // two numbers with the line break between them missing ("3" then "4").
-  // The second is what it is when the continuation's first number is the
-  // one after the last kept: the list is then read with the break put back,
-  // and the missing break is reported apart.
+  // can be read two ways: one number cut in two ("…11\n1" then "2\n13" is
+  // 12), or two numbers with the line break between them missing ("…2\n3"
+  // then "4\n5"). The number before the partial's last says which: the
+  // reading whose next number follows it. Only the second gets its break
+  // put back, and it is reported apart.
   const first = numbers(continuation)[0] ?? null;
+  const tail = partial.match(/\d+$/)?.[0];
+  const head = continuation.match(/^\d+/)?.[0];
+  const before = tail === undefined ? lastKept : (kept.at(-2) ?? 0);
   const missingBreak =
-    /\d$/.test(partial) && /^\d/.test(continuation) && first === lastKept + 1;
+    tail !== undefined &&
+    head !== undefined &&
+    Number(tail) === before + 1 &&
+    Number(head) === before + 2 &&
+    Number(tail + head) !== before + 1;
   const text = partial + (missingBreak ? "\n" : "") + continuation;
   const joined = numbers(text);
   const repeated = joined.filter((n, i) => joined.indexOf(n) !== i);
@@ -226,6 +233,16 @@ async function cutAndContinue(cls: Cls, model: string, cut: Cut) {
 
 const CLASSES: Cls[] = ["chat", "think"];
 
+/** Per cell: did the model go on with no line break after a digit. */
+const seams: boolean[] = [];
+
+afterAll(() => {
+  // To stdout itself: vitest does not print a passing file's `console.log`.
+  process.stdout.write(
+    `providers-continuation: ${seams.filter(Boolean).length} of ${seams.length} cells had a continuation that began the next number with no line break\n`
+  );
+});
+
 describe.concurrent("a reply a reset cut off, continued by the model", () => {
   const setup = () => {
     process.env.PROBE_URL = inject("probeUrl");
@@ -246,6 +263,7 @@ describe.concurrent("a reply a reset cut off, continued by the model", () => {
         setup();
         const m = await cutAndContinue(cls, MODEL, cut);
         console.log(`providers-continuation ${JSON.stringify(m)}`);
+        seams.push(m.seamMissingBreak);
         expect(m.continuationFinished, JSON.stringify(m)).toBe(true);
         if (cls === "think" && cut.kind === "text") {
           // Think asks the model to continue in a user message after the
