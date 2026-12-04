@@ -159,6 +159,21 @@ describe("ThinkHarness turns", () => {
     expect(order).toEqual(["onDone", "turn-end"]);
   });
 
+  // GEN-TOOL-PRELIM-1: red on main. The stored reply is built in
+  // chat-host.ts (`messageOf`), which drops the output when the tool errors.
+  it("keeps what a tool reported before it threw on the stored part, beside the error, as think 0.24 did", async () => {
+    const stub = fresh();
+    const receipt = await stub.submit("progress then throw");
+    await stub.wait(receipt.operationId);
+    const parts = await stub.lastToolParts();
+    expect(parts[0]).toMatchObject({
+      state: "output-error",
+      errorText: "probe: the streaming tool failed",
+      output: "prelim-1"
+    });
+    expect(parts[0]).not.toHaveProperty("preliminary");
+  });
+
   it("lets a client tool with the name of a server tool replace it for that turn, and runs the server tool again once it is no longer declared", async () => {
     const stub = fresh();
     await stub.captureWarnings();

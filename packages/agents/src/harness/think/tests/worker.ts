@@ -296,6 +296,15 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     tools: () => {
       this.#toolBuilds++;
       return {
+        // Reports progress, then throws.
+        progress_then_throws: tool({
+          description: "Reports progress and fails",
+          inputSchema: z.object({}),
+          execute: async function* (): AsyncGenerator<string, string> {
+            yield "prelim-1";
+            throw new Error("probe: the streaming tool failed");
+          }
+        }),
         multiply: tool({
           description: "Multiply by three",
           inputSchema: z.object({ value: z.number() }),
@@ -1189,6 +1198,8 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             input: { label: "memory", content: remember[1] }
           }
         ]);
+      } else if (text === "progress then throw") {
+        parts = callReply([{ name: "progress_then_throws", input: {} }]);
       } else if (multiply) {
         parts = callReply([
           { name: "multiply", input: { value: Number(multiply[1]) } }
@@ -2452,6 +2463,16 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
                   .descriptor?.asked ?? null
             }
           ]
+        : []
+    );
+  }
+
+  /** The tool parts of the last stored message, as stored. */
+  async lastToolParts(): Promise<Record<string, unknown>[]> {
+    const last = (await this.harness.session().messages()).at(-1);
+    return (last?.parts ?? []).flatMap((part) =>
+      "toolCallId" in part
+        ? [JSON.parse(JSON.stringify(part)) as Record<string, unknown>]
         : []
     );
   }
