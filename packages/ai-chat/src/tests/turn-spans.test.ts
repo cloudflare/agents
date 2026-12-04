@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { getAgentByName } from "agents";
+import { getAgentByName, getSubAgentByName } from "agents";
+import { SlowStreamAgent } from "./worker";
 import { MessageType, type OutgoingMessage } from "../types";
 import { connectChatWS, isUseChatResponseMessage } from "./test-utils";
 
@@ -233,6 +234,142 @@ describe("AIChatAgent turn spans", () => {
   // In a sub-agent the request's handler stays open until its turn ends
   // (so the turn's spans end inside it): the tab's next frames are still
   // handled meanwhile.
+  // A turn runs in the tracing context of the request that asked for it,
+  // but not on that tab's behalf: outside the app's `onChatMessage` call
+  // the agent names no current connection, as before.
+  it.each(["root", "sub-agent"] as const)(
+    "the app's reply is made for the tab that asked while it is connected, and for no connection once it has closed (%s)",
+    async (where) => {
+      const parent = crypto.randomUUID();
+      const kid = crypto.randomUUID();
+      const path =
+        where === "root" ? parent : `${parent}/sub/slow-stream-agent/${kid}`;
+      const { ws } = await connectChatWS(`/agents/slow-stream-agent/${path}`);
+      const seen: OutgoingMessage[] = [];
+      ws.addEventListener("message", (event) => {
+        seen.push(JSON.parse(event.data as string) as OutgoingMessage);
+      });
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+          id: "slow",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "user-slow",
+                  role: "user",
+                  parts: [{ type: "text", text: "take your time" }]
+                }
+              ],
+              format: "plaintext",
+              chunkCount: 12,
+              chunkDelayMs: 100
+            })
+          }
+        })
+      );
+      // Some of the reply has streamed; the tab then goes away.
+      await expect
+        .poll(
+          () =>
+            seen.filter((m) => isUseChatResponseMessage(m) && m.id === "slow")
+              .length
+        )
+        .toBeGreaterThan(2);
+      ws.close(1000);
+      const root = await getAgentByName(env.SlowStreamAgent, parent);
+      const agent =
+        where === "root"
+          ? root
+          : await getSubAgentByName(root, SlowStreamAgent, kid);
+      await expect
+        .poll(
+          async () =>
+            ((await agent.getPersistedMessages()) as unknown[]).length,
+          { timeout: 10_000 }
+        )
+        .toBe(2);
+      const named = (await agent.connectionInStreamForTest()).slow ?? [];
+      expect(named).toHaveLength(12);
+      // The tab's connection at first, none at the end, and never the tab
+      // again once it was none.
+      expect(named[0]).not.toBe("none");
+      expect(named.at(-1)).toBe("none");
+      const gone = named.indexOf("none");
+      expect(new Set(named.slice(0, gone))).toEqual(new Set([named[0]]));
+      expect(new Set(named.slice(gone))).toEqual(new Set(["none"]));
+    }
+  );
+
+  it("a tab that comes back under the same id while the reply is made is named by its open socket, never by the closed one", async () => {
+    const name = crypto.randomUUID();
+    const path = `/agents/slow-stream-agent/${name}?_pk=tab-one`;
+    const { ws } = await connectChatWS(path);
+    const seen: OutgoingMessage[] = [];
+    ws.addEventListener("message", (event) => {
+      seen.push(JSON.parse(event.data as string) as OutgoingMessage);
+    });
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+        id: "slow",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "user-slow",
+                role: "user",
+                parts: [{ type: "text", text: "take your time" }]
+              }
+            ],
+            format: "plaintext",
+            chunkCount: 12,
+            chunkDelayMs: 100
+          })
+        }
+      })
+    );
+    await expect
+      .poll(
+        () =>
+          seen.filter((m) => isUseChatResponseMessage(m) && m.id === "slow")
+            .length
+      )
+      .toBeGreaterThan(2);
+    ws.close(1000);
+    // The same tab, back at once on a new socket.
+    const back = await connectChatWS(path);
+    const agent = await getAgentByName(env.SlowStreamAgent, name);
+    await expect
+      .poll(
+        async () => ((await agent.getPersistedMessages()) as unknown[]).length,
+        { timeout: 10_000 }
+      )
+      .toBe(2);
+    back.ws.close(1000);
+    const named = (await agent.connectionInStreamForTest()).slow ?? [];
+    expect(named).toHaveLength(12);
+    // The tab at first and at the end (its new socket); never its closed
+    // socket; none at most while it was away.
+    expect(named[0]).toBe("tab-one");
+    expect(named.at(-1)).toBe("tab-one");
+    expect(named.filter((entry) => entry.includes("(closed)"))).toEqual([]);
+  });
+
+  it("a tab's turn names no current connection in its own steps", async () => {
+    const { ws, agent, send, ended } = await room();
+    send("one");
+    await ended("one");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+    const named = await agent.connectionAtStoreForTest();
+    expect(named.length).toBeGreaterThan(0);
+    expect(new Set(named)).toEqual(new Set(["none"]));
+  });
+
   it.each(["root", "sub-agent"] as const)(
     "a stop sent on the same socket while the reply streams ends the request at once (%s)",
     async (where) => {

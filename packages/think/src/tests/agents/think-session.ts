@@ -12092,7 +12092,42 @@ export class ThinkToolsTestAgent extends Think {
     this._repairToolCalls = true;
   }
 
-  override beforeTurn(ctx: TurnContext): TurnConfig | void {
+  private _turnHoldForTest:
+    | { entered: boolean; release: () => void; released: Promise<void> }
+    | undefined;
+
+  /** Hold the next turn in its `beforeTurn` until released. */
+  async holdTurnForTest(): Promise<void> {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this._turnHoldForTest = { entered: false, release, released };
+  }
+
+  /** Whether the held turn has reached its `beforeTurn`. */
+  async turnHeldForTest(): Promise<boolean> {
+    return this._turnHoldForTest?.entered ?? false;
+  }
+
+  /** Let the held turn go on, and hold no later one. */
+  async releaseTurnForTest(): Promise<void> {
+    this._turnHoldForTest?.release();
+    this._turnHoldForTest = undefined;
+  }
+
+  override beforeTurn(
+    ctx: TurnContext
+  ): TurnConfig | void | Promise<TurnConfig | void> {
+    const hold = this._turnHoldForTest;
+    if (hold && !hold.entered) {
+      hold.entered = true;
+      return hold.released.then(() => this._beforeTurnNow(ctx));
+    }
+    return this._beforeTurnNow(ctx);
+  }
+
+  protected _beforeTurnNow(ctx: TurnContext): TurnConfig | void {
     if (this._oneStepOutput) {
       return {
         output: Output.object({ schema: z.object({ answer: z.string() }) }),
@@ -19036,7 +19071,7 @@ export class ThinkRewriteContextTestAgent extends ThinkToolsTestAgent {
 
   override beforeTurn(ctx: TurnContext): TurnConfig | void {
     if (this._keepHistory) return { messages: ctx.messages };
-    return super.beforeTurn(ctx);
+    return this._beforeTurnNow(ctx);
   }
 
   private _metadataCalls: Array<{ type: string; continuation: boolean }> = [];

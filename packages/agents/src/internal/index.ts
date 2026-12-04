@@ -15,7 +15,7 @@
 export { TaskSettlement } from "../tasks/settlement";
 export { RECENT_MESSAGE_LIMIT } from "../sessions/core";
 export { moveReleaseStreams } from "../streams/release-migration";
-export { distrustHeld, heldTrustIn } from "../chat/chat-host";
+export { distrustHeld, heldTrustIn, whileConnected } from "../chat/chat-host";
 export { SUPERSEDED_BY } from "../tasks/tasks";
 export { importTaskRun, type ImportedTaskRun } from "../tasks/store";
 export { setSessionConfig } from "../sessions/release-config";
