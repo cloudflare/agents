@@ -94,17 +94,39 @@ const numbers = (s: string) =>
  */
 function seam(partial: string, continuation: string) {
   const kept = numbers(partial);
-  const joined = numbers(partial + continuation);
   const lastKept = kept.at(-1) ?? 0;
+  // A partial that ends in a digit and a continuation that starts with one
+  // can be read two ways: one number cut in two ("12" then "3" is 123), or
+  // two numbers with the line break between them missing ("3" then "4").
+  // The second is what it is when the continuation's first number is the
+  // one after the last kept: the list is then read with the break put back,
+  // and the missing break is reported apart.
+  const first = numbers(continuation)[0] ?? null;
+  const missingBreak =
+    /\d$/.test(partial) && /^\d/.test(continuation) && first === lastKept + 1;
+  const text = partial + (missingBreak ? "\n" : "") + continuation;
+  const joined = numbers(text);
+  const repeated = joined.filter((n, i) => joined.indexOf(n) !== i);
+  const at = (n: number) => {
+    const copies = [...text.matchAll(new RegExp(`(?<!\\d)${n}(?!\\d)`, "g"))];
+    const second = copies[1]?.index ?? 0;
+    return text.slice(Math.max(0, second - 30), second + 30);
+  };
   return {
     partialChars: partial.length,
     continuationChars: continuation.length,
     lastNumberKept: lastKept,
-    firstNumberContinued: numbers(continuation)[0] ?? null,
+    firstNumberContinued: first,
     // The list starts again: a second 1 after the first.
     restartsFromTop: joined.indexOf(1, joined.indexOf(1) + 1) > 0,
-    // A number the joined text holds twice.
-    repeatsKept: joined.length - new Set(joined).size,
+    // A number the joined text holds twice; which, and the text around the
+    // second copy of the first of them.
+    repeatsKept: repeated.length,
+    repeated: repeated.slice(0, 5),
+    aroundRepeat: repeated.length > 0 ? JSON.stringify(at(repeated[0])) : null,
+    // The model went on with the next number and no line break after a
+    // partial that ended in a digit: the reply shows the two as one number.
+    seamMissingBreak: missingBreak,
     partialTail: JSON.stringify(partial.slice(-40)),
     continuationHead: JSON.stringify(continuation.slice(0, 40))
   };
