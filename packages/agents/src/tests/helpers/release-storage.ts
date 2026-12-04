@@ -566,6 +566,19 @@ export function whereOfIndex(indexSql: string): string | null {
 }
 
 /**
+ * The release's three fiber tables. Their rows are moved at the start
+ * after the upgrade, as before, and the tables stay, EMPTY, at a root and
+ * in a sub-agent: every way of removing them at that start reset a
+ * sub-agent's tree on a deployment. The one named exception to "the same
+ * storage as an object born here"; dropping them is for a later release.
+ */
+export const RELEASE_FIBER_TABLES: readonly string[] = [
+  "cf_agents_facet_runs",
+  "cf_agents_fibers",
+  "cf_agents_runs"
+];
+
+/**
  * What differs between an upgraded object's storage and that of an object
  * born on this version, one line a difference, in a fixed order.
  */
@@ -574,13 +587,13 @@ export function shapeDifferences(
   bornHere: StorageShape,
   options: {
     /**
-     * The ONE allowance, for an upgraded SUB-AGENT: release tables it may
-     * still hold, if they are EMPTY. A root drops the release's tables. A
-     * sub-agent's path is each migration unit's own, the one measured
-     * clean for its tables on a deployment; where that path moves the
-     * release's rows and leaves the tables, they are named here. A table
-     * named here that holds a row is still a difference, and so is any
-     * other extra. A root passes nothing.
+     * The ONE allowance: release tables the upgraded object may still
+     * hold, if they are EMPTY. A root drops the release's tables, but for
+     * {@link RELEASE_FIBER_TABLES}. A sub-agent's path is each migration
+     * unit's own, the one measured clean for its tables on a deployment;
+     * where that path moves the release's rows and leaves the tables,
+     * they are named here. A table named here that holds a row is still a
+     * difference, and so is any other extra.
      */
     mayStayEmpty?: readonly string[];
   } = {}

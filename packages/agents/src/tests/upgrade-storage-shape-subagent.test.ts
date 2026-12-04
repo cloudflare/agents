@@ -4,7 +4,8 @@ import { getAgentByName } from "../index";
 import {
   settledShape,
   shapeDifferences,
-  type StorageShape
+  type StorageShape,
+  RELEASE_FIBER_TABLES
 } from "./helpers/release-storage";
 import releasedSubAgentStorage from "./helpers/release-dumps/plain-subagent.json";
 
@@ -29,10 +30,10 @@ describe("a sub-agent upgraded over a release's storage", () => {
    * they are empty. Only a root drops them.
    */
   const mayStayEmpty = [
+    // The M2 exception, as at a root.
+    ...RELEASE_FIBER_TABLES,
+    // These three a root drops; a sub-agent empties them and they stay.
     "cf_agent_tool_runs",
-    "cf_agents_facet_runs",
-    "cf_agents_fibers",
-    "cf_agents_runs",
     "cf_agents_task_runs",
     "cf_agents_task_steps"
   ];
