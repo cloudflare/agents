@@ -10,7 +10,7 @@ import { ThinkUpgradeSubmissionsAgent } from "./agents/upgrade-submissions";
  */
 describe("Think upgraded over the submissions a release kept", () => {
   it.each(["task", "legacy-fiber"] as const)(
-    "keeps the settled ones as they ended, recovers the running one, runs the pending one, and keeps the release's rows (the running one's turn kept as a %s run)",
+    "keeps the settled ones as they ended, recovers the running one, runs the pending one, and removes the release's table (the running one's turn kept as a %s run)",
     async (as) => {
       const name = `submissions-${crypto.randomUUID()}`;
       // A reset stub stays broken: each call takes a new one.
@@ -82,8 +82,8 @@ describe("Think upgraded over the submissions a release kept", () => {
         status: "aborted",
         error: "user cancelled"
       });
-      // The rows stay in the release's table.
-      expect(await (await agent()).rowsLeftForTest()).toBeGreaterThan(0);
+      // Every row moved: the release's table is gone, and its queue item.
+      expect(await (await agent()).rowsLeftForTest()).toBeNull();
       expect(await (await agent()).queuedItemLeftForTest()).toBe(false);
     },
     20_000
@@ -92,7 +92,7 @@ describe("Think upgraded over the submissions a release kept", () => {
   // think@0.24.0 marked this submission interrupted though its reply
   // recovered, and dropped the table in a sub-agent.
   it.each(["legacy-fiber", "legacy-fiber-retried", "carried-fiber"] as const)(
-    "in a sub-agent, the running one's turn kept as a fiber carries on as that submission, once, with what it stashed, and the release's rows stay (%s)",
+    "in a sub-agent, the running one's turn kept as a fiber carries on as that submission, once, with what it stashed, and the release's table is left empty (%s)",
     async (as) => {
       const name = `submissions-${crypto.randomUUID()}`;
       const agent = async () =>
@@ -176,8 +176,9 @@ describe("Think upgraded over the submissions a release kept", () => {
       expect(await (await agent()).recoveriesForTest()).toEqual([
         as === "legacy-fiber" ? null : { job: "provider-job-1" }
       ]);
-      // The rows stay in the release's table.
-      expect(await (await agent()).rowsLeftForTest()).toBeGreaterThan(0);
+      // Every row moved. A sub-agent keeps the release's table, empty: it
+      // does not drop a table.
+      expect(await (await agent()).rowsLeftForTest()).toBe(0);
     },
     45_000
   );
@@ -633,7 +634,7 @@ describe("Think upgraded over the submissions a release kept", () => {
   }, 30_000);
 
   // Row 1's throw in the import's case table.
-  it("a settled one whose metadata is too large to keep is carried without the field that cannot fit, reads as it ended, and the release's row stays", async () => {
+  it("a settled one whose metadata is too large to keep is carried without the field that cannot fit, reads as it ended, and the release's table is gone", async () => {
     const name = `submissions-${crypto.randomUUID()}`;
     const agent = async () =>
       (await getAgentByName(
@@ -671,8 +672,8 @@ describe("Think upgraded over the submissions a release kept", () => {
       accepted: false,
       submissionId: "s-done"
     });
-    // The rows stay in the release's table.
-    expect(await (await agent()).rowsLeftForTest()).toBeGreaterThan(0);
+    // Every row moved: the release's table is gone.
+    expect(await (await agent()).rowsLeftForTest()).toBeNull();
   }, 30_000);
 
   // Row 9 of the import's case table.
@@ -735,8 +736,8 @@ describe("Think upgraded over the submissions a release kept", () => {
     const after = await (await agent()).transcriptForTest();
     expect(after.slice(0, before.transcript.length)).toEqual(before.transcript);
     expect(after).toHaveLength(before.transcript.length + 2);
-    // The rows stay in the release's table.
-    expect(await (await agent()).rowsLeftForTest()).toBeGreaterThan(0);
+    // Every row moved: the release's table is gone.
+    expect(await (await agent()).rowsLeftForTest()).toBeNull();
   }, 40_000);
 
   it("answers once a submission it holds open that the release was recovering under another request", async () => {
@@ -846,7 +847,7 @@ describe("Think upgraded over the submissions a release kept", () => {
     expect(after).toHaveLength(before.length + 2);
   }, 40_000);
 
-  it("a submission deleted here goes from the release's table too, so a later carry does not bring it back", async () => {
+  it("a carried submission deleted here is not brought back when the release's key is there again", async () => {
     const name = `deleted-${crypto.randomUUID()}`;
     const agent = async () =>
       (await getAgentByName(
@@ -859,7 +860,6 @@ describe("Think upgraded over the submissions a release kept", () => {
         releaseRanAgainForTest(): Promise<void>;
         inspectForTest(id: string): Promise<unknown>;
         deleteOneForTest(id: string): Promise<boolean>;
-        deleteSettledForTest(): Promise<number>;
       };
     await (
       await agent()
@@ -875,14 +875,10 @@ describe("Think upgraded over the submissions a release kept", () => {
       },
       { timeout: 10_000, interval: 100 }
     );
-    // One deleted: its row in the release's table goes with it.
+    // Nothing of the release's is left to carry from.
+    expect(await (await agent()).releaseRowsForTest()).toEqual([]);
     expect(await (await agent()).deleteOneForTest("s-done")).toBe(true);
-    expect(
-      (await (await agent()).releaseRowsForTest()).filter((row) =>
-        row.startsWith("s-done:")
-      )
-    ).toEqual([]);
-    // The table is read again (the key is there): it stays deleted.
+    // The migration runs again (the key is there): it stays deleted.
     await (await agent()).releaseRanAgainForTest().catch(() => {});
     await vi.waitFor(
       async () => {
@@ -892,14 +888,78 @@ describe("Think upgraded over the submissions a release kept", () => {
     );
     expect(await (await agent()).inspectForTest("s-done")).toBeNull();
     expect(await (await agent()).inspectForTest("s-error")).not.toBeNull();
-    // Every settled one deleted: their rows go too.
-    expect(await (await agent()).deleteSettledForTest()).toBeGreaterThan(0);
-    expect(
-      (await (await agent()).releaseRowsForTest()).filter((row) =>
-        row.startsWith("s-error:")
-      )
-    ).toEqual([]);
   }, 40_000);
+
+  it("with nothing to move, the step writes nothing in a sub-agent, and a root only drops the empty table", async () => {
+    const step = async (facet: boolean) =>
+      (
+        (await getAgentByName(
+          env.ThinkUpgradeSubmissionsAgent,
+          `no-rows-${crypto.randomUUID()}`
+        )) as unknown as {
+          emptyMigrationWritesForTest(facet: boolean): Promise<string[]>;
+        }
+      ).emptyMigrationWritesForTest(facet);
+    // No statement that writes: not an empty DELETE of jobs or rows.
+    expect(await step(true)).toEqual([]);
+    expect(await step(false)).toEqual(["DROP TABLE cf_think_submissions"]);
+  });
+
+  it("removes the release's empty table at the first start of an object that never took a submission", async () => {
+    const name = `empty-${crypto.randomUUID()}`;
+    const agent = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeSubmissionsAgent,
+        name
+      )) as unknown as {
+        leaveEmptyReleasedTableForTest(): Promise<void>;
+        tableLeftForTest(): Promise<boolean>;
+        releaseKeyLeftForTest(): Promise<boolean>;
+        submitAndWaitForTest(text: string): Promise<string>;
+      };
+    await (await agent()).leaveEmptyReleasedTableForTest().catch(() => {});
+    // The barrier: a submission sent after that start has run.
+    expect(await (await agent()).submitAndWaitForTest("after")).toBe(
+      "completed"
+    );
+    expect(await (await agent()).tableLeftForTest()).toBe(false);
+    expect(await (await agent()).releaseKeyLeftForTest()).toBe(false);
+  }, 30_000);
+
+  it("never tries what the release queued or scheduled for a submission: nothing is logged about a callback that is not there, and the submission runs once", async () => {
+    const name = `due-${crypto.randomUUID()}`;
+    const agent = async () =>
+      (await getAgentByName(
+        env.ThinkUpgradeSubmissionsAgent,
+        name
+      )) as unknown as {
+        leaveDueReleasedQueueItemForTest(): Promise<void>;
+        missingCallbackLogsForTest(): Promise<string[]>;
+        inspectForTest(id: string): Promise<{ status: string } | null>;
+        transcriptForTest(): Promise<string[]>;
+        submitAndWaitForTest(text: string): Promise<string>;
+      };
+    await (await agent()).leaveDueReleasedQueueItemForTest().catch(() => {});
+    await vi.waitFor(
+      async () => {
+        expect(await (await agent()).inspectForTest("s-due")).toMatchObject({
+          status: "completed"
+        });
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    // The barrier: a submission sent after it has run.
+    expect(await (await agent()).submitAndWaitForTest("after")).toBe(
+      "completed"
+    );
+    expect(await (await agent()).missingCallbackLogsForTest()).toEqual([]);
+    expect(await (await agent()).transcriptForTest()).toEqual([
+      "user: queued by the release",
+      "assistant: upgraded answer",
+      "user: after",
+      "assistant: upgraded answer"
+    ]);
+  }, 30_000);
 
   it("reads the release's table only when the release ran since the last carry", async () => {
     const name = `gate-${crypto.randomUUID()}`;
