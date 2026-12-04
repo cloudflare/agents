@@ -355,9 +355,14 @@ function createOperationWrapper(
     );
     // The host's span is not this call's to end: what the call reports
     // is noted on it.
-    const noting: AgentSpan = {
+    // A call that fails or is stopped part-way still used what it
+    // reported: that is written before `fail`, and noted too.
+    const noting: AgentSpan & {
+      writeAttributes(attributes: TraceAttributes): void;
+    } = {
       isTraced: true,
       finish: (attributes) => host.note(attributes ?? {}),
+      writeAttributes: (attributes) => host.note(attributes),
       fail() {}
     };
     if (isStreamOperation(operationName)) {

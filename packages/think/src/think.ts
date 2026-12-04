@@ -2172,6 +2172,8 @@ export class Think<
         run
       );
     const startThink = async (props: Props | undefined) => {
+      // What this start degrades is counted from its first step.
+      this.#onStartDegradations = [];
       if (!this.workspace) {
         this.workspace = new Workspace({ storage: this.ctx.storage });
       }
@@ -2320,7 +2322,6 @@ export class Think<
           this.#mediaEviction.noteAppend();
         }
       });
-      this.#onStartDegradations = [];
       // As in 0.24: a transcript that cannot be read must not stop the
       // agent from starting; it starts with an empty view.
       const hydrated = await startSpan("hydrate_think_session", () =>

@@ -4147,7 +4147,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
       case "answer": {
         const history = asUIMessages(await handle.getHistory());
-        const built = await this.#build(session);
+        // A continuation's setup: its attempt finds it built (`live.built`).
+        const built = await this.#prepared(session, operationId, true, () =>
+          this.#build(session)
+        );
         const { tools } = built;
         // The answered message is published before the model loop runs, if
         // it runs at all: watches read its client tools from these. The
@@ -4420,7 +4423,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
       return ended;
     }
-    const built = await this.#build(session);
+    const built = await this.#prepared(
+      session,
+      this.#operationOf(run.id)[1],
+      true,
+      () => this.#build(session)
+    );
     live.built = built;
     if (reply) {
       for (const toolCallId of state.started ?? []) {
@@ -7166,37 +7174,79 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
+   * `work` as a grouping span of the SDK's own, with the attributes the
+   * Agent's spans of that kind carry (the storage phase they group, the
+   * agent's name) and no operation name. With no tracing asked for,
+   * `work` alone.
+   */
+  #grouped<T>(
+    name: string,
+    phase: string,
+    turn: {
+      session: ThinkSessionId;
+      operationId: string;
+      continuation: boolean;
+    },
+    attributes: (
+      tracing: ThinkTracing
+    ) => Record<string, string | number | boolean>,
+    work: () => Promise<T>
+  ): Promise<T> {
+    const tracing = this.#options.tracing?.(turn);
+    if (tracing === undefined) return work();
+    return Promise.resolve(
+      (tracing.tracer ?? tracer).withSpan(
+        name,
+        {
+          "instrumentation_scope.name": "agents",
+          "instrumentation_scope.version": "1",
+          ...(tracing.agentName !== undefined && {
+            "gen_ai.agent.name": tracing.agentName
+          }),
+          "cloudflare.agents.operation.name": name,
+          "cloudflare.agents.storage.grouped": true,
+          "cloudflare.agents.storage.system": "durable_object",
+          "cloudflare.agents.storage.phase": phase,
+          "cloudflare.agents.component": "think",
+          ...attributes(tracing)
+        },
+        work
+      )
+    );
+  }
+
+  /**
    * A submission's attempt as think 0.24 grouped it: `chat_submission`
    * with `execute_chat_submission` inside it, around the whole attempt.
-   * With no tracing asked for, `work` alone.
    */
   #asSubmission<T>(run: TaskStep, work: () => Promise<T>): Promise<T> {
     const [session, operationId] = this.#operationOf(run.id);
-    const tracing = this.#options.tracing?.({
-      session,
-      operationId,
-      continuation: false
-    });
-    if (tracing === undefined) return work();
-    const spans = tracing.tracer ?? tracer;
-    const attributes = {
-      "cloudflare.agents.component": "think",
+    const turn = { session, operationId, continuation: false };
+    const attributes = () => ({
       "cloudflare.agents.turn.request_id": operationId,
       "cloudflare.agents.turn.trigger": "submission",
-      "cloudflare.agents.turn.admission": "execute"
-    };
-    return Promise.resolve(
-      spans.withSpan("chat_submission", attributes, () =>
-        spans.withSpan("execute_chat_submission", attributes, work)
-      )
+      "cloudflare.agents.turn.admission": "execute-submission"
+    });
+    return this.#grouped(
+      "chat_submission",
+      "submission",
+      turn,
+      attributes,
+      () =>
+        this.#grouped(
+          "execute_chat_submission",
+          "submission",
+          turn,
+          attributes,
+          work
+        )
     );
   }
 
   /**
    * `work`, which builds an attempt before its first model call (its
    * tools, its prompt), as a `prepare_agent` span with the turn's
-   * attributes: a reader sees the setup apart from the model call. With
-   * no tracing asked for, `work` alone.
+   * attributes: a reader sees the setup apart from the model call.
    */
   #prepared<T>(
     session: ThinkSessionId,
@@ -7204,21 +7254,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     continuation: boolean,
     work: () => Promise<T>
   ): Promise<T> {
-    const tracing = this.#options.tracing?.({
-      session,
-      operationId,
-      continuation
-    });
-    if (tracing === undefined) return work();
-    return Promise.resolve(
-      (tracing.tracer ?? tracer).withSpan(
-        "prepare_agent",
-        {
-          "cloudflare.agents.component": "think",
-          ...turnAttributes(tracing.turn)
-        },
-        work
-      )
+    return this.#grouped(
+      "prepare_agent",
+      "turn",
+      { session, operationId, continuation },
+      (tracing) => turnAttributes(tracing.turn),
+      work
     );
   }
 

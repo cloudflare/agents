@@ -3677,6 +3677,7 @@ type TracedSpan = {
   name?: string;
   operation?: string;
   parent?: string;
+  parentName?: string;
   failed?: boolean;
   attributes: Record<string, unknown>;
 };
@@ -3792,6 +3793,13 @@ describe("ThinkHarness: tracing", () => {
         approved
       });
       await stub.wait(receipt.operationId);
+      // Each of the two turns had its setup: the one that asks, and the
+      // continuation the answer starts.
+      expect(
+        (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+          (span) => span.name === "prepare_agent"
+        )
+      ).toHaveLength(2);
       // The agent spans (a grouping span such as `prepare_agent` names no
       // operation), without the model calls.
       const spans = (JSON.parse(await stub.spans()) as TracedSpan[])
@@ -4002,21 +4010,36 @@ describe("ThinkHarness: tracing", () => {
     await stub.wait(receipt.operationId);
     const spans = JSON.parse(await stub.spans()) as TracedSpan[];
     const named = (name: string) => spans.find((span) => span.name === name);
-    expect(named("chat_submission")?.attributes).toMatchObject({
+    // As think 0.24 wrote them: the admission it ran a submission with,
+    // and the fields the Agent's grouping spans carry.
+    const grouping = {
       "cloudflare.agents.component": "think",
       "cloudflare.agents.turn.request_id": receipt.operationId,
       "cloudflare.agents.turn.trigger": "submission",
-      "cloudflare.agents.turn.admission": "execute"
+      "cloudflare.agents.turn.admission": "execute-submission",
+      "cloudflare.agents.storage.grouped": true,
+      "cloudflare.agents.storage.system": "durable_object",
+      "cloudflare.agents.storage.phase": "submission"
+    };
+    expect(named("chat_submission")?.attributes).toMatchObject({
+      ...grouping,
+      "cloudflare.agents.operation.name": "chat_submission"
     });
-    expect(named("execute_chat_submission")).toBeDefined();
-    // Grouping spans: neither names an operation; the turn's own span
-    // comes after them.
-    expect(named("chat_submission")?.operation).toBeUndefined();
-    expect(
-      spans.findIndex((span) => span.name === "execute_chat_submission")
-    ).toBeLessThan(
-      spans.findIndex((span) => span.operation === "invoke_agent")
+    expect(named("execute_chat_submission")?.attributes).toMatchObject({
+      ...grouping,
+      "cloudflare.agents.operation.name": "execute_chat_submission"
+    });
+    // Nested: the run is inside the submission, and the turn inside it.
+    expect(named("chat_submission")?.parentName).toBeUndefined();
+    expect(named("execute_chat_submission")?.parentName).toBe(
+      "chat_submission"
     );
+    expect(
+      spans.find((span) => span.operation === "invoke_agent")?.parentName
+    ).toBe("execute_chat_submission");
+    // Grouping spans: neither names an operation.
+    expect(named("chat_submission")?.operation).toBeUndefined();
+    expect(named("execute_chat_submission")?.operation).toBeUndefined();
     // A turn that is not a submission has neither.
     const plain = fresh();
     await plain.prompt("compose");

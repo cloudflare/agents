@@ -120,4 +120,43 @@ describe("a wrapped AI SDK call inside an operation span its host opened", () =>
     );
     expect(tracing.rootSpans[0].ended).toBe(true);
   });
+
+  it("notes what a call used before it failed part-way", async () => {
+    const tracing = new RecordingTracer();
+    // A stream that reports a step's usage, then an error.
+    const streaming: AISDKNamespace = {
+      ...ai,
+      streamText: () => ({
+        textStream: (async function* () {
+          yield { type: "text-delta", delta: "Hel" };
+          yield {
+            type: "finish-step",
+            usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 }
+          };
+          yield { type: "error", error: new Error("cut") };
+        })()
+      })
+    };
+    const wrapped = createAISDKWrapper(streaming, { tracer: tracing });
+    const turn = openAISDKOperation(streaming, { tracer: tracing }, telemetry);
+
+    const result = runInAISDKOperation(turn, () =>
+      wrapped.streamText?.({ ...telemetry, model, prompt: "Say hello" })
+    ) as { readonly textStream: AsyncIterable<unknown> };
+    for await (const _chunk of result.textStream) {
+      // Read to its end: the error is a chunk.
+    }
+
+    const [host] = tracing.spans.filter(
+      (span) => span.attributes["gen_ai.operation.name"] === "invoke_agent"
+    );
+    // The host's span holds what was used and is still the host's to end.
+    expect(host.attributes).toMatchObject({
+      "gen_ai.usage.input_tokens": 5,
+      "gen_ai.usage.output_tokens": 3
+    });
+    expect(host.ended).toBe(false);
+    turn.fail(new Error("cut"));
+    expect(host.ended).toBe(true);
+  });
 });
