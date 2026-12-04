@@ -1890,7 +1890,7 @@ Upgrade `agents`, `@cloudflare/ai-chat` and `@cloudflare/think` together. What c
 
 An agent's first start after the upgrade carries the previous release's rows over once.
 
-An agent that holds many finished agent-tool runs takes longer at that first start, once. In our runs an `AIChatAgent` with 200 finished runs answered its first request after the upgrade in under 2 seconds; with 50,000 small runs, in 3 to 9 seconds; with 50,000 runs that each kept about 4 KiB of output (237 MB), in 10 to 20 seconds. Every run was carried. Runs that were still running at the upgrade are ended as interrupted, and that start takes longer: an agent upgraded while 150 runs were running answered its first request in 11 to 12 seconds.
+An agent that holds many finished agent-tool runs takes longer at that first start, once. In our runs an `AIChatAgent` with 200 finished runs answered its first request after the upgrade in under 2 seconds; with 50,000 small runs, in 3 to 9 seconds; with 50,000 runs that each kept about 4 KiB of output (237 MB stored in all), in 10 to 20 seconds. Every run was carried. That start also takes longer when runs were still running at the upgrade: an agent upgraded while 150 runs were running answered its first request in 11 to 12 seconds.
 
 Afterwards the agent's storage is what an agent created on this release has, except that three of the previous release's tables stay, empty: `cf_agents_runs`, `cf_agents_fibers` and `cf_agents_facet_runs`. In a sub-agent, more of the previous release's tables stay.
 
