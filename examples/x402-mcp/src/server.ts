@@ -10,6 +10,7 @@ import {
 import { z } from "zod";
 import { toClientEvmSigner } from "@x402/evm";
 import { privateKeyToAccount } from "viem/accounts";
+import { paymentRequiredMessage } from "./payment";
 
 // --- MCP Server with paid tools ---
 
@@ -76,18 +77,15 @@ export class PayAgent extends Agent<Env> {
   }
 
   private async requestPaymentConfirmation(
-    resource: string,
+    toolName: string,
     requirements: PaymentRequirements[]
   ): Promise<boolean> {
     const confirmationId = crypto.randomUUID().slice(0, 4);
 
     this.broadcast(
-      JSON.stringify({
-        type: "payment_required",
-        confirmationId,
-        resource,
-        requirements
-      })
+      JSON.stringify(
+        paymentRequiredMessage(confirmationId, toolName, requirements)
+      )
     );
 
     return new Promise<boolean>((resolve) => {
@@ -102,8 +100,7 @@ export class PayAgent extends Agent<Env> {
     }
 
     const res = await this.x402Client.callTool(
-      (requirements) =>
-        this.requestPaymentConfirmation(`x402://${toolName}`, requirements),
+      (requirements) => this.requestPaymentConfirmation(toolName, requirements),
       { name: toolName, arguments: args }
     );
 
