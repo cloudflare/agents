@@ -377,7 +377,7 @@ own work under spans that are not GenAI operations. Each carries
   and `chat_turn` are all directly under `chat_interaction`: `prepare_agent`
   is beside `chat_turn`, not under it.
 - **A turn cut at a root.** In an agent that is not a sub-agent, a later
-  message from a client (a stop, or a request from a second tab) cuts the
+  message from a client (such as a stop, or a request from a second tab) cuts the
   running turn's spans: they reach an exporter with their names only, and the
   turn has no `persist_chat_result` span. A stopped `AIChatAgent` turn at a
   root is not listed in the Agents pages of the dashboard. In a sub-agent the
