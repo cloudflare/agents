@@ -123,6 +123,41 @@ describe("codeMcpServer", () => {
     expect(validators).toEqual(["CfWorkerJsonSchemaValidator"]);
   });
 
+  it("returns a tool's structuredContent, not its text", async () => {
+    const upstream = createUpstreamServer();
+    upstream.registerTool(
+      "stats",
+      {
+        description: "Return structured stats",
+        inputSchema: { values: z.array(z.number()) }
+      },
+      async ({ values }) => ({
+        // The text is not JSON and differs from the structured value, so the
+        // result below can only have come from structuredContent.
+        content: [{ type: "text" as const, text: "see structured content" }],
+        structuredContent: {
+          count: values.length,
+          total: values.reduce((a, b) => a + b, 0)
+        }
+      })
+    );
+    const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+    const wrapped = await codeMcpServer({ server: upstream, executor });
+    const client = await connectClient(wrapped);
+
+    const result = await client.callTool({
+      name: "code",
+      arguments: {
+        code: "async () => await codemode.stats({ values: [1, 2, 3] })"
+      }
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse(callText(result))).toEqual({ count: 3, total: 6 });
+
+    await client.close();
+  });
+
   it("should expose a single code tool", async () => {
     const upstream = createUpstreamServer();
     const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
