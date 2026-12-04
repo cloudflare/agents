@@ -1348,6 +1348,12 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
                 { type: "text-delta", id: "t", delta: "partial" },
                 { type: "error", error: new Error("model exploded") }
               ];
+      } else if (text === "approve both") {
+        // A server tool and a client's tool, each needing approval.
+        parts = callReply([
+          { name: "dangerous" },
+          { name: "ask_approved", input: { question: "may I?" } }
+        ]);
       } else if (text === "client approve") {
         parts = callReply([
           { name: "ask_approved", input: { question: "may I?" } }
