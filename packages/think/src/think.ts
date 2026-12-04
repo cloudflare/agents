@@ -2324,11 +2324,8 @@ export class Think<
         )
       );
       if (!hydrated) this.#transcript.replace([]);
-      if (
-        hydrated &&
-        this.#transcript.coversActivePath &&
-        heldTrust.epoch === heldEpoch
-      ) {
+      // (A read that failed leaves the view not covering the path.)
+      if (this.#transcript.coversActivePath && heldTrust.epoch === heldEpoch) {
         heldTrust.trusted = true;
       }
       // As in 0.24: the app's extensions load once the transcript is read

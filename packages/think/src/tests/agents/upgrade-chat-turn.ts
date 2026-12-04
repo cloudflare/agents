@@ -211,6 +211,16 @@ export class ThinkUpgradeChatTurnAgent extends Think {
   }
 
   /** End this isolate, as an eviction or a deploy does. */
+  // Read when the object is built, before the transcript is hydrated.
+  override hydrationByteBudget: number =
+    this.ctx.storage.kv.get<number>("test:hydration-budget") ??
+    32 * 1024 * 1024;
+
+  /** `hydrationByteBudget` from the next start. */
+  hydrationBudgetForTest(bytes: number): void {
+    this.ctx.storage.kv.put("test:hydration-budget", bytes);
+  }
+
   /** Whether the chat module may take this agent's list for the stored chat. */
   heldIsTrustedForTest(): boolean {
     return this.harness.heldTrust().trusted;

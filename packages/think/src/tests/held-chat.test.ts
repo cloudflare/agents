@@ -17,6 +17,7 @@ type Agent = {
   clearForTest(): Promise<void>;
   resetIsolateForTest(): Promise<void>;
   heldIsTrustedForTest(): Promise<boolean>;
+  hydrationBudgetForTest(bytes: number): Promise<void>;
   compactForTest(): Promise<unknown>;
   regenerateForTest(nth?: number): Promise<void>;
 };
@@ -98,7 +99,7 @@ describe("Think: the model is sent what the transcript stores", () => {
   });
 
   it.each(places)(
-    "a start that read the whole chat leaves its list trusted, so the first request after it does not read the stored chat again (%s)",
+    "a start that read the whole chat leaves its list trusted (%s)",
     async (where) => {
       const name = `held-start-${crypto.randomUUID()}`;
       const first = await agentNamed(name, where);
@@ -108,6 +109,22 @@ describe("Think: the model is sent what the transcript stores", () => {
       expect(await agent.heldIsTrustedForTest()).toBe(true);
     }
   );
+
+  it("a start that read only the newest part of a long chat does not trust its list", async () => {
+    const name = `held-window-${crypto.randomUUID()}`;
+    const first = await agentNamed(name);
+    expect(await first.askAndWaitForTest("one")).toBe("completed");
+    expect(await first.askAndWaitForTest("two")).toBe("completed");
+    // From the next start the view holds less than the chat.
+    await first.hydrationBudgetForTest(1);
+    await first.resetIsolateForTest().catch(() => {});
+    const agent = await agentNamed(name);
+    expect(await agent.heldIsTrustedForTest()).toBe(false);
+    // The chat is whole in storage, and the next turn runs.
+    expect(await agent.transcriptForTest()).toHaveLength(4);
+    expect(await agent.askAndWaitForTest("three")).toBe("completed");
+    expect(await agent.transcriptForTest()).toHaveLength(6);
+  });
 
   it("after a compaction", async () => {
     const agent = await agentNamed(`held-compact-${crypto.randomUUID()}`);

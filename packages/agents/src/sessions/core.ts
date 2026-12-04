@@ -156,6 +156,10 @@ const MAX_ROOT_FIRST_STEPS = 200_000;
  */
 const DELETE_BATCH_IDS = 20_000;
 
+/** How many ids one `messagesById` read takes: under the platform's 100
+ * bound values a statement, with the session id. */
+const MESSAGES_BY_ID_MAX = 96;
+
 /**
  * The error a root-first read throws past `MAX_ROOT_FIRST_STEPS`. Named
  * `SessionPathTooLongError` so a caller can recognise it by `name`; the
@@ -1191,13 +1195,19 @@ export class SessionsCore {
   ): Map<string, SessionMessage> {
     const result = new Map<string, SessionMessage>();
     if (ids.length === 0) return result;
+    if (ids.length > MESSAGES_BY_ID_MAX) {
+      throw new Error(
+        `messagesById: ${ids.length} ids in one read; at most ${MESSAGES_BY_ID_MAX}`
+      );
+    }
     const fetched = this.io.sql<{
       id: string;
       content: string;
       content_chunks: number;
     }>(
       // Key lookups, one bound id each: a list read through `json_each`
-      // costs rows of its own.
+      // costs rows of its own. A statement takes at most 100 bound values
+      // (the platform's limit): the caller asks for fewer ids than that.
       `SELECT id, content, content_chunks FROM ${this.#t.messages}
        WHERE session_id = ? AND id IN (${ids.map(() => "?").join(", ")})`,
       [sessionId, ...ids]
