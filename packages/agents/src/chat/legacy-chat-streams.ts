@@ -2,16 +2,6 @@ import type { StreamsSyncInternal } from "../streams/streams";
 import type { StreamJson, StreamState } from "../streams/types";
 import type { ChatStreamMetadata, SqlTaggedTemplate } from "./reply-stream";
 
-/** Whether the read succeeds: a `LIMIT 0` read of a missing table throws. */
-function exists(read: () => unknown): boolean {
-  try {
-    read();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * One-time migration of the pre-capability `cf_ai_chat_stream_*` tables
  * into the Streams tables, preserving in-flight resumability across the
@@ -32,12 +22,12 @@ export function importLegacyChatStreams(
   ops: StreamsSyncInternal,
   isFacet: () => boolean = () => false
 ): void {
-  const hasMetadata = exists(
-    () => sql`SELECT 1 FROM cf_ai_chat_stream_metadata LIMIT 0`
-  );
-  const hasChunks = exists(
-    () => sql`SELECT 1 FROM cf_ai_chat_stream_chunks LIMIT 0`
-  );
+  // PROBE nofail (not for merge): asked of the catalog: nothing fails.
+  const named = (name: string) =>
+    sql`SELECT 1 AS one FROM sqlite_master WHERE type = 'table' AND name = ${name} LIMIT 1`
+      .length > 0;
+  const hasMetadata = named("cf_ai_chat_stream_metadata");
+  const hasChunks = named("cf_ai_chat_stream_chunks");
   if (!hasMetadata && !hasChunks) return;
   // Asked only once a table is found: a start with none reads nothing more.
   const facet = isFacet();

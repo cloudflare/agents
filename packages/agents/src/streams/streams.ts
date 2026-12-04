@@ -602,6 +602,13 @@ export class Streams extends LifecycleCapability {
       maxChunkBytes: this.#maxChunkBytes,
       ensureTables: () => this.#ensureTables(),
       counter: (name) => {
+        // PROBE nofail (not for merge): asked before the read.
+        if (
+          this.#countersTable === undefined &&
+          !hasTable(this.lifecycle.storage.sql, this.#tables.counters.name)
+        ) {
+          this.#countersTable = false;
+        }
         if (this.#countersTable === false) return 0;
         try {
           const rows = this.lifecycle.storage.sql
@@ -1605,6 +1612,16 @@ export class Streams extends LifecycleCapability {
   /** Run a counter write, making the counters table on the first one. */
   #writeCounter(query: string, name: string, value: number): void {
     const sql = this.lifecycle.storage.sql;
+    // PROBE nofail (not for merge): made first when it is not there.
+    if (
+      this.#countersTable !== true &&
+      !hasTable(sql, this.#tables.counters.name)
+    ) {
+      sql.exec(`CREATE TABLE IF NOT EXISTS ${this.#tables.counters} (
+        key TEXT PRIMARY KEY,
+        value INTEGER NOT NULL
+      ) WITHOUT ROWID`);
+    }
     try {
       sql.exec(query, name, value);
       this.#countersTable = true;

@@ -65,12 +65,16 @@ export const HOST_SCHEMA_ID = " ";
  * row (RUNTIME-FACTS, measured).
  */
 export function hasTable(sql: SqlStorage, name: string): boolean {
-  try {
-    sql.exec(`SELECT 1 FROM [${name}] LIMIT 0`);
-    return true;
-  } catch {
-    return false;
-  }
+  // PROBE nofail (not for merge): asked of the catalog, so no statement
+  // fails when the table is not there.
+  return (
+    sql
+      .exec(
+        "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ? LIMIT 1",
+        name
+      )
+      .toArray().length > 0
+  );
 }
 
 /** @internal Whether `table` has column `column`, the same way. */
@@ -79,14 +83,11 @@ export function hasColumn(
   table: string,
   column: string
 ): boolean {
-  try {
-    // Brackets: a double-quoted name that is no column would be read as a
-    // string instead of failing.
-    sql.exec(`SELECT [${column}] FROM [${table}] LIMIT 0`);
-    return true;
-  } catch {
-    return false;
-  }
+  // PROBE nofail: the table's own column list; an absent table has none.
+  return sql
+    .exec(`PRAGMA table_info([${table}])`)
+    .toArray()
+    .some((row) => row.name === column);
 }
 
 /**

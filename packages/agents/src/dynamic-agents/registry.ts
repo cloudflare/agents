@@ -36,7 +36,20 @@ export class DynamicAgentRegistry {
     this.#host = host;
   }
 
+  #hasColumn(table: string, column: string): boolean {
+    // SAFETY: the table name is this registry's own constant.
+    return this.#host
+      .sql<{ name: string }>([
+        `SELECT name FROM pragma_table_info('${table}')`
+      ] as unknown as TemplateStringsArray)
+      .some((row) => row.name === column);
+  }
+
   #addColumnIfNotExists(sql: string): void {
+    // PROBE nofail (not for merge): skipped when the column is there.
+    const column = /ADD COLUMN (\w+)/.exec(sql)?.[1];
+    const table = /ALTER TABLE (\w+)/.exec(sql)?.[1];
+    if (column && table && this.#hasColumn(table, column)) return;
     try {
       this.#host.execRawSql(sql);
     } catch (e) {

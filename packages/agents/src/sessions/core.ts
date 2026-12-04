@@ -516,9 +516,7 @@ export class SessionsCore {
    * row back once.
    */
   #addMessageContentHashColumn(): void {
-    if (
-      this.#probe(`SELECT [content_hash] FROM [${this.#t.messages}] LIMIT 0`)
-    ) {
+    if (this.#hasColumn(`${this.#t.messages}`, "content_hash")) {
       return;
     }
     this.io.sqlWrite(
@@ -533,17 +531,25 @@ export class SessionsCore {
    * `pragma_table_info` read (STANDARDISE row 7; `hasTable` in
    * lifecycle/schema.ts, through Sessions' own `io`).
    */
-  #probe(query: string): boolean {
-    try {
-      this.io.sql(query, []);
-      return true;
-    } catch {
-      return false;
-    }
+  // PROBE nofail (not for merge): each is asked of the catalog or the
+  // table's column list, so no statement fails when it is not there.
+  #hasColumn(table: string, column: string): boolean {
+    return this.io
+      .sql<{ name: string }>(`PRAGMA table_info([${table}])`, [])
+      .some((row) => row.name === column);
+  }
+
+  #named(type: string, name: string): boolean {
+    return (
+      this.io.sql(
+        "SELECT 1 AS one FROM sqlite_master WHERE type = ? AND name = ? LIMIT 1",
+        [type, name]
+      ).length > 0
+    );
   }
 
   #tableExists(name: string): boolean {
-    return this.#probe(`SELECT 1 FROM [${name}] LIMIT 0`);
+    return this.#named("table", name);
   }
 
   /**
@@ -673,9 +679,7 @@ export class SessionsCore {
    * interrupted after the rebuild repeats nothing.
    */
   rebuildCompactions(): void {
-    const rebuilt = this.#probe(
-      `SELECT [resume_id] FROM [${this.#t.compactions}] LIMIT 0`
-    );
+    const rebuilt = this.#hasColumn(`${this.#t.compactions}`, "resume_id");
     if (rebuilt) return;
     this.io.transaction(() => {
       this.io.sqlWrite(
@@ -1297,9 +1301,7 @@ export class SessionsCore {
   #hasTailIndex(): boolean {
     if (!this.#tailIndexed) {
       // `INDEXED BY` a missing index throws.
-      this.#tailIndexed = this.#probe(
-        `SELECT 1 FROM [${this.#t.messages}] INDEXED BY [${this.#t.tailIndex}] LIMIT 0`
-      );
+      this.#tailIndexed = this.#named("index", `${this.#t.tailIndex}`);
     }
     return this.#tailIndexed;
   }

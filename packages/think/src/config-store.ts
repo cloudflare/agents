@@ -27,12 +27,7 @@ const LEGACY_CONFIG_KEYS = [
  * @internal
  */
 export function tableExists(sql: SqlStorage, table: string): boolean {
-  try {
-    sql.exec(`SELECT 1 FROM "${table}" LIMIT 0`);
-  } catch (error) {
-    if (String(error).includes("no such table")) return false;
-    throw error;
-  }
+  // PROBE nofail (not for merge): no failing read first.
   return (
     sql
       .exec(
