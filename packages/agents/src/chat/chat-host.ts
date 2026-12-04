@@ -138,6 +138,16 @@ export interface ChatDeps {
    */
   readonly heldMessages?: () => readonly UIMessage[] | undefined;
   /**
+   * Whether the CLIENT runs this call (a tool with no `execute` on the
+   * server). An approved call the client runs waits for the client's
+   * result: the reply continues there, once, not at the approval. Without
+   * it, the calls the client runs are the tools a tab declared.
+   */
+  readonly clientRuns?: (call: {
+    toolCallId: string;
+    toolName: string | undefined;
+  }) => boolean | Promise<boolean>;
+  /**
    * @internal Whether those held messages are the WHOLE stored path, not
    * its newest part within a byte budget. Only then may a transcript that
    * ends at an older message be taken from them (the list cut there): a
@@ -1071,7 +1081,9 @@ function waitingCallsOf(chunks: readonly UIMessageChunk[]): string[] {
 }
 
 /** The tool name of a tool part: its `toolName`, or its `tool-<name>` type. */
-function toolNameOf(part: UIMessage["parts"][number]): string | undefined {
+export function toolNameOf(
+  part: UIMessage["parts"][number]
+): string | undefined {
   const record = part as { toolName?: unknown; type?: unknown };
   if (typeof record.toolName === "string") return record.toolName;
   return typeof record.type === "string" && record.type.startsWith("tool-")

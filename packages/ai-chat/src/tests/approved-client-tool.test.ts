@@ -13,7 +13,15 @@ import { connectChatWS, isUseChatResponseMessage } from "./test-utils";
  * reply, once.
  */
 describe("an approved client tool whose continuation the AI SDK refuses", () => {
-  it("stays approved, and the tab's result continues the reply once", async () => {
+  it("stays approved, and the tab's result continues the reply once", () =>
+    approveThenAnswer(false));
+
+  // A tool the tab declared: the reply is not continued at the approval at
+  // all, so the SDK refuses nothing and the tab is sent no error.
+  it("waits for the result of a tool the tab declared, with no error", () =>
+    approveThenAnswer(true));
+
+  async function approveThenAnswer(declared: boolean) {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/slow-stream-agent/${room}`);
     const seen: OutgoingMessage[] = [];
@@ -47,7 +55,8 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
                 parts: [{ type: "text", text: "Where am I?" }]
               }
             ],
-            realApprovalTool: true
+            realApprovalTool: true,
+            clientTools: declared ? [{ name: "getUserLocation" }] : undefined
           })
         }
       })
@@ -69,8 +78,20 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
         autoContinue: true
       })
     );
-    await expect.poll(() => ends()).toBeGreaterThan(before);
-    await agent.waitForIdleForTest();
+    if (declared) {
+      await expect
+        .poll(async () => (await call())?.state)
+        .toBe("approval-responded");
+      await agent.waitForIdleForTest();
+      // Nothing was continued: no request ended, none failed.
+      expect(ends()).toBe(before);
+      expect(
+        seen.filter((m) => isUseChatResponseMessage(m) && m.error).length
+      ).toBe(0);
+    } else {
+      await expect.poll(() => ends()).toBeGreaterThan(before);
+      await agent.waitForIdleForTest();
+    }
     // The SDK refused the continuation before the model was asked, and the
     // approved call is still approved: not settled as failed.
     expect(await agent.realModelCallsForTest()).toBe(1);
@@ -93,5 +114,5 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
     ws.close(1000);
     expect((await call())?.state).toBe("output-available");
     expect(await agent.realModelCallsForTest()).toBe(2);
-  });
+  }
 });
