@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   CHAT_REQUEST_CONTEXT_KEY,
   chatTurnStreamId,
@@ -63,6 +64,8 @@ import {
   type ReplyFlushState,
   type ReplyStreams
 } from "agents/chat";
+import { RecordingTracer } from "../../../agents/src/tests/observability/recording-tracer";
+import { wrapAISDK } from "agents/observability/ai";
 
 /** The agent's parent side of agent tools (an internal module). */
 function agentToolsOf(agent: unknown): unknown {
@@ -100,6 +103,52 @@ class TestGate {
   }
 }
 
+/** A model whose call reports its usage. */
+const wrappedTestModel = {
+  modelId: "test-model",
+  provider: "test-provider",
+  doGenerate: async (_params?: unknown) => ({
+    finishReason: "stop",
+    response: { id: "response-1", model: "served-model" },
+    text: "Hello",
+    usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 }
+  })
+};
+
+/** The AI SDK as an app has it, wrapped: `generateText` calls the model once. */
+const wrappedTestSDK = wrapAISDK({
+  generateText: async (params: { model: unknown; prompt: string }) =>
+    (params.model as typeof wrappedTestModel).doGenerate({
+      prompt: params.prompt
+    }),
+  wrapLanguageModel({
+    model,
+    middleware
+  }: {
+    model: typeof wrappedTestModel;
+    middleware: {
+      wrapGenerate?: (call: {
+        doGenerate: () => Promise<unknown>;
+        params: unknown;
+      }) => Promise<unknown>;
+    };
+  }) {
+    return {
+      ...model,
+      doGenerate: async () =>
+        middleware.wrapGenerate
+          ? middleware.wrapGenerate({
+              doGenerate: () => model.doGenerate(),
+              params: {}
+            })
+          : model.doGenerate()
+    };
+  }
+});
+
+/** The socket message being handled, by its id: what a turn runs inside. */
+const frameBeingHandled = new AsyncLocalStorage<string>();
+
 /**
  * Records the type of each socket message once `agent` has handled it, so
  * a test can wait for the server to have seen one it sent, instead of
@@ -124,7 +173,10 @@ function recordHandledMessages(agent: AIChatAgent): string[] {
         [frame.id]: Date.now()
       });
     }
-    await handle.call(agent, connection, message);
+    await frameBeingHandled.run(
+      typeof frame?.id === "string" ? frame.id : "",
+      () => handle.call(agent, connection, message)
+    );
     if (typeof frame?.type === "string") handled.push(frame.type);
   };
   return handled;
@@ -2233,6 +2285,87 @@ export class CustomSanitizeAgent extends AIChatAgent<Env> {
 export class SlowStreamAgent extends AIChatAgent<Env> {
   private readonly _handledMessageTypes = recordHandledMessages(this);
 
+  /** The grouping spans the agent opened, each with the one it was under. */
+  private readonly _spansOpened: {
+    name: string;
+    under: string | undefined;
+    attributes: Record<string, string | number | boolean>;
+  }[] = [];
+  private readonly _spanStack: string[] = [];
+  /** What the turns' `invoke_agent` spans are written with. */
+  private readonly _recordingTracer = new RecordingTracer();
+  /** The grouping span each `invoke_agent` span was opened under. */
+  private readonly _operationsUnder: (string | undefined)[] = [];
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const open = this._withAgentSpan.bind(this);
+    // SAFETY: the helper's own overloads, recorded and passed through.
+    this._withAgentSpan = ((
+      ...args: Parameters<typeof open>
+    ): ReturnType<typeof open> => {
+      const [operation, , attributes] = args;
+      this._spansOpened.push({
+        name: operation,
+        under: this._spanStack.at(-1),
+        attributes: { ...attributes } as Record<
+          string,
+          string | number | boolean
+        >
+      });
+      this._spanStack.push(operation);
+      const left = () => {
+        this._spanStack.splice(this._spanStack.lastIndexOf(operation), 1);
+      };
+      let result: ReturnType<typeof open>;
+      try {
+        result = open(...args);
+      } catch (error) {
+        left();
+        throw error;
+      }
+      if (result instanceof Promise) return result.finally(left);
+      left();
+      return result;
+    }) as typeof this._withAgentSpan;
+  }
+
+  protected override _chatTracer() {
+    this._operationsUnder.push(this._spanStack.at(-1));
+    return this._recordingTracer;
+  }
+
+  /** The chat's grouping spans, in the order they were opened. */
+  groupingSpansForTest(): {
+    name: string;
+    under: string | undefined;
+    attributes: Record<string, string | number | boolean>;
+  }[] {
+    return this._spansOpened.filter(
+      (span) => span.attributes["cloudflare.agents.component"] === "ai_chat"
+    );
+  }
+
+  /** The turns' `invoke_agent` spans. */
+  operationSpansForTest(): {
+    name: string;
+    under: string | undefined;
+    ended: boolean;
+    failed: boolean;
+    attributes: Record<string, string | number | boolean>;
+  }[] {
+    return this._recordingTracer.spans.map((span, i) => ({
+      name: span.name,
+      under: this._operationsUnder[i],
+      ended: span.ended,
+      failed: span.status?.code === "error",
+      attributes: { ...span.attributes } as Record<
+        string,
+        string | number | boolean
+      >
+    }));
+  }
+
   /** How many socket messages of `type` the agent has handled. */
   handledMessageCountForTest(type: string): number {
     return this._handledMessageTypes.filter((handled) => handled === type)
@@ -2304,6 +2437,15 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     return [...this._queuedMessageIds()];
   }
 
+  private _frameOfRequest: Record<string, string> = {};
+  /**
+   * For each request `onChatMessage` was called for, the id of the socket
+   * message in whose handling it ran.
+   */
+  frameOfRequestForTest(): Record<string, string> {
+    return this._frameOfRequest;
+  }
+
   private _lastContentSeen = "";
   /** The messages the last `onChatMessage` call saw, as JSON. */
   getLastContentSeenForTest(): string {
@@ -2333,10 +2475,20 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     this._transcriptsSeen.push(this.messages.map((message) => message.id));
     this._lastContentSeen = JSON.stringify(this.messages);
     const streamGate = this._takeStreamGate(options?.requestId);
+    // The app makes a model call through the wrapped AI SDK, as an app
+    // that uses `wrapAISDK` does.
+    if ((options?.body as { wrappedCall?: boolean } | undefined)?.wrappedCall) {
+      await wrappedTestSDK.generateText({
+        model: wrappedTestModel,
+        prompt: "Say hello"
+      });
+    }
     if (options?.requestId) {
       this._startedRequestIds.push(options.requestId);
       this._requestStartTimes.set(options.requestId, Date.now());
       this._requestBodies.set(options.requestId, options.body);
+      this._frameOfRequest[options.requestId] =
+        frameBeingHandled.getStore() ?? "none";
     }
 
     const body = options?.body as

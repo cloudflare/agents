@@ -271,6 +271,38 @@ describe("ThinkChat", () => {
     late.close();
   });
 
+  it("shows a request that waits behind a streaming reply to the other tab before that reply ends", async () => {
+    const stub = fresh();
+    const first = await connect(stub);
+    const second = await connect(stub);
+    first.send(chatRequest("req-1", "slow"));
+    await stub.streamed();
+    second.send(chatRequest("req-2", "after"));
+    // The first tab is shown the waiting question, named as queued.
+    const shown = await first.until(
+      (f) =>
+        f.type === "cf_agent_chat_messages" &&
+        (
+          (f as { queuedMessageIds?: string[] }).queuedMessageIds ?? []
+        ).includes("user-req-2")
+    );
+    // The same frame carries the question itself, for the tab to draw.
+    expect((shown.messages ?? []).map((message) => message.id)).toContain(
+      "user-req-2"
+    );
+    // The first reply has not ended.
+    expect(
+      first.seen
+        .slice(0, first.seen.indexOf(shown))
+        .some((f) => f.id === "req-1" && f.done === true)
+    ).toBe(false);
+    await stub.releaseSlow();
+    await first.until((f) => f.done === true && f.id === "req-1");
+    await second.until((f) => f.done === true && f.id === "req-2");
+    first.close();
+    second.close();
+  });
+
   it("offers the stream an eviction interrupted, rebuilt from storage", async () => {
     const name = crypto.randomUUID();
     let stub = fresh(name);

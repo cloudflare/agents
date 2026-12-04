@@ -1,0 +1,408 @@
+import { env } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { getAgentByName } from "agents";
+import { MessageType, type OutgoingMessage } from "../types";
+import { connectChatWS, isUseChatResponseMessage } from "./test-utils";
+
+/**
+ * The spans of a chat turn: the grouping spans the chat module opens
+ * through the agent's own helper, and the turn's `invoke_agent` span.
+ */
+describe("AIChatAgent turn spans", () => {
+  async function room() {
+    const name = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/slow-stream-agent/${name}`);
+    const seen: OutgoingMessage[] = [];
+    ws.addEventListener("message", (event) => {
+      seen.push(JSON.parse(event.data as string) as OutgoingMessage);
+    });
+    const agent = await getAgentByName(env.SlowStreamAgent, name);
+    const send = (id: string, body: Record<string, unknown> = {}) =>
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+          id,
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: `user-${id}`,
+                  role: "user",
+                  parts: [{ type: "text", text: `question ${id}` }]
+                }
+              ],
+              format: "plaintext",
+              chunkCount: 2,
+              chunkDelayMs: 0,
+              ...body
+            })
+          }
+        })
+      );
+    const ended = (id: string) =>
+      expect
+        .poll(() =>
+          seen.some((m) => isUseChatResponseMessage(m) && m.id === id && m.done)
+        )
+        .toBe(true);
+    return { name, ws, agent, send, ended };
+  }
+
+  it("a tab's turn has its grouping spans, and one invoke_agent under its chat_turn that ends with the reply", async () => {
+    const { name, ws, agent, send, ended } = await room();
+    send("one");
+    await ended("one");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+
+    const grouping = (await agent.groupingSpansForTest()).filter(
+      (span) => span.attributes["cloudflare.agents.turn.request_id"] === "one"
+    );
+    expect(grouping.map((span) => [span.name, span.under])).toEqual([
+      ["chat_interaction", undefined],
+      ["chat_turn", undefined],
+      ["persist_incoming_messages", "chat_turn"],
+      // This agent waits for its MCP connections before the app is asked.
+      ["prepare_chat_context", "chat_turn"],
+      ["persist_chat_result", "chat_turn"]
+    ]);
+    for (const span of grouping.slice(1)) {
+      expect(span.attributes).toMatchObject({
+        "cloudflare.agents.component": "ai_chat",
+        "cloudflare.agents.turn.request_id": "one",
+        "cloudflare.agents.turn.trigger": "submit-message",
+        "cloudflare.agents.turn.admission": "queue"
+      });
+    }
+
+    const operations = await agent.operationSpansForTest();
+    expect(operations).toHaveLength(1);
+    expect(operations[0]).toMatchObject({
+      name: "invoke_agent SlowStreamAgent",
+      under: "chat_turn",
+      ended: true,
+      failed: false
+    });
+    expect(operations[0].attributes).toMatchObject({
+      "gen_ai.operation.name": "invoke_agent",
+      "gen_ai.agent.name": "SlowStreamAgent",
+      "gen_ai.agent.id": name,
+      "gen_ai.conversation.id": name,
+      "cloudflare.agents.turn.request_id": "one",
+      "cloudflare.agents.turn.trigger": "submit-message",
+      "cloudflare.agents.turn.admission": "queue",
+      "cloudflare.agents.turn.continuation": false
+    });
+    expect(operations[0].attributes["cloudflare.agents.canceled"]).toBe(
+      undefined
+    );
+  });
+
+  it("a wrapped AI SDK call the app makes joins the turn's invoke_agent: one span, with the call's model and usage", async () => {
+    const { ws, agent, send, ended } = await room();
+    send("wrapped", { wrappedCall: true });
+    await ended("wrapped");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+    const operations = (await agent.operationSpansForTest()).filter(
+      (span) => span.attributes["gen_ai.operation.name"] === "invoke_agent"
+    );
+    // The wrapped call opened no operation span of its own (it would be
+    // recorded by the same tracer only if it were given it; what shows
+    // that it joined is its model and usage on the turn's span).
+    expect(operations).toHaveLength(1);
+    expect(operations[0].attributes).toMatchObject({
+      "gen_ai.request.model": "test-model",
+      "gen_ai.usage.input_tokens": 4,
+      "gen_ai.usage.output_tokens": 2,
+      "cloudflare.agents.turn.request_id": "wrapped"
+    });
+  });
+
+  it("a regenerate and a continuation say so on their spans", async () => {
+    const { ws, agent, send, ended } = await room();
+    send("one");
+    await ended("one");
+    await agent.waitForIdleForTest();
+    const stored = (await agent.getPersistedMessages()) as { id: string }[];
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+        id: "again",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: stored.slice(0, -1),
+            trigger: "regenerate-message",
+            format: "plaintext",
+            chunkCount: 2,
+            chunkDelayMs: 0
+          })
+        }
+      })
+    );
+    await ended("again");
+    await agent.waitForIdleForTest();
+    // SAFETY: the agent's own method, reached over the test's stub.
+    await (
+      agent as unknown as { continueLastTurn(): Promise<unknown> }
+    ).continueLastTurn();
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+    const operations = await agent.operationSpansForTest();
+    expect(
+      operations.map((span) => [
+        span.attributes["cloudflare.agents.turn.trigger"],
+        span.attributes["cloudflare.agents.turn.continuation"]
+      ])
+    ).toEqual([
+      ["submit-message", false],
+      ["regenerate-message", false],
+      ["server", true]
+    ]);
+    for (const span of operations) expect(span.ended).toBe(true);
+  });
+
+  it("a turn recovered after a reset has its attempt on its chat_turn, and its own invoke_agent", async () => {
+    const { name, ws, agent, send } = await room();
+    await agent.holdStreamForTest("cut");
+    send("cut");
+    await expect.poll(() => agent.isStreamHeldForTest("cut")).toBe(true);
+    await agent.resetIsolateForTest().catch(() => {});
+    ws.close(1000);
+    // The object starts again and recovers the turn.
+    const back = await getAgentByName(env.SlowStreamAgent, name);
+    await expect
+      .poll(
+        async () => ((await back.getPersistedMessages()) as unknown[]).length,
+        {
+          timeout: 15_000
+        }
+      )
+      .toBe(2);
+    await back.waitForIdleForTest();
+    const turns = (await back.groupingSpansForTest()).filter(
+      (span) => span.name === "chat_turn"
+    );
+    expect(turns).toHaveLength(1);
+    expect(turns[0].attributes).toMatchObject({
+      "cloudflare.agents.turn.request_id": "cut",
+      "cloudflare.agents.turn.attempt": 2
+    });
+    const operations = await back.operationSpansForTest();
+    expect(operations).toHaveLength(1);
+    expect(operations[0]).toMatchObject({
+      under: "chat_turn",
+      ended: true,
+      failed: false
+    });
+  });
+
+  it("a stop ends the turn's invoke_agent at the stop, cancelled, with its attributes", async () => {
+    const { ws, agent, send, ended } = await room();
+    await agent.holdStreamForTest("held");
+    send("held");
+    await expect.poll(() => agent.isStreamHeldForTest("held")).toBe(true);
+    // The reply is still streaming: the span is open.
+    expect((await agent.operationSpansForTest())[0]).toMatchObject({
+      ended: false
+    });
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+        id: "held"
+      })
+    );
+    await expect
+      .poll(async () => (await agent.operationSpansForTest())[0].ended)
+      .toBe(true);
+    await agent.releaseStreamForTest("held");
+    await ended("held");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+    const operations = await agent.operationSpansForTest();
+    expect(operations).toHaveLength(1);
+    expect(operations[0].attributes).toMatchObject({
+      "cloudflare.agents.canceled": true,
+      "cloudflare.agents.turn.request_id": "held",
+      "gen_ai.agent.name": "SlowStreamAgent"
+    });
+  });
+
+  // In a sub-agent the request's handler stays open until its turn ends
+  // (so the turn's spans end inside it): the tab's next frames are still
+  // handled meanwhile.
+  it.each(["root", "sub-agent"] as const)(
+    "a stop sent on the same socket while the reply streams ends the request at once (%s)",
+    async (where) => {
+      const parent = crypto.randomUUID();
+      const path =
+        where === "root"
+          ? parent
+          : `${parent}/sub/slow-stream-agent/${crypto.randomUUID()}`;
+      const { ws } = await connectChatWS(`/agents/slow-stream-agent/${path}`);
+      const seen: OutgoingMessage[] = [];
+      ws.addEventListener("message", (event) => {
+        seen.push(JSON.parse(event.data as string) as OutgoingMessage);
+      });
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+          id: "long",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "user-long",
+                  role: "user",
+                  parts: [{ type: "text", text: "a long one" }]
+                }
+              ],
+              format: "plaintext",
+              useAbortSignal: true,
+              // Ten minutes of reply, unless it is stopped.
+              chunkCount: 6000,
+              chunkDelayMs: 100
+            })
+          }
+        })
+      );
+      const ofRequest = () =>
+        seen.filter((m) => isUseChatResponseMessage(m) && m.id === "long");
+      await expect.poll(() => ofRequest().length).toBeGreaterThan(0);
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+          id: "long"
+        })
+      );
+      await expect
+        .poll(() =>
+          ofRequest().some((m) => isUseChatResponseMessage(m) && m.done)
+        )
+        .toBe(true);
+      ws.close(1000);
+    }
+  );
+
+  it.each(["root", "sub-agent"] as const)(
+    "a request that waits behind a streaming turn is shown to the other tab while that turn still streams (%s)",
+    async (where) => {
+      const parent = crypto.randomUUID();
+      const path =
+        where === "root"
+          ? parent
+          : `${parent}/sub/slow-stream-agent/${crypto.randomUUID()}`;
+      const tabA = (await connectChatWS(`/agents/slow-stream-agent/${path}`))
+        .ws;
+      const tabB = (await connectChatWS(`/agents/slow-stream-agent/${path}`))
+        .ws;
+      const seenA: (OutgoingMessage & { queuedMessageIds?: string[] })[] = [];
+      tabA.addEventListener("message", (event) => {
+        seenA.push(JSON.parse(event.data as string) as OutgoingMessage);
+      });
+      const request = (
+        ws: WebSocket,
+        id: string,
+        ids: string[],
+        body: Record<string, unknown>
+      ) =>
+        ws.send(
+          JSON.stringify({
+            type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+            id,
+            init: {
+              method: "POST",
+              body: JSON.stringify({
+                messages: ids.map((messageId) => ({
+                  id: messageId,
+                  role: "user",
+                  parts: [{ type: "text", text: messageId }]
+                })),
+                format: "plaintext",
+                useAbortSignal: true,
+                ...body
+              })
+            }
+          })
+        );
+      // Ten minutes of reply, unless it is stopped.
+      request(tabA, "first", ["u1"], { chunkCount: 6000, chunkDelayMs: 100 });
+      const firstFrames = () =>
+        seenA.filter((m) => isUseChatResponseMessage(m) && m.id === "first");
+      await expect.poll(() => firstFrames().length).toBeGreaterThan(0);
+      request(tabB, "second", ["u1", "u2"], { chunkCount: 1, chunkDelayMs: 0 });
+      await expect
+        .poll(() => seenA.some((m) => m.queuedMessageIds?.includes("u2")))
+        .toBe(true);
+      // The first turn has not ended.
+      expect(
+        firstFrames().some((m) => isUseChatResponseMessage(m) && m.done)
+      ).toBe(false);
+      if (where === "root") {
+        // The first turn is stopped; the second then runs, inside the
+        // handling of the request that asked for it, not of the first
+        // (whose handler is over by then, and what the turn traced would
+        // be cut off with it).
+        const agent = await getAgentByName(env.SlowStreamAgent, parent);
+        tabA.send(
+          JSON.stringify({
+            type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+            id: "first"
+          })
+        );
+        await expect
+          .poll(async () => (await agent.frameOfRequestForTest()).second)
+          .toBe("second");
+        expect((await agent.frameOfRequestForTest()).first).toBe("first");
+      }
+      for (const id of ["first", "second"]) {
+        tabA.send(
+          JSON.stringify({
+            type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+            id
+          })
+        );
+      }
+      await expect
+        .poll(() =>
+          firstFrames().some((m) => isUseChatResponseMessage(m) && m.done)
+        )
+        .toBe(true);
+      tabA.close(1000);
+      tabB.close(1000);
+    }
+  );
+
+  it("a reply that carries the provider's error ends its invoke_agent as failed, not cancelled", async () => {
+    const { ws, agent, send, ended } = await room();
+    send("refused", {
+      format: "sse",
+      streamError: "the provider refused",
+      errorAfterChunks: 2
+    });
+    await ended("refused");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+    const operations = await agent.operationSpansForTest();
+    expect(operations).toHaveLength(1);
+    expect(operations[0]).toMatchObject({ ended: true, failed: true });
+    expect(operations[0].attributes["cloudflare.agents.canceled"]).toBe(
+      undefined
+    );
+  });
+
+  it("a reply whose stream fails ends its invoke_agent as failed", async () => {
+    const { ws, agent, send, ended } = await room();
+    send("failed", { throwError: true, chunkCount: 4 });
+    await ended("failed");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+    const operations = await agent.operationSpansForTest();
+    expect(operations.length).toBeGreaterThan(0);
+    for (const span of operations) expect(span.ended).toBe(true);
+    expect(operations[0].failed).toBe(true);
+  });
+});

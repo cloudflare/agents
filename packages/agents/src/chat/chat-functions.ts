@@ -8,6 +8,7 @@
  * @internal Sibling-package support, not a public API.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Connection } from "agents";
 import type { UIMessage } from "ai";
 import type { TaskJson } from "../tasks/types";
@@ -33,13 +34,16 @@ import {
   retryingTurn,
   tellEnd,
   toldBefore,
+  spanned,
   toldEndsIn,
+  requestContextsOf,
   newestQuestion,
   distrustHeld,
   heldTrustIn,
   type ChatDeps,
   type ChatTurnInput
 } from "./chat-host";
+import { storedAsFacet } from "../dynamic-agents/facet-flag";
 import { frameText } from "./chat-frames";
 import { StreamNotFoundError } from "../streams/errors";
 import {
@@ -267,8 +271,25 @@ export async function submitTurn(
     lane.merged !== "each" &&
     fresh.filter(asked).length > 1
   ) {
-    const merged = mergeUserMessages(fresh.filter(asked));
-    fresh.splice(0, fresh.length, ...fresh.filter((m) => !asked(m)), merged);
+    spanned(
+      deps,
+      "merge_queued_messages",
+      "turn",
+      {
+        "cloudflare.agents.turn.request_id": options.requestId,
+        "cloudflare.agents.turn.trigger": input.trigger,
+        "cloudflare.agents.turn.admission": "queue"
+      },
+      () => {
+        const merged = mergeUserMessages(fresh.filter(asked));
+        fresh.splice(
+          0,
+          fresh.length,
+          ...fresh.filter((m) => !asked(m)),
+          merged
+        );
+      }
+    );
   }
   const { messages: _messages, questionId: named, ...unanchored } = input;
   // The question the request names was removed with the rest: the turn
@@ -441,6 +462,8 @@ export function endUnstarted(
   /** What an `error` end says. */
   errorText?: string
 ): void {
+  // Its turn never starts: the context noted for it goes.
+  requestContextsOf(deps.streams).delete(requestId);
   const origin = originOf(metadata);
   const messageIds = messageIdsOf(metadata);
   const frame = {
@@ -629,6 +652,8 @@ export function forgetTab(deps: ChatDeps, connectionId: string): void {
 
 /** Clear the chat: no waiting or running turn goes on, and the transcript is emptied. */
 export async function clearChat(deps: ChatDeps, lane: ChatLane): Promise<void> {
+  // No request that waited keeps a context for a turn that will not run.
+  requestContextsOf(deps.streams).clear();
   // A clear: the held messages are not taken for the stored chat until a
   // turn has read it again.
   distrustHeld(deps.streams);
@@ -1792,6 +1817,118 @@ export async function replayTurn(
 }
 
 /**
+ * @internal A tab's chat request: accepted as a turn (stored as a run,
+ * queued, merged or refused with a reason), then waited for.
+ */
+async function acceptChatRequest(
+  deps: ChatDeps,
+  lane: ChatLane,
+  connection: Connection,
+  event: Extract<
+    NonNullable<ReturnType<typeof parseProtocolMessage>>,
+    { type: "chat-request" }
+  >,
+  onAccepted?: (requestId: string) => void | Promise<void>
+): Promise<boolean> {
+  const request = parseChatRequest(event.id, event.init.body);
+  if (!("messages" in request)) {
+    // A request that cannot run ends at once, with the reason; its end
+    // is kept for the tab if it resumes by the request's id, and the
+    // failure is published.
+    const frame = {
+      type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
+      id: event.id,
+      body: `Ignoring chat request ${event.id}: ${request.reason}`,
+      done: true,
+      error: true
+    };
+    recordRecentChatTerminal(deps.kv, frame);
+    deps.emit?.("chat:request:failed", {
+      requestId: event.id,
+      stage: "parse",
+      messagesPersisted: false,
+      error: request.reason
+    });
+    const text = frameText(frame as { type: string });
+    // Its tab is told how it ended, here: once.
+    tellEnd(deps.streams, connection.id, event.id);
+    if (text !== undefined) sendIfOpen(connection, text);
+    return true;
+  }
+  const question = [...request.messages]
+    .reverse()
+    .find((m) => m.role === "user");
+  let accepted: string | undefined;
+  // The request's turn runs in this handler's context, whenever it starts.
+  const contexts = requestContextsOf(deps.streams);
+  contexts.set(event.id, AsyncLocalStorage.snapshot());
+  try {
+    ({ requestId: accepted } = await submitTurn(
+      deps,
+      lane,
+      {
+        trigger: request.trigger,
+        messages: request.messages,
+        ...(question && { questionId: question.id }),
+        // Messages follow the question in the tab's list: it was not
+        // sent again with its replies taken off.
+        // Only a submit: a regenerate answers its question again
+        // whatever the tab's list still shows after it.
+        ...(question &&
+          request.trigger === "submit-message" &&
+          request.messages.at(-1)?.id !== question.id && {
+            questionIsLast: false
+          }),
+        ...(request.clientTools && { clientTools: request.clientTools }),
+        body: request.body
+      },
+      {
+        requestId: request.requestId,
+        // The tab that sent it, for an end its turn never sends.
+        metadata: { chat: { origin: connection.id } },
+        ...(request.trigger === "submit-message" &&
+          lane.arrival && { arrival: lane.arrival })
+      }
+    ));
+  } catch (error) {
+    contexts.delete(event.id);
+    // A request that cannot be accepted (its record cannot be written)
+    // ends at once on its tab, with the reason.
+    const text = frameText({
+      type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
+      id: event.id,
+      body: error instanceof Error ? error.message : String(error),
+      done: true,
+      error: true
+    } as { type: string });
+    tellEnd(deps.streams, connection.id, event.id);
+    if (text !== undefined) sendIfOpen(connection, text);
+  }
+  // A request that was not accepted, or was accepted under another id,
+  // starts no turn under this one.
+  if (accepted !== event.id) contexts.delete(event.id);
+  if (accepted !== undefined) {
+    await onAccepted?.(accepted);
+    // In a sub-agent the frame's handler stays open until the request it
+    // accepted has ended (its reply finished, it was stopped, failed,
+    // cleared or superseded): the turn's spans then sit inside an open
+    // handler, as on releases, and are not cut when the tab's next frame
+    // arrives. A sub-agent's frames come as separate calls from its
+    // parent, so a stop or a tool answer is still taken meanwhile. At a
+    // root the socket's next frame waits for this handler to return, so
+    // it returns here, as before. Nothing is done with how the request
+    // ended, and nothing else waits on this.
+    if (storedAsFacet(deps.kv)) {
+      await deps.tasks.wait(accepted).then(
+        () => {},
+        () => {}
+      );
+    }
+  }
+  return true;
+}
+
+/**
  * Handle one inbound WebSocket message if it is a chat protocol frame that
  * starts, stops, clears or answers a turn.
  *
@@ -1801,7 +1938,16 @@ export async function chatDispatch(
   deps: ChatDeps,
   lane: ChatLane,
   connection: Connection,
-  message: unknown
+  message: unknown,
+  options: {
+    /**
+     * Called once a tab's chat request has been accepted (its turn is
+     * stored: running, queued or merged), before the dispatch waits for
+     * the request to end: what a host does on acceptance goes here, as the
+     * dispatch returns only when the request has ended.
+     */
+    accepted?: (requestId: string) => void | Promise<void>;
+  } = {}
 ): Promise<boolean> {
   if (typeof message !== "string") return false;
   const event = parseProtocolMessage(message);
@@ -1812,78 +1958,14 @@ export async function chatDispatch(
   if (event.type !== "clear") restoreHeldAnswers(deps);
   await heldFor(deps).ready;
   switch (event.type) {
-    case "chat-request": {
-      const request = parseChatRequest(event.id, event.init.body);
-      if (!("messages" in request)) {
-        // A request that cannot run ends at once, with the reason; its end
-        // is kept for the tab if it resumes by the request's id, and the
-        // failure is published.
-        const frame = {
-          type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
-          id: event.id,
-          body: `Ignoring chat request ${event.id}: ${request.reason}`,
-          done: true,
-          error: true
-        };
-        recordRecentChatTerminal(deps.kv, frame);
-        deps.emit?.("chat:request:failed", {
-          requestId: event.id,
-          stage: "parse",
-          messagesPersisted: false,
-          error: request.reason
-        });
-        const text = frameText(frame as { type: string });
-        // Its tab is told how it ended, here: once.
-        tellEnd(deps.streams, connection.id, event.id);
-        if (text !== undefined) sendIfOpen(connection, text);
-        return true;
-      }
-      const question = [...request.messages]
-        .reverse()
-        .find((m) => m.role === "user");
-      try {
-        await submitTurn(
-          deps,
-          lane,
-          {
-            trigger: request.trigger,
-            messages: request.messages,
-            ...(question && { questionId: question.id }),
-            // Messages follow the question in the tab's list: it was not
-            // sent again with its replies taken off.
-            // Only a submit: a regenerate answers its question again
-            // whatever the tab's list still shows after it.
-            ...(question &&
-              request.trigger === "submit-message" &&
-              request.messages.at(-1)?.id !== question.id && {
-                questionIsLast: false
-              }),
-            ...(request.clientTools && { clientTools: request.clientTools }),
-            body: request.body
-          },
-          {
-            requestId: request.requestId,
-            // The tab that sent it, for an end its turn never sends.
-            metadata: { chat: { origin: connection.id } },
-            ...(request.trigger === "submit-message" &&
-              lane.arrival && { arrival: lane.arrival })
-          }
-        );
-      } catch (error) {
-        // A request that cannot be accepted (its record cannot be written)
-        // ends at once on its tab, with the reason.
-        const text = frameText({
-          type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
-          id: event.id,
-          body: error instanceof Error ? error.message : String(error),
-          done: true,
-          error: true
-        } as { type: string });
-        tellEnd(deps.streams, connection.id, event.id);
-        if (text !== undefined) sendIfOpen(connection, text);
-      }
-      return true;
-    }
+    case "chat-request":
+      return spanned(
+        deps,
+        "chat_interaction",
+        "interaction",
+        { "cloudflare.agents.turn.request_id": event.id },
+        () => acceptChatRequest(deps, lane, connection, event, options.accepted)
+      );
     case "cancel": {
       // A tab stops only the chat's turns: the id it names may be any run
       // of the agent's Tasks.

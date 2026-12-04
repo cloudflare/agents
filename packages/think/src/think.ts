@@ -8396,6 +8396,24 @@ export class Think<
       // Offered only when the view is the whole stored path (above): so a
       // transcript that ends at an older message may be cut from it.
       heldIsWhole: () => this.#transcript.coversActivePath,
+      // The chat module's grouping spans (`chat_interaction`, `chat_turn`,
+      // the stores of the question and of the reply) are this agent's.
+      span: <T>(
+        name: string,
+        phase: string,
+        attributes: Readonly<
+          Record<string, string | number | boolean | undefined>
+        >,
+        run: () => T
+      ): T => {
+        const given: Record<string, string | number | boolean> = {
+          "cloudflare.agents.component": "think"
+        };
+        for (const [key, value] of Object.entries(attributes)) {
+          if (value !== undefined) given[key] = value;
+        }
+        return this._withAgentSpan(name, phase, given, run);
+      },
       webSockets: {
         getConnections: () => this.getConnections(),
         // Frames are made with no tab connected when something else reads
@@ -8543,7 +8561,11 @@ export class Think<
           this.harness.chatDeps(session, this.#chatHostDeps()),
           { ...this.harness.chatLane(session), arrival: this.#arrival() },
           connection,
-          message
+          message,
+          // A request that waits behind a turn shows on every tab at once:
+          // when it is accepted, not when the dispatch returns (in a
+          // sub-agent that is when its turn has ended).
+          { accepted: () => this.#chat.showWaiting() }
         )
       ) {
         // A clear drops the client tools the tabs declared, with the chat:
@@ -8561,8 +8583,6 @@ export class Think<
           this.#webRequests.delete(request);
           this.#repliesSent.delete(request);
         }
-        // A request that waits behind a turn shows on every tab at once.
-        if (request !== undefined) await this.#chat.showWaiting();
         return;
       }
       for (const handlers of this.#handlers) {
