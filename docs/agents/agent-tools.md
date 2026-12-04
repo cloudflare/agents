@@ -564,7 +564,10 @@ is shown with its status and summary but without its streamed text and
 milestones; [drill in](#drill-in-and-gate-access) to the child to see its whole
 conversation. After three runs that did not fit, older runs are shown the
 same way. Nothing is deleted: the chunks of a run shown without its text can
-still be read with `getAgentToolChunks()` on the child. A run that is still running is always sent in full.
+still be read with `getAgentToolChunks()` on the child. That method answers one
+page at a time: pass the `sequence` of the last chunk you were given as
+`afterSequence`, until a call returns no chunks. A run that is still running is
+always sent in full.
 
 ## Drill in and gate access
 
