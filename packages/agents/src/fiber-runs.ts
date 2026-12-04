@@ -901,6 +901,9 @@ export async function importLegacyFibers(
   lifecycle: object
 ): Promise<void> {
   const tables = legacyTables(storage);
+  console.log(
+    `[FR1] fiber carry: ${facet ? "facet" : "root"} tables ${[...tables].join(",")}`
+  );
   if (tables.size === 0) return;
   // The tables are emptied, never dropped: no way of dropping them at a
   // start has measured clean on a deployment (a later release drops
@@ -988,6 +991,7 @@ export async function importLegacyFibers(
   if (hasRuns) discard(LEGACY_RUNS);
   if (hasLedger) discard("cf_agents_fibers");
   storage.kv.delete(LEGACY_SCHEMA_KEY);
+  console.log(`[FR1] fiber carry: ${facet ? "facet" : "root"} done`);
 }
 
 /**

@@ -560,8 +560,17 @@ export class Agent<
   }
 
   /** @internal Ensure lifecycle startup before a native RPC implementation. */
+  // PROBE log (not for merge): where in a first start the reset lands.
+  _fr1(step: string): void {
+    console.log(
+      `[FR1] ${this.constructor.name} ${this._isFacet ? "facet" : "root"} ${step}`
+    );
+  }
+
   async __unsafe_ensureInitialized(props?: Props): Promise<void> {
+    this._fr1("ensureInitialized begins");
     await this.lifecycle.start(props);
+    this._fr1("ensureInitialized ends");
   }
 
   private _disposables = new DisposableStore();
@@ -888,6 +897,7 @@ export class Agent<
    * local dev and the constructor only runs once per DO instance).
    */
   protected _ensureSchema(): void {
+    this._fr1("ensureSchema (constructor) begins");
     // Schema version gating: skip all DDL on established DOs whose schema
     // is already up-to-date. `cf_agents_state` belongs to the State
     // capability (state/index.ts), which creates and migrates it itself.
@@ -1016,6 +1026,7 @@ export class Agent<
 
   constructor(ctx: AgentContext, env: Env) {
     super(ctx, env);
+    console.log(`[FR1] ${new.target.name} constructor begins`);
 
     const routeHost = this;
     setLifecycleRouteTransport(this.lifecycle, {
@@ -2396,7 +2407,10 @@ export class Agent<
     fn: (ctx: FiberContext) => Promise<void>,
     options?: StartFiberOptions
   ): Promise<StartFiberResult> {
-    return startFiber(this.tasks, name, fn, options);
+    this._fr1("startFiber begins");
+    return startFiber(this.tasks, name, fn, options).finally(() =>
+      this._fr1("startFiber ends")
+    );
   }
 
   async inspectFiber(fiberId: string): Promise<FiberInspection | null> {
@@ -2444,6 +2458,7 @@ export class Agent<
    * dead isolate left, before onStart runs.
    */
   private async _recoverFibers(): Promise<void> {
+    this._fr1("recoverFibers begins");
     // Recorded once as the host's next version, so a later start reads no
     // table list. Only a release from before the record has these tables.
     const importFibers = () =>
@@ -2459,6 +2474,7 @@ export class Agent<
       keepLegacyKey: () => true,
       steps: { [FIBERS_IMPORTED_SCHEMA_VERSION]: importFibers }
     });
+    this._fr1("recoverFibers: the carry step is done");
     const scanMs = this._resolvedOptions.fiberRecoveryScanDeadlineMs;
     const startedAt = Date.now();
     const deadline = scanMs > 0 ? startedAt + scanMs : undefined;
@@ -3384,7 +3400,10 @@ export class Agent<
     cls: SubAgentClass<T>,
     name: string
   ): Promise<SubAgentStub<T>> {
-    return this.dynamicAgents.get(cls, name);
+    this._fr1(`subAgent(${name}) begins`);
+    const stub = await this.dynamicAgents.get(cls, name);
+    this._fr1(`subAgent(${name}) ends`);
+    return stub;
   }
 
   /** Maximum number of non-terminal agent-tool runs this parent may own at once. */
