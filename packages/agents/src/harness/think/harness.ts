@@ -2524,7 +2524,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   /**
    * @internal When an operation's turn last stored something of its reply
    * (a chunk, a step, a tool's result): the newest entry of its stream.
-   * Undefined when its turn has no stream.
+   * Undefined when its turn has no stream, or one that holds nothing (a
+   * stream is opened before anything is stored in it, and one made for a
+   * turn carried over an upgrade is opened then).
    */
   async lastActivity(
     session: ThinkSessionId,
@@ -2533,8 +2535,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     await this.lifecycle.ready();
     const record = this.#recordFor(session, operationId);
     if (!record) return undefined;
-    return (await this.#streams.status(chatTurnStreamId(record.runId)))
-      ?.updatedAt;
+    const stream = await this.#streams.status(chatTurnStreamId(record.runId));
+    return stream && stream.cursor > 0 ? stream.updatedAt : undefined;
   }
 
   /**
