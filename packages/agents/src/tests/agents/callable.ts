@@ -246,7 +246,80 @@ export class TestCallableAgent extends Agent<
 }
 
 // Base class with @callable methods for testing prototype chain traversal
+// PROBE (not for merge): every write the hub issues, in order.
+const PROBE: string[] = [];
+
 export class TestParentAgent extends Agent {
+  constructor(...args: ConstructorParameters<typeof Agent>) {
+    const storage = args[0].storage;
+    const sql = storage.sql;
+    const exec = sql.exec.bind(sql);
+    sql.exec = ((query: string, ...bindings: unknown[]) => {
+      const text = query.replace(/\s+/g, " ").trim();
+      const cursor = exec(query, ...bindings);
+      if (!/^(SELECT|PRAGMA|WITH)/i.test(text)) {
+        const at = PROBE.length;
+        PROBE.push(`HUB SQL ${text.slice(0, 120)}`);
+        queueMicrotask(() => {
+          PROBE[at] += ` [rows written ${cursor.rowsWritten}]`;
+        });
+      }
+      return cursor;
+    }) as typeof sql.exec;
+    const kv = storage.kv;
+    const put = kv.put.bind(kv);
+    kv.put = ((key: string, value: unknown) => {
+      PROBE.push(`HUB KV put ${key}`);
+      return put(key, value as never);
+    }) as typeof kv.put;
+    const del = kv.delete.bind(kv);
+    kv.delete = ((key: string) => {
+      PROBE.push(
+        `HUB KV delete ${key}${kv.get(key) !== undefined ? "" : " (not there)"}`
+      );
+      return del(key);
+    }) as typeof kv.delete;
+    const setAlarm = storage.setAlarm.bind(storage);
+    storage.setAlarm = ((...given: Parameters<typeof setAlarm>) => {
+      PROBE.push(`HUB ALARM set (+${Number(given[0]) - Date.now()} ms)`);
+      return setAlarm(...given);
+    }) as typeof storage.setAlarm;
+    const deleteAlarm = storage.deleteAlarm.bind(storage);
+    storage.deleteAlarm = ((...given: Parameters<typeof deleteAlarm>) => {
+      PROBE.push("HUB ALARM delete");
+      return deleteAlarm(...given);
+    }) as typeof storage.deleteAlarm;
+    PROBE.push("--- the hub's constructor");
+    super(...args);
+  }
+
+  override async alarm(...args: Parameters<Agent["alarm"]>): Promise<void> {
+    PROBE.push("--- the hub's alarm() begins");
+    await super.alarm(...args);
+    PROBE.push("--- the hub's alarm() ends");
+  }
+
+  async probeSeedAndEnd(): Promise<void> {
+    await seedReleaseStorage(this.ctx, releasedParentStorage as ReleaseDump);
+    // As the keyed-fiber room leaves it: the sub-agent's fiber completed,
+    // so the hub's index of its sub-agents' fibers is empty, and the
+    // dump's open submission item is not there.
+    this.ctx.storage.sql.exec("DELETE FROM cf_agents_facet_runs");
+    this.ctx.storage.sql.exec(
+      "DELETE FROM cf_agents_jobs WHERE capability = 'queue'"
+    );
+    await this.ctx.storage.sync();
+    await armReleaseAlarm(this.ctx, releasedParentStorage as ReleaseDump);
+    PROBE.length = 0;
+    this.ctx.abort("test: the upgrade");
+  }
+
+  async probeRead(): Promise<string[]> {
+    PROBE.push("--- the first request is answered");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return [...PROBE];
+  }
+
   /**
    * Replaces this object's storage with what an agents@0.34 Agent that
    * was the parent of a sub-agent left (a dump the release wrote).
