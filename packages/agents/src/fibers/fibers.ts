@@ -1168,7 +1168,18 @@ export class Fibers extends LifecycleCapability {
     if (this.#tablesReady) return;
     const storage = this.lifecycle.storage;
     const version = storage.kv.get<number>(SCHEMA_VERSION_KEY) ?? 0;
-    if (version < CURRENT_SCHEMA_VERSION) {
+    // PROBE (never a PR): an object that has the release's fiber tables
+    // issues no DDL for them (no CREATE, no ALTER that fails on a column
+    // that is there, no CREATE INDEX); only the version is recorded.
+    const hasReleaseTables =
+      storage.sql
+        .exec(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cf_agents_fibers'"
+        )
+        .toArray().length > 0;
+    if (version < CURRENT_SCHEMA_VERSION && hasReleaseTables) {
+      storage.kv.put(SCHEMA_VERSION_KEY, CURRENT_SCHEMA_VERSION);
+    } else if (version < CURRENT_SCHEMA_VERSION) {
       storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS cf_agents_runs (
           id TEXT PRIMARY KEY NOT NULL,
