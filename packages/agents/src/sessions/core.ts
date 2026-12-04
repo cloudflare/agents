@@ -677,24 +677,14 @@ export class SessionsCore {
       `SELECT [resume_id] FROM [${this.#t.compactions}] LIMIT 0`
     );
     if (rebuilt) return;
-    this.io.transaction(() => {
-      this.io.sqlWrite(
-        `CREATE TABLE ${this.#t.compactionsRebuild} (${COMPACTIONS_COLUMNS}) WITHOUT ROWID`,
-        []
-      );
-      this.io.sqlWrite(
-        `INSERT INTO ${this.#t.compactionsRebuild}
-          (session_id, to_message_id, seq, id, summary, from_message_id, resume_id, created_at)
-         SELECT session_id, to_message_id, seq, id, summary, from_message_id, NULL, created_at
-         FROM ${this.#t.compactions}`,
-        []
-      );
-      this.io.sqlWrite(`DROP TABLE ${this.#t.compactions}`, []);
-      this.io.sqlWrite(
-        `ALTER TABLE ${this.#t.compactionsRebuild} RENAME TO ${this.#t.compactions}`,
-        []
-      );
-    });
+    // PROBE p-nosessdrop (never a PR): no CREATE / DROP / RENAME of the
+    // compactions table at Sessions' start: the column is added in place.
+    // (The key stays the release's: enough for a probe that compacts
+    // nothing.)
+    this.io.sqlWrite(
+      `ALTER TABLE ${this.#t.compactions} ADD COLUMN resume_id TEXT`,
+      []
+    );
   }
 
   /**
