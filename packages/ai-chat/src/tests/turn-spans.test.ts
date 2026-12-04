@@ -233,6 +233,20 @@ describe("AIChatAgent turn spans", () => {
   // In a sub-agent the request's handler stays open until its turn ends
   // (so the turn's spans end inside it): the tab's next frames are still
   // handled meanwhile.
+  // A turn runs in the tracing context of the request that asked for it,
+  // but not on that tab's behalf: outside the app's `onChatMessage` call
+  // the agent names no current connection, as before.
+  it("a tab's turn names no current connection in its own steps", async () => {
+    const { ws, agent, send, ended } = await room();
+    send("one");
+    await ended("one");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+    const named = await agent.connectionAtStoreForTest();
+    expect(named.length).toBeGreaterThan(0);
+    expect(new Set(named)).toEqual(new Set(["none"]));
+  });
+
   it.each(["root", "sub-agent"] as const)(
     "a stop sent on the same socket while the reply streams ends the request at once (%s)",
     async (where) => {

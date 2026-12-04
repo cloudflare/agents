@@ -2438,6 +2438,23 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     return [...this._queuedMessageIds()];
   }
 
+  private _connectionAtStore: string[] = [];
+  /**
+   * The connection `getCurrentAgent()` named each time a message of a turn
+   * was about to be stored ("none" when it named none): the turn's own
+   * context, outside the app's `onChatMessage` call.
+   */
+  connectionAtStoreForTest(): string[] {
+    return this._connectionAtStore;
+  }
+
+  protected override sanitizeMessageForPersistence(
+    message: ChatMessage
+  ): ChatMessage {
+    this._connectionAtStore.push(getCurrentAgent().connection?.id ?? "none");
+    return super.sanitizeMessageForPersistence(message);
+  }
+
   private _frameOfRequest: Record<string, string> = {};
   /**
    * For each request `onChatMessage` was called for, the id of the socket
