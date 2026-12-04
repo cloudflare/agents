@@ -560,6 +560,9 @@ export class Agent<
   }
 
   /** @internal Ensure lifecycle startup before a native RPC implementation. */
+  /** PROBE log2: the start has ended; later operations are not logged. */
+  _fr2Done = false;
+
   // PROBE log (not for merge): where in a first start the reset lands.
   _fr1(step: string): void {
     console.log(
@@ -571,6 +574,7 @@ export class Agent<
     this._fr1("ensureInitialized begins");
     await this.lifecycle.start(props);
     this._fr1("ensureInitialized ends");
+    this._fr2Done = true;
   }
 
   private _disposables = new DisposableStore();
@@ -1027,6 +1031,93 @@ export class Agent<
   constructor(ctx: AgentContext, env: Env) {
     super(ctx, env);
     console.log(`[FR1] ${new.target.name} constructor begins`);
+    // PROBE log2 (not for merge): every storage operation, numbered, until
+    // the start has ended (and at most 400 lines an instance).
+    {
+      const who = new.target.name;
+      let seq = 0;
+      const say = (what: string) => {
+        if (seq >= 400 || this._fr2Done) return;
+        seq++;
+        console.log(`[FR2] ${who} #${seq} ${what}`);
+      };
+      const storage = ctx.storage;
+      const short = (text: string) =>
+        text.replace(/\s+/g, " ").trim().slice(0, 80);
+      const sql = storage.sql;
+      const exec = sql.exec.bind(sql);
+      sql.exec = ((query: string, ...bindings: unknown[]) => {
+        say(`sql ${short(query)}`);
+        return exec(query, ...bindings);
+      }) as typeof sql.exec;
+      const kv = storage.kv;
+      for (const name of ["get", "put", "delete", "list"] as const) {
+        const original = (kv[name] as (...a: unknown[]) => unknown).bind(kv);
+        (kv as unknown as Record<string, unknown>)[name] = (
+          ...args: unknown[]
+        ) => {
+          say(`kv.${name} ${typeof args[0] === "string" ? args[0] : ""}`);
+          return original(...args);
+        };
+      }
+      const wrapAsync = (name: string) => {
+        const target = storage as unknown as Record<string, unknown>;
+        const original = target[name];
+        if (typeof original !== "function") return;
+        target[name] = (...args: unknown[]) => {
+          say(
+            `storage.${name} ${typeof args[0] === "string" ? args[0] : typeof args[0] === "number" ? `+${args[0] - Date.now()}ms` : ""}`
+          );
+          return (original as (...a: unknown[]) => unknown).apply(
+            storage,
+            args
+          );
+        };
+      };
+      for (const name of [
+        "get",
+        "put",
+        "delete",
+        "list",
+        "getAlarm",
+        "setAlarm",
+        "deleteAlarm",
+        "sync",
+        "deleteAll",
+        "transaction"
+      ]) {
+        wrapAsync(name);
+      }
+      const transactionSync = storage.transactionSync.bind(storage);
+      storage.transactionSync = (<T>(closure: () => T): T => {
+        say("transactionSync begins");
+        try {
+          return transactionSync(closure);
+        } finally {
+          say("transactionSync ends");
+        }
+      }) as typeof storage.transactionSync;
+      const facets = (ctx as unknown as { facets?: Record<string, unknown> })
+        .facets;
+      if (facets) {
+        for (const name of ["get", "abort", "delete"]) {
+          const original = facets[name];
+          if (typeof original !== "function") continue;
+          facets[name] = (...args: unknown[]) => {
+            say(`facets.${name} ${typeof args[0] === "string" ? args[0] : ""}`);
+            return (original as (...a: unknown[]) => unknown).apply(
+              facets,
+              args
+            );
+          };
+        }
+      }
+      const block = ctx.blockConcurrencyWhile.bind(ctx);
+      ctx.blockConcurrencyWhile = (<T>(work: () => Promise<T>) => {
+        say("blockConcurrencyWhile begins");
+        return block(work).finally(() => say("blockConcurrencyWhile ends"));
+      }) as typeof ctx.blockConcurrencyWhile;
+    }
 
     const routeHost = this;
     setLifecycleRouteTransport(this.lifecycle, {
