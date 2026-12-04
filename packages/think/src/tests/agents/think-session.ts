@@ -1456,6 +1456,46 @@ function failingModelForTest(
   } as unknown as LanguageModel;
 }
 
+/**
+ * `model`, whose stream closes after `afterParts` parts with no finish
+ * part, no error and no abort, for each call `cuts` allows (#2704).
+ */
+function cutModelForTest(
+  model: LanguageModel,
+  afterParts: number,
+  cuts: () => boolean
+): LanguageModel {
+  const inner = model as unknown as {
+    doStream(options: { abortSignal?: AbortSignal }): Promise<{
+      stream: ReadableStream<{ type: string }>;
+    }>;
+  };
+  return {
+    ...(model as object),
+    async doStream(options: { abortSignal?: AbortSignal }) {
+      const result = await inner.doStream(options);
+      if (!cuts()) return result;
+      const reader = result.stream.getReader();
+      let sent = 0;
+      return {
+        ...result,
+        stream: new ReadableStream<{ type: string }>({
+          async pull(controller) {
+            const next = await reader.read();
+            if (next.done || sent >= afterParts) {
+              await reader.cancel().catch(() => {});
+              controller.close();
+              return;
+            }
+            sent++;
+            controller.enqueue(next.value);
+          }
+        })
+      };
+    }
+  } as unknown as LanguageModel;
+}
+
 function stallingModelForTest(
   model: LanguageModel,
   afterParts: number,
@@ -4522,6 +4562,13 @@ export class ThinkTestAgent extends Think {
     };
   }
 
+  private _modelCutForTest: { afterParts: number; calls: number } | null = null;
+
+  /** The next `calls` model calls close after `afterParts` parts, unfinished. */
+  async armModelCutForTest(afterParts: number, calls = 1): Promise<void> {
+    this._modelCutForTest = { afterParts, calls };
+  }
+
   /** Model calls this isolate made through the default model. */
   async modelCallsForTest(): Promise<number> {
     return this._modelPromptsForTest.length;
@@ -7187,6 +7234,14 @@ export class ThinkTestAgent extends Think {
           return true;
         }
       );
+    }
+    const modelCut = this._modelCutForTest;
+    if (modelCut && typeof model !== "string") {
+      return cutModelForTest(model, modelCut.afterParts, () => {
+        if (modelCut.calls <= 0) return false;
+        modelCut.calls--;
+        return true;
+      });
     }
     const modelStall = this._modelStallForTest;
     if (modelStall && typeof model !== "string") {

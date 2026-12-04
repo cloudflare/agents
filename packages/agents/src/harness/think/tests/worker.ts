@@ -56,6 +56,7 @@ const MODEL_BY_ID_STATE_KEY = "test:model-by-id:state";
 const METADATA_FINISH_KEY = "test:metadata-finish";
 const CONTINUE_CALLS_KEY = "test:continue-calls";
 const TOOL_ATTEMPTS_KEY = "test:tool-attempts";
+const CUT_DONE_KEY = "test:cut-done";
 const THROW_AFTER_KEY = "test:throw-after";
 const RECOVERY_PARTIAL_KEY = "test:recovery:partial";
 /** What `onRecovery` answers, once a test sets it. */
@@ -131,7 +132,10 @@ type StreamPart =
   | { type: "tool-input-delta"; id: string; delta: string }
   | {
       type: "finish";
-      finishReason: { raw: string; unified: "stop" | "tool-calls" | "error" };
+      finishReason: {
+        raw: string | undefined;
+        unified: "stop" | "tool-calls" | "error" | "other";
+      };
       logprobs: undefined;
       usage: typeof usage;
     }
@@ -1148,6 +1152,18 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         { type: "stream-start", warnings: [] },
         { type: "error", error: new Error("context_length_exceeded") }
       ];
+    } else if (
+      last?.role === "tool" &&
+      firstText === "cut after tool" &&
+      !this.ctx.storage.kv.get<boolean>(CUT_DONE_KEY)
+    ) {
+      // The step after the tool's result closes with no finish part.
+      this.ctx.storage.kv.put(CUT_DONE_KEY, true);
+      parts = [
+        { type: "stream-start", warnings: [] },
+        { type: "text-start", id: "t" },
+        { type: "text-delta", id: "t", delta: "partial " }
+      ];
     } else if (last?.role === "tool" && firstText === "multiply then fail") {
       parts = [
         { type: "stream-start", warnings: [] },
@@ -1312,6 +1328,45 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         parts = callReply([
           { name: "ask", input: { question: "again?" }, id: "reused-call" }
         ]);
+      } else if (
+        text === "cut text" &&
+        !this.ctx.storage.kv.get<boolean>(CUT_DONE_KEY)
+      ) {
+        // The provider's stream closes mid-text, with no finish part, no
+        // error and no abort.
+        this.ctx.storage.kv.put(CUT_DONE_KEY, true);
+        parts = [
+          { type: "stream-start", warnings: [] },
+          { type: "text-start", id: "t" },
+          { type: "text-delta", id: "t", delta: "partial " }
+        ];
+      } else if (
+        text === "cut in input" &&
+        !this.ctx.storage.kv.get<boolean>(CUT_DONE_KEY)
+      ) {
+        // It closes inside a tool call's input: the call was never made.
+        this.ctx.storage.kv.put(CUT_DONE_KEY, true);
+        parts = [
+          { type: "stream-start", warnings: [] },
+          { type: "tool-input-start", id: "cut-1", toolName: "multiply" },
+          { type: "tool-input-delta", id: "cut-1", delta: '{"val' }
+        ];
+      } else if (text === "cut after tool") {
+        parts = callReply([{ name: "multiply", input: { value: 2 } }]);
+      } else if (text === "finish other") {
+        // A provider's own finish, with a reason the SDK calls `other`.
+        parts = [
+          { type: "stream-start", warnings: [] },
+          { type: "text-start", id: "t" },
+          { type: "text-delta", id: "t", delta: "whole" },
+          { type: "text-end", id: "t" },
+          {
+            type: "finish",
+            finishReason: { raw: undefined, unified: "other" },
+            logprobs: undefined,
+            usage
+          }
+        ];
       } else if (text === "stall empty, then in input" && !this.#stalledEmpty) {
         // The first attempt stalls before it streams anything.
         this.#stalledEmpty = true;
