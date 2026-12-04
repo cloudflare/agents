@@ -104,7 +104,7 @@ itself.
 ### Module layout
 
 `tasks.ts` holds the state machine (~900 lines); `store.ts` owns the two
-tables (`cf_agents_task_runs`, `cf_agents_task_steps`: DDL, row access,
+tables (`cf_agents_tasks`, `cf_agents_task_steps`: DDL, row access,
 fenced writes, snapshot projection); `engine-port.ts` builds the
 storage-side port `ReplayStep` drives; `replay.ts` is the replay/journal
 engine; types, errors, serialization, and duration parsing are their own

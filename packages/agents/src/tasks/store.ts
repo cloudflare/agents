@@ -77,7 +77,7 @@ export type TaskTables = {
   readonly runs: SqlName;
   readonly steps: SqlName;
   readonly parts: SqlName;
-  /** The runs table's indexes, by the name after `cf_agents_task_runs_`. */
+  /** The runs table's indexes, by the name after `cf_agents_tasks_`. */
   readonly runsIndex: {
     readonly definition: SqlName;
     readonly idempotencyKey: SqlName;
@@ -126,7 +126,8 @@ export function migrateReleasedTaskRuns(storage: {
 }): void {
   // A sub-agent: nothing here, not a statement. Its Tasks' own start makes
   // this version's tables as it does in a sub-agent born here, and carries
-  // the release's runs there (copied, then deleted; no table is dropped).
+  // the release's runs in the same schema step (copied, then deleted; no
+  // table is dropped).
   if (storedAsFacet(storage.kv)) return;
   // SAFETY: the store reads `sql` only on the paths used here.
   const store = new TaskStore(
@@ -474,11 +475,10 @@ export class TaskStore {
    * by a sub-agent (`remove`: a sub-agent never drops a table). The steps
    * table is the same in both versions and is left as it is.
    *
-   * After {@link ensureTables}. A run already here under its id is left as
-   * it is: a copy that is repeated (a start cut short between the copy and
-   * the removal, outside a transaction) writes nothing twice, and a carried
-   * run that has moved on is kept. Does
-   * nothing when 0.34's table is not there or holds no row.
+   * After {@link ensureTables}, inside the caller's transaction: the copy
+   * and the removal are one step, so a start cut short leaves both or
+   * neither. Does nothing when 0.34's table is not there; with no row and
+   * nothing to drop it issues no statement that writes.
    */
   carryReleasedRuns(released: string, remove: "drop" | "empty"): void {
     const exec = (query: string) => {
@@ -508,7 +508,7 @@ export class TaskStore {
           attempt, generation, next_at, wait_reason, cancel_requested,
           cancel_reason, created_at, started_at, updated_at, settled_at`;
     exec(`
-      INSERT OR IGNORE INTO ${this.tables.runs.name} (${shared.replace("STATUS", "status")})
+      INSERT INTO ${this.tables.runs.name} (${shared.replace("STATUS", "status")})
       SELECT ${shared.replace(
         "STATUS",
         `CASE state
