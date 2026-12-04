@@ -940,6 +940,11 @@ export class Agent<
    * one that reshapes Tasks' table first, then those that make runs.
    */
   private _ownReleaseMigrationSteps(): readonly ReleaseMigrationStep[] {
+    // SPLIT s2 (not for merge): a sub-agent runs only Tasks' step and
+    // the fibers step (which does nothing in it): not land's.
+    if (storedAsFacet(this.ctx.storage.kv)) {
+      return [migrateReleasedTaskRuns, migrateReleasedFibers];
+    }
     return [
       // First: every step that writes a run comes after it.
       migrateReleasedTaskRuns,
