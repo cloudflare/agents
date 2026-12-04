@@ -1094,7 +1094,8 @@ export class Fibers extends LifecycleCapability {
         Date.now()
       );
     }
-    storage.sql.exec(`DROP TABLE ${LEGACY_FACET_INDEX_TABLE}`);
+    // PROBE (never a PR): the root's old index is emptied, not dropped.
+    storage.sql.exec(`DELETE FROM ${LEGACY_FACET_INDEX_TABLE}`);
   }
 
   async onJob(
