@@ -1493,15 +1493,21 @@ export class Think<
           turn: turnTraceOf({
             requestId: call.operationId,
             // What admitted the turn, as its hooks are told.
+            // A span opened before the turn's first hook (its setup) is
+            // named as the turn will be: a tab's request, a submission.
             trigger:
               this.#turns.get(call.operationId)?.trigger ??
               (this.#webRequests.has(call.operationId)
                 ? "ws-chat"
-                : "programmatic"),
+                : call.submission
+                  ? "submission"
+                  : "programmatic"),
             ...(this.#turnChannel?.operationId === call.operationId &&
-              this.#turnChannel.channelId !== undefined && {
-                channel: this.#turnChannel.channelId
-              }),
+            this.#turnChannel.channelId !== undefined
+              ? { channel: this.#turnChannel.channelId }
+              : this.#webRequests.has(call.operationId) && {
+                  channel: "web"
+                }),
             continuation: call.continuation,
             generation: this.#clears
           })
@@ -2480,8 +2486,17 @@ export class Think<
         { "cloudflare.agents.component": "think" },
         async (update) => {
           await startThink(props);
-          // As 0.24 reported it: how many start steps were degraded.
+          // As 0.24 reported it: what the transcript's read hydrated, and
+          // how many start steps were degraded.
+          const hydration = this.#transcript.lastHydration;
           update({
+            ...(hydration && {
+              "cloudflare.agents.hydration.messages":
+                hydration.hydratedMessages,
+              "cloudflare.agents.hydration.content_bytes":
+                hydration.totalContentBytes,
+              "cloudflare.agents.hydration.truncated": hydration.truncated
+            }),
             "cloudflare.agents.start.degradations":
               this.#onStartDegradations.length
           });

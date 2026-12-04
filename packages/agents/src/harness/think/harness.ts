@@ -19,6 +19,7 @@ import {
   type AISDKOperationTrace
 } from "../../observability/ai/wrapper/wrap";
 import { tracer } from "../../observability/tracing/cloudflare";
+import { agentSpanAttributes } from "../../observability/agent-span-attributes";
 import { wrapTools } from "../../observability/ai/wrapper/tools";
 import * as aiSdk from "ai";
 import { turnAttributes, turnTelemetryV6, turnTelemetryV7 } from "./telemetry";
@@ -7186,6 +7187,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       session: ThinkSessionId;
       operationId: string;
       continuation: boolean;
+      submission?: boolean;
     },
     attributes: (
       tracing: ThinkTracing
@@ -7198,10 +7200,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       (tracing.tracer ?? tracer).withSpan(
         name,
         {
-          "instrumentation_scope.name": "agents",
-          "instrumentation_scope.version": "1",
-          ...(tracing.agentName !== undefined && {
-            "gen_ai.agent.name": tracing.agentName
+          // What the Agent's own grouping spans carry, from what the host
+          // says of itself.
+          ...agentSpanAttributes({
+            agentClassName: tracing.agentName ?? "",
+            sessionId: tracing.conversationId ?? "",
+            sessionName: tracing.agentId
           }),
           "cloudflare.agents.operation.name": name,
           "cloudflare.agents.storage.grouped": true,
@@ -7221,7 +7225,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    */
   #asSubmission<T>(run: TaskStep, work: () => Promise<T>): Promise<T> {
     const [session, operationId] = this.#operationOf(run.id);
-    const turn = { session, operationId, continuation: false };
+    const turn = {
+      session,
+      operationId,
+      continuation: false,
+      submission: true
+    };
     const attributes = () => ({
       "cloudflare.agents.turn.request_id": operationId,
       "cloudflare.agents.turn.trigger": "submission",
@@ -7254,10 +7263,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     continuation: boolean,
     work: () => Promise<T>
   ): Promise<T> {
+    // Opened before the host has heard of the turn: it is told whether
+    // the operation is a submission, so it names the turn as it will.
+    const submission =
+      this.#recordFor(session, operationId)?.definition ===
+      SUBMISSION_DEFINITION;
     return this.#grouped(
       "prepare_agent",
       "turn",
-      { session, operationId, continuation },
+      { session, operationId, continuation, submission },
       (tracing) => turnAttributes(tracing.turn),
       work
     );

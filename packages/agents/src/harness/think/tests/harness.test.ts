@@ -4029,6 +4029,16 @@ describe("ThinkHarness: tracing", () => {
       ...grouping,
       "cloudflare.agents.operation.name": "execute_chat_submission"
     });
+    // Its setup is named as the submission's turn, though it is opened
+    // before the host has heard of the turn; the session's name is on it.
+    expect(named("prepare_agent")?.attributes).toMatchObject({
+      "cloudflare.agents.turn.trigger": "submission",
+      "cloudflare.agents.session.name": "instance-1",
+      "cloudflare.agents.session.id": "conversation-1",
+      "gen_ai.agent.name": "TestAgent",
+      "cloudflare.agents.operation.name": "prepare_agent",
+      "cloudflare.agents.storage.phase": "turn"
+    });
     // Nested: the run is inside the submission, and the turn inside it.
     expect(named("chat_submission")?.parentName).toBeUndefined();
     expect(named("execute_chat_submission")?.parentName).toBe(
@@ -4043,11 +4053,15 @@ describe("ThinkHarness: tracing", () => {
     // A turn that is not a submission has neither.
     const plain = fresh();
     await plain.prompt("compose");
+    const plainSpans = JSON.parse(await plain.spans()) as TracedSpan[];
+    expect(plainSpans.some((span) => span.name === "chat_submission")).toBe(
+      false
+    );
     expect(
-      (JSON.parse(await plain.spans()) as TracedSpan[]).some(
-        (span) => span.name === "chat_submission"
-      )
-    ).toBe(false);
+      plainSpans.find((span) => span.name === "prepare_agent")?.attributes[
+        "cloudflare.agents.turn.trigger"
+      ]
+    ).toBe("programmatic");
   });
 
   it("ends the turn's span at the stop itself, not when the attempt has cleaned up", async () => {

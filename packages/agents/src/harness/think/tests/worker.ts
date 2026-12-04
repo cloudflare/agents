@@ -262,7 +262,8 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       ...(call !== undefined && {
         turn: {
           requestId: call.operationId,
-          trigger: "programmatic",
+          // As a host names it: told whether the operation is a submission.
+          trigger: call.submission ? "submission" : "programmatic",
           admission: "queue",
           channel: "web",
           continuation: call.continuation
