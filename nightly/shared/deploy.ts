@@ -111,7 +111,7 @@ export async function deploy(opts: {
  * else (a build error, a bad config) fails at once.
  */
 const REFUSED =
-  /\b10007\b|does not exist|\b50[0-4]\b|\b52\d\b|internal error|fetch failed|timed out|ECONNRESET/i;
+  /\b10007\b|Worker does not exist|\b50[0-4]\b|\b52\d\b|internal error|fetch failed|timed out|ECONNRESET/i;
 const DEPLOY_ATTEMPTS = 3;
 
 /** Run a deploy, again when the platform refused it (never a build error). */
@@ -191,6 +191,9 @@ async function waitSockets(url: string, sockets: string[], key: string) {
         resolve(false);
       });
     });
+  // New names on every call: a second deploy of the same Worker (the
+  // upgrade) must not ask the objects the first one made.
+  const stamp = Date.now().toString(36);
   let inARow = 0;
   let last = "";
   for (let round = 0; round < 60 && inARow < ROUNDS; round++) {
@@ -198,7 +201,7 @@ async function waitSockets(url: string, sockets: string[], key: string) {
       Array.from(
         { length: AT_ONCE },
         (_, n) =>
-          `${url.replace(/^http/, "ws")}${prefix}ready-${round}-${n}?key=${encodeURIComponent(key)}`
+          `${url.replace(/^http/, "ws")}${prefix}ready-${stamp}-${round}-${n}?key=${encodeURIComponent(key)}`
       )
     );
     const opened = await Promise.all(targets.map(open));
