@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  EXTRA_ENDED_STREAM_ID,
   blocksNotBesideTheirStream,
   releaseRowsNotKept,
   withSessionsExtras
@@ -174,6 +175,46 @@ describe("withSessionsExtras", () => {
     ).toBe(whole);
     expect(extended.tables.cf_agents_session_compactions.rows).toMatchObject([
       { from_message_id: "a", to_message_id: "b", seq: 1 }
+    ]);
+    // No stream in the dump: none is added.
+    expect(extended.tables.cf_agents_streams).toBeUndefined();
+  });
+
+  it("adds a stream that had ended, with its block, before the one still streaming", () => {
+    const { dump: extended } = withSessionsExtras(
+      dump({
+        cf_agents_session_messages: {
+          rows: [
+            message("a", 1),
+            message("b", 2),
+            message("c", 3),
+            message("d", 4)
+          ]
+        },
+        cf_agents_streams: {
+          rows: [
+            {
+              stream_id: "open",
+              state: "streaming",
+              metadata: "{}",
+              created_at: 100_000
+            }
+          ]
+        },
+        cf_agents_stream_blocks: { rows: [{ stream_id: "open", block: 0 }] }
+      })
+    );
+    expect(extended.tables.cf_agents_streams.rows).toMatchObject([
+      {
+        stream_id: EXTRA_ENDED_STREAM_ID,
+        state: "completed",
+        closed_at: 41_000
+      },
+      { stream_id: "open", state: "streaming" }
+    ]);
+    expect(extended.tables.cf_agents_stream_blocks.rows).toMatchObject([
+      { stream_id: EXTRA_ENDED_STREAM_ID, block: 0, seq_from: 0, seq_to: 1 },
+      { stream_id: "open", block: 0 }
     ]);
   });
 });

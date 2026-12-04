@@ -54,13 +54,17 @@ const KEYS: Record<string, string[]> = {
 
 /** The compaction and the chunked message `withSessionsExtras` adds. */
 export const EXTRA_COMPACTION_ID = "cmp-release-1";
+/** The stream that had ended, with one block, `withSessionsExtras` adds. */
+export const EXTRA_ENDED_STREAM_ID = "stream-release-ended";
 export const EXTRA_SUMMARY = "SUMMARY of the first exchange, by the release.";
 
 /**
  * The dump with a compaction over its first exchange and its third message
  * stored in two continuation chunks, as the release stores them: the
  * message row keeps the head of the content, `content_chunks` says how many
- * rows continue it. Returns the ids a test needs to say what must be read.
+ * rows continue it. A dump with a stream gets a second one that had ended,
+ * with one block: the recorded objects hold only a reply still streaming.
+ * Returns the ids a test needs to say what must be read.
  */
 export function withSessionsExtras(dump: ReleaseDump): {
   dump: ReleaseDump;
@@ -122,6 +126,44 @@ export function withSessionsExtras(dump: ReleaseDump): {
     }
   ];
   chunks.n = chunks.rows.length;
+
+  const streams = copy.tables.cf_agents_streams;
+  const blocks = copy.tables.cf_agents_stream_blocks;
+  const open = (streams?.rows ?? [])[0] as Row | undefined;
+  if (streams && blocks && open) {
+    const at = Number(open.created_at) - 60_000;
+    streams.rows = [
+      {
+        stream_id: EXTRA_ENDED_STREAM_ID,
+        state: "completed",
+        tag: "ended-before",
+        metadata: open.metadata,
+        error_message: null,
+        chunk_count: 2,
+        created_at: at,
+        updated_at: at + 1_000,
+        closed_at: at + 1_000
+      },
+      ...(streams.rows ?? [])
+    ];
+    streams.n = streams.rows.length;
+    blocks.rows = [
+      {
+        stream_id: EXTRA_ENDED_STREAM_ID,
+        block: 0,
+        seq_from: 0,
+        seq_to: 1,
+        body: JSON.stringify([
+          JSON.stringify({ type: "text-delta", id: "t", delta: "ended " }),
+          JSON.stringify({ type: "text-delta", id: "t", delta: "before" })
+        ]),
+        created_at: at,
+        updated_at: at + 1_000
+      },
+      ...(blocks.rows ?? [])
+    ];
+    blocks.n = blocks.rows.length;
+  }
 
   return {
     dump: copy,
