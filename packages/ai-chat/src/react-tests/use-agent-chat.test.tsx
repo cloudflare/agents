@@ -1757,6 +1757,119 @@ describe("useAgentChat autoContinueAfterToolResult default", () => {
   });
 });
 
+// The page runs an approved call of a tool it declared, so the reply
+// continues at that tool's result: an approval that asked to continue would
+// start a request holding a call with no result. While the tool runs, the
+// hook reports the chat as busy.
+describe("useAgentChat approving a tool the page runs", () => {
+  it.each([
+    { declared: true, continuesAtApproval: false },
+    { declared: false, continuesAtApproval: true }
+  ])(
+    "asks to continue at the approval only for a tool the page does not run (declared: $declared)",
+    async ({ declared, continuesAtApproval }) => {
+      const sent: Record<string, unknown>[] = [];
+      const agent = createAgent({
+        name: `approve-page-tool-${declared}`,
+        url: `ws://localhost:3000/agents/chat/approve-page-${declared}?_pk=abc`,
+        send: (data: string) => {
+          sent.push(JSON.parse(data) as Record<string, unknown>);
+        }
+      });
+      const initialMessages: UIMessage[] = [
+        {
+          id: "msg-1",
+          role: "assistant",
+          parts: [
+            {
+              type: "tool-shareLocation",
+              toolCallId: "tc-share",
+              state: "approval-requested",
+              input: { service: "maps" },
+              approval: { id: "approval-share" }
+            }
+          ]
+        }
+      ];
+      const tools: Record<string, { description: string }> = declared
+        ? { shareLocation: { description: "Share the user's location" } }
+        : {};
+      let finish: (() => void) | undefined;
+      const running = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const runs = vi.fn();
+      let chatInstance: ReturnType<typeof useAgentChat> | null = null;
+      const TestComponent = () => {
+        const chat = useAgentChat({
+          agent,
+          tools,
+          getInitialMessages: () => Promise.resolve(initialMessages),
+          onToolCall: async ({ toolCall, addToolOutput }) => {
+            runs(toolCall.toolCallId);
+            await running;
+            addToolOutput({
+              toolCallId: toolCall.toolCallId,
+              output: { lat: 1, lng: 2 }
+            });
+          }
+        });
+        chatInstance = chat;
+        return <div data-testid="streaming">{String(chat.isStreaming)}</div>;
+      };
+      await act(async () => {
+        render(<TestComponent />, {
+          wrapper: ({ children }) => (
+            <StrictMode>
+              <Suspense fallback="Loading...">{children}</Suspense>
+            </StrictMode>
+          )
+        });
+        await sleep(50);
+      });
+      await act(async () => {
+        (
+          chatInstance as ReturnType<typeof useAgentChat> | null
+        )?.addToolApprovalResponse({
+          id: "approval-share",
+          approved: true
+        });
+        await sleep(50);
+      });
+
+      const approvals = sent.filter(
+        (frame) => frame.type === "cf_agent_tool_approval"
+      );
+      expect(approvals).toHaveLength(1);
+      expect(approvals[0]).toMatchObject({
+        toolCallId: "tc-share",
+        approved: true,
+        autoContinue: continuesAtApproval
+      });
+      expect(runs).toHaveBeenCalledTimes(declared ? 1 : 0);
+      if (!declared) return;
+
+      // The tool is still running: the chat is busy, and nothing was sent.
+      expect(
+        (chatInstance as ReturnType<typeof useAgentChat> | null)?.isStreaming
+      ).toBe(true);
+      expect(sent.filter((f) => f.type === "cf_agent_tool_result")).toEqual([]);
+      await act(async () => {
+        finish?.();
+        await sleep(50);
+      });
+      const results = sent.filter((f) => f.type === "cf_agent_tool_result");
+      expect(results).toHaveLength(1);
+      expect(results[0]).toMatchObject({
+        toolCallId: "tc-share",
+        output: { lat: 1, lng: 2 },
+        autoContinue: true
+      });
+      expect(runs).toHaveBeenCalledTimes(1);
+    }
+  );
+});
+
 describe("useAgentChat onToolCall", () => {
   it("should fire onToolCall for input-available tool parts", async () => {
     const agent = createAgent({

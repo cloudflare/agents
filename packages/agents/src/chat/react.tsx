@@ -2121,18 +2121,25 @@ export function useAgentChat<
 
   // Helper function to send tool approval to server
   const sendToolApprovalToServer = useCallback(
-    (toolCallId: string, approved: boolean, approvalId?: string) => {
+    (
+      toolCallId: string,
+      approved: boolean,
+      approvalId?: string,
+      /** The page runs the approved call: the reply continues at its result. */
+      pageRuns = false
+    ) => {
+      const continues = autoContinueAfterToolResult && !pageRuns;
       agentRef.current.send(
         JSON.stringify({
           type: MessageType.CF_AGENT_TOOL_APPROVAL,
           toolCallId,
           approved,
           ...(approvalId !== undefined && { approvalId }),
-          autoContinue: autoContinueAfterToolResult
+          autoContinue: continues
         })
       );
 
-      if (autoContinueAfterToolResult) {
+      if (continues) {
         startToolContinuation();
       }
     },
@@ -3304,6 +3311,7 @@ export function useAgentChat<
       // Find the toolCallId from the approval ID
       // The approval ID is stored on the tool part's approval.id field
       let toolCallId: string | undefined;
+      let toolName: string | undefined;
       setMessages((currentMessages: ChatMessage[]) => {
         for (const msg of currentMessages) {
           for (const part of msg.parts) {
@@ -3313,6 +3321,7 @@ export function useAgentChat<
               (part.approval as { id?: string })?.id === approvalId
             ) {
               toolCallId = part.toolCallId as string;
+              toolName = isToolUIPart(part) ? getToolName(part) : undefined;
               return currentMessages;
             }
           }
@@ -3322,7 +3331,18 @@ export function useAgentChat<
 
       if (toolCallId) {
         // Send approval to server first (server updates message in place)
-        sendToolApprovalToServer(toolCallId, approved, approvalId);
+        // An approved tool the page declared is run by the page: its
+        // result asks for the continuation, not the approval. A request
+        // sent now would hold a call with no result.
+        sendToolApprovalToServer(
+          toolCallId,
+          approved,
+          approvalId,
+          approved &&
+            toolName !== undefined &&
+            tools !== undefined &&
+            Object.hasOwn(tools, toolName)
+        );
       } else {
         console.warn(
           `[useAgentChat] addToolApprovalResponse: Could not find toolCallId for approval ID "${approvalId}". ` +
@@ -3509,17 +3529,18 @@ export function useAgentChat<
     }
     for (const part of lastAssistantMessage.parts) {
       if (!isToolUIPart(part)) continue;
-      // An approved call of a tool the page declared is the page's to run.
+      // An approved call of a tool the page declared is the page's to run:
+      // it is pending while its `onToolCall` runs.
       if (
-        part.state !== "input-available" &&
-        !(
-          part.state === "approval-responded" &&
-          part.approval.approved === true &&
-          tools !== undefined &&
-          Object.hasOwn(tools, getToolName(part))
-        )
-      )
+        part.state === "approval-responded" &&
+        part.approval.approved === true &&
+        tools !== undefined &&
+        Object.hasOwn(tools, getToolName(part))
+      ) {
+        if (pendingOnToolCallIds.has(part.toolCallId)) return true;
         continue;
+      }
+      if (part.state !== "input-available") continue;
       const toolName = getToolName(part);
       if (toolsRequiringConfirmation.includes(toolName)) continue;
       if (pendingOnToolCallIds.has(part.toolCallId)) return true;
