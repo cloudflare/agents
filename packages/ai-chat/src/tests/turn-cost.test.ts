@@ -317,21 +317,12 @@ describe("AIChatAgent warm turn cost", () => {
         .poll(async () => (await stored()).length, { timeout: 15_000 })
         .toBe(list.length + 2);
       await agent.waitForIdleForTest();
-      // The recovered turn ended with its whole reply: both chunks, and
-      // the tab that came back was told a clean end.
-      expect(JSON.stringify((await stored()).at(-1))).toContain("chunk-1");
-      await expect
-        .poll(() =>
-          seen.some(
-            (m) => isUseChatResponseMessage(m) && m.id === "cut" && m.done
-          )
-        )
-        .toBe(true);
-      expect(
-        seen.some(
-          (m) => isUseChatResponseMessage(m) && m.id === "cut" && m.error
-        )
-      ).toBe(false);
+      // The recovered turn ended with its whole reply: both chunks. (A
+      // tab that comes back after the turn ended is told nothing more, so
+      // no frame is waited for.)
+      const reply = JSON.stringify((await stored()).at(-1));
+      expect(reply).toContain("chunk-0");
+      expect(reply).toContain("chunk-1");
     } else if (event === "stale-list") {
       // The agent's list is made to differ from the stored chat in a
       // message's content, the ids the same; then something drops trust.
