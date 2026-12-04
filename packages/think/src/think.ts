@@ -2323,9 +2323,18 @@ export class Think<
             "persisted history is untouched."
         )
       );
-      if (!hydrated) this.#transcript.replace([]);
-      // (A read that failed leaves the view not covering the path.)
-      if (this.#transcript.coversActivePath && heldTrust.epoch === heldEpoch) {
+      if (!hydrated) {
+        // The view is empty, not the stored path: a read can have covered
+        // the path and the step still fail (what follows the read threw),
+        // so the view is marked stale; a turn then reads the stored chat.
+        this.#transcript.replace([]);
+        this.#transcript.markStale();
+      }
+      if (
+        hydrated &&
+        this.#transcript.coversActivePath &&
+        heldTrust.epoch === heldEpoch
+      ) {
         heldTrust.trusted = true;
       }
       // As in 0.24: the app's extensions load once the transcript is read

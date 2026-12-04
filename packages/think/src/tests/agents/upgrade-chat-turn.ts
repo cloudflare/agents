@@ -88,6 +88,20 @@ export class ThinkUpgradeChatTurnAgent extends Think {
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
+    if (ctx.storage.kv.get("test:fail-after-hydrate") === true) {
+      ctx.storage.kv.delete("test:fail-after-hydrate");
+      let thrown = false;
+      Object.defineProperty(this, "mediaEviction", {
+        configurable: true,
+        get: () => {
+          if (!thrown) {
+            thrown = true;
+            throw new Error("test: the step after the hydrate's read failed");
+          }
+          return true;
+        }
+      });
+    }
     // The stream tables as think@0.24.0 named them.
     if (this.#onTheHarness()) this.lifecycle.use(this.#releasedStreams);
   }
@@ -215,6 +229,15 @@ export class ThinkUpgradeChatTurnAgent extends Think {
   override hydrationByteBudget: number =
     this.ctx.storage.kv.get<number>("test:hydration-budget") ??
     32 * 1024 * 1024;
+
+  /**
+   * From the next start, the step after the transcript's read throws once
+   * (the media eviction's config is read there): the hydrate fails AFTER
+   * its read covered the whole path.
+   */
+  failAfterHydrateForTest(): void {
+    this.ctx.storage.kv.put("test:fail-after-hydrate", true);
+  }
 
   /** `hydrationByteBudget` from the next start. */
   hydrationBudgetForTest(bytes: number): void {
