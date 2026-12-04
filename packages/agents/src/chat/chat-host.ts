@@ -889,6 +889,9 @@ function hasOpenToolCall(message: UIMessage): boolean {
   });
 }
 
+/** A WebSocket's `readyState` while it is open. */
+const SOCKET_OPEN = 1;
+
 /**
  * @internal `store` (an agent context) with its connection named only while
  * that connection is among `connections()`: work that outlives the tab that
@@ -897,7 +900,11 @@ function hasOpenToolCall(message: UIMessage): boolean {
  * returned as it is.
  */
 export function whileConnected<
-  Store extends { readonly connection?: { readonly id: string } | undefined }
+  Store extends {
+    readonly connection?:
+      | { readonly id: string; readonly readyState?: number }
+      | undefined;
+  }
 >(
   store: Store | undefined,
   connections: () => Iterable<{ readonly id: string }> | undefined
@@ -907,6 +914,11 @@ export function whileConnected<
   return {
     ...store,
     get connection() {
+      // Its own socket has closed: a tab that came back under the same id
+      // has another socket, which did not ask.
+      if (asker.readyState !== undefined && asker.readyState !== SOCKET_OPEN) {
+        return undefined;
+      }
       for (const connection of connections() ?? []) {
         if (connection.id === asker.id) return asker;
       }

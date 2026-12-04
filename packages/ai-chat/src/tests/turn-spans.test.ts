@@ -303,6 +303,60 @@ describe("AIChatAgent turn spans", () => {
     }
   );
 
+  it("a tab that comes back under the same id while the reply is made is not named: its first socket asked, and that has closed", async () => {
+    const name = crypto.randomUUID();
+    const path = `/agents/slow-stream-agent/${name}?_pk=tab-one`;
+    const { ws } = await connectChatWS(path);
+    const seen: OutgoingMessage[] = [];
+    ws.addEventListener("message", (event) => {
+      seen.push(JSON.parse(event.data as string) as OutgoingMessage);
+    });
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+        id: "slow",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "user-slow",
+                role: "user",
+                parts: [{ type: "text", text: "take your time" }]
+              }
+            ],
+            format: "plaintext",
+            chunkCount: 12,
+            chunkDelayMs: 100
+          })
+        }
+      })
+    );
+    await expect
+      .poll(
+        () =>
+          seen.filter((m) => isUseChatResponseMessage(m) && m.id === "slow")
+            .length
+      )
+      .toBeGreaterThan(2);
+    ws.close(1000);
+    // The same tab, back at once on a new socket.
+    const back = await connectChatWS(path);
+    const agent = await getAgentByName(env.SlowStreamAgent, name);
+    await expect
+      .poll(
+        async () => ((await agent.getPersistedMessages()) as unknown[]).length,
+        { timeout: 10_000 }
+      )
+      .toBe(2);
+    back.ws.close(1000);
+    const named = (await agent.connectionInStreamForTest()).slow ?? [];
+    expect(named[0]).toBe("tab-one");
+    const gone = named.indexOf("none");
+    expect(gone).toBeGreaterThan(0);
+    expect(new Set(named.slice(gone))).toEqual(new Set(["none"]));
+  });
+
   it("a tab's turn names no current connection in its own steps", async () => {
     const { ws, agent, send, ended } = await room();
     send("one");
