@@ -158,7 +158,11 @@ const wrappedTestSDK = wrapAISDK({
  * A language model for the real `streamText`: it calls `getUserLocation`
  * while the prompt holds no tool result, and answers in text once it does.
  */
-function approvalTestModel(called: () => void, failsOnResult = false) {
+function approvalTestModel(
+  called: () => void,
+  failsOnResult = false,
+  mixed = false
+) {
   const usage = {
     inputTokens: { total: 1 },
     outputTokens: { total: 1 }
@@ -192,6 +196,16 @@ function approvalTestModel(called: () => void, failsOnResult = false) {
               toolName: "getUserLocation",
               input: "{}"
             },
+            ...(mixed
+              ? [
+                  {
+                    type: "tool-call",
+                    toolCallId: "call-account",
+                    toolName: "lookupAccount",
+                    input: "{}"
+                  }
+                ]
+              : []),
             {
               type: "finish",
               finishReason: { unified: "tool-calls", raw: "tool_calls" },
@@ -2543,6 +2557,11 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
   rv2Runs(): number {
     return this._rv2Runs;
   }
+  private _failNextAfterText = false;
+  /** The next `realApprovalTool` reply streams text, then fails. */
+  failNextAfterTextForTest(): void {
+    this._failNextAfterText = true;
+  }
   private _realModelCalls: number | undefined;
   private _realToolRuns: number | undefined;
   /** How many times the approved tool's `execute` ran (`serverRuns`). */
@@ -2587,20 +2606,57 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     // needs the user's approval. The model is a stand-in: it calls the
     // tool until the prompt holds the tool's result, then answers.
     const approvalBody = options?.body as
-      | { realApprovalTool?: boolean; serverRuns?: boolean }
+      | { realApprovalTool?: boolean; serverRuns?: boolean; mixed?: boolean }
       | undefined;
+    // The app's reply holds the MODEL's text and then fails (armed by
+    // `failNextAfterTextForTest`): not a reply in which nothing ran.
+    if (approvalBody?.realApprovalTool && this._failNextAfterText) {
+      this._failNextAfterText = false;
+      return createUIMessageStreamResponse({
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "start" });
+            controller.enqueue({ type: "text-start", id: "t-fail" });
+            controller.enqueue({
+              type: "text-delta",
+              id: "t-fail",
+              delta: "Looking"
+            });
+            controller.enqueue({
+              type: "error",
+              errorText: "the provider failed mid-reply"
+            });
+            controller.close();
+          }
+        })
+      });
+    }
     if (approvalBody?.realApprovalTool) {
       // `serverRuns`: the tool has an `execute` (the SERVER runs it once
       // approved), and the model fails when asked with its result.
       const serverRuns = approvalBody.serverRuns === true;
+      // `mixed`: the model calls TWO tools in one reply, both needing
+      // approval: the tab's (no `execute`) and one the server runs.
+      const mixed = approvalBody.mixed === true;
       this._realModelCalls = this._realModelCalls ?? 0;
       const called = () => {
         this._realModelCalls = (this._realModelCalls ?? 0) + 1;
       };
       const result = streamText({
-        model: approvalTestModel(called, serverRuns) as never,
+        model: approvalTestModel(called, serverRuns, mixed) as never,
         messages: await convertToModelMessages(this.messages),
         tools: {
+          ...(mixed && {
+            lookupAccount: tool({
+              description: "The user's account, looked up on the server",
+              inputSchema: jsonSchema({ type: "object", properties: {} }),
+              needsApproval: true,
+              execute: async () => {
+                this._realToolRuns = (this._realToolRuns ?? 0) + 1;
+                return { plan: "pro" };
+              }
+            })
+          }),
           getUserLocation: serverRuns
             ? tool({
                 description: "Where the user is, looked up on the server",

@@ -814,6 +814,12 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           description: "Runs on the client",
           inputSchema: z.object({ question: z.string() })
         }),
+        // A client's tool that a person approves before the client runs it.
+        ask_approved: tool({
+          description: "Runs on the client, once approved",
+          inputSchema: z.object({ question: z.string() }),
+          needsApproval: true
+        }),
         // A client tool the app adds only once `addLateTool()` is called.
         ...(this.ctx.storage.kv.get<boolean>(LATE_TOOL_KEY) && {
           late: tool({
@@ -1342,6 +1348,16 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
                 { type: "text-delta", id: "t", delta: "partial" },
                 { type: "error", error: new Error("model exploded") }
               ];
+      } else if (text === "approve both") {
+        // A server tool and a client's tool, each needing approval.
+        parts = callReply([
+          { name: "dangerous" },
+          { name: "ask_approved", input: { question: "may I?" } }
+        ]);
+      } else if (text === "client approve") {
+        parts = callReply([
+          { name: "ask_approved", input: { question: "may I?" } }
+        ]);
       } else if (text === "approve") {
         parts = callReply([{ name: "dangerous" }]);
       } else if (text === "client") {
@@ -1959,6 +1975,16 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
 
   pendingRuns(): number {
     return this.ctx.storage.kv.get<number>(PENDING_RUNS_KEY) ?? 0;
+  }
+
+  /** The task runs that wait or run now. */
+  openTaskRuns(): number {
+    const [row] = this.ctx.storage.sql
+      .exec<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM cf_agents_task_runs WHERE status IN ('pending', 'running')"
+      )
+      .toArray();
+    return row?.n ?? 0;
   }
 
   releasePending(): void {

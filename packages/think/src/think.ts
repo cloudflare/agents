@@ -1,13 +1,13 @@
 import { defaultAttachmentText, deliverReplyAttachments } from "./attachments";
-import {
-  type ActionApprovalDescriptor,
-  type Action,
-  type ActionAuthorizationContext,
-  type ActionAuthorizationDecision,
-  type ActionPermissionSpec,
-  type CompiledActionMetadata,
-  type ReplyAttachment,
-  type NormalizedActionAuthorization
+import type {
+  ActionApprovalDescriptor,
+  Action,
+  ActionAuthorizationContext,
+  ActionAuthorizationDecision,
+  ActionPermissionSpec,
+  CompiledActionMetadata,
+  ReplyAttachment,
+  NormalizedActionAuthorization
 } from "./actions";
 import { runLedgeredAction } from "./action-run";
 import { turnTraceOf } from "./turn-trace";
@@ -109,7 +109,7 @@ import {
   type UIMessageChunk
 } from "ai";
 import { ThinkModelResolver } from "./model";
-import { type RecoveredReplyPost } from "./messengers/recovered-reply";
+import type { RecoveredReplyPost } from "./messengers/recovered-reply";
 import {
   releasedReplies,
   type ReleasedReplies
@@ -137,35 +137,35 @@ import {
   stampTurnContext,
   turnMetadataFromMessages
 } from "./turn-metadata";
-import {
-  type ActiveTurn,
-  type DeliverNoticeOptions,
-  type ChatErrorContext,
-  type ContextOverflowConfig,
-  type ExtensionConfig,
-  type MessageMetadataCallback,
-  type OnStartDegradation,
-  type AddMessagesOptions,
-  type ChatErrorClassification,
-  type RunTurnOptions,
-  type RunTurnStream,
-  type RunTurnSubmit,
-  type RunTurnWait,
-  type TurnResult,
-  type ChatOptions,
-  type ChunkContext,
-  type PrepareStepContext,
-  type StepConfig,
-  type StepContext,
-  type StreamCallback,
-  type ThinkModel,
-  type ToolCallContext,
-  type ToolCallDecision,
-  type ToolCallResultContext,
-  type TurnConfig,
-  type TurnContext,
-  type TurnInputMessages,
-  type TurnTrigger
+import type {
+  ActiveTurn,
+  DeliverNoticeOptions,
+  ChatErrorContext,
+  ContextOverflowConfig,
+  ExtensionConfig,
+  MessageMetadataCallback,
+  OnStartDegradation,
+  AddMessagesOptions,
+  ChatErrorClassification,
+  RunTurnOptions,
+  RunTurnStream,
+  RunTurnSubmit,
+  RunTurnWait,
+  TurnResult,
+  ChatOptions,
+  ChunkContext,
+  PrepareStepContext,
+  StepConfig,
+  StepContext,
+  StreamCallback,
+  ThinkModel,
+  ToolCallContext,
+  ToolCallDecision,
+  ToolCallResultContext,
+  TurnConfig,
+  TurnContext,
+  TurnInputMessages,
+  TurnTrigger
 } from "./turn-types";
 import {
   messengerChannels,
@@ -212,9 +212,9 @@ import {
   dropGenerationAfterToolCall,
   executionToolCallIn
 } from "./execution-parts";
-import {
-  type CodemodeRuntimeHandle,
-  type PendingAction
+import type {
+  CodemodeRuntimeHandle,
+  PendingAction
 } from "@cloudflare/codemode";
 import { ReplyAttachments } from "./reply-attachments";
 import {
@@ -223,7 +223,7 @@ import {
   type ThinkHostApi,
   type ThinkHostOperation
 } from "./extensions/host-api";
-import { type ExtensionManager } from "./extensions/manager";
+import type { ExtensionManager } from "./extensions/manager";
 import {
   createThinkExtensionManager,
   loadThinkExtensions,
@@ -231,7 +231,7 @@ import {
 } from "./extensions/wiring";
 import { ThinkSkills } from "./skills-runtime";
 import { declaredOverrides } from "./overrides";
-import { type SkillScriptRunner, type SkillSource } from "agents/skills";
+import type { SkillScriptRunner, SkillSource } from "agents/skills";
 import {
   CONTEXT_REMINDER_MESSAGE_ID,
   FIBER_TASK,
@@ -282,8 +282,8 @@ import {
   type SubmitMessagesResult,
   type ThinkSubmissionInspection
 } from "./submissions";
-import { type TaskJson, type TaskStatus } from "agents/tasks";
-import { type CreateFetchToolsOptions } from "./tools/fetch";
+import type { TaskJson, TaskStatus } from "agents/tasks";
+import type { CreateFetchToolsOptions } from "./tools/fetch";
 import {
   isLocalWorkspace,
   type ThinkWorkspace,

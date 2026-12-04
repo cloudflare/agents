@@ -22,6 +22,146 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
   it("waits for the result of a tool the tab declared, with no error", () =>
     approveThenAnswer(true));
 
+  // One reply with two approved calls: a tool the SERVER runs and a tool
+  // the TAB runs. The continuation runs the server's tool, and the SDK then
+  // refuses the request (the tab's call has no result). The server's call
+  // keeps its output; the tab's call, which did not start, stays approved,
+  // and the tab's result continues the reply once. The server's tool runs
+  // once.
+  it("leaves the tab's approved call as it was when a server tool ran beside it", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+    const agent = await getAgentByName(env.SlowStreamAgent, room);
+    const stored = async () =>
+      (await agent.getPersistedMessages()) as ChatMessage[];
+    const call = async (id: string) =>
+      (await stored())
+        .flatMap((message) => message.parts)
+        .find((part) => (part as { toolCallId?: string }).toolCallId === id) as
+        | { state?: string; output?: unknown }
+        | undefined;
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+        id: "ask",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "user-1",
+                role: "user",
+                parts: [{ type: "text", text: "Where am I?" }]
+              }
+            ],
+            realApprovalTool: true,
+            mixed: true
+          })
+        }
+      })
+    );
+    await expect
+      .poll(async () => (await call("call-account"))?.state)
+      .toBe("approval-requested");
+    await agent.waitForIdleForTest();
+    // The first approval asks for nothing yet: the other call still waits.
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_TOOL_APPROVAL,
+        toolCallId: "call-account",
+        approved: true,
+        autoContinue: true
+      })
+    );
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_TOOL_APPROVAL,
+        toolCallId: "call-location",
+        approved: true,
+        autoContinue: true
+      })
+    );
+    await expect.poll(() => agent.realToolRunsForTest()).toBe(1);
+    await expect
+      .poll(async () => (await call("call-account"))?.state)
+      .toBe("output-available");
+    await agent.waitForIdleForTest();
+    expect(await call("call-account")).toMatchObject({
+      output: { plan: "pro" }
+    });
+    expect((await call("call-location"))?.state).toBe("approval-responded");
+    expect(await agent.realModelCallsForTest()).toBe(1);
+
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_TOOL_RESULT,
+        toolCallId: "call-location",
+        toolName: "getUserLocation",
+        output: { city: "Lisbon" },
+        autoContinue: true
+      })
+    );
+    await expect
+      .poll(async () => JSON.stringify(await stored()), { timeout: 10_000 })
+      .toContain("You are in Lisbon.");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+    expect((await call("call-location"))?.state).toBe("output-available");
+    expect(await agent.realModelCallsForTest()).toBe(2);
+    expect(await agent.realToolRunsForTest()).toBe(1);
+  });
+
+  // A reply that held the MODEL's output before it failed is not one in
+  // which nothing ran: the app may have run the approved call. It is
+  // settled as interrupted, as before.
+  it("settles an approved call when the failed reply held the model's text", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+    const agent = await getAgentByName(env.SlowStreamAgent, room);
+    const call = async () =>
+      ((await agent.getPersistedMessages()) as ChatMessage[])
+        .flatMap((message) => message.parts)
+        .find(
+          (part) =>
+            (part as { toolCallId?: string }).toolCallId === "call-location"
+        ) as { state?: string } | undefined;
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+        id: "ask",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "user-1",
+                role: "user",
+                parts: [{ type: "text", text: "Where am I?" }]
+              }
+            ],
+            realApprovalTool: true
+          })
+        }
+      })
+    );
+    await expect
+      .poll(async () => (await call())?.state)
+      .toBe("approval-requested");
+    await agent.waitForIdleForTest();
+    await agent.failNextAfterTextForTest();
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_TOOL_APPROVAL,
+        toolCallId: "call-location",
+        approved: true,
+        autoContinue: true
+      })
+    );
+    await expect.poll(async () => (await call())?.state).toBe("output-error");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+  });
+
   // The other side of the rule: a continuation in which the approved tool
   // RAN (the server's `execute`) and that then failed is not one in which
   // nothing ran. The call keeps its result: put back to approved, the next

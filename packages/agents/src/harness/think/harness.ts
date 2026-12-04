@@ -4729,6 +4729,30 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         );
       }
     }
+    // A reply that still holds an approved call the client runs, with no
+    // result yet, waits for the client: the approval is not the call's
+    // answer. The calls the harness runs are run, and the model is then
+    // not asked (it would be asked without the call and answer past it);
+    // the client's result continues the reply, once. Whose a call is, is
+    // decided as it is for a result (`isClientCall`). A reply that also
+    // holds an approved call its provider runs is sent on: only the
+    // model's request carries that approval.
+    const waitsOnClient = (message: UIMessage | undefined): boolean => {
+      const approved = (message ? lastStep(message) : []).filter(
+        (part): part is ToolCallPart =>
+          isToolCallPart(part) &&
+          part.state === "approval-responded" &&
+          part.approval.approved
+      );
+      return (
+        approved.some(
+          (part) =>
+            !part.providerExecuted && isClientCall(part, tools, built.overrides)
+        ) && !approved.some((part) => part.providerExecuted)
+      );
+    };
+    // It is a continuation all the same, and ends as one.
+    if (waitsOnClient(continuing)) live.continued = true;
     let reply = continuing;
     live.reply = reply;
     live.storedParts = continuing?.parts.length ?? 0;
@@ -4796,7 +4820,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // A turn that runs is not held by an approved call nobody here
           // runs (a sibling of the call whose answer continued the reply),
           // as on Think: the model is called, and the call stays as it is.
-          false
+          // An approved call the client runs does hold it (above).
+          waitsOnClient(reply)
         );
         if (action._tag === "call-model") {
           const chunks: UIMessageChunk[] = [];
