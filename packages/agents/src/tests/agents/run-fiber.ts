@@ -697,11 +697,24 @@ export class TestRunFiberAgent extends Agent {
   }
 
   /** Start and complete a managed fiber, then return its inspection. */
+  /** How often a `completeManaged` call's own body ran in this isolate. */
+  completeManagedBodies = 0;
+
+  async completeManagedBodyRuns(): Promise<number> {
+    return this.completeManagedBodies;
+  }
+
   async completeManaged(key: string): Promise<FiberInspection | null> {
-    const result = await this.startFiber("done", async () => {}, {
-      idempotencyKey: key,
-      waitForCompletion: true
-    });
+    const result = await this.startFiber(
+      "done",
+      async () => {
+        this.completeManagedBodies++;
+      },
+      {
+        idempotencyKey: key,
+        waitForCompletion: true
+      }
+    );
     return this.inspectFiber(result.fiberId);
   }
 

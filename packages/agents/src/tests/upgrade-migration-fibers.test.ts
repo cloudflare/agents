@@ -195,6 +195,11 @@ describe("Agent upgraded over a release's fibers", () => {
       name: "m-completed",
       status: "completed"
     });
+    // And the call's body did not run: the fiber had ended on the release.
+    expect(await (await agent(name)).completeManagedBodyRuns()).toBe(0);
+    // A key the release never ran under does run it, once.
+    await (await agent(name)).completeManaged("k-new");
+    expect(await (await agent(name)).completeManagedBodyRuns()).toBe(1);
   });
 
   it("runs once: a second start imports nothing, recovers nothing again and changes nothing", async () => {
