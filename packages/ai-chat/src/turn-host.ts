@@ -4,7 +4,11 @@
  * the caller of `saveMessages` or `continueLastTurn`).
  */
 import type { UIMessage } from "ai";
-import { runInAISDKOperation, type AISDKOperationTrace } from "agents/internal";
+import {
+  runInAISDKOperation,
+  type AISDKOperationTrace,
+  whileConnected
+} from "agents/internal";
 import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   isPlatformTransientError,
@@ -372,12 +376,17 @@ export class TurnHost {
         try {
           response = await runInAISDKOperation(trace, () =>
             agentContext.run(
-              {
-                agent: this.agent.self,
-                connection: originConnection,
-                request: undefined,
-                email: undefined
-              },
+              // The tab that asked, while it is still connected: a tool
+              // that runs after it has gone is given no connection.
+              whileConnected(
+                {
+                  agent: this.agent.self,
+                  connection: originConnection,
+                  request: undefined,
+                  email: undefined
+                },
+                () => this.agent.getConnections()
+              ) as never,
               ask
             )
           );

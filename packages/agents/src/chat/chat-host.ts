@@ -889,6 +889,32 @@ function hasOpenToolCall(message: UIMessage): boolean {
   });
 }
 
+/**
+ * @internal `store` (an agent context) with its connection named only while
+ * that connection is among `connections()`: work that outlives the tab that
+ * asked for it (a turn, an app's reply) is given no current connection once
+ * the tab has gone, not a closed socket. A store with no connection is
+ * returned as it is.
+ */
+export function whileConnected<
+  Store extends { readonly connection?: { readonly id: string } | undefined }
+>(
+  store: Store | undefined,
+  connections: () => Iterable<{ readonly id: string }> | undefined
+): Store | undefined {
+  const asker = store?.connection;
+  if (store === undefined || asker === undefined) return store;
+  return {
+    ...store,
+    get connection() {
+      for (const connection of connections() ?? []) {
+        if (connection.id === asker.id) return asker;
+      }
+      return undefined;
+    }
+  };
+}
+
 const requestContexts = new WeakMap<
   Streams,
   Map<string, <T>(work: () => T) => T>
@@ -4174,9 +4200,16 @@ export function chatTurnDefinition(
     const requests = requestContextsOf(deps.streams);
     const entered = requests.get(step.id);
     requests.delete(step.id);
-    const own = agentContext.getStore();
+    // A turn that starts at once starts inside its request's handler, whose
+    // context names the asking tab: the turn names it only while that tab
+    // is still connected.
+    const own = whileConnected(agentContext.getStore(), () =>
+      deps.webSockets?.getConnections()
+    );
     const inRequest = <T>(work: () => T): T =>
-      entered ? entered(() => agentContext.run(own as never, work)) : work();
+      entered
+        ? entered(() => agentContext.run(own as never, work))
+        : agentContext.run(own as never, work);
     const result = inRequest(() =>
       spanned(
         deps,

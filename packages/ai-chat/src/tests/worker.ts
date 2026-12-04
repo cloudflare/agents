@@ -2438,6 +2438,15 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     return [...this._queuedMessageIds()];
   }
 
+  private _connectionInStream: Record<string, string[]> = {};
+  /**
+   * For each request, the connection `getCurrentAgent()` named each time a
+   * chunk of its reply was made ("none" when it named none).
+   */
+  connectionInStreamForTest(): Record<string, string[]> {
+    return this._connectionInStream;
+  }
+
   private _connectionAtStore: string[] = [];
   /**
    * The connection `getCurrentAgent()` named each time a message of a turn
@@ -2614,6 +2623,7 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     const responseGate = this._responseGate;
     if (responseGate && !responseGate.reached) await responseGate.pass();
 
+    const connectionInStream = this._connectionInStream;
     const encoder = new TextEncoder();
     const stream = new ReadableStream({
       async pull(controller) {
@@ -2668,6 +2678,13 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
             controller.enqueue(encoder.encode(`data: ${chunk}\n\n`));
           } else {
             controller.enqueue(encoder.encode(`chunk-${i} `));
+          }
+          // Who the agent says it is running for while the reply is made
+          // (where a tool of the app's would run).
+          if (options?.requestId) {
+            (connectionInStream[options.requestId] ??= []).push(
+              getCurrentAgent().connection?.id ?? "none"
+            );
           }
           if (i === 0 && streamGate) await streamGate.pass();
         }

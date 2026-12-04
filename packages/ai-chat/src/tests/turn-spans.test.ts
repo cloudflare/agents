@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { getAgentByName } from "agents";
+import { getAgentByName, getSubAgentByName } from "agents";
+import { SlowStreamAgent } from "./worker";
 import { MessageType, type OutgoingMessage } from "../types";
 import { connectChatWS, isUseChatResponseMessage } from "./test-utils";
 
@@ -236,6 +237,72 @@ describe("AIChatAgent turn spans", () => {
   // A turn runs in the tracing context of the request that asked for it,
   // but not on that tab's behalf: outside the app's `onChatMessage` call
   // the agent names no current connection, as before.
+  it.each(["root", "sub-agent"] as const)(
+    "the app's reply is made for the tab that asked while it is connected, and for no connection once it has closed (%s)",
+    async (where) => {
+      const parent = crypto.randomUUID();
+      const kid = crypto.randomUUID();
+      const path =
+        where === "root" ? parent : `${parent}/sub/slow-stream-agent/${kid}`;
+      const { ws } = await connectChatWS(`/agents/slow-stream-agent/${path}`);
+      const seen: OutgoingMessage[] = [];
+      ws.addEventListener("message", (event) => {
+        seen.push(JSON.parse(event.data as string) as OutgoingMessage);
+      });
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+          id: "slow",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "user-slow",
+                  role: "user",
+                  parts: [{ type: "text", text: "take your time" }]
+                }
+              ],
+              format: "plaintext",
+              chunkCount: 12,
+              chunkDelayMs: 100
+            })
+          }
+        })
+      );
+      // Some of the reply has streamed; the tab then goes away.
+      await expect
+        .poll(
+          () =>
+            seen.filter((m) => isUseChatResponseMessage(m) && m.id === "slow")
+              .length
+        )
+        .toBeGreaterThan(2);
+      ws.close(1000);
+      const root = await getAgentByName(env.SlowStreamAgent, parent);
+      const agent =
+        where === "root"
+          ? root
+          : await getSubAgentByName(root, SlowStreamAgent, kid);
+      await expect
+        .poll(
+          async () =>
+            ((await agent.getPersistedMessages()) as unknown[]).length,
+          { timeout: 10_000 }
+        )
+        .toBe(2);
+      const named = (await agent.connectionInStreamForTest()).slow ?? [];
+      expect(named).toHaveLength(12);
+      // The tab's connection at first, none at the end, and never the tab
+      // again once it was none.
+      expect(named[0]).not.toBe("none");
+      expect(named.at(-1)).toBe("none");
+      const gone = named.indexOf("none");
+      expect(new Set(named.slice(0, gone))).toEqual(new Set([named[0]]));
+      expect(new Set(named.slice(gone))).toEqual(new Set(["none"]));
+    }
+  );
+
   it("a tab's turn names no current connection in its own steps", async () => {
     const { ws, agent, send, ended } = await room();
     send("one");
