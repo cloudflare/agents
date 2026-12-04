@@ -76,7 +76,7 @@ describe("Tasks cancel during the claim", () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
         const stored = storage.sql
           .exec(
-            "SELECT status FROM cf_agents_task_runs WHERE run_id = ?",
+            "SELECT status FROM cf_agents_tasks WHERE run_id = ?",
             receipt.runId
           )
           .one();

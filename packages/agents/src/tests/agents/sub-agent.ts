@@ -128,7 +128,7 @@ export class CounterSubAgent extends Agent {
 
   checkpointRowCount(): number {
     return this.sql<{ n: number }>`
-      SELECT COUNT(*) AS n FROM cf_agents_task_runs WHERE checkpoint IS NOT NULL
+      SELECT COUNT(*) AS n FROM cf_agents_tasks WHERE checkpoint IS NOT NULL
     `[0].n;
   }
 
@@ -849,7 +849,7 @@ export class CounterSubAgent extends Agent {
   ): Promise<string> {
     this.sql`
       CREATE TRIGGER fail_run_fiber_cleanup
-      BEFORE DELETE ON cf_agents_task_runs
+      BEFORE DELETE ON cf_agents_tasks
       WHEN json_extract(OLD.input, '$.name') = 'cleanup-failure'
       BEGIN
         SELECT RAISE(FAIL, 'simulated fiber cleanup failure');
@@ -1057,45 +1057,40 @@ export class CounterSubAgent extends Agent {
   }
 
   /**
-   * The default instance's runs tables (its own, and the two names an
-   * unfinished upgrade could leave), its columns and each seeded run's
-   * status.
+   * Each seeded run's status word where it is kept now (the release's
+   * table before the upgrade, this version's after), and how many rows the
+   * release's table holds; null when it is not there.
    */
   async taskRunsForTest(): Promise<{
-    columns: string[];
     runs: Record<string, string>;
-    tables: string[];
+    releasedRows: number | null;
   }> {
     const sql = this.ctx.storage.sql;
-    const columns = sql
-      .exec<{
-        name: string;
-      }>("SELECT name FROM pragma_table_info('cf_agents_task_runs')")
-      .toArray()
-      .map((column) => column.name);
-    const word = columns.includes("status") ? "status" : "state";
+    const has = (table: string) =>
+      sql
+        .exec(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+          table
+        )
+        .toArray().length > 0;
+    const ours = has("cf_agents_tasks");
+    const read = ours
+      ? "SELECT run_id, status AS word FROM cf_agents_tasks WHERE definition = 'released-definition'"
+      : "SELECT run_id, state AS word FROM cf_agents_task_runs WHERE definition = 'released-definition'";
     return {
-      columns,
       runs: Object.fromEntries(
         sql
-          .exec<{
-            run_id: string;
-            word: string;
-          }>(
-            `SELECT run_id, ${word} AS word FROM cf_agents_task_runs
-             WHERE definition = 'released-definition'`
-          )
+          .exec<{ run_id: string; word: string }>(read)
           .toArray()
           .map((row) => [row.run_id, row.word])
       ),
-      tables: sql
-        .exec<{
-          name: string;
-        }>(
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cf_agents_task_runs', 'cf_agents_task_runs_2', 'cf_agents_task_runs_next') ORDER BY name"
-        )
-        .toArray()
-        .map((row) => row.name)
+      releasedRows: has("cf_agents_task_runs")
+        ? sql
+            .exec<{ n: number }>(
+              "SELECT COUNT(*) AS n FROM cf_agents_task_runs"
+            )
+            .one().n
+        : null
     };
   }
 
@@ -3382,9 +3377,8 @@ export class TestSubAgentParent extends Agent {
   }
 
   async subAgentTaskRuns(name: string): Promise<{
-    columns: string[];
     runs: Record<string, string>;
-    tables: string[];
+    releasedRows: number | null;
   }> {
     const child = await this.subAgent(CounterSubAgent, name);
     return child.taskRunsForTest();
