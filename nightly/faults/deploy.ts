@@ -25,7 +25,7 @@ export default async function setup(project: TestProject) {
       name,
       key,
       build: "faults",
-      socket: "/agents/probe-think/ready"
+      sockets: ["/agents/probe-chat/", "/agents/probe-think/"]
     });
     project.provide("probeUrl", url);
     project.provide("probeKey", key);

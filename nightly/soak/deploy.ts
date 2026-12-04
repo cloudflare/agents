@@ -53,7 +53,7 @@ export default async function setup(project: TestProject) {
       name,
       key,
       build: "soak",
-      socket: "/agents/probe-think/ready"
+      sockets: ["/agents/probe-think/"]
     });
     project.provide("probeUrl", url);
     project.provide("probeKey", key);

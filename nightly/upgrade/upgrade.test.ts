@@ -162,7 +162,7 @@ beforeAll(async () => {
     name: NAME,
     key: KEY,
     build: "release",
-    socket: "/agents/probe-think/ready"
+    sockets: ["/agents/probe-chat/", "/agents/probe-think/"]
   });
   process.env.PROBE_URL = url;
   process.env.PROBE_KEY = KEY;
@@ -237,7 +237,7 @@ beforeAll(async () => {
     name: NAME,
     key: KEY,
     build: "main",
-    socket: "/agents/probe-think/ready"
+    sockets: ["/agents/probe-chat/", "/agents/probe-think/"]
   });
 }, 900_000);
 

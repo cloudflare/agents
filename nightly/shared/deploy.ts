@@ -56,11 +56,12 @@ export async function deploy(opts: {
   key: string;
   build: string;
   /**
-   * A path of the Worker that accepts a WebSocket (an agent's URL). The
-   * deploy then also waits until a socket opens there: a new Worker has
-   * answered `/ready` and still refused the suite's first socket.
+   * URL prefixes of the Worker's agents (`/agents/<class>/`). The deploy
+   * then also waits until new objects under each accept sockets: a new
+   * Worker has answered `/ready` and still failed the suite's first
+   * requests to its objects.
    */
-  socket?: string;
+  sockets?: string[];
 }): Promise<string> {
   const out = await retried(opts.name, () =>
     wrangler(
@@ -87,7 +88,7 @@ export async function deploy(opts: {
   const version = out.match(/Current Version ID:\s*([0-9a-f-]{36})/)?.[1];
   try {
     await waitLive(url, opts.key, opts.build);
-    if (opts.socket) await waitSocket(url, opts.socket, opts.key);
+    if (opts.sockets) await waitSockets(url, opts.sockets, opts.key);
   } catch (error) {
     throw new Error(
       `${String(error)} (this deploy made version ${version ?? "unknown"})`,
@@ -162,17 +163,18 @@ async function waitLive(url: string, key: string, build: string) {
 }
 
 /**
- * Wait until a WebSocket opens at `socket` five times in a row, as the suite's
- * first tab will open one. A failed open says what a plain request to the
- * same URL answers, so a Worker that never accepts one names its reason.
+ * Wait until new Durable Objects accept sockets, as the suite's first tests
+ * will ask them to: in each round, four sockets at once to four objects
+ * that did not exist, under every prefix in `sockets`; three clean rounds
+ * in a row. A Worker's first requests to new objects have failed with the
+ * platform's "internal error" and with refused sockets after `/ready` had
+ * answered. A failed open says what a plain request to that URL answers.
  */
-async function waitSocket(url: string, socket: string, key: string) {
-  const target = `${url.replace(/^http/, "ws")}${socket}${socket.includes("?") ? "&" : "?"}key=${encodeURIComponent(key)}`;
-  const SOCKETS = 5;
-  let inARow = 0;
-  let last = "";
-  for (let i = 0; i < 120 && inARow < SOCKETS; i++) {
-    const opened = await new Promise<boolean>((resolve) => {
+async function waitSockets(url: string, sockets: string[], key: string) {
+  const ROUNDS = 3;
+  const AT_ONCE = 4;
+  const open = (target: string) =>
+    new Promise<boolean>((resolve) => {
       const ws = new WebSocket(target);
       // An open that neither succeeds nor fails counts as a failed one.
       const giveUp = setTimeout(() => {
@@ -189,23 +191,35 @@ async function waitSocket(url: string, socket: string, key: string) {
         resolve(false);
       });
     });
-    if (opened) {
+  let inARow = 0;
+  let last = "";
+  for (let round = 0; round < 60 && inARow < ROUNDS; round++) {
+    const targets = sockets.flatMap((prefix) =>
+      Array.from(
+        { length: AT_ONCE },
+        (_, n) =>
+          `${url.replace(/^http/, "ws")}${prefix}ready-${round}-${n}?key=${encodeURIComponent(key)}`
+      )
+    );
+    const opened = await Promise.all(targets.map(open));
+    const failed = targets.filter((_, n) => !opened[n]);
+    if (failed.length === 0) {
       inARow++;
       continue;
     }
     inARow = 0;
     try {
-      const res = await fetch(target.replace(/^ws/, "http"));
+      const res = await fetch(failed[0].replace(/^ws/, "http"));
       last = `a plain request answers ${res.status}: ${(await res.text()).replace(/\s+/g, " ").slice(0, 200)}`;
     } catch (error) {
       last = `a plain request fails too: ${error instanceof Error ? error.message : String(error)}`;
     }
     process.stdout.write(
-      `${url}: a socket at ${socket} did not open; ${last}\n`
+      `${url}: ${failed.length} of ${targets.length} sockets to new objects did not open (${new URL(failed[0]).pathname}); ${last}\n`
     );
-    await new Promise((r) => setTimeout(r, 1000));
+    await new Promise((r) => setTimeout(r, 2000));
   }
-  if (inARow < SOCKETS) {
-    throw new Error(`${url} did not accept a socket at ${socket}; ${last}`);
+  if (inARow < ROUNDS) {
+    throw new Error(`${url} did not accept sockets to new objects; ${last}`);
   }
 }
