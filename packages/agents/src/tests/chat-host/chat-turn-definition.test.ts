@@ -3042,6 +3042,11 @@ describe("chatTurnDefinition", () => {
         // A recovered attempt reads the stored chat.
         expect(seen).toHaveLength(1);
         expect(seen[0].includes("held u1")).toBe(fromHeld);
+        // Either way it is the whole chat: both messages, in order.
+        const texts = (
+          JSON.parse(seen[0]) as { parts: { text: string }[] }[]
+        ).map((message) => message.parts[0].text);
+        expect(texts).toEqual(fromHeld ? ["held u1", "held u2"] : ["u1", "u2"]);
       });
     }
   );
