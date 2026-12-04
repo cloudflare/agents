@@ -220,7 +220,9 @@ const METRICS: Record<string, (r: Result) => number | undefined> = {
   sync: (r) => r.counts?.sync,
   "rows left": (r) =>
     r.tables ? userTables(r).reduce((a, t) => a + t.rows, 0) : undefined,
-  jobs: (r) => r.jobs?.length
+  jobs: (r) => r.jobs?.length,
+  // The size of the object's database, with what the scenario left in it.
+  bytes: (r) => r.databaseSize
 };
 
 function table(

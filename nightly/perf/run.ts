@@ -359,6 +359,79 @@ export async function runScenarios(
       return { ...(await run("direct", room, "noop", undefined, false)), ws };
     });
   }
+  // The Pi app (the Pi harness on its durable store, a scripted model):
+  // the same actions as Think's rows above, from the same meter, so the two
+  // can be read side by side. Only in this build's bundle. Pi stores a turn
+  // only by running it, so a long conversation is `n` real short turns.
+  if (direct) {
+    const pi = (
+      room: string,
+      sc: string,
+      arg?: string | number,
+      reset = true
+    ) => run("pi", room, sc, arg, reset);
+    const seedPi = async (room: string, turns: number) => {
+      // In calls of at most 100 turns: one call has two minutes.
+      for (let left = turns; left > 0; left -= 100) {
+        const seeded = await pi(room, "seed", Math.min(100, left));
+        if (seeded.ok === false || seeded.error) return seeded;
+      }
+      return undefined;
+    };
+    add("startup-empty", "pi", async (room) => since("pi", room));
+    add("turn-short", "pi", async (room) => {
+      await pi(room, "noop");
+      return pi(room, "short");
+    });
+    add("turn-short-warm", "pi", async (room) => {
+      await pi(room, "short");
+      return pi(room, "short");
+    });
+    // On a started object with nothing stored, as Think's rows of the same
+    // name are.
+    add("turn-server-tool", "pi", async (room) => {
+      await pi(room, "noop");
+      return pi(room, "tool");
+    });
+    add("turn-long-2000", "pi", async (room) => {
+      await pi(room, "noop");
+      return pi(room, "long", 2000);
+    });
+    for (const turns of [10, 50, 500]) {
+      add(`turn-after-${turns}`, "pi", async (room) => {
+        const failed = await seedPi(room, turns);
+        if (failed) return failed;
+        return pi(room, "short");
+      });
+    }
+    add("startup-500", "pi", async (room) => {
+      const failed = await seedPi(room, 500);
+      if (failed) return failed;
+      await abort("pi", room);
+      return since("pi", room);
+    });
+    add("start-and-first-turn-after-500", "pi", async (room) => {
+      const failed = await seedPi(room, 500);
+      if (failed) return failed;
+      await abort("pi", room);
+      // New instance: its counts run from construction through the turn.
+      return pi(room, "short", undefined, false);
+    });
+    add("recovery-abort", "pi", async (room) => {
+      await pi(room, "noop");
+      // A long reply, cut by a reset while it streams. Its own call fails
+      // with the reset.
+      const turn = pi(room, "long", 20000).then(
+        () => undefined,
+        () => undefined
+      );
+      await streaming("pi", room);
+      await abort("pi", room);
+      await turn;
+      // New instance: counts from construction through the recovery.
+      return pi(room, "awaitIdle", undefined, false);
+    });
+  }
   // ── The length axis ──────────────────────────────────────────────────────
   // What an everyday action costs once the chat is long: a turn, a connect,
   // a resume, a stop and a regenerate, after N exchanges, for each host
