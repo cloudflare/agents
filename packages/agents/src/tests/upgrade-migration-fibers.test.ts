@@ -122,6 +122,8 @@ describe("Agent upgraded over a release's fibers", () => {
 
     // The release's two tables are gone.
     expect(fiberTables.filter((table) => table in shape.tables)).toEqual([]);
+    // A root drops the index it kept of its sub-agents' fibers too.
+    expect("cf_agents_facet_runs" in shape.tables).toBe(false);
     expect(fibers).toEqual(migrated);
     // The two bodies that were running are each recovered once, with what
     // they had stashed: the plain `runFiber` one and the managed one.

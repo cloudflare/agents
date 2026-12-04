@@ -1014,6 +1014,10 @@ export async function carryReleasedFacetWakes(
   // release's fibers were always carried, it never was (0 of 10).
   if (storedAsFacet(storage.kv)) {
     migrateReleasedFibers(storage, false);
+    // A sub-agent returns HERE, before the index below is dropped (the
+    // release made that table in every agent): every head on which a
+    // sub-agent went on to that DROP in the start that moved its fiber
+    // rows was reset on a deployment. It keeps the table, empty.
     return;
   }
   if (!legacyTables(storage.sql).has(LEGACY_FACET_INDEX)) return;

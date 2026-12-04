@@ -75,6 +75,16 @@ describe("a sub-agent upgraded over a release's storage", () => {
       "born-here"
     );
 
+    // A sub-agent keeps the release's fiber tables and the index of its
+    // sub-agents' fibers, emptied: it never drops them (only a root does).
+    for (const table of [
+      "cf_agents_facet_runs",
+      "cf_agents_fibers",
+      "cf_agents_runs"
+    ]) {
+      expect(migrated.tables[table]?.rows, table).toBe(0);
+    }
+
     // The work list. A migration unit deletes the lines it makes true. The
     // tables in `mayStayEmpty` are not on it while they hold no row.
     expect(shapeDifferences(migrated, bornHere, { mayStayEmpty })).toEqual([
