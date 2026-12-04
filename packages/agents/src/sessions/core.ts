@@ -1196,9 +1196,11 @@ export class SessionsCore {
       content: string;
       content_chunks: number;
     }>(
+      // Key lookups, one bound id each: a list read through `json_each`
+      // costs rows of its own.
       `SELECT id, content, content_chunks FROM ${this.#t.messages}
-       WHERE session_id = ? AND id IN (SELECT value FROM json_each(?))`,
-      [sessionId, JSON.stringify([...ids])]
+       WHERE session_id = ? AND id IN (${ids.map(() => "?").join(", ")})`,
+      [sessionId, ...ids]
     );
     const continued = this.#continuations(
       sessionId,
