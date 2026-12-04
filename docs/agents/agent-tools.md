@@ -562,7 +562,8 @@ is open. For the runs that are over, one connect is sent at most 5,000 stored
 chunks in all, newest run first. A run whose chunks do not fit in what is left
 is shown with its status, summary and output but without its streamed text and
 milestones; [drill in](#drill-in-and-gate-access) to the child to see its whole
-conversation. A run that is still running is always sent in full.
+conversation. After three runs that did not fit, older runs are shown the
+same way. A run that is still running is always sent in full.
 
 ## Drill in and gate access
 
