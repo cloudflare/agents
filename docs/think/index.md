@@ -998,7 +998,7 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 #### What the upgrade costs
 
-An agent that upgraded reads 36 more rows at each start than an agent created on this release, because the previous release's tables are kept. Its first start after the upgrade carries the old rows over once.
+An agent's first start after the upgrade carries the previous release's rows over once.
 
 #### Rolling back
 
