@@ -2184,6 +2184,25 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
     }
     if (targets.length === 0) return false;
+    // The running turn's span ends here, cancelled, before anything of the
+    // stop is awaited: a wrapped `streamText` call ends its span the
+    // moment it is aborted, and a span ended later than the request that
+    // owns it reaches an exporter with its name alone.
+    const running = this.#live.get(session);
+    if (
+      running?.trace &&
+      targets.some(
+        (record) => this.#operationOf(record.runId)[1] === running.operationId
+      )
+    ) {
+      const trace = running.trace;
+      trace.run(() =>
+        trace.fail(
+          new DOMException("The operation was aborted.", "AbortError"),
+          tracedTotals(running)
+        )
+      );
+    }
     // Held while the cancelled runs finish, so the next operation starts
     // after the partial answer of the one before it is in the transcript.
     const lane = laneOf(session);
