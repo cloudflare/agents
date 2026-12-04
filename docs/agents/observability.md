@@ -375,8 +375,8 @@ own work under spans that are not GenAI operations. Each carries
   `chat_interaction`, with `chat_turn` under it and the turn's other spans
   under `chat_turn`. On Think, `prepare_agent` and `chat_turn` are both
   directly under `chat_interaction`, and so is `persist_incoming_messages`
-  when the request brings messages: `prepare_agent` is beside `chat_turn`,
-  not under it.
+  when the turn stores messages the request brought: `prepare_agent` is beside
+  `chat_turn`, not under it.
 - **A turn cut at a root.** In an agent that is not a sub-agent, a later
   message from a client (such as a stop, or a request from a second tab) cuts the
   running turn's spans: they reach an exporter with their names only, and the
