@@ -1914,6 +1914,37 @@ export class UnemptiableSubAgent extends CounterSubAgent {
 }
 
 export class TestSubAgentParent extends Agent {
+  /** How often a sub-agent asked this root for its sockets (#3549). */
+  #socketReads = 0;
+
+  override async _cf_subAgentConnectionMetas(
+    ownerPath: Parameters<Agent["_cf_subAgentConnectionMetas"]>[0]
+  ): ReturnType<Agent["_cf_subAgentConnectionMetas"]> {
+    this.#socketReads += 1;
+    return super._cf_subAgentConnectionMetas(ownerPath);
+  }
+
+  /**
+   * Wake `count` direct children in this one invocation and say how often
+   * any of them called back into this root for its sockets.
+   */
+  async wakeChildrenCountingSocketReadsForTest(count: number): Promise<number> {
+    const before = this.#socketReads;
+    for (let i = 0; i < count; i++) {
+      const child = await this.subAgent(CounterSubAgent, `woken-${i}`);
+      await child.identityWritesForTest();
+    }
+    return this.#socketReads - before;
+  }
+
+  /** As above for one child of a child: its parent is not the root. */
+  async wakeGrandchildCountingSocketReadsForTest(): Promise<number> {
+    const before = this.#socketReads;
+    const outer = await this.subAgent(OuterSubAgent, "outer-3549");
+    await outer.setInnerValue("inner-3549", "k", "v");
+    return this.#socketReads - before;
+  }
+
   /**
    * Hold the `nth` facet init call from now on for `ms`, as a slow facet
    * start does to one forwarded frame (F11).

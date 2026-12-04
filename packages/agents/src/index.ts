@@ -3106,14 +3106,16 @@ export class Agent<
     parentPath: ReadonlyArray<{ className: string; name: string }> = [],
     identityName = name,
     rootChannel?: RootFacetRpcSurface,
-    rootJurisdiction?: string
+    rootJurisdiction?: string,
+    connectionMetas?: SubAgentConnectionMeta[]
   ): Promise<void> {
     return this._dynamicAgents.init(
       name,
       parentPath,
       identityName,
       rootChannel,
-      rootJurisdiction
+      rootJurisdiction,
+      connectionMetas
     );
   }
 

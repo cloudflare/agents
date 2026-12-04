@@ -360,6 +360,27 @@ export class DynamicAgentsInternal extends LifecycleCapability {
    * What this agent hands a child facet as its channel to the root: a root
    * its own, a facet the one it was handed.
    */
+  /** The direct children this root has handed their sockets in this isolate. */
+  readonly #metasGiven = new Set<string>();
+
+  /**
+   * At a root: the sockets addressed to a direct child, read here, where
+   * they are held, and handed to the child with its init, so that a child's
+   * start makes no call back into the root (each such call is a new
+   * request on the root, one hop deeper: a root that wakes many children
+   * in one invocation ran out of subrequest depth). Once per child in this
+   * isolate: a child that is already up has them. A child of a sub-agent
+   * gets none and reads the root itself.
+   */
+  async #metasForChild(
+    className: string,
+    name: string
+  ): Promise<DynamicAgentConnectionMeta[] | undefined> {
+    if (this.#host._isFacet) return undefined;
+    if (this.#metasGiven.has(`${className}\0${name}`)) return undefined;
+    return this.connectionMetas([...this.#host.selfPath, { className, name }]);
+  }
+
   #channelForChildren(): RootFacetRpcSurface | undefined {
     if (this.#host._isFacet) {
       // Handing it on is a use of it: a facet that goes on starting
@@ -788,7 +809,8 @@ export class DynamicAgentsInternal extends LifecycleCapability {
               parentPath: ReadonlyArray<{ className: string; name: string }>,
               identityName: string,
               rootChannel?: RootFacetRpcSurface,
-              rootJurisdiction?: string
+              rootJurisdiction?: string,
+              connectionMetas?: DynamicAgentConnectionMeta[]
             ): Promise<void>;
           }
         )._cf_initAsFacet(
@@ -796,8 +818,10 @@ export class DynamicAgentsInternal extends LifecycleCapability {
           childParentPath,
           identity.name,
           this.#channelForChildren(),
-          this.#jurisdictionForChildren()
+          this.#jurisdictionForChildren(),
+          await this.#metasForChild(className, name)
         );
+        this.#metasGiven.add(`${className}\0${name}`);
       });
     } catch (error) {
       if (!identity.existing) {
@@ -851,7 +875,8 @@ export class DynamicAgentsInternal extends LifecycleCapability {
               parentPath: ReadonlyArray<{ className: string; name: string }>,
               identityName: string,
               rootChannel?: RootFacetRpcSurface,
-              rootJurisdiction?: string
+              rootJurisdiction?: string,
+              connectionMetas?: DynamicAgentConnectionMeta[]
             ): Promise<void>;
           }
         )._cf_initAsFacet(
@@ -859,8 +884,10 @@ export class DynamicAgentsInternal extends LifecycleCapability {
           childParentPath,
           identityName,
           this.#channelForChildren(),
-          this.#jurisdictionForChildren()
+          this.#jurisdictionForChildren(),
+          await this.#metasForChild(className, name)
         );
+        this.#metasGiven.add(`${className}\0${name}`);
       });
     } catch (error) {
       // A concurrent delete aborts the facet mid-init; treat that as a drop.
@@ -2257,6 +2284,8 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       this.#host._parentPath = storedParentPath;
     }
 
+    // Its root handed them over with the init that started it.
+    if (this.#virtualConnectionsHydrated) return;
     try {
       await this.hydrateConnectionsFromRoot();
     } catch (error) {
@@ -2446,8 +2475,20 @@ export class DynamicAgentsInternal extends LifecycleCapability {
     parentPath: ReadonlyArray<{ className: string; name: string }> = [],
     identityName = name,
     rootChannel?: RootFacetRpcSurface,
-    rootJurisdiction?: string
+    rootJurisdiction?: string,
+    connectionMetas?: DynamicAgentConnectionMeta[]
   ): Promise<void> {
+    if (connectionMetas) {
+      // From the root, which holds the sockets: known before the start
+      // below, which then does not ask the root for them.
+      for (const meta of connectionMetas) {
+        // One forwarded since the root read them is fresher.
+        if (!this.#virtualConnections.has(meta.id)) {
+          this.#virtualConnections.set(meta.id, { meta });
+        }
+      }
+      this.#virtualConnectionsHydrated = true;
+    }
     if (rootJurisdiction && rootJurisdiction !== this.#rootJurisdiction) {
       this.#rootJurisdiction = rootJurisdiction;
       await this.#host.ctx.storage.put(ROOT_JURISDICTION_KEY, rootJurisdiction);

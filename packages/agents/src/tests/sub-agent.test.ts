@@ -2273,6 +2273,21 @@ describe("SubAgent", () => {
       expect(result.persistedMsg).toBe("ping");
     });
 
+    // #3549: each call back into the root is a new request on it, one hop
+    // deeper: a root that woke many children in one invocation ran out of
+    // subrequest depth.
+    it("starts a direct child without a call back into the root for its sockets, however many it wakes in one invocation", async () => {
+      const agent = await getAgentByName(env.TestSubAgentParent, uniqueName());
+      expect(await agent.wakeChildrenCountingSocketReadsForTest(24)).toBe(0);
+    });
+
+    it("still lets a child of a child read its sockets from the root", async () => {
+      const agent = await getAgentByName(env.TestSubAgentParent, uniqueName());
+      expect(
+        await agent.wakeGrandchildCountingSocketReadsForTest()
+      ).toBeGreaterThan(0);
+    });
+
     it("should broadcast state updates to WebSocket clients connected directly to a sub-agent", async () => {
       const parentName = uniqueName();
       const childName = uniqueName();
