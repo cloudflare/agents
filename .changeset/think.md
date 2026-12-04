@@ -35,3 +35,4 @@ Think.
 - A messenger reply posted after a restart (the rest of the answer, or the apology for an interrupted one) whose post the platform fails is still not sent again, but the thread now gets the messenger's error text once instead of nothing.
 - An agent reset (not a deploy) in the middle of a `ThinkWorkflow` `step.prompt()` turn no longer leaves the workflow waiting: the turn finishes after the reset and the workflow is told. A workflow 0.24.0 already left waiting this way is not repaired by the upgrade.
 - A durable pause that has waited for its approval longer than `actionPendingApprovalTtlMs` (30 days by default) is dropped when the agent starts; 0.24 kept such a pause across a restart.
+- A generator tool that throws after yielding progress is stored with its error only; 0.24 also kept the last progress value on the stored part.
