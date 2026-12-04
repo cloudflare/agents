@@ -293,6 +293,22 @@ metadata fields for applications with a different identity model. Payload
 storage is off by default. Set `storeMessages` and/or `storeTools` on the Think
 agent to opt in; these are wrapper settings, not span attributes.
 
+The Agents pages in the Cloudflare dashboard and the agent-traces API show a
+Worker's agent traces only when its Wrangler configuration also sets
+`observability.agents.enabled` to `true`, beside `traces`:
+
+```jsonc
+{
+  "observability": {
+    "traces": { "enabled": true },
+    "agents": { "enabled": true }
+  }
+}
+```
+
+Wrangler may warn about the key (`Unexpected fields found in observability
+field: "agents"`) and still deploys it.
+
 ### AI SDK v6 and v7
 
 Wrap the SDK namespace and call the wrapped functions:
