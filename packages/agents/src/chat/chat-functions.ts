@@ -696,7 +696,31 @@ export async function clearChat(deps: ChatDeps, lane: ChatLane): Promise<void> {
   if (parked.size > 0) {
     releaseParked(parked, { type: CHAT_MESSAGE_TYPES.STREAM_RESUME_NONE });
   }
+  // A turn a reset cut that has not been woken has no attempt to say how
+  // its recovery ended, and none will run after the clear: read before the
+  // clear, which drops the run's record.
+  const cut = deps.tasks
+    .peekList({
+      definition: lane.definition,
+      lane: lane.lane,
+      status: ["running"],
+      results: false
+    })
+    .map((run) => run.runId)
+    .filter(
+      (id) => interruptedTurn(deps, id) !== undefined && recoveryOpen(deps, id)
+    );
   await deps.tasks.clear(lane.lane, "chat cleared");
+  for (const id of cut) {
+    const ends = recoveryEndsIn(deps.streams);
+    if (ends.has(id)) continue;
+    ends.add(id);
+    deps.emit?.("chat:recovery:skipped", {
+      incidentId: id,
+      requestId: id,
+      reason: "cleared"
+    });
+  }
   for (const run of unstarted) {
     endUnstarted(deps, run.id, "skipped", run.metadata);
   }
