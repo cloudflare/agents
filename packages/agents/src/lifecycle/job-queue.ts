@@ -272,9 +272,9 @@ export class JobQueue {
         recovery_loop INTEGER NOT NULL DEFAULT 0,
         running INTEGER NOT NULL DEFAULT 0,
         execution_started_at INTEGER,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch()),
         attempts INTEGER NOT NULL DEFAULT 0,
-        held_since INTEGER,
-        created_at INTEGER NOT NULL DEFAULT (unixepoch())
+        held_since INTEGER
       ) WITHOUT ROWID`);
     // Tables created before attempts were counted get the columns; their
     // pending jobs start at zero. Recorded once, so a start with the

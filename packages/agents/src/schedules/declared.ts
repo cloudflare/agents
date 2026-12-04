@@ -9,6 +9,7 @@
  */
 
 import { hasTable } from "../lifecycle/schema";
+import { removeReleaseTable } from "../release-migration";
 import { armFacetWake } from "../lifecycle/facet-wake";
 import type { LifecycleServices } from "../lifecycle/capability";
 import type {
@@ -451,7 +452,7 @@ export class DeclaredScheduleSet {
   /**
    * Carry Think's former declared-task storage over: keep each task's next
    * occurrence until Think's first `declare()`, delete the old schedule jobs
-   * (the root also holds the ones its facets armed), drop the table.
+   * (the root also holds the ones its facets armed), remove the table.
    */
   async migrateLegacy(): Promise<void> {
     const lifecycle = this.#lifecycle;
@@ -504,8 +505,9 @@ export class DeclaredScheduleSet {
       await storage.put(LEGACY_NEXT_RUN_KEY, { ...next });
     }
     if (hasLegacyTable) {
-      // Emptied, never dropped: the release still reads it after a rollback.
-      storage.sql.exec(`DELETE FROM ${LEGACY_DECLARED_TABLE}`);
+      // Its rows are this version's state now: the table goes (a
+      // sub-agent keeps it, emptied).
+      removeReleaseTable(storage, LEGACY_DECLARED_TABLE);
     }
   }
 

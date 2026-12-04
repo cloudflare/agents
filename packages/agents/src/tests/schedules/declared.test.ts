@@ -568,13 +568,8 @@ describe("Scheduler declared schedules", () => {
             "SELECT name FROM sqlite_master WHERE name = 'cf_think_scheduled_tasks'"
           )
           .toArray();
-        // The table stays, emptied: the release reads it after a rollback.
-        expect(tables).toHaveLength(1);
-        expect(
-          state.storage.sql
-            .exec("SELECT task_id FROM cf_think_scheduled_tasks")
-            .toArray()
-        ).toEqual([]);
+        // Its rows are this version's state now: at a root the table goes.
+        expect(tables).toEqual([]);
         const legacy = state.storage.sql
           .exec(
             "SELECT id FROM cf_agents_jobs WHERE fn = '_runDeclaredScheduledTask'"

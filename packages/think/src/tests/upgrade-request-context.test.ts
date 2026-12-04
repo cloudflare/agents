@@ -76,12 +76,13 @@ describe("Think upgraded over the request context a release kept", () => {
       ws.accept();
       ws.send(JSON.stringify({ type: "cf_agent_chat_clear" }));
       await vi.waitFor(async () =>
-        expect(await releaseReads("lastBody")).toBeUndefined()
+        expect((await (await agent()).getMessages()).length).toBe(0)
       );
       ws.close();
     };
     return {
       agent,
+      stub,
       releaseWrites,
       releaseReads,
       restart,
@@ -91,79 +92,58 @@ describe("Think upgraded over the request context a release kept", () => {
     };
   }
 
-  it("runs a server turn with the tab's client tools and body, and leaves the release's keys for a rollback", async () => {
+  it("runs a server turn with the tab's client tools and body, and the release's two keys are gone", async () => {
     const { releaseReads, serverTurn, seed } = chat();
     await seed({ theme: "dark" });
     const turn = await serverTurn();
     expect(turn.body).toEqual({ theme: "dark" });
     expect(turn.tools).toContain("pick");
-    // What 0.24.0 reads after a rollback: what it left (a continuation
-    // pending there still runs with its client tools).
-    expect(
-      JSON.parse((await releaseReads("lastClientTools")) ?? "null")
-    ).toEqual([{ name: "pick", description: "Pick one" }]);
-    expect(JSON.parse((await releaseReads("lastBody")) ?? "null")).toEqual({
-      theme: "dark"
-    });
+    // Moved, not copied: nothing of the release is left to read again.
+    expect(await releaseReads("lastClientTools")).toBeUndefined();
+    expect(await releaseReads("lastBody")).toBeUndefined();
   });
 
-  it("leaves the release's keys over a clear and a second start", async () => {
-    const { agent, releaseReads, restart, serverTurn, seed } = chat();
+  it("moves them once: a later start runs with the same context and finds no key", async () => {
+    const { releaseReads, restart, serverTurn, seed } = chat();
     await seed({ theme: "dark" });
     await serverTurn();
-    await (await agent()).clearMessages();
-    await restart();
-    await serverTurn();
-    // think 0.24 kept them over a clear: a rollback finds them.
-    expect(JSON.parse((await releaseReads("lastBody")) ?? "null")).toEqual({
-      theme: "dark"
-    });
-    expect(
-      JSON.parse((await releaseReads("lastClientTools")) ?? "null")
-    ).toEqual([{ name: "pick", description: "Pick one" }]);
-  });
-
-  it("carries what that release wrote after a rollback, over the value carried before", async () => {
-    const { releaseWrites, restart, serverTurn, seed } = chat();
-    await seed({ theme: "dark" });
-    expect((await serverTurn()).body).toEqual({ theme: "dark" });
-    // Rolled back: the release takes a request with another body.
-    await releaseWrites("lastBody", JSON.stringify({ theme: "light" }));
     await restart();
     const turn = await serverTurn();
-    expect(turn.body).toEqual({ theme: "light" });
+    expect(turn.body).toEqual({ theme: "dark" });
     expect(turn.tools).toContain("pick");
-    // And not again at the start after that.
-    await restart();
-    expect((await serverTurn()).body).toEqual({ theme: "light" });
+    expect(await releaseReads("lastClientTools")).toBeUndefined();
+    expect(await releaseReads("lastBody")).toBeUndefined();
   });
 
-  it("removes the release's keys when a tab clears the chat, as 0.24's clear from a tab did: a rollback does not bring them back", async () => {
+  it("a tab's clear drops the moved context with the chat: a later start brings nothing back", async () => {
     const { releaseReads, restart, serverTurn, seed, clearFromTab } = chat();
     await seed({ theme: "dark" });
     await serverTurn();
     await clearFromTab();
-    // What 0.24.0 reads after a rollback: nothing.
     expect(await releaseReads("lastClientTools")).toBeUndefined();
     expect(await releaseReads("lastBody")).toBeUndefined();
-    // And a later start here has nothing to carry.
     await restart();
     const turn = await serverTurn();
     expect(turn.body).toBeNull();
     expect(turn.tools).not.toContain("pick");
   });
 
-  it("carries the same values again when the release writes them after a tab cleared the chat", async () => {
-    const { serverTurn, seed, clearFromTab } = chat();
-    await seed({ theme: "dark" });
-    await serverTurn();
-    await clearFromTab();
-    // A rollback: 0.24.0 takes a request with the body and tools it had
-    // before. Then this version starts again.
-    await seed({ theme: "dark" });
+  it("touches nothing on an object the release never ran on: the same two keys there are not read as a request context", async () => {
+    const { agent, stub, releaseReads, restart, serverTurn } = chat();
+    await (await agent()).setTextOnlyMode(true);
+    // The same rows, with no mark of the release on the object.
+    await runInDurableObject(stub(), (_instance, state) => {
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO think_config (key, value) VALUES ('lastBody', ?)",
+        JSON.stringify({ theme: "dark" })
+      );
+    });
+    await restart();
     const turn = await serverTurn();
-    expect(turn.body).toEqual({ theme: "dark" });
-    expect(turn.tools).toContain("pick");
+    expect(turn.body).toBeNull();
+    expect(JSON.parse((await releaseReads("lastBody")) ?? "null")).toEqual({
+      theme: "dark"
+    });
   });
 
   it("carries them at the first start on an object only that release ran on", async () => {
