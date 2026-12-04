@@ -51,10 +51,19 @@ for (const argument of process.argv.slice(2)) {
       const id = key(file.name, test.title);
       if (test.status === "failed") {
         failedInReport++;
-        if (known.has(id)) failedAsExpected.add(id);
-        else {
+        const message = test.failureMessages.join("\n");
+        const entry = known.get(id);
+        // An entry may say how the test fails (`fails`): a listed test that
+        // fails another way (a timeout, a new fault) is not the known one.
+        if (entry && (!entry.fails || message.includes(entry.fails))) {
+          failedAsExpected.add(id);
+        } else if (entry) {
           problems.push(
-            `FAILED, not on the list: ${id}\n    ${(test.failureMessages[0] ?? "").split("\n")[0]}`
+            `FAILED, but not the way the list says ("${entry.fails}"): ${id}\n    ${message.split("\n")[0]}`
+          );
+        } else {
+          problems.push(
+            `FAILED, not on the list: ${id}\n    ${message.split("\n")[0]}`
           );
         }
       } else if (test.status === "passed" && known.has(id)) {

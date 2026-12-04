@@ -4,7 +4,8 @@ import { getAgentByName } from "../index";
 import {
   settledShape,
   shapeDifferences,
-  type StorageShape
+  type StorageShape,
+  RELEASE_FIBER_TABLES
 } from "./helpers/release-storage";
 import releasedSubAgentStorage from "./helpers/release-dumps/plain-subagent.json";
 
@@ -29,10 +30,10 @@ describe("a sub-agent upgraded over a release's storage", () => {
    * they are empty. Only a root drops them.
    */
   const mayStayEmpty = [
+    // The M2 exception, as at a root.
+    ...RELEASE_FIBER_TABLES,
+    // These three a root drops; a sub-agent empties them and they stay.
     "cf_agent_tool_runs",
-    "cf_agents_facet_runs",
-    "cf_agents_fibers",
-    "cf_agents_runs",
     "cf_agents_task_runs",
     "cf_agents_task_steps"
   ];
@@ -74,6 +75,17 @@ describe("a sub-agent upgraded over a release's storage", () => {
       `shape-parent-born-${crypto.randomUUID()}`,
       "born-here"
     );
+
+    // A sub-agent keeps the release's fiber tables and the index of its
+    // sub-agents' fibers, emptied: nothing drops them (a root keeps them
+    // empty too).
+    for (const table of [
+      "cf_agents_facet_runs",
+      "cf_agents_fibers",
+      "cf_agents_runs"
+    ]) {
+      expect(migrated.tables[table]?.rows, table).toBe(0);
+    }
 
     // The work list. A migration unit deletes the lines it makes true. The
     // tables in `mayStayEmpty` are not on it while they hold no row.
