@@ -2540,6 +2540,35 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return this.harness.session(session).abort(operationId);
   }
 
+  /**
+   * Stop an operation, and say for each statement that reads or writes
+   * the session's messages from then until the stop has answered whether
+   * the turn's span had already ended as cancelled. A stopped attempt
+   * stores the reply it kept and reads it back: its cleanup after the
+   * stop.
+   */
+  async spanCancelledAtCleanup(operationId: string): Promise<boolean[]> {
+    const sql = this.ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    const seen: boolean[] = [];
+    const cancelled = () =>
+      this.#tracer.spans.some(
+        (span) =>
+          span.attributes["gen_ai.operation.name"] === "invoke_agent" &&
+          span.attributes["cloudflare.agents.canceled"] === true
+      );
+    sql.exec = ((query: string, ...bindings: unknown[]) => {
+      if (query.includes("cf_agents_session_messages")) seen.push(cancelled());
+      return exec(query, ...bindings);
+    }) as typeof sql.exec;
+    try {
+      await this.harness.session().abort(operationId);
+    } finally {
+      sql.exec = exec;
+    }
+    return seen;
+  }
+
   reset(session?: string): Promise<void> {
     return this.harness.session(session).reset();
   }

@@ -3972,6 +3972,18 @@ describe("ThinkHarness: tracing", () => {
     expect(turn.attributes["error.type"]).toBeUndefined();
   });
 
+  it("ends the turn's span at the stop itself, not when the attempt has cleaned up", async () => {
+    const stub = fresh();
+    const receipt = await stub.submit("slow");
+    await stub.streamed();
+    // After a stop the attempt stores the reply it kept and reads it
+    // back. The span had ended before the first of those statements.
+    const seen = await stub.spanCancelledAtCleanup(receipt.operationId);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen).not.toContain(false);
+    await stub.wait(receipt.operationId);
+  });
+
   it("stores the payloads on the spans when asked to", async () => {
     const stub = fresh();
     await stub.storeTracePayloads();
