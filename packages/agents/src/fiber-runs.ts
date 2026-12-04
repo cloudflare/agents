@@ -810,6 +810,7 @@ async function waitForFiber(
 const LEGACY_SCHEMA_KEY = "cf_agents:fibers_schema_version";
 const LEGACY_FACET_INDEX = "cf_agents_facet_runs";
 const LEGACY_RUNS = "cf_agents_runs";
+const LEGACY_LEDGER = "cf_agents_fibers";
 
 /**
  * @internal Whether a release from before fibers ran on Tasks still holds
@@ -924,15 +925,15 @@ export function migrateReleasedFibers(storage: {
   if (storedAsFacet(kv)) return;
   const tables = legacyTables(sql);
   const hasRuns = tables.has(LEGACY_RUNS);
-  const hasLedger = tables.has("cf_agents_fibers");
+  const hasLedger = tables.has(LEGACY_LEDGER);
   if (!hasRuns && !hasLedger) return;
   const runs = hasRuns
-    ? (sql.exec("SELECT * FROM cf_agents_runs").toArray() as FiberRunRow[])
+    ? (sql.exec(`SELECT * FROM ${LEGACY_RUNS}`).toArray() as FiberRunRow[])
     : [];
   const ledger = new Map<string, FiberLedgerRow>();
   if (hasLedger) {
     for (const row of sql
-      .exec("SELECT * FROM cf_agents_fibers")
+      .exec(`SELECT * FROM ${LEGACY_LEDGER}`)
       .toArray() as FiberLedgerRow[]) {
       ledger.set(row.fiber_id, row);
     }
@@ -988,7 +989,7 @@ export function migrateReleasedFibers(storage: {
   }
 
   if (hasRuns) removeReleaseTable(storage, LEGACY_RUNS);
-  if (hasLedger) removeReleaseTable(storage, "cf_agents_fibers");
+  if (hasLedger) removeReleaseTable(storage, LEGACY_LEDGER);
   kv.delete(LEGACY_SCHEMA_KEY);
 }
 
@@ -1029,17 +1030,17 @@ export async function carryReleasedFibersInSubAgent(
     discard(LEGACY_FACET_INDEX);
   }
   const hasRuns = tables.has(LEGACY_RUNS);
-  const hasLedger = tables.has("cf_agents_fibers");
+  const hasLedger = tables.has(LEGACY_LEDGER);
   if (!hasRuns && !hasLedger) return;
   const runs = hasRuns
     ? (storage.sql
-        .exec("SELECT * FROM cf_agents_runs")
+        .exec(`SELECT * FROM ${LEGACY_RUNS}`)
         .toArray() as FiberRunRow[])
     : [];
   const ledger = new Map<string, FiberLedgerRow>();
   if (hasLedger) {
     for (const row of storage.sql
-      .exec("SELECT * FROM cf_agents_fibers")
+      .exec(`SELECT * FROM ${LEGACY_LEDGER}`)
       .toArray() as FiberLedgerRow[]) {
       ledger.set(row.fiber_id, row);
     }
@@ -1095,7 +1096,7 @@ export async function carryReleasedFibersInSubAgent(
   }
 
   if (hasRuns) discard(LEGACY_RUNS);
-  if (hasLedger) discard("cf_agents_fibers");
+  if (hasLedger) discard(LEGACY_LEDGER);
   storage.kv.delete(LEGACY_SCHEMA_KEY);
 }
 
