@@ -2386,6 +2386,12 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     return [...this._queuedMessageIds()];
   }
 
+  private _lastContentSeen = "";
+  /** The messages the last `onChatMessage` call saw, as JSON. */
+  getLastContentSeenForTest(): string {
+    return this._lastContentSeen;
+  }
+
   /** The transcript each `onChatMessage` call in this isolate saw. */
   getTranscriptsSeenForTest(): string[][] {
     return this._transcriptsSeen;
@@ -2407,6 +2413,7 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     options?: OnChatMessageOptions
   ) {
     this._transcriptsSeen.push(this.messages.map((message) => message.id));
+    this._lastContentSeen = JSON.stringify(this.messages);
     const streamGate = this._takeStreamGate(options?.requestId);
     if (options?.requestId) {
       this._startedRequestIds.push(options.requestId);

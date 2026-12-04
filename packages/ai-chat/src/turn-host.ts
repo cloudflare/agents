@@ -244,6 +244,7 @@ export class TurnHost {
         // What an earlier call threw is not this call's.
         this.#thrownByApp = undefined;
         // Apps read the transcript the call is for from `this.agent.messages`.
+        // Apps read the transcript the call is for from `this.agent.messages`.
         this.agent.messages = [...call.transcript] as UIMessage[];
         // The other tabs learn what the turn stored or removed before it
         // asks the model (its question, a repaired reply): the whole list,

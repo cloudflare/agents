@@ -35,6 +35,8 @@ import {
   toldBefore,
   spanned,
   toldEndsIn,
+  distrustHeld,
+  heldTrustIn,
   type ChatDeps,
   type ChatTurnInput
 } from "./chat-host";
@@ -122,6 +124,15 @@ export type ChatArrival =
   | { readonly debounceMs: number };
 
 /**
+ * How much of a tab's list one read of stored messages covers, when the
+ * host's own list does not vouch for them: this many messages, or fewer
+ * once what the tab sent for them reaches this size (a stored message is
+ * about the size of the one sent back).
+ */
+const COMPARED_BATCH_MESSAGES = 64;
+const COMPARED_BATCH_BYTES = 1_000_000;
+
+/**
  * Start a chat turn: store the messages it brings, then start its run on the
  * lane. Returns the run id, which is the turn's request id.
  */
@@ -196,18 +207,43 @@ export async function submitTurn(
   // one the host holds in memory is stored as it is: only the others are
   // read, so a long chat's request does not read every message again.
   const inMemory = new Map(
-    (deps.heldMessages?.() ?? (await deps.transcript?.(false)) ?? []).map(
-      (message) => [message.id, message]
-    )
+    (
+      (heldTrustIn(deps.streams).trusted ? deps.heldMessages?.() : undefined) ??
+      (await deps.transcript?.(false)) ??
+      []
+    ).map((message) => [message.id, message])
   );
+  // The others are compared with what is stored, read a batch at a time:
+  // a long list costs a statement a batch, never one a message.
+  let batch: number[] = [];
+  let batchBytes = 0;
+  const readBatch = async (): Promise<void> => {
+    if (batch.length === 0) return;
+    const stored = await session.internal_messagesById(
+      batch.map((i) => sent[i].id)
+    );
+    for (const i of batch) held[i] = stored.get(sent[i].id) ?? null;
+    batch = [];
+    batchBytes = 0;
+  };
   for (let i = 0; i < sent.length; i++) {
+    const text = JSON.stringify(sent[i]);
     const own = inMemory.get(sent[i].id);
-    held[i] =
-      own !== undefined && JSON.stringify(own) === JSON.stringify(sent[i])
-        ? own
-        : await session.getMessage(sent[i].id);
-    if (held[i]) lastHeld = i;
+    if (own !== undefined && JSON.stringify(own) === text) {
+      held[i] = own;
+      continue;
+    }
+    batch.push(i);
+    batchBytes += text.length;
+    if (
+      batch.length >= COMPARED_BATCH_MESSAGES ||
+      batchBytes >= COMPARED_BATCH_BYTES
+    ) {
+      await readBatch();
+    }
   }
+  await readBatch();
+  for (let i = 0; i < sent.length; i++) if (held[i]) lastHeld = i;
   const removed = new Set<string>();
   for (let i = 0; i < sent.length; i++) {
     const message = sent[i];
@@ -462,6 +498,9 @@ export async function cancelTurn(
   /** The tab that asked for the stop: it is told the request ended. */
   asker?: Connection
 ): Promise<boolean> {
+  // A stop: the held messages are not taken for the stored chat until a
+  // turn has read it again.
+  distrustHeld(deps.streams);
   // A delivery of this id that waits for the earlier one's run to be over
   // is the one being stopped: it does not run when its wait ends.
   const waitingDelivery = waitingDeliveriesIn(deps.streams).get(requestId);
@@ -608,6 +647,9 @@ export function forgetTab(deps: ChatDeps, connectionId: string): void {
 
 /** Clear the chat: no waiting or running turn goes on, and the transcript is emptied. */
 export async function clearChat(deps: ChatDeps, lane: ChatLane): Promise<void> {
+  // A clear: the held messages are not taken for the stored chat until a
+  // turn has read it again.
+  distrustHeld(deps.streams);
   // The answers held for the chat's turns go with it: the ones stored are
   // not read back, and the ones this isolate holds are not applied.
   const heldHere = heldFor(deps);
@@ -916,6 +958,10 @@ export async function answerTool(
     connection?: Connection;
   } = {}
 ): Promise<boolean> {
+  // An answer or an approval changes a stored reply or a streaming one:
+  // the held messages are not taken for the stored chat until a turn has
+  // read it again.
+  distrustHeld(deps.streams);
   const counts = answeringIn(deps);
   const key = deps.session ?? "";
   if (options.autoContinue && options.connection) {
