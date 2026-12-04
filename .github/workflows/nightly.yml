@@ -173,7 +173,6 @@ jobs:
           fetch-depth: 1
       - uses: ./.github/actions/install
       - run: pnpm run build
-      - run: node scripts/use-ai-sdk-newest.mjs
       # Workers a cancelled run left behind (their suites delete their own).
       - name: Delete stale nightly Workers
         env:
@@ -194,6 +193,7 @@ jobs:
               curl -fsS -X DELETE -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
                 "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name?force=true" > /dev/null || echo "::warning::could not delete $name"
             done
+      - run: node scripts/use-ai-sdk-newest.mjs
       - name: Run
         working-directory: ${{ matrix.dir }}
         env:
