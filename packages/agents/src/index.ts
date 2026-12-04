@@ -931,14 +931,14 @@ export class Agent<
    * one that reshapes Tasks' table first, then those that make runs.
    */
   private _ownReleaseMigrationSteps(): readonly ReleaseMigrationStep[] {
-    return [
-      // First: every step that writes a run comes after it.
-      migrateReleasedTaskRuns,
-      AgentToolParent.releasedRunsMigration(
-        () => this._resolvedOptions.detachedMaxBudgetMs,
-        importTaskRun
-      )
-    ];
+    // PROBE p-noctor (never a PR): the Agent registers NO step: nothing of
+    // the Agent's is written in any constructor's transaction, root or
+    // sub-agent. Tasks' own start carries the release's runs (copy, then
+    // delete); agent-tool rows are not carried in this probe.
+    void migrateReleasedTaskRuns;
+    void AgentToolParent;
+    void importTaskRun;
+    return [];
   }
 
   /**
