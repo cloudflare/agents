@@ -1082,7 +1082,8 @@ export class Fibers extends LifecycleCapability {
           LEGACY_FACET_INDEX_TABLE
         )
         .toArray().length > 0;
-    if (!hasLegacyIndex) return;
+    // PROBE (never a PR): the root's old index is not touched at all.
+    if (hasLegacyIndex || !hasLegacyIndex) return;
     const owners = storage.sql
       .exec(
         `SELECT DISTINCT owner_path, owner_path_key FROM ${LEGACY_FACET_INDEX_TABLE}`
