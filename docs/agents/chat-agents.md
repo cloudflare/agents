@@ -1884,7 +1884,7 @@ Upgrade `agents`, `@cloudflare/ai-chat` and `@cloudflare/think` together. What c
 - **A recovered reply that waits on a client tool or approval** ends its recovery at once (`chat:recovery:skipped`, reason `awaiting_client_interaction`); the client's answer then starts an ordinary continuation. Tabs are sent `cf_agent_chat_recovering` off before `cf_agent_message_updated` in that case, and on then off when `onChatRecovery` declines to recover a stalled stream.
 
 - **An approval sent while the reply still streams is kept.** An approval or a denial sent while the reply that asked for it is still streaming is kept when the agent restarts before that reply is stored. On 0.12 it was lost: the call went back to waiting for approval, and the tool never ran.
-- **The current AI SDK 7.x releases.** `AIChatAgent` and the React hooks pass their test suites on `ai` 7.0.187 and `@ai-sdk/react` 4.0.192 (the newest when this was measured).
+- **The current AI SDK 7.x releases.** `AIChatAgent` and the React hooks pass their test suites on `ai` 7.0.188 and `@ai-sdk/react` 4.0.193 (the newest when this was measured).
 
 ### What the upgrade costs
 
