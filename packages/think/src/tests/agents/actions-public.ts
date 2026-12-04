@@ -21,6 +21,7 @@ import {
   type StorageShape
 } from "../../../../agents/src/tests/helpers/release-storage";
 import releasedThinkStorage from "../../../../agents/src/tests/helpers/release-dumps/think.json";
+import releasedThinkSubAgentStorage from "../../../../agents/src/tests/helpers/release-dumps/think-subagent.json";
 import {
   heldRows,
   withSessionsExtras
@@ -570,15 +571,16 @@ export class ThinkActionsAgent extends Think {
     return this.#chatErrors;
   }
 
-  /** A question through `saveMessages`, run to its end. */
-  async saveForTest(text: string): Promise<void> {
-    await this.saveMessages([
+  /** A question through `saveMessages`, run to its end; how it ended. */
+  async saveForTest(text: string): Promise<string> {
+    const result = await this.saveMessages([
       {
         id: `u-${crypto.randomUUID()}`,
         role: "user",
         parts: [{ type: "text", text }]
       } as UIMessage
     ]);
+    return result.status;
   }
 
   /** From now on, assembling the system prompt throws. */
@@ -1028,6 +1030,7 @@ export class ThinkActionsAgent extends Think {
       | "heldRowsForTest"
       | "historyForTest"
       | "instanceIdForTest"
+      | "releasedProgressLeftForTest"
       | "say"
   ): Promise<string> {
     const child = await this.subAgent(ThinkActionsAgent, name);
@@ -1050,6 +1053,29 @@ export class ThinkActionsAgent extends Think {
   ): Promise<string> {
     const child = await this.subAgent(ThinkActionsAgent, via);
     return child.inSubAgentForTest(name, method);
+  }
+
+  /**
+   * What is left of the recovery progress the release counted: the rows of
+   * its table (null when the table is gone) and whether its key is there.
+   */
+  async releasedProgressLeftForTest(): Promise<{
+    rows: number | null;
+    key: boolean;
+  }> {
+    const sql = this.ctx.storage.sql;
+    const table =
+      sql
+        .exec(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cf_agents_chat_progress'"
+        )
+        .toArray().length > 0;
+    return {
+      rows: table
+        ? sql.exec("SELECT 1 FROM cf_agents_chat_progress").toArray().length
+        : null,
+      key: this.ctx.storage.kv.get("cf:chat-recovery:progress") !== undefined
+    };
   }
 
   /** Made when this instance was: another value after the isolate ended. */
@@ -1097,6 +1123,67 @@ export class ThinkActionsAgent extends Think {
   /** The history a turn would read: each message whole, in order. */
   async historyForTest(): Promise<string> {
     return JSON.stringify(await this.session.getHistory());
+  }
+
+  /**
+   * In a sub-agent: the storage a think@0.24.0 Think that was a sub-agent
+   * left. The three keys that say whose sub-agent this is stay its own.
+   */
+  async seedReleasedSubAgentStorageForTest(): Promise<void> {
+    await seedReleaseStorage(
+      this.ctx,
+      releasedThinkSubAgentStorage as ReleaseDump,
+      {
+        keepKey: (key) =>
+          key === "cf_agents_facet_name" ||
+          key === "cf_agents_is_facet" ||
+          key === "cf_agents_parent_path"
+      }
+    );
+    await this.ctx.storage.sync();
+  }
+
+  /** In a sub-agent: ends its isolate, as a deploy does. */
+  async endSubAgentIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /**
+   * One step of the sub-agent shape test on this agent's sub-agent `name`;
+   * the answer as JSON. `busy` asks this root too: a sub-agent's wakes are
+   * its root's.
+   */
+  async subAgentShapeStepForTest(
+    name: string,
+    step: "seed" | "end" | "turn" | "busy" | "shape"
+  ): Promise<string> {
+    if (step === "busy") {
+      const dueWakes =
+        this.ctx.storage.sql
+          .exec<{ n: number }>(
+            `SELECT COUNT(*) AS n FROM cf_agents_jobs
+             WHERE (capability LIKE 'cf:facet-wake%'
+               OR (capability = 'tasks' AND payload LIKE '%owner_path_key%'))
+               AND time <= ?`,
+            Date.now()
+          )
+          .toArray()[0]?.n ?? 0;
+      if ((await alarmIsDue(this.ctx)) || dueWakes > 0) return "true";
+    }
+    const child = await this.subAgent(ThinkActionsAgent, name);
+    if (step === "seed") {
+      await child.seedReleasedSubAgentStorageForTest();
+      return "null";
+    }
+    if (step === "end") {
+      await child.endSubAgentIsolateForTest();
+      return "null";
+    }
+    if (step === "turn")
+      return JSON.stringify(await child.saveForTest("a question"));
+    if (step === "busy")
+      return JSON.stringify(await child.workIsWaitingForTest());
+    return JSON.stringify(await child.storageShapeForTest());
   }
 
   /**

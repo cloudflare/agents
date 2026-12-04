@@ -4,7 +4,8 @@ import { getAgentByName } from "agents";
 import {
   maskIds,
   settledShape,
-  shapeDifferences
+  shapeDifferences,
+  RELEASE_FIBER_TABLES
 } from "../../../agents/src/tests/helpers/release-storage";
 import releasedChatStorage from "../../../agents/src/tests/helpers/release-dumps/chat.json";
 
@@ -14,12 +15,11 @@ import releasedChatStorage from "../../../agents/src/tests/helpers/release-dumps
  * over the storage an ai-chat@0.12.3 root left (every table, row and KV
  * key of a dump the release wrote, with work open: a reply streaming and a
  * request queued behind it) and lists what differs from an object born
- * here. The object born here is a fresh one: what this version makes on
- * first use (the stream counters, a turn's snapshot key) is on the list
- * until a unit gives that object the same content.
- *
- * Today the list is not empty: it is the migration's work list. A unit of
- * the migration deletes the lines it makes true; the list ends empty.
+ * here. The object born here is compared after
+ * the same activity (it settles one turn, as the upgraded one does when it
+ * finishes the reply the release left), and the list is empty: the
+ * migration leaves nothing but the release's three fiber tables, which
+ * stay, empty.
  */
 describe("AIChatAgent upgraded over a release's storage", () => {
   it("is made of what an AIChatAgent born on this version is made of", async () => {
@@ -46,23 +46,23 @@ describe("AIChatAgent upgraded over a release's storage", () => {
       async () => (await agent(upgraded)).storageShapeForTest(),
       { busy: async () => (await agent(upgraded)).workIsWaitingForTest() }
     );
-    const bornHere = await (
-      await agent(`shape-born-here-${crypto.randomUUID()}`)
-    ).storageShapeForTest();
+    // Born here, after what the upgraded object did: it settled one turn.
+    const born = `shape-born-here-${crypto.randomUUID()}`;
+    expect(await (await agent(born)).settleOneTurnForTest()).toBe("completed");
+    const bornHere = await (await agent(born)).storageShapeForTest();
 
-    // The work list. A migration unit deletes the lines it makes true.
-    expect(shapeDifferences(migrated, bornHere)).toEqual([
-      "table cf_agents_chat_progress: only in the upgraded object",
-      "table cf_agents_facet_runs: only in the upgraded object",
-      "table cf_agents_fibers: only in the upgraded object",
-      "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
-      "table cf_agents_runs: only in the upgraded object",
-      "table cf_agents_stream_counters: only in the upgraded object",
-      "table cf_ai_chat_agent_tool_milestones: only in the upgraded object",
-      "table cf_ai_chat_agent_tool_runs: only in the upgraded object",
-      "table cf_ai_chat_request_context: only in the upgraded object",
-      "KV key cf:chat-recent-terminals: only in the upgraded object",
-      "KV key cf:chat-recovery:progress: only in the upgraded object"
-    ]);
+    // Nothing differs: the migration leaves what an object born here has,
+    // but for the release's three fiber tables.
+    // The M2 exception is that they STAY: removing them at this start is
+    // what reset a sub-agent's tree. A change that drops them fails here.
+    expect(Object.keys(migrated.tables)).toEqual(
+      expect.arrayContaining([...RELEASE_FIBER_TABLES])
+    );
+    expect(
+      shapeDifferences(migrated, bornHere, {
+        // The M2 exception: they stay, and must be empty.
+        mayStayEmpty: RELEASE_FIBER_TABLES
+      })
+    ).toEqual([]);
   }, 40_000);
 });

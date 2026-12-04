@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   CHAT_REQUEST_CONTEXT_KEY,
   chatTurnStreamId,
@@ -36,6 +37,7 @@ import {
   type StorageShape
 } from "../../../agents/src/tests/helpers/release-storage";
 import releasedChatStorage from "../../../agents/src/tests/helpers/release-dumps/chat.json";
+import releasedChatSubAgentStorage from "../../../agents/src/tests/helpers/release-dumps/chat-subagent.json";
 import {
   heldRows,
   withSessionsExtras
@@ -63,6 +65,8 @@ import {
   type ReplyFlushState,
   type ReplyStreams
 } from "agents/chat";
+import { RecordingTracer } from "../../../agents/src/tests/observability/recording-tracer";
+import { wrapAISDK } from "agents/observability/ai";
 
 /** The agent's parent side of agent tools (an internal module). */
 function agentToolsOf(agent: unknown): unknown {
@@ -100,6 +104,52 @@ class TestGate {
   }
 }
 
+/** A model whose call reports its usage. */
+const wrappedTestModel = {
+  modelId: "test-model",
+  provider: "test-provider",
+  doGenerate: async (_params?: unknown) => ({
+    finishReason: "stop",
+    response: { id: "response-1", model: "served-model" },
+    text: "Hello",
+    usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 }
+  })
+};
+
+/** The AI SDK as an app has it, wrapped: `generateText` calls the model once. */
+const wrappedTestSDK = wrapAISDK({
+  generateText: async (params: { model: unknown; prompt: string }) =>
+    (params.model as typeof wrappedTestModel).doGenerate({
+      prompt: params.prompt
+    }),
+  wrapLanguageModel({
+    model,
+    middleware
+  }: {
+    model: typeof wrappedTestModel;
+    middleware: {
+      wrapGenerate?: (call: {
+        doGenerate: () => Promise<unknown>;
+        params: unknown;
+      }) => Promise<unknown>;
+    };
+  }) {
+    return {
+      ...model,
+      doGenerate: async () =>
+        middleware.wrapGenerate
+          ? middleware.wrapGenerate({
+              doGenerate: () => model.doGenerate(),
+              params: {}
+            })
+          : model.doGenerate()
+    };
+  }
+});
+
+/** The socket message being handled, by its id: what a turn runs inside. */
+const frameBeingHandled = new AsyncLocalStorage<string>();
+
 /**
  * Records the type of each socket message once `agent` has handled it, so
  * a test can wait for the server to have seen one it sent, instead of
@@ -124,7 +174,10 @@ function recordHandledMessages(agent: AIChatAgent): string[] {
         [frame.id]: Date.now()
       });
     }
-    await handle.call(agent, connection, message);
+    await frameBeingHandled.run(
+      typeof frame?.id === "string" ? frame.id : "",
+      () => handle.call(agent, connection, message)
+    );
     if (typeof frame?.type === "string") handled.push(frame.type);
   };
   return handled;
@@ -2233,6 +2286,87 @@ export class CustomSanitizeAgent extends AIChatAgent<Env> {
 export class SlowStreamAgent extends AIChatAgent<Env> {
   private readonly _handledMessageTypes = recordHandledMessages(this);
 
+  /** The grouping spans the agent opened, each with the one it was under. */
+  private readonly _spansOpened: {
+    name: string;
+    under: string | undefined;
+    attributes: Record<string, string | number | boolean>;
+  }[] = [];
+  private readonly _spanStack: string[] = [];
+  /** What the turns' `invoke_agent` spans are written with. */
+  private readonly _recordingTracer = new RecordingTracer();
+  /** The grouping span each `invoke_agent` span was opened under. */
+  private readonly _operationsUnder: (string | undefined)[] = [];
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const open = this._withAgentSpan.bind(this);
+    // SAFETY: the helper's own overloads, recorded and passed through.
+    this._withAgentSpan = ((
+      ...args: Parameters<typeof open>
+    ): ReturnType<typeof open> => {
+      const [operation, , attributes] = args;
+      this._spansOpened.push({
+        name: operation,
+        under: this._spanStack.at(-1),
+        attributes: { ...attributes } as Record<
+          string,
+          string | number | boolean
+        >
+      });
+      this._spanStack.push(operation);
+      const left = () => {
+        this._spanStack.splice(this._spanStack.lastIndexOf(operation), 1);
+      };
+      let result: ReturnType<typeof open>;
+      try {
+        result = open(...args);
+      } catch (error) {
+        left();
+        throw error;
+      }
+      if (result instanceof Promise) return result.finally(left);
+      left();
+      return result;
+    }) as typeof this._withAgentSpan;
+  }
+
+  protected override _chatTracer() {
+    this._operationsUnder.push(this._spanStack.at(-1));
+    return this._recordingTracer;
+  }
+
+  /** The chat's grouping spans, in the order they were opened. */
+  groupingSpansForTest(): {
+    name: string;
+    under: string | undefined;
+    attributes: Record<string, string | number | boolean>;
+  }[] {
+    return this._spansOpened.filter(
+      (span) => span.attributes["cloudflare.agents.component"] === "ai_chat"
+    );
+  }
+
+  /** The turns' `invoke_agent` spans. */
+  operationSpansForTest(): {
+    name: string;
+    under: string | undefined;
+    ended: boolean;
+    failed: boolean;
+    attributes: Record<string, string | number | boolean>;
+  }[] {
+    return this._recordingTracer.spans.map((span, i) => ({
+      name: span.name,
+      under: this._operationsUnder[i],
+      ended: span.ended,
+      failed: span.status?.code === "error",
+      attributes: { ...span.attributes } as Record<
+        string,
+        string | number | boolean
+      >
+    }));
+  }
+
   /** How many socket messages of `type` the agent has handled. */
   handledMessageCountForTest(type: string): number {
     return this._handledMessageTypes.filter((handled) => handled === type)
@@ -2304,6 +2438,21 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     return [...this._queuedMessageIds()];
   }
 
+  private _frameOfRequest: Record<string, string> = {};
+  /**
+   * For each request `onChatMessage` was called for, the id of the socket
+   * message in whose handling it ran.
+   */
+  frameOfRequestForTest(): Record<string, string> {
+    return this._frameOfRequest;
+  }
+
+  private _lastContentSeen = "";
+  /** The messages the last `onChatMessage` call saw, as JSON. */
+  getLastContentSeenForTest(): string {
+    return this._lastContentSeen;
+  }
+
   /** The transcript each `onChatMessage` call in this isolate saw. */
   getTranscriptsSeenForTest(): string[][] {
     return this._transcriptsSeen;
@@ -2325,11 +2474,22 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     options?: OnChatMessageOptions
   ) {
     this._transcriptsSeen.push(this.messages.map((message) => message.id));
+    this._lastContentSeen = JSON.stringify(this.messages);
     const streamGate = this._takeStreamGate(options?.requestId);
+    // The app makes a model call through the wrapped AI SDK, as an app
+    // that uses `wrapAISDK` does.
+    if ((options?.body as { wrappedCall?: boolean } | undefined)?.wrappedCall) {
+      await wrappedTestSDK.generateText({
+        model: wrappedTestModel,
+        prompt: "Say hello"
+      });
+    }
     if (options?.requestId) {
       this._startedRequestIds.push(options.requestId);
       this._requestStartTimes.set(options.requestId, Date.now());
       this._requestBodies.set(options.requestId, options.body);
+      this._frameOfRequest[options.requestId] =
+        frameBeingHandled.getStore() ?? "none";
     }
 
     const body = options?.body as
@@ -3000,6 +3160,85 @@ export class ResponseAgent extends AIChatAgent<Env> {
     return alarmIsDue(this.ctx);
   }
 
+  /**
+   * In a sub-agent: the storage an ai-chat@0.12.3 AIChatAgent that was a
+   * sub-agent left. The three keys that say whose sub-agent this is stay
+   * its own.
+   */
+  async seedReleasedSubAgentStorageForTest(): Promise<void> {
+    await seedReleaseStorage(
+      this.ctx,
+      releasedChatSubAgentStorage as ReleaseDump,
+      {
+        keepKey: (key) =>
+          key === "cf_agents_facet_name" ||
+          key === "cf_agents_is_facet" ||
+          key === "cf_agents_parent_path"
+      }
+    );
+    await this.ctx.storage.sync();
+  }
+
+  /** In a sub-agent: ends its isolate, as a deploy does. */
+  async endSubAgentIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /**
+   * One step of the sub-agent shape test on this agent's sub-agent `name`;
+   * the answer as JSON. `busy` asks this root too: a sub-agent's wakes are
+   * its root's.
+   */
+  async subAgentShapeStepForTest(
+    name: string,
+    step: "seed" | "end" | "turn" | "busy" | "shape"
+  ): Promise<string> {
+    if (step === "busy") {
+      const dueWakes =
+        this.ctx.storage.sql
+          .exec<{ n: number }>(
+            `SELECT COUNT(*) AS n FROM cf_agents_jobs
+             WHERE (capability LIKE 'cf:facet-wake%'
+               OR (capability = 'tasks' AND payload LIKE '%owner_path_key%'))
+               AND time <= ?`,
+            Date.now()
+          )
+          .toArray()[0]?.n ?? 0;
+      if ((await alarmIsDue(this.ctx)) || dueWakes > 0) return "true";
+    }
+    const child = await this.subAgent(ResponseAgent, name);
+    if (step === "seed") {
+      await child.seedReleasedSubAgentStorageForTest();
+      return "null";
+    }
+    if (step === "end") {
+      await child.endSubAgentIsolateForTest();
+      return "null";
+    }
+    if (step === "turn") {
+      return JSON.stringify(await child.settleOneTurnForTest());
+    }
+    if (step === "busy") {
+      return JSON.stringify(await child.workIsWaitingForTest());
+    }
+    return JSON.stringify(await child.storageShapeForTest());
+  }
+
+  /**
+   * One turn, run to its end: what the upgraded object in the shape test
+   * did when it finished the reply the release left. Says how it ended.
+   */
+  async settleOneTurnForTest(): Promise<string> {
+    const result = await this.saveMessages([
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        parts: [{ type: "text", text: "a question" }]
+      }
+    ]);
+    return result.status;
+  }
+
   /** What this object's storage is made of. */
   async storageShapeForTest(): Promise<StorageShape> {
     return storageShape(this.ctx);
@@ -3486,6 +3725,8 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
    */
   async seedReleasedAgentToolChildRowsForTest(): Promise<void> {
     const now = Date.now();
+    // The key that release writes at each of its starts.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
     this.sql`
       CREATE TABLE IF NOT EXISTS cf_ai_chat_agent_tool_runs (
         run_id TEXT PRIMARY KEY, request_id TEXT, status TEXT NOT NULL,
@@ -3516,6 +3757,98 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
       INSERT INTO cf_ai_chat_agent_tool_runs (run_id, request_id, status, started_at, completed_at)
       VALUES ('released-stopped', 'req-stopped', 'aborted', ${now}, ${now})
     `;
+  }
+
+  /**
+   * `count` more settled runs that release kept, each older than the one
+   * after it and all older than the three above, with a milestone each.
+   */
+  seedOlderReleasedAgentToolRunsForTest(count: number): void {
+    const now = Date.now();
+    for (let i = 0; i < count; i++) {
+      const at = now - (count - i) * 1000;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_ai_chat_agent_tool_runs (run_id, request_id, status, summary, started_at, completed_at)
+         VALUES (?, ?, 'completed', 'old', ?, ?)`,
+        `older-${i}`,
+        `req-older-${i}`,
+        at,
+        at
+      );
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_ai_chat_agent_tool_milestones (run_id, sequence, name, data_json, at)
+         VALUES (?, 0, 'found', NULL, ?)`,
+        `older-${i}`,
+        at
+      );
+    }
+  }
+
+  /** Which of `runIds` inspect as runs here, after the carry. */
+  /**
+   * Mark this object's storage as a sub-agent's (the flag its parent
+   * stores): the carry then empties the release's tables and keeps them.
+   */
+  markStoredAsSubAgentForTest(): void {
+    this.ctx.storage.kv.put("cf_agents_is_facet", true);
+  }
+
+  /**
+   * Leave this object as ai-chat 0.12 left one that served many agent-tool
+   * runs (the three of the seed and `count` older ones) and end its
+   * isolate: its next start is the first on this version.
+   */
+  async leaveReleasedAgentToolRunsForTest(
+    count: number,
+    asSubAgent: boolean
+  ): Promise<void> {
+    if (asSubAgent) this.markStoredAsSubAgentForTest();
+    this.seedReleasedAgentToolChildRowsForTest();
+    this.seedOlderReleasedAgentToolRunsForTest(count);
+    // The release's key: this version migrates only an object that has it.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** Which of `runIds` inspect, read only: nothing is carried by this call. */
+  async inspectableAgentToolRunsForTest(runIds: string[]): Promise<string[]> {
+    const found: string[] = [];
+    for (const runId of runIds) {
+      if (await this.inspectAgentToolRun(runId)) found.push(runId);
+    }
+    return found;
+  }
+
+  /** The rows left in each of the release's agent-tool tables it still has. */
+  releasedAgentToolRowsLeftForTest(): Record<string, number> {
+    const sql = this.ctx.storage.sql;
+    const left: Record<string, number> = {};
+    for (const table of [
+      "cf_ai_chat_agent_tool_runs",
+      "cf_ai_chat_agent_tool_milestones"
+    ]) {
+      const there =
+        sql
+          .exec(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            table
+          )
+          .toArray().length > 0;
+      if (there) {
+        left[table] = sql.exec(`SELECT 1 FROM ${table}`).toArray().length;
+      }
+    }
+    return left;
+  }
+
+  async carriedAgentToolRunsForTest(runIds: string[]): Promise<string[]> {
+    await this["_released"].carryForwardAgentToolChildRuns();
+    const carried: string[] = [];
+    for (const runId of runIds) {
+      if (await this.inspectAgentToolRun(runId)) carried.push(runId);
+    }
+    return carried;
   }
 
   /**
@@ -4940,6 +5273,47 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   }
 
   /**
+   * The statements that write, issued by this class's steps of the release
+   * migration over the release's four tables holding NO row, at a root or
+   * in a sub-agent (the flag a sub-agent's storage carries).
+   */
+  emptyMigrationWritesForTest(facet: boolean): string[] {
+    const sql = this.ctx.storage.sql;
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_ai_chat_request_context (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    );
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_agents_chat_progress (key TEXT PRIMARY KEY, retired INTEGER NOT NULL, legacy INTEGER NOT NULL DEFAULT 0)"
+    );
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_ai_chat_agent_tool_runs (run_id TEXT PRIMARY KEY, status TEXT NOT NULL, started_at INTEGER NOT NULL)"
+    );
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS cf_ai_chat_agent_tool_milestones (run_id TEXT NOT NULL, sequence INTEGER NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (run_id, sequence))"
+    );
+    const writes: string[] = [];
+    const recording = {
+      exec: (query: string, ...bindings: unknown[]) => {
+        if (!/^\s*(SELECT|PRAGMA)\b/i.test(query)) {
+          writes.push(query.trim().split(/\s+/).slice(0, 3).join(" "));
+        }
+        return sql.exec(query, ...bindings);
+      }
+    };
+    const kv = {
+      get: (key: string) =>
+        facet && key === "cf_agents_is_facet" ? true : undefined
+    };
+    // SAFETY: the steps use `sql.exec` and `kv.get` only.
+    const storage = { sql: recording, kv } as unknown as {
+      sql: SqlStorage;
+      kv: SyncKvStorage;
+    };
+    for (const step of this._releaseMigrationSteps()) step(storage);
+    return writes;
+  }
+
+  /**
    * Leave the request context the way an earlier release did: rows in
    * `cf_ai_chat_request_context` and no session value. Reset the isolate
    * next, so the start reads them the way it does after an upgrade.
@@ -4962,6 +5336,9 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     await this.sessions
       .session()
       .internal_setConfig("transcript:chat:request", null);
+    // The key that release writes at each of its starts: what tells this
+    // version the release ran here, so its storage is migrated.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
   }
 
   /** Reset this agent's isolate, as an eviction does. */
@@ -4983,25 +5360,6 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
         .toArray()
         .map((row) => [row.key, row.value])
     );
-  }
-
-  /**
-   * What ai-chat 0.12.3 writes when a request brings a new body, after a
-   * rollback (its own statement), with this version's value gone as a clear
-   * leaves it.
-   */
-  async releaseWritesBodyForTest(
-    body: string,
-    keepOwnValue = false
-  ): Promise<void> {
-    this.ctx.storage.sql.exec(
-      "insert or replace into cf_ai_chat_request_context (key, value) values ('lastBody', ?)",
-      body
-    );
-    if (keepOwnValue) return;
-    await this.sessions
-      .session()
-      .internal_setConfig("transcript:chat:request", null);
   }
 
   /** This version's request context cleared, as a chat clear leaves it. */
@@ -5792,6 +6150,8 @@ export class AIChatAgentToolChild extends AIChatAgent<Env> {
     await this.sessions
       .session()
       .internal_setConfig("transcript:chat:request", null);
+    // The key that release writes at each of its starts.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
   }
 
   /** Whether the old request-context table is left, the rows in it, and the stored value. */

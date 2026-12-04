@@ -35,6 +35,7 @@ export { truncateProviderToolPayloads } from "./provider-tool-payloads";
 export { TextSegmentJoiner } from "./text-segment-joiner";
 
 export { createChatStreams, type SqlTaggedTemplate } from "./reply-stream";
+export { migrateReleasedChatProgress } from "./release-progress";
 export { storedAsFacet } from "../dynamic-agents/facet-flag";
 export {
   createChatTurnTaskDefinition,

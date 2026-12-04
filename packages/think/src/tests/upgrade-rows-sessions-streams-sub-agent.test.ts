@@ -141,6 +141,22 @@ describe(
       expect(overlays[0].resume_id).toBe("");
     });
 
+    it("removes the recovery progress the release counted: its row and its key go, and the table stays, empty", async () => {
+      // The release's dump holds one progress row and the key.
+      expect(
+        (releasedThinkStorage as ReleaseDump).tables.cf_agents_chat_progress
+          ?.rows
+      ).toHaveLength(1);
+      const { name } = await upgraded();
+      expect(
+        JSON.parse(
+          await (
+            await parent(name)
+          ).inSubAgentForTest(CHILD, "releasedProgressLeftForTest")
+        )
+      ).toEqual({ rows: 0, key: false });
+    });
+
     it("writes nothing to Sessions or Streams at a second start", async () => {
       const { name, rows: before } = await upgraded();
       await restart(name);

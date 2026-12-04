@@ -615,9 +615,15 @@ export function releasedActionsMigration(
         createdAt: Date.now()
       });
     }
-    kv.delete(RELEASED_RESOLVED_PAUSES);
-    kv.delete(`${RELEASED_LEDGER}:last_swept_at`);
-    kv.delete(`${RELEASED_APPROVALS}:last_swept_at`);
+    // Only a key that is there is deleted: an object with nothing of
+    // 0.24.0's actions writes nothing here.
+    for (const key of [
+      RELEASED_RESOLVED_PAUSES,
+      `${RELEASED_LEDGER}:last_swept_at`,
+      `${RELEASED_APPROVALS}:last_swept_at`
+    ]) {
+      if (kv.get(key) !== undefined) kv.delete(key);
+    }
   };
 }
 

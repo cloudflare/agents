@@ -105,6 +105,57 @@ const QUICK = { tag: "q", chunks: 3, delayMs: 10 };
 const QUICK_REPLY = "q0 q1 q2 ";
 
 describe("a message queued behind a running turn", () => {
+  it("in a sub-agent, the other tab is shown it while the first turn still streams", async () => {
+    const binding = "ThinkAdmissionTestAgent";
+    // A sub-agent of the same class, reached through its parent.
+    const room = `${crypto.randomUUID()}/sub/think-admission-test-agent/${crypto.randomUUID()}`;
+    const tabA = await connect(binding, room);
+    const tabB = await connect(binding, room);
+    const seenA = record(tabA);
+
+    send(tabA, "r1", [user("u1", "one")], {
+      tag: "s",
+      chunks: 300,
+      delayMs: 100
+    });
+    await waitFor(
+      async () =>
+        seenA.some((f) => f.type === MSG_CHAT_RESPONSE && f.id === "r1"),
+      (ok) => ok
+    );
+    send(tabB, "r2", [user("u1", "one"), user("u2", "two")], QUICK);
+    const shown = await waitFor(
+      async () =>
+        seenA.find(
+          (f) =>
+            Array.isArray(f.queuedMessageIds) &&
+            (f.queuedMessageIds as string[]).includes("u2")
+        ),
+      (f) => f !== undefined,
+      5_000
+    );
+    expect(shown?.queuedMessageIds).toEqual(["u2"]);
+    // The first turn has not ended.
+    expect(
+      seenA.some(
+        (f) => f.type === MSG_CHAT_RESPONSE && f.id === "r1" && f.done === true
+      )
+    ).toBe(false);
+    for (const id of ["r1", "r2"]) {
+      tabA.send(JSON.stringify({ type: "cf_agent_chat_request_cancel", id }));
+    }
+    await waitFor(
+      async () =>
+        seenA.some(
+          (f) =>
+            f.type === MSG_CHAT_RESPONSE && f.id === "r1" && f.done === true
+        ),
+      (ok) => ok
+    );
+    tabA.close(1000);
+    tabB.close(1000);
+  });
+
   it("joins the session when its turn starts, and tabs see it at once", async () => {
     const binding = "ThinkAdmissionTestAgent";
     const room = crypto.randomUUID();

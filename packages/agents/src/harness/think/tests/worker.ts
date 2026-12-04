@@ -109,14 +109,16 @@ const WAIT_ON_SIGNAL_KEY = "test:before-turn-waits-on-signal";
 const SIGNAL_SEEN_KEY = "test:before-turn-signal-seen";
 const AFTER_KEY = "test:after-tool-call";
 
+// Every model call reports the same usage, its details too: the turn's
+// span sums them.
 const usage = {
   inputTokens: {
-    cacheRead: undefined,
-    cacheWrite: undefined,
+    cacheRead: 3,
+    cacheWrite: 2,
     noCache: 1,
-    total: 1
+    total: 6
   },
-  outputTokens: { reasoning: undefined, text: 1, total: 1 }
+  outputTokens: { reasoning: 4, text: 1, total: 5 }
 };
 
 type StreamPart =
@@ -262,7 +264,13 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       ...(call !== undefined && {
         turn: {
           requestId: call.operationId,
-          trigger: "programmatic",
+          // As a host names it: told whether the operation is a submission.
+          trigger:
+            call.origin === "submission"
+              ? "submission"
+              : call.origin === "tool-answer"
+                ? "auto-continuation"
+                : "programmatic",
           admission: "queue",
           channel: "web",
           continuation: call.continuation
@@ -288,6 +296,14 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     tools: () => {
       this.#toolBuilds++;
       return {
+        // A tool whose executor throws.
+        throws: tool({
+          description: "Always fails",
+          inputSchema: z.object({}),
+          execute: async (): Promise<string> => {
+            throw new Error("probe: the tool failed");
+          }
+        }),
         multiply: tool({
           description: "Multiply by three",
           inputSchema: z.object({ value: z.number() }),
@@ -1181,6 +1197,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             input: { label: "memory", content: remember[1] }
           }
         ]);
+      } else if (text === "throw") {
+        parts = callReply([{ name: "throws", input: {} }]);
+      } else if (text === "throw as call-1") {
+        // The same tool-call id in every reply, as a provider may do.
+        parts = callReply([{ name: "throws", input: {}, id: "call-1" }]);
       } else if (multiply) {
         parts = callReply([
           { name: "multiply", input: { value: Number(multiply[1]) } }
@@ -1189,6 +1210,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         // A tool-call id that names an Object.prototype property.
         parts = callReply([
           { name: "multiply", input: { value: 5 }, id: "constructor" }
+        ]);
+      } else if (text === "wrong input") {
+        // A call whose input does not fit the tool's schema.
+        parts = callReply([
+          { name: "multiply", input: { value: "five" }, id: "wrong-1" }
         ]);
       } else if (text === "compose approve twice") {
         parts = callReply([
@@ -2416,6 +2442,8 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         operation: span.attributes["gen_ai.operation.name"],
         // The operation of the span it is under, if any.
         parent: span.parent?.attributes["gen_ai.operation.name"],
+        // The name of the span it is under, if any.
+        parentName: span.parent?.name,
         // How it ended, when not well.
         failed: span.status?.code === "error",
         attributes: span.attributes
@@ -2536,8 +2564,64 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return this.harness.abort(this.harness.session().id, operationId, reason);
   }
 
+  /** Whether an attempt of the operation runs in this isolate. */
+  attemptRuns(operationId: string): boolean {
+    return this.harness.attemptRuns(this.harness.session().id, operationId);
+  }
+
   abort(operationId?: string, session?: string): Promise<boolean> {
     return this.harness.session(session).abort(operationId);
+  }
+
+  /**
+   * Run one prompt to its end and count the statements storage ran for it
+   * whose text matches `pattern`.
+   */
+  async statementsDuringPrompt(text: string, pattern: string): Promise<number> {
+    const sql = this.ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    const matches = new RegExp(pattern);
+    let count = 0;
+    sql.exec = ((query: string, ...bindings: unknown[]) => {
+      if (matches.test(query.replace(/\s+/g, " "))) count++;
+      return exec(query, ...bindings);
+    }) as typeof sql.exec;
+    try {
+      const receipt = await this.harness.session().submit(text);
+      await this.harness.session().wait(receipt.operationId);
+    } finally {
+      sql.exec = exec;
+    }
+    return count;
+  }
+
+  /**
+   * Stop an operation, and say for each statement that reads or writes
+   * the session's messages from then until the stop has answered whether
+   * the turn's span had already ended as cancelled. A stopped attempt
+   * stores the reply it kept and reads it back: its cleanup after the
+   * stop.
+   */
+  async spanCancelledAtCleanup(operationId: string): Promise<boolean[]> {
+    const sql = this.ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    const seen: boolean[] = [];
+    const cancelled = () =>
+      this.#tracer.spans.some(
+        (span) =>
+          span.attributes["gen_ai.operation.name"] === "invoke_agent" &&
+          span.attributes["cloudflare.agents.canceled"] === true
+      );
+    sql.exec = ((query: string, ...bindings: unknown[]) => {
+      if (query.includes("cf_agents_session_messages")) seen.push(cancelled());
+      return exec(query, ...bindings);
+    }) as typeof sql.exec;
+    try {
+      await this.harness.session().abort(operationId);
+    } finally {
+      sql.exec = exec;
+    }
+    return seen;
   }
 
   reset(session?: string): Promise<void> {
@@ -3461,8 +3545,8 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return this.ctx.storage.kv.get<string[]>(ENDED_KEY) ?? [];
   }
 
-  waitOnSignalInBeforeTurn(): void {
-    this.ctx.storage.kv.put(WAIT_ON_SIGNAL_KEY, true);
+  waitOnSignalInBeforeTurn(wait = true): void {
+    this.ctx.storage.kv.put(WAIT_ON_SIGNAL_KEY, wait);
   }
 
   /** How far a `beforeTurn` waiting on its signal got. */

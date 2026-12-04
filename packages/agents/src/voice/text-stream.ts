@@ -229,7 +229,14 @@ function warnDeprecatedTextStream(source?: object): void {
 }
 
 function toError(error: unknown): Error {
-  if (error instanceof Error) return error;
+  if (error instanceof Error) {
+    // The AI SDK wraps a plain object a provider put in an error part in
+    // an error whose message is the provider's text. That object was
+    // never inspected here: it stays the cause of the generic error.
+    return error.name === "AI_StreamProviderError"
+      ? new Error("AI SDK stream error", { cause: error })
+      : error;
+  }
   if (typeof error === "string") return new Error(error);
   return new Error("AI SDK stream error", { cause: error });
 }

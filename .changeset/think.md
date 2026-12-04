@@ -26,6 +26,7 @@ Think.
 - `beforeToolCall` is given the step's index as `stepNumber`.
 - The upgrade path for the workflow-notification table that 0.20.0 had already retired is removed, as 0.24.0 planned. An agent last started before 0.20.0 must start once on a release from 0.20.0 to 0.24.0 before this one, or its undelivered workflow notifications are not sent.
 - A recovered turn that continues a cut-off reply is traced with `continuation: true` and the request id the client sent.
+- A `Think` trace no longer has the `clear_previous_chat_state`, `load_chat_history`, `persist_chat_request_context`, `schedule_agent_alarm`, `initialize_fiber`, `persist_fiber_snapshot` and `finalize_fiber` spans (their steps are gone); `prepare_agent` is beside `chat_turn`, not under it, and no span carries `cloudflare.agents.turn.status`. See [What a Think trace shows](https://github.com/cloudflare/agents/blob/main/docs/agents/observability.md#what-a-think-trace-shows).
 - A chat that holds a stored system message answers again: the message is sent to the model with the agent's instructions (`saveMessages` with a system message on Think, `session.reset(handoff)` on `ThinkHarness`). A browser request that carries a system message is refused.
 - After a restart in the middle of a reply, the tab that sent the request shows the whole recovered reply; it lost the part streamed before the restart, and a sub-agent's tab stayed `streaming`.
 - `inspectSubmission()` reads `completed` or `aborted` as soon as the submission's turn has ended, also while `onChatResponse` still runs.
@@ -35,3 +36,4 @@ Think.
 - A messenger reply posted after a restart (the rest of the answer, or the apology for an interrupted one) whose post the platform fails is still not sent again, but the thread now gets the messenger's error text once instead of nothing.
 - An agent reset (not a deploy) in the middle of a `ThinkWorkflow` `step.prompt()` turn no longer leaves the workflow waiting: the turn finishes after the reset and the workflow is told. A workflow 0.24.0 already left waiting this way is not repaired by the upgrade.
 - A durable pause that has waited for its approval longer than `actionPendingApprovalTtlMs` (30 days by default) is dropped when the agent starts; 0.24 kept such a pause across a restart.
+- A generator tool that throws after yielding progress is stored with its error only; 0.24 also kept the last progress value on the stored part.

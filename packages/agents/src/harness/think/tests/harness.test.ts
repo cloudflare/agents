@@ -159,6 +159,43 @@ describe("ThinkHarness turns", () => {
     expect(order).toEqual(["onDone", "turn-end"]);
   });
 
+  it("tells the model a thrown tool's error as think 0.24 did in the same turn: 'Error: <message>'; the stored part keeps the message", async () => {
+    const stub = fresh();
+    const receipt = await stub.submit("throw");
+    await stub.wait(receipt.operationId);
+    expect(await stub.lastPromptToolResults()).toEqual([
+      JSON.stringify({
+        type: "error-text",
+        value: "Error: probe: the tool failed"
+      })
+    ]);
+    expect((await stub.messages()).at(-1)).toContain("[throws output-error]");
+  });
+
+  it("tells a later turn's model the stored message alone, and keeps each reply's own error when a tool-call id is reused", async () => {
+    const stub = fresh();
+    const bare = JSON.stringify({
+      type: "error-text",
+      value: "probe: the tool failed"
+    });
+    const named = JSON.stringify({
+      type: "error-text",
+      value: "Error: probe: the tool failed"
+    });
+    const first = await stub.submit("throw as call-1");
+    await stub.wait(first.operationId);
+    expect(await stub.lastPromptToolResults()).toEqual([named]);
+    // The next turn's call of the same id throws too: the earlier reply's
+    // result is the stored text, this turn's is the error with its name.
+    const second = await stub.submit("throw as call-1");
+    await stub.wait(second.operationId);
+    expect(await stub.lastPromptToolResults()).toEqual([bare, named]);
+    // A turn in which nothing threw is sent the stored text of both.
+    const third = await stub.submit("hello");
+    await stub.wait(third.operationId);
+    expect(await stub.lastPromptToolResults()).toEqual([bare, bare]);
+  });
+
   it("lets a client tool with the name of a server tool replace it for that turn, and runs the server tool again once it is no longer declared", async () => {
     const stub = fresh();
     await stub.captureWarnings();
@@ -3673,10 +3710,16 @@ describe("ThinkHarness sessions", () => {
   });
 });
 
+/** How often a warm turn reads its own run's row. */
+const RUN_READS_A_TURN = 15;
+/** The tools the `compose` prompt's turn calls. */
+const TOOL_CALLS_OF_COMPOSE = 1;
+
 type TracedSpan = {
   name?: string;
   operation?: string;
   parent?: string;
+  parentName?: string;
   failed?: boolean;
   attributes: Record<string, unknown>;
 };
@@ -3792,8 +3835,20 @@ describe("ThinkHarness: tracing", () => {
         approved
       });
       await stub.wait(receipt.operationId);
+      // Each of the two turns had its setup: the one that asks, and the
+      // continuation the answer starts.
+      // The second is named as the turn a tool's answer starts.
+      expect(
+        (JSON.parse(await stub.spans()) as TracedSpan[])
+          .filter((span) => span.name === "prepare_agent")
+          .map((span) => span.attributes["cloudflare.agents.turn.trigger"])
+      ).toEqual(["programmatic", "auto-continuation"]);
+      // The agent spans (a grouping span such as `prepare_agent` names no
+      // operation), without the model calls.
       const spans = (JSON.parse(await stub.spans()) as TracedSpan[])
-        .filter((span) => span.operation !== "chat")
+        .filter(
+          (span) => span.operation !== undefined && span.operation !== "chat"
+        )
         .map((span) => [
           span.name,
           span.parent,
@@ -3970,6 +4025,174 @@ describe("ThinkHarness: tracing", () => {
     // A stop is not an error: the span says it was cancelled.
     expect(turn.attributes["cloudflare.agents.canceled"]).toBe(true);
     expect(turn.attributes["error.type"]).toBeUndefined();
+  });
+
+  it("runs a turn inside chat_turn, with the turn's attributes, after the store of its messages", async () => {
+    const stub = fresh();
+    await stub.prompt("compose");
+    const spans = JSON.parse(await stub.spans()) as TracedSpan[];
+    const named = (name: string) => spans.find((span) => span.name === name);
+    // The chat module's spans, with what this harness says of the turn.
+    for (const name of [
+      "persist_incoming_messages",
+      "chat_turn",
+      "persist_chat_result"
+    ]) {
+      expect(named(name)?.attributes, name).toMatchObject({
+        "cloudflare.agents.component": "think",
+        "cloudflare.agents.operation.name": name,
+        "cloudflare.agents.turn.trigger": "programmatic",
+        "cloudflare.agents.turn.continuation": false
+      });
+      expect(named(name)?.operation, name).toBeUndefined();
+    }
+    // The question is stored as the turn starts, before chat_turn; the
+    // model's operation and the store of the reply are inside chat_turn.
+    expect(
+      spans.findIndex((span) => span.name === "persist_incoming_messages")
+    ).toBeLessThan(spans.findIndex((span) => span.name === "chat_turn"));
+    expect(
+      spans.find((span) => span.operation === "invoke_agent")?.parentName
+    ).toBe("chat_turn");
+    expect(named("persist_chat_result")?.parentName).toBe("chat_turn");
+  });
+
+  it("opens a prepare_agent span with the turn's attributes before the turn's own span", async () => {
+    const stub = fresh();
+    await stub.prompt("compose");
+    const spans = JSON.parse(await stub.spans()) as TracedSpan[];
+    const at = spans.findIndex((span) => span.name === "prepare_agent");
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(spans[at].attributes).toMatchObject({
+      "cloudflare.agents.component": "think"
+    });
+    expect(
+      spans[at].attributes["cloudflare.agents.turn.request_id"]
+    ).toBeTypeOf("string");
+    // A grouping span: the platform's agent rule must not match it.
+    expect(spans[at].operation).toBeUndefined();
+    // The setup comes first; the model call's span follows it.
+    expect(at).toBeLessThan(
+      spans.findIndex((span) => span.operation === "invoke_agent")
+    );
+  });
+
+  it("reads the turn's run no more often for its setup span", async () => {
+    const stub = fresh();
+    await stub.prompt("hello");
+    // A warm turn's reads of its own run's row: the setup span is named
+    // from what the attempt already knows, not from another read.
+    expect(
+      await stub.statementsDuringPrompt(
+        "again",
+        "SELECT \\* FROM \\S*task_runs\\S* WHERE run_id = \\?"
+      )
+    ).toBe(RUN_READS_A_TURN);
+  });
+
+  it("puts the turn's tool calls and its summed token details on the turn's span", async () => {
+    const stub = fresh();
+    await stub.prompt("compose");
+    const [turn] = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+      (span) => span.operation === "invoke_agent"
+    );
+    // As think 0.24's span had them: how many tools the turn called.
+    expect(turn.attributes["cloudflare.agents.tool.count"]).toBe(
+      TOOL_CALLS_OF_COMPOSE
+    );
+    // And the token details of its two model calls, summed (each call
+    // reports 3 read from a cache, 2 written to it, 4 of reasoning).
+    expect(turn.attributes).toMatchObject({
+      "gen_ai.usage.cache_read.input_tokens": 6,
+      "gen_ai.usage.cache_creation.input_tokens": 4,
+      "gen_ai.usage.reasoning.output_tokens": 8
+    });
+  });
+
+  it("counts a tool call whose input did not fit the tool's schema", async () => {
+    const stub = fresh();
+    await stub.prompt("wrong input");
+    const [turn] = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+      (span) => span.operation === "invoke_agent"
+    );
+    // The model made the call; that its input was refused does not
+    // unmake it.
+    expect(turn.attributes["cloudflare.agents.tool.count"]).toBe(1);
+  });
+
+  it("groups a submission's run as chat_submission with execute_chat_submission inside it", async () => {
+    const stub = fresh();
+    const receipt = await stub.submit("compose", { submission: true });
+    await stub.wait(receipt.operationId);
+    const spans = JSON.parse(await stub.spans()) as TracedSpan[];
+    const named = (name: string) => spans.find((span) => span.name === name);
+    // As think 0.24 wrote them: the admission it ran a submission with,
+    // and the fields the Agent's grouping spans carry.
+    const grouping = {
+      "cloudflare.agents.component": "think",
+      "cloudflare.agents.turn.request_id": receipt.operationId,
+      "cloudflare.agents.turn.trigger": "submission",
+      "cloudflare.agents.turn.admission": "execute-submission",
+      "cloudflare.agents.storage.grouped": true,
+      "cloudflare.agents.storage.system": "durable_object",
+      "cloudflare.agents.storage.phase": "submission"
+    };
+    expect(named("chat_submission")?.attributes).toMatchObject({
+      ...grouping,
+      "cloudflare.agents.operation.name": "chat_submission"
+    });
+    expect(named("execute_chat_submission")?.attributes).toMatchObject({
+      ...grouping,
+      "cloudflare.agents.operation.name": "execute_chat_submission"
+    });
+    // Its setup is named as the submission's turn, though it is opened
+    // before the host has heard of the turn; the session's name is on it.
+    expect(named("prepare_agent")?.attributes).toMatchObject({
+      "cloudflare.agents.turn.trigger": "submission",
+      "cloudflare.agents.session.name": "instance-1",
+      "cloudflare.agents.session.id": "conversation-1",
+      "gen_ai.agent.name": "TestAgent",
+      "cloudflare.agents.operation.name": "prepare_agent",
+      "cloudflare.agents.storage.phase": "turn"
+    });
+    // Nested: the run is inside the submission, and the turn inside it.
+    expect(named("chat_submission")?.parentName).toBeUndefined();
+    expect(named("execute_chat_submission")?.parentName).toBe(
+      "chat_submission"
+    );
+    // The turn's own grouping span is inside the run, and the model's
+    // operation inside that, as think 0.24 nested them.
+    expect(named("chat_turn")?.parentName).toBe("execute_chat_submission");
+    expect(
+      spans.find((span) => span.operation === "invoke_agent")?.parentName
+    ).toBe("chat_turn");
+    // Grouping spans: neither names an operation.
+    expect(named("chat_submission")?.operation).toBeUndefined();
+    expect(named("execute_chat_submission")?.operation).toBeUndefined();
+    // A turn that is not a submission has neither.
+    const plain = fresh();
+    await plain.prompt("compose");
+    const plainSpans = JSON.parse(await plain.spans()) as TracedSpan[];
+    expect(plainSpans.some((span) => span.name === "chat_submission")).toBe(
+      false
+    );
+    expect(
+      plainSpans.find((span) => span.name === "prepare_agent")?.attributes[
+        "cloudflare.agents.turn.trigger"
+      ]
+    ).toBe("programmatic");
+  });
+
+  it("ends the turn's span at the stop itself, not when the attempt has cleaned up", async () => {
+    const stub = fresh();
+    const receipt = await stub.submit("slow");
+    await stub.streamed();
+    // After a stop the attempt stores the reply it kept and reads it
+    // back. The span had ended before the first of those statements.
+    const seen = await stub.spanCancelledAtCleanup(receipt.operationId);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen).not.toContain(false);
+    await stub.wait(receipt.operationId);
   });
 
   it("stores the payloads on the spans when asked to", async () => {

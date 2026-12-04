@@ -306,8 +306,9 @@ export class ThinkChat extends LifecycleCapability {
     if (!this.#dispatches) return true;
     const deps = this.#deps();
     // A stop of a turn that has started goes to the harness, the one keeper
-    // of what it streamed; a request still waiting, or one waiting out a
-    // retry, is the chat module's to end.
+    // of what it streamed; a request still waiting, one waiting out a
+    // retry, or one a reset cut that has not been woken (no attempt runs to
+    // end it) is the chat module's to end.
     if (event.type === "cancel") {
       const session = this.#harness.session(this.#session);
       const waiting = deps.tasks.peek(event.id);
@@ -315,7 +316,8 @@ export class ThinkChat extends LifecycleCapability {
         waiting?.status === "pending" && waiting.waitReason === "retry";
       if (
         !backingOff &&
-        (await session.inspect(event.id))?.status === "running"
+        (await session.inspect(event.id))?.status === "running" &&
+        this.#harness.attemptRuns(this.#session, event.id)
       ) {
         await session.abort(event.id);
         return true;
@@ -335,7 +337,14 @@ export class ThinkChat extends LifecycleCapability {
     // does not hold is left out.
     const frame =
       event.type === "chat-request" ? await this.#serverOwned(raw) : raw;
-    if (!(await chatDispatch(deps, this.#lane(), connection, frame))) {
+    if (
+      !(await chatDispatch(deps, this.#lane(), connection, frame, {
+        // A request that waits behind a turn shows on every tab at once:
+        // when it is accepted, not when the dispatch returns (in a
+        // sub-agent that is when its turn has ended).
+        accepted: () => this.showWaiting()
+      }))
+    ) {
       return true;
     }
     // A clear drops the client tools the tabs declared and the records of
@@ -344,8 +353,6 @@ export class ThinkChat extends LifecycleCapability {
       await this.#harness.forgetClientTools(this.#session);
       this.#harness.forgetSettled(this.#session);
     }
-    // A request that waits behind a turn shows on every tab at once.
-    if (event.type === "chat-request") await this.showWaiting();
     return true;
   }
 

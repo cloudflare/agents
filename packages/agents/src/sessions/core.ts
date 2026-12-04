@@ -53,10 +53,10 @@ const HISTORY_CONTENT_CHUNK_BYTES = 4 * 1024 * 1024;
  * The compactions table, keyed by where an overlay ends, so "does an
  * overlay end at this row" is a primary-key probe. `resume_id` is the row
  * the visible path continues at below the overlay: `''` for the root, NULL
- * while not yet derived (a row written by an earlier release). An overlay
- * applies only once `resume_id` is known. Same name and the same columns as
- * before schema version 2 plus one, so an earlier release still reads and
- * writes it after a rollback.
+ * for a row an earlier release wrote whose continuation could not be
+ * derived (its start is gone, or is not above its end). An overlay applies
+ * only once `resume_id` is known. The table keeps the name it had before
+ * schema version 2: the rebuild replaces it in place.
  */
 const COMPACTIONS_COLUMNS = `
   session_id TEXT NOT NULL,
@@ -155,6 +155,10 @@ const MAX_ROOT_FIRST_STEPS = 200_000;
  * runtimes cap a value at about 2.2 MB, which 20,000 ids stay well under.
  */
 const DELETE_BATCH_IDS = 20_000;
+
+/** How many ids one `messagesById` read takes: under the platform's 100
+ * bound values a statement, with the session id. */
+const MESSAGES_BY_ID_MAX = 96;
 
 /**
  * The error a root-first read throws past `MAX_ROOT_FIRST_STEPS`. Named
@@ -698,9 +702,20 @@ export class SessionsCore {
   }
 
   /**
+   * What the one migration of a previous release's storage does for
+   * Sessions: the rebuild and the overlays' continuation, when the
+   * release's compactions table is there. Nothing otherwise.
+   */
+  migrateReleaseStorage(): void {
+    if (!this.#tableExists(this.#t.compactions)) return;
+    this.rebuildCompactions();
+    this.resolveOverlays();
+  }
+
+  /**
    * Derive `resume_id` for overlays that have none: rows from before schema
-   * version 2, and rows an earlier release wrote after a rollback. Runs on
-   * every start; normally it finds no row. An overlay is derived only when
+   * version 2. Runs once, with the rebuild that adds the column. An overlay
+   * is derived only when
    * its start and end rows exist and the start is not newer than the end;
    * for the newest pending overlay of each session the start must also be
    * an ancestor of the end. The rest stay NULL and never apply, as they
@@ -1178,6 +1193,49 @@ export class SessionsCore {
       }
     }
     return found;
+  }
+
+  /**
+   * The stored messages with these ids, in one content read (and one more
+   * only when some of them have continuation rows). An id with no row is
+   * absent from the result. The caller bounds how many it asks for.
+   */
+  messagesById(
+    sessionId: string,
+    ids: readonly string[]
+  ): Map<string, SessionMessage> {
+    const result = new Map<string, SessionMessage>();
+    if (ids.length === 0) return result;
+    if (ids.length > MESSAGES_BY_ID_MAX) {
+      throw new Error(
+        `messagesById: ${ids.length} ids in one read; at most ${MESSAGES_BY_ID_MAX}`
+      );
+    }
+    const fetched = this.io.sql<{
+      id: string;
+      content: string;
+      content_chunks: number;
+    }>(
+      // Key lookups, one bound id each: a list read through `json_each`
+      // costs rows of its own. A statement takes at most 100 bound values
+      // (the platform's limit): the caller asks for fewer ids than that.
+      `SELECT id, content, content_chunks FROM ${this.#t.messages}
+       WHERE session_id = ? AND id IN (${ids.map(() => "?").join(", ")})`,
+      [sessionId, ...ids]
+    );
+    const continued = this.#continuations(
+      sessionId,
+      fetched.filter((row) => row.content_chunks > 0).map((row) => row.id)
+    );
+    for (const row of fetched) {
+      const parsed = this.#parse(
+        row.content_chunks === 0
+          ? row.content
+          : row.content + (continued.get(row.id) ?? "")
+      );
+      if (parsed) result.set(row.id, this.#inline(parsed));
+    }
+    return result;
   }
 
   getMessage(sessionId: string, id: string): SessionMessage | null {

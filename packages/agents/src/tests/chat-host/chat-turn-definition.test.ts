@@ -8,6 +8,7 @@ import {
   CHAT_CLEARED,
   chatRecoveryGaveUp,
   chatTurnDefinition,
+  heldTrustIn,
   chatTurnStreamId,
   giveUpSealedTurn,
   tellEnd,
@@ -1521,6 +1522,69 @@ describe("chatTurnDefinition", () => {
     });
   });
 
+  it("tells the host when each call of respond is over: asked again, then read to its end before the reply is stored", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Hi" }]
+      } as never);
+      const kept = new Map<string, unknown>();
+      // What happened, in order: a call's end, and the reply being stored.
+      const order: string[] = [];
+      let asked = 0;
+      const definition = definitionOf(instance, {
+        respond: async (call) => {
+          if (++asked === 1) throw new Error("overloaded");
+          // The reply's chunks, with a note when the last one was taken.
+          const reply = await instance.host.respond(call);
+          return (async function* () {
+            for await (const chunk of reply as AsyncIterable<UIMessageChunk>) {
+              yield chunk;
+            }
+            order.push("drained");
+          })();
+        },
+        hooks: {
+          classifyError: () => "transient",
+          callEnded: ({ status }) => void order.push(status),
+          sanitizeForPersistence: (message) => {
+            order.push("stored");
+            return message;
+          }
+        }
+      });
+      expect(
+        await definition(
+          { trigger: "server" },
+          laterAttempt("run-ce", 1, undefined, kept)
+        )
+      ).toBeInstanceOf(TaskSettlement);
+      expect(order).toEqual(["retry"]);
+      expect(
+        await definition(
+          { trigger: "server" },
+          laterAttempt("run-ce", 2, undefined, kept)
+        )
+      ).toMatchObject({ status: "completed" });
+      // The second call was read to its end, then the host was told so,
+      // then its reply was stored. (The turn's own end is told too.)
+      expect(order.slice(0, 4)).toEqual([
+        "retry",
+        "drained",
+        "completed",
+        "stored"
+      ]);
+      expect((await session.getHistory()).map((m) => m.role)).toEqual([
+        "user",
+        "assistant"
+      ]);
+    });
+  });
+
   it("gives up a turn whose model keeps failing transiently before it streams, at maxAttempts", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
@@ -2992,6 +3056,139 @@ describe("chatTurnDefinition", () => {
       })({ trigger: "server" }, laterAttempt("o-1", 1));
       expect(seen[0]).toEqual(["u1", "u2", "u3"]);
       expect(seen[1]).toEqual(["u2", "u3"]);
+    });
+  });
+
+  it.each([
+    [1, true],
+    [2, false]
+  ] as const)(
+    "attempt %i of a turn on a host with a trusted list is given that list: %s",
+    async (attempt, fromHeld) => {
+      const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+      await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        const session = instance.sessions.session("s1");
+        // The host's list: the stored ids, with a text that says where a
+        // transcript came from.
+        const held: UIMessage[] = [];
+        for (const id of ["u1", "u2"]) {
+          await session.appendMessage({
+            id,
+            role: "user",
+            parts: [{ type: "text", text: id }]
+          } as never);
+          held.push({
+            id,
+            role: "user",
+            parts: [{ type: "text", text: `held ${id}` }]
+          });
+        }
+        heldTrustIn(instance.streams).trusted = true;
+        const seen: string[] = [];
+        await chatTurnDefinition(
+          {
+            tasks: instance.tasks,
+            streams: instance.streams,
+            sessions: instance.sessions,
+            kv: instance.kv,
+            session: "s1",
+            heldMessages: () => held
+          },
+          {
+            respond: async (call) => {
+              seen.push(JSON.stringify(call.messages));
+              return instance.host.respond(call);
+            }
+          }
+        )({ trigger: "server" }, laterAttempt(`a-${attempt}`, attempt));
+        // A recovered attempt reads the stored chat.
+        expect(seen).toHaveLength(1);
+        expect(seen[0].includes("held u1")).toBe(fromHeld);
+        // Either way it is the whole chat: both messages, in order.
+        const texts = (
+          JSON.parse(seen[0]) as { parts: { text: string }[] }[]
+        ).map((message) => message.parts[0].text);
+        expect(texts).toEqual(fromHeld ? ["held u1", "held u2"] : ["u1", "u2"]);
+      });
+    }
+  );
+  it("asks again after an overflow with the host's own list as it is then, when that list is trusted", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      // The host's list: the stored messages, held in memory. Its text
+      // says where a transcript came from.
+      let held: UIMessage[] = [];
+      for (const id of ["u1", "u2", "u3"]) {
+        await session.appendMessage({
+          id,
+          role: "user",
+          parts: [{ type: "text", text: id }]
+        } as never);
+        held.push({
+          id,
+          role: "user",
+          parts: [{ type: "text", text: `held ${id}` }]
+        });
+      }
+      heldTrustIn(instance.streams).trusted = true;
+      const seen: string[][] = [];
+      const transcripts: string[][] = [];
+      await chatTurnDefinition(
+        {
+          tasks: instance.tasks,
+          streams: instance.streams,
+          sessions: instance.sessions,
+          kv: instance.kv,
+          session: "s1",
+          heldMessages: () => held
+        },
+        {
+          respond: async (call) => {
+            seen.push(call.messages.map((m) => JSON.stringify(m.parts)));
+            transcripts.push(
+              call.transcript.map((m) => `${m.id}: ${JSON.stringify(m.parts)}`)
+            );
+            if (seen.length === 1) {
+              return new ReadableStream({
+                start(controller) {
+                  controller.error(new Error("too long"));
+                }
+              });
+            }
+            return instance.host.respond(call);
+          },
+          hooks: {
+            classifyError: () => "overflow",
+            // Room is made in storage, and the host's list follows it.
+            onContextOverflow: async () => {
+              await session.deleteMessages(["u1"]);
+              held = held.slice(1);
+              return true;
+            }
+          }
+        }
+      )({ trigger: "server" }, laterAttempt("o-held", 1));
+      // Both calls were given the host's list, the second without `u1`.
+      expect(seen).toHaveLength(2);
+      expect(seen[0].map((parts) => parts.includes("held"))).toEqual([
+        true,
+        true,
+        true
+      ]);
+      expect(seen[1]).toEqual(seen[0].slice(1));
+      // The transcript the host is handed for the call follows too.
+      // It is the host's list both times (its text says so), the second
+      // without `u1`.
+      expect(transcripts[0]).toEqual(
+        ["u1", "u2", "u3"].map(
+          (id) =>
+            `${id}: ${JSON.stringify([{ type: "text", text: `held ${id}` }])}`
+        )
+      );
+      expect(transcripts[1]).toEqual(transcripts[0].slice(1));
     });
   });
 

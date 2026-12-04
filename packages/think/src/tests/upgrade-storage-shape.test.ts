@@ -4,7 +4,8 @@ import { getAgentByName } from "agents";
 import {
   maskIds,
   settledShape,
-  shapeDifferences
+  shapeDifferences,
+  RELEASE_FIBER_TABLES
 } from "../../../agents/src/tests/helpers/release-storage";
 import releasedThinkStorage from "../../../agents/src/tests/helpers/release-dumps/think.json";
 
@@ -14,12 +15,11 @@ import releasedThinkStorage from "../../../agents/src/tests/helpers/release-dump
  * over the storage a think@0.24.0 root left (every table, row and KV key
  * of a dump the release wrote, with work open: a reply streaming, a request
  * and a submission queued behind it, a parked pause) and lists what differs
- * from an object born here. The object born here is a fresh one: a table
- * this version makes on first use (the stream counters) is on the list
- * until a unit gives that object the same content.
- *
- * Today the list is not empty: it is the migration's work list. A unit of
- * the migration deletes the lines it makes true; the list ends empty.
+ * from an object born here. The object born here is compared after
+ * the same activity (it settles one turn, as the upgraded one does when it
+ * finishes the reply the release left), and the list is empty: the
+ * migration leaves nothing but the release's three fiber tables, which
+ * stay, empty.
  */
 describe("Think upgraded over a release's storage", () => {
   it("is made of what a Think born on this version is made of", async () => {
@@ -46,26 +46,25 @@ describe("Think upgraded over a release's storage", () => {
       async () => (await agent(upgraded)).storageShapeForTest(),
       { busy: async () => (await agent(upgraded)).workIsWaitingForTest() }
     );
-    const bornHere = await (
-      await agent(`shape-born-here-${crypto.randomUUID()}`)
-    ).storageShapeForTest();
+    // Born here, after what the upgraded object did: it settled one turn.
+    const born = `shape-born-here-${crypto.randomUUID()}`;
+    expect(await (await agent(born)).saveForTest("a question")).toBe(
+      "completed"
+    );
+    const bornHere = await (await agent(born)).storageShapeForTest();
 
-    // The work list. A migration unit deletes the lines it makes true.
-    expect(shapeDifferences(migrated, bornHere)).toEqual([
-      "table cf_agents_chat_progress: only in the upgraded object",
-      "table cf_agents_context_blocks: only in the upgraded object",
-      "table cf_agents_facet_runs: only in the upgraded object",
-      "table cf_agents_fibers: only in the upgraded object",
-      "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
-      "table cf_agents_runs: only in the upgraded object",
-      "table cf_agents_stream_blocks: only in the upgraded object",
-      "table cf_agents_stream_counters__c_think_2dharness: only in the upgraded object",
-      "table cf_agents_streams: only in the upgraded object",
-      "table cf_think_scheduled_tasks: only in the upgraded object",
-      "table cf_think_submissions: only in the upgraded object",
-      "KV key cf:chat-recent-terminals: only in the upgraded object",
-      "KV key cf:chat-recovery:progress: only in the upgraded object",
-      "KV key cf_agents:streams_schema_version: only in the upgraded object"
-    ]);
+    // Nothing differs: the migration leaves what an object born here has,
+    // but for the release's three fiber tables.
+    // The M2 exception is that they STAY: removing them at this start is
+    // what reset a sub-agent's tree. A change that drops them fails here.
+    expect(Object.keys(migrated.tables)).toEqual(
+      expect.arrayContaining([...RELEASE_FIBER_TABLES])
+    );
+    expect(
+      shapeDifferences(migrated, bornHere, {
+        // The M2 exception: they stay, and must be empty.
+        mayStayEmpty: RELEASE_FIBER_TABLES
+      })
+    ).toEqual([]);
   }, 40_000);
 });

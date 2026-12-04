@@ -310,6 +310,87 @@ to `true` in the Wrangler configuration, beside `traces`:
 Wrangler may warn about the key (`Unexpected fields found in observability
 field: "agents"`) and still deploys it.
 
+### What an `AIChatAgent` trace shows
+
+Each call of `onChatMessage` is an `invoke_agent` span named for your class.
+It opens before the call and ends when the reply's stream ends. It carries
+`gen_ai.agent.name`, `gen_ai.agent.id` and `gen_ai.conversation.id` (the
+instance name) and the turn's `cloudflare.agents.turn.*` attributes. A stop
+ends it at the stop, marked `cloudflare.agents.canceled`. A turn recovered
+after a reset has one span for each attempt.
+
+In an agent that is not a sub-agent, the spans of a turn that is stopped, or
+that another message arrives during, reach an exporter with their names
+only, as on the previous release.
+
+When `onChatMessage` calls a wrapped `streamText` or `generateText`
+(`wrapAISDK`), that call's `chat` and `execute_tool` spans are children of
+this span, and its model, usage and finish reason are written on it. The
+wrapped call opens no `invoke_agent` span of its own.
+
+The turn's other work is grouped under spans that are not GenAI operations.
+Each carries `cloudflare.agents.component` set to `ai_chat`.
+
+- `chat_interaction` covers accepting a request from a client. When the
+  request joins waiting messages into one, `merge_queued_messages` is under it.
+- `chat_turn` covers one attempt of the turn. Under it, in order:
+  `persist_incoming_messages`, `prepare_chat_context` (the wait for MCP
+  connections), `repair_interrupted_tools` (only when a tool call left
+  unfinished is settled), the `invoke_agent` span, and `persist_chat_result`
+  (storing the finished reply).
+
+### What a Think trace shows
+
+Beside the `invoke_agent`, `chat` and `execute_tool` spans, Think groups its
+own work under spans that are not GenAI operations. Each carries
+`cloudflare.agents.component` set to `think`.
+
+- **A turn.** A `prepare_agent` span, with the turn's
+  `cloudflare.agents.turn.*` attributes, covers building the turn before its
+  `invoke_agent` span opens. When the turn called tools, the `invoke_agent`
+  span carries `cloudflare.agents.tool.count`. It also carries the token
+  details the model reported, summed over the turn's model calls
+  (`gen_ai.usage.cache_creation.input_tokens`,
+  `gen_ai.usage.cache_read.input_tokens` and
+  `gen_ai.usage.reasoning.output_tokens`). When a turn is stopped, its span ends
+  at the stop. In an agent that is not a sub-agent, the stopped turn's
+  spans reach an exporter with their names only, as on the previous release.
+- **A chat request.** As for `AIChatAgent`, a request from a client is
+  accepted inside `chat_interaction`. Think stores the request's messages as
+  its turn starts, inside `persist_incoming_messages`, and each attempt of
+  the turn then runs inside `chat_turn`, with the `invoke_agent` span and
+  `persist_chat_result` (the store of the reply) under it. These carry the
+  turn's `cloudflare.agents.turn.*` attributes.
+- **A submission.** `submitMessages()` accepts inside `chat_submission`, with
+  `accept_chat_submission` under it. The submission's run is a `chat_submission`
+  span with `execute_chat_submission` under it.
+- **A start.** `think_start` covers Think's start. Under it, in order:
+  `initialize_think_session`, `hydrate_think_session`, `initialize_think_chat`,
+  the Agent's own `agent_start` (which has no `think` component attribute),
+  `recover_think_durable_work` and `reconcile_think_schedules`.
+
+### Limits of a chat trace
+
+- **The tree of a turn.** On `AIChatAgent`, a request from a client gives
+  `chat_interaction`, with `chat_turn` under it and the turn's other spans
+  under `chat_turn`. On Think, `prepare_agent` and `chat_turn` are both
+  directly under `chat_interaction`, and so is `persist_incoming_messages`
+  when the turn stores messages the request brought: `prepare_agent` is beside
+  `chat_turn`, not under it.
+- **A turn cut at a root.** In an agent that is not a sub-agent, a later
+  message from a client (such as a stop, or a request from a second tab) cuts the
+  running turn's spans: they reach an exporter with their names only, and the
+  turn has no `persist_chat_result` span. A stopped `AIChatAgent` turn at a
+  root is not listed in the Agents pages of the dashboard. In a sub-agent the
+  same turns are exported whole, with the turn's attributes, and a stopped
+  turn is marked `cloudflare.agents.canceled`.
+- **`chat_turn` at a root.** On an `AIChatAgent` that is not a sub-agent, the
+  `chat_turn` of a turn that starts as a client's request is accepted ends
+  at that acceptance, and is marked `cloudflare.agents.span.truncated` =
+  `true`. Its
+  `invoke_agent` child runs on and keeps its attributes. The `chat_turn` of a
+  continuation is not truncated.
+
 ### AI SDK v6 and v7
 
 Wrap the SDK namespace and call the wrapped functions:
