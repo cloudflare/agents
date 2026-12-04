@@ -405,6 +405,61 @@ describe("ThinkChat", () => {
     again.close();
   });
 
+  it("ends once a turn a tab stops while it is being set up: no model call, nothing later, and the next question is answered", async () => {
+    const stub = fresh();
+    const client = await connect(stub);
+    await stub.waitOnSignalInBeforeTurn();
+    client.send(chatRequest("req-1", "hello"));
+    // The turn is in its setup: its `beforeTurn` waits.
+    await vi.waitFor(async () =>
+      expect(await stub.beforeTurnSignalSeen()).toBe("waiting")
+    );
+    // Its attempt runs here from its first line: the stop is the harness's.
+    expect(await stub.attemptRuns("req-1")).toBe(true);
+    client.send({ type: "cf_agent_chat_request_cancel", id: "req-1" });
+    await client.until((f) => f.done === true && f.id === "req-1");
+    expect(await stub.beforeTurnSignalSeen()).toBe("aborted");
+    expect(await stub.modelCalls()).toBe(0);
+
+    // The next question is answered, and the stopped one ended once.
+    await stub.waitOnSignalInBeforeTurn(false);
+    client.send(chatRequest("req-2", "hello"));
+    await client.until((f) => f.done === true && f.id === "req-2");
+    expect(await stub.modelCalls()).toBe(1);
+    expect(
+      client.seen.filter((f) => f.done === true && f.id === "req-1")
+    ).toHaveLength(1);
+    expect(
+      (await stub.messages()).filter((m) => m.startsWith("assistant:"))
+    ).toHaveLength(1);
+    client.close();
+  });
+
+  it("ends a turn a tab stops after a reset cut it, before it is woken: the tab is told it ended", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    const client = await connect(stub);
+    client.send(chatRequest("req-1", "slow"));
+    await stub.streamed();
+    // While it streams, an attempt of it runs here: a stop is the harness's.
+    expect(await stub.attemptRuns("req-1")).toBe(true);
+    client.close();
+
+    await abortAllDurableObjects();
+    stub = fresh(name);
+    // The stop is the first thing the object hears after the reset: the
+    // turn is recorded as running and no attempt of it runs. Nothing is
+    // asked of the object in between: a call would give the run time to be
+    // woken, and a stop of a woken run is the harness's.
+    const again = await connect(stub);
+    again.send({ type: "cf_agent_chat_request_cancel", id: "req-1" });
+    await again.until((f) => f.done === true && f.id === "req-1");
+    expect(again.seen.some((f) => f.done === true && f.id === "req-1")).toBe(
+      true
+    );
+    again.close();
+  });
+
   it("refuses a tab's result for a tool the server runs: nothing is stored and the tool has not run", async () => {
     const stub = fresh();
     const client = await connect(stub);

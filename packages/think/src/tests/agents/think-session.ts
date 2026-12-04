@@ -3093,9 +3093,43 @@ export class ThinkTestAgent extends Think {
   private _recoveryTurnGateForTest: Promise<void> | null = null;
   private _recoveryContinuesHeldForTest = 0;
 
+  private _beforeTurnHoldForTest:
+    | { entered: boolean; release: () => void; released: Promise<void> }
+    | undefined;
+
+  /** Hold the next turn in its `beforeTurn` until released. */
+  async holdBeforeTurnForTest(): Promise<void> {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this._beforeTurnHoldForTest = { entered: false, release, released };
+  }
+
+  /** Whether the held turn has reached its `beforeTurn`. */
+  async beforeTurnHeldForTest(): Promise<boolean> {
+    return this._beforeTurnHoldForTest?.entered ?? false;
+  }
+
+  /** Let the held `beforeTurn` go on, and hold no later one. */
+  async releaseBeforeTurnForTest(): Promise<void> {
+    this._beforeTurnHoldForTest?.release();
+    this._beforeTurnHoldForTest = undefined;
+  }
+
+  /** The status of a request's run, or null when it has none. */
+  async runStatusForTest(requestId: string): Promise<string | null> {
+    return this.tasks.peek(requestId)?.status ?? null;
+  }
+
   override beforeTurn(
     ctx: TurnContext
   ): TurnConfig | void | Promise<TurnConfig | void> {
+    const setupHold = this._beforeTurnHoldForTest;
+    if (setupHold && !setupHold.entered) {
+      setupHold.entered = true;
+      return setupHold.released.then(() => undefined);
+    }
     if (this._probeAttemptFromTurn) {
       this._probeAttemptFromTurn = false;
       const runId = `probe-attempt-${crypto.randomUUID()}`;

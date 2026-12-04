@@ -2551,6 +2551,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return this.harness.abort(this.harness.session().id, operationId, reason);
   }
 
+  /** Whether an attempt of the operation runs in this isolate. */
+  attemptRuns(operationId: string): boolean {
+    return this.harness.attemptRuns(this.harness.session().id, operationId);
+  }
+
   abort(operationId?: string, session?: string): Promise<boolean> {
     return this.harness.session(session).abort(operationId);
   }
@@ -3527,8 +3532,8 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return this.ctx.storage.kv.get<string[]>(ENDED_KEY) ?? [];
   }
 
-  waitOnSignalInBeforeTurn(): void {
-    this.ctx.storage.kv.put(WAIT_ON_SIGNAL_KEY, true);
+  waitOnSignalInBeforeTurn(wait = true): void {
+    this.ctx.storage.kv.put(WAIT_ON_SIGNAL_KEY, wait);
   }
 
   /** How far a `beforeTurn` waiting on its signal got. */
