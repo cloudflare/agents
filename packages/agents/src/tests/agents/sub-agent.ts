@@ -4,7 +4,6 @@ import {
   storeAgentAsReleased
 } from "./legacy-fibers";
 import { carryReleasedFacetWakes } from "../../fiber-runs";
-import { importLegacyFibers } from "../../fiber-runs";
 import {
   alarmIsDue,
   seedReleaseStorage,
@@ -67,7 +66,9 @@ const IDENTITY_KEYS = new Set([
  * nothing; the fibers' carry then moves the rows (the call the host
  * schema's step makes in the fiber recovery, where they were always
  * carried); Tasks' start arms the wakes of the runs that were written, so
- * the test's own drain recovers them.
+ * the test's own drain recovers them. (A real start runs Tasks' start
+ * BEFORE the carry and recovers what is due itself; here the carry is
+ * called alone, so Tasks' start is run after it to arm the wakes.)
  */
 async function startAsUpgradedSubAgent(agent: Agent): Promise<void> {
   // SAFETY: the start's own private steps, for a test.

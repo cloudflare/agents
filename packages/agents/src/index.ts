@@ -902,13 +902,13 @@ export class Agent<
     // anything of this version reads or makes a table: every step in one
     // transaction. An object the release never ran on runs none.
     // In a sub-agent too, though its fibers step does nothing here (it
-    // moves its rows later, in the fiber recovery's schema step): DO NOT
-    // skip this transaction for a sub-agent. Measured on a deployment
-    // (the lead's ruling of 3 Dec 20:18): with it opened here, even empty,
-    // a nested sub-agent's first start after the upgrade is clean (0 of
-    // 10, no reset in Workers Logs); the same later writes with no
-    // transaction opened here had that start reset by the platform (10 of
-    // 10).
+    // moves its rows later, in the fiber recovery's schema step). Keep a
+    // sub-agent's path exactly as it is: this shape is the only one
+    // measured clean on a deployment (a nested sub-agent's first start
+    // after the upgrade: 0 of 10 reset, three runs); every variant tried
+    // (the rows emptied here, or later by another route, with or without
+    // this transaction) had that start reset by the platform, 10 of 10,
+    // and which difference matters is not known.
     if (releaseKey) {
       migrateReleaseStorage(this.ctx.storage, [
         ...this._ownReleaseMigrationSteps(),

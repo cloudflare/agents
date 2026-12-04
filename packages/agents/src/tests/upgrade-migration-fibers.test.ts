@@ -139,6 +139,30 @@ describe("Agent upgraded over a release's fibers", () => {
     ]);
   }, 40_000);
 
+  it("keeps a release Task whose id a managed fiber's row also holds: the Task stands and that fiber is not carried", async () => {
+    const name = `fibers-same-id-${crypto.randomUUID()}`;
+    const id = await (
+      await agent(name)
+    ).seedReleasedTaskUnderFiberIdForTest("k-completed");
+    await (await agent(name)).endIsolateForTest().catch(() => {});
+
+    const { shape, fibers } = await atRest(name);
+
+    // Tasks' step runs first, so the release's Task is this version's run
+    // under that id before a fiber is imported.
+    expect(await (await agent(name)).taskRunForTest(id)).toEqual({
+      definition: "app-task",
+      status: "completed",
+      result: "the task"
+    });
+    // The fiber that shared the id is not carried (a run under an id is
+    // never replaced); the others are, and the release's tables are gone.
+    expect(fibers).toEqual({ ...migrated, completed: null });
+    for (const table of fiberTables) {
+      expect(shape.tables[table]).toBeUndefined();
+    }
+  });
+
   it("runs once: a second start imports nothing, recovers nothing again and changes nothing", async () => {
     const name = await upgraded();
     const first = await atRest(name);

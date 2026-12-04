@@ -41,6 +41,41 @@ export class TestRunFiberAgent extends Agent {
     return storageShape(this.ctx);
   }
 
+  /**
+   * The release's storage with one more row: a Task run the release
+   * settled, under the id a managed fiber's row also holds.
+   */
+  async seedReleasedTaskUnderFiberIdForTest(key: string): Promise<string> {
+    await seedReleaseStorage(this.ctx, releasedFibers as ReleaseDump);
+    const [fiber] = this.ctx.storage.sql
+      .exec<{
+        fiber_id: string;
+      }>("SELECT fiber_id FROM cf_agents_fibers WHERE idempotency_key = ?", key)
+      .toArray();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO cf_agents_task_runs
+         (run_id, definition, state, result, created_at, updated_at, settled_at)
+       VALUES (?, 'app-task', 'completed', '"the task"', 1, 2, 2)`,
+      fiber.fiber_id
+    );
+    await this.ctx.storage.sync();
+    return fiber.fiber_id;
+  }
+
+  /** A Task run as stored, by its id. */
+  async taskRunForTest(
+    runId: string
+  ): Promise<{ definition: string; status: string; result: unknown } | null> {
+    const run = await this.tasks.get(runId);
+    return run
+      ? {
+          definition: run.definition,
+          status: run.status,
+          result: run.status === "completed" ? run.result : undefined
+        }
+      : null;
+  }
+
   /** Ends the isolate as a deploy does: the next call starts this version. */
   async endIsolateForTest(): Promise<void> {
     // The release's alarm, set in the call that ends the isolate: it

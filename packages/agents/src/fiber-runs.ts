@@ -908,6 +908,11 @@ function parseJson(text: string | null): TaskJson | undefined {
  * Tasks, become fiber runs, and the two tables and their schema key go. An
  * unsettled body comes back interrupted, so its next attempt is its
  * recovery.
+ *
+ * It runs after Tasks' own step, so the release's Task runs are this
+ * version's before a fiber is imported. An import is refused when a run
+ * already holds the fiber's id (a Task of the app's under the same id):
+ * that run stands as it is and the fiber is not carried.
  */
 export function migrateReleasedFibers(
   storage: {
