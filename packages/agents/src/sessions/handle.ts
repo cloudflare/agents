@@ -206,6 +206,19 @@ export class Session {
     return this.#core.existingIds(this.sessionId, ids);
   }
 
+  /**
+   * @internal Sibling-package support, not a public API. The stored
+   * messages with these ids, read together: one statement for a list that
+   * {@link getMessage} would read a message at a time. The caller bounds
+   * the list.
+   */
+  async internal_messagesById(
+    ids: readonly string[]
+  ): Promise<Map<string, SessionMessage>> {
+    await this.#ready();
+    return this.#core.messagesById(this.sessionId, ids);
+  }
+
   async getMessage(id: string): Promise<SessionMessage | null> {
     await this.#ready();
     return this.#core.getMessage(this.sessionId, id);

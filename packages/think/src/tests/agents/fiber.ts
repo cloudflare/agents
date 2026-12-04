@@ -29,6 +29,46 @@ type RecoveredFiberInfo = {
 };
 
 export class ThinkFiberTestAgent extends Think {
+  /** The SDK spans this object opened, in order: name, parent's name. */
+  spansOpened: { name: string; under: string | undefined }[] = [];
+  #spanStack: string[] = [];
+
+  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
+    super(ctx, env);
+    // Record each span the SDK opens through the Agent's own helper.
+    const open = this._withAgentSpan.bind(this);
+    // SAFETY: the helper's own overloads; only its name is read here.
+    this._withAgentSpan = ((
+      ...args: Parameters<typeof open>
+    ): ReturnType<typeof open> => {
+      const [operation] = args;
+      this.spansOpened.push({
+        name: operation,
+        under: this.#spanStack.at(-1)
+      });
+      this.#spanStack.push(operation);
+      const left = () => {
+        this.#spanStack.splice(this.#spanStack.lastIndexOf(operation), 1);
+      };
+      let result: ReturnType<typeof open>;
+      try {
+        result = open(...args);
+      } catch (error) {
+        left();
+        throw error;
+      }
+      if (result instanceof Promise) return result.finally(left);
+      left();
+      return result;
+    }) as typeof this._withAgentSpan;
+  }
+
+  async getSpansOpened(): Promise<
+    { name: string; under: string | undefined }[]
+  > {
+    return this.spansOpened;
+  }
+
   executionLog: string[] = [];
   recoveredFibers: RecoveredFiberInfo[] = [];
 

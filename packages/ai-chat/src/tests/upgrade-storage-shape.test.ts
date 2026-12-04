@@ -4,7 +4,8 @@ import { getAgentByName } from "agents";
 import {
   maskIds,
   settledShape,
-  shapeDifferences
+  shapeDifferences,
+  RELEASE_FIBER_TABLES
 } from "../../../agents/src/tests/helpers/release-storage";
 import releasedChatStorage from "../../../agents/src/tests/helpers/release-dumps/chat.json";
 
@@ -51,12 +52,19 @@ describe("AIChatAgent upgraded over a release's storage", () => {
     ).storageShapeForTest();
 
     // The work list. A migration unit deletes the lines it makes true.
-    expect(shapeDifferences(migrated, bornHere)).toEqual([
+    // The M2 exception is that they STAY: removing them at this start is
+    // what reset a sub-agent's tree. A change that drops them fails here.
+    expect(Object.keys(migrated.tables)).toEqual(
+      expect.arrayContaining([...RELEASE_FIBER_TABLES])
+    );
+    expect(
+      shapeDifferences(migrated, bornHere, {
+        // The M2 exception: they stay, and must be empty.
+        mayStayEmpty: RELEASE_FIBER_TABLES
+      })
+    ).toEqual([
       "table cf_agents_chat_progress: only in the upgraded object",
-      "table cf_agents_facet_runs: only in the upgraded object",
-      "table cf_agents_fibers: only in the upgraded object",
       "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
-      "table cf_agents_runs: only in the upgraded object",
       "table cf_agents_stream_counters: only in the upgraded object",
       "table cf_ai_chat_agent_tool_milestones: only in the upgraded object",
       "table cf_ai_chat_agent_tool_runs: only in the upgraded object",

@@ -185,6 +185,18 @@ describe("ThinkChat", () => {
     expect((await stub.messages()).at(-1)).toBe(
       "assistant: [ask output-available] tool said: because"
     );
+    // The continuation's setup span is named as the turn the tab's answer
+    // started (the host is told what started it), not as a programmatic
+    // turn: the first setup is the request's.
+    const setups = (
+      JSON.parse(await stub.spans()) as {
+        name?: string;
+        attributes: Record<string, unknown>;
+      }[]
+    )
+      .filter((span) => span.name === "prepare_agent")
+      .map((span) => span.attributes["cloudflare.agents.turn.trigger"]);
+    expect(setups).toEqual(["programmatic", "auto-continuation"]);
     client.close();
   });
 
@@ -619,9 +631,15 @@ describe("ThinkChat", () => {
         })
       }
     });
-    await client.until((f) => f.done === true && f.id === "req-2");
+    const end = await client.until((f) => f.done === true && f.id === "req-2");
+    // The follow-up was taken, not refused: it ended without an error and
+    // stored its question and a reply after what was there.
+    expect(end.error).toBeFalsy();
     const after = await stub.messages();
     expect(after.slice(0, before.length)).toEqual(before);
+    expect(after).toHaveLength(before.length + 2);
+    expect(after.at(-2)).toBe("user: hello 2");
+    expect(after.at(-1)).toMatch(/^assistant: /);
     client.close();
   });
 

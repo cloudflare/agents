@@ -57,6 +57,7 @@ import {
 } from "agents/chat";
 import type { Streams } from "agents/streams";
 import { Sessions, type Session } from "agents/sessions";
+import { distrustHeld, heldTrustIn } from "agents/internal";
 import {
   CHAT_RECOVERY_TASK_NAME,
   broadcastReachesUnlistedSockets,
@@ -801,10 +802,16 @@ export class AIChatAgent<
         "startup",
         { "cloudflare.agents.component": "ai_chat" },
         async (update) => {
+          // The list just read IS the stored chat, unless something else
+          // touched the chat while it was read (a turn recovered during
+          // the start): a turn may then take it without reading again.
+          const trust = heldTrustIn(this.streams);
+          const epoch = trust.epoch;
           this.messages = await hydrateMessages(
             this.#session,
             this.hydrationByteBudget
           );
+          if (trust.epoch === epoch) trust.trusted = true;
           update({
             "cloudflare.agents.chat.messages.loaded": this.messages.length
           });
@@ -1651,6 +1658,9 @@ export class AIChatAgent<
     /** @internal */
     options?: { _deleteStaleRows?: boolean }
   ) {
+    // A write from outside a turn's own flow: a turn reads the stored chat
+    // before the agent's list stands in for it again.
+    distrustHeld(this.streams);
     // Snapshot the pre-write transcript: `this.messages` is mirrored from the
     // change feed and therefore mutates as the writes below land.
     const priorMessages = [...this._stored()];

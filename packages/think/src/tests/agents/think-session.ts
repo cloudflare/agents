@@ -1,3 +1,8 @@
+import {
+  seedReleaseStorage,
+  type ReleaseDump
+} from "../../../../agents/src/tests/helpers/release-storage";
+import releasedThinkStorage from "../../../../agents/src/tests/helpers/release-dumps/think.json";
 import { subscribe } from "agents/observability";
 import {
   subscribe as subscribeToChannel,
@@ -11716,7 +11721,47 @@ export class ThinkToolsTestAgent extends Think {
       message: "old"
     });
     await agent.insertLegacyKeyedActionRowForTest("recorded", { n: 1 });
+    // The action is there from each start on, so a count of 0 runs at a
+    // later start says nothing ran, not that there was nothing to run it.
+    await agent.keepDurablePauseActionForTest();
     await agent.markReleaseRanForTest();
+  }
+
+  /**
+   * Replace sub-agent `child`'s storage with what a think@0.24.0 object
+   * left (a dump the release wrote: it holds a parked approval, with
+   * the release's Tasks, Sessions and action tables), before the child's
+   * first start on this version over it.
+   */
+  async seedChildFromReleaseDumpForTest(child: string): Promise<void> {
+    await (
+      await this.subAgent(ThinkToolsTestAgent, child)
+    ).seedReleaseDumpAsSubAgentForTest();
+  }
+
+  /** The dump as this object's storage, with its own sub-agent keys kept. */
+  async seedReleaseDumpAsSubAgentForTest(): Promise<void> {
+    // The keys that say which sub-agent this is stay this object's own:
+    // the dump was a root's, and without the flag the next start would
+    // take this object for one.
+    const identity = [
+      "cf_agents_facet_name",
+      "cf_agents_is_facet",
+      "cf_agents_parent_path"
+    ].flatMap((key) => {
+      const value = this.ctx.storage.kv.get(key);
+      return value === undefined ? [] : [[key, value] as const];
+    });
+    // A sub-agent has no alarm of its own.
+    await seedReleaseStorage(this.ctx, {
+      ...(releasedThinkStorage as ReleaseDump),
+      alarm: null
+    });
+    for (const [key, value] of identity) this.ctx.storage.kv.put(key, value);
+    // The fixture's own setting, beside the release's keys: the action is
+    // there from each start on.
+    await this.keepDurablePauseActionForTest();
+    await this.ctx.storage.sync();
   }
 
   /** A settled keyed action as think@0.24.0 recorded it. */
@@ -11748,6 +11793,20 @@ export class ThinkToolsTestAgent extends Think {
         ${Date.now()}, ${Date.now()}
       )
     `;
+  }
+
+  /** Made once per instance: another value says another instance answers. */
+  readonly #instanceIdForTest = crypto.randomUUID();
+
+  async instanceIdForTest(): Promise<string> {
+    return this.#instanceIdForTest;
+  }
+
+  /** The instance of sub-agent `child` that answers now. */
+  async childInstanceIdForTest(child: string): Promise<string> {
+    return (
+      await this.subAgent(ThinkToolsTestAgent, child)
+    ).instanceIdForTest();
   }
 
   /** What sub-agent `child` has of the actions 0.24.0 stored there. */

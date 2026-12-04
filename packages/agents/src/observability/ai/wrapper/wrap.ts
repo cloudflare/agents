@@ -14,7 +14,7 @@ import {
 import type { SemanticContext } from "../../genai/telemetry";
 import { writeSpanAttributes } from "../../tracing/tracer";
 import type { TraceAttributes } from "../../tracing/tracer";
-import type { AgentTracer } from "../../tracing/tracer";
+import type { AgentSpan, AgentTracer } from "../../tracing/tracer";
 import {
   extractModelInfo,
   extractRequestSummary,
@@ -85,6 +85,34 @@ export function createAISDKWrapper<T extends Record<string, unknown>>(
   }) as T;
 }
 
+/** What adds up over an operation's calls: token counts, tool calls. */
+const SUMMED = (key: string) =>
+  key.startsWith("gen_ai.usage.") ||
+  key.startsWith("cloudflare.agents.usage.") ||
+  key === TraceAttribute.Cloudflare.ToolCount;
+
+/**
+ * The operation span a host opened for the work running now, if it did:
+ * a wrapped AI SDK call made inside it is part of that operation and opens
+ * no operation span of its own.
+ */
+const hostOperation = new AsyncLocalStorage<AISDKOperationTrace>();
+
+/**
+ * @internal Run `work` inside an operation span its host opened
+ * ({@link openAISDKOperation}): with the span active, and so that a
+ * wrapped `streamText` / `generateText` call made by `work` (an app's own,
+ * through {@link createAISDKWrapper}) joins it: the call describes the
+ * host's span, its `chat` and `execute_tool` spans are that span's
+ * children, and what it used is noted on it. The host ends the span.
+ */
+export function runInAISDKOperation<R>(
+  trace: AISDKOperationTrace,
+  work: () => R
+): R {
+  return trace.run(() => hostOperation.run(trace, work));
+}
+
 /** One operation span over model calls its host makes one at a time. */
 export type AISDKOperationTrace = {
   /** Whether anything is listening: a host can skip work only a span needs. */
@@ -109,6 +137,12 @@ export type AISDKOperationTrace = {
     toolCallId: string,
     state: "requested" | "denied" | "approved"
   ): void;
+  /**
+   * @internal Add what one model call of the operation reported (its
+   * finish attributes) to the span, which stays open. Token counts add up
+   * over the operation's calls; the rest is the last call's.
+   */
+  note(attributes: TraceAttributes): void;
   /** End the span with the operation's totals: the AI SDK's result shape. */
   finish(result?: unknown): void;
   /**
@@ -147,6 +181,7 @@ export function openAISDKOperation(
           model: (model) => model,
           describe() {},
           approval() {},
+          note() {},
           finish() {},
           fail() {}
         };
@@ -164,6 +199,8 @@ export function openAISDKOperation(
       // The span is active here: work run through the snapshot later is
       // traced under it.
       const active = AsyncLocalStorage.snapshot();
+      // Token counts noted so far, by attribute: they add up over the calls.
+      const counted = new Map<string, number>();
       return {
         traced: true,
         run: (work) => active(work),
@@ -197,6 +234,19 @@ export function openAISDKOperation(
               context
             )
           ),
+        note: (attributes) => {
+          const summed: Record<string, TraceAttributes[string]> = {};
+          for (const [key, value] of Object.entries(attributes)) {
+            if (typeof value === "number" && SUMMED(key)) {
+              const total = (counted.get(key) ?? 0) + value;
+              counted.set(key, total);
+              summed[key] = total;
+            } else {
+              summed[key] = value;
+            }
+          }
+          writeSpanAttributes(operationSpan, summed);
+        },
         finish: (result) =>
           operationSpan.finish(
             result === undefined
@@ -277,8 +327,66 @@ function createOperationWrapper(
   // anyway). The full attribute spec — metadata enumeration, request fields,
   // context allowlists — is computed lazily, after isTraced confirms someone
   // is listening, so untraced calls never touch caller getters beyond that.
+  /**
+   * The call as part of the operation span its host opened: no operation
+   * span of its own.
+   */
+  const joined = (
+    host: AISDKOperationTrace,
+    params: AISDKCallParams,
+    args: unknown[]
+  ): unknown => {
+    host.describe(params);
+    const context = semanticContext(params);
+    recordDeniedApprovalResponses(
+      instrumentation.tracer,
+      params.messages,
+      context
+    );
+    const hasModelSpan = canWrapModel(wrapLanguageModel, params.model);
+    const result = operation(
+      operationParamsForCall(
+        params,
+        operationName,
+        wrapLanguageModel,
+        instrumentation.tracer,
+        storage,
+        context,
+        isAISDKInvocationBounded(params)
+      ),
+      ...args
+    );
+    // The host's span is not this call's to end: what the call reports
+    // is noted on it.
+    // A call that fails or is stopped part-way still used what it
+    // reported: that is written before `fail`, and noted too.
+    const noting: AgentSpan & {
+      writeAttributes(attributes: TraceAttributes): void;
+    } = {
+      isTraced: true,
+      finish: (attributes) => host.note(attributes ?? {}),
+      writeAttributes: (attributes) => host.note(attributes),
+      fail() {}
+    };
+    if (isStreamOperation(operationName)) {
+      return finishWhenStreamCompletes(result, noting, {
+        includeResponse: !hasModelSpan
+      });
+    }
+    return Promise.resolve(result).then((settled) => {
+      host.note(
+        finishAttributesFromResult(settled, { includeResponse: !hasModelSpan })
+      );
+      return settled;
+    });
+  };
+
   if (isStreamOperation(operationName)) {
     return (params, ...args) => {
+      const host = hostOperation.getStore();
+      if (host?.traced && operationName === "streamText") {
+        return joined(host, params, args);
+      }
       const boundToInvocation = isAISDKInvocationBounded(params);
       return instrumentation.tracer.openSpan(
         operationSpanName(agentNameForCall(params)),
@@ -331,6 +439,10 @@ function createOperationWrapper(
   }
 
   return async (params, ...args) => {
+    const host = hostOperation.getStore();
+    if (host?.traced && operationName === "generateText") {
+      return joined(host, params, args);
+    }
     const boundToInvocation = isAISDKInvocationBounded(params);
     return instrumentation.tracer.withSpan(
       operationSpanName(agentNameForCall(params)),
