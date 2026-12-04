@@ -1277,9 +1277,7 @@ async function applyAnswer(
     // One continuation per answered batch, however many answers race to
     // complete it; an earlier answer of the batch may have asked for it.
     const wanted = continueWanted(deps);
-    const waits =
-      waitsOnAnswer(next) ||
-      (await waitsOnClientRun(deps, next, options.clientTools));
+    const waits = waitsOnAnswer(next) || (await waitsOnClientRun(deps, next));
     if (options.autoContinue && waits) wanted.add(next.id);
     if (!waits && (options.autoContinue || wanted.has(next.id))) {
       wanted.delete(next.id);
@@ -1409,49 +1407,28 @@ function waitsOnAnswer(message: UIMessage): boolean {
 
 /**
  * Whether a message holds a call the user approved that the CLIENT runs
- * and that has no result yet. The reply continues at that result, not at
- * the approval: a request sent before it would hold a call with no result.
- * The host says which calls the client runs; without its word they are the
- * tools a tab declared.
+ * (the host says which) and that has no result yet. The reply continues
+ * at that result, not at the approval: a request sent before it would
+ * hold a call with no result.
  */
 async function waitsOnClientRun(
   deps: ChatDeps,
-  message: UIMessage,
-  declaredNow: unknown
+  message: UIMessage
 ): Promise<boolean> {
-  const approved = message.parts.filter(
-    (part) =>
+  if (!deps.clientRuns) return false;
+  for (const part of message.parts) {
+    if (
       "toolCallId" in part &&
       (part as { state?: unknown }).state === "approval-responded" &&
       (part as { approval?: { approved?: unknown } }).approval?.approved ===
-        true
-  );
-  if (approved.length === 0) return false;
-  let declared: Set<string> | undefined;
-  for (const part of approved) {
-    const toolCallId = (part as { toolCallId: string }).toolCallId;
-    const toolName = toolNameOf(part);
-    if (deps.clientRuns) {
-      if (await deps.clientRuns({ toolCallId, toolName })) return true;
-      continue;
+        true &&
+      (await deps.clientRuns({
+        toolCallId: (part as { toolCallId: string }).toolCallId,
+        toolName: toolNameOf(part)
+      }))
+    ) {
+      return true;
     }
-    if (!declared) {
-      const stored = await deps.sessions
-        .session(deps.session ?? "")
-        .internal_config(REQUEST_CONTEXT_KEY);
-      const context = stored
-        ? (JSON.parse(stored) as { clientTools?: { name: string }[] })
-        : {};
-      declared = new Set(
-        [
-          ...(context.clientTools ?? []),
-          ...(Array.isArray(declaredNow)
-            ? (declaredNow as { name: string }[])
-            : [])
-        ].map((tool) => tool.name)
-      );
-    }
-    if (toolName !== undefined && declared.has(toolName)) return true;
   }
   return false;
 }

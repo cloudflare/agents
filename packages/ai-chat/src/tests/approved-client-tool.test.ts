@@ -17,7 +17,8 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
     approveThenAnswer(false));
 
   // A tool the tab declared: the reply is not continued at the approval at
-  // all, so the SDK refuses nothing and the tab is sent no error.
+  // all, so the SDK refuses nothing and the tab is sent no error. (This
+  // already held before the change above: it is pinned, not fixed, here.)
   it("waits for the result of a tool the tab declared, with no error", () =>
     approveThenAnswer(true));
 

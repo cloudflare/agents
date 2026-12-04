@@ -140,8 +140,7 @@ export interface ChatDeps {
   /**
    * Whether the CLIENT runs this call (a tool with no `execute` on the
    * server). An approved call the client runs waits for the client's
-   * result: the reply continues there, once, not at the approval. Without
-   * it, the calls the client runs are the tools a tab declared.
+   * result: the reply continues there, once, not at the approval.
    */
   readonly clientRuns?: (call: {
     toolCallId: string;
