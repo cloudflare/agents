@@ -671,17 +671,22 @@ export async function clearChat(deps: ChatDeps, lane: ChatLane): Promise<void> {
   if (parked.size > 0) {
     releaseParked(parked, { type: CHAT_MESSAGE_TYPES.STREAM_RESUME_NONE });
   }
-  // The running turns whose recovery is open, read before the clear drops
-  // their runs' records.
-  const recovering = deps.tasks
-    .peekList({
+  // The turns whose recovery is open, whatever state their run is in,
+  // read before the clear drops their runs' records. (One that waits out
+  // its retry is told below, with its tabs.)
+  const recovering = [
+    ...deps.tasks.peekList({
       definition: lane.definition,
       lane: lane.lane,
       status: ["running"],
       results: false
-    })
+    }),
+    ...waiting
+  ]
     .map((run) => run.runId)
-    .filter((id) => recoveryOpen(deps, id));
+    .filter(
+      (id) => !retrying.some((run) => run.id === id) && recoveryOpen(deps, id)
+    );
   await deps.tasks.clear(lane.lane, "chat cleared");
   for (const run of unstarted) {
     endUnstarted(deps, run.id, "skipped", run.metadata);
