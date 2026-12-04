@@ -990,7 +990,7 @@ describe("ThinkHarness: what a settled turn leaves in storage", () => {
           input_parts: number | null;
         }>(
           `SELECT run_id, definition, status, input, input_parts
-           FROM cf_agents_task_runs
+           FROM cf_agents_tasks
            WHERE definition LIKE '__cf_think_harness_%'
            ORDER BY created_at, run_id`
         )
@@ -2789,8 +2789,8 @@ describe("ThinkHarness's own Tasks", () => {
     const stub = env.THINK_WITH_STREAMS.getByName(crypto.randomUUID());
     expect(await stub.prompt("hello")).toBe("done");
     expect(await stub.taskRuns()).toEqual({
-      cf_agents_task_runs: 0,
-      cf_agents_task_runs__c_think_2dharness: 1
+      cf_agents_tasks: 0,
+      cf_agents_tasks__c_think_2dharness: 1
     });
     expect(await stub.ownRuns()).toBe(0);
   });

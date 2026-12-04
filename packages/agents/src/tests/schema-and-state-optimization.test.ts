@@ -68,7 +68,25 @@ const EXPECTED_SCHEMA_DDL = [
         data TEXT NOT NULL,
         PRIMARY KEY (run_id, piece)
       ) WITHOUT ROWID`,
-  `CREATE TABLE cf_agents_task_runs (
+  `CREATE TABLE cf_agents_task_steps (
+        run_id TEXT NOT NULL,
+        step_name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('do', 'sleep')),
+        state TEXT NOT NULL CHECK (state IN (
+          'running', 'waiting', 'completed', 'failed'
+        )),
+        result TEXT,
+        error_name TEXT,
+        error_message TEXT,
+        attempt INTEGER NOT NULL DEFAULT 0,
+        next_at INTEGER,
+        created_at INTEGER NOT NULL,
+        started_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        PRIMARY KEY (run_id, step_name)
+      ) WITHOUT ROWID`,
+  `CREATE TABLE cf_agents_tasks (
         run_id TEXT PRIMARY KEY,
         definition TEXT NOT NULL,
         input TEXT,
@@ -97,24 +115,6 @@ const EXPECTED_SCHEMA_DDL = [
         notified TEXT,
         input_parts INTEGER,
         checkpoint TEXT
-      ) WITHOUT ROWID`,
-  `CREATE TABLE cf_agents_task_steps (
-        run_id TEXT NOT NULL,
-        step_name TEXT NOT NULL,
-        kind TEXT NOT NULL CHECK (kind IN ('do', 'sleep')),
-        state TEXT NOT NULL CHECK (state IN (
-          'running', 'waiting', 'completed', 'failed'
-        )),
-        result TEXT,
-        error_name TEXT,
-        error_message TEXT,
-        attempt INTEGER NOT NULL DEFAULT 0,
-        next_at INTEGER,
-        created_at INTEGER NOT NULL,
-        started_at INTEGER,
-        updated_at INTEGER NOT NULL,
-        completed_at INTEGER,
-        PRIMARY KEY (run_id, step_name)
       ) WITHOUT ROWID`,
   `CREATE TABLE cf_agents_workflows (
           id TEXT PRIMARY KEY NOT NULL,

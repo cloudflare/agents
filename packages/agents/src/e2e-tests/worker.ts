@@ -163,7 +163,7 @@ export class RunFiberTestAgent extends Agent<Record<string, unknown>> {
   } {
     const rows = this.sql<{ id: string; snapshot: string | null }>`
       SELECT r.run_id AS id, r.checkpoint -> '$.snapshot' AS snapshot
-      FROM cf_agents_task_runs r
+      FROM cf_agents_tasks r
       WHERE r.definition IN ('__cf_fiber', '__cf_managed_fiber')
         AND (r.status = 'running'
           OR (r.status = 'pending' AND coalesce(r.wait_reason, '') != 'park'))
@@ -195,7 +195,7 @@ export class RunFiberTestAgent extends Agent<Record<string, unknown>> {
     fiber: FiberInspection | null;
   }> {
     const rows = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_task_runs
+      SELECT COUNT(*) AS count FROM cf_agents_tasks
       WHERE definition IN ('__cf_fiber', '__cf_managed_fiber')
         AND (status = 'running'
           OR (status = 'pending' AND coalesce(wait_reason, '') != 'park'))
@@ -211,7 +211,7 @@ export class RunFiberTestAgent extends Agent<Record<string, unknown>> {
   getRunningFiberSnapshot(): unknown {
     const rows = this.sql<{ snapshot: string | null }>`
       SELECT r.checkpoint -> '$.snapshot' AS snapshot
-      FROM cf_agents_task_runs r
+      FROM cf_agents_tasks r
       WHERE r.definition IN ('__cf_fiber', '__cf_managed_fiber')
         AND r.status = 'running'
         AND r.checkpoint -> '$.snapshot' IS NOT NULL
@@ -291,7 +291,7 @@ export class SubAgentFiberChild extends Agent<Record<string, unknown>> {
   } {
     const rows = this.sql<{ id: string; snapshot: string | null }>`
       SELECT r.run_id AS id, r.checkpoint -> '$.snapshot' AS snapshot
-      FROM cf_agents_task_runs r
+      FROM cf_agents_tasks r
       WHERE r.definition IN ('__cf_fiber', '__cf_managed_fiber')
         AND (r.status = 'running'
           OR (r.status = 'pending' AND coalesce(r.wait_reason, '') != 'park'))
@@ -320,7 +320,7 @@ export class SubAgentFiberChild extends Agent<Record<string, unknown>> {
     fiber: FiberInspection | null;
   }> {
     const rows = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_task_runs
+      SELECT COUNT(*) AS count FROM cf_agents_tasks
       WHERE definition IN ('__cf_fiber', '__cf_managed_fiber')
         AND (status = 'running'
           OR (status = 'pending' AND coalesce(wait_reason, '') != 'park'))
@@ -335,7 +335,7 @@ export class SubAgentFiberChild extends Agent<Record<string, unknown>> {
   getRunningFiberSnapshot(): unknown {
     const rows = this.sql<{ snapshot: string | null }>`
       SELECT r.checkpoint -> '$.snapshot' AS snapshot
-      FROM cf_agents_task_runs r
+      FROM cf_agents_tasks r
       WHERE r.definition IN ('__cf_fiber', '__cf_managed_fiber')
         AND r.status = 'running'
         AND r.checkpoint -> '$.snapshot' IS NOT NULL
@@ -463,7 +463,7 @@ abstract class RecoveryRecorderAgent extends Agent<Record<string, unknown>> {
 
   protected _runRowCount(): number {
     const rows = this.sql<{ count: number }>`
-      SELECT COUNT(*) AS count FROM cf_agents_task_runs
+      SELECT COUNT(*) AS count FROM cf_agents_tasks
       WHERE definition IN ('__cf_fiber', '__cf_managed_fiber')
         AND (status = 'running'
           OR (status = 'pending' AND coalesce(wait_reason, '') != 'park'))
@@ -1235,7 +1235,7 @@ export class AbortingRecoveryHookAgent extends Agent<Record<string, unknown>> {
     return (
       this.sql<{
         count: number;
-      }>`SELECT COUNT(*) AS count FROM cf_agents_task_runs
+      }>`SELECT COUNT(*) AS count FROM cf_agents_tasks
       WHERE definition IN ('__cf_fiber', '__cf_managed_fiber')
         AND (status = 'running'
           OR (status = 'pending' AND coalesce(wait_reason, '') != 'park'))`[0]

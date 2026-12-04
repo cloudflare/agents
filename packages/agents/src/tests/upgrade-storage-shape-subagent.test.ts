@@ -94,41 +94,41 @@ describe("a sub-agent upgraded over a release's storage", () => {
     ]);
   }, 60_000);
 
-  it("keeps every Task run the release left in a sub-agent, in one runs table under this version's words", async () => {
+  it("keeps every Task run the release left in a sub-agent, in this version's table under its words, and leaves the release's table empty", async () => {
     const name = `shape-tasks-${crypto.randomUUID()}`;
     await (await parent(name)).subAgentSeedReleasedStorage("upgraded");
     await (await parent(name)).subAgentSeedReleasedTaskRuns("upgraded");
-    // As the release left them: its column, its words.
-    const before = (await (
-      await parent(name)
-    ).subAgentTaskRuns("upgraded")) as unknown as {
-      columns: string[];
-      runs: Record<string, string>;
-      tables: string[];
-    };
-    expect(before.columns).toContain("state");
-    expect(before.runs).toEqual({
-      done: "completed",
-      bad: "failed",
-      stopped: "cancelled",
-      later: "waiting"
+    type Runs = { runs: Record<string, string>; releasedRows: number | null };
+    // As the release left them: its table, its words.
+    expect(
+      (await (
+        await parent(name)
+      ).subAgentTaskRuns("upgraded")) as unknown as Runs
+    ).toEqual({
+      runs: {
+        done: "completed",
+        bad: "failed",
+        stopped: "cancelled",
+        later: "waiting"
+      },
+      releasedRows: 4
     });
     await (await parent(name)).subAgentEndIsolate("upgraded").catch(() => {});
 
-    const after = (await (
-      await parent(name)
-    ).subAgentTaskRuns("upgraded")) as unknown as typeof before;
-    // One runs table, in this version's columns, every run kept.
-    expect(after.tables).toEqual(["cf_agents_task_runs"]);
-    expect(after.columns).not.toContain("state");
-    expect(after.columns).toEqual(
-      expect.arrayContaining(["status", "lane", "seq", "checkpoint"])
-    );
-    expect(after.runs).toEqual({
-      done: "completed",
-      bad: "error",
-      stopped: "aborted",
-      later: "pending"
+    // Every run kept, in this version's table; a sub-agent drops nothing:
+    // the release's table is still there, with no row.
+    expect(
+      (await (
+        await parent(name)
+      ).subAgentTaskRuns("upgraded")) as unknown as Runs
+    ).toEqual({
+      runs: {
+        done: "completed",
+        bad: "error",
+        stopped: "aborted",
+        later: "pending"
+      },
+      releasedRows: 0
     });
   }, 60_000);
 

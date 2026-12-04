@@ -171,7 +171,7 @@ Actions can record advisory delivery metadata for the current reply with `ctx.at
 
 ## Actions on Tasks
 
-`packages/think/src/action-ledger.ts` is a module with no storage of its own. It defines two Task definitions; every row is a run in `cf_agents_task_runs`.
+`packages/think/src/action-ledger.ts` is a module with no storage of its own. It defines two Task definitions; every row is a run in `cf_agents_tasks`.
 
 **Effects (`__cf_think_action_effect`).** An action call with a ledger key runs as the run `__cf_effect:<key>`, with input `{ name, inputHash }` (`stableHash`, the 128-bit value hash Think always used: key order is ignored, a `Date` hashes by its time). Attempt 1 runs the call's `execute` from the run's `local`, at once (`start: "now"`), and the run's result is its recorded value.
 
@@ -203,7 +203,7 @@ Actions can record advisory delivery metadata for the current reply with `ctx.at
 | `cf_agents_session_fts`                                   | Sessions          | FTS5 index, created on first `search()`                                           |
 | `cf_agents_context_blocks`                                | Context           | Context blocks and the frozen system prompt                                       |
 | `cf_agents_streams` / `cf_agents_stream_blocks`           | Streams           | Resumable in-flight output                                                        |
-| `cf_agents_task_runs` / `cf_agents_task_steps`            | Tasks (inherited) | Chat-turn, recovery, messenger-reply, submission, action-effect and decision runs |
+| `cf_agents_tasks` / `cf_agents_task_steps`                | Tasks (inherited) | Chat-turn, recovery, messenger-reply, submission, action-effect and decision runs |
 | `think_config`                                            | Think             | `configure()` blob, client tools, request body, skill state                       |
 | `cf_agent_tool_child_runs` / `cf_agent_tool_milestones`   | Think             | Agent-tool runs                                                                   |
 

@@ -34,7 +34,7 @@ describe("Tasks trimSettled", () => {
         ...(state === "completed" && { settledAt: now - 1000 + place })
       });
       sql.exec(
-        "UPDATE cf_agents_task_runs SET seq = ?, metadata = ? WHERE run_id = ?",
+        "UPDATE cf_agents_tasks SET seq = ?, metadata = ? WHERE run_id = ?",
         place,
         metadata(place),
         `run-${place}`
@@ -43,7 +43,7 @@ describe("Tasks trimSettled", () => {
     const left = () =>
       sql
         .exec<{ run_id: string; input: string | null }>(
-          "SELECT run_id, input FROM cf_agents_task_runs WHERE lane = ? ORDER BY seq",
+          "SELECT run_id, input FROM cf_agents_tasks WHERE lane = ? ORDER BY seq",
           LANE
         )
         .toArray();
@@ -133,7 +133,7 @@ describe("Tasks trimSettled", () => {
             settledAt: now + place
           });
           sql.exec(
-            "UPDATE cf_agents_task_runs SET seq = ? WHERE run_id = ?",
+            "UPDATE cf_agents_tasks SET seq = ? WHERE run_id = ?",
             place,
             `again-${place}`
           );
@@ -199,7 +199,7 @@ describe("Tasks keepSettled", () => {
   const held = (sql: SqlStorage) =>
     sql
       .exec<{ run_id: string }>(
-        "SELECT run_id FROM cf_agents_task_runs WHERE lane = ? ORDER BY seq",
+        "SELECT run_id FROM cf_agents_tasks WHERE lane = ? ORDER BY seq",
         LANE
       )
       .toArray()
@@ -350,7 +350,7 @@ describe("Tasks keepSettled", () => {
             settledAt: now - 1000 + place
           });
           sql.exec(
-            "UPDATE cf_agents_task_runs SET seq = ? WHERE run_id = ?",
+            "UPDATE cf_agents_tasks SET seq = ? WHERE run_id = ?",
             place,
             `old-${place}`
           );
@@ -427,7 +427,7 @@ describe("Tasks dropInput", () => {
             input: string | null;
             input_parts: number | null;
           }>(
-            "SELECT run_id, status, notified, input, input_parts FROM cf_agents_task_runs ORDER BY run_id"
+            "SELECT run_id, status, notified, input, input_parts FROM cf_agents_tasks ORDER BY run_id"
           )
           .toArray();
         expect(stored).toEqual([
@@ -486,7 +486,7 @@ describe("Tasks dropInput", () => {
               notified: string | null;
               input_parts: number | null;
             }>(
-              "SELECT status, notified, input_parts FROM cf_agents_task_runs WHERE run_id = 'same'"
+              "SELECT status, notified, input_parts FROM cf_agents_tasks WHERE run_id = 'same'"
             )
             .one();
         const pieces = () =>
