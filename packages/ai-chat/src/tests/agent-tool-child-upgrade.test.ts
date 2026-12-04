@@ -10,7 +10,7 @@ import type { ChatRecoveryTestAgent } from "./worker";
  * drops the tables, turns it into `it`.
  */
 describe("agent-tool child rows a released version left", () => {
-  it("inspect as they did, and the released table stays, emptied", async () => {
+  it("inspect as they did, and the release's tables are gone", async () => {
     const agent = await getAgentByName(
       env.ChatRecoveryTestAgent as unknown as DurableObjectNamespace<ChatRecoveryTestAgent>,
       `child-upgrade-${crypto.randomUUID()}`
@@ -30,9 +30,25 @@ describe("agent-tool child rows a released version left", () => {
         }),
         "released-stopped": expect.objectContaining({ status: "aborted" })
       },
-      // The table stays, emptied: the release reads it after a rollback.
-      tablesLeft: expect.arrayContaining(["cf_ai_chat_agent_tool_runs"])
+      // Every row is a run here: the release's tables are gone.
+      tablesLeft: []
     });
+  });
+
+  it("are carried only as far back as this version keeps settled runs: the newest 16, however many that release left", async () => {
+    const agent = await getAgentByName(
+      env.ChatRecoveryTestAgent as unknown as DurableObjectNamespace<ChatRecoveryTestAgent>,
+      `child-upgrade-many-${crypto.randomUUID()}`
+    );
+    await agent.seedReleasedAgentToolChildRowsForTest();
+    await agent.seedOlderReleasedAgentToolRunsForTest(40);
+    const older = Array.from({ length: 40 }, (_, i) => `older-${i}`);
+    const newest = ["released-done", "released-failed", "released-stopped"];
+    // The three newest and the thirteen before them; the 27 oldest are
+    // not carried.
+    expect(
+      await agent.carriedAgentToolRunsForTest([...older, ...newest])
+    ).toEqual([...older.slice(27), ...newest]);
   });
 
   it("carry on when one was in flight: its cut-off turn runs as the run's turn", async () => {
@@ -45,7 +61,8 @@ describe("agent-tool child rows a released version left", () => {
     expect(result.beforeItsTurn).toBe("running");
     expect(result.status).toBe("completed");
     expect(result.summary).toBeTruthy();
-    expect(result.tablesLeft).toEqual(["cf_ai_chat_agent_tool_runs"]);
+    // Carried with its turn: the release's tables are gone.
+    expect(result.tablesLeft).toEqual([]);
     // Its reply's stream is kept for the parent, as any agent-tool run's.
     expect(result.chunks).toBeGreaterThan(0);
   });
@@ -57,6 +74,7 @@ describe("agent-tool child rows a released version left", () => {
     );
     const result = await agent.inFlightAgentToolRunAcrossUpgradeForTest(true);
     expect(result.status).toBe("error");
-    expect(result.tablesLeft).toEqual(["cf_ai_chat_agent_tool_runs"]);
+    // Carried with its turn: the release's tables are gone.
+    expect(result.tablesLeft).toEqual([]);
   });
 });

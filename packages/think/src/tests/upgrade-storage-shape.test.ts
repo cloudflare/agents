@@ -63,11 +63,8 @@ describe("Think upgraded over a release's storage", () => {
         mayStayEmpty: RELEASE_FIBER_TABLES
       })
     ).toEqual([
-      "table cf_agents_chat_progress: only in the upgraded object",
       "table cf_agents_context_blocks: only in the upgraded object",
-      "table cf_agents_stream_counters__c_think_2dharness: only in the upgraded object",
-      "KV key cf:chat-recent-terminals: only in the upgraded object",
-      "KV key cf:chat-recovery:progress: only in the upgraded object"
+      "KV key cf:chat-recent-terminals: only in the upgraded object"
     ]);
   }, 40_000);
 });

@@ -42,7 +42,6 @@ import { sendReplayBodies, sendReplayControl } from "./replay-frames";
 import {
   CHAT_LEGACY_COUNTER,
   CHAT_RETIRED_COUNTER,
-  importLegacyChatProgress,
   importLegacyChatStreams
 } from "./legacy-chat-streams";
 import {
@@ -464,7 +463,6 @@ export class ReplyStreams implements ReplyStreamLog {
     const ops = streams.__DO_NOT_USE_WILL_BREAK__sync();
     this._ops = ops;
     ops.ensureTables();
-    importLegacyChatProgress(sql, ops);
     // Every path that removes a chat row's log — this log's cutover,
     // reclaim and clear, and the capability's public `delete()` — folds the
     // row's segments into the retired total first. Registered before the

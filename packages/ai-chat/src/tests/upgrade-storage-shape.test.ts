@@ -62,14 +62,6 @@ describe("AIChatAgent upgraded over a release's storage", () => {
         // The M2 exception: they stay, and must be empty.
         mayStayEmpty: RELEASE_FIBER_TABLES
       })
-    ).toEqual([
-      "table cf_agents_chat_progress: only in the upgraded object",
-      "table cf_agents_stream_counters: only in the upgraded object",
-      "table cf_ai_chat_agent_tool_milestones: only in the upgraded object",
-      "table cf_ai_chat_agent_tool_runs: only in the upgraded object",
-      "table cf_ai_chat_request_context: only in the upgraded object",
-      "KV key cf:chat-recent-terminals: only in the upgraded object",
-      "KV key cf:chat-recovery:progress: only in the upgraded object"
-    ]);
+    ).toEqual(["KV key cf:chat-recent-terminals: only in the upgraded object"]);
   }, 40_000);
 });

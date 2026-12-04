@@ -4,7 +4,11 @@
  * a turn that release left cut off becomes a turn on the chat's lane.
  */
 import type { UIMessage } from "ai";
-import { FIBER_TASK } from "agents/internal";
+import {
+  FIBER_TASK,
+  removeReleaseTable,
+  setSessionConfig
+} from "agents/internal";
 import type { TaskJson, Tasks } from "agents/tasks";
 import type { Session } from "agents/sessions";
 import {
@@ -157,9 +161,7 @@ export class ReleasedRows {
    * creates is there when the lane is drained. Each step is cheap when it
    * has nothing to do (one read that finds no table or no row).
    */
-  upgrade(): void {
-    // ai-chat 0.12.x: `cf_ai_chat_request_context` → the session value.
-    this.restoreRequestContext();
+  upgrade(releaseRan: boolean): void {
     // ai-chat 0.12.x: the last turn that ended in an error → the recent
     // terminals, which a tab that loads afterwards is told from.
     this.carryLastTerminal();
@@ -168,7 +170,11 @@ export class ReleasedRows {
     // (turn-task's step goes here).
     // ai-chat 0.12.x: the agent-tool run tables → chat-turn runs
     // `agent-tool:<runId>`, then the tables are dropped.
-    this.agentToolRunsCarried = this.carryForwardAgentToolChildRuns();
+    // Only where that release ran since this version last carried: its
+    // tables are not read at any other start.
+    if (releaseRan) {
+      this.agentToolRunsCarried = this.carryForwardAgentToolChildRuns();
+    }
   }
 
   /**
@@ -194,7 +200,8 @@ export class ReleasedRows {
       this.host.storage.sql,
       RELEASED_AI_CHAT_AGENT_TOOL_TABLES,
       this.host.definition,
-      (requestId) => this.turnWaits(requestId)
+      (requestId) => this.turnWaits(requestId),
+      (table) => removeReleaseTable(this.host.storage, table)
     );
   }
 
@@ -292,71 +299,6 @@ export class ReleasedRows {
         chat: { keepStream: true }
       }
     };
-  }
-
-  /**
-   * A chat clear: the request context an earlier release kept goes with
-   * this version's, so neither that release after a rollback nor a later
-   * start here brings back what the user cleared.
-   */
-  clearRequestContext(): void {
-    try {
-      this.host.storage.sql.exec("DELETE FROM cf_ai_chat_request_context");
-    } catch (error) {
-      // No table: nothing kept by an earlier release. Any other failure
-      // leaves the rows, and the mark that says they were carried with
-      // them, so a later start does not take them again.
-      if (!/no such table/i.test(String(error))) return;
-    }
-    this.host.storage.kv.delete(REQUEST_CONTEXT_CARRIED_KEY);
-  }
-
-  private restoreRequestContext(): void {
-    const stored = this.host.session.internal_configNow(
-      CHAT_REQUEST_CONTEXT_KEY
-    );
-    if (stored !== null) return;
-    let rows: Array<{ key: string; value: string }>;
-    try {
-      rows = this.host.storage.sql
-        .exec<{ key: string; value: string }>(
-          "SELECT key, value FROM cf_ai_chat_request_context"
-        )
-        .toArray();
-    } catch {
-      return; // No table: nothing kept by an earlier release.
-    }
-    // Nothing to carry: an earlier release created the table on every
-    // start. It stays, as its rows do below: that release reads it again
-    // after a rollback.
-    if (rows.length === 0) return;
-    // Carried once: the rows stay, so what marks them as carried is kept,
-    // and a later clear here does not bring them back. Rows that release
-    // wrote since (after a rollback) are other rows, and are carried.
-    const kv = this.host.storage.kv;
-    const carried = rowsDigest(rows);
-    if (kv.get<string>(REQUEST_CONTEXT_CARRIED_KEY) === carried) return;
-    const value = (key: string) => rows.find((row) => row.key === key)?.value;
-    const json = requestContextFromLegacy(
-      value("lastClientTools"),
-      value("lastBody")
-    );
-    // Written through the session once it is ready; the rows are marked
-    // carried either way, so a later clear cannot bring them back.
-    void this.host.session
-      .internal_setConfig(
-        CHAT_REQUEST_CONTEXT_KEY,
-        storableRequestContext(json)
-      )
-      .catch((error: unknown) => {
-        console.error(
-          "[AIChatAgent] Failed to carry the request context forward:",
-          error
-        );
-      })
-      .finally(() => {
-        kv.put(REQUEST_CONTEXT_CARRIED_KEY, carried);
-      });
   }
 
   /**
@@ -675,29 +617,94 @@ export class ReleasedRows {
   }
 }
 
-/** The KV key holding which earlier-release request context was carried. */
-const REQUEST_CONTEXT_CARRIED_KEY = "cf_ai_chat:request_context_carried";
+/** The table ai-chat 0.12 kept the last request's tools and body in. */
+const RELEASED_REQUEST_CONTEXT = "cf_ai_chat_request_context";
 
 /**
- * A short mark of the rows carried: their count, their length and two
- * independent hashes of their text, so two different contexts do not share
- * a mark by one hash's accident.
+ * @internal The step of the upgrade from ai-chat 0.12 that moves the last
+ * request's client tools and body from that release's own table into the
+ * chat's session value, and removes the table. A value this version has
+ * already stored is left as it is.
  */
-function rowsDigest(rows: ReadonlyArray<{ key: string; value: string }>) {
-  let djb = 5381;
-  let fnv = 0x811c9dc5;
-  let length = 0;
-  for (const { key, value } of [...rows].sort((a, b) =>
-    a.key < b.key ? -1 : 1
-  )) {
-    for (const text of [key, value]) {
-      length += text.length;
-      for (let at = 0; at < text.length; at++) {
-        const code = text.charCodeAt(at);
-        djb = ((djb * 33) ^ code) | 0;
-        fnv = Math.imul(fnv ^ code, 0x01000193);
-      }
+export function migrateReleasedRequestContext(storage: {
+  readonly sql: SqlStorage;
+  readonly kv: SyncKvStorage;
+}): void {
+  let rows: Array<{ key: string; value: string }>;
+  try {
+    rows = storage.sql
+      .exec<{
+        key: string;
+        value: string;
+      }>(`SELECT key, value FROM ${RELEASED_REQUEST_CONTEXT}`)
+      .toArray();
+  } catch {
+    return; // No table: that release kept nothing here.
+  }
+  if (rows.length > 0) {
+    const value = (key: string) => rows.find((row) => row.key === key)?.value;
+    const legacy = requestContextFromLegacy(
+      value("lastClientTools"),
+      value("lastBody")
+    );
+    const stored = storableRequestContext(legacy);
+    // Too large for one value here (said in the log): the rows stay where
+    // they are, with their table, and nothing is lost.
+    if (legacy !== null && stored === null) return;
+    // The chat's session is the default one of the default instance.
+    if (stored !== null) {
+      setSessionConfig(storage.sql, "", CHAT_REQUEST_CONTEXT_KEY, stored);
     }
   }
-  return `${rows.length}:${length}:${djb}:${fnv}`;
+  // A root drops the table; a sub-agent deletes its rows, and with none
+  // writes nothing.
+  removeReleaseTable(storage, RELEASED_REQUEST_CONTEXT);
+}
+
+/**
+ * @internal The step of the upgrade from ai-chat 0.12 that removes that
+ * release's agent-tool run tables once they hold no row. Their runs are
+ * carried by {@link ReleasedRows.carryForwardAgentToolChildRuns}, which
+ * waits for Tasks and for a turn that is itself still to be carried, so it
+ * cannot run here: it empties the tables, and this step removes them at
+ * the first start that finds them empty (this one, for an object that ran
+ * no agent tool).
+ */
+export function removeEmptiedAgentToolTables(storage: {
+  readonly sql: SqlStorage;
+  readonly kv: SyncKvStorage;
+}): void {
+  // Milestones first: they name runs.
+  for (const table of [
+    RELEASED_AI_CHAT_AGENT_TOOL_TABLES.milestones,
+    RELEASED_AI_CHAT_AGENT_TOOL_TABLES.runs
+  ]) {
+    if (releasedRowsIn(storage.sql, table) === 0) {
+      removeReleaseTable(storage, table);
+    }
+  }
+}
+
+/** How many rows a release's table holds; undefined when it is not there. */
+function releasedRowsIn(sql: SqlStorage, table: string): number | undefined {
+  try {
+    return sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`).one()
+      .n;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * @internal Whether a table of ai-chat 0.12 still holds a row after this
+ * start's migration: a carry that is not finished (an agent-tool run whose
+ * turn is still to be carried, a request context too large to store). The
+ * release's key then stays, and the next start migrates again.
+ */
+export function releasedChatRowsLeft(sql: SqlStorage): boolean {
+  return [
+    RELEASED_REQUEST_CONTEXT,
+    RELEASED_AI_CHAT_AGENT_TOOL_TABLES.runs,
+    RELEASED_AI_CHAT_AGENT_TOOL_TABLES.milestones
+  ].some((table) => (releasedRowsIn(sql, table) ?? 0) > 0);
 }

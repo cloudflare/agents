@@ -1028,6 +1028,7 @@ export class ThinkActionsAgent extends Think {
       | "heldRowsForTest"
       | "historyForTest"
       | "instanceIdForTest"
+      | "releasedProgressLeftForTest"
       | "say"
   ): Promise<string> {
     const child = await this.subAgent(ThinkActionsAgent, name);
@@ -1050,6 +1051,29 @@ export class ThinkActionsAgent extends Think {
   ): Promise<string> {
     const child = await this.subAgent(ThinkActionsAgent, via);
     return child.inSubAgentForTest(name, method);
+  }
+
+  /**
+   * What is left of the recovery progress the release counted: the rows of
+   * its table (null when the table is gone) and whether its key is there.
+   */
+  async releasedProgressLeftForTest(): Promise<{
+    rows: number | null;
+    key: boolean;
+  }> {
+    const sql = this.ctx.storage.sql;
+    const table =
+      sql
+        .exec(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cf_agents_chat_progress'"
+        )
+        .toArray().length > 0;
+    return {
+      rows: table
+        ? sql.exec("SELECT 1 FROM cf_agents_chat_progress").toArray().length
+        : null,
+      key: this.ctx.storage.kv.get("cf:chat-recovery:progress") !== undefined
+    };
   }
 
   /** Made when this instance was: another value after the isolate ended. */

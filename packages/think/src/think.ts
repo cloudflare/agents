@@ -79,6 +79,7 @@ import {
   tailAgentToolTurn,
   type ChatArrival,
   type MessageConcurrency,
+  migrateReleasedChatProgress,
   storedAsFacet
 } from "agents/chat";
 import {
@@ -3392,7 +3393,8 @@ export class Think<
   }) => void)[] {
     const steps = [
       releasedActionsMigration(importTaskRun),
-      migrateReleasedSubmissions
+      migrateReleasedSubmissions,
+      migrateReleasedChatProgress
     ];
     // The release's ended streams move into the harness's own tables at a
     // root only. A sub-agent's stay in the release's tables and are moved

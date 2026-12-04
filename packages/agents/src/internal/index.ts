@@ -18,6 +18,7 @@ export { moveReleaseStreams } from "../streams/release-migration";
 export { distrustHeld, heldTrustIn } from "../chat/chat-host";
 export { SUPERSEDED_BY } from "../tasks/tasks";
 export { importTaskRun, type ImportedTaskRun } from "../tasks/store";
+export { setSessionConfig } from "../sessions/release-config";
 export { removeReleaseTable } from "../release-migration";
 export {
   GAVE_UP_TEXT_MAX,
