@@ -27,7 +27,64 @@ import type {
 /** How many more times the probe migration's second step throws. */
 let migrationThrowsLeft = 0;
 
+const PROBE: string[] = [];
+
 export class TestRunFiberAgent extends Agent {
+  constructor(...args: ConstructorParameters<typeof Agent>) {
+    const storage = args[0].storage;
+    const sql = storage.sql;
+    const exec = sql.exec.bind(sql);
+    sql.exec = ((query: string, ...bindings: unknown[]) => {
+      const text = query.replace(/\s+/g, " ").trim();
+      const cursor = exec(query, ...bindings);
+      if (!/^(SELECT|PRAGMA|WITH)/i.test(text)) {
+        const at = PROBE.length;
+        PROBE.push(`ROOT SQL ${text.slice(0, 110)}`);
+        queueMicrotask(() => {
+          PROBE[at] += ` [rows written ${cursor.rowsWritten}]`;
+        });
+      }
+      return cursor;
+    }) as typeof sql.exec;
+    const kv = storage.kv;
+    const put = kv.put.bind(kv);
+    kv.put = ((key: string, value: unknown) => {
+      PROBE.push(`ROOT KV put ${key}`);
+      return put(key, value as never);
+    }) as typeof kv.put;
+    const del = kv.delete.bind(kv);
+    kv.delete = ((key: string) => {
+      PROBE.push(`ROOT KV delete ${key}${kv.get(key) !== undefined ? "" : " (not there)"}`);
+      return del(key);
+    }) as typeof kv.delete;
+    const setAlarm = storage.setAlarm.bind(storage);
+    storage.setAlarm = ((...given: Parameters<typeof setAlarm>) => {
+      PROBE.push("ROOT ALARM set");
+      return setAlarm(...given);
+    }) as typeof storage.setAlarm;
+    const deleteAlarm = storage.deleteAlarm.bind(storage);
+    storage.deleteAlarm = ((...given: Parameters<typeof deleteAlarm>) => {
+      PROBE.push("ROOT ALARM delete");
+      return deleteAlarm(...given);
+    }) as typeof storage.deleteAlarm;
+    super(...args);
+  }
+
+  async probeSeedHub(): Promise<void> {
+    await seedReleaseStorage(this.ctx, releasedFibers as ReleaseDump);
+    this.ctx.storage.sql.exec("DELETE FROM cf_agents_runs");
+    this.ctx.storage.sql.exec("DELETE FROM cf_agents_fibers");
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.sync();
+    PROBE.length = 0;
+    this.ctx.abort("test: the upgrade");
+  }
+
+  async probeRead(): Promise<string[]> {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return [...PROBE];
+  }
+
   /**
    * Replaces this object's storage with what an agents@0.34 Agent left
    * that had fibers running and settled (a dump the release wrote).

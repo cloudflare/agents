@@ -58,6 +58,54 @@ const IDENTITY_KEYS = new Set([
   "cf_agents_parent_path"
 ]);
 
+// PROBE (not for merge): every write an object issues, in order.
+const PROBE: string[] = [];
+function probeWrites(ctx: DurableObjectState, who: string): void {
+  const storage = ctx.storage;
+  const sql = storage.sql;
+  const exec = sql.exec.bind(sql);
+  sql.exec = ((query: string, ...bindings: unknown[]) => {
+    const text = query.replace(/\s+/g, " ").trim();
+    const cursor = exec(query, ...bindings);
+    if (!/^(SELECT|PRAGMA|WITH)/i.test(text) || /INSERT|UPDATE|DELETE/.test(text.slice(0, 12))) {
+      const at = PROBE.length;
+      PROBE.push(`${who} SQL ${text.slice(0, 110)}`);
+      // The rows it wrote, once the statement has run.
+      queueMicrotask(() => {
+        PROBE[at] += ` [rows written ${cursor.rowsWritten}]`;
+      });
+    }
+    return cursor;
+  }) as typeof sql.exec;
+  const kv = storage.kv;
+  const put = kv.put.bind(kv);
+  kv.put = ((key: string, value: unknown) => {
+    PROBE.push(`${who} KV put ${key}`);
+    return put(key, value as never);
+  }) as typeof kv.put;
+  const del = kv.delete.bind(kv);
+  kv.delete = ((key: string) => {
+    const had = kv.get(key) !== undefined;
+    PROBE.push(`${who} KV delete ${key}${had ? "" : " (not there)"}`);
+    return del(key);
+  }) as typeof kv.delete;
+  const setAlarm = storage.setAlarm.bind(storage);
+  storage.setAlarm = ((...args: Parameters<typeof setAlarm>) => {
+    PROBE.push(`${who} ALARM set`);
+    return setAlarm(...args);
+  }) as typeof storage.setAlarm;
+  const deleteAlarm = storage.deleteAlarm.bind(storage);
+  storage.deleteAlarm = ((...args: Parameters<typeof deleteAlarm>) => {
+    PROBE.push(`${who} ALARM delete`);
+    return deleteAlarm(...args);
+  }) as typeof storage.deleteAlarm;
+  const asyncPut = storage.put.bind(storage) as (...args: unknown[]) => Promise<void>;
+  (storage as unknown as { put: typeof asyncPut }).put = (...args) => {
+    PROBE.push(`${who} KV put (async) ${typeof args[0] === "string" ? args[0] : Object.keys(args[0] as object).join(",")}`);
+    return asyncPut(...args);
+  };
+}
+
 export class CounterSubAgent extends Agent {
   /** The facet wipes its own storage, as an app's reset might. */
   async wipeStorageForTest(): Promise<void> {
@@ -148,6 +196,7 @@ export class CounterSubAgent extends Agent {
   readonly audit = new Streams({ name: "audit" });
 
   constructor(...args: ConstructorParameters<typeof Agent>) {
+    probeWrites(args[0], "CHILD");
     super(...args);
     this.lifecycle.use(this.imports).use(this.streams).use(this.audit);
     const put = this.ctx.storage.put.bind(this.ctx.storage) as (
@@ -1099,6 +1148,24 @@ export class CounterSubAgent extends Agent {
     };
   }
 
+  async probeKeepOnlyCompleted(): Promise<void> {
+    this.ctx.storage.sql.exec("DELETE FROM cf_agents_runs");
+    this.ctx.storage.sql.exec(
+      "DELETE FROM cf_agents_fibers WHERE idempotency_key != 'k-completed'"
+    );
+    await this.ctx.storage.sync();
+  }
+
+  async probeKeyed(key: string): Promise<string> {
+    PROBE.push("--- the sub-agent's startFiber(same key)");
+    const result = await this.startFiber("probe", async () => {}, {
+      idempotencyKey: key,
+      waitForCompletion: true
+    });
+    PROBE.push("--- answered");
+    return result.fiberId;
+  }
+
   /** Ends the isolate as a deploy does: the next call starts this version. */
   async endIsolateForTest(): Promise<void> {
     this.ctx.abort("test: the upgrade");
@@ -1943,6 +2010,7 @@ export class TestSubAgentParent extends Agent {
   }
 
   constructor(...args: ConstructorParameters<typeof Agent>) {
+    probeWrites(args[0], "PARENT");
     super(...args);
     // SAFETY: the fixture counts the root's handling of sub-agent closes.
     const host = this as unknown as {
@@ -3388,6 +3456,23 @@ export class TestSubAgentParent extends Agent {
   }> {
     const child = await this.subAgent(CounterSubAgent, name);
     return child.taskRunsForTest();
+  }
+
+  /** PROBE: one completed keyed fiber left in the child; then it ends. */
+  async probeSeed(name: string): Promise<void> {
+    const child = await this.subAgent(CounterSubAgent, name);
+    await child.seedReleasedStorageForTest();
+    await child.probeKeepOnlyCompleted();
+    PROBE.length = 0;
+    await child.endIsolateForTest();
+  }
+
+  async probeFirstCall(name: string): Promise<string[]> {
+    PROBE.push("--- the parent's call into the sub-agent");
+    const child = await this.subAgent(CounterSubAgent, name);
+    await child.probeKeyed("k-completed");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return [...PROBE];
   }
 
   async subAgentEndIsolate(name: string): Promise<void> {
