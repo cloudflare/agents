@@ -117,6 +117,18 @@ describe("Think upgraded over the request context a release kept", () => {
     expect(await releaseReads("lastBody")).toBeUndefined();
   });
 
+  it("does not write the release's values over a request context this version stored since", async () => {
+    const { releaseReads, releaseWrites, restart, serverTurn, seed } = chat();
+    await seed({ theme: "dark" });
+    expect((await serverTurn()).body).toEqual({ theme: "dark" });
+    // Keys an earlier start could not move are still there, older than
+    // what this version holds now.
+    await releaseWrites("lastBody", JSON.stringify({ theme: "light" }));
+    await restart();
+    expect((await serverTurn()).body).toEqual({ theme: "dark" });
+    expect(await releaseReads("lastBody")).toBeUndefined();
+  });
+
   it("a tab's clear drops the moved context with the chat: a later start brings nothing back", async () => {
     const { releaseReads, restart, serverTurn, seed, clearFromTab } = chat();
     await seed({ theme: "dark" });

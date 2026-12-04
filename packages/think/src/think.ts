@@ -2900,13 +2900,18 @@ export class Think<
     const lastBody = this.#config.get("lastBody");
     if (lastClientTools === undefined && lastBody === undefined) return;
     const handle = await this.#rootHandle();
-    const context = requestContextFromLegacy(lastClientTools, lastBody);
-    const storable = storableRequestContext(context);
-    await handle.internal_setConfig(CHAT_REQUEST_CONTEXT_KEY, storable);
-    // Too large to store: this isolate still runs with it, as 0.24
-    // kept what it read in memory.
-    if (storable === null && context !== null) {
-      this.harness.keepRequestContext(this.harness.session().id, context);
+    // A request this version took since is the chat's newest: the
+    // release's older values are not written over it (an earlier start
+    // that could not move them left them here).
+    if ((await handle.internal_config(CHAT_REQUEST_CONTEXT_KEY)) === null) {
+      const context = requestContextFromLegacy(lastClientTools, lastBody);
+      const storable = storableRequestContext(context);
+      await handle.internal_setConfig(CHAT_REQUEST_CONTEXT_KEY, storable);
+      // Too large to store: this isolate still runs with it, as 0.24
+      // kept what it read in memory.
+      if (storable === null && context !== null) {
+        this.harness.keepRequestContext(this.harness.session().id, context);
+      }
     }
     this.#config.delete("lastClientTools");
     this.#config.delete("lastBody");
