@@ -69,8 +69,13 @@ describe("what think@0.24.0 stored for actions in a sub-agent, after the upgrade
 
   it("keeps the approval waiting, once, across a second start", async () => {
     const name = `up-sub-waits-${crypto.randomUUID()}`;
-    await upgradedParent(name, "child");
+    const parent = await upgradedParent(name, "child");
+    // The sub-agent's first start after the upgrade: the approval waits.
+    expect((await parent.childReleasedActionsForTest("child")).pending).toEqual(
+      ["actpause_child"]
+    );
 
+    // Its second start: still once.
     await restart(name);
     const again = await getAgentByName(env.ThinkToolsTestAgent, name);
     expect((await again.childReleasedActionsForTest("child")).pending).toEqual([
