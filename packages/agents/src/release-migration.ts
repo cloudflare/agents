@@ -67,10 +67,9 @@ export function removeReleaseTable(
   storage: { readonly sql: SqlStorage; readonly kv: SyncKvStorage },
   table: string
 ): void {
-  if (FACET_DROPS_RELEASE_TABLES || !storedAsFacet(storage.kv)) {
-    storage.sql.exec(`DROP TABLE ${table}`);
-    return;
-  }
+  // PROBE p-nodrop (never a PR): nobody drops, a root included.
+  void FACET_DROPS_RELEASE_TABLES;
+  void storedAsFacet;
   // A sub-agent writes only when there is a row to delete: its start
   // after an upgrade writes nothing it does not have to.
   const held = storage.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray();

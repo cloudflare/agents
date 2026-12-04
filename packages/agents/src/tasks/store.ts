@@ -135,7 +135,8 @@ export function migrateReleasedTaskRuns(storage: {
     taskTables()
   );
   store.ensureTables();
-  store.carryReleasedRuns(RELEASED_TASK_RUNS, "drop");
+  // PROBE p-nodrop (never a PR): a root also only copies and EMPTIES.
+  store.carryReleasedRuns(RELEASED_TASK_RUNS, "empty");
 }
 
 /**
