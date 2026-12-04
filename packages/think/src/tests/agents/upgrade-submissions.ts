@@ -5,8 +5,21 @@ import {
   type ChatRecoveryOptions
 } from "agents/chat";
 import type { LanguageModel, UIMessage } from "ai";
+import { migrateReleasedSubmissions } from "../../release-submissions";
 import { Think } from "../../think";
 import { createMockModel } from "./think-session";
+
+/**
+ * What this isolate logged about a queued callback it does not have: the
+ * method think 0.24 queued its pending submissions to.
+ */
+const missingCallbackLogs: string[] = [];
+const logError = console.error.bind(console);
+console.error = (...args: unknown[]) => {
+  const text = args.map(String).join(" ");
+  if (text.includes("_cfRunSubmission")) missingCallbackLogs.push(text);
+  logError(...args);
+};
 
 const user = (id: string, text: string) =>
   ({ id, role: "user", parts: [{ type: "text", text }] }) as UIMessage;
@@ -184,6 +197,32 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     return this.ctx.storage.kv.get("test:recoveries") ?? [];
   }
 
+  /** The submissions table as think 0.24 made it, when it is not there. */
+  #releasedSubmissionsTable(): void {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS cf_think_submissions (
+        submission_id TEXT PRIMARY KEY,
+        idempotency_key TEXT UNIQUE,
+        request_id TEXT,
+        stream_id TEXT,
+        status TEXT NOT NULL,
+        messages_json TEXT NOT NULL,
+        metadata_json TEXT,
+        error_message TEXT,
+        created_at INTEGER NOT NULL,
+        messages_applied_at INTEGER,
+        started_at INTEGER,
+        completed_at INTEGER,
+        result_status TEXT,
+        output_json TEXT,
+        message_id TEXT
+      )`);
+    sql.exec(`
+      CREATE INDEX IF NOT EXISTS cf_think_submissions_status_created_idx
+      ON cf_think_submissions (status, created_at, submission_id)`);
+  }
+
   /**
    * Leave the table, its indexes and rows as think@0.24.0 (8d8acd0dd) wrote
    * them: one completed with a key and metadata, one failed, one cancelled,
@@ -214,27 +253,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     // The release's schema version key, which it writes at every start:
     // this version reads the release's tables only when it finds it.
     this.ctx.storage.kv.put("cf_agents:schema_version", 14);
-    sql.exec(`
-      CREATE TABLE IF NOT EXISTS cf_think_submissions (
-        submission_id TEXT PRIMARY KEY,
-        idempotency_key TEXT UNIQUE,
-        request_id TEXT,
-        stream_id TEXT,
-        status TEXT NOT NULL,
-        messages_json TEXT NOT NULL,
-        metadata_json TEXT,
-        error_message TEXT,
-        created_at INTEGER NOT NULL,
-        messages_applied_at INTEGER,
-        started_at INTEGER,
-        completed_at INTEGER,
-        result_status TEXT,
-        output_json TEXT,
-        message_id TEXT
-      )`);
-    sql.exec(`
-      CREATE INDEX IF NOT EXISTS cf_think_submissions_status_created_idx
-      ON cf_think_submissions (status, created_at, submission_id)`);
+    this.#releasedSubmissionsTable();
     const now = Date.now();
     const insert = (row: {
       id: string;
@@ -586,8 +605,93 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
     );
   }
 
+  /**
+   * The statements that write, issued by the submissions step of the
+   * release migration over the release's table holding NO row and no job
+   * of the release's, at a root or in a sub-agent (the flag a sub-agent's
+   * storage carries).
+   */
+  emptyMigrationWritesForTest(facet: boolean): string[] {
+    this.#releasedSubmissionsTable();
+    const sql = this.ctx.storage.sql;
+    const writes: string[] = [];
+    const recording = {
+      exec: (query: string, ...bindings: unknown[]) => {
+        if (!/^\s*(SELECT|PRAGMA)\b/i.test(query)) {
+          writes.push(query.trim().split(/\s+/).slice(0, 3).join(" "));
+        }
+        return sql.exec(query, ...bindings);
+      }
+    };
+    const kv = {
+      get: (key: string) =>
+        facet && key === "cf_agents_is_facet" ? true : undefined
+    };
+    // SAFETY: the step uses `sql.exec` and `kv.get` only.
+    migrateReleasedSubmissions({ sql: recording, kv } as unknown as {
+      sql: SqlStorage;
+      kv: SyncKvStorage;
+    });
+    return writes;
+  }
+
+  /** What was logged, since this isolate began, about the release's callback. */
+  missingCallbackLogsForTest(): string[] {
+    return [...missingCallbackLogs];
+  }
+
+  /**
+   * The release's table with no row in it, and the release's key: an
+   * object think 0.24 ran on that never took a submission. Then the
+   * isolate ends.
+   */
+  async leaveEmptyReleasedTableForTest(): Promise<void> {
+    this.#releasedSubmissionsTable();
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /**
+   * A queued item and a schedule of the release for a submission, both due
+   * now, with its row: what would be tried first at the next start. Then
+   * the isolate ends.
+   */
+  async leaveDueReleasedQueueItemForTest(): Promise<void> {
+    this.#releasedSubmissionsTable();
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO cf_think_submissions (
+         submission_id, status, messages_json, created_at
+       ) VALUES ('s-due', 'pending', ?, ?)`,
+      JSON.stringify([user("u-due", "queued by the release")]),
+      Date.now() - 5_000
+    );
+    Object.defineProperty(this, "_cfRunSubmission", {
+      value: () => {},
+      configurable: true
+    });
+    await this.queue(
+      "_cfRunSubmission" as keyof this,
+      { submissionId: "s-due" },
+      { id: "submission:s-due" }
+    );
+    // And a schedule of the release that names the same method, due now:
+    // what it left for a submission that was streaming.
+    await this.schedule(
+      new Date(Date.now() - 1_000),
+      "_cfRunSubmission" as keyof this,
+      {
+        submissionId: "s-due"
+      }
+    );
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the upgrade");
+  }
+
   /** The release's rows as they read now: id and status, oldest first. */
   async releaseRowsForTest(): Promise<string[]> {
+    if (!(await this.tableLeftForTest())) return [];
     return this.ctx.storage.sql
       .exec<{ submission_id: string; status: string }>(
         "SELECT submission_id, status FROM cf_think_submissions ORDER BY created_at ASC, submission_id ASC"
@@ -616,6 +720,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
       user("u-twice", "asked once")
     ]);
     const now = Date.now();
+    this.#releasedSubmissionsTable();
     this.ctx.storage.sql.exec(
       `INSERT INTO cf_think_submissions (
          submission_id, status, request_id, messages_json, created_at,
@@ -669,6 +774,7 @@ export class ThinkUpgradeSubmissionsAgent extends Think {
    * start must not read the table.
    */
   async leaveRowWithoutReleaseKeyForTest(): Promise<void> {
+    this.#releasedSubmissionsTable();
     this.ctx.storage.sql.exec(
       `INSERT INTO cf_think_submissions (
          submission_id, status, messages_json, created_at
