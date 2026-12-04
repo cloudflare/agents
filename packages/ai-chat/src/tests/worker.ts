@@ -64,6 +64,7 @@ import {
   type ReplyStreams
 } from "agents/chat";
 import { RecordingTracer } from "../../../agents/src/tests/observability/recording-tracer";
+import { wrapAISDK } from "agents/observability/ai";
 
 /** The agent's parent side of agent tools (an internal module). */
 function agentToolsOf(agent: unknown): unknown {
@@ -107,6 +108,49 @@ class TestGate {
  * sleeping. Call from a field initializer: it wraps the handler the agent's
  * constructor installed.
  */
+/** A model whose call reports its usage. */
+const wrappedTestModel = {
+  modelId: "test-model",
+  provider: "test-provider",
+  doGenerate: async (_params?: unknown) => ({
+    finishReason: "stop",
+    response: { id: "response-1", model: "served-model" },
+    text: "Hello",
+    usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 }
+  })
+};
+
+/** The AI SDK as an app has it, wrapped: `generateText` calls the model once. */
+const wrappedTestSDK = wrapAISDK({
+  generateText: async (params: { model: unknown; prompt: string }) =>
+    (params.model as typeof wrappedTestModel).doGenerate({
+      prompt: params.prompt
+    }),
+  wrapLanguageModel({
+    model,
+    middleware
+  }: {
+    model: typeof wrappedTestModel;
+    middleware: {
+      wrapGenerate?: (call: {
+        doGenerate: () => Promise<unknown>;
+        params: unknown;
+      }) => Promise<unknown>;
+    };
+  }) {
+    return {
+      ...model,
+      doGenerate: async () =>
+        middleware.wrapGenerate
+          ? middleware.wrapGenerate({
+              doGenerate: () => model.doGenerate(),
+              params: {}
+            })
+          : model.doGenerate()
+    };
+  }
+});
+
 function recordHandledMessages(agent: AIChatAgent): string[] {
   const handled: string[] = [];
   const handle = agent.onMessage;
@@ -2415,6 +2459,14 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     this._transcriptsSeen.push(this.messages.map((message) => message.id));
     this._lastContentSeen = JSON.stringify(this.messages);
     const streamGate = this._takeStreamGate(options?.requestId);
+    // The app makes a model call through the wrapped AI SDK, as an app
+    // that uses `wrapAISDK` does.
+    if ((options?.body as { wrappedCall?: boolean } | undefined)?.wrappedCall) {
+      await wrappedTestSDK.generateText({
+        model: wrappedTestModel,
+        prompt: "Say hello"
+      });
+    }
     if (options?.requestId) {
       this._startedRequestIds.push(options.requestId);
       this._requestStartTimes.set(options.requestId, Date.now());

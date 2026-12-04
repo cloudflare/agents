@@ -99,6 +99,106 @@ describe("AIChatAgent turn spans", () => {
     );
   });
 
+  it("a wrapped AI SDK call the app makes joins the turn's invoke_agent: one span, with the call's model and usage", async () => {
+    const { ws, agent, send, ended } = await room();
+    send("wrapped", { wrappedCall: true });
+    await ended("wrapped");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+    const operations = (await agent.operationSpansForTest()).filter(
+      (span) => span.attributes["gen_ai.operation.name"] === "invoke_agent"
+    );
+    // The wrapped call opened no operation span of its own (it would be
+    // recorded by the same tracer only if it were given it; what shows
+    // that it joined is its model and usage on the turn's span).
+    expect(operations).toHaveLength(1);
+    expect(operations[0].attributes).toMatchObject({
+      "gen_ai.request.model": "test-model",
+      "gen_ai.usage.input_tokens": 4,
+      "gen_ai.usage.output_tokens": 2,
+      "cloudflare.agents.turn.request_id": "wrapped"
+    });
+  });
+
+  it("a regenerate and a continuation say so on their spans", async () => {
+    const { ws, agent, send, ended } = await room();
+    send("one");
+    await ended("one");
+    await agent.waitForIdleForTest();
+    const stored = (await agent.getPersistedMessages()) as { id: string }[];
+    ws.send(
+      JSON.stringify({
+        type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+        id: "again",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: stored.slice(0, -1),
+            trigger: "regenerate-message",
+            format: "plaintext",
+            chunkCount: 2,
+            chunkDelayMs: 0
+          })
+        }
+      })
+    );
+    await ended("again");
+    await agent.waitForIdleForTest();
+    // SAFETY: the agent's own method, reached over the test's stub.
+    await (
+      agent as unknown as { continueLastTurn(): Promise<unknown> }
+    ).continueLastTurn();
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+    const operations = await agent.operationSpansForTest();
+    expect(
+      operations.map((span) => [
+        span.attributes["cloudflare.agents.turn.trigger"],
+        span.attributes["cloudflare.agents.turn.continuation"]
+      ])
+    ).toEqual([
+      ["submit-message", false],
+      ["regenerate-message", false],
+      ["server", true]
+    ]);
+    for (const span of operations) expect(span.ended).toBe(true);
+  });
+
+  it("a turn recovered after a reset has its attempt on its chat_turn, and its own invoke_agent", async () => {
+    const { name, ws, agent, send } = await room();
+    await agent.holdStreamForTest("cut");
+    send("cut");
+    await expect.poll(() => agent.isStreamHeldForTest("cut")).toBe(true);
+    await agent.resetIsolateForTest().catch(() => {});
+    ws.close(1000);
+    // The object starts again and recovers the turn.
+    const back = await getAgentByName(env.SlowStreamAgent, name);
+    await expect
+      .poll(
+        async () => ((await back.getPersistedMessages()) as unknown[]).length,
+        {
+          timeout: 15_000
+        }
+      )
+      .toBe(2);
+    await back.waitForIdleForTest();
+    const turns = (await back.groupingSpansForTest()).filter(
+      (span) => span.name === "chat_turn"
+    );
+    expect(turns).toHaveLength(1);
+    expect(turns[0].attributes).toMatchObject({
+      "cloudflare.agents.turn.request_id": "cut",
+      "cloudflare.agents.turn.attempt": 2
+    });
+    const operations = await back.operationSpansForTest();
+    expect(operations).toHaveLength(1);
+    expect(operations[0]).toMatchObject({
+      under: "chat_turn",
+      ended: true,
+      failed: false
+    });
+  });
+
   it("a stop ends the turn's invoke_agent at the stop, cancelled, with its attributes", async () => {
     const { ws, agent, send, ended } = await room();
     await agent.holdStreamForTest("held");
