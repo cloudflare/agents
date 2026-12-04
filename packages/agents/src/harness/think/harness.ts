@@ -86,7 +86,6 @@ import {
   messageIdsOf,
   STOPPED_METADATA,
   continueRequestsOf,
-  runningTurnsOf,
   type ChatHost,
   type ChatModelCall,
   type ChatTurnInput,
@@ -1513,179 +1512,183 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         definition,
         // SAFETY: every run of these definitions was accepted by `enqueue`
         // or carried forward by `onStart`, both with an OperationRunInput.
-        async (input, run) => {
-          // A tab's request through the shared chat dispatch declares its
-          // client tools in the request, as `enqueue`'s option does.
-          const clientTools = (input as { readonly clientTools?: unknown })
-            .clientTools;
-          if (isOperationRunInput(input)) {
-            // A server turn takes the tools the chat's request context
-            // holds, as a host turn does: the ones the last taken answer
-            // or request declared (H2c). None is kept after a clear.
-            if (
-              input.source === "server" &&
-              run.checkpoint.get(PLACED_KEY) === undefined
-            ) {
+        (input, run) =>
+          this.#attempting(run.id, async () => {
+            // A tab's request through the shared chat dispatch declares its
+            // client tools in the request, as `enqueue`'s option does.
+            const clientTools = (input as { readonly clientTools?: unknown })
+              .clientTools;
+            if (isOperationRunInput(input)) {
+              // A server turn takes the tools the chat's request context
+              // holds, as a host turn does: the ones the last taken answer
+              // or request declared (H2c). None is kept after a clear.
+              if (
+                input.source === "server" &&
+                run.checkpoint.get(PLACED_KEY) === undefined
+              ) {
+                await this.#declareClientTools(
+                  this.#operationOf(run.id)[0],
+                  undefined,
+                  run.id
+                );
+              }
+              return definition === SUBMISSION_DEFINITION
+                ? this.#asSubmission(run, () => this.#operate(input, run))
+                : this.#operate(input, run);
+            }
+            const session = this.#operationOf(run.id)[0];
+            // Once, when the request is placed (a later attempt has them):
+            // a tab's request runs with exactly the tools it sent; a
+            // continuation or a server turn with the ones the chat's request
+            // context holds, which a taken answer updates and a clear drops.
+            // A request stopped while it waited never runs: it stores its
+            // question and ends, and leaves the tools as they were.
+            const stoppedEarly =
+              (
+                this.#tasks.peek(run.id)?.metadata?.[STOPPED_METADATA.key] as
+                  | Record<string, unknown>
+                  | undefined
+              )?.[STOPPED_METADATA.field] === true;
+            if (run.checkpoint.get(PLACED_KEY) === undefined && !stoppedEarly) {
+              const trigger = (input as { readonly trigger?: unknown }).trigger;
+              const fromTab =
+                trigger === "submit-message" ||
+                trigger === "regenerate-message";
               await this.#declareClientTools(
-                this.#operationOf(run.id)[0],
-                undefined,
+                session,
+                fromTab ? (clientTools ?? []) : undefined,
                 run.id
               );
             }
-            return definition === SUBMISSION_DEFINITION
-              ? this.#asSubmission(run, () => this.#operate(input, run))
-              : this.#operate(input, run);
-          }
-          const session = this.#operationOf(run.id)[0];
-          // Once, when the request is placed (a later attempt has them):
-          // a tab's request runs with exactly the tools it sent; a
-          // continuation or a server turn with the ones the chat's request
-          // context holds, which a taken answer updates and a clear drops.
-          // A request stopped while it waited never runs: it stores its
-          // question and ends, and leaves the tools as they were.
-          const stoppedEarly =
-            (
-              this.#tasks.peek(run.id)?.metadata?.[STOPPED_METADATA.key] as
-                | Record<string, unknown>
-                | undefined
-            )?.[STOPPED_METADATA.field] === true;
-          if (run.checkpoint.get(PLACED_KEY) === undefined && !stoppedEarly) {
-            const trigger = (input as { readonly trigger?: unknown }).trigger;
-            const fromTab =
-              trigger === "submit-message" || trigger === "regenerate-message";
-            await this.#declareClientTools(
+            // A regeneration answers the last question in the tab's list
+            // again. One the transcript does not hold is a new question.
+            const asked = input as {
+              readonly trigger?: unknown;
+              readonly questionId?: unknown;
+            };
+            const stored = operationInputOf(
+              asked.trigger === "regenerate-message" &&
+                typeof asked.questionId === "string" &&
+                !(await this.#handle(session).getMessage(asked.questionId))
+                ? { ...(input as object), trigger: "submit-message" }
+                : input
+            );
+            if (stored.input.kind !== "messages") {
+              return this.#operate(stored, run);
+            }
+            // A tab's list is reconciled against the stored transcript, as
+            // Think's and AIChatAgent's are: a reply it holds under another id
+            // (an optimistic copy) or a stale copy beside its echoed row is
+            // the stored one, and only what the session lacks is placed.
+            const handle = this.#handle(session);
+            // The request holds only what differed from the transcript when
+            // it arrived. The replies the tab sent as stored are put back for
+            // the matching, so each stored row is matched by its own copy
+            // first, as when Think reconciles the tab's whole list.
+            const sent = this.#options.repliesSentWith?.(
+              this.#operationOf(run.id)[1]
+            );
+            const given = new Set(stored.input.messages.map((m) => m.id));
+            const echoed: UIMessage[] = [];
+            // They are read only for a request that holds a reply to match:
+            // one that brings user messages alone (nearly every turn) has
+            // none, and the turn then costs the same however long the
+            // tab's list is.
+            const matches = stored.input.messages.some(
+              (message) => message.role === "assistant"
+            );
+            for (const id of matches ? (sent ?? []) : []) {
+              if (given.has(id)) continue;
+              const row = await handle.getMessage(id);
+              if (row?.role === "assistant") echoed.push(asUIMessage(row));
+            }
+            const incoming = [...echoed, ...stored.input.messages];
+            const history = await this.#storedForReconcile(
               session,
-              fromTab ? (clientTools ?? []) : undefined,
-              run.id
+              incoming,
+              echoed
             );
-          }
-          // A regeneration answers the last question in the tab's list
-          // again. One the transcript does not hold is a new question.
-          const asked = input as {
-            readonly trigger?: unknown;
-            readonly questionId?: unknown;
-          };
-          const stored = operationInputOf(
-            asked.trigger === "regenerate-message" &&
-              typeof asked.questionId === "string" &&
-              !(await this.#handle(session).getMessage(asked.questionId))
-              ? { ...(input as object), trigger: "submit-message" }
-              : input
-          );
-          if (stored.input.kind !== "messages") {
-            return this.#operate(stored, run);
-          }
-          // A tab's list is reconciled against the stored transcript, as
-          // Think's and AIChatAgent's are: a reply it holds under another id
-          // (an optimistic copy) or a stale copy beside its echoed row is
-          // the stored one, and only what the session lacks is placed.
-          const handle = this.#handle(session);
-          // The request holds only what differed from the transcript when
-          // it arrived. The replies the tab sent as stored are put back for
-          // the matching, so each stored row is matched by its own copy
-          // first, as when Think reconciles the tab's whole list.
-          const sent = this.#options.repliesSentWith?.(
-            this.#operationOf(run.id)[1]
-          );
-          const given = new Set(stored.input.messages.map((m) => m.id));
-          const echoed: UIMessage[] = [];
-          // They are read only for a request that holds a reply to match:
-          // one that brings user messages alone (nearly every turn) has
-          // none, and the turn then costs the same however long the
-          // tab's list is.
-          const matches = stored.input.messages.some(
-            (message) => message.role === "assistant"
-          );
-          for (const id of matches ? (sent ?? []) : []) {
-            if (given.has(id)) continue;
-            const row = await handle.getMessage(id);
-            if (row?.role === "assistant") echoed.push(asUIMessage(row));
-          }
-          const incoming = [...echoed, ...stored.input.messages];
-          const history = await this.#storedForReconcile(
-            session,
-            incoming,
-            echoed
-          );
-          const reconciled = keepStoredReplies(
-            reconcileMessages(incoming, history),
-            history
-          );
-          const known = await this.storedIds(
-            session,
-            reconciled.map((message) => message.id)
-          );
-          const fresh = reconciled.filter((message) => !known.has(message.id));
-          // A message the transcript holds that the tab sent in another
-          // form is written as the tab sent it, as on Think (the stored
-          // copy already won where it covers the tab's). Its metadata stays
-          // the stored row's: that is the server's.
-          const storedById = new Map(history.map((row) => [row.id, row]));
-          const rewrites = reconciled.flatMap((sent) => {
-            const row = storedById.get(sent.id);
-            if (row === undefined || row === sent) return [];
-            // The stored message stands. What it takes from the tab's copy
-            // is the outcome of a call it still holds open (a tool's output
-            // the transcript lacks). A call it has settled keeps its stored
-            // outcome, and its text is not the tab's to change: a tab that
-            // missed an approval resends the reply as it last saw it.
-            const answered = new Map(
-              sent.parts.flatMap((part) =>
-                isToolCallPart(part) && isSettled(part)
-                  ? [[part.toolCallId, part] as const]
-                  : []
-              )
+            const reconciled = keepStoredReplies(
+              reconcileMessages(incoming, history),
+              history
             );
-            // A user message is the tab's own: an edit of it is saved, as
-            // Think saves a posted message that differs.
-            const message =
-              row.role === "user"
-                ? sent
-                : {
-                    ...sent,
-                    parts: row.parts.map((part) =>
-                      isToolCallPart(part) && !isSettled(part)
-                        ? (answered.get(part.toolCallId) ?? part)
-                        : part
-                    )
-                  };
-            return JSON.stringify(row.parts) !== JSON.stringify(message.parts)
-              ? [
-                  {
-                    ...message,
-                    ...(row.metadata !== undefined
-                      ? { metadata: row.metadata }
-                      : { metadata: undefined })
-                  } as UIMessage
-                ]
-              : [];
-          });
-          // A list that brings nothing new and ends in a question asks it
-          // again, as Think does: the reply follows what the transcript
-          // already holds.
-          const leaf = (await handle.getLatestLeaf()) ?? undefined;
-          // The dispatch drops from the request what the transcript holds
-          // word for word, so a question resent as stored arrives as an
-          // empty list: the question the dispatch named says it was there.
-          const question = asked.questionId;
-          const endsInQuestion =
-            stored.input.messages.length > 0
-              ? stored.input.messages.at(-1)?.role === "user"
-              : typeof question === "string" &&
-                (await handle.getMessage(question))?.role === "user";
-          return this.#operate(
-            {
-              ...stored,
-              input: { ...stored.input, messages: fresh },
-              reconciled: true,
-              ...(rewrites.length > 0 && { rewrites }),
-              ...(fresh.length === 0 &&
-                leaf !== undefined &&
-                endsInQuestion && { asksAgain: leaf.id })
-            },
-            run
-          );
-        },
+            const known = await this.storedIds(
+              session,
+              reconciled.map((message) => message.id)
+            );
+            const fresh = reconciled.filter(
+              (message) => !known.has(message.id)
+            );
+            // A message the transcript holds that the tab sent in another
+            // form is written as the tab sent it, as on Think (the stored
+            // copy already won where it covers the tab's). Its metadata stays
+            // the stored row's: that is the server's.
+            const storedById = new Map(history.map((row) => [row.id, row]));
+            const rewrites = reconciled.flatMap((sent) => {
+              const row = storedById.get(sent.id);
+              if (row === undefined || row === sent) return [];
+              // The stored message stands. What it takes from the tab's copy
+              // is the outcome of a call it still holds open (a tool's output
+              // the transcript lacks). A call it has settled keeps its stored
+              // outcome, and its text is not the tab's to change: a tab that
+              // missed an approval resends the reply as it last saw it.
+              const answered = new Map(
+                sent.parts.flatMap((part) =>
+                  isToolCallPart(part) && isSettled(part)
+                    ? [[part.toolCallId, part] as const]
+                    : []
+                )
+              );
+              // A user message is the tab's own: an edit of it is saved, as
+              // Think saves a posted message that differs.
+              const message =
+                row.role === "user"
+                  ? sent
+                  : {
+                      ...sent,
+                      parts: row.parts.map((part) =>
+                        isToolCallPart(part) && !isSettled(part)
+                          ? (answered.get(part.toolCallId) ?? part)
+                          : part
+                      )
+                    };
+              return JSON.stringify(row.parts) !== JSON.stringify(message.parts)
+                ? [
+                    {
+                      ...message,
+                      ...(row.metadata !== undefined
+                        ? { metadata: row.metadata }
+                        : { metadata: undefined })
+                    } as UIMessage
+                  ]
+                : [];
+            });
+            // A list that brings nothing new and ends in a question asks it
+            // again, as Think does: the reply follows what the transcript
+            // already holds.
+            const leaf = (await handle.getLatestLeaf()) ?? undefined;
+            // The dispatch drops from the request what the transcript holds
+            // word for word, so a question resent as stored arrives as an
+            // empty list: the question the dispatch named says it was there.
+            const question = asked.questionId;
+            const endsInQuestion =
+              stored.input.messages.length > 0
+                ? stored.input.messages.at(-1)?.role === "user"
+                : typeof question === "string" &&
+                  (await handle.getMessage(question))?.role === "user";
+            return this.#operate(
+              {
+                ...stored,
+                input: { ...stored.input, messages: fresh },
+                reconciled: true,
+                ...(rewrites.length > 0 && { rewrites }),
+                ...(fresh.length === 0 &&
+                  leaf !== undefined &&
+                  endsInQuestion && { asksAgain: leaf.id })
+              },
+              run
+            );
+          }),
         {
           onStatus: (record) => this.#onStatus(record),
           // The terminal report of a run that ended outside its handler (an
@@ -2322,13 +2325,25 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * no attempt here to end it: a stop of one is the chat dispatch's.
    */
   attemptRuns(session: ThinkSessionId, operationId: string): boolean {
-    if (this.#live.get(session)?.operationId === operationId) return true;
-    // From memory only: an attempt that runs here was named when it began.
-    for (const turn of runningTurnsOf(this.#streams).values()) {
-      const known = this.#operations.get(turn.requestId);
-      if (known?.[0] === session && known[1] === operationId) return true;
+    // From memory only: an attempt is noted as its handler is entered,
+    // before it places or prepares anything.
+    for (const [id, operation] of this.#attempts.values()) {
+      if (id === session && operation === operationId) return true;
     }
     return false;
+  }
+
+  /** The attempts whose handler runs in this isolate, by run. */
+  readonly #attempts = new Map<string, [ThinkSessionId, string]>();
+
+  async #attempting<T>(runId: string, work: () => Promise<T>): Promise<T> {
+    const noted = this.#operationOf(runId);
+    this.#attempts.set(runId, noted);
+    try {
+      return await work();
+    } finally {
+      if (this.#attempts.get(runId) === noted) this.#attempts.delete(runId);
+    }
   }
 
   /**

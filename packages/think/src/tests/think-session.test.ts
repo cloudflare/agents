@@ -1264,6 +1264,93 @@ describe("Think — error handling", () => {
     expect(text).not.toContain("w19");
   }, 60_000);
 
+  // The common stop: right after sending, while the turn is being set up
+  // (its `beforeTurn` has not returned).
+  it("ends once a turn a tab stops while it is being set up: no reply of it is kept, nothing runs later, and the next question is answered", async () => {
+    const room = `stop-in-setup-${crypto.randomUUID()}`;
+    const agent = await freshAgent(room);
+    type Held = {
+      holdBeforeTurnForTest(): Promise<void>;
+      beforeTurnHeldForTest(): Promise<boolean>;
+      releaseBeforeTurnForTest(): Promise<void>;
+      runStatusForTest(requestId: string): Promise<string | null>;
+      modelCallsForTest(): Promise<number>;
+      stableWithinForTest(timeout: number): Promise<boolean>;
+    };
+    const held = agent as unknown as Held;
+    await held.holdBeforeTurnForTest();
+    const ws = await connectThinkTestAgentWS(room);
+    const ends: string[] = [];
+    ws.addEventListener("message", (event) => {
+      const frame = JSON.parse(String(event.data)) as {
+        type?: string;
+        id?: string;
+        done?: boolean;
+      };
+      if (frame.type === "cf_agent_use_chat_response" && frame.done) {
+        ends.push(frame.id ?? "");
+      }
+    });
+    const requestId = "req-stop-in-setup";
+    try {
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: requestId,
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "u-stop-in-setup",
+                  role: "user",
+                  parts: [{ type: "text", text: "hello" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      await vi.waitFor(
+        async () => expect(await held.beforeTurnHeldForTest()).toBe(true),
+        { timeout: 10_000, interval: 20 }
+      );
+      const before = await held.modelCallsForTest();
+      ws.send(
+        JSON.stringify({ type: "cf_agent_chat_request_cancel", id: requestId })
+      );
+      // The stop has reached the run; its setup is then let go on.
+      await vi.waitFor(
+        async () =>
+          expect(await held.runStatusForTest(requestId)).not.toBe("running"),
+        { timeout: 10_000, interval: 20 }
+      );
+      await held.releaseBeforeTurnForTest();
+      await vi.waitFor(() => expect(ends).toContain(requestId), {
+        timeout: 10_000,
+        interval: 20
+      });
+      expect(await held.stableWithinForTest(5_000)).toBe(true);
+      // The model is asked once after the setup returns, with the turn's
+      // signal already aborted, as before this test: nothing of it is kept.
+      const stopped = await held.modelCallsForTest();
+      expect(stopped - before).toBeLessThanOrEqual(1);
+
+      // The next question is answered, and the stopped one ended once.
+      const next = await agent.testChat("and now?");
+      expect(next.error).toBeUndefined();
+      expect(await held.modelCallsForTest()).toBe(stopped + 1);
+      expect(ends.filter((id) => id === requestId)).toHaveLength(1);
+      expect(
+        ((await agent.getMessages()) as UIMessage[]).filter(
+          (message) => message.role === "assistant"
+        )
+      ).toHaveLength(1);
+    } finally {
+      ws.close();
+    }
+  }, 30_000);
+
   // A reset cuts a reply; its recovery streams, and a second reset cuts
   // that. A tab stops the request before the recovery is woken again: no
   // attempt runs to say how the recovery ended, so the stop says it.
