@@ -1000,7 +1000,7 @@ The assembled blocks are available as `this.context` once the Lifecycle has star
 
 An agent's first start after the upgrade carries the previous release's rows over once.
 
-Afterwards the agent's storage is what an agent created on this release has, except that three of the previous release's tables stay, empty: `cf_agents_runs`, `cf_agents_fibers` and `cf_agents_facet_runs`. In a sub-agent, more of the previous release's tables stay, also empty.
+Afterwards the agent's storage is what an agent created on this release has, except that three of the previous release's tables stay, empty: `cf_agents_runs`, `cf_agents_fibers` and `cf_agents_facet_runs`. In a sub-agent, more of the previous release's tables stay.
 
 #### Rolling back
 
