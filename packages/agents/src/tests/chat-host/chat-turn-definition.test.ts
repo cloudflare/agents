@@ -1539,7 +1539,14 @@ describe("chatTurnDefinition", () => {
       const definition = definitionOf(instance, {
         respond: async (call) => {
           if (++asked === 1) throw new Error("overloaded");
-          return instance.host.respond(call);
+          // The reply's chunks, with a note when the last one was taken.
+          const reply = await instance.host.respond(call);
+          return (async function* () {
+            for await (const chunk of reply as AsyncIterable<UIMessageChunk>) {
+              yield chunk;
+            }
+            order.push("drained");
+          })();
         },
         hooks: {
           classifyError: () => "transient",
@@ -1563,9 +1570,14 @@ describe("chatTurnDefinition", () => {
           laterAttempt("run-ce", 2, undefined, kept)
         )
       ).toMatchObject({ status: "completed" });
-      // The second call was read to its end, and the host told so, before
-      // its reply was stored. (The turn's own end is told too.)
-      expect(order.slice(0, 3)).toEqual(["retry", "completed", "stored"]);
+      // The second call was read to its end, then the host was told so,
+      // then its reply was stored. (The turn's own end is told too.)
+      expect(order.slice(0, 4)).toEqual([
+        "retry",
+        "drained",
+        "completed",
+        "stored"
+      ]);
       expect((await session.getHistory()).map((m) => m.role)).toEqual([
         "user",
         "assistant"

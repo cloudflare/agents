@@ -286,6 +286,10 @@ describe("ThinkChat", () => {
           (f as { queuedMessageIds?: string[] }).queuedMessageIds ?? []
         ).includes("user-req-2")
     );
+    // The same frame carries the question itself, for the tab to draw.
+    expect((shown.messages ?? []).map((message) => message.id)).toContain(
+      "user-req-2"
+    );
     // The first reply has not ended.
     expect(
       first.seen
