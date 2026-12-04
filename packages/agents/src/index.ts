@@ -1,4 +1,5 @@
 import { hasTable } from "./lifecycle/schema";
+import { migrateReleaseSessions } from "./sessions/release-migration";
 import {
   migrateReleaseStorage,
   type ReleaseMigrationStep
@@ -937,7 +938,8 @@ export class Agent<
       AgentToolParent.releasedRunsMigration(
         () => this._resolvedOptions.detachedMaxBudgetMs,
         importTaskRun
-      )
+      ),
+      migrateReleaseSessions
     ];
   }
 

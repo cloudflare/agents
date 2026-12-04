@@ -703,6 +703,59 @@ describe("AIChatAgent warm turn cost", () => {
     }
   });
 
+  it("a list longer than one batch is compared in two reads, and every message of it", async () => {
+    // 66 stored messages and the new question: one batch of 64, one of 3.
+    const reads = await readsOfTurnAfter(33, "stop-of-nothing");
+    expect(reads.internal_messagesById).toBe(2);
+    expect(reads.getMessage).toBe((await readsOfTurnAfter(3)).getMessage);
+  });
+
+  it("an edit on each side of a batch's end is stored", async () => {
+    const room = crypto.randomUUID();
+    const { ws } = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+    const seen: OutgoingMessage[] = [];
+    ws.addEventListener("message", (event) => {
+      seen.push(JSON.parse(event.data as string) as OutgoingMessage);
+    });
+    const agent = await getAgentByName(env.SlowStreamAgent, room);
+    const stored = async () =>
+      (await agent.getPersistedMessages()) as ChatMessage[];
+    for (let n = 1; n <= 33; n++) {
+      await turn(ws, seen, agent, n, await stored());
+    }
+    // Something drops trust, so the whole list is compared with storage.
+    await agent.persistMessages(await stored());
+    const list = await stored();
+    expect(list).toHaveLength(66);
+    const edit = (message: ChatMessage, text: string): ChatMessage => ({
+      ...message,
+      parts: [{ type: "text" as const, text }]
+    });
+    // The first batch is the first 64 messages. A question in it and the
+    // first question of the second batch are edited.
+    const sent = list.map((message, i) =>
+      i === 62
+        ? edit(message, "in the first batch")
+        : i === 64
+          ? edit(message, "in the second batch")
+          : message
+    );
+    await agent.saveMessages([
+      ...sent,
+      {
+        id: "user-by-app",
+        role: "user",
+        parts: [{ type: "text", text: "and now this" }]
+      }
+    ]);
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+    const after = await stored();
+    expect(after[62]).toEqual(sent[62]);
+    expect(after[64]).toEqual(sent[64]);
+    expect(after.slice(0, 62)).toEqual(list.slice(0, 62));
+  });
+
   // A list the app submits may change any message, not only the end.
   for (const trusted of [true, false]) {
     it(`an older message edited in a list the app submits is stored (${trusted ? "after a plain turn" : "after a stop"})`, async () => {

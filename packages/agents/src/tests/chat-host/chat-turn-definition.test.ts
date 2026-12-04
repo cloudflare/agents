@@ -3045,6 +3045,70 @@ describe("chatTurnDefinition", () => {
       });
     }
   );
+  it("asks again after an overflow with the host's own list as it is then, when that list is trusted", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      // The host's list: the stored messages, held in memory. Its text
+      // says where a transcript came from.
+      let held: UIMessage[] = [];
+      for (const id of ["u1", "u2", "u3"]) {
+        await session.appendMessage({
+          id,
+          role: "user",
+          parts: [{ type: "text", text: id }]
+        } as never);
+        held.push({
+          id,
+          role: "user",
+          parts: [{ type: "text", text: `held ${id}` }]
+        });
+      }
+      heldTrustIn(instance.streams).trusted = true;
+      const seen: string[][] = [];
+      await chatTurnDefinition(
+        {
+          tasks: instance.tasks,
+          streams: instance.streams,
+          sessions: instance.sessions,
+          kv: instance.kv,
+          session: "s1",
+          heldMessages: () => held
+        },
+        {
+          respond: async (call) => {
+            seen.push(call.messages.map((m) => JSON.stringify(m.parts)));
+            if (seen.length === 1) {
+              return new ReadableStream({
+                start(controller) {
+                  controller.error(new Error("too long"));
+                }
+              });
+            }
+            return instance.host.respond(call);
+          },
+          hooks: {
+            classifyError: () => "overflow",
+            // Room is made in storage, and the host's list follows it.
+            onContextOverflow: async () => {
+              await session.deleteMessages(["u1"]);
+              held = held.slice(1);
+              return true;
+            }
+          }
+        }
+      )({ trigger: "server" }, laterAttempt("o-held", 1));
+      // Both calls were given the host's list, the second without `u1`.
+      expect(seen).toHaveLength(2);
+      expect(seen[0].map((parts) => parts.includes("held"))).toEqual([
+        true,
+        true,
+        true
+      ]);
+      expect(seen[1]).toEqual(seen[0].slice(1));
+    });
+  });
 
   it("a regenerate of an older question sees nothing after it", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());

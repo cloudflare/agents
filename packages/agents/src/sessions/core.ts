@@ -53,10 +53,10 @@ const HISTORY_CONTENT_CHUNK_BYTES = 4 * 1024 * 1024;
  * The compactions table, keyed by where an overlay ends, so "does an
  * overlay end at this row" is a primary-key probe. `resume_id` is the row
  * the visible path continues at below the overlay: `''` for the root, NULL
- * while not yet derived (a row written by an earlier release). An overlay
- * applies only once `resume_id` is known. Same name and the same columns as
- * before schema version 2 plus one, so an earlier release still reads and
- * writes it after a rollback.
+ * for a row an earlier release wrote whose continuation could not be
+ * derived (its start is gone, or is not above its end). An overlay applies
+ * only once `resume_id` is known. The table keeps the name it had before
+ * schema version 2: the rebuild replaces it in place.
  */
 const COMPACTIONS_COLUMNS = `
   session_id TEXT NOT NULL,
@@ -702,9 +702,20 @@ export class SessionsCore {
   }
 
   /**
+   * What the one migration of a previous release's storage does for
+   * Sessions: the rebuild and the overlays' continuation, when the
+   * release's compactions table is there. Nothing otherwise.
+   */
+  migrateReleaseStorage(): void {
+    if (!this.#tableExists(this.#t.compactions)) return;
+    this.rebuildCompactions();
+    this.resolveOverlays();
+  }
+
+  /**
    * Derive `resume_id` for overlays that have none: rows from before schema
-   * version 2, and rows an earlier release wrote after a rollback. Runs on
-   * every start; normally it finds no row. An overlay is derived only when
+   * version 2. Runs once, with the rebuild that adds the column. An overlay
+   * is derived only when
    * its start and end rows exist and the start is not newer than the end;
    * for the newest pending overlay of each session the start must also be
    * an ancestor of the end. The rest stay NULL and never apply, as they
