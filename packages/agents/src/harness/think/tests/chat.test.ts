@@ -619,9 +619,15 @@ describe("ThinkChat", () => {
         })
       }
     });
-    await client.until((f) => f.done === true && f.id === "req-2");
+    const end = await client.until((f) => f.done === true && f.id === "req-2");
+    // The follow-up was taken, not refused: it ended without an error and
+    // stored its question and a reply after what was there.
+    expect(end.error).toBeFalsy();
     const after = await stub.messages();
     expect(after.slice(0, before.length)).toEqual(before);
+    expect(after).toHaveLength(before.length + 2);
+    expect(after.at(-2)).toBe("user: hello 2");
+    expect(after.at(-1)).toMatch(/^assistant: /);
     client.close();
   });
 
