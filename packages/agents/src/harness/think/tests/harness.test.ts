@@ -3996,6 +3996,37 @@ describe("ThinkHarness: tracing", () => {
     );
   });
 
+  it("groups a submission's run as chat_submission with execute_chat_submission inside it", async () => {
+    const stub = fresh();
+    const receipt = await stub.submit("compose", { submission: true });
+    await stub.wait(receipt.operationId);
+    const spans = JSON.parse(await stub.spans()) as TracedSpan[];
+    const named = (name: string) => spans.find((span) => span.name === name);
+    expect(named("chat_submission")?.attributes).toMatchObject({
+      "cloudflare.agents.component": "think",
+      "cloudflare.agents.turn.request_id": receipt.operationId,
+      "cloudflare.agents.turn.trigger": "submission",
+      "cloudflare.agents.turn.admission": "execute"
+    });
+    expect(named("execute_chat_submission")).toBeDefined();
+    // Grouping spans: neither names an operation; the turn's own span
+    // comes after them.
+    expect(named("chat_submission")?.operation).toBeUndefined();
+    expect(
+      spans.findIndex((span) => span.name === "execute_chat_submission")
+    ).toBeLessThan(
+      spans.findIndex((span) => span.operation === "invoke_agent")
+    );
+    // A turn that is not a submission has neither.
+    const plain = fresh();
+    await plain.prompt("compose");
+    expect(
+      (JSON.parse(await plain.spans()) as TracedSpan[]).some(
+        (span) => span.name === "chat_submission"
+      )
+    ).toBe(false);
+  });
+
   it("ends the turn's span at the stop itself, not when the attempt has cleaned up", async () => {
     const stub = fresh();
     const receipt = await stub.submit("slow");

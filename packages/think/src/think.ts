@@ -6332,20 +6332,41 @@ export class Think<
       }
     }
     // As in 0.24: the channel is stamped on the user messages, so the
-    // turn that runs them resolves it.
-    const receipt = await this.harness
-      .session()
-      .submit(stampTurnContext(messages, options?.channel), {
-        ...(options?.submissionId !== undefined && {
-          operationId: options.submissionId
-        }),
-        submission: true,
-        // An empty key is no key, as in 0.24.
-        ...(options?.idempotencyKey && {
-          idempotencyKey: options.idempotencyKey
-        }),
-        ...(metadata !== undefined && { metadata })
-      });
+    // turn that runs them resolves it. Accepting it is a span of its own,
+    // under the names 0.24 gave it.
+    const accepting = {
+      "cloudflare.agents.component": "think",
+      "cloudflare.agents.turn.trigger": "submission",
+      "cloudflare.agents.turn.admission": "submit",
+      ...(options?.channel !== undefined && {
+        "cloudflare.agents.turn.channel": options.channel
+      })
+    };
+    const receipt = await this._withAgentSpan(
+      "chat_submission",
+      "submission",
+      accepting,
+      () =>
+        this._withAgentSpan(
+          "accept_chat_submission",
+          "submission",
+          accepting,
+          () =>
+            this.harness
+              .session()
+              .submit(stampTurnContext(messages, options?.channel), {
+                ...(options?.submissionId !== undefined && {
+                  operationId: options.submissionId
+                }),
+                submission: true,
+                // An empty key is no key, as in 0.24.
+                ...(options?.idempotencyKey && {
+                  idempotencyKey: options.idempotencyKey
+                }),
+                ...(metadata !== undefined && { metadata })
+              })
+        )
+    );
     const inspection = await this.inspectSubmission(receipt.operationId);
     return {
       ...(inspection ?? {
