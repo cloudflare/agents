@@ -319,6 +319,10 @@ instance name) and the turn's `cloudflare.agents.turn.*` attributes. A stop
 ends it at the stop, marked `cloudflare.agents.canceled`. A turn recovered
 after a reset has one span for each attempt.
 
+In an agent that is not a sub-agent, the spans of a turn that is stopped, or
+that another message arrives during, reach an exporter with their names
+only, as on the previous release.
+
 When `onChatMessage` calls a wrapped `streamText` or `generateText`
 (`wrapAISDK`), that call's `chat` and `execute_tool` spans are children of
 this span, and its model, usage and finish reason are written on it. The
@@ -349,7 +353,8 @@ own work under spans that are not GenAI operations. Each carries
   (`gen_ai.usage.cache_creation.input_tokens`,
   `gen_ai.usage.cache_read.input_tokens` and
   `gen_ai.usage.reasoning.output_tokens`). When a turn is stopped, its span ends
-  at the stop.
+  at the stop. In an agent that is not a sub-agent, the stopped turn's
+  spans reach an exporter with their names only, as on the previous release.
 - **A chat request.** As for `AIChatAgent`, a request from a client is
   accepted inside `chat_interaction`, and each attempt of its turn runs inside
   `chat_turn`, with `persist_incoming_messages` and `persist_chat_result`

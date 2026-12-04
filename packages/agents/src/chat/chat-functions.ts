@@ -462,6 +462,8 @@ export function endUnstarted(
   /** What an `error` end says. */
   errorText?: string
 ): void {
+  // Its turn never starts: the context noted for it goes.
+  requestContextsOf(deps.streams).delete(requestId);
   const origin = originOf(metadata);
   const messageIds = messageIdsOf(metadata);
   const frame = {
@@ -650,6 +652,8 @@ export function forgetTab(deps: ChatDeps, connectionId: string): void {
 
 /** Clear the chat: no waiting or running turn goes on, and the transcript is emptied. */
 export async function clearChat(deps: ChatDeps, lane: ChatLane): Promise<void> {
+  // No request that waited keeps a context for a turn that will not run.
+  requestContextsOf(deps.streams).clear();
   // A clear: the held messages are not taken for the stored chat until a
   // turn has read it again.
   distrustHeld(deps.streams);
@@ -1904,13 +1908,6 @@ async function acceptChatRequest(
   // starts no turn under this one.
   if (accepted !== event.id) contexts.delete(event.id);
   if (accepted !== undefined) {
-    // A turn that never starts (stopped or replaced while it waited)
-    // leaves nothing noted.
-    const noted = accepted;
-    void deps.tasks.wait(noted).then(
-      () => contexts.delete(noted),
-      () => contexts.delete(noted)
-    );
     await onAccepted?.(accepted);
     // In a sub-agent the frame's handler stays open until the request it
     // accepted has ended (its reply finished, it was stopped, failed,
