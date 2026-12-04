@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 // The perf scenarios (from the perf agent's probe): each runs on fresh rooms
 // of the perf Worker and returns what the object counted.
 
@@ -581,6 +582,79 @@ export async function runScenarios(
           throw new Error(`the reply was not stopped: it ended ${outcome}`);
         }
       },
+      /**
+       * A turn whose model calls a client tool; the tab answers it and the
+       * continuation runs to its end (two ends on this socket).
+       */
+      async clientTool() {
+        await settled();
+        const tools = [
+          {
+            name: "getUserLocation",
+            description: "a browser tool",
+            parameters: { type: "object", properties: {} }
+          }
+        ];
+        let callId: string | undefined;
+        let ends = 0;
+        const seen = (event: MessageEvent) => {
+          const frame = JSON.parse(String(event.data)) as {
+            type?: string;
+            body?: string;
+            done?: boolean;
+          };
+          if (frame.type !== "cf_agent_use_chat_response") return;
+          if (frame.done === true) ends++;
+          if (!frame.body) return;
+          try {
+            const chunk = JSON.parse(frame.body) as {
+              type?: string;
+              toolCallId?: string;
+            };
+            if (chunk.type === "tool-input-available")
+              callId = chunk.toolCallId;
+          } catch {
+            // not a chunk
+          }
+        };
+        ws.addEventListener("message", seen);
+        try {
+          const id = `req-${Math.random().toString(16).slice(2, 10)}`;
+          ws.send(
+            JSON.stringify({
+              type: "cf_agent_use_chat_request",
+              id,
+              init: {
+                method: "POST",
+                body: JSON.stringify({
+                  messages: [...held, userMessage("client")],
+                  trigger: "submit-message",
+                  clientTools: tools
+                })
+              }
+            })
+          );
+          for (let i = 0; i < 300 && (callId === undefined || ends < 1); i++) {
+            await sleep(100);
+          }
+          if (callId === undefined) throw new Error("no client tool call");
+          ws.send(
+            JSON.stringify({
+              type: "cf_agent_tool_result",
+              toolCallId: callId,
+              toolName: "getUserLocation",
+              output: { city: "Lisbon" },
+              autoContinue: true,
+              clientTools: tools
+            })
+          );
+          for (let i = 0; i < 300 && ends < 2; i++) await sleep(100);
+          if (ends < 2) throw new Error("the continuation did not end");
+        } finally {
+          ws.removeEventListener("message", seen);
+        }
+        stale = true;
+      },
       /** The last reply asked for again: the list up to its user message. */
       async regenerate() {
         const list = held as { role?: string }[];
@@ -590,6 +664,20 @@ export async function runScenarios(
       close: () => ws.close()
     };
   }
+  /**
+   * With PERF_TOP_DIR set, a row's whole result (its statements, each with
+   * its count and rows) is written there: what a cost is made of.
+   */
+  const keep = (row: string, host: Host, counts: Result) => {
+    if (process.env.PERF_TOP_DIR) {
+      writeFileSync(
+        `${process.env.PERF_TOP_DIR}/${new URL(base).port}-${host.cls}-${host.prefix.replace("/", "")}${row}.json`,
+        JSON.stringify(counts, null, 1)
+      );
+    }
+    return counts;
+  };
+
   /** A conversation of `turns` exchanges and a tab that has run one turn on it. */
   async function longChat(host: Host, room: string, turns: number) {
     const seeded = (await host.seed(room, turns * 2)) as Result;
@@ -632,6 +720,91 @@ export async function runScenarios(
           tab.close();
         }
       });
+    }
+    // After a start. The first two rows are one pair: the turn alone (the
+    // start ran as the tab connected and is not counted), and the start with
+    // the turn. A build that reads the conversation in its start and one
+    // that reads it in its first turn differ in the first row and agree in
+    // the second.
+    // At the root only: this driver restarts a root (`abort`), not a
+    // sub-agent inside its parent. 5,000 exchanges for AIChatAgent only: the
+    // release's Think cannot be given 10,000 messages by `saveMessages`
+    // inside one request.
+    const lengths =
+      host.prefix !== ""
+        ? []
+        : host.cls === "chat"
+          ? [50, 500, 5000]
+          : [50, 500];
+    for (const turns of lengths) {
+      // The first turn an object runs after it starts: it holds nothing yet,
+      // and the tab sends the whole conversation with its request.
+      add(`${host.prefix}first-turn-after-${turns}`, host.cls, async (room) => {
+        const first = await longChat(host, room, turns);
+        first.close();
+        await abort(host.cls, room);
+        const tab = await openTab(host, room);
+        try {
+          await tab.fetchMessages();
+          await host.reset(room);
+          await tab.turn("hi again");
+          return keep(
+            `first-turn-after-${turns}`,
+            host,
+            await host.counts(room)
+          );
+        } finally {
+          tab.close();
+        }
+      });
+      // The start AND the first turn: nothing is reset after the object
+      // restarts, so what its start reads (as the tab connects) is counted
+      // with the turn. (The statements of the class's own constructor run
+      // before the meter exists, on both builds.)
+      add(
+        `${host.prefix}start-and-first-turn-after-${turns}`,
+        host.cls,
+        async (room) => {
+          const first = await longChat(host, room, turns);
+          first.close();
+          await abort(host.cls, room);
+          const tab = await openTab(host, room);
+          try {
+            await tab.fetchMessages();
+            await tab.turn("hi again");
+            return keep(
+              `start-and-first-turn-after-${turns}`,
+              host,
+              await host.counts(room)
+            );
+          } finally {
+            tab.close();
+          }
+        }
+      );
+    }
+    // The class takes the tab's tools from the request; Think's probe class
+    // does not answer this driver's client tool call yet.
+    if (host.cls !== "think" && !host.prefix.includes("think")) {
+      for (const turns of [50, 500]) {
+        // The turn after a client tool was answered and its continuation ended.
+        add(
+          `${host.prefix}turn-after-client-tool-${turns}`,
+          host.cls,
+          async (room) => {
+            const tab = await longChat(host, room, turns);
+            try {
+              await tab.clientTool();
+              await tab.settled();
+              await host.reset(room);
+              await tab.turn("hi again");
+              return await host.counts(room);
+            } finally {
+              tab.close();
+            }
+          }
+        );
+      }
     }
     for (const turns of [50, 500]) {
       add(`${host.prefix}connect-after-${turns}`, host.cls, async (room) => {
