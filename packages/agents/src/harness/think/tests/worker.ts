@@ -2354,6 +2354,36 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return reads;
   }
 
+  /**
+   * Regenerate the chat's FIRST question on a host that holds the chat in
+   * memory; `whole`: the host says its list is the whole stored path.
+   * Returns how many statements walked the stored path.
+   */
+  async regenerateFirstCountingWalks(whole: boolean): Promise<number> {
+    const session = this.harness.session();
+    const stored = await session.messages();
+    const first = stored.find((message) => message.role === "user");
+    this.harness.chatDeps("", {
+      kv: this.ctx.storage.kv,
+      heldMessages: () => stored,
+      ...(whole && { heldIsWhole: () => true })
+    });
+    const sql = this.ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    let walks = 0;
+    sql.exec = ((query: string, ...bindings: SqlStorageValue[]) => {
+      if (/WITH RECURSIVE walk/.test(query)) walks++;
+      return exec(query, ...bindings);
+    }) as typeof sql.exec;
+    try {
+      const receipt = await session.regenerate(first?.id);
+      await session.wait(receipt.operationId);
+    } finally {
+      sql.exec = exec;
+    }
+    return walks;
+  }
+
   /** An operation's status, by its id. */
   statusOf(operationId: string) {
     return this.harness.session().inspect(operationId);

@@ -160,6 +160,20 @@ export class ThinkUpgradeChatTurnAgent extends Think {
     await this.clearMessages();
   }
 
+  /**
+   * Answer a question again: the `nth` one of the chat (the first is 0),
+   * or the last when none is named.
+   */
+  async regenerateForTest(nth?: number): Promise<void> {
+    const questions = ((await this.session.getHistory()) as UIMessage[]).filter(
+      (message) => message.role === "user"
+    );
+    const receipt = await this.harness
+      .session()
+      .regenerate(nth === undefined ? undefined : questions[nth]?.id);
+    await this.harness.session().wait(receipt.operationId);
+  }
+
   async askAndWaitForTest(text: string): Promise<string> {
     const { submissionId } = await this.submitMessages([
       {

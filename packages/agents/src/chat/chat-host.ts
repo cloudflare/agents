@@ -136,6 +136,14 @@ export interface ChatDeps {
    */
   readonly heldMessages?: () => readonly UIMessage[] | undefined;
   /**
+   * @internal Whether those held messages are the WHOLE stored path, not
+   * its newest part within a byte budget. Only then may a transcript that
+   * ends at an older message be taken from them (the list cut there): a
+   * window cut at an older message would hold less than the stored path
+   * to it does.
+   */
+  readonly heldIsWhole?: () => boolean;
+  /**
    * How a turn ended that ended without its handler running again (stopped
    * while it waited to be retried), as `hooks.onResponse` hears of every
    * other end: a turn ends once, and its host is told once.
@@ -3059,7 +3067,6 @@ export function chatTurnDefinition(
       if (
         held &&
         newest &&
-        (leaf.leafId === undefined || leaf.leafId === newest.id) &&
         // A list that has outgrown the byte budget is read again, windowed.
         (limit === undefined ||
           !Number.isFinite(limit) ||
@@ -3071,7 +3078,18 @@ export function chatTurnDefinition(
           limit: 2
         });
         if (tail[0]?.id === newest.id && tail[1]?.id === held.at(-2)?.id) {
-          return [...held];
+          if (leaf.leafId === undefined || leaf.leafId === newest.id) {
+            return [...held];
+          }
+          // A transcript that ends at an older message of that list (a
+          // regenerate of an earlier question): the list up to it, when
+          // the host says the list is the WHOLE stored path. The path to a
+          // message on the active path is that path's beginning; a window
+          // of the path, cut there, would hold less than storage does.
+          const at = held.findIndex((message) => message.id === leaf.leafId);
+          if (at >= 0 && deps.heldIsWhole?.() === true) {
+            return held.slice(0, at + 1);
+          }
         }
       }
       // A byte budget reads only the newest messages that fit it.
