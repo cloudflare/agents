@@ -238,7 +238,7 @@ describe("action-ledger rows think@0.24.0 left, at later starts", () => {
     expect((await agent.getActionProbe()).count).toBe(1);
   });
 
-  it("keeps the row of an effect 0.24.0 ran, as it wrote it", async () => {
+  it("replays an effect 0.24.0 ran, and drops 0.24.0's table", async () => {
     const name = `rb-ledger-settled-${crypto.randomUUID()}`;
     await seedLedgerRow(name, {
       status: "settled",
@@ -248,13 +248,9 @@ describe("action-ledger rows think@0.24.0 left, at later starts", () => {
     const agent = await upgraded(name);
     expect((await agent.testChat("call echo action")).done).toBe(true);
 
-    expect(await releasedLedgerRow(name)).toEqual({
-      status: "settled",
-      result_json: JSON.stringify({
-        valuePresent: true,
-        value: "from before the upgrade"
-      })
-    });
+    // Replayed from what 0.24.0 recorded: the action did not run.
+    expect((await agent.getActionProbe()).count).toBe(0);
+    expect(await releasedLedgerRow(name)).toBeNull();
   });
 
   /** An object 0.24.0 ran: its ledger table, empty, and its schema key. */
@@ -321,7 +317,7 @@ describe("action-ledger rows think@0.24.0 left, at later starts", () => {
     expect(await agent.runKeyedEffectForTest("k", { at: 0 })).toBe("conflict");
   });
 
-  it("keeps a claim 0.24.0 left cut off in its row while its lease holds", async () => {
+  it("does not run a claim 0.24.0 left cut off while its lease holds, and drops 0.24.0's table", async () => {
     const name = `rb-ledger-held-${crypto.randomUUID()}`;
     await seedLedgerRow(name, { status: "pending", updatedAgoMs: 1_000 });
     const agent = await upgraded(name);
@@ -329,9 +325,6 @@ describe("action-ledger rows think@0.24.0 left, at later starts", () => {
     expect((await agent.testChat("call echo action")).done).toBe(true);
 
     expect((await agent.getActionProbe()).count).toBe(0);
-    expect(await releasedLedgerRow(name)).toEqual({
-      status: "pending",
-      result_json: null
-    });
+    expect(await releasedLedgerRow(name)).toBeNull();
   });
 });

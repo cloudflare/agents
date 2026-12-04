@@ -53,7 +53,6 @@ describe("Agent upgraded over a release's storage", () => {
     // and the facet-drive key for the dump's child, which this test's
     // worker does not have.
     expect(shapeDifferences(migrated, bornHere)).toEqual([
-      "table cf_agent_tool_runs: only in the upgraded object",
       "table cf_agents_facet_runs: only in the upgraded object",
       "table cf_agents_fibers: only in the upgraded object",
       "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",

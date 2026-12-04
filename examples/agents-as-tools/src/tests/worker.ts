@@ -1,9 +1,48 @@
-import { routeAgentRequest } from "agents";
+import { routeAgentRequest, type Agent } from "agents";
 import {
   Assistant as ProductionAssistant,
   Planner,
   Researcher
 } from "../server";
+
+/**
+ * What the upgrade does with the released version's agent-tool rows, for
+ * an agent that is already running: the migration's step (rows to runs,
+ * the table dropped), with the runs written through Tasks so each is
+ * woken, then the start's cancel of the released schedule rows.
+ */
+async function migrateReleasedAgentToolRunsForTest(
+  agent: unknown
+): Promise<void> {
+  type Run = Parameters<Agent["tasks"]["importRun"]>[0];
+  const host = agent as {
+    ctx: DurableObjectState;
+    tasks: Agent["tasks"];
+    _resolvedOptions: { detachedMaxBudgetMs: number };
+    _agentTools: {
+      constructor: {
+        releasedRunsMigration(
+          budget: () => number,
+          importRun: (sql: SqlStorage, run: Run) => boolean
+        ): (storage: { sql: SqlStorage; kv: SyncKvStorage }) => void;
+      };
+      _cancelReleasedAgentToolSchedules(): Promise<void>;
+    };
+  };
+  const runs: Run[] = [];
+  const step = host._agentTools.constructor.releasedRunsMigration(
+    () => host._resolvedOptions.detachedMaxBudgetMs,
+    (_sql, run) => {
+      runs.push(run);
+      return true;
+    }
+  );
+  host.ctx.storage.transactionSync(() =>
+    step({ sql: host.ctx.storage.sql, kv: host.ctx.storage.kv })
+  );
+  for (const run of runs) await host.tasks.importRun(run);
+  await host._agentTools._cancelReleasedAgentToolSchedules();
+}
 
 /** The agent's parent side of agent tools (an internal module). */
 function agentToolsOf(agent: unknown): unknown {
@@ -98,9 +137,7 @@ export class Assistant extends ProductionAssistant {
       )
     `;
     // What the next start does with a released row: carry it into its run.
-    await (
-      agentToolsOf(this) as { _carryForwardAgentToolRuns(): Promise<void> }
-    )._carryForwardAgentToolRuns();
+    await migrateReleasedAgentToolRunsForTest(this);
   }
 
   async testReadAgentToolRuns(): Promise<ToolRunRow[]> {
