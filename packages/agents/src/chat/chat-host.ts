@@ -1552,11 +1552,19 @@ function repairCutOffTools(
 }
 
 /**
- * The chunks a reply's stream holds before anything ran: its start, the
- * error that ended it, metadata. A stream of only these did not reach the
- * model and ran no tool.
+ * The chunks a reply's stream holds before the model is asked: its start,
+ * the error that ended it, metadata, and what the approved tools gave. A
+ * stream of only these did not reach the model.
  */
-const CONTROL_CHUNKS = new Set<string>(["start", "error", "message-metadata"]);
+const CONTROL_CHUNKS = new Set<string>([
+  "start",
+  "error",
+  "message-metadata",
+  // What an approved tool gave, before the model was asked.
+  "tool-output-available",
+  "tool-output-error",
+  "tool-output-denied"
+]);
 
 /**
  * The reply with each approved call that has no result reported to the
@@ -4009,20 +4017,26 @@ export function chatTurnDefinition(
       ): Promise<string | undefined> => {
         // From the reply as it was before this stream: the reader has
         // already put what this stream sent into `continuing`.
-        // A reply that failed before it held anything (the app's call
-        // refused the request before the model was asked: nothing ran, no
-        // tool, no model) leaves a call the user approved as it was: the
-        // tab's result for it can still arrive and continue the reply.
+        // A reply that failed before the model was asked (the app's call
+        // refused the request) leaves a call the user approved, and that
+        // did not start, as it was: the tab's result for it can still
+        // arrive and continue the reply.
         const nothingRan =
           failed !== undefined &&
           seen.every((chunk) => CONTROL_CHUNKS.has(chunk.type));
         const approvedBefore = new Map<string, UIMessage["parts"][number]>();
         if (nothingRan) {
+          // Decided call by call: a call the stream says nothing about did
+          // not start. One whose result the stream holds keeps that result.
+          const inStream = new Set(
+            seen.map((chunk) => (chunk as { toolCallId?: unknown }).toolCallId)
+          );
           for (const part of continuingBefore) {
             const call = part as { toolCallId?: unknown; state?: unknown };
             if (
               typeof call.toolCallId === "string" &&
-              call.state === "approval-responded"
+              call.state === "approval-responded" &&
+              !inStream.has(call.toolCallId)
             ) {
               approvedBefore.set(call.toolCallId, structuredClone(part));
             }
