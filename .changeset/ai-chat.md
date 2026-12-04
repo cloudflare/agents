@@ -6,7 +6,7 @@
 
 - A turn cut off by a restart is recovered under its request id and ends once; a message queued behind it is answered afterwards.
 - Rate-limit, transient and overflow errors are retried without `classifyChatError`; `chatRecovery.stableTimeoutMs` is deprecated.
-- A continued reply is one assistant message; while it runs, `this.messages` ends in a user message asking the model to carry on.
+- While a reply cut off mid-stream is continued, `this.messages` ends in a user message asking the model to carry on.
 - A message sent while a turn runs is stored when its own turn starts, so the transcript reads `U1, A1, U2, A2`.
 - A new message sent while a reply waits on a client tool or an approval is answered, with the waiting call failed first.
 - `continueLastTurn()` is skipped while the reply waits on a client tool or an approval; recovery no longer calls an overridden one.
