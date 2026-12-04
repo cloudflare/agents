@@ -318,8 +318,9 @@ own work under spans that are not GenAI operations. Each carries
 
 - **A turn.** A `prepare_agent` span, with the turn's
   `cloudflare.agents.turn.*` attributes, covers building the turn before its
-  `invoke_agent` span opens. The `invoke_agent` span carries
-  `cloudflare.agents.tool.count` and the turn's summed token details
+  `invoke_agent` span opens. When the turn called tools, the `invoke_agent`
+  span carries `cloudflare.agents.tool.count`. It also carries the token
+  details the model reported, summed over the turn's model calls
   (`gen_ai.usage.cache_creation.input_tokens`,
   `gen_ai.usage.cache_read.input_tokens` and
   `gen_ai.usage.reasoning.output_tokens`). When a turn is stopped, its span ends
@@ -329,8 +330,8 @@ own work under spans that are not GenAI operations. Each carries
   span with `execute_chat_submission` under it.
 - **A start.** `think_start` covers Think's start. Under it, in order:
   `initialize_think_session`, `hydrate_think_session`, `initialize_think_chat`,
-  the Agent's own `agent_start`, `recover_think_durable_work` and
-  `reconcile_think_schedules`.
+  the Agent's own `agent_start` (which has no `think` component attribute),
+  `recover_think_durable_work` and `reconcile_think_schedules`.
 
 ### AI SDK v6 and v7
 
