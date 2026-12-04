@@ -3972,6 +3972,26 @@ describe("ThinkHarness: tracing", () => {
     expect(turn.attributes["error.type"]).toBeUndefined();
   });
 
+  it("opens a prepare_agent span with the turn's attributes before the turn's own span", async () => {
+    const stub = fresh();
+    await stub.prompt("compose");
+    const spans = JSON.parse(await stub.spans()) as TracedSpan[];
+    const at = spans.findIndex((span) => span.name === "prepare_agent");
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(spans[at].attributes).toMatchObject({
+      "cloudflare.agents.component": "think"
+    });
+    expect(
+      spans[at].attributes["cloudflare.agents.turn.request_id"]
+    ).toBeTypeOf("string");
+    // A grouping span: the platform's agent rule must not match it.
+    expect(spans[at].operation).toBeUndefined();
+    // The setup comes first; the model call's span follows it.
+    expect(at).toBeLessThan(
+      spans.findIndex((span) => span.operation === "invoke_agent")
+    );
+  });
+
   it("ends the turn's span at the stop itself, not when the attempt has cleaned up", async () => {
     const stub = fresh();
     const receipt = await stub.submit("slow");

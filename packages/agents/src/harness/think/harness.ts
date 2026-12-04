@@ -21,7 +21,7 @@ import {
 import { tracer } from "../../observability/tracing/cloudflare";
 import { wrapTools } from "../../observability/ai/wrapper/tools";
 import * as aiSdk from "ai";
-import { turnTelemetryV6, turnTelemetryV7 } from "./telemetry";
+import { turnAttributes, turnTelemetryV6, turnTelemetryV7 } from "./telemetry";
 
 /** Whether the installed AI SDK takes `telemetry` and `runtimeContext` (v7). */
 const USES_AI_SDK_V7_TELEMETRY = "registerTelemetry" in aiSdk;
@@ -3416,7 +3416,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           recorded?.outcome ?? { ok: false, errorText: INTERRUPTED_TOOL_ERROR }
         );
       }
-      let built = live.built ?? (await this.#build(session));
+      let built =
+        live.built ??
+        (await this.#prepared(session, operationId, placed.continues, () =>
+          this.#build(session)
+        ));
       // Tools a caller lent this turn, with the function that runs them:
       // client tools, so they go last, as in Think: one with the name of a
       // server tool, or of a tool a tab declared, is the tool for this
@@ -7157,6 +7161,36 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       telemetry.experimental_telemetry = turnTelemetryV6(base, identity);
     }
     return { tracing, telemetry };
+  }
+
+  /**
+   * `work`, which builds an attempt before its first model call (its
+   * tools, its prompt), as a `prepare_agent` span with the turn's
+   * attributes: a reader sees the setup apart from the model call. With
+   * no tracing asked for, `work` alone.
+   */
+  #prepared<T>(
+    session: ThinkSessionId,
+    operationId: string,
+    continuation: boolean,
+    work: () => Promise<T>
+  ): Promise<T> {
+    const tracing = this.#options.tracing?.({
+      session,
+      operationId,
+      continuation
+    });
+    if (tracing === undefined) return work();
+    return Promise.resolve(
+      (tracing.tracer ?? tracer).withSpan(
+        "prepare_agent",
+        {
+          "cloudflare.agents.component": "think",
+          ...turnAttributes(tracing.turn)
+        },
+        work
+      )
+    );
   }
 
   /**
