@@ -3988,6 +3988,7 @@ export function chatTurnDefinition(
         ...(trigger !== undefined && {
           "cloudflare.agents.turn.trigger": trigger
         }),
+        "cloudflare.agents.turn.admission": "queue",
         ...(step.attempt > 1 && {
           "cloudflare.agents.turn.attempt": step.attempt
         })

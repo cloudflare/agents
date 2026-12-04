@@ -203,6 +203,9 @@ export class TurnHost {
     );
     const result = await Promise.race([ended, settled]);
     this.#turnWaiters.delete(requestId);
+    // The caller gets its answer once the turn's run has ended too: the
+    // end is reported from inside the run, a few steps before it closes.
+    await this.agent.tasks.wait(requestId);
     // `onError` replaced what `onChatMessage` threw: the caller gets that.
     if (this.#onErrorReplaced.has(requestId)) {
       const replaced = this.#onErrorReplaced.get(requestId);

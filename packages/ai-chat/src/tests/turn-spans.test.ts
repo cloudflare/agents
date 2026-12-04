@@ -130,6 +130,63 @@ describe("AIChatAgent turn spans", () => {
     });
   });
 
+  // In a sub-agent the request's handler stays open until its turn ends
+  // (so the turn's spans end inside it): the tab's next frames are still
+  // handled meanwhile.
+  it.each(["root", "sub-agent"] as const)(
+    "a stop sent on the same socket while the reply streams ends the request at once (%s)",
+    async (where) => {
+      const parent = crypto.randomUUID();
+      const path =
+        where === "root"
+          ? parent
+          : `${parent}/sub/slow-stream-agent/${crypto.randomUUID()}`;
+      const { ws } = await connectChatWS(`/agents/slow-stream-agent/${path}`);
+      const seen: OutgoingMessage[] = [];
+      ws.addEventListener("message", (event) => {
+        seen.push(JSON.parse(event.data as string) as OutgoingMessage);
+      });
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+          id: "long",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "user-long",
+                  role: "user",
+                  parts: [{ type: "text", text: "a long one" }]
+                }
+              ],
+              format: "plaintext",
+              useAbortSignal: true,
+              // Ten minutes of reply, unless it is stopped.
+              chunkCount: 6000,
+              chunkDelayMs: 100
+            })
+          }
+        })
+      );
+      const ofRequest = () =>
+        seen.filter((m) => isUseChatResponseMessage(m) && m.id === "long");
+      await expect.poll(() => ofRequest().length).toBeGreaterThan(0);
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+          id: "long"
+        })
+      );
+      await expect
+        .poll(() =>
+          ofRequest().some((m) => isUseChatResponseMessage(m) && m.done)
+        )
+        .toBe(true);
+      ws.close(1000);
+    }
+  );
+
   it("a reply whose stream fails ends its invoke_agent as failed", async () => {
     const { ws, agent, send, ended } = await room();
     send("failed", { throwError: true, chunkCount: 4 });
