@@ -935,11 +935,11 @@ export class Agent<
     return [
       // First: every step that writes a run comes after it.
       migrateReleasedTaskRuns,
-      migrateReleaseSessions,
       AgentToolParent.releasedRunsMigration(
         () => this._resolvedOptions.detachedMaxBudgetMs,
         importTaskRun
-      )
+      ),
+      migrateReleaseSessions
     ];
   }
 

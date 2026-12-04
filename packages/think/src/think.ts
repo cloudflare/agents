@@ -2542,27 +2542,6 @@ export class Think<
   }
 
   /**
-   * @internal Think's steps of the one migration of a previous release's
-   * storage: the release's streams take the names of the harness's own.
-   */
-  protected override _releaseMigrationSteps(): readonly ((storage: {
-    readonly sql: SqlStorage;
-    readonly kv: SyncKvStorage;
-  }) => void)[] {
-    // A sub-agent runs no step in its constructor (a write there at the
-    // first start after an upgrade resets a nested sub-agent). Its streams
-    // stay in the release's tables and are moved over one at a time, when
-    // a carried turn asks for one.
-    if (storedAsFacet(this.ctx.storage.kv)) {
-      return super._releaseMigrationSteps();
-    }
-    return [
-      ...super._releaseMigrationSteps(),
-      moveReleaseStreams("@think-harness")
-    ];
-  }
-
-  /**
    * A chat turn a release ran as a fiber (think@0.24.0 in a sub-agent, and
    * older releases everywhere), carried forward as a fiber run: recovered
    * like its Tasks run would be. Every other fiber is the app's.
@@ -3366,13 +3345,19 @@ export class Think<
   /**
    * @internal Think's steps of the one migration of what think@0.24.0
    * stored, run in the Agent's constructor: they read nothing of the
-   * instance.
+   * instance but whether it is a sub-agent.
    */
   protected override _releaseMigrationSteps(): readonly ((storage: {
     readonly sql: SqlStorage;
     readonly kv: SyncKvStorage;
   }) => void)[] {
-    return [releasedActionsMigration(importTaskRun)];
+    const steps = [releasedActionsMigration(importTaskRun)];
+    // The release's ended streams move into the harness's own tables at a
+    // root only. A sub-agent's stay in the release's tables and are moved
+    // over one at a time, when a carried turn asks for one.
+    return storedAsFacet(this.ctx.storage.kv)
+      ? steps
+      : [...steps, moveReleaseStreams("@think-harness")];
   }
 
   // ── Overridable configuration ─────────────────────────────────────
