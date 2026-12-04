@@ -937,6 +937,12 @@ function stoppedBy<Model>(
 /**
  * Notes in `seen` that the provider's stream was asked for, and answers
  * the function that notes its `finish` part as the parts are handed on.
+ *
+ * An adapter whose response body just ends emits a `finish` part of its
+ * own. That is the model's finish only when the adapter does not say it
+ * was cut: the current AI SDK 7 adapters report `interrupted`, and
+ * `workers-ai-provider` a raw reason `stream-truncated`. Any other finish
+ * part is taken as the model's, whatever its reason.
  */
 function finishNoted(
   seen: { asked: boolean; finished: boolean } | undefined
@@ -944,9 +950,20 @@ function finishNoted(
   if (!seen) return undefined;
   seen.asked = true;
   return (part) => {
-    if ((part as { type?: unknown } | null)?.type === "finish") {
-      seen.finished = true;
-    }
+    const given = part as {
+      type?: unknown;
+      finishReason?: unknown;
+    } | null;
+    if (given?.type !== "finish") return;
+    const reason = given.finishReason as
+      | { unified?: unknown; raw?: unknown }
+      | string
+      | undefined;
+    const cut =
+      typeof reason === "object" && reason !== null
+        ? reason.unified === "interrupted" || reason.raw === "stream-truncated"
+        : reason === "interrupted";
+    seen.finished = !cut;
   };
 }
 
@@ -4918,9 +4935,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // A stream that just ends, with no error and no stop, is not a
           // finished step unless the provider said so: transport EOF is not
           // the model's finish. It is an interruption, as a stall is.
-          const cutOff = !stalled && erred === undefined && model.cutOff();
+          // The SDK's own complaint about a step that produced nothing is
+          // that same ending, when the stream was cut before any output.
+          const cutOff =
+            !stalled &&
+            model.cutOff() &&
+            (erred === undefined || NoOutputGeneratedError.isInstance(erred));
+          // Tried again at once, as a stall is: nothing is gained by waiting.
           const thrown = cutOff
-            ? new Error("The model's stream ended before its finish signal.")
+            ? new ChatStreamStalledError(
+                "The model's stream ended before its finish signal."
+              )
             : erred;
           // A reply without the tool call its tool choice asked for is the
           // model's reply all the same, as it was before the AI SDK began

@@ -2,6 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import { Agent } from "../../../index";
 import { tool, type ModelMessage, type UIMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
+import { createOpenAI } from "@ai-sdk/openai";
+import { createAI } from "../../../models/ai-sdk";
 import { z } from "zod";
 import type {
   HarnessSession,
@@ -57,6 +59,9 @@ const METADATA_FINISH_KEY = "test:metadata-finish";
 const CONTINUE_CALLS_KEY = "test:continue-calls";
 const TOOL_ATTEMPTS_KEY = "test:tool-attempts";
 const CUT_DONE_KEY = "test:cut-done";
+const REAL_PROVIDER_KEY = "test:real-provider";
+/** Where the real OpenAI adapter sends its calls: a test answers them. */
+export const REAL_PROVIDER_URL = "https://cut.example.test/v1";
 const THROW_AFTER_KEY = "test:throw-after";
 const RECOVERY_PARTIAL_KEY = "test:recovery:partial";
 /** What `onRecovery` answers, once a test sets it. */
@@ -922,6 +927,29 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           RETURNED_MESSAGES_KEY
         );
         if (returned) return { messages: returned };
+        // Asked to: this turn's model is the real OpenAI adapter, whose
+        // HTTP calls the test answers.
+        const real = this.ctx.storage.kv.get<string>(REAL_PROVIDER_KEY);
+        if (real === "openai") {
+          return {
+            model: createOpenAI({
+              apiKey: "test",
+              baseURL: REAL_PROVIDER_URL
+            }).chat("gpt-test")
+          };
+        }
+        // Or this package's own model factory, over HTTP.
+        if (real === "createAI" || real === "createAI with fallback") {
+          const ai = createAI({ accountId: "acct-1", apiToken: "token-1" });
+          return {
+            model: ai(
+              "openai/gpt-test",
+              real === "createAI"
+                ? undefined
+                : { fallback: ["openai/gpt-fallback"] }
+            )
+          };
+        }
         const functionId = this.ctx.storage.kv.get<string>(FUNCTION_ID_KEY);
         if (functionId) {
           return {
@@ -3067,6 +3095,13 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   /** The finish reason each model step ended with, oldest first. */
   stepFinishes(): unknown[] {
     return this.ctx.storage.kv.get(STEP_FINISHES_KEY) ?? [];
+  }
+
+  /** Every later turn calls a real model client, which a test answers. */
+  useRealProvider(
+    provider: "openai" | "createAI" | "createAI with fallback"
+  ): void {
+    this.ctx.storage.kv.put(REAL_PROVIDER_KEY, provider);
   }
 
   multiplyRuns(): number {
