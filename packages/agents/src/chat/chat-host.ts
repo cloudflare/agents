@@ -1953,7 +1953,22 @@ export function chatTurnDefinition(
         const newest = own.has(noted)
           ? { reached: true }
           : await newestQuestion(session, noted === "" ? undefined : noted);
-        const overtaken = newest.id !== undefined && !own.has(newest.id);
+        // The newest user message on the path is not the noted one: it
+        // overtook the regenerate unless it is OLDER than the noted one,
+        // which happens when an earlier regenerate moved the chat onto
+        // another branch (the noted question is then off the path). The
+        // path that ends at the noted question holds every question older
+        // than it: read only in this case.
+        let overtaken = false;
+        if (newest.id !== undefined && !own.has(newest.id)) {
+          const older =
+            noted === ""
+              ? []
+              : ((await session.getHistory({
+                  leafId: noted
+                })) as UIMessage[]);
+          overtaken = !older.some((message) => message.id === newest.id);
+        }
         if (overtaken) {
           const frame = {
             type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
