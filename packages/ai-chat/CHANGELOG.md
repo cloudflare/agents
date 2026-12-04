@@ -1,5 +1,11 @@
 # @cloudflare/ai-chat
 
+## 0.12.5
+
+### Patch Changes
+
+- [#3967](https://github.com/cloudflare/agents/pull/3967) [`f4247d0`](https://github.com/cloudflare/agents/commit/f4247d0a38aae4801b6fa84b194b59c725d87b52) Thanks [@mattzcarey](https://github.com/mattzcarey)! - `useAgentChat` runs a client tool that needs approval once the user approves it, in the tab that approved, when the tool is declared in `tools`; the reply continues once with its result. See [Client tools](https://developers.cloudflare.com/agents/api-reference/client-tools-continuation/).
+
 ## 0.12.4
 
 ### Patch Changes

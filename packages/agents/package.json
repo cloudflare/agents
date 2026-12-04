@@ -12,7 +12,7 @@
   "bin": {
     "agents": "./dist/cli.js"
   },
-  "version": "0.35.0",
+  "version": "0.35.1",
   "sideEffects": [
     "./dist/cli.js"
   ],

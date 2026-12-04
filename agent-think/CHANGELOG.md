@@ -1,5 +1,14 @@
 # @cloudflare/agent-think
 
+## 0.0.24
+
+### Patch Changes
+
+- Updated dependencies [[`f4247d0`](https://github.com/cloudflare/agents/commit/f4247d0a38aae4801b6fa84b194b59c725d87b52), [`010234f`](https://github.com/cloudflare/agents/commit/010234f9d527ce2279eb1fa4c23e74ab7c7be839), [`3e7cc13`](https://github.com/cloudflare/agents/commit/3e7cc134d98dd759576e448b42df4dcc6f2e9c04)]:
+  - agents@0.35.1
+  - @cloudflare/ai-chat@0.12.5
+  - @cloudflare/think@0.25.1
+
 ## 0.0.23
 
 ### Patch Changes
