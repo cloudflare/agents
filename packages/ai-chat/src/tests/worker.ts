@@ -20,7 +20,13 @@ import type {
   LanguageModel,
   ToolSet
 } from "ai";
-import { APICallError, convertToModelMessages, streamText } from "ai";
+import {
+  APICallError,
+  convertToModelMessages,
+  jsonSchema,
+  streamText,
+  tool
+} from "ai";
 import {
   Agent,
   type AgentContext,
@@ -146,6 +152,60 @@ const wrappedTestSDK = wrapAISDK({
     };
   }
 });
+
+/**
+ * A language model for the real `streamText`: it calls `getUserLocation`
+ * while the prompt holds no tool result, and answers in text once it does.
+ */
+function approvalTestModel(called: () => void) {
+  const usage = {
+    inputTokens: { total: 1 },
+    outputTokens: { total: 1 }
+  };
+  return {
+    specificationVersion: "v3",
+    provider: "test",
+    modelId: "approval-test",
+    supportedUrls: {},
+    async doStream(options: { prompt: { role: string }[] }) {
+      called();
+      const answered = options.prompt.some((entry) => entry.role === "tool");
+      const parts: unknown[] = answered
+        ? [
+            { type: "text-start", id: "t1" },
+            { type: "text-delta", id: "t1", delta: "You are in Lisbon." },
+            { type: "text-end", id: "t1" },
+            {
+              type: "finish",
+              finishReason: { unified: "stop", raw: "stop" },
+              usage
+            }
+          ]
+        : [
+            {
+              type: "tool-call",
+              toolCallId: "call-location",
+              toolName: "getUserLocation",
+              input: "{}"
+            },
+            {
+              type: "finish",
+              finishReason: { unified: "tool-calls", raw: "tool_calls" },
+              usage
+            }
+          ];
+      return {
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "stream-start", warnings: [] });
+            for (const part of parts) controller.enqueue(part);
+            controller.close();
+          }
+        })
+      };
+    }
+  };
+}
 
 /** The socket message being handled, by its id: what a turn runs inside. */
 const frameBeingHandled = new AsyncLocalStorage<string>();
@@ -2474,6 +2534,12 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
     return this._frameOfRequest;
   }
 
+  private _realModelCalls: number | undefined;
+  /** How many times the stand-in model was asked (`realApprovalTool`). */
+  realModelCallsForTest(): number {
+    return this._realModelCalls ?? 0;
+  }
+
   private _lastContentSeen = "";
   /** The messages the last `onChatMessage` call saw, as JSON. */
   getLastContentSeenForTest(): string {
@@ -2502,6 +2568,31 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
   ) {
     this._transcriptsSeen.push(this.messages.map((message) => message.id));
     this._lastContentSeen = JSON.stringify(this.messages);
+    // The app as most apps are written: the real AI SDK's `streamText` over
+    // the chat's messages, with a tool the TAB runs (no `execute`) that
+    // needs the user's approval. The model is a stand-in: it calls the
+    // tool until the prompt holds the tool's result, then answers.
+    if (
+      (options?.body as { realApprovalTool?: boolean } | undefined)
+        ?.realApprovalTool
+    ) {
+      this._realModelCalls = this._realModelCalls ?? 0;
+      const called = () => {
+        this._realModelCalls = (this._realModelCalls ?? 0) + 1;
+      };
+      const result = streamText({
+        model: approvalTestModel(called) as never,
+        messages: await convertToModelMessages(this.messages),
+        tools: {
+          getUserLocation: tool({
+            description: "Where the user is, from the browser",
+            inputSchema: jsonSchema({ type: "object", properties: {} }),
+            needsApproval: true
+          })
+        }
+      });
+      return result.toUIMessageStreamResponse();
+    }
     const streamGate = this._takeStreamGate(options?.requestId);
     // The app makes a model call through the wrapped AI SDK, as an app
     // that uses `wrapAISDK` does.
