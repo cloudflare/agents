@@ -36,6 +36,7 @@ import {
   type StorageShape
 } from "../../../agents/src/tests/helpers/release-storage";
 import releasedChatStorage from "../../../agents/src/tests/helpers/release-dumps/chat.json";
+import releasedChatSubAgentStorage from "../../../agents/src/tests/helpers/release-dumps/chat-subagent.json";
 import {
   heldRows,
   withSessionsExtras
@@ -3005,6 +3006,70 @@ export class ResponseAgent extends AIChatAgent<Env> {
   /** Whether work is waiting to run: an alarm whose time has come. */
   async workIsWaitingForTest(): Promise<boolean> {
     return alarmIsDue(this.ctx);
+  }
+
+  /**
+   * In a sub-agent: the storage an ai-chat@0.12.3 AIChatAgent that was a
+   * sub-agent left. The three keys that say whose sub-agent this is stay
+   * its own.
+   */
+  async seedReleasedSubAgentStorageForTest(): Promise<void> {
+    await seedReleaseStorage(
+      this.ctx,
+      releasedChatSubAgentStorage as ReleaseDump,
+      {
+        keepKey: (key) =>
+          key === "cf_agents_facet_name" ||
+          key === "cf_agents_is_facet" ||
+          key === "cf_agents_parent_path"
+      }
+    );
+    await this.ctx.storage.sync();
+  }
+
+  /** In a sub-agent: ends its isolate, as a deploy does. */
+  async endSubAgentIsolateForTest(): Promise<void> {
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /**
+   * One step of the sub-agent shape test on this agent's sub-agent `name`;
+   * the answer as JSON. `busy` asks this root too: a sub-agent's wakes are
+   * its root's.
+   */
+  async subAgentShapeStepForTest(
+    name: string,
+    step: "seed" | "end" | "turn" | "busy" | "shape"
+  ): Promise<string> {
+    if (step === "busy") {
+      const dueWakes =
+        this.ctx.storage.sql
+          .exec<{ n: number }>(
+            `SELECT COUNT(*) AS n FROM cf_agents_jobs
+             WHERE (capability LIKE 'cf:facet-wake%'
+               OR (capability = 'tasks' AND payload LIKE '%owner_path_key%'))
+               AND time <= ?`,
+            Date.now()
+          )
+          .toArray()[0]?.n ?? 0;
+      if ((await alarmIsDue(this.ctx)) || dueWakes > 0) return "true";
+    }
+    const child = await this.subAgent(ResponseAgent, name);
+    if (step === "seed") {
+      await child.seedReleasedSubAgentStorageForTest();
+      return "null";
+    }
+    if (step === "end") {
+      await child.endSubAgentIsolateForTest();
+      return "null";
+    }
+    if (step === "turn") {
+      return JSON.stringify(await child.settleOneTurnForTest());
+    }
+    if (step === "busy") {
+      return JSON.stringify(await child.workIsWaitingForTest());
+    }
+    return JSON.stringify(await child.storageShapeForTest());
   }
 
   /**
