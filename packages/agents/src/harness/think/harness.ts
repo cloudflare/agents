@@ -3071,6 +3071,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       streams: this.#streams,
       sessions: this.#sessions,
       session,
+      // An approved call of a tool the client runs waits for the client's
+      // result: the turn's tools say whose it is.
+      clientRuns: async ({ toolCallId }) =>
+        (await this.isClientCall(session, toolCallId)) === true,
       ...host
     };
   }
