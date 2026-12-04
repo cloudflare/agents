@@ -475,7 +475,9 @@ export async function carryForwardAgentToolRuns(
   pendingTurn: (requestId: string) => boolean = () => false,
   /** Remove a release's table once its rows are carried. Default: empty it. */
   remove: (table: string) => void = (table) => {
-    sql.exec(`DELETE FROM ${table}`);
+    if (sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length > 0) {
+      sql.exec(`DELETE FROM ${table}`);
+    }
   }
 ): Promise<void> {
   const exists = (name: string) =>
@@ -513,21 +515,37 @@ export async function carryForwardAgentToolRuns(
       return undefined;
     }
   };
+  // A delete is issued only when it has a row to remove: a statement that
+  // writes nothing is not sent (in a sub-agent it is not harmless).
+  const deleteRows = (
+    table: string,
+    where: string,
+    ...bindings: string[]
+  ): void => {
+    if (
+      sql
+        .exec(`SELECT 1 FROM ${table} WHERE ${where} LIMIT 1`, ...bindings)
+        .toArray().length > 0
+    ) {
+      sql.exec(`DELETE FROM ${table} WHERE ${where}`, ...bindings);
+    }
+  };
   // Only the newest settled runs are carried: this version keeps that many
   // settled turns (the window of the recent ends), so older ones would be
   // removed at the next turn's end. Runs not yet over are all carried.
-  sql.exec(
-    `DELETE FROM ${tables.runs}
-     WHERE status NOT IN ('running', 'starting') AND run_id NOT IN (
+  const settled = `status NOT IN ('running', 'starting')`;
+  deleteRows(
+    tables.runs,
+    `${settled} AND run_id NOT IN (
        SELECT run_id FROM ${tables.runs}
-       WHERE status NOT IN ('running', 'starting')
+       WHERE ${settled}
        ORDER BY COALESCE(completed_at, started_at) DESC, run_id DESC
        LIMIT ${RECENT_TERMINALS_MAX})`
   );
   if (exists(tables.milestones)) {
-    sql.exec(
-      `DELETE FROM ${tables.milestones}
-       WHERE run_id NOT IN (SELECT run_id FROM ${tables.runs})`
+    deleteRows(
+      tables.milestones,
+      `run_id NOT IN (SELECT run_id FROM ${tables.runs})`
     );
   }
   const milestones = new Map<string, AgentToolMilestone[]>();
@@ -662,15 +680,9 @@ export async function carryForwardAgentToolRuns(
   if (waiting.length > 0) {
     // Everything else is carried: only the waiting rows stay.
     const keep = waiting.map(() => "?").join(", ");
-    sql.exec(
-      `DELETE FROM ${tables.runs} WHERE run_id NOT IN (${keep})`,
-      ...waiting
-    );
+    deleteRows(tables.runs, `run_id NOT IN (${keep})`, ...waiting);
     if (exists(tables.milestones)) {
-      sql.exec(
-        `DELETE FROM ${tables.milestones} WHERE run_id NOT IN (${keep})`,
-        ...waiting
-      );
+      deleteRows(tables.milestones, `run_id NOT IN (${keep})`, ...waiting);
     }
     return;
   }
