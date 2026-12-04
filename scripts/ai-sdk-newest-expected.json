@@ -1,8 +1,1 @@
-[
-  {
-    "file": "packages/agents/src/voice/tests/voice.test.ts",
-    "test": "does not inspect plain AI stream error objects",
-    "fails": "expected 'provider unavailable' to be 'AI SDK stream error'",
-    "why": "newer SDKs wrap a provider's plain error object in an Error that carries its message; voice forwards it"
-  }
-]
+[]
