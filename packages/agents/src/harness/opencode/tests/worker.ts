@@ -91,9 +91,19 @@ export class OpenCodeHarnessTestObject extends DurableObject<Cloudflare.Env> {
     );
   }
 
+  /** Held calls counted so far, one at a time. */
+  #counting: Promise<void> = Promise.resolve();
+
   async #hold(signal: AbortSignal | undefined): Promise<void> {
-    const runs = ((await this.ctx.storage.get<number>(HOLD_RUNS_KEY)) ?? 0) + 1;
-    await this.ctx.storage.put(HOLD_RUNS_KEY, runs);
+    // OpenCode can resume several sessions' calls at the same moment, and two
+    // counts that read the same value would lose one.
+    const counted = this.#counting.then(async () => {
+      const runs =
+        ((await this.ctx.storage.get<number>(HOLD_RUNS_KEY)) ?? 0) + 1;
+      await this.ctx.storage.put(HOLD_RUNS_KEY, runs);
+    });
+    this.#counting = counted.catch(() => {});
+    await counted;
     while (!(await this.ctx.storage.get<boolean>(RELEASE_KEY))) {
       signal?.throwIfAborted();
       await new Promise((resolve) => setTimeout(resolve, 20));

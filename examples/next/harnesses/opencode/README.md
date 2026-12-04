@@ -108,12 +108,13 @@ By default OpenCode wraps plugin tools in its `execute` code-mode tool;
 There's no shell: `exec` runs JavaScript modules only, with no npm.
 
 OpenCode's automations (reminders, timers, cron jobs) aren't supported here
-yet. In a Durable Object they would be created but never run, because
-OpenCode's Workers build doesn't run them
-([anomalyco/opencode#66133](https://github.com/anomalyco/opencode/issues/66133)).
-Set `config: { automations: false }` in `OpenCodeWorkerd.create`, as this
-example does, so the model isn't offered them and doesn't promise a reminder
-that never comes.
+yet. Since opencode 2.4.4 its Workers build runs their scheduler
+([anomalyco/opencode#66133](https://github.com/anomalyco/opencode/issues/66133)),
+but only in memory: it never sets the Durable Object's alarm, so an
+automation that falls due after the object has left memory doesn't run until
+something else wakes it. Set `config: { automations: false }` in
+`OpenCodeWorkerd.create`, as this example does, so the model isn't offered
+them and doesn't promise a reminder that never comes.
 
 The OpenCode CLI can't attach to a session here yet. OpenCode doesn't
 expose its in-process HTTP handler
