@@ -2,11 +2,13 @@
  * `source`, read through a reader held here: when `signal` aborts the
  * source is cancelled and the stream handed out ends, whether or not the
  * source noticed the abort itself. A part is read from the source only
- * when the stream handed out is read.
+ * when the stream handed out is read. `seen` is shown each part as it is
+ * handed on: it adds no stream and no reading ahead.
  */
 export function cancelledAt<T>(
   source: ReadableStream<T>,
-  signal: AbortSignal
+  signal: AbortSignal,
+  seen?: (part: T) => void
 ): ReadableStream<T> {
   const reader = source.getReader();
   let stop: () => void = () => {};
@@ -30,7 +32,10 @@ export function cancelledAt<T>(
           if (next.done) {
             signal.removeEventListener("abort", stop);
             controller.close();
-          } else controller.enqueue(next.value);
+          } else {
+            seen?.(next.value);
+            controller.enqueue(next.value);
+          }
         } catch (error) {
           signal.removeEventListener("abort", stop);
           // After the stop the stream has ended already.

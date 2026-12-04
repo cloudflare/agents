@@ -921,11 +921,9 @@ function stoppedBy<Model>(
                 ? {
                     ...result,
                     stream: cancelledAt(
-                      finishNoted(
-                        (result as { stream: ReadableStream<unknown> }).stream,
-                        seen
-                      ),
-                      signal
+                      (result as { stream: ReadableStream<unknown> }).stream,
+                      signal,
+                      finishNoted(seen)
                     )
                   }
                 : result
@@ -936,23 +934,20 @@ function stoppedBy<Model>(
   });
 }
 
-/** `stream`, noting in `seen` that it was asked for and its `finish` part. */
+/**
+ * Notes in `seen` that the provider's stream was asked for, and answers
+ * the function that notes its `finish` part as the parts are handed on.
+ */
 function finishNoted(
-  stream: ReadableStream<unknown>,
   seen: { asked: boolean; finished: boolean } | undefined
-): ReadableStream<unknown> {
-  if (!seen) return stream;
+): ((part: unknown) => void) | undefined {
+  if (!seen) return undefined;
   seen.asked = true;
-  return stream.pipeThrough(
-    new TransformStream<unknown, unknown>({
-      transform(part, controller) {
-        if ((part as { type?: unknown } | null)?.type === "finish") {
-          seen.finished = true;
-        }
-        controller.enqueue(part);
-      }
-    })
-  );
+  return (part) => {
+    if ((part as { type?: unknown } | null)?.type === "finish") {
+      seen.finished = true;
+    }
+  };
 }
 
 /** An operation's run id: unique per session and operation id. */
