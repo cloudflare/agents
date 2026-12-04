@@ -4524,6 +4524,41 @@ describe("chat functions over a minimal host", () => {
     });
   });
 
+  it("a clear of the chat ends the recovery of a turn whose recovery attempt a reset cut, before it is woken", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        // A reply was cut and its recovery detected; the recovery's
+        // attempt then started and a reset cut that too: the run is marked
+        // running under an isolate that is gone, its recovery is open, and
+        // nothing has woken it yet.
+        const requestId = await cutOffIntoBackoff(instance);
+        state.storage.sql.exec(
+          `UPDATE cf_agents_task_runs
+             SET status = 'running', wait_reason = NULL, generation = 'dead',
+                 attempt = attempt + 1
+           WHERE run_id = ?`,
+          requestId
+        );
+        const before = instance.events.length;
+        // The clear is the first thing the new isolate is asked.
+        await clearChat(instance.deps, instance.lane);
+        // No attempt will run again to say so: the clear says it, once.
+        expect(
+          instance.events
+            .slice(before)
+            .filter(
+              (event) =>
+                event.type.startsWith("chat:recovery:") &&
+                event.payload.requestId === requestId
+            )
+            .map((event) => [event.type, event.payload.reason])
+        ).toEqual([["chat:recovery:skipped", "cleared"]]);
+      }
+    );
+  });
+
   it("a stop of a turn a reset cut, before it is woken, ends it once: the tab and the host hear of it", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(
