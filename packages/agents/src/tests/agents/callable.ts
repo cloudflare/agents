@@ -256,7 +256,15 @@ export class TestParentAgent extends Agent {
     const exec = sql.exec.bind(sql);
     sql.exec = ((query: string, ...bindings: unknown[]) => {
       const text = query.replace(/\s+/g, " ").trim();
-      const cursor = exec(query, ...bindings);
+      let cursor: ReturnType<typeof exec>;
+      try {
+        cursor = exec(query, ...bindings);
+      } catch (error) {
+        PROBE.push(
+          `${"HUB"} FAILED ${text.slice(0, 110)} :: ${String((error as Error).message).slice(0, 70)}`
+        );
+        throw error;
+      }
       if (!/^(SELECT|PRAGMA|WITH)/i.test(text)) {
         const at = PROBE.length;
         PROBE.push(`HUB SQL ${text.slice(0, 120)}`);

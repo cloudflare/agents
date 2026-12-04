@@ -66,8 +66,19 @@ function probeWrites(ctx: DurableObjectState, who: string): void {
   const exec = sql.exec.bind(sql);
   sql.exec = ((query: string, ...bindings: unknown[]) => {
     const text = query.replace(/\s+/g, " ").trim();
-    const cursor = exec(query, ...bindings);
-    if (!/^(SELECT|PRAGMA|WITH)/i.test(text) || /INSERT|UPDATE|DELETE/.test(text.slice(0, 12))) {
+    let cursor: ReturnType<typeof exec>;
+    try {
+      cursor = exec(query, ...bindings);
+    } catch (error) {
+      PROBE.push(
+        `${who} FAILED ${text.slice(0, 110)} :: ${String((error as Error).message).slice(0, 70)}`
+      );
+      throw error;
+    }
+    if (
+      !/^(SELECT|PRAGMA|WITH)/i.test(text) ||
+      /INSERT|UPDATE|DELETE/.test(text.slice(0, 12))
+    ) {
       const at = PROBE.length;
       PROBE.push(`${who} SQL ${text.slice(0, 110)}`);
       // The rows it wrote, once the statement has run.
@@ -99,9 +110,13 @@ function probeWrites(ctx: DurableObjectState, who: string): void {
     PROBE.push(`${who} ALARM delete`);
     return deleteAlarm(...args);
   }) as typeof storage.deleteAlarm;
-  const asyncPut = storage.put.bind(storage) as (...args: unknown[]) => Promise<void>;
+  const asyncPut = storage.put.bind(storage) as (
+    ...args: unknown[]
+  ) => Promise<void>;
   (storage as unknown as { put: typeof asyncPut }).put = (...args) => {
-    PROBE.push(`${who} KV put (async) ${typeof args[0] === "string" ? args[0] : Object.keys(args[0] as object).join(",")}`);
+    PROBE.push(
+      `${who} KV put (async) ${typeof args[0] === "string" ? args[0] : Object.keys(args[0] as object).join(",")}`
+    );
     return asyncPut(...args);
   };
 }
@@ -2046,7 +2061,10 @@ export class TestSubAgentParent extends Agent {
           if (typeof original !== "function") continue;
           self[name] = (...given: unknown[]) => {
             PROBE.push(`PARENT CALLED ${name}`);
-            return (original as (...a: unknown[]) => unknown).apply(this, given);
+            return (original as (...a: unknown[]) => unknown).apply(
+              this,
+              given
+            );
           };
         }
       }

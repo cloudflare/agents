@@ -54,7 +54,9 @@ export class TestRunFiberAgent extends Agent {
     }) as typeof kv.put;
     const del = kv.delete.bind(kv);
     kv.delete = ((key: string) => {
-      PROBE.push(`ROOT KV delete ${key}${kv.get(key) !== undefined ? "" : " (not there)"}`);
+      PROBE.push(
+        `ROOT KV delete ${key}${kv.get(key) !== undefined ? "" : " (not there)"}`
+      );
       return del(key);
     }) as typeof kv.delete;
     const setAlarm = storage.setAlarm.bind(storage);
