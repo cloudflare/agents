@@ -1,1 +1,7 @@
-[]
+[
+  {
+    "file": "packages/agents/src/voice/tests/voice.test.ts",
+    "test": "does not inspect plain AI stream error objects",
+    "why": "newer SDKs wrap a provider's plain error object in an Error that carries its message; voice forwards it"
+  }
+]
