@@ -1937,6 +1937,9 @@ export class TestSubAgentParent extends Agent {
     return count;
   })();
 
+  // As the deployed probe's hub: it overrides the fiber-recovery hook.
+  override async onFiberRecovered(): Promise<void> {}
+
   /** How many times this object has been constructed: 1 unless it was reset. */
   constructionsForTest(): number {
     void this.#constructed;
