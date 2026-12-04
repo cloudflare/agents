@@ -1005,8 +1005,10 @@ export class Think<
 > extends Agent<Env, State, Props> {
   static readonly CHAT_FIBER_NAME = "__cf_internal_chat_turn";
   /**
-   * How long after its turn started an interrupted submission is still
-   * recovered. Past it, the submission ends `error`.
+   * How long after its turn's last activity (the last thing the turn
+   * stored of its reply, or its start when it stored nothing) an
+   * interrupted submission is still recovered. Past it, the submission
+   * ends `error`.
    */
   protected static submissionRecoveryStaleMs = 15 * 60 * 1000;
 
@@ -7183,21 +7185,31 @@ export class Think<
         error
       );
     }
-    // As in 0.24: a submission cut off by a reset whose turn started
-    // longer ago than the stale window is not recovered. It ends `error`.
+    // A submission cut off by a reset whose turn has done nothing for
+    // longer than the stale window is not recovered. It ends `error`. The
+    // window runs from the turn's last activity (the last thing it stored
+    // of its reply), or from its start when it stored nothing: a turn that
+    // was still working when it was cut is not stale, however long ago it
+    // started (#3989).
     // An attempt that already asked the model in this isolate is a live
     // retry (a stalled stream), which the window does not judge.
     if (this.#turnChannel?.operationId !== context.operationId) {
-      const [running] = await this.harness.submissions(
-        this.harness.session().id,
-        { status: ["running"], limit: 1 }
-      );
-      if (
-        running?.operationId === context.operationId &&
-        Date.now() - (running.startedAt ?? running.createdAt) >
+      const session = this.harness.session().id;
+      const [running] = await this.harness.submissions(session, {
+        status: ["running"],
+        limit: 1
+      });
+      if (running?.operationId === context.operationId) {
+        const active = Math.max(
+          running.startedAt ?? running.createdAt,
+          (await this.harness.lastActivity(session, context.operationId)) ?? 0
+        );
+        if (
+          Date.now() - active >
           (this.constructor as typeof Think).submissionRecoveryStaleMs
-      ) {
-        return "abandon";
+        ) {
+          return "abandon";
+        }
       }
     }
     // A turn carried over an upgrade continues the reply its release had
