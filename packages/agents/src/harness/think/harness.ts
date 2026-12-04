@@ -2322,11 +2322,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
    * no attempt here to end it: a stop of one is the chat dispatch's.
    */
   attemptRuns(session: ThinkSessionId, operationId: string): boolean {
-    const runId = this.#recordFor(session, operationId)?.runId;
+    if (this.#live.get(session)?.operationId === operationId) return true;
+    // From memory only: an attempt that runs here was named when it began.
     for (const turn of runningTurnsOf(this.#streams).values()) {
-      if (turn.requestId === operationId || turn.requestId === runId) {
-        return true;
-      }
+      const known = this.#operations.get(turn.requestId);
+      if (known?.[0] === session && known[1] === operationId) return true;
     }
     return false;
   }

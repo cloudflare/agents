@@ -405,6 +405,30 @@ describe("ThinkChat", () => {
     again.close();
   });
 
+  it("ends a turn a tab stops after a reset cut it, before it is woken: the tab is told it ended", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    const client = await connect(stub);
+    client.send(chatRequest("req-1", "slow"));
+    await stub.streamed();
+    // While it streams, an attempt of it runs here: a stop is the harness's.
+    expect(await stub.attemptRuns("req-1")).toBe(true);
+    client.close();
+
+    await abortAllDurableObjects();
+    stub = fresh(name);
+    // The stop is the first frame the object hears after the reset: the
+    // turn is recorded as running and no attempt of it runs.
+    const again = await connect(stub);
+    expect(await stub.attemptRuns("req-1")).toBe(false);
+    again.send({ type: "cf_agent_chat_request_cancel", id: "req-1" });
+    await again.until((f) => f.done === true && f.id === "req-1");
+    expect(again.seen.some((f) => f.done === true && f.id === "req-1")).toBe(
+      true
+    );
+    again.close();
+  });
+
   it("refuses a tab's result for a tool the server runs: nothing is stored and the tool has not run", async () => {
     const stub = fresh();
     const client = await connect(stub);
