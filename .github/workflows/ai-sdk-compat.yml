@@ -76,14 +76,19 @@ jobs:
       # against v7's types (their tests and e2e Workers too) and do not
       # compile on v6. A consumer on v6 gets the built declarations, not the
       # source: what is checked on v6 is that the built packages run.
-      - name: Test (the smoke)
+      # Two steps, so a failure in one package does not hide the other's.
+      - name: Test @cloudflare/ai-chat (the smoke)
         if: github.event_name == 'pull_request'
-        run: |
-          (cd packages/ai-chat && pnpm exec vitest --run --project workers $AI_CHAT_SMOKE)
-          (cd packages/agents && pnpm exec vitest --run --project chat $AGENTS_CHAT_SMOKE)
+        run: cd packages/ai-chat && pnpm exec vitest --run --project workers $AI_CHAT_SMOKE
 
-      - name: Test (the whole chat suites)
+      - name: Test agents' chat module (the smoke)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: cd packages/agents && pnpm exec vitest --run --project chat $AGENTS_CHAT_SMOKE
+
+      - name: Test @cloudflare/ai-chat (the whole workers suite)
         if: github.event_name != 'pull_request'
-        run: |
-          (cd packages/ai-chat && pnpm exec vitest --run --project workers)
-          (cd packages/agents && pnpm exec vitest --run --project chat)
+        run: cd packages/ai-chat && pnpm exec vitest --run --project workers
+
+      - name: Test agents' chat module (the whole suite)
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        run: cd packages/agents && pnpm exec vitest --run --project chat
