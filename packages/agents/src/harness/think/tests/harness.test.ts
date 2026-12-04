@@ -3792,8 +3792,12 @@ describe("ThinkHarness: tracing", () => {
         approved
       });
       await stub.wait(receipt.operationId);
+      // The agent spans (a grouping span such as `prepare_agent` names no
+      // operation), without the model calls.
       const spans = (JSON.parse(await stub.spans()) as TracedSpan[])
-        .filter((span) => span.operation !== "chat")
+        .filter(
+          (span) => span.operation !== undefined && span.operation !== "chat"
+        )
         .map((span) => [
           span.name,
           span.parent,
