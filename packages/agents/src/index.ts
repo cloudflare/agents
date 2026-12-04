@@ -4,6 +4,7 @@ import {
   type ReleaseMigrationStep
 } from "./release-migration";
 import { migrateReleasedTaskRuns } from "./tasks/store";
+import { storedAsFacet } from "./dynamic-agents/facet-flag";
 import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   type AgentEmail
@@ -2460,7 +2461,7 @@ export class Agent<
     // is left for here is a root's wakes for its facets' fibers.
     // A sub-agent's own rows are carried here, as they always were.
     const importFibers = () =>
-      this._isFacet
+      this._isFacet || storedAsFacet(this.ctx.storage.kv)
         ? carryReleasedFibersInSubAgent(
             this.tasks,
             this.ctx.storage,
