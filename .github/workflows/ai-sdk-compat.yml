@@ -73,9 +73,9 @@ jobs:
           node scripts/use-ai-sdk-major.mjs 6
           pnpm install --no-frozen-lockfile
 
-      - name: Typecheck agents
-        run: cd packages/agents && pnpm exec tsc --noEmit -p tsconfig.json
-
+      # `agents`' own source is not type-checked here: it is written against
+      # v7's types and does not compile on v6 (a consumer on v6 gets the
+      # built declarations, not the source).
       - name: Typecheck @cloudflare/ai-chat
         run: cd packages/ai-chat && pnpm exec tsc --noEmit -p tsconfig.json
 
