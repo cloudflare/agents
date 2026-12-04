@@ -13,6 +13,8 @@ type Reads = {
   internal_storedPathRows: number;
   internal_latestLeafId: number;
   internal_messagesById: number;
+  /** Waits on a run of the agent's Tasks: each begins with a read of it. */
+  tasksWait: number;
 };
 type Measured = Reads & {
   /** The texts of the messages the app was given for the measured turn. */
@@ -411,7 +413,8 @@ describe("AIChatAgent warm turn cost", () => {
         getMessage: 0,
         internal_storedPathRows: 0,
         internal_latestLeafId: 0,
-        internal_messagesById: 0
+        internal_messagesById: 0,
+        tasksWait: 0
       };
       // SAFETY: the test wraps the session handle the agent's turns use.
       const session = (
@@ -422,7 +425,20 @@ describe("AIChatAgent warm turn cost", () => {
           readsForTest?: Reads;
         }
       ).sessions.session();
-      for (const name of Object.keys(reads) as (keyof Reads)[]) {
+      // SAFETY: the same wrap, of the agent's Tasks.
+      const tasks = (
+        instance as unknown as {
+          tasks: { wait: (...a: unknown[]) => unknown };
+        }
+      ).tasks;
+      const wait = tasks.wait.bind(tasks);
+      tasks.wait = (...args: unknown[]) => {
+        reads.tasksWait++;
+        return wait(...args);
+      };
+      for (const name of (Object.keys(reads) as (keyof Reads)[]).filter(
+        (key) => key !== "tasksWait"
+      )) {
         const original = session[name].bind(session);
         session[name] = (...args: unknown[]) => {
           reads[name]++;
@@ -811,6 +827,11 @@ describe("AIChatAgent warm turn cost", () => {
       expect((await stored())[0]).toEqual(edited);
     });
   }
+
+  it("a tab's turn waits on its run once: for the hook that hears of its reply", async () => {
+    // Each wait reads the run's row. Accepting the request adds none.
+    expect((await readsOfTurnAfter(3)).tasksWait).toBe(1);
+  });
 
   it("a turn after 12 turns reads no more stored messages than a turn after 2", async () => {
     const short = await readsOfTurnAfter(2);

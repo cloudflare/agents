@@ -159,6 +159,43 @@ describe("ThinkHarness turns", () => {
     expect(order).toEqual(["onDone", "turn-end"]);
   });
 
+  it("tells the model a thrown tool's error as think 0.24 did in the same turn: 'Error: <message>'; the stored part keeps the message", async () => {
+    const stub = fresh();
+    const receipt = await stub.submit("throw");
+    await stub.wait(receipt.operationId);
+    expect(await stub.lastPromptToolResults()).toEqual([
+      JSON.stringify({
+        type: "error-text",
+        value: "Error: probe: the tool failed"
+      })
+    ]);
+    expect((await stub.messages()).at(-1)).toContain("[throws output-error]");
+  });
+
+  it("tells a later turn's model the stored message alone, and keeps each reply's own error when a tool-call id is reused", async () => {
+    const stub = fresh();
+    const bare = JSON.stringify({
+      type: "error-text",
+      value: "probe: the tool failed"
+    });
+    const named = JSON.stringify({
+      type: "error-text",
+      value: "Error: probe: the tool failed"
+    });
+    const first = await stub.submit("throw as call-1");
+    await stub.wait(first.operationId);
+    expect(await stub.lastPromptToolResults()).toEqual([named]);
+    // The next turn's call of the same id throws too: the earlier reply's
+    // result is the stored text, this turn's is the error with its name.
+    const second = await stub.submit("throw as call-1");
+    await stub.wait(second.operationId);
+    expect(await stub.lastPromptToolResults()).toEqual([bare, named]);
+    // A turn in which nothing threw is sent the stored text of both.
+    const third = await stub.submit("hello");
+    await stub.wait(third.operationId);
+    expect(await stub.lastPromptToolResults()).toEqual([bare, bare]);
+  });
+
   it("lets a client tool with the name of a server tool replace it for that turn, and runs the server tool again once it is no longer declared", async () => {
     const stub = fresh();
     await stub.captureWarnings();
@@ -3990,6 +4027,36 @@ describe("ThinkHarness: tracing", () => {
     expect(turn.attributes["error.type"]).toBeUndefined();
   });
 
+  it("runs a turn inside chat_turn, with the turn's attributes, after the store of its messages", async () => {
+    const stub = fresh();
+    await stub.prompt("compose");
+    const spans = JSON.parse(await stub.spans()) as TracedSpan[];
+    const named = (name: string) => spans.find((span) => span.name === name);
+    // The chat module's spans, with what this harness says of the turn.
+    for (const name of [
+      "persist_incoming_messages",
+      "chat_turn",
+      "persist_chat_result"
+    ]) {
+      expect(named(name)?.attributes, name).toMatchObject({
+        "cloudflare.agents.component": "think",
+        "cloudflare.agents.operation.name": name,
+        "cloudflare.agents.turn.trigger": "programmatic",
+        "cloudflare.agents.turn.continuation": false
+      });
+      expect(named(name)?.operation, name).toBeUndefined();
+    }
+    // The question is stored as the turn starts, before chat_turn; the
+    // model's operation and the store of the reply are inside chat_turn.
+    expect(
+      spans.findIndex((span) => span.name === "persist_incoming_messages")
+    ).toBeLessThan(spans.findIndex((span) => span.name === "chat_turn"));
+    expect(
+      spans.find((span) => span.operation === "invoke_agent")?.parentName
+    ).toBe("chat_turn");
+    expect(named("persist_chat_result")?.parentName).toBe("chat_turn");
+  });
+
   it("opens a prepare_agent span with the turn's attributes before the turn's own span", async () => {
     const stub = fresh();
     await stub.prompt("compose");
@@ -4093,9 +4160,12 @@ describe("ThinkHarness: tracing", () => {
     expect(named("execute_chat_submission")?.parentName).toBe(
       "chat_submission"
     );
+    // The turn's own grouping span is inside the run, and the model's
+    // operation inside that, as think 0.24 nested them.
+    expect(named("chat_turn")?.parentName).toBe("execute_chat_submission");
     expect(
       spans.find((span) => span.operation === "invoke_agent")?.parentName
-    ).toBe("execute_chat_submission");
+    ).toBe("chat_turn");
     // Grouping spans: neither names an operation.
     expect(named("chat_submission")?.operation).toBeUndefined();
     expect(named("execute_chat_submission")?.operation).toBeUndefined();

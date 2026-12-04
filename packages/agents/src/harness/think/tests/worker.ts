@@ -296,6 +296,14 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     tools: () => {
       this.#toolBuilds++;
       return {
+        // A tool whose executor throws.
+        throws: tool({
+          description: "Always fails",
+          inputSchema: z.object({}),
+          execute: async (): Promise<string> => {
+            throw new Error("probe: the tool failed");
+          }
+        }),
         multiply: tool({
           description: "Multiply by three",
           inputSchema: z.object({ value: z.number() }),
@@ -1189,6 +1197,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             input: { label: "memory", content: remember[1] }
           }
         ]);
+      } else if (text === "throw") {
+        parts = callReply([{ name: "throws", input: {} }]);
+      } else if (text === "throw as call-1") {
+        // The same tool-call id in every reply, as a provider may do.
+        parts = callReply([{ name: "throws", input: {}, id: "call-1" }]);
       } else if (multiply) {
         parts = callReply([
           { name: "multiply", input: { value: Number(multiply[1]) } }
@@ -2551,6 +2564,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return this.harness.abort(this.harness.session().id, operationId, reason);
   }
 
+  /** Whether an attempt of the operation runs in this isolate. */
+  attemptRuns(operationId: string): boolean {
+    return this.harness.attemptRuns(this.harness.session().id, operationId);
+  }
+
   abort(operationId?: string, session?: string): Promise<boolean> {
     return this.harness.session(session).abort(operationId);
   }
@@ -3527,8 +3545,8 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     return this.ctx.storage.kv.get<string[]>(ENDED_KEY) ?? [];
   }
 
-  waitOnSignalInBeforeTurn(): void {
-    this.ctx.storage.kv.put(WAIT_ON_SIGNAL_KEY, true);
+  waitOnSignalInBeforeTurn(wait = true): void {
+    this.ctx.storage.kv.put(WAIT_ON_SIGNAL_KEY, wait);
   }
 
   /** How far a `beforeTurn` waiting on its signal got. */

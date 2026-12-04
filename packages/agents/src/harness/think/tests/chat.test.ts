@@ -271,6 +271,38 @@ describe("ThinkChat", () => {
     late.close();
   });
 
+  it("shows a request that waits behind a streaming reply to the other tab before that reply ends", async () => {
+    const stub = fresh();
+    const first = await connect(stub);
+    const second = await connect(stub);
+    first.send(chatRequest("req-1", "slow"));
+    await stub.streamed();
+    second.send(chatRequest("req-2", "after"));
+    // The first tab is shown the waiting question, named as queued.
+    const shown = await first.until(
+      (f) =>
+        f.type === "cf_agent_chat_messages" &&
+        (
+          (f as { queuedMessageIds?: string[] }).queuedMessageIds ?? []
+        ).includes("user-req-2")
+    );
+    // The same frame carries the question itself, for the tab to draw.
+    expect((shown.messages ?? []).map((message) => message.id)).toContain(
+      "user-req-2"
+    );
+    // The first reply has not ended.
+    expect(
+      first.seen
+        .slice(0, first.seen.indexOf(shown))
+        .some((f) => f.id === "req-1" && f.done === true)
+    ).toBe(false);
+    await stub.releaseSlow();
+    await first.until((f) => f.done === true && f.id === "req-1");
+    await second.until((f) => f.done === true && f.id === "req-2");
+    first.close();
+    second.close();
+  });
+
   it("offers the stream an eviction interrupted, rebuilt from storage", async () => {
     const name = crypto.randomUUID();
     let stub = fresh(name);
@@ -402,6 +434,61 @@ describe("ThinkChat", () => {
     expect(
       replayed.startsWith(sentBefore) || (listed ?? "").startsWith(sentBefore)
     ).toBe(true);
+    again.close();
+  });
+
+  it("ends once a turn a tab stops while it is being set up: no model call, nothing later, and the next question is answered", async () => {
+    const stub = fresh();
+    const client = await connect(stub);
+    await stub.waitOnSignalInBeforeTurn();
+    client.send(chatRequest("req-1", "hello"));
+    // The turn is in its setup: its `beforeTurn` waits.
+    await vi.waitFor(async () =>
+      expect(await stub.beforeTurnSignalSeen()).toBe("waiting")
+    );
+    // Its attempt runs here from its first line: the stop is the harness's.
+    expect(await stub.attemptRuns("req-1")).toBe(true);
+    client.send({ type: "cf_agent_chat_request_cancel", id: "req-1" });
+    await client.until((f) => f.done === true && f.id === "req-1");
+    expect(await stub.beforeTurnSignalSeen()).toBe("aborted");
+    expect(await stub.modelCalls()).toBe(0);
+
+    // The next question is answered, and the stopped one ended once.
+    await stub.waitOnSignalInBeforeTurn(false);
+    client.send(chatRequest("req-2", "hello"));
+    await client.until((f) => f.done === true && f.id === "req-2");
+    expect(await stub.modelCalls()).toBe(1);
+    expect(
+      client.seen.filter((f) => f.done === true && f.id === "req-1")
+    ).toHaveLength(1);
+    expect(
+      (await stub.messages()).filter((m) => m.startsWith("assistant:"))
+    ).toHaveLength(1);
+    client.close();
+  });
+
+  it("ends a turn a tab stops after a reset cut it, before it is woken: the tab is told it ended", async () => {
+    const name = crypto.randomUUID();
+    let stub = fresh(name);
+    const client = await connect(stub);
+    client.send(chatRequest("req-1", "slow"));
+    await stub.streamed();
+    // While it streams, an attempt of it runs here: a stop is the harness's.
+    expect(await stub.attemptRuns("req-1")).toBe(true);
+    client.close();
+
+    await abortAllDurableObjects();
+    stub = fresh(name);
+    // The stop is the first thing the object hears after the reset: the
+    // turn is recorded as running and no attempt of it runs. Nothing is
+    // asked of the object in between: a call would give the run time to be
+    // woken, and a stop of a woken run is the harness's.
+    const again = await connect(stub);
+    again.send({ type: "cf_agent_chat_request_cancel", id: "req-1" });
+    await again.until((f) => f.done === true && f.id === "req-1");
+    expect(again.seen.some((f) => f.done === true && f.id === "req-1")).toBe(
+      true
+    );
     again.close();
   });
 
