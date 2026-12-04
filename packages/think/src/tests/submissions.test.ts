@@ -1137,11 +1137,59 @@ describe("Think durable submissions", () => {
       ]);
     }, 40_000);
 
-    it("ends in error, without asking the model again, when its turn started longer ago than the stale window", async () => {
+    // #3989: the stale window runs from the turn's last activity. A turn
+    // that was still working when it was cut is continued, however long
+    // ago it started.
+    it("is continued when its turn started longer ago than the stale window but stored a chunk just before the reset", async () => {
       const name = crypto.randomUUID();
       const agent = await freshAgent(name);
-      // The window is far shorter than the reply's first chunk takes.
-      await agent.keepSubmissionRecoveryStaleMsForTest(20);
+      // The reply takes longer than the window to reach its held chunk:
+      // seven chunks, 200 ms apart, against a 1 s window.
+      await agent.keepSubmissionRecoveryStaleMsForTest(1_000);
+      onTestFinished(async () =>
+        (await freshAgent(name)).keepSubmissionRecoveryStaleMsForTest(
+          15 * 60 * 1000
+        )
+      );
+      await agent.setDelayedChunkResponse(
+        ["c1 ", "c2 ", "c3 ", "c4 ", "c5 ", "c6 ", "c7 ", "c8 "],
+        200
+      );
+      await agent.holdChunksAfterForTest(7);
+      const started = Date.now();
+      await agent.testSubmitMessages("busy until the cut", {
+        submissionId: "sub-busy-at-cut"
+      });
+      await chunkStreamHeld(agent);
+      // The turn is older than the window; its last chunk is not.
+      expect(Date.now() - started).toBeGreaterThan(1_000);
+
+      await agent.resetIsolateForTest().catch(() => {});
+      const restarted = await freshAgent(name);
+      await expect(
+        restarted.waitForSubmissionForTest("sub-busy-at-cut", {
+          timeoutMs: 15_000
+        })
+      ).resolves.toMatchObject({ status: "completed" });
+      await tasksIdle(restarted);
+      // Its app was never told it failed.
+      const reported = (await restarted.getSubmissionLog()) as Array<{
+        submissionId: string;
+        status: string;
+      }>;
+      expect(
+        reported
+          .filter((entry) => entry.submissionId === "sub-busy-at-cut")
+          .map((entry) => entry.status)
+      ).not.toContain("error");
+    }, 40_000);
+
+    it("ends in error, without asking the model again, when its turn stored nothing for longer than the stale window", async () => {
+      const name = crypto.randomUUID();
+      const agent = await freshAgent(name);
+      // The window is shorter than a restart takes: by the time the turn
+      // is looked at again, the chunk it stored is older than that.
+      await agent.keepSubmissionRecoveryStaleMsForTest(1);
       onTestFinished(async () =>
         (await freshAgent(name)).keepSubmissionRecoveryStaleMsForTest(
           15 * 60 * 1000
