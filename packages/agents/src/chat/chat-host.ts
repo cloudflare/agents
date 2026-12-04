@@ -889,22 +889,15 @@ function hasOpenToolCall(message: UIMessage): boolean {
   });
 }
 
-/** A WebSocket's `readyState` while it is open. */
-const SOCKET_OPEN = 1;
-
 /**
- * @internal `store` (an agent context) with its connection named only while
- * that connection is among `connections()`: work that outlives the tab that
+ * @internal `store` (an agent context) with its connection read live: the
+ * one among `connections()` that has its id, while there is one: work that outlives the tab that
  * asked for it (a turn, an app's reply) is given no current connection once
  * the tab has gone, not a closed socket. A store with no connection is
  * returned as it is.
  */
 export function whileConnected<
-  Store extends {
-    readonly connection?:
-      | { readonly id: string; readonly readyState?: number }
-      | undefined;
-  }
+  Store extends { readonly connection?: { readonly id: string } | undefined }
 >(
   store: Store | undefined,
   connections: () => Iterable<{ readonly id: string }> | undefined
@@ -914,13 +907,10 @@ export function whileConnected<
   return {
     ...store,
     get connection() {
-      // Its own socket has closed: a tab that came back under the same id
-      // has another socket, which did not ask.
-      if (asker.readyState !== undefined && asker.readyState !== SOCKET_OPEN) {
-        return undefined;
-      }
+      // The tab's connection as it is now: one that came back under the
+      // same id has another socket, and the one that asked has closed.
       for (const connection of connections() ?? []) {
-        if (connection.id === asker.id) return asker;
+        if (connection.id === asker.id) return connection as typeof asker;
       }
       return undefined;
     }

@@ -2441,7 +2441,8 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
   private _connectionInStream: Record<string, string[]> = {};
   /**
    * For each request, the connection `getCurrentAgent()` named each time a
-   * chunk of its reply was made ("none" when it named none).
+   * chunk of its reply was made ("none" when it named none; marked when
+   * its socket was not open).
    */
   connectionInStreamForTest(): Record<string, string[]> {
     return this._connectionInStream;
@@ -2682,8 +2683,13 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
           // Who the agent says it is running for while the reply is made
           // (where a tool of the app's would run).
           if (options?.requestId) {
+            const current = getCurrentAgent().connection;
             (connectionInStream[options.requestId] ??= []).push(
-              getCurrentAgent().connection?.id ?? "none"
+              current === undefined
+                ? "none"
+                : current.readyState === WebSocket.OPEN
+                  ? current.id
+                  : `${current.id} (closed)`
             );
           }
           if (i === 0 && streamGate) await streamGate.pass();

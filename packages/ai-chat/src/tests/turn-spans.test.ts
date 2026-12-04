@@ -303,7 +303,7 @@ describe("AIChatAgent turn spans", () => {
     }
   );
 
-  it("a tab that comes back under the same id while the reply is made is not named: its first socket asked, and that has closed", async () => {
+  it("a tab that comes back under the same id while the reply is made is named by its open socket, never by the closed one", async () => {
     const name = crypto.randomUUID();
     const path = `/agents/slow-stream-agent/${name}?_pk=tab-one`;
     const { ws } = await connectChatWS(path);
@@ -351,10 +351,12 @@ describe("AIChatAgent turn spans", () => {
       .toBe(2);
     back.ws.close(1000);
     const named = (await agent.connectionInStreamForTest()).slow ?? [];
+    expect(named).toHaveLength(12);
+    // The tab at first and at the end (its new socket); never its closed
+    // socket; none at most while it was away.
     expect(named[0]).toBe("tab-one");
-    const gone = named.indexOf("none");
-    expect(gone).toBeGreaterThan(0);
-    expect(new Set(named.slice(gone))).toEqual(new Set(["none"]));
+    expect(named.at(-1)).toBe("tab-one");
+    expect(named.filter((entry) => entry.includes("(closed)"))).toEqual([]);
   });
 
   it("a tab's turn names no current connection in its own steps", async () => {
