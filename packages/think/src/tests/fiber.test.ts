@@ -78,6 +78,25 @@ describe("Think — fiber recovery", () => {
     ]);
   });
 
+  it("runs a turn inside chat_turn, the chat module's span, as think 0.24 named it", async () => {
+    const agent = await freshAgent("turn-spans");
+    await agent.submitMessages([
+      {
+        id: "q1",
+        role: "user",
+        parts: [{ type: "text", text: "hello" }]
+      }
+    ]);
+    // The submission's turn runs after it was accepted.
+    await expect
+      .poll(async () =>
+        ((await agent.getSpansOpened()) as unknown as { name: string }[]).some(
+          (span) => span.name === "chat_turn"
+        )
+      )
+      .toBe(true);
+  });
+
   it("accepts a submission inside chat_submission and accept_chat_submission", async () => {
     const agent = await freshAgent("submission-spans");
     await agent.submitMessages([
