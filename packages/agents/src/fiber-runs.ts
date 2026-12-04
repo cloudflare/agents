@@ -992,6 +992,10 @@ export function migrateReleasedFibers(
     });
   }
 
+  // PROBE p5b (not for merge): a sub-agent imports and removes nothing
+  // (an import under an id a run holds is refused, so a later start
+  // imports nothing again).
+  if (storedAsFacet(kv)) return;
   if (hasRuns) removeReleaseTable(storage, LEGACY_RUNS);
   if (hasLedger) removeReleaseTable(storage, "cf_agents_fibers");
   kv.delete(LEGACY_SCHEMA_KEY);
