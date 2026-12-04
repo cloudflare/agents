@@ -78,7 +78,8 @@ import {
   startAgentToolTurn,
   tailAgentToolTurn,
   type ChatArrival,
-  type MessageConcurrency
+  type MessageConcurrency,
+  migrateReleasedChatProgress
 } from "agents/chat";
 import {
   ThinkChat,
@@ -3364,7 +3365,10 @@ export class Think<
     readonly sql: SqlStorage;
     readonly kv: SyncKvStorage;
   }) => void)[] {
-    return [releasedActionsMigration(importTaskRun)];
+    return [
+      releasedActionsMigration(importTaskRun),
+      migrateReleasedChatProgress
+    ];
   }
 
   // ── Overridable configuration ─────────────────────────────────────

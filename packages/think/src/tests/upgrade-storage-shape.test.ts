@@ -52,7 +52,6 @@ describe("Think upgraded over a release's storage", () => {
 
     // The work list. A migration unit deletes the lines it makes true.
     expect(shapeDifferences(migrated, bornHere)).toEqual([
-      "table cf_agents_chat_progress: only in the upgraded object",
       "table cf_agents_context_blocks: only in the upgraded object",
       "table cf_agents_facet_runs: only in the upgraded object",
       "table cf_agents_fibers: only in the upgraded object",
@@ -63,7 +62,6 @@ describe("Think upgraded over a release's storage", () => {
       "table cf_think_scheduled_tasks: only in the upgraded object",
       "table cf_think_submissions: only in the upgraded object",
       "KV key cf:chat-recent-terminals: only in the upgraded object",
-      "KV key cf:chat-recovery:progress: only in the upgraded object",
       "KV key cf_agents:streams_schema_version: only in the upgraded object"
     ]);
   }, 40_000);

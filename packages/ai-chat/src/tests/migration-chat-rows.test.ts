@@ -368,25 +368,20 @@ describe("the rows ai-chat 0.12 left in its own tables, after the upgrade", () =
     });
   });
 
-  it("has the recovery progress the release had counted", async () => {
+  it("does not carry the recovery progress the release had counted: nothing here reads it", async () => {
     const name = `m7-rows-progress-${crypto.randomUUID()}`;
     await seed(name, { progress: [progressRow] });
     await restart(name);
 
-    expect((await held(name)).progress).toEqual({
-      chat_retired: progressRow.retired
-    });
+    expect((await held(name)).progress).toEqual({});
   });
 
-  it("has the progress an older stream had left, beside the release's own", async () => {
+  it("does not carry the progress an older stream had left either", async () => {
     const name = `m7-rows-progress-legacy-${crypto.randomUUID()}`;
     await seed(name, { progress: [{ key: "chat", retired: 7, legacy: 3 }] });
     await restart(name);
 
-    expect((await held(name)).progress).toEqual({
-      chat_retired: 7,
-      chat_legacy: 3
-    });
+    expect((await held(name)).progress).toEqual({});
   });
 
   it("changes nothing at the second start", async () => {
@@ -400,7 +395,7 @@ describe("the rows ai-chat 0.12 left in its own tables, after the upgrade", () =
     // second count of the progress would double it).
     expect(await held(name)).toEqual(first);
     expect(first.runs).toEqual(byId(settledRuns));
-    expect(first.progress).toEqual({ chat_retired: progressRow.retired });
+    expect(first.progress).toEqual({});
   });
 
   it("keeps none of the release's tables, and nothing that remembered a carry (M7)", async () => {

@@ -27,13 +27,13 @@ describe("legacy chat stream import", () => {
       ]);
     });
   });
-  it("counts the progress an earlier release kept into Streams' counters once: a root drops its table, a sub-agent empties it", async () => {
+  it("removes the progress an earlier release kept and carries none of it: a root drops its table, a sub-agent empties it", async () => {
     for (const facet of [false, true]) {
       const stub = env.StreamBenchObject.getByName(crypto.randomUUID());
       await runInDurableObject(stub, async (instance: StreamBenchObject) => {
         expect(await instance.probeLegacyProgressImport(facet)).toEqual({
-          // The retired total and the seeded pre-derivation total.
-          marker: 7,
+          // Nothing counted: this version does not read that total.
+          marker: 0,
           tables: facet ? ["cf_agents_chat_progress"] : [],
           rowsLeft: 0
         });
