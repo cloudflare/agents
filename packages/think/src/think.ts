@@ -3270,6 +3270,17 @@ export class Think<
   }
 
   /**
+   * A queue item or schedule think 0.24 left to run a submission names
+   * this method. This version's carrier runs that submission itself
+   * (`#carryReleasedSubmissions`), so the item has nothing to do: it is
+   * taken and removed. Without the method the queue would log a callback
+   * that is not there, once per item; in a sub-agent the item is held by
+   * its root, where the migration's steps of this class do not run.
+   * @internal Queue and schedule callback.
+   */
+  async _cfRunSubmission(): Promise<void> {}
+
+  /**
    * A queue item or scheduled retry of a workflow notification from the
    * released version, which names this method: sent as a delivery, which
    * retries on its own.
