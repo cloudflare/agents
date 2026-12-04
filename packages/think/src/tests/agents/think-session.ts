@@ -12127,7 +12127,7 @@ export class ThinkToolsTestAgent extends Think {
     return this._beforeTurnNow(ctx);
   }
 
-  private _beforeTurnNow(ctx: TurnContext): TurnConfig | void {
+  protected _beforeTurnNow(ctx: TurnContext): TurnConfig | void {
     if (this._oneStepOutput) {
       return {
         output: Output.object({ schema: z.object({ answer: z.string() }) }),
@@ -19071,7 +19071,7 @@ export class ThinkRewriteContextTestAgent extends ThinkToolsTestAgent {
 
   override beforeTurn(ctx: TurnContext): TurnConfig | void {
     if (this._keepHistory) return { messages: ctx.messages };
-    return super.beforeTurn(ctx);
+    return this._beforeTurnNow(ctx);
   }
 
   private _metadataCalls: Array<{ type: string; continuation: boolean }> = [];
