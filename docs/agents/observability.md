@@ -357,8 +357,9 @@ own work under spans that are not GenAI operations. Each carries
   spans reach an exporter with their names only, as on the previous release.
 - **A chat request.** As for `AIChatAgent`, a request from a client is
   accepted inside `chat_interaction`, and each attempt of its turn runs inside
-  `chat_turn`, with `persist_incoming_messages` and `persist_chat_result`
-  under it around the stores of the request's messages and of the reply.
+  `chat_turn`, with `persist_chat_result` under it around the store of the
+  reply. Think stores the request's messages when it accepts the request, so
+  it opens no `persist_incoming_messages`.
 - **A submission.** `submitMessages()` accepts inside `chat_submission`, with
   `accept_chat_submission` under it. The submission's run is a `chat_submission`
   span with `execute_chat_submission` under it.
