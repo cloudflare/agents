@@ -1526,6 +1526,8 @@ export class Lifecycle<
     facet: LifecycleRouteAddress,
     time: number | null
   ): Promise<void> {
+    // PROBE (never a PR): a sub-agent never tells its root of a wake.
+    if (Date.now() > 0) return;
     if (time === this.#reportedWake) return;
     const transport = lifecycleRouteTransports.get(this);
     if (!transport) return;
