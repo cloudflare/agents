@@ -9,7 +9,11 @@
 
 import { tableExists } from "./config-store";
 import type { TaskJson, TaskValue, Tasks } from "agents/tasks";
-import { TaskSettlement, type TaskRecord } from "agents/internal";
+import {
+  removeReleaseTable,
+  TaskSettlement,
+  type TaskRecord
+} from "agents/internal";
 
 /** Run definition of one side effect, run once per key. */
 export const EFFECT_TASK = "__cf_think_action_effect";
@@ -133,50 +137,15 @@ export type EffectState = {
   readonly running: Map<string, Running>;
   /** A value the run could not record, or what `run` threw, by run id. */
   readonly unrecorded: Map<string, { value: unknown } | { thrown: unknown }>;
-  /** think@0.24.0's parked approvals, on an object it also ran. */
-  readonly released?: ReleasedActionRows;
 };
 
-export function createEffectState(released?: ReleasedActionRows): EffectState {
-  return {
-    running: new Map(),
-    unrecorded: new Map(),
-    ...(released && { released })
-  };
+export function createEffectState(): EffectState {
+  return { running: new Map(), unrecorded: new Map() };
 }
 
 const RELEASED_LEDGER = "cf_think_action_ledger";
 const RELEASED_APPROVALS = "cf_think_action_pending_approvals";
-
-/**
- * The approvals think@0.24.0 parked, on an object it ran before this
- * version. The upgrade leaves that table where it is and works from its
- * own runs. When a carried approval is decided or expires here, its row
- * there is deleted, so a carry that runs again (a start that failed part
- * way repeats it) does not park the approval a second time. An object
- * 0.24.0 never ran has no such table, and nothing is written. Whether the
- * table exists is read once, at the first call.
- */
-export type ReleasedActionRows = {
-  /** A parked approval was decided, or expired. */
-  approvalDecided(executionId: string): void;
-};
-
-export function releasedActionRows(
-  storage: DurableObjectStorage
-): ReleasedActionRows {
-  let approvals: boolean | undefined;
-  return {
-    approvalDecided(executionId) {
-      approvals ??= tableExists(storage.sql, RELEASED_APPROVALS);
-      if (!approvals) return;
-      storage.sql.exec(
-        `DELETE FROM ${RELEASED_APPROVALS} WHERE execution_id = ?`,
-        executionId
-      );
-    }
-  };
-}
+const RELEASED_RESOLVED_PAUSES = "cf_think_deferred_resolved_pauses";
 
 const EFFECT_RUN_PREFIX = "__cf_effect:";
 const DECISION_RUN_PREFIX = "__cf_decision:";
@@ -494,44 +463,46 @@ export function pendingDecisions(
 export async function sweepDecisions(
   tasks: Tasks,
   before: number,
-  limit: number,
-  released?: ReleasedActionRows
+  limit: number
 ): Promise<number> {
   let swept = 0;
   for (const record of pendingDecisions(tasks, limit)) {
     if (swept >= limit || record.createdAt >= before) break;
-    released?.approvalDecided(decisionIdOf(record.runId));
     await tasks.settle(record.runId, TaskSettlement.aborted("expired"));
     if (tasks.deleteRun(record.runId)) swept += 1;
   }
   return swept;
 }
 
+/** A run as Tasks' synchronous import takes it. */
+type ImportedRun = Parameters<Tasks["importRun"]>[0];
+
 /**
- * Carry what think@0.24.0 stored for actions into runs. Its tables and rows
- * stay as it left them (it reads them again after a rollback), so this is
- * safe to run at every start: a row this version already has a run for is
- * skipped.
+ * The step of the one migration that moves what think@0.24.0 stored for
+ * actions into runs, and removes it. It runs once, inside the migration's
+ * transaction, so a reset in the middle leaves 0.24.0's storage whole and
+ * the next start moves it all.
  * - `cf_think_action_ledger` rows become effect runs. Keys, input hashes and
  *   recorded values keep their form, so a settled action still replays; an
- *   unsettled claim comes back in doubt. A row 0.24.0 settled since, while
- *   this version's copy was still an open claim, replaces that copy.
- * - `cf_think_action_pending_approvals` rows are parked again under their
- *   ids, so they wait for a verdict at once (their TTL counts from now). A
- *   carried approval whose row 0.24.0 removed since was decided there: this
- *   version's copy ends without running anything.
+ *   unsettled claim comes back in doubt.
+ * - `cf_think_action_pending_approvals` rows become decisions that wait for
+ *   a verdict under their ids (their TTL counts from now).
  * - `cf_think_deferred_resolved_pauses` entries become completed decisions
  *   carrying `resolvedPause`, which the next inference writes.
+ * Both tables are dropped, and the three keys deleted with the two that
+ * timed 0.24.0's sweeps. A row that cannot become a run stays in its
+ * table, which is then kept ({@link releasedActionsLeft}): the start after
+ * keeps the release's key, so the next start tries that row again.
  *
- * @returns Whether deferred pauses were moved.
+ * @param importRun - Tasks' synchronous import: false when the run exists.
  */
-export async function migrateLegacyActionRecords(
-  storage: DurableObjectStorage,
-  tasks: Tasks
-): Promise<boolean> {
-  if (tableExists(storage.sql, RELEASED_LEDGER)) {
-    const rows = storage.sql
-      .exec<{
+export function releasedActionsMigration(
+  importRun: (sql: SqlStorage, run: ImportedRun) => boolean
+): (storage: { readonly sql: SqlStorage; readonly kv: SyncKvStorage }) => void {
+  return (storage) => {
+    const { sql, kv } = storage;
+    if (tableExists(sql, RELEASED_LEDGER)) {
+      const rows = sql.exec<{
         key: string;
         action_name: string;
         input_hash: string;
@@ -541,41 +512,45 @@ export async function migrateLegacyActionRecords(
       }>(
         `SELECT key, action_name, input_hash, status, result_json, updated_at
          FROM ${RELEASED_LEDGER}`
-      )
-      .toArray();
-    for (const row of rows) {
-      const runId = effectRunId(row.key);
-      const existing = tasks.peek(runId);
-      const recorded = parseJson(row.result_json) as
-        | { valuePresent?: boolean; value?: TaskJson }
-        | undefined;
-      // Imported at an earlier start: its run here is the record.
-      if (existing) continue;
-      await tasks.importRun({
-        runId,
-        definition: EFFECT_TASK,
-        status: row.status === "settled" ? "completed" : "running",
-        attempt: 1,
-        input: {
-          name: row.action_name,
-          inputHash: row.input_hash,
-          released: true
-        } satisfies EffectInput,
-        ...(row.status === "settled" && {
-          result:
-            recorded?.valuePresent === true
-              ? { value: recorded.value ?? null }
-              : {}
-        }),
-        // The claim's age is what a reclaim measures.
-        createdAt: row.updated_at,
-        settledAt: row.updated_at
-      });
+      );
+      let left = 0;
+      for (const row of [...rows]) {
+        const recorded = parseJson(row.result_json) as
+          | { valuePresent?: boolean; value?: TaskJson }
+          | undefined;
+        const moved = moveRow(`action "${row.key}"`, () =>
+          importRun(sql, {
+            runId: effectRunId(row.key),
+            definition: EFFECT_TASK,
+            status: row.status === "settled" ? "completed" : "running",
+            attempt: 1,
+            input: {
+              name: row.action_name,
+              inputHash: row.input_hash,
+              released: true
+            } satisfies EffectInput,
+            ...(row.status === "settled" && {
+              result:
+                recorded?.valuePresent === true
+                  ? { value: recorded.value ?? null }
+                  : {}
+            }),
+            // The claim's age is what a reclaim measures.
+            createdAt: row.updated_at,
+            settledAt: row.updated_at
+          })
+        );
+        if (!moved) {
+          left += 1;
+          continue;
+        }
+        sql.exec(`DELETE FROM ${RELEASED_LEDGER} WHERE key = ?`, row.key);
+      }
+      // The table goes only when every row is a run here.
+      if (left === 0) removeReleaseTable(storage, RELEASED_LEDGER);
     }
-  }
-  if (tableExists(storage.sql, RELEASED_APPROVALS)) {
-    const rows = storage.sql
-      .exec<{
+    if (tableExists(sql, RELEASED_APPROVALS)) {
+      const rows = sql.exec<{
         execution_id: string;
         action_name: string;
         tool_call_id: string;
@@ -586,48 +561,88 @@ export async function migrateLegacyActionRecords(
         `SELECT execution_id, action_name, tool_call_id, request_id,
                 input_json, descriptor_json
          FROM ${RELEASED_APPROVALS}`
-      )
-      .toArray();
-    for (const row of rows) {
-      if (tasks.peek(decisionRunId(row.execution_id))) continue;
-      await parkDecision(tasks, {
-        id: row.execution_id,
-        input: {
-          kind: "action",
-          action: row.action_name,
-          toolCallId: row.tool_call_id,
-          requestId: row.request_id,
-          // Only a missing or unreadable input becomes `{}`; JSON null stays.
-          input: inputOrEmpty(parseJson(row.input_json))
+      );
+      let left = 0;
+      for (const row of [...rows]) {
+        const descriptor = parseJson(row.descriptor_json);
+        // Pending: Tasks' start runs it, and the decision parks itself.
+        const moved = moveRow(`approval "${row.execution_id}"`, () =>
+          importRun(sql, {
+            runId: decisionRunId(row.execution_id),
+            definition: DECISION_TASK,
+            status: "pending",
+            attempt: 0,
+            input: {
+              kind: "action",
+              action: row.action_name,
+              toolCallId: row.tool_call_id,
+              requestId: row.request_id,
+              // Only a missing or unreadable input becomes `{}`; JSON null
+              // stays.
+              input: inputOrEmpty(parseJson(row.input_json))
+            } satisfies DecisionInput,
+            ...(descriptor !== undefined && { metadata: { descriptor } }),
+            createdAt: Date.now()
+          })
+        );
+        if (!moved) {
+          left += 1;
+          continue;
+        }
+        sql.exec(
+          `DELETE FROM ${RELEASED_APPROVALS} WHERE execution_id = ?`,
+          row.execution_id
+        );
+      }
+      if (left === 0) removeReleaseTable(storage, RELEASED_APPROVALS);
+    }
+    const deferred = kv.get<
+      Array<[string, { executionId: string; output: TaskJson }]>
+    >(RELEASED_RESOLVED_PAUSES);
+    for (const [toolCallId, outcome] of deferred ?? []) {
+      importRun(sql, {
+        runId: decisionRunId(`migrated_${outcome.executionId}_${toolCallId}`),
+        definition: DECISION_TASK,
+        status: "completed",
+        attempt: 1,
+        metadata: {
+          resolvedPause: {
+            toolCallId,
+            executionId: outcome.executionId,
+            output: outcome.output
+          }
         },
-        descriptor: parseJson(row.descriptor_json)
+        createdAt: Date.now()
       });
     }
+    kv.delete(RELEASED_RESOLVED_PAUSES);
+    kv.delete(`${RELEASED_LEDGER}:last_swept_at`);
+    kv.delete(`${RELEASED_APPROVALS}:last_swept_at`);
+  };
+}
+
+/** Move one of 0.24.0's rows; false when it cannot become a run. */
+function moveRow(what: string, move: () => unknown): boolean {
+  try {
+    move();
+    return true;
+  } catch (error) {
+    console.error(
+      `[Think] The ${what} think@0.24.0 stored was not carried over; its row is kept`,
+      error
+    );
+    return false;
   }
-  const deferredKey = "cf_think_deferred_resolved_pauses";
-  const deferred =
-    await storage.get<
-      Array<[string, { executionId: string; output: TaskJson }]>
-    >(deferredKey);
-  if (!deferred) return false;
-  for (const [toolCallId, outcome] of deferred) {
-    await tasks.importRun({
-      runId: decisionRunId(`migrated_${outcome.executionId}_${toolCallId}`),
-      definition: DECISION_TASK,
-      status: "completed",
-      attempt: 1,
-      metadata: {
-        resolvedPause: {
-          toolCallId,
-          executionId: outcome.executionId,
-          output: outcome.output
-        }
-      },
-      createdAt: Date.now()
-    });
-  }
-  await storage.delete(deferredKey);
-  return true;
+}
+
+/** Whether a row of 0.24.0's action tables is still to be moved. */
+export function releasedActionsLeft(sql: SqlStorage): boolean {
+  // A facet may keep a table, emptied (`removeReleaseTable`): a row says so.
+  return [RELEASED_LEDGER, RELEASED_APPROVALS].some(
+    (table) =>
+      tableExists(sql, table) &&
+      sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length > 0
+  );
 }
 
 function inputOrEmpty(input: TaskJson | undefined): TaskJson {

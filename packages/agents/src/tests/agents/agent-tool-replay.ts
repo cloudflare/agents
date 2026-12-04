@@ -62,9 +62,47 @@ type AgentToolInternals = {
   _readAgentToolRun(runId: string): unknown;
   _resultFromAgentToolRow(row: unknown): RunAgentToolResult;
   _replayAgentToolRuns(connection: Connection): Promise<void>;
-  _carryForwardAgentToolRuns(): Promise<void>;
   _listAgentToolRuns(): Array<{ run_id: string; status: string }>;
 };
+
+/**
+ * What the upgrade does with the released version's agent-tool rows, for
+ * an agent that is already running: the migration's step (rows to runs,
+ * the table dropped), with the runs written through Tasks so each is
+ * woken, then the start's cancel of the released schedule rows.
+ */
+async function migrateReleasedAgentToolRunsForTest(
+  agent: unknown
+): Promise<void> {
+  type Run = Parameters<Agent["tasks"]["importRun"]>[0];
+  const host = agent as {
+    ctx: DurableObjectState;
+    tasks: Agent["tasks"];
+    _resolvedOptions: { detachedMaxBudgetMs: number };
+    _agentTools: {
+      constructor: {
+        releasedRunsMigration(
+          budget: () => number,
+          importRun: (sql: SqlStorage, run: Run) => boolean
+        ): (storage: { sql: SqlStorage; kv: SyncKvStorage }) => void;
+      };
+      _cancelReleasedAgentToolSchedules(): Promise<void>;
+    };
+  };
+  const runs: Run[] = [];
+  const step = host._agentTools.constructor.releasedRunsMigration(
+    () => host._resolvedOptions.detachedMaxBudgetMs,
+    (_sql, run) => {
+      runs.push(run);
+      return true;
+    }
+  );
+  host.ctx.storage.transactionSync(() =>
+    step({ sql: host.ctx.storage.sql, kv: host.ctx.storage.kv })
+  );
+  for (const run of runs) await host.tasks.importRun(run);
+  await host._agentTools._cancelReleasedAgentToolSchedules();
+}
 
 type DetachedDeliveryLogEntry = {
   hook: "onAgentToolFinish" | "onDetachedDone";
@@ -660,7 +698,7 @@ export class TestAgentToolReplayAgent extends Agent {
         ${now}, 1, 'onDetachedDone', ${now + 3_600_000}, ${milestones}
       )
     `;
-    await this._agentTool._carryForwardAgentToolRuns();
+    await migrateReleasedAgentToolRunsForTest(this);
   }
 
   /**
@@ -759,41 +797,6 @@ export class TestAgentToolReplayAgent extends Agent {
   }
 
   /** Whether the released `cf_agent_tool_runs` table still exists. */
-  /**
-   * The release's own table, as it would read it after a rollback: each
-   * run's row, with whether its delivery is recorded.
-   */
-  releasedRowsForTest(): Record<
-    string,
-    { status: string; summary: string | null; delivered: boolean }
-  > {
-    const rows = this.ctx.storage.sql
-      .exec(
-        `SELECT run_id, status, summary, finish_delivered_at,
-                give_up_delivered_at
-         FROM cf_agent_tool_runs ORDER BY started_at ASC`
-      )
-      .toArray() as Array<{
-      run_id: string;
-      status: string;
-      summary: string | null;
-      finish_delivered_at: number | null;
-      give_up_delivered_at: number | null;
-    }>;
-    return Object.fromEntries(
-      rows.map((row) => [
-        row.run_id,
-        {
-          status: row.status,
-          summary: row.summary,
-          delivered:
-            row.finish_delivered_at !== null ||
-            row.give_up_delivered_at !== null
-        }
-      ])
-    );
-  }
-
   /** The release's key, as it writes it at every start it makes. */
   /** The stored length of a released row's output, or null. */
   /** A run as this version holds it after a carry. */
@@ -802,8 +805,44 @@ export class TestAgentToolReplayAgent extends Agent {
    * ran leaves them. `carriable: false`: the row's display metadata is
    * larger than a run's metadata may be, so the carry cannot move it.
    */
-  seedReleasedRowWithKeyForTest(options: { carriable: boolean }): void {
+  seedReleasedRowWithKeyForTest(options: {
+    carriable: boolean;
+    /** A second row no run can hold: its hook name is larger than a run's metadata. */
+    withUncarriable?: true;
+    /**
+     * A delivered detached row whose output is too large for a run's
+     * record and whose display metadata is too large for its metadata.
+     */
+    withLargeOutputAndDisplay?: true;
+  }): void {
     ensureReleasedAgentToolTable(this.ctx.storage.sql);
+    if (options.withLargeOutputAndDisplay) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_agent_tool_runs (
+           run_id, agent_type, status, summary, output_json, display_metadata,
+           display_order, started_at, completed_at, detached,
+           detached_on_finish, detached_max_budget_at, finish_delivered_at
+         ) VALUES ('released-big-both', 'TestAgentToolStubChild', 'completed',
+                   'big', ?, ?, 0, ?, ?, 1, 'onDetachedDone', ?, ?)`,
+        JSON.stringify({ blob: "z".repeat(1_200_000) }),
+        JSON.stringify({ blob: "d".repeat(2_000_000) }),
+        Date.now(),
+        Date.now(),
+        Date.now() + 3_600_000,
+        Date.now()
+      );
+    }
+    if (options.withUncarriable) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO cf_agent_tool_runs (
+           run_id, agent_type, status, display_order, started_at, detached,
+           detached_on_finish
+         ) VALUES ('released-uncarriable', 'TestAgentToolStubChild',
+                   'running', 0, ?, 1, ?)`,
+        Date.now(),
+        "x".repeat(2_000_000)
+      );
+    }
     this.ctx.storage.sql.exec(
       `INSERT INTO cf_agent_tool_runs (
          run_id, parent_tool_call_id, agent_type, status, summary,
@@ -828,9 +867,30 @@ export class TestAgentToolReplayAgent extends Agent {
     };
   }
 
+  /** A run's status here, and the size of the output its input keeps. */
+  runAndKeptOutputForTest(runId: string): {
+    status: string | null;
+    keptBytes: number;
+  } {
+    const kept = this.tasks.inputOf<{ output?: unknown }>(runId);
+    return {
+      status: this.tasks.peek(runId)?.status ?? null,
+      keptBytes: JSON.stringify(kept?.output ?? "").length
+    };
+  }
+
+  /** The run ids still in the release's table (`null`: no table). */
+  releasedRowsLeftForTest(): string[] | null {
+    if (!this.releasedTableLeftForTest()) return null;
+    return this.ctx.storage.sql
+      .exec<{ run_id: string }>("SELECT run_id FROM cf_agent_tool_runs")
+      .toArray()
+      .map((row) => row.run_id);
+  }
+
   /** Run the carry of the release's rows again, as a later start does. */
   async carryForwardAgainForTest(): Promise<number> {
-    await this._agentTool._carryForwardAgentToolRuns();
+    await migrateReleasedAgentToolRunsForTest(this);
     const started = (await this._captureReplayForTest()).filter(
       (frame) => frame.event.kind === "started"
     );
@@ -853,6 +913,8 @@ export class TestAgentToolReplayAgent extends Agent {
   async carryForwardReleasedInFacetForTest(childName: string): Promise<{
     tableRows: number | null;
     status: string | null;
+    nothingLeft: boolean;
+    runsAfterSecond: number;
   }> {
     const child = await this.subAgent(TestAgentToolStubChild, childName);
     return child.carryForwardReleasedRowForTest();
@@ -867,7 +929,7 @@ export class TestAgentToolReplayAgent extends Agent {
     tableLeft: boolean;
     legacySchedules: number;
   }> {
-    await this._agentTool._carryForwardAgentToolRuns();
+    await migrateReleasedAgentToolRunsForTest(this);
     const statuses: Record<string, string | null> = {};
     for (const runId of [
       "released-delivered",
@@ -1071,7 +1133,7 @@ export class TestAgentToolReplayAgent extends Agent {
       )
     `;
     const startedAt = Date.now();
-    await this._agentTool._carryForwardAgentToolRuns();
+    await migrateReleasedAgentToolRunsForTest(this);
     const replay = await this._captureReplayForTest();
     return {
       elapsedMs: Date.now() - startedAt,
@@ -1123,7 +1185,7 @@ export class TestAgentToolReplayAgent extends Agent {
     };
     const replayStartedAt = Date.now();
     try {
-      await this._agentTool._carryForwardAgentToolRuns();
+      await migrateReleasedAgentToolRunsForTest(this);
       const frames = await this._captureReplayForTest();
       return { elapsedMs: Date.now() - replayStartedAt, frames };
     } finally {
@@ -1203,7 +1265,7 @@ export class TestAgentToolReplayAgent extends Agent {
       )
     `;
 
-    await this._agentTool._carryForwardAgentToolRuns();
+    await migrateReleasedAgentToolRunsForTest(this);
 
     // The interrupted run's child finished meanwhile: a re-issue re-attaches.
     const child = await this.subAgent(
@@ -1328,6 +1390,40 @@ export class TestAgentToolReplayAgent extends Agent {
   }
 
   /**
+   * A released detached row whose finish was delivered, with an output too
+   * large for a Task value: what its run is here, and how much of the
+   * output it kept.
+   */
+  async carryOversizedDeliveredDetachedRowForTest(): Promise<{
+    status: string | null;
+    keptBytes: number;
+    tableLeft: boolean;
+  }> {
+    const output = { blob: "z".repeat(1_200_000) };
+    const runId = "released-big-delivered";
+    const now = Date.now();
+    ensureReleasedAgentToolTable(this.ctx.storage.sql);
+    this.sql`
+      INSERT INTO cf_agent_tool_runs (
+        run_id, agent_type, status, summary, output_json, display_order,
+        started_at, completed_at, detached, detached_on_finish,
+        detached_max_budget_at, finish_delivered_at
+      ) VALUES (
+        ${runId}, 'TestAgentToolStubChild', 'completed', 'big',
+        ${JSON.stringify(output)}, 0, ${now}, ${now}, 1, 'onDetachedDone',
+        ${now + 3_600_000}, ${now}
+      )
+    `;
+    await migrateReleasedAgentToolRunsForTest(this);
+    const kept = this.tasks.inputOf<{ output?: unknown }>(runId);
+    return {
+      status: this.tasks.peek(runId)?.status ?? null,
+      keptBytes: JSON.stringify(kept?.output ?? "").length,
+      tableLeft: this.releasedTableLeftForTest()
+    };
+  }
+
+  /**
    * A released completed row whose output is too large for a Task value,
    * then an open row after it. The large row stays on the table, its only
    * copy; the open one is carried. A re-issue returns the large output from
@@ -1367,7 +1463,7 @@ export class TestAgentToolReplayAgent extends Agent {
         ${now + 1}, 0
       )
     `;
-    await this._agentTool._carryForwardAgentToolRuns();
+    await migrateReleasedAgentToolRunsForTest(this);
     const carried: Record<string, string | null> = {};
     for (const runId of [big, "released-open-after"]) {
       carried[runId] = this.tasks.peek(runId)?.status ?? null;
@@ -1411,7 +1507,7 @@ export class TestAgentToolReplayAgent extends Agent {
         ${runId}, 'TestAgentToolStubChild', 'running', 0, ${Date.now()}, 0
       )
     `;
-    await this._agentTool._carryForwardAgentToolRuns();
+    await migrateReleasedAgentToolRunsForTest(this);
     const joined = this.runAgentTool(TestAgentToolStubChild, {
       runId,
       input: { chunkBodies: [], summary: "must not run" }
@@ -1451,7 +1547,7 @@ export class TestAgentToolReplayAgent extends Agent {
         ${Date.now()}, ${Date.now()}, 0
       )
     `;
-    await this._agentTool._carryForwardAgentToolRuns();
+    await migrateReleasedAgentToolRunsForTest(this);
     const result = await this.runAgentTool(TestAgentToolStubChild, {
       runId,
       input: { chunkBodies: [], summary: "must not run" }
@@ -1482,7 +1578,7 @@ export class TestAgentToolReplayAgent extends Agent {
         ${runId}, 'TestAgentToolStubChild', 'running', 0, ${Date.now()}, 0
       )
     `;
-    await this._agentTool._carryForwardAgentToolRuns();
+    await migrateReleasedAgentToolRunsForTest(this);
     const resolved = (
       this as unknown as {
         _resolvedOptions: { agentToolReattachNoProgressTimeoutMs: number };
@@ -1541,7 +1637,7 @@ export class TestAgentToolReplayAgent extends Agent {
         ${Date.now()}, 0
       )
     `;
-    await this._agentTool._carryForwardAgentToolRuns();
+    await migrateReleasedAgentToolRunsForTest(this);
     await this.tasks.runDue("__cf_agent_tool");
     const poll = async () =>
       this._captureBroadcastsForTest(async () => {
@@ -1703,7 +1799,7 @@ export class TestAgentToolReplayAgent extends Agent {
     `;
     // The row is what a released version left: carry it into its task as
     // the next start does, then run the interrupted attempt.
-    await this._agentTool._carryForwardAgentToolRuns();
+    await migrateReleasedAgentToolRunsForTest(this);
     const seen = await this._captureReplayForTest();
     const recovery = await this._captureBroadcastsForTest(async () => {
       // The first check finds the child still running.
@@ -1752,7 +1848,7 @@ export class TestAgentToolReplayAgent extends Agent {
     if (options.firstPlace) {
       await child.shiftPlacesForTest(options.runId, options.firstPlace);
     }
-    await this._agentTool._carryForwardAgentToolRuns();
+    await migrateReleasedAgentToolRunsForTest(this);
     if (options.keptBase !== undefined) {
       this.sql`
         UPDATE cf_agents_task_runs
@@ -1792,6 +1888,10 @@ export class TestAgentToolStubChild extends Agent {
   async carryForwardReleasedRowForTest(): Promise<{
     tableRows: number | null;
     status: string | null;
+    /** What the start reads to clear the release's key: no row is left. */
+    nothingLeft: boolean;
+    /** The runs here after the step ran a second time. */
+    runsAfterSecond: number;
   }> {
     ensureReleasedAgentToolTable(this.ctx.storage.sql);
     this.sql`
@@ -1803,12 +1903,19 @@ export class TestAgentToolStubChild extends Agent {
         ${Date.now()}, ${Date.now()}, 0
       )
     `;
-    const agentTools = (
+    await migrateReleasedAgentToolRunsForTest(this);
+    const tools = (
       this as unknown as {
-        _agentTools: { _carryForwardAgentToolRuns(): Promise<void> };
+        _agentTools: {
+          _cancelReleasedAgentToolSchedules(): Promise<boolean>;
+          _listAgentToolRuns(): unknown[];
+        };
       }
     )._agentTools;
-    await agentTools._carryForwardAgentToolRuns();
+    const nothingLeft = await tools._cancelReleasedAgentToolSchedules();
+    // The step again, as a start that repeats the migration runs it.
+    await migrateReleasedAgentToolRunsForTest(this);
+    const runsAfterSecond = tools._listAgentToolRuns().length;
     const table =
       this.sql<{ n: number }>`
         SELECT COUNT(*) AS n FROM sqlite_master
@@ -1822,7 +1929,9 @@ export class TestAgentToolStubChild extends Agent {
               .one().n
           )
         : null,
-      status: this.tasks.peek("released-in-facet")?.status ?? null
+      status: this.tasks.peek("released-in-facet")?.status ?? null,
+      nothingLeft,
+      runsAfterSecond
     };
   }
 

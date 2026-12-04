@@ -61,14 +61,12 @@ const IDENTITY_KEYS = new Set([
 /**
  * What a sub-agent's start does with the fiber rows the previous release
  * left, for a test that seeds them on a live sub-agent: the start's own
- * steps, in its order. The schema step finds the release's key and runs
- * the migration's transaction, in which a sub-agent's fibers step does
- * nothing; the fibers' carry then moves the rows (the call the host
- * schema's step makes in the fiber recovery, where they were always
- * carried); Tasks' start arms the wakes of the runs that were written, so
- * the test's own drain recovers them. (A real start runs Tasks' start
- * BEFORE the carry and recovers what is due itself; here the carry is
- * called alone, so Tasks' start is run after it to arm the wakes.)
+ * steps. The schema step finds the release's key and runs the migration's
+ * transaction, in which a sub-agent's fibers step does nothing; then the
+ * carry the fiber recovery's schema step makes for a sub-agent, which
+ * imports each row through Tasks (arming its wake) and empties the
+ * release's tables. (A real start runs Tasks' start BEFORE the carry;
+ * here it is run after, which arms nothing more.)
  */
 async function startAsUpgradedSubAgent(agent: Agent): Promise<void> {
   // SAFETY: the start's own private steps, for a test.

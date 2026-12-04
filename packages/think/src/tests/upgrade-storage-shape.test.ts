@@ -52,22 +52,17 @@ describe("Think upgraded over a release's storage", () => {
 
     // The work list. A migration unit deletes the lines it makes true.
     expect(shapeDifferences(migrated, bornHere)).toEqual([
-      "table cf_agent_tool_runs: only in the upgraded object",
       "table cf_agents_chat_progress: only in the upgraded object",
       "table cf_agents_context_blocks: only in the upgraded object",
       "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
       "table cf_agents_stream_blocks: only in the upgraded object",
       "table cf_agents_stream_counters__c_think_2dharness: only in the upgraded object",
       "table cf_agents_streams: only in the upgraded object",
-      "table cf_think_action_ledger: only in the upgraded object",
-      "table cf_think_action_pending_approvals: only in the upgraded object",
       "table cf_think_scheduled_tasks: only in the upgraded object",
       "table cf_think_submissions: only in the upgraded object",
       "KV key cf:chat-recent-terminals: only in the upgraded object",
       "KV key cf:chat-recovery:progress: only in the upgraded object",
-      "KV key cf_agents:streams_schema_version: only in the upgraded object",
-      "KV key cf_think_action_ledger:last_swept_at: only in the upgraded object",
-      "KV key cf_think_action_pending_approvals:last_swept_at: only in the upgraded object"
+      "KV key cf_agents:streams_schema_version: only in the upgraded object"
     ]);
   }, 40_000);
 });

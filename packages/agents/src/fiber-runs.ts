@@ -1011,9 +1011,9 @@ export async function carryReleasedFibersInSubAgent(
 ): Promise<void> {
   const tables = legacyTables(storage.sql);
   if (tables.size === 0) return;
-  // The tables are emptied, never dropped: the release still reads them
-  // after a rollback, and it makes them only once (its schema version
-  // says they exist). An empty table stays, and is skipped here.
+  // The tables are emptied, never dropped (a sub-agent keeps them). An
+  // empty table stays, and is skipped here; the fibers' schema key goes
+  // with the rows, below.
   if (
     [...tables].every(
       (table) =>

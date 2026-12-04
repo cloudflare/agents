@@ -4,6 +4,7 @@ import {
   type ReleaseMigrationStep
 } from "./release-migration";
 import { migrateReleasedTaskRuns } from "./tasks/store";
+import { storedAsFacet } from "./dynamic-agents/facet-flag";
 import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   type AgentEmail
@@ -217,6 +218,7 @@ export type { QueueItem } from "./queue/types";
 import { AgentToolParent } from "./agent-tool-parent";
 
 import { Tasks, setTaskDefinitionResolver } from "./tasks/tasks";
+import { importTaskRun } from "./tasks/store";
 import type { TaskCallbacks, TaskHandlers } from "./tasks/types";
 import type {
   Schedule,
@@ -902,14 +904,12 @@ export class Agent<
     // The release's storage is reshaped into this version's, once, before
     // anything of this version reads or makes a table: every step in one
     // transaction. An object the release never ran on runs none.
-    // In a sub-agent too, though its fibers step does nothing here (it
-    // moves its rows later, in the fiber recovery's schema step). Keep a
-    // sub-agent's path exactly as it is: this shape is the only one
-    // measured clean on a deployment (a nested sub-agent's first start
-    // after the upgrade: 0 of 10 reset, three runs); every variant tried
-    // (the rows emptied here, or later by another route, with or without
-    // this transaction) had that start reset by the platform, 10 of 10,
-    // and which difference matters is not known.
+    // In a sub-agent the fibers step does nothing here: its rows are
+    // carried later in the start, by the route they always were
+    // (`carryReleasedFibersInSubAgent`). Keep a sub-agent's path as it is:
+    // it is the one measured clean on a deployment, and other routes to
+    // the same rows had a nested sub-agent's first start after the
+    // upgrade reset by the platform.
     if (releaseKey) {
       migrateReleaseStorage(this.ctx.storage, [
         ...this._ownReleaseMigrationSteps(),
@@ -943,9 +943,15 @@ export class Agent<
     return [
       // First: every step that writes a run comes after it.
       migrateReleasedTaskRuns,
+      AgentToolParent.releasedRunsMigration(
+        () => this._resolvedOptions.detachedMaxBudgetMs,
+        importTaskRun
+      ),
       // After Tasks' own: a release Task's run is there before a fiber is
-      // imported, so a fiber under an id a Task already holds is not
-      // carried and the Task stands.
+      // imported, so a fiber under an id a run already holds is not
+      // carried and that run stands. (In a sub-agent the fibers are
+      // imported later in the start, after every step here: the same
+      // precedence.)
       migrateReleasedFibers
     ];
   }
@@ -995,8 +1001,8 @@ export class Agent<
 
     // Queue and schedule schema and migrations are owned by the Queue and
     // Scheduler capabilities. Agent-tool runs are Task runs; the released
-    // `cf_agent_tool_runs` table is read once and dropped
-    // (`_carryForwardAgentToolRuns`).
+    // `cf_agent_tool_runs` table is moved into them and dropped by the
+    // release migration (`AgentToolParent.releasedRunsMigration`).
   }
 
   /**
@@ -1544,12 +1550,11 @@ export class Agent<
               {},
               async () => {
                 await this._recoverFibers();
-                // The release's rows are read only when it ran since the
-                // last carry (the first start after an upgrade, and after
-                // each rollback).
+                // The release's detached runs are Task runs now: its own
+                // schedule rows for them go, at the start after an upgrade.
                 if (
                   this._releaseRanSince &&
-                  !(await this._agentTools._carryForwardAgentToolRuns())
+                  !(await this._agentTools._cancelReleasedAgentToolSchedules())
                 ) {
                   this._releaseCarryNotDone();
                 }
@@ -2458,9 +2463,13 @@ export class Agent<
     // table list. Only a release from before the record has these tables.
     // The release's fiber rows became runs in the migration's step; what
     // is left for here is a root's wakes for its facets' fibers.
-    // A sub-agent's own rows are carried here, as they always were.
+    // A sub-agent's own rows are carried here, as they always were. The
+    // stored flag is what the migration's step asked (it runs before the
+    // start knows it is a facet); both say the same of a sub-agent the
+    // release made, and either one sends its rows this way, so a row the
+    // step left is never left for good.
     const importFibers = () =>
-      this._isFacet
+      this._isFacet || storedAsFacet(this.ctx.storage.kv)
         ? carryReleasedFibersInSubAgent(
             this.tasks,
             this.ctx.storage,
