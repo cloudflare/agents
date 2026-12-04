@@ -558,12 +558,13 @@ Imperative runs without a parent tool call are available as
 
 When a page connects, the parent sends it each run again: that it started, the
 chunks its child stored, and how it ended. This happens after the connection
-is open. For the runs that are over, one connect is sent at most 5,000 stored
+is open. For the runs that are over, one connect is sent at most 10,000 stored
 chunks in all, newest run first. A run whose chunks do not fit in what is left
 is shown with its status and summary but without its streamed text and
 milestones; [drill in](#drill-in-and-gate-access) to the child to see its whole
 conversation. After three runs that did not fit, older runs are shown the
-same way. A run that is still running is always sent in full.
+same way. Nothing is deleted: the chunks of a run shown without its text can
+still be read with `getAgentToolChunks()` on the child. A run that is still running is always sent in full.
 
 ## Drill in and gate access
 

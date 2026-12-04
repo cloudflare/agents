@@ -81,9 +81,10 @@ const DEFAULT_AGENT_TOOL_RECOVERY_TIMEOUT_MS = 2_000;
 /**
  * The most stored chunks one connect is sent for the runs that are over,
  * all of them together. A tab took 10,000 such frames at once on a
- * deployment and lost its socket at 22,000.
+ * deployment and lost its socket at 22,000; one long reply of a chat
+ * child is about 4,600.
  */
-export const AGENT_TOOL_CONNECT_REPLAY_CHUNKS = 5_000;
+export const AGENT_TOOL_CONNECT_REPLAY_CHUNKS = 10_000;
 
 /**
  * How many runs that are over one connect asks for their chunks and finds
