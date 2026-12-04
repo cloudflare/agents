@@ -900,7 +900,7 @@ describe("Think upgraded over the submissions a release kept", () => {
           emptyMigrationWritesForTest(facet: boolean): Promise<string[]>;
         }
       ).emptyMigrationWritesForTest(facet);
-    // No statement that writes: not an empty DELETE of jobs or rows.
+    // No statement that writes: not an empty DELETE.
     expect(await step(true)).toEqual([]);
     expect(await step(false)).toEqual(["DROP TABLE cf_think_submissions"]);
   });
@@ -926,7 +926,7 @@ describe("Think upgraded over the submissions a release kept", () => {
     expect(await (await agent()).releaseKeyLeftForTest()).toBe(false);
   }, 30_000);
 
-  it("never tries what the release queued or scheduled for a submission: nothing is logged about a callback that is not there, and the submission runs once", async () => {
+  it("takes what the release queued or scheduled for a submission and does nothing with it: nothing is logged about a callback that is not there, and the submission runs once", async () => {
     const name = `due-${crypto.randomUUID()}`;
     const agent = async () =>
       (await getAgentByName(
