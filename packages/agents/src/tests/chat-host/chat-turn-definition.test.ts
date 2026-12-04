@@ -3119,12 +3119,12 @@ describe("chatTurnDefinition", () => {
       // The transcript the host is handed for the call follows too.
       // It is the host's list both times (its text says so), the second
       // without `u1`.
-      expect(transcripts[0].map((line) => line.split(":")[0])).toEqual([
-        "u1",
-        "u2",
-        "u3"
-      ]);
-      expect(transcripts[0].every((line) => line.includes("held"))).toBe(true);
+      expect(transcripts[0]).toEqual(
+        ["u1", "u2", "u3"].map(
+          (id) =>
+            `${id}: ${JSON.stringify([{ type: "text", text: `held ${id}` }])}`
+        )
+      );
       expect(transcripts[1]).toEqual(transcripts[0].slice(1));
     });
   });
