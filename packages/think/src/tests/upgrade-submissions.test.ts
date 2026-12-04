@@ -963,4 +963,25 @@ describe("Think upgraded over the submissions a release kept", () => {
     }
     expect(await agent.walksDuringTurnForTest("seven")).toBe(0);
   }, 30_000);
+
+  it("a regenerate reads the chat from memory too: the stored path is not walked to find the question or to answer it", async () => {
+    const name = `held-regen-${crypto.randomUUID()}`;
+    const agent = (await getAgentByName(
+      env.ThinkUpgradeSubmissionsAgent,
+      name
+    )) as unknown as {
+      submitAndWaitForTest(text: string): Promise<string>;
+      walksDuringRegenerateForTest(): Promise<number>;
+      transcriptForTest(): Promise<string[]>;
+    };
+    for (const text of ["one", "two", "three"]) {
+      expect(await agent.submitAndWaitForTest(text)).toBe("completed");
+    }
+    const before = await agent.transcriptForTest();
+    expect(await agent.walksDuringRegenerateForTest()).toBe(0);
+    // The last question is answered again, in the same place.
+    const after = await agent.transcriptForTest();
+    expect(after).toHaveLength(before.length);
+    expect(after.slice(0, -1)).toEqual(before.slice(0, -1));
+  }, 30_000);
 });

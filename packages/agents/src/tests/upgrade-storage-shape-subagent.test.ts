@@ -82,6 +82,44 @@ describe("a sub-agent upgraded over a release's storage", () => {
     ]);
   }, 60_000);
 
+  it("keeps every Task run the release left in a sub-agent, in one runs table under this version's words", async () => {
+    const name = `shape-tasks-${crypto.randomUUID()}`;
+    await (await parent(name)).subAgentSeedReleasedStorage("upgraded");
+    await (await parent(name)).subAgentSeedReleasedTaskRuns("upgraded");
+    // As the release left them: its column, its words.
+    const before = (await (
+      await parent(name)
+    ).subAgentTaskRuns("upgraded")) as unknown as {
+      columns: string[];
+      runs: Record<string, string>;
+      tables: string[];
+    };
+    expect(before.columns).toContain("state");
+    expect(before.runs).toEqual({
+      done: "completed",
+      bad: "failed",
+      stopped: "cancelled",
+      later: "waiting"
+    });
+    await (await parent(name)).subAgentEndIsolate("upgraded").catch(() => {});
+
+    const after = (await (
+      await parent(name)
+    ).subAgentTaskRuns("upgraded")) as unknown as typeof before;
+    // One runs table, in this version's columns, every run kept.
+    expect(after.tables).toEqual(["cf_agents_task_runs"]);
+    expect(after.columns).not.toContain("state");
+    expect(after.columns).toEqual(
+      expect.arrayContaining(["status", "lane", "seq", "checkpoint"])
+    );
+    expect(after.runs).toEqual({
+      done: "completed",
+      bad: "error",
+      stopped: "aborted",
+      later: "pending"
+    });
+  }, 60_000);
+
   it("a sub-agent's sub-agent that holds the release's rows: the same", async () => {
     const name = `shape-nested-${crypto.randomUUID()}`;
     const nested = async () => parent(name);

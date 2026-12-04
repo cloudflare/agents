@@ -957,7 +957,7 @@ function operationInputOf(input: unknown): OperationRunInput {
  */
 type ChatHostDeps = Pick<
   ChatDeps,
-  "kv" | "emit" | "transcript" | "heldMessages"
+  "kv" | "emit" | "transcript" | "heldMessages" | "heldIsWhole"
 > & {
   readonly webSockets?: NonNullable<ChatDeps["webSockets"]> & {
     observed?(): boolean;
@@ -3448,7 +3448,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             // What the host holds in memory: a turn whose transcript ends
             // at the newest of those messages gives the model them, and
             // does not read the stored path again.
-            ...(host?.heldMessages && { heldMessages: host.heldMessages })
+            ...(host?.heldMessages && { heldMessages: host.heldMessages }),
+            ...(host?.heldIsWhole && { heldIsWhole: host.heldIsWhole })
           },
           this.#chatHost(run, session, operationId, built, placed, live),
           // The transcript a turn sends names the waiting requests' messages.
@@ -4209,7 +4210,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         break;
       }
       case "regenerate": {
-        const history = asUIMessages(await handle.getHistory());
+        // The chat as its host holds it in memory, when that ends where
+        // the transcript does: the stored path is not read to find the
+        // question.
+        const held = this.#chatHosts.get(session)?.heldMessages?.();
+        const history =
+          held !== undefined &&
+          held.length > 0 &&
+          held.at(-1)?.id === (await handle.getLatestLeaf())?.id
+            ? held
+            : asUIMessages(await handle.getHistory());
         const target =
           input.messageId ??
           [...history].reverse().find((message) => message.role === "user")?.id;
