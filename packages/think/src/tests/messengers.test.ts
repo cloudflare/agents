@@ -1869,6 +1869,43 @@ describe("think messengers core", () => {
       expect(await agent.getTurnThreadsForTest()).toEqual(["fake:dm-context"]);
     });
 
+    // #3749: the live turn's context names the author, as the context
+    // stored on the user message does.
+    it("gives a messenger's live turn the author of its message in beforeTurn", async () => {
+      const agent = await sendBurst(`author-${crypto.randomUUID()}`, [
+        {
+          author: { fullName: "Lin", userId: "user-lin" },
+          id: "au1",
+          text: "hello",
+          threadId: "fake:dm-author"
+        }
+      ]);
+      expect(await agent.getTurnAuthorsForTest()).toEqual(["user-lin"]);
+    });
+
+    it("gives a thread's own conversation the author of its message in beforeTurn", async () => {
+      const agent = await sendBurst(`threads-author-${crypto.randomUUID()}`, [
+        {
+          author: { fullName: "Lin", userId: "user-lin" },
+          id: "ta1",
+          text: "hello",
+          threadId: "fake:dm-ta"
+        }
+      ]);
+      expect(
+        await agent.getThreadTurnAuthorsForTest("messenger:fake:fake:dm-ta")
+      ).toEqual(["user-lin"]);
+    });
+
+    it("gives an action's live turn the user who pressed it as the author in beforeTurn", async () => {
+      const agent = await getAgentByName(
+        env.ThinkMessengerDeliveryTestAgent,
+        `action-author-${crypto.randomUUID()}`
+      );
+      await agent.runActionTurnForTest("user-grace");
+      expect(await agent.getTurnAuthorsForTest()).toEqual(["user-grace"]);
+    });
+
     it("gives a messenger turn's channel context and response hook its thread", async () => {
       const agent = await sendBurst(`context-hooks-${crypto.randomUUID()}`, [
         { id: "h1", text: "hello", threadId: "fake:dm-hooks" }
