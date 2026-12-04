@@ -293,11 +293,10 @@ metadata fields for applications with a different identity model. Payload
 storage is off by default. Set `storeMessages` and/or `storeTools` on the Think
 agent to opt in; these are wrapper settings, not span attributes.
 
-Agent tracing is opt-in for each Worker. This is a setting of Workers
-Observability, not of this package: the Agents pages in the Cloudflare dashboard
-and the agent-traces API show a Worker's agent traces only when its Wrangler
-configuration also sets `observability.agents.enabled` to `true`, beside
-`traces`:
+The Agents pages in the Cloudflare dashboard and the agent-traces API list a
+Worker's agent traces only when the Worker opts in. The opt-in is a setting of
+Workers Observability, not of this package: set `observability.agents.enabled`
+to `true` in the Wrangler configuration, beside `traces`:
 
 ```jsonc
 {
