@@ -1,4 +1,5 @@
 import { Agent, callable } from "../../index.ts";
+import { CounterSubAgent } from "./sub-agent";
 import {
   alarmIsDue,
   armReleaseAlarm,
@@ -325,6 +326,16 @@ export class TestParentAgent extends Agent {
   /** Whether work is waiting to run: an alarm whose time has come. */
   async workIsWaitingForTest(): Promise<boolean> {
     return alarmIsDue(this.ctx);
+  }
+
+  /**
+   * What the dump's object did on the release, done here: it made one
+   * sub-agent. So an object born on this version is compared after the
+   * same activity, and what differs is a leftover, not the activity.
+   */
+  async makeSubAgentForTest(): Promise<void> {
+    const child = await this.subAgent(CounterSubAgent, "child");
+    await child.ping();
   }
 
   /** What this object's storage is made of. */

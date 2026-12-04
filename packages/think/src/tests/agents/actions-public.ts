@@ -570,15 +570,16 @@ export class ThinkActionsAgent extends Think {
     return this.#chatErrors;
   }
 
-  /** A question through `saveMessages`, run to its end. */
-  async saveForTest(text: string): Promise<void> {
-    await this.saveMessages([
+  /** A question through `saveMessages`, run to its end; how it ended. */
+  async saveForTest(text: string): Promise<string> {
+    const result = await this.saveMessages([
       {
         id: `u-${crypto.randomUUID()}`,
         role: "user",
         parts: [{ type: "text", text }]
       } as UIMessage
     ]);
+    return result.status;
   }
 
   /** From now on, assembling the system prompt throws. */
