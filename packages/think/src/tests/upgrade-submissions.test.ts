@@ -946,4 +946,21 @@ describe("Think upgraded over the submissions a release kept", () => {
       { timeout: 10_000, interval: 100 }
     );
   }, 40_000);
+
+  it("a turn reads the chat from memory: the stored path is not walked again, however long the chat", async () => {
+    const name = `held-${crypto.randomUUID()}`;
+    const agent = (await getAgentByName(
+      env.ThinkUpgradeSubmissionsAgent,
+      name
+    )) as unknown as {
+      submitAndWaitForTest(text: string): Promise<string>;
+      walksDuringTurnForTest(text: string): Promise<number>;
+    };
+    expect(await agent.submitAndWaitForTest("one")).toBe("completed");
+    expect(await agent.walksDuringTurnForTest("two")).toBe(0);
+    for (const text of ["three", "four", "five", "six"]) {
+      expect(await agent.submitAndWaitForTest(text)).toBe("completed");
+    }
+    expect(await agent.walksDuringTurnForTest("seven")).toBe(0);
+  }, 30_000);
 });

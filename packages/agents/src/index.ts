@@ -3,6 +3,7 @@ import {
   migrateReleaseStorage,
   type ReleaseMigrationStep
 } from "./release-migration";
+import { migrateReleasedTaskRuns } from "./tasks/store";
 import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   type AgentEmail
@@ -931,6 +932,8 @@ export class Agent<
    */
   private _ownReleaseMigrationSteps(): readonly ReleaseMigrationStep[] {
     return [
+      // First: every step that writes a run comes after it.
+      migrateReleasedTaskRuns,
       AgentToolParent.releasedRunsMigration(
         () => this._resolvedOptions.detachedMaxBudgetMs,
         importTaskRun

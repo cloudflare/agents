@@ -24,7 +24,8 @@
  * set.
  *
  * NOT COMPARED: the rows (what a table holds is each migration unit's own
- * test); the KV VALUES; the alarm's TIME; foreign keys and generated
+ * test; a table's row COUNT is read only for the sub-agent allowance, see
+ * `shapeDifferences`); the KV VALUES; the alarm's TIME; foreign keys and generated
  * columns (none in these tables today); the page layout of the file.
  *
  * A FALSE difference this can report, never a hidden one: a name that
@@ -227,6 +228,11 @@ export type StorageShape = {
   tables: Record<
     string,
     {
+      /**
+       * How many rows it holds. Not compared between two objects; read for
+       * the one allowance `shapeDifferences` has (`mayStayEmpty`).
+       */
+      rows: number;
       /** Whether the table has no rowid, and whether it is STRICT. */
       withoutRowid: boolean;
       strict: boolean;
@@ -367,6 +373,11 @@ export async function storageShape(
         )
         .toArray()[0]?.sql ?? "";
     tables[table] = {
+      rows: Number(
+        sql
+          .exec<{ n: number }>(`SELECT count(*) AS n FROM ${quoted(table)}`)
+          .one().n
+      ),
       withoutRowid: listed?.wr === 1,
       strict: listed?.strict === 1,
       checks: checkConstraints(text),
@@ -551,7 +562,21 @@ export function whereOfIndex(indexSql: string): string | null {
  */
 export function shapeDifferences(
   migrated: StorageShape,
-  bornHere: StorageShape
+  bornHere: StorageShape,
+  options: {
+    /**
+     * The ONE allowance, for an upgraded SUB-AGENT: release tables it may
+     * still hold, if they are EMPTY. A root migrates in its constructor's
+     * one transaction and drops the release's tables there. A sub-agent
+     * does nothing in that transaction (writing there at its first start
+     * after the upgrade has reset its tree's storage on a deployment): the
+     * same steps run later in its start, where they move the release's
+     * rows into ours and delete them, and leave the tables. A table named
+     * here that holds a row is still a difference, and so is any other
+     * extra. A root passes nothing.
+     */
+    mayStayEmpty?: readonly string[];
+  } = {}
 ): string[] {
   const differences: string[] = [];
   const names = [
@@ -564,7 +589,13 @@ export function shapeDifferences(
     const ours = migrated.tables[name];
     const theirs = bornHere.tables[name];
     if (!theirs) {
-      differences.push(`table ${name}: only in the upgraded object`);
+      if (!options.mayStayEmpty?.includes(name)) {
+        differences.push(`table ${name}: only in the upgraded object`);
+      } else if (ours.rows > 0) {
+        differences.push(
+          `table ${name}: holds ${ours.rows} ${ours.rows === 1 ? "row" : "rows"} in the upgraded object (it may stay only empty)`
+        );
+      }
       continue;
     }
     if (!ours) {
@@ -691,7 +722,9 @@ export function shapeDifferences(
  * An upgraded object has work to continue after its start (a recovery, a
  * queued turn), which makes tables and keys on first use; a list read
  * while that runs would differ from run to run, and on a slow machine the
- * work may not have begun when a short quiet spell ends. The time here is
+ * work may not have begun when a short quiet spell ends. A table's row
+ * count is part of the shape that must hold still: an object whose rows
+ * are still being written is not at rest. The time here is
  * the subject: this waits for the object to come to rest, bounded by
  * `timeoutMs`, and fails if it does not.
  */
@@ -734,7 +767,8 @@ export async function settledShape(
  */
 export function expectBornHereShape(
   migrated: StorageShape,
-  bornHere: StorageShape
+  bornHere: StorageShape,
+  options: { mayStayEmpty?: readonly string[] } = {}
 ): void {
-  expect(shapeDifferences(migrated, bornHere)).toEqual([]);
+  expect(shapeDifferences(migrated, bornHere, options)).toEqual([]);
 }

@@ -1,6 +1,6 @@
 /**
- * Storage layer for the Tasks capability: owns the `cf_agents_task_runs_2`,
- * `cf_agents_task_steps_2` and `cf_agents_task_parts` tables — DDL, row access, generation-fenced writes,
+ * Storage layer for the Tasks capability: owns the `cf_agents_task_runs`,
+ * `cf_agents_task_steps` and `cf_agents_task_parts` tables — DDL, row access, generation-fenced writes,
  * and the snapshot projection. The engine in `tasks.ts` holds the state
  * machine; every byte that touches SQLite goes through here.
  */
@@ -25,7 +25,7 @@ import type {
   TaskValue
 } from "./types";
 
-/** Columns of `cf_agents_task_runs_2`. */
+/** Columns of `cf_agents_task_runs`. */
 const RUNS_COLUMNS = `
         run_id TEXT PRIMARY KEY,
         definition TEXT NOT NULL,
@@ -91,10 +91,10 @@ export type TaskTables = {
 export function taskTables(instanceName?: string): TaskTables {
   const store = capabilityStore("tasks", instanceName);
   const table = (name: string) => new SqlName(store.table(name));
-  const runs = "task_runs_2";
+  const runs = "task_runs";
   return {
     runs: table(runs),
-    steps: table("task_steps_2"),
+    steps: table("task_steps"),
     parts: table("task_parts"),
     // Tasks' index names predate `store.index()`; kept as they are.
     runsIndex: {
@@ -103,6 +103,25 @@ export function taskTables(instanceName?: string): TaskTables {
       lane: table(`${runs}_lane`)
     }
   };
+}
+
+/**
+ * @internal The step of an upgrade from agents 0.34 that makes the default
+ * Tasks instance's runs table this version's (see
+ * {@link TaskStore.rebuildReleasedRuns}) and makes the instance's other
+ * tables and indexes, so the steps after it can import runs. First of the
+ * steps: every step that writes a run comes after it.
+ */
+export function migrateReleasedTaskRuns(storage: {
+  readonly sql: SqlStorage;
+}): void {
+  // SAFETY: the store reads `sql` only on the paths used here.
+  const store = new TaskStore(
+    { sql: storage.sql } as unknown as DurableObjectStorage,
+    taskTables()
+  );
+  store.rebuildReleasedRuns();
+  store.ensureTables();
 }
 
 /**
@@ -367,41 +386,6 @@ export class TaskStore {
       .join("");
   }
 
-  /** Whether the earlier runs table is there; looked up once an isolate. */
-  #earlierThere: boolean | undefined;
-
-  /**
-   * Delete the copy agents 0.34 keeps of a settled run deleted here, and
-   * its steps there: the row the run was carried from (the same id and
-   * creation time), never another run 0.34 has under the same id.
-   */
-  deleteEarlierCopy(
-    earlier: { readonly runs: string; readonly steps: string },
-    runId: string,
-    createdAt: number
-  ): void {
-    this.#earlierThere ??=
-      [
-        ...this.#storage.sql.exec(
-          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-          earlier.runs
-        )
-      ].length > 0;
-    if (!this.#earlierThere) return;
-    const deleted = this.write(
-      `DELETE FROM ${earlier.runs}
-       WHERE run_id = ? AND created_at = ?
-         AND state IN ('completed', 'failed', 'cancelled')`,
-      [runId, createdAt]
-    );
-    if (deleted === 0) return;
-    try {
-      this.write(`DELETE FROM ${earlier.steps} WHERE run_id = ?`, [runId]);
-    } catch {
-      // No steps table there: nothing to replay.
-    }
-  }
-
   deleteRun(runId: string): void {
     this.sql`DELETE FROM ${this.tables.parts} WHERE run_id = ${runId}`;
     this.sql`DELETE FROM ${this.tables.steps} WHERE run_id = ${runId}`;
@@ -469,30 +453,18 @@ export class TaskStore {
   }
 
   /**
-   * Carry the runs of `earlier`, the table earlier versions kept them in,
-   * into this instance's own (inside the caller's transaction). A row
-   * already carried is skipped, so this can run at any start.
+   * The runs table agents 0.34 left, made this version's, once: the same
+   * table name, this version's columns and status words. 0.34's table
+   * cannot be altered into it (its `state` column has a CHECK of its own
+   * words and its key column a UNIQUE of its own), so its rows are copied
+   * into a table of this version's shape, which then takes its name. The
+   * steps table is the same in both versions and is left as it is.
    *
-   * `released`: the table is `cf_agents_task_runs`, which agents 0.34
-   * reads and writes. It is left as 0.34 reads it, so a rollback starts and
-   * serves: its settled rows are copied and stay; its open rows are MOVED,
-   * so no run is open in both tables and none runs twice. If an unreleased
-   * build had rebuilt it in its own shape (`status` in place of `state`),
-   * it is emptied into this instance's table and put back in 0.34's shape,
-   * with the settled rows under 0.34's words.
-   *
-   * A named instance's earlier table was never released: it is carried
-   * whole and dropped.
+   * Inside the caller's transaction. Does nothing when the table is not
+   * there or is already this version's.
    */
-  carryEarlierRuns(from: {
-    readonly runs: string;
-    readonly steps: string;
-    readonly released: boolean;
-    /** The KV key that holds when the earlier tables were last carried. */
-    readonly carriedAtKey: string;
-  }): void {
-    const { runs: earlier, steps: earlierSteps, released } = from;
-    if (this.tables.runs.name === earlier) return;
+  rebuildReleasedRuns(): void {
+    const runs = this.tables.runs.name;
     const exec = (query: string) => {
       try {
         this.#storage.sql.exec(query);
@@ -500,137 +472,33 @@ export class TaskStore {
         throw new SqlError(query, cause);
       }
     };
-    const columnsOf = (table: string) =>
-      new Set(
-        [
-          ...this.#storage.sql.exec<{ name: string }>(
-            `SELECT name FROM pragma_table_info('${table}')`
-          )
-        ].map((row) => row.name)
-      );
-    const columns = columnsOf(earlier);
-    this.#earlierThere = released && columns.size > 0;
-    if (columns.size === 0) return;
-    const hasSteps = columnsOf(earlierSteps).size > 0;
-    const rebuilt = columns.has("status");
-    const status = rebuilt
-      ? "status"
-      : `CASE state
-           WHEN 'waiting' THEN 'pending'
-           WHEN 'failed' THEN 'error'
-           WHEN 'cancelled' THEN 'aborted'
-           ELSE state
-         END`;
-    const own = (name: string) => (columns.has(name) ? name : "NULL");
+    const released = [
+      ...this.#storage.sql.exec<{ name: string }>(
+        `SELECT name FROM pragma_table_info('${runs}')`
+      )
+    ].some((column) => column.name === "state");
+    if (!released) return;
+    const next = `${runs}_next`;
     const shared = `run_id, definition, input, STATUS, result, error_name,
           error_message, status_message, metadata, idempotency_key, retain,
           attempt, generation, next_at, wait_reason, cancel_requested,
           cancel_reason, created_at, started_at, updated_at, settled_at`;
-    const target = this.tables.runs.name;
-    const open = rebuilt
-      ? "status IN ('pending', 'running')"
-      : "state IN ('pending', 'waiting', 'running')";
-    // Only what was written since the last carry: a run this version has
-    // since deleted is not brought back, and its key stays free.
-    const carriedAt = released
-      ? (this.#storage.kv.get<number>(from.carriedAtKey) ?? 0)
-      : 0;
-    const since = `updated_at >= ${Number(carriedAt)}`;
-    // The steps of the runs that move, before the runs do: a run whose id
-    // this version already holds is that run, and keeps its own journal.
-    if (hasSteps) {
-      exec(`
-        INSERT OR IGNORE INTO ${this.tables.steps.name}
-        SELECT * FROM ${earlierSteps}
-        WHERE run_id IN (
-          SELECT run_id FROM ${earlier}
-          WHERE ${released && !rebuilt ? open : "1 = 1"}
-            AND run_id NOT IN (SELECT run_id FROM ${target})
-        )`);
-    }
+    exec(`DROP TABLE IF EXISTS ${next}`);
+    exec(`CREATE TABLE ${next} (${RUNS_COLUMNS}) WITHOUT ROWID`);
     exec(`
-      INSERT OR IGNORE INTO ${target} (
-        ${shared.replace("STATUS", "status")},
-        lane, seq, notified, input_parts, checkpoint
-      )
-      SELECT
-        ${shared.replace("STATUS", status)},
-        ${own("lane")}, ${own("seq")}, ${own("notified")},
-        ${own("input_parts")}, ${own("checkpoint")}
-      FROM ${earlier}
-      WHERE ${since}`);
-    if (released) this.#storage.kv.put(from.carriedAtKey, Date.now());
-    if (!released) {
-      if (hasSteps) exec(`DROP TABLE ${earlierSteps}`);
-      exec(`DROP TABLE ${earlier}`);
-      return;
-    }
-    if (hasSteps) {
-      // The moved runs' steps go with them; a rebuilt table held only
-      // this version's.
-      exec(
-        rebuilt
-          ? `DELETE FROM ${earlierSteps}`
-          : `DELETE FROM ${earlierSteps} WHERE run_id IN (
-               SELECT run_id FROM ${earlier} WHERE ${open}
-                 AND run_id IN (SELECT run_id FROM ${target})
-             )`
-      );
-    }
-    if (!rebuilt) {
-      // Only a run that is in this version's table now: one the insert
-      // did not take stays where 0.34 has it.
-      exec(
-        `DELETE FROM ${earlier}
-         WHERE state IN ('pending', 'waiting', 'running')
-           AND run_id IN (SELECT run_id FROM ${target})`
-      );
-      return;
-    }
-    exec(`
-      CREATE TABLE ${earlier}_released (
-        run_id TEXT PRIMARY KEY,
-        definition TEXT NOT NULL,
-        input TEXT,
-        state TEXT NOT NULL CHECK (state IN (
-          'pending', 'running', 'waiting',
-          'completed', 'failed', 'cancelled'
-        )),
-        result TEXT,
-        error_name TEXT,
-        error_message TEXT,
-        status_message TEXT,
-        metadata TEXT,
-        idempotency_key TEXT UNIQUE,
-        retain INTEGER NOT NULL DEFAULT 1,
-        attempt INTEGER NOT NULL DEFAULT 0,
-        generation TEXT,
-        next_at INTEGER,
-        wait_reason TEXT,
-        cancel_requested INTEGER NOT NULL DEFAULT 0,
-        cancel_reason TEXT,
-        created_at INTEGER NOT NULL,
-        started_at INTEGER,
-        updated_at INTEGER NOT NULL,
-        settled_at INTEGER
-      ) WITHOUT ROWID`);
-    exec(`
-      INSERT OR IGNORE INTO ${earlier}_released (
-        ${shared.replace("STATUS", "state")}
-      )
-      SELECT
-        ${shared.replace(
-          "STATUS",
-          `CASE status
-             WHEN 'error' THEN 'failed'
-             WHEN 'completed' THEN 'completed'
-             ELSE 'cancelled'
-           END`
-        )}
-      FROM ${earlier}
-      WHERE status IN ('completed', 'error', 'aborted', 'skipped')`);
-    exec(`DROP TABLE ${earlier}`);
-    exec(`ALTER TABLE ${earlier}_released RENAME TO ${earlier}`);
+      INSERT INTO ${next} (${shared.replace("STATUS", "status")})
+      SELECT ${shared.replace(
+        "STATUS",
+        `CASE state
+           WHEN 'waiting' THEN 'pending'
+           WHEN 'failed' THEN 'error'
+           WHEN 'cancelled' THEN 'aborted'
+           ELSE state
+         END`
+      )}
+      FROM ${runs}`);
+    exec(`DROP TABLE ${runs}`);
+    exec(`ALTER TABLE ${next} RENAME TO ${runs}`);
   }
 
   ensureTables(): void {

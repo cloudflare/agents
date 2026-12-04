@@ -232,7 +232,7 @@ describe("Tasks attached definitions", () => {
           });
         }
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs_2 SET notified = NULL"
+          "UPDATE cf_agents_task_runs SET notified = NULL"
         );
 
         await instance.tasks.onJob({
@@ -315,7 +315,7 @@ describe("Tasks attached definitions", () => {
           });
         }
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs_2 SET notified = NULL"
+          "UPDATE cf_agents_task_runs SET notified = NULL"
         );
         await instance.tasks.onStart();
         // The report job is due now. Its alarm is moved out, so it does not
@@ -356,7 +356,7 @@ describe("Tasks attached definitions", () => {
           });
         }
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs_2 SET notified = NULL"
+          "UPDATE cf_agents_task_runs SET notified = NULL"
         );
         state.storage.sql.exec("DELETE FROM cf_agents_jobs");
 
@@ -414,5 +414,64 @@ describe("Tasks attached definitions", () => {
         expect(instance.tasks.peek("carried-2")?.status).toBe("pending");
       }
     );
+  });
+
+  it("runs a run importTaskRun wrote exactly once after the start, one queued behind its lane's head after it, and neither again at a later start", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    const ran: string[] = [];
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        // Before this version's Tasks has started: as a migration step.
+        const created = Date.now() - 1000;
+        for (const [runId, at] of [
+          ["head", created],
+          ["behind", created + 1]
+        ] as const) {
+          expect(
+            importTaskRun(state.storage.sql, {
+              runId,
+              definition: "__cf_test_carried_lane",
+              status: "pending",
+              attempt: 0,
+              lane: "carried",
+              createdAt: at
+            })
+          ).toBe(true);
+        }
+        instance.tasks.register(
+          "__cf_test_carried_lane",
+          async (_input, step) => {
+            ran.push(step.id);
+            return null;
+          }
+        );
+        await instance.lifecycle.start();
+      }
+    );
+    const settled = async () => {
+      await runInDurableObject(stub, async (instance: TaskHarnessObject) => {
+        for (let i = 0; i < 200; i++) {
+          if (
+            instance.tasks.peek("head")?.status === "completed" &&
+            instance.tasks.peek("behind")?.status === "completed"
+          ) {
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      });
+    };
+    await runDurableObjectAlarm(stub);
+    await settled();
+    await runDurableObjectAlarm(stub);
+    await settled();
+    expect(ran).toEqual(["head", "behind"]);
+    // A later start runs neither again.
+    await runInDurableObject(stub, async (instance: TaskHarnessObject) => {
+      await instance.tasks.onStart();
+    });
+    await runDurableObjectAlarm(stub);
+    expect(ran).toEqual(["head", "behind"]);
   });
 });

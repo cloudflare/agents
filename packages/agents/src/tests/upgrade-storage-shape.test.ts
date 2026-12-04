@@ -58,10 +58,7 @@ describe("Agent upgraded over a release's storage", () => {
       "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
       "table cf_agents_runs: only in the upgraded object",
       "table cf_agents_sub_agents: only in the upgraded object",
-      "table cf_agents_task_runs: only in the upgraded object",
-      "table cf_agents_task_steps: only in the upgraded object",
       "KV key cf_agents:facet_drives:ProbeHub:h-gf-fthink/ProbeThink:gf-fthink: only in the upgraded object",
-      "KV key cf_agents:tasks_carried_at: only in the upgraded object",
       "alarm: set in the upgraded object, none born here"
     ]);
   }, 40_000);

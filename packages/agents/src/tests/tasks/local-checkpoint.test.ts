@@ -7,7 +7,7 @@ import { seedTaskRun, type TaskHarnessObject } from "../capabilities/tasks";
 const checkpointRows = (storage: DurableObjectStorage, runId: string) =>
   storage.sql
     .exec(
-      "SELECT j.key AS key, j.value AS value FROM cf_agents_task_runs_2, json_each(checkpoint) j WHERE run_id = ?",
+      "SELECT j.key AS key, j.value AS value FROM cf_agents_task_runs, json_each(checkpoint) j WHERE run_id = ?",
       runId
     )
     .toArray()
@@ -63,7 +63,7 @@ describe("Tasks local and checkpoint", () => {
         // the caller gets to claim the run.
         for (let i = 0; i < 100; i++) {
           const written = state.storage.sql
-            .exec("SELECT 1 FROM cf_agents_task_runs_2 WHERE run_id = 'raced'")
+            .exec("SELECT 1 FROM cf_agents_task_runs WHERE run_id = 'raced'")
             .toArray().length;
           if (written) break;
           await Promise.resolve();
@@ -99,7 +99,7 @@ describe("Tasks local and checkpoint", () => {
           nextAt: Date.now() - 1000
         });
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs_2 SET checkpoint = ? WHERE run_id = ?",
+          "UPDATE cf_agents_task_runs SET checkpoint = ? WHERE run_id = ?",
           JSON.stringify({ note: { attempt: 1 } }),
           "reset-run"
         );
@@ -170,7 +170,7 @@ describe("Tasks local and checkpoint", () => {
         }
         expect(
           queries.filter((q) =>
-            /FROM cf_agents_task_runs_2\s+WHERE run_id/.test(q)
+            /FROM cf_agents_task_runs\s+WHERE run_id/.test(q)
           )
         ).toHaveLength(1);
       }
@@ -193,7 +193,7 @@ describe("Tasks local and checkpoint", () => {
         ]);
         // A newer attempt claimed the run while this one was parked.
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs_2 SET generation = 'newer' WHERE run_id = ?",
+          "UPDATE cf_agents_task_runs SET generation = 'newer' WHERE run_id = ?",
           receipt.runId
         );
         open();
@@ -323,174 +323,10 @@ describe("Tasks checkpoint column", () => {
         ]);
         const [row] = state.storage.sql
           .exec<{ checkpoint: string | null }>(
-            "SELECT checkpoint FROM cf_agents_task_runs_2 WHERE run_id = 'odd'"
+            "SELECT checkpoint FROM cf_agents_task_runs WHERE run_id = 'odd'"
           )
           .toArray();
         expect(row.checkpoint).toBeNull();
-      }
-    );
-  });
-});
-
-describe("Tasks schema 4", () => {
-  it("brings schema 2 up in one migration: the rebuild keeps the run and its checkpoint rows move in", async () => {
-    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
-    await runInDurableObject(
-      stub,
-      async (instance: TaskHarnessObject, state) => {
-        // The tables as schema 2 left them: statuses renamed, no lanes, the
-        // checkpoint in its own table.
-        state.storage.sql.exec(`
-          CREATE TABLE cf_agents_task_runs (
-            run_id TEXT PRIMARY KEY,
-            definition TEXT NOT NULL,
-            input TEXT,
-            status TEXT NOT NULL,
-            result TEXT,
-            error_name TEXT,
-            error_message TEXT,
-            status_message TEXT,
-            metadata TEXT,
-            idempotency_key TEXT UNIQUE,
-            retain INTEGER NOT NULL DEFAULT 1,
-            attempt INTEGER NOT NULL DEFAULT 0,
-            generation TEXT,
-            next_at INTEGER,
-            wait_reason TEXT,
-            cancel_requested INTEGER NOT NULL DEFAULT 0,
-            cancel_reason TEXT,
-            created_at INTEGER NOT NULL,
-            started_at INTEGER,
-            updated_at INTEGER NOT NULL,
-            settled_at INTEGER
-          ) WITHOUT ROWID`);
-        state.storage.sql.exec(`
-          CREATE TABLE cf_agents_task_checkpoint (
-            run_id TEXT NOT NULL,
-            key TEXT NOT NULL,
-            value TEXT NOT NULL,
-            PRIMARY KEY (run_id, key)
-          ) WITHOUT ROWID`);
-        state.storage.sql.exec(
-          `INSERT INTO cf_agents_task_runs
-             (run_id, definition, status, wait_reason, next_at, retain,
-              attempt, cancel_requested, created_at, updated_at)
-           VALUES ('two', 'remembering', 'pending', 'sleep', ?, 1, 1, 0, 1, 1)`,
-          Date.now() + 60 * 60 * 1000
-        );
-        state.storage.sql.exec(
-          "INSERT INTO cf_agents_task_checkpoint VALUES ('two', 'note', '1')"
-        );
-        forgetSchemaVersion(instance.lifecycle, "tasks");
-        await state.storage.put("cf_agents:tasks_schema_version", 2);
-
-        await instance.lifecycle.start();
-
-        expect(await instance.tasks.get("two")).toMatchObject({
-          status: "pending",
-          waitReason: "sleep"
-        });
-        expect(instance.tasks.checkpointOf("two", "note")).toBe(1);
-        expect(
-          state.storage.sql
-            .exec(
-              "SELECT name FROM sqlite_master WHERE name = 'cf_agents_task_checkpoint'"
-            )
-            .toArray()
-        ).toEqual([]);
-        expect(tasksSchemaVersion(state.storage)).toBe(5);
-        expect(
-          await state.storage.get("cf_agents:tasks_schema_version")
-        ).toBeUndefined();
-      }
-    );
-  });
-
-  it("moves schema 3's checkpoint rows into their run's column and drops the table", async () => {
-    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
-    await runInDurableObject(
-      stub,
-      async (instance: TaskHarnessObject, state) => {
-        await instance.lifecycle.start();
-        // As schema 3 left it: the runs in the earlier table, without the
-        // column, and a checkpoint table with rows.
-        state.storage.sql.exec(`
-          CREATE TABLE cf_agents_task_runs (
-            run_id TEXT PRIMARY KEY,
-            definition TEXT NOT NULL,
-            input TEXT,
-            status TEXT NOT NULL,
-            result TEXT,
-            error_name TEXT,
-            error_message TEXT,
-            status_message TEXT,
-            metadata TEXT,
-            idempotency_key TEXT,
-            retain INTEGER NOT NULL DEFAULT 1,
-            attempt INTEGER NOT NULL DEFAULT 0,
-            generation TEXT,
-            next_at INTEGER,
-            wait_reason TEXT,
-            cancel_requested INTEGER NOT NULL DEFAULT 0,
-            cancel_reason TEXT,
-            created_at INTEGER NOT NULL,
-            started_at INTEGER,
-            updated_at INTEGER NOT NULL,
-            settled_at INTEGER,
-            lane TEXT,
-            seq INTEGER,
-            notified TEXT,
-            input_parts INTEGER
-          ) WITHOUT ROWID`);
-        state.storage.sql.exec(`
-          CREATE TABLE cf_agents_task_checkpoint (
-            run_id TEXT NOT NULL,
-            key TEXT NOT NULL,
-            value TEXT NOT NULL,
-            PRIMARY KEY (run_id, key)
-          ) WITHOUT ROWID`);
-        state.storage.sql.exec(
-          `INSERT INTO cf_agents_task_runs
-             (run_id, definition, status, retain, attempt, cancel_requested,
-              created_at, updated_at)
-           VALUES ('old', 'remembering', 'pending', 1, 0, 0, 1, 1)`
-        );
-        for (const [key, value] of [
-          ["note", { attempt: 1 }],
-          ['odd."key', [1, 2]]
-        ] as const) {
-          state.storage.sql.exec(
-            "INSERT INTO cf_agents_task_checkpoint VALUES ('old', ?, ?)",
-            key,
-            JSON.stringify(value)
-          );
-        }
-        // A version from before the one schema record, and no entry in it.
-        forgetSchemaVersion(instance.lifecycle, "tasks");
-        await state.storage.put("cf_agents:tasks_schema_version", 3);
-
-        await instance.tasks.onStart();
-
-        expect(
-          state.storage.sql
-            .exec(
-              "SELECT name FROM sqlite_master WHERE name = 'cf_agents_task_checkpoint'"
-            )
-            .toArray()
-        ).toEqual([]);
-        const [row] = state.storage.sql
-          .exec<{ checkpoint: string }>(
-            "SELECT checkpoint FROM cf_agents_task_runs_2 WHERE run_id = 'old'"
-          )
-          .toArray();
-        expect(JSON.parse(row.checkpoint)).toEqual({
-          note: { attempt: 1 },
-          'odd."key': [1, 2]
-        });
-        expect(tasksSchemaVersion(state.storage)).toBe(5);
-        expect(
-          await state.storage.get("cf_agents:tasks_schema_version")
-        ).toBeUndefined();
       }
     );
   });
@@ -513,7 +349,7 @@ describe("Tasks schema 4, started again", () => {
             PRIMARY KEY (run_id, key)
           ) WITHOUT ROWID`);
         state.storage.sql.exec(
-          `INSERT INTO cf_agents_task_runs_2
+          `INSERT INTO cf_agents_task_runs
              (run_id, definition, status, retain, attempt, cancel_requested,
               created_at, updated_at)
            VALUES ('again', 'remembering', 'pending', 1, 0, 0, 1, 1)`
@@ -529,7 +365,7 @@ describe("Tasks schema 4, started again", () => {
 
         const [row] = state.storage.sql
           .exec<{ checkpoint: string }>(
-            "SELECT checkpoint FROM cf_agents_task_runs_2 WHERE run_id = 'again'"
+            "SELECT checkpoint FROM cf_agents_task_runs WHERE run_id = 'again'"
           )
           .toArray();
         expect(JSON.parse(row.checkpoint)).toEqual({ note: 1 });
@@ -611,7 +447,7 @@ describe("Tasks step writes are fenced in their own statement", () => {
         for (let i = 0; i < 50; i++) {
           const [row] = state.storage.sql
             .exec(
-              "SELECT state FROM cf_agents_task_steps_2 WHERE run_id = 'fenced'"
+              "SELECT state FROM cf_agents_task_steps WHERE run_id = 'fenced'"
             )
             .toArray();
           if (row) break;
@@ -619,19 +455,19 @@ describe("Tasks step writes are fenced in their own statement", () => {
         }
         // A newer attempt took the run while this one was inside its step.
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs_2 SET generation = 'newer' WHERE run_id = 'fenced'"
+          "UPDATE cf_agents_task_runs SET generation = 'newer' WHERE run_id = 'fenced'"
         );
         open();
         await running;
         const [step] = state.storage.sql
           .exec<{ state: string }>(
-            "SELECT state FROM cf_agents_task_steps_2 WHERE run_id = 'fenced'"
+            "SELECT state FROM cf_agents_task_steps WHERE run_id = 'fenced'"
           )
           .toArray();
         expect(step.state).toBe("running");
         const [run] = state.storage.sql
           .exec<{ status: string; generation: string }>(
-            "SELECT status, generation FROM cf_agents_task_runs_2 WHERE run_id = 'fenced'"
+            "SELECT status, generation FROM cf_agents_task_runs WHERE run_id = 'fenced'"
           )
           .toArray();
         expect(run).toEqual({ status: "running", generation: "newer" });
@@ -705,14 +541,14 @@ describe("Tasks step cost", () => {
         }
         const stepWrites = queries.filter(
           (q) =>
-            /cf_agents_task_steps_2/.test(q) && /^\s*(INSERT|UPDATE)/i.test(q)
+            /cf_agents_task_steps/.test(q) && /^\s*(INSERT|UPDATE)/i.test(q)
         );
         expect(stepWrites.length).toBeGreaterThan(0);
         // Each journal write carries its own fence, so no run-row read is
         // issued for it: the reads left are the claim's, the reports' and
         // the settle's (12 when every step write read the row first).
         const runReads = queries.filter((q) =>
-          /SELECT \* FROM cf_agents_task_runs_2 WHERE run_id/.test(q)
+          /SELECT \* FROM cf_agents_task_runs WHERE run_id/.test(q)
         ).length;
         expect(runReads).toBeLessThanOrEqual(8);
       }

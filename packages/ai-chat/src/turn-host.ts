@@ -224,15 +224,13 @@ export class TurnHost {
         // What an earlier call threw is not this call's.
         this.#thrownByApp = undefined;
         // Apps read the transcript the call is for from `this.agent.messages`.
-        const before = this.agent.messages;
         this.agent.messages = [...call.transcript] as UIMessage[];
         // The other tabs learn what the turn stored or removed before it
         // asks the model (its question, a repaired reply): the whole list,
         // so each drops what is gone. The tab that sent it has it already.
-        if (
-          before.length !== this.agent.messages.length ||
-          before.some((message, i) => message !== this.agent.messages[i])
-        ) {
+        // Sent for every call: the transcript may be the messages held in
+        // memory, which the turn's own writes have already changed.
+        {
           const origin = (
             this.agent.tasks.peek(call.requestId)?.metadata as
               | { chat?: { origin?: string } }

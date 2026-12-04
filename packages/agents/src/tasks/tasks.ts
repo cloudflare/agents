@@ -1,6 +1,6 @@
 /**
  * Durable replayable execution for Lifecycle Objects. `Tasks` owns the
- * `cf_agents_task_runs_2` and `cf_agents_task_steps_2` tables, the definitions registry, run
+ * `cf_agents_task_runs` and `cf_agents_task_steps` tables, the definitions registry, run
  * acceptance, generation-fenced claiming, and due-run processing.
  *
  * Tasks consumes only the standard capability services: storage, the job
@@ -332,15 +332,6 @@ export class Tasks<
   readonly #tables: TaskTables;
   /** This instance's schema version key. */
   readonly #schemaVersionKey: string;
-  /** Whether this instance carries agents 0.34's runs in (the default one). */
-  readonly #carriesReleased: boolean;
-  /** The table earlier versions kept this instance's runs in. */
-  readonly #earlierRuns: string;
-  /** And their steps. */
-  readonly #earlierSteps: string;
-  /** When the earlier tables were last carried from. */
-  readonly #carriedAtKey: string;
-
   /**
    * Create a Tasks capability.
    *
@@ -352,14 +343,6 @@ export class Tasks<
    */
   constructor(options: TasksOptions<Handlers> = {}) {
     super("tasks", options.name);
-    // Runs are kept in a table of their own name: agents 0.34 reads and
-    // writes the earlier one in its own shape, and must find it as it left
-    // it after a rollback. Only the default instance has a table 0.34
-    // knows.
-    this.#carriesReleased = options.name === undefined;
-    this.#earlierRuns = this.store.table("task_runs");
-    this.#earlierSteps = this.store.table("task_steps");
-    this.#carriedAtKey = this.store.key("tasks_carried_at");
     this.#tables = taskTables(options.name);
     this.#schemaVersionKey = this.store.key("tasks_schema_version");
     this.#definitions = options.definitions ?? {};
@@ -600,49 +583,32 @@ export class Tasks<
     // Each step looks at what is there, so a step a reset repeats, or one
     // a newer table makes moot, does nothing.
     const sql = this.lifecycle.storage.sql;
-    // Once a start: the tables are made, then the earlier table's runs
-    // are carried in.
-    let carried = false;
-    const carry = () => {
-      if (carried) return;
-      carried = true;
+    // Once a start: a runs table agents 0.34 left is made this version's
+    // (an Agent has done so already, in its one migration; a host without
+    // one does it here), then the tables are made.
+    let made = false;
+    const make = () => {
+      if (made) return;
+      made = true;
+      this.#store.rebuildReleasedRuns();
       this.#store.ensureTables();
-      this.#store.carryEarlierRuns({
-        runs: this.#earlierRuns,
-        steps: this.#earlierSteps,
-        released: this.#carriesReleased,
-        carriedAtKey: this.#carriedAtKey
-      });
     };
     this.lifecycle.schema.migrateSync({
       version: CURRENT_FIBER_SCHEMA_VERSION,
       legacyKey: this.#schemaVersionKey,
       steps: {
-        // Every earlier schema kept its runs in the table this one
-        // carries them from, whatever its columns were.
-        3: carry,
+        3: make,
         // 3 → 4: the checkpoint moves into the run row (the runs' own
         // table has the column from the start).
         4: () => {
-          carry();
+          make();
           if (hasTable(sql, this.store.table("task_checkpoint"))) {
             this.#store.moveCheckpointTable();
           }
         },
-        // 4 → 5: the runs are in a table of their own name.
-        5: carry
+        5: make
       }
     });
-    // agents 0.34 writes its version key back when it starts (this version
-    // keeps one record instead), so the key being there says it has run
-    // since: what it wrote is carried in.
-    if (
-      this.#carriesReleased &&
-      this.lifecycle.storage.kv.get(this.#schemaVersionKey) !== undefined
-    ) {
-      this.lifecycle.storage.transactionSync(carry);
-      this.lifecycle.storage.kv.delete(this.#schemaVersionKey);
-    }
     this.#reconcile();
     await this.#syncAllWakes();
     await this.#handOverSoon();
@@ -1106,7 +1072,6 @@ export class Tasks<
       created_at: number;
     }>) {
       this.#store.deleteRun(row.run_id);
-      this.#forgetEarlier(row);
       this.#emit("task:deleted", {
         runId: row.run_id,
         definition: row.definition
@@ -2485,23 +2450,6 @@ export class Tasks<
   }
 
   /**
-   * A run deleted here is deleted from the table agents 0.34 kept it in
-   * too, where the upgrade left its settled rows: a deleted run's input,
-   * result and steps are gone from storage (only a run it settled: this
-   * version holds every open one). Goes when the upgrade stops leaving
-   * that table.
-   */
-  #forgetEarlier(row: { run_id: string; created_at: number }): void {
-    if (this.#carriesReleased) {
-      this.#store.deleteEarlierCopy(
-        { runs: this.#earlierRuns, steps: this.#earlierSteps },
-        row.run_id,
-        row.created_at
-      );
-    }
-  }
-
-  /**
    * @internal Delete one terminal run and what it kept.
    *
    * @returns False when the run is unknown or still open.
@@ -2510,7 +2458,6 @@ export class Tasks<
     const row = this.#store.getRun(runId);
     if (!row || !TERMINAL_STATUSES.has(row.status)) return false;
     this.#store.deleteRun(runId);
-    this.#forgetEarlier(row);
     this.#emit("task:deleted", { runId, definition: row.definition });
     // A report in flight resolves its waiters when it returns.
     if (!this.#reporting.has(runId)) {
