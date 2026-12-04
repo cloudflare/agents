@@ -877,7 +877,15 @@ function withoutApprovedUnrun(message: UIMessage): UIMessage {
  * request is aborted when the turn is, beside whatever stops it already
  * (the SDK's own timeouts arrive on the signal it hands the model).
  */
-function stoppedBy<Model>(given: Model, signal: AbortSignal): Model {
+function stoppedBy<Model>(
+  given: Model,
+  signal: AbortSignal,
+  /**
+   * Told when the provider's stream is asked for, and when it delivers its
+   * `finish` part: a stream that closes without one was cut off.
+   */
+  seen?: { asked: boolean; finished: boolean }
+): Model {
   // A model named by its id is resolved here as the SDK resolves it (the
   // app's default provider, else the gateway), so its call is stopped too.
   const model =
@@ -913,7 +921,10 @@ function stoppedBy<Model>(given: Model, signal: AbortSignal): Model {
                 ? {
                     ...result,
                     stream: cancelledAt(
-                      (result as { stream: ReadableStream<unknown> }).stream,
+                      finishNoted(
+                        (result as { stream: ReadableStream<unknown> }).stream,
+                        seen
+                      ),
                       signal
                     )
                   }
@@ -923,6 +934,25 @@ function stoppedBy<Model>(given: Model, signal: AbortSignal): Model {
       };
     }
   });
+}
+
+/** `stream`, noting in `seen` that it was asked for and its `finish` part. */
+function finishNoted(
+  stream: ReadableStream<unknown>,
+  seen: { asked: boolean; finished: boolean } | undefined
+): ReadableStream<unknown> {
+  if (!seen) return stream;
+  seen.asked = true;
+  return stream.pipeThrough(
+    new TransformStream<unknown, unknown>({
+      transform(part, controller) {
+        if ((part as { type?: unknown } | null)?.type === "finish") {
+          seen.finished = true;
+        }
+        controller.enqueue(part);
+      }
+    })
+  );
 }
 
 /** An operation's run id: unique per session and operation id. */
@@ -4887,9 +4917,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           }
           if (signal.aborted) return;
           const stalled = stall.signal.aborted;
-          const thrown = stalled
+          const erred = stalled
             ? stall.signal.reason
             : (model.error() ?? inBand);
+          // A stream that just ends, with no error and no stop, is not a
+          // finished step unless the provider said so: transport EOF is not
+          // the model's finish. It is an interruption, as a stall is.
+          const cutOff = !stalled && erred === undefined && model.cutOff();
+          const thrown = cutOff
+            ? new Error("The model's stream ended before its finish signal.")
+            : erred;
           // A reply without the tool call its tool choice asked for is the
           // model's reply all the same, as it was before the AI SDK began
           // to refuse it (newer 7.x releases throw at the step's end): it
@@ -4898,7 +4935,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             !stalled && keptWithoutRequiredCall(thrown, chunks)
               ? undefined
               : thrown;
-          if (failure === undefined || stalled) {
+          if (failure === undefined || stalled || cutOff) {
             this.#failedWith.delete(turn.run.id);
             if (turn.run.checkpoint.get(FAILED_WITH_KEY) != null) {
               turn.run.checkpoint.set(FAILED_WITH_KEY, null);
@@ -4920,6 +4957,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 requestId: turn.operationId,
                 timeoutMs: stallTimeoutMs
               });
+              throw new ModelCallError("retry", failure);
+            }
+            // So is a stream cut off before its finish: the next attempt
+            // continues from what it streamed.
+            if (cutOff) {
+              this.#cut.add(turn.operationId);
               throw new ModelCallError("retry", failure);
             }
             try {
@@ -5419,6 +5462,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
      */
     readonly hideReasoning: boolean;
     readonly error: () => unknown;
+    /**
+     * Whether the provider's stream closed without its `finish` part: the
+     * model did not say the step was over (#2704).
+     */
+    readonly cutOff: () => boolean;
     /** The call's token usage, once its stream ended. */
     readonly usage: () => Promise<LanguageModelUsage | undefined>;
     /** The AI SDK's record of the call's one step, once its stream ended. */
@@ -5579,12 +5627,13 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         })
       } as never);
     }
+    const provider = { asked: false, finished: false };
     const result = trace.run(() =>
       streamText({
         // First, so none of the harness's own arguments below is overridden.
         ...config.callSettings,
         ...telemetry,
-        model: stoppedBy(trace.model(model), signal),
+        model: stoppedBy(trace.model(model), signal, provider),
         ...(instructions !== undefined &&
           instructions.length > 0 && { system: instructions }),
         messages: sent,
@@ -5696,6 +5745,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         }
       })(),
       error: () => modelError,
+      cutOff: () => provider.asked && !provider.finished,
       ...(config.output !== undefined && {
         output: () => Promise.resolve(result.output as unknown)
       }),

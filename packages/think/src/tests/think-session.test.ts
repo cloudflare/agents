@@ -1264,6 +1264,76 @@ describe("Think — error handling", () => {
     expect(text).not.toContain("w19");
   }, 60_000);
 
+  // #2704: transport EOF is not the model's finish.
+  it("recovers a tab's turn whose model stream closed with no finish, and settles it completed once", async () => {
+    const room = `cut-stream-${crypto.randomUUID()}`;
+    const agent = await freshAgent(room);
+    const armed = agent as unknown as {
+      armModelCutForTest(afterParts: number, calls?: number): Promise<void>;
+      modelCallsForTest(): Promise<number>;
+      stableWithinForTest(timeout: number): Promise<boolean>;
+    };
+    const events: string[] = [];
+    const unsubscribe = subscribe("chat", (event) => {
+      if (event.name === room && event.type.startsWith("chat:recovery:")) {
+        events.push(event.type);
+      }
+    });
+    const ws = await connectThinkTestAgentWS(room);
+    const ends: string[] = [];
+    ws.addEventListener("message", (event) => {
+      const frame = JSON.parse(String(event.data)) as {
+        type?: string;
+        id?: string;
+        done?: boolean;
+      };
+      if (frame.type === "cf_agent_use_chat_response" && frame.done) {
+        ends.push(frame.id ?? "");
+      }
+    });
+    try {
+      const before = await armed.modelCallsForTest();
+      // The first call streams a little and its stream then just ends.
+      await armed.armModelCutForTest(3);
+      ws.send(
+        JSON.stringify({
+          type: "cf_agent_use_chat_request",
+          id: "req-cut-stream",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                {
+                  id: "u-cut-stream",
+                  role: "user",
+                  parts: [{ type: "text", text: "hello" }]
+                }
+              ]
+            })
+          }
+        })
+      );
+      await vi.waitFor(() => expect(ends).toContain("req-cut-stream"), {
+        timeout: 15_000,
+        interval: 20
+      });
+      expect(await armed.stableWithinForTest(5_000)).toBe(true);
+      // The cut was an interruption that the bounded recovery continued.
+      expect(events).toContain("chat:recovery:detected");
+      expect(events.at(-1)).toBe("chat:recovery:completed");
+      expect(await armed.modelCallsForTest()).toBe(before + 2);
+      expect(ends.filter((id) => id === "req-cut-stream")).toHaveLength(1);
+      expect(
+        ((await agent.getMessages()) as UIMessage[]).filter(
+          (message) => message.role === "assistant"
+        )
+      ).toHaveLength(1);
+    } finally {
+      ws.close();
+      unsubscribe();
+    }
+  }, 30_000);
+
   // The common stop: right after sending, while the turn is being set up
   // (its `beforeTurn` has not returned).
   it("ends once a turn a tab stops while it is being set up: no reply of it is kept, nothing runs later, and the next question is answered", async () => {
