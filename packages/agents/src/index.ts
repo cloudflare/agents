@@ -1472,8 +1472,15 @@ export class Agent<
           }
 
           this._emit("connect", { connectionId: connection.id });
-          await this._agentTools._replayAgentToolRuns(connection);
-          return this._tryCatch(() => _onConnect(connection, ctx));
+          const connected = await this._tryCatch(() =>
+            _onConnect(connection, ctx)
+          );
+          // After the app's `onConnect`, and not awaited: the handshake
+          // does not wait for what the runs stored.
+          this.ctx.waitUntil(
+            this._agentTools._replayAgentToolRuns(connection).catch(() => {})
+          );
+          return connected;
         }
       );
     };

@@ -524,8 +524,8 @@ child. The child still stores its own conversation, so `getAgentToolChunks()`
 keeps working. A client that drills in to the child sees the stored
 conversation when it connects and the final messages when the run ends, but
 does not see text stream live while the run is in flight. Use the default
-`eventDelivery` for runs you expect users to watch. Detached runs do not
-support `eventDelivery: "terminal"` and reject it.
+`eventDelivery` for runs you expect users to watch. A detached run takes
+`eventDelivery: "terminal"` too.
 
 ## Render child timelines in React
 
@@ -555,6 +555,14 @@ for (const message of messages) {
 
 Imperative runs without a parent tool call are available as
 `agentTools.unboundRuns`.
+
+When a page connects, the parent sends it each run again: that it started, the
+chunks its child stored, and how it ended. This happens after the connection
+is open. For the runs that are over, one connect is sent at most 5,000 stored
+chunks in all, newest run first. A run whose chunks do not fit in what is left
+is shown with its status, summary and output but without its streamed text and
+milestones; [drill in](#drill-in-and-gate-access) to the child to see its whole
+conversation. A run that is still running is always sent in full.
 
 ## Drill in and gate access
 

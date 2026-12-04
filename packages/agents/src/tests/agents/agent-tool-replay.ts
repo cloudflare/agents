@@ -424,6 +424,74 @@ export class TestAgentToolReplayAgent extends Agent {
     });
   }
 
+  /** Says when the app's own `onConnect` ran, among a tab's first frames. */
+  override onConnect(connection: Connection): void {
+    connection.send(JSON.stringify({ type: "test-on-connect" }));
+  }
+
+  /**
+   * Awaited runs that stored `counts[i]` chunks each, oldest first, then
+   * (when `running` is given) a detached run that stays running with that
+   * many chunks; and what a tab that connects afterwards is sent for each
+   * run: its event kinds, counted.
+   */
+  async replayAfterRunsForTest(
+    counts: number[],
+    running?: number
+  ): Promise<Record<string, Record<string, number>>> {
+    const bodies = (count: number) => [
+      JSON.stringify({ type: "text-start", id: "t" }),
+      ...Array.from({ length: count - 1 }, (_, i) =>
+        JSON.stringify({ type: "text-delta", id: "t", delta: `w${i} ` })
+      )
+    ];
+    for (const [index, count] of counts.entries()) {
+      await this.runAgentTool<StubRunInput>(TestAgentToolStubChild, {
+        runId: `run-${index}`,
+        parentToolCallId: `call-run-${index}`,
+        input: { chunkBodies: bodies(count) }
+      });
+    }
+    if (running !== undefined) {
+      await this.startDetachedForTest("run-live", {
+        chunkBodies: bodies(running),
+        staysRunning: true
+      });
+    }
+    return this.replayKindsForTest();
+  }
+
+  /** What a connecting tab is sent for each run: its event kinds, counted. */
+  async replayKindsForTest(): Promise<Record<string, Record<string, number>>> {
+    const kinds: Record<string, Record<string, number>> = {};
+    for (const frame of await this._captureReplayForTest()) {
+      const run = (kinds[frame.event.runId] ??= {});
+      run[frame.event.kind] = (run[frame.event.kind] ?? 0) + 1;
+    }
+    return kinds;
+  }
+
+  /** A detached run that asks for its end only, run to its end. */
+  async detachedTerminalOnlyForTest(
+    runId: string,
+    chunkBodies: string[]
+  ): Promise<{ status: string; error?: string }> {
+    try {
+      const result = await this.runAgentTool(TestAgentToolStubChild, {
+        runId,
+        input: { chunkBodies } satisfies StubRunInput,
+        detached: { onFinish: "onDetachedDone" },
+        eventDelivery: "terminal"
+      });
+      return { status: result.status };
+    } catch (error) {
+      return {
+        status: "threw",
+        error: error instanceof Error ? error.message : String(error)
+      };
+    }
+  }
+
   /** Start a detached run on a stub child, `onDetachedDone` wired. */
   async startDetachedForTest(
     runId: string,

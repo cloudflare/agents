@@ -270,6 +270,34 @@ async function waitForAgentToolRun(
  * A socket delivers in order: once the answer to a resume request arrives,
  * every frame the agent sent the socket before it has arrived too.
  */
+/**
+ * Resolves once a tab has been sent a run's end. A tab's replay of the
+ * runs comes after the handshake, so a test waits for it by its last
+ * frame.
+ */
+function replayEnded(ws: WebSocket): Promise<void> {
+  return new Promise((resolve) => {
+    ws.addEventListener("message", (e: MessageEvent) => {
+      try {
+        const frame = JSON.parse(e.data as string) as {
+          type?: string;
+          event?: { kind?: string };
+        };
+        if (
+          frame.type === "agent-tool-event" &&
+          ["finished", "error", "aborted", "interrupted"].includes(
+            frame.event?.kind ?? ""
+          )
+        ) {
+          resolve();
+        }
+      } catch {
+        // Not JSON: not an agent-tool event.
+      }
+    });
+  });
+}
+
 async function socketBarrier(ws: WebSocket): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -1301,7 +1329,9 @@ describe("Think agent tools", () => {
               // Not JSON: not an agent-tool event.
             }
           });
+          const ended = replayEnded(ws);
           ws.accept();
+          await ended;
           await socketBarrier(ws);
           ws.close();
           // The run is replayed from its start to its end, under either.
@@ -1357,6 +1387,7 @@ describe("Think agent tools", () => {
         { headers: { Upgrade: "websocket" } }
       );
       const ws = res.webSocket as WebSocket;
+      const ended = replayEnded(ws);
       ws.accept();
       const replayed: Array<{
         kind: string;
@@ -1387,6 +1418,7 @@ describe("Think agent tools", () => {
           // Not JSON: not an agent-tool event.
         }
       });
+      await ended;
       await socketBarrier(ws);
       ws.close();
       return { live, replayed };
@@ -1443,11 +1475,12 @@ describe("Think agent tools", () => {
   });
 
   describe('eventDelivery: "terminal" (#2298)', () => {
-    it("rejects terminal delivery for a detached run", async () => {
+    it("takes terminal delivery for a detached run", async () => {
       const parent = await freshParent();
+      // No error: the run is started.
       await expect(
         parent.runThinkChildDetachedTerminalForTest()
-      ).resolves.toMatch(/not supported for detached runs/);
+      ).resolves.toBeNull();
     });
 
     it("stops the child broadcasting its own chunks", async () => {

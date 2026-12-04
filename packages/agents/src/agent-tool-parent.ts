@@ -77,6 +77,13 @@ type AgentToolRunStorageRow = {
 };
 
 const DEFAULT_AGENT_TOOL_RECOVERY_TIMEOUT_MS = 2_000;
+
+/**
+ * The most stored chunks one connect is sent for the runs that are over,
+ * all of them together. A tab took 10,000 such frames at once on a
+ * deployment and lost its socket at 22,000.
+ */
+export const AGENT_TOOL_CONNECT_REPLAY_CHUNKS = 5_000;
 // An awaited agent-tool run is one run of this Task definition, keyed by the
 // run id. Its attempt follows the child; a reset re-runs it, which re-attaches.
 const AGENT_TOOL_TASK = "__cf_agent_tool";
@@ -336,12 +343,6 @@ export class AgentToolParent {
         `runAgentTool: eventDelivery must be "full" or "terminal", got ${JSON.stringify(eventDelivery)}.`
       );
     }
-    if (detached && eventDelivery === "terminal") {
-      throw new Error(
-        'runAgentTool: eventDelivery "terminal" is not supported for detached runs.'
-      );
-    }
-
     const peeked = this.host.tasks.peek(runId);
     // A run a clear left behind (a reset cut the clear off) is gone: the id
     // starts a new run, as after a clear that finished.
@@ -2682,7 +2683,6 @@ export class AgentToolParent {
   }
 
   private _isTerminalOnlyAgentToolRun(runId: string): boolean {
-    // Detached runs are always delivered in full.
     return (
       this._agentToolTaskMeta(this.host.tasks.peek(runId))?.eventDelivery ===
       "terminal"
@@ -2749,6 +2749,30 @@ export class AgentToolParent {
       this._readAgentToolChunks(adapter, row.run_id),
       deadline?.()
     );
+    return this._broadcastAgentToolReadChunks(
+      adapter,
+      row,
+      sequence,
+      chunks,
+      replay,
+      connection,
+      deadline?.()
+    );
+  }
+
+  /** Send `chunks`, read from a run's child, and then its milestones. */
+  private async _broadcastAgentToolReadChunks(
+    adapter: AgentToolChildAdapter,
+    row: Pick<
+      AgentToolRunStorageRow,
+      "run_id" | "parent_tool_call_id" | "place_base"
+    >,
+    sequence: number,
+    chunks: AgentToolStoredChunk[] | undefined,
+    replay?: true,
+    connection?: Connection,
+    timeoutMs?: number
+  ): Promise<number> {
     // A recovered turn's own stream took the numbers after the first
     // stream's when it was forwarded: a replay gives its chunks the same.
     const kept = row.place_base;
@@ -2797,7 +2821,7 @@ export class AgentToolParent {
       next,
       replay,
       connection,
-      deadline?.(),
+      timeoutMs,
       replayed
     );
   }
@@ -3655,8 +3679,45 @@ export class AgentToolParent {
     return { sequence: nextSequence, reason };
   }
 
+  /**
+   * Tell a tab that has just connected of every run: `started`, the chunks
+   * its child stored, and how it ended.
+   *
+   * The stored chunks of runs that are over share one budget for the
+   * connect, {@link AGENT_TOOL_CONNECT_REPLAY_CHUNKS}, newest run first: a
+   * tab is sent what it can take, however many chunks the runs before it
+   * streamed. A run whose chunks fit in what is left is sent whole. One
+   * that does not is sent as `started` and its end only, never as a part
+   * of its text: a reader cannot tell a cut text from a short one. A run
+   * still running is sent in full, so a tab can join its stream.
+   */
   async _replayAgentToolRuns(connection: Connection): Promise<void> {
-    for (const row of this._listAgentToolRuns()) {
+    const rows = this._listAgentToolRuns();
+    const stored = new Map<
+      string,
+      { adapter: AgentToolChildAdapter; chunks: AgentToolStoredChunk[] }
+    >();
+    let left = AGENT_TOOL_CONNECT_REPLAY_CHUNKS;
+    for (let index = rows.length - 1; index >= 0 && left > 0; index--) {
+      const row = rows[index];
+      if (!this._isAgentToolTerminal(row.status)) continue;
+      try {
+        // Bounded end to end (child resolution included) so one unresponsive
+        // child can't hold every later run's replay.
+        const read = await this._readAgentToolChunksWithin(
+          row,
+          left,
+          DEFAULT_AGENT_TOOL_RECOVERY_TIMEOUT_MS
+        );
+        if (!read) continue;
+        stored.set(row.run_id, read);
+        left -= read.chunks.length;
+      } catch {
+        // Keep replay best-effort per run.
+      }
+    }
+
+    for (const row of rows) {
       const parentToolCallId = row.parent_tool_call_id ?? undefined;
       let sequence = 0;
       this._broadcastAgentToolEvent(
@@ -3677,15 +3738,26 @@ export class AgentToolParent {
       );
 
       try {
-        // Bounded end to end (child resolution included) so one unresponsive
-        // child can't stall onConnect or every later run's replay.
-        sequence = await this._broadcastAgentToolStoredChunks(
-          row,
-          sequence,
-          true,
-          connection,
-          DEFAULT_AGENT_TOOL_RECOVERY_TIMEOUT_MS
-        );
+        const read = stored.get(row.run_id);
+        if (read) {
+          sequence = await this._broadcastAgentToolReadChunks(
+            read.adapter,
+            row,
+            sequence,
+            read.chunks,
+            true,
+            connection,
+            DEFAULT_AGENT_TOOL_RECOVERY_TIMEOUT_MS
+          );
+        } else if (!this._isAgentToolTerminal(row.status)) {
+          sequence = await this._broadcastAgentToolStoredChunks(
+            row,
+            sequence,
+            true,
+            connection,
+            DEFAULT_AGENT_TOOL_RECOVERY_TIMEOUT_MS
+          );
+        }
       } catch {
         // Keep replay best-effort per run.
       }
@@ -3708,6 +3780,54 @@ export class AgentToolParent {
         );
       }
     }
+  }
+
+  /**
+   * The chunks a child stored for a run, when there are at most `most` of
+   * them: `undefined` when there are more, when the run is gone, or when
+   * the child does not answer within `timeoutMs`.
+   */
+  private async _readAgentToolChunksWithin(
+    row: Pick<AgentToolRunStorageRow, "run_id" | "agent_type">,
+    most: number,
+    timeoutMs: number
+  ): Promise<
+    | { adapter: AgentToolChildAdapter; chunks: AgentToolStoredChunk[] }
+    | undefined
+  > {
+    // A replay works from a snapshot of the runs: one cleared meanwhile has
+    // no task, and resolving it would create its child again.
+    if (!this.host.tasks.peek(row.run_id)) return undefined;
+    const deadline = this._agentToolRecoveryDeadline(timeoutMs);
+    const child = await this._settleWithinRecoveryTimeout(
+      this.host.children.resolve(row.agent_type, row.run_id),
+      deadline?.()
+    );
+    if (child === undefined) return undefined;
+    const adapter = this._asAgentToolChildAdapter(child);
+    const read = async (): Promise<AgentToolStoredChunk[] | undefined> => {
+      const chunks: AgentToolStoredChunk[] = [];
+      let after: number | undefined;
+      for (;;) {
+        const page = await adapter.getAgentToolChunks(
+          row.run_id,
+          after === undefined ? undefined : { afterSequence: after }
+        );
+        const from = after ?? -1;
+        const fresh = page.filter((chunk) => chunk.sequence > from);
+        if (fresh.length === 0) return chunks;
+        // Stop at the first page that takes it past the budget: the rest
+        // of a long run is not read.
+        if (chunks.length + fresh.length > most) return undefined;
+        chunks.push(...fresh);
+        after = fresh[fresh.length - 1].sequence;
+      }
+    };
+    const chunks = await this._settleWithinRecoveryTimeout(
+      read(),
+      deadline?.()
+    );
+    return chunks === undefined ? undefined : { adapter, chunks };
   }
 
   /**
