@@ -47,11 +47,13 @@ describe("AIChatAgent upgraded over a release's storage", () => {
       async () => (await agent(upgraded)).storageShapeForTest(),
       { busy: async () => (await agent(upgraded)).workIsWaitingForTest() }
     );
-    const bornHere = await (
-      await agent(`shape-born-here-${crypto.randomUUID()}`)
-    ).storageShapeForTest();
+    // Born here, after what the upgraded object did: it settled one turn.
+    const born = `shape-born-here-${crypto.randomUUID()}`;
+    await (await agent(born)).settleOneTurnForTest();
+    const bornHere = await (await agent(born)).storageShapeForTest();
 
-    // The work list. A migration unit deletes the lines it makes true.
+    // Nothing differs: the migration leaves what an object born here has,
+    // but for the release's three fiber tables.
     // The M2 exception is that they STAY: removing them at this start is
     // what reset a sub-agent's tree. A change that drops them fails here.
     expect(Object.keys(migrated.tables)).toEqual(
@@ -62,6 +64,6 @@ describe("AIChatAgent upgraded over a release's storage", () => {
         // The M2 exception: they stay, and must be empty.
         mayStayEmpty: RELEASE_FIBER_TABLES
       })
-    ).toEqual(["KV key cf:chat-recent-terminals: only in the upgraded object"]);
+    ).toEqual([]);
   }, 40_000);
 });

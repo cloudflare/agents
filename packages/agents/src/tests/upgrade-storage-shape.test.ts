@@ -44,30 +44,35 @@ describe("Agent upgraded over a release's storage", () => {
       async () => (await agent(upgraded)).storageShapeForTest(),
       { busy: async () => (await agent(upgraded)).workIsWaitingForTest() }
     );
-    const bornHere = await (
-      await agent(`shape-born-here-${crypto.randomUUID()}`)
-    ).storageShapeForTest();
+    // Born here, after what the dump's object did: it made a sub-agent.
+    const born = `shape-born-here-${crypto.randomUUID()}`;
+    await (await agent(born)).makeSubAgentForTest();
+    const bornHere = await (await agent(born)).storageShapeForTest();
 
-    // The work list. A migration unit deletes the lines it makes true.
-    // Two lines are this dump's, not the migration's: the parent's alarm
-    // (its housekeeping job; an object born here with no work has none)
-    // and the facet-drive key for the dump's child, which this test's
-    // worker does not have.
+    // Nothing differs: the migration leaves what an object born here has,
+    // but for the release's three fiber tables.
     // The M2 exception is that they STAY: removing them at this start is
     // what reset a sub-agent's tree. A change that drops them fails here.
     expect(Object.keys(migrated.tables)).toEqual(
       expect.arrayContaining([...RELEASE_FIBER_TABLES])
     );
-    expect(
-      shapeDifferences(migrated, bornHere, {
-        // The M2 exception: they stay, and must be empty.
-        mayStayEmpty: RELEASE_FIBER_TABLES
-      })
-    ).toEqual([
-      "table cf_agents_sub_agents: only in the upgraded object",
+    const differences = shapeDifferences(migrated, bornHere, {
+      // The M2 exception: they stay, and must be empty.
+      mayStayEmpty: RELEASE_FIBER_TABLES
+    });
+    // Two lines are this test's own, not the migration's: the dump's hub
+    // holds work for its child, a class this test's worker does not have,
+    // so the hub keeps counting drives nobody answers and keeps an alarm
+    // for them. They are pinned, so nothing else hides behind them.
+    const ownToThisTest = (line: string) =>
+      line.startsWith("KV key cf_agents:facet_drives:") ||
+      line === "alarm: set in the upgraded object, none born here";
+    expect(differences.filter(ownToThisTest)).toEqual([
       "KV key cf_agents:facet_drives:ProbeHub:h-gf-fthink/ProbeThink:gf-fthink: only in the upgraded object",
       "alarm: set in the upgraded object, none born here"
     ]);
+    // What the migration leaves beside what an object born here has.
+    expect(differences.filter((line) => !ownToThisTest(line))).toEqual([]);
   }, 40_000);
 
   // Large: the release's jobs table is the one this version uses. What

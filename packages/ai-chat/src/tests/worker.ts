@@ -3007,6 +3007,20 @@ export class ResponseAgent extends AIChatAgent<Env> {
     return alarmIsDue(this.ctx);
   }
 
+  /**
+   * One turn, run to its end: what the upgraded object in the shape test
+   * did when it finished the reply the release left.
+   */
+  async settleOneTurnForTest(): Promise<void> {
+    await this.saveMessages([
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        parts: [{ type: "text", text: "a question" }]
+      }
+    ]);
+  }
+
   /** What this object's storage is made of. */
   async storageShapeForTest(): Promise<StorageShape> {
     return storageShape(this.ctx);
