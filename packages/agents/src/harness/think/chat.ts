@@ -335,7 +335,14 @@ export class ThinkChat extends LifecycleCapability {
     // does not hold is left out.
     const frame =
       event.type === "chat-request" ? await this.#serverOwned(raw) : raw;
-    if (!(await chatDispatch(deps, this.#lane(), connection, frame))) {
+    if (
+      !(await chatDispatch(deps, this.#lane(), connection, frame, {
+        // A request that waits behind a turn shows on every tab at once:
+        // when it is accepted, not when the dispatch returns (in a
+        // sub-agent that is when its turn has ended).
+        accepted: () => this.showWaiting()
+      }))
+    ) {
       return true;
     }
     // A clear drops the client tools the tabs declared and the records of
@@ -344,8 +351,6 @@ export class ThinkChat extends LifecycleCapability {
       await this.#harness.forgetClientTools(this.#session);
       this.#harness.forgetSettled(this.#session);
     }
-    // A request that waits behind a turn shows on every tab at once.
-    if (event.type === "chat-request") await this.showWaiting();
     return true;
   }
 

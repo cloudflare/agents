@@ -8539,7 +8539,11 @@ export class Think<
           this.harness.chatDeps(session, this.#chatHostDeps()),
           { ...this.harness.chatLane(session), arrival: this.#arrival() },
           connection,
-          message
+          message,
+          // A request that waits behind a turn shows on every tab at once:
+          // when it is accepted, not when the dispatch returns (in a
+          // sub-agent that is when its turn has ended).
+          { accepted: () => this.#chat.showWaiting() }
         )
       ) {
         // A clear drops the client tools the tabs declared, with the chat:
@@ -8558,8 +8562,6 @@ export class Think<
           this.#webRequests.delete(request);
           this.#repliesSent.delete(request);
         }
-        // A request that waits behind a turn shows on every tab at once.
-        if (request !== undefined) await this.#chat.showWaiting();
         return;
       }
       for (const handlers of this.#handlers) {

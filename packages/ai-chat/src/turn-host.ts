@@ -237,6 +237,12 @@ export class TurnHost {
    */
   #thrownByApp: { error: unknown } | undefined;
 
+  /** The `invoke_agent` span open for each request's current call. */
+  readonly #operations = new Map<
+    string,
+    { trace: AISDKOperationTrace; stopped: () => void }
+  >();
+
   host(): ChatHost {
     const agent = this.agent;
     return {
@@ -355,6 +361,12 @@ export class TurnHost {
           // later does nothing.
           if (call.signal.aborted) stopped();
           else call.signal.addEventListener("abort", stopped, { once: true });
+          // The span ends when the chat module says the call is over
+          // (`callEnded`): its reply read to the end, or why it was not.
+          // A call asked again for the same request (after room was made
+          // for it) ends the one before.
+          this.#operations.get(call.requestId)?.trace.finish();
+          this.#operations.set(call.requestId, { trace, stopped });
         }
         let response: Awaited<ReturnType<typeof ask>>;
         try {
@@ -395,38 +407,22 @@ export class TurnHost {
         // It answered with a reply: however that reply ends, the hook
         // hears of it.
         if (response) this.#answered.add(call.requestId);
-        if (!trace.traced) return response;
-        if (!response?.body) {
-          trace.finish();
-          return response;
-        }
-        // The span ends when the reply's stream does.
-        const reader = response.body.getReader();
-        return new Response(
-          new ReadableStream<Uint8Array>({
-            async pull(controller) {
-              try {
-                const { done, value } = await reader.read();
-                if (done) {
-                  trace.finish();
-                  controller.close();
-                } else {
-                  controller.enqueue(value);
-                }
-              } catch (error) {
-                trace.fail(error);
-                controller.error(error);
-              }
-            },
-            cancel(reason) {
-              stopped();
-              return reader.cancel(reason);
-            }
-          }),
-          response
-        );
+        return response;
       },
       hooks: {
+        callEnded: ({ requestId, status, error }) => {
+          const open = this.#operations.get(requestId);
+          if (!open) return;
+          this.#operations.delete(requestId);
+          // Each of these does nothing when the span has ended already
+          // (at the stop, or when `onChatMessage` threw).
+          if (status === "aborted") open.stopped();
+          else if (status === "error" || status === "retry") {
+            open.trace.fail(
+              error instanceof Error ? error : new Error(String(error))
+            );
+          } else open.trace.finish();
+        },
         onResponse: async (result) => {
           this.shownQueued.delete(result.requestId);
           this.agent.agentToolTurnEnded(result);

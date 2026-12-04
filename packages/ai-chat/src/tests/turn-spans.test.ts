@@ -187,6 +187,24 @@ describe("AIChatAgent turn spans", () => {
     }
   );
 
+  it("a reply that carries the provider's error ends its invoke_agent as failed, not cancelled", async () => {
+    const { ws, agent, send, ended } = await room();
+    send("refused", {
+      format: "sse",
+      streamError: "the provider refused",
+      errorAfterChunks: 2
+    });
+    await ended("refused");
+    await agent.waitForIdleForTest();
+    ws.close(1000);
+    const operations = await agent.operationSpansForTest();
+    expect(operations).toHaveLength(1);
+    expect(operations[0]).toMatchObject({ ended: true, failed: true });
+    expect(operations[0].attributes["cloudflare.agents.canceled"]).toBe(
+      undefined
+    );
+  });
+
   it("a reply whose stream fails ends its invoke_agent as failed", async () => {
     const { ws, agent, send, ended } = await room();
     send("failed", { throwError: true, chunkCount: 4 });

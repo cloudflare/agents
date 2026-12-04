@@ -232,6 +232,16 @@ export interface ChatHooks {
   onRecovery?(
     context: ChatRecoveryContext
   ): ChatRecoveryOptions | void | Promise<ChatRecoveryOptions | void>;
+  /**
+   * @internal One call of `respond` is over: its reply was read to the end
+   * (`completed`), stopped, failed, or will be asked again (`retry`). For
+   * a host that keeps something open for the length of a call (a span).
+   */
+  callEnded?(end: {
+    requestId: string;
+    status: ChatTurnResult["status"] | "retry";
+    error?: unknown;
+  }): void;
   /** Default: every error is terminal. */
   classifyError?(
     error: unknown,
@@ -2218,6 +2228,11 @@ export function chatTurnDefinition(
        */
       frameOutcome: ChatTurnResult["status"] = result.status
     ) => {
+      host.hooks?.callEnded?.({
+        requestId,
+        status: result.status,
+        ...(result.error !== undefined && { error: result.error })
+      });
       // A settled turn is not recovered: what it stashed for that goes.
       if (step.checkpoint.get(STASH_CHECKPOINT) != null) {
         step.checkpoint.set(STASH_CHECKPOINT, null);
@@ -2477,6 +2492,7 @@ export function chatTurnDefinition(
     // attempt continues it after a backoff, asking the app and the budget. A recovery attempt that fails this way counts against
     // `maxAttempts`, however little time passed.
     const tryAgainAfter = async (error: unknown) => {
+      host.hooks?.callEnded?.({ requestId, status: "retry", error });
       const before = step.checkpoint.get<{ failures: number; retries: number }>(
         FAILED_CHECKPOINT
       );
@@ -3908,6 +3924,8 @@ export function chatTurnDefinition(
         // finish: the turn ends stopped, as a thrown stop does.
         if (step.signal.aborted)
           throw step.signal.reason ?? new Error("stopped");
+        // The reply was read to its end: what follows stores it.
+        host.hooks?.callEnded?.({ requestId, status: "completed" });
         break;
       } catch (error) {
         if (live.get(liveKey)?.requestId === requestId) live.delete(liveKey);
