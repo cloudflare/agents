@@ -1336,7 +1336,7 @@ describe("Think — error handling", () => {
 
   // The common stop: right after sending, while the turn is being set up
   // (its `beforeTurn` has not returned).
-  it("ends once a turn a tab stops while it is being set up: no reply of it is kept, nothing runs later, and the next question is answered", async () => {
+  it("ends once a turn a tab stops while it is being set up: no model call, nothing runs later, and the next question is answered", async () => {
     const room = `stop-in-setup-${crypto.randomUUID()}`;
     const agent = await freshAgent(room);
     type Held = {
@@ -1401,10 +1401,9 @@ describe("Think — error handling", () => {
         interval: 20
       });
       expect(await held.stableWithinForTest(5_000)).toBe(true);
-      // The model is asked once after the setup returns, with the turn's
-      // signal already aborted, as before this test: nothing of it is kept.
+      // The model is not asked when the setup returns (#3977).
       const stopped = await held.modelCallsForTest();
-      expect(stopped - before).toBeLessThanOrEqual(1);
+      expect(stopped).toBe(before);
 
       // The next question is answered, and the stopped one ended once.
       const next = await agent.testChat("and now?");
