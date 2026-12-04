@@ -323,6 +323,12 @@ In an agent that is not a sub-agent, the spans of a turn that is stopped, or
 that another message arrives during, reach an exporter with their names
 only, as on the previous release.
 
+Also in an agent that is not a sub-agent, the `chat_turn` span of a turn that
+a client's request starts ends when the request is accepted, marked
+`cloudflare.agents.span.truncated`. Its `invoke_agent` span stays its child
+and runs on to the end of the turn. The `chat_turn` of a continuation is not
+cut short.
+
 When `onChatMessage` calls a wrapped `streamText` or `generateText`
 (`wrapAISDK`), that call's `chat` and `execute_tool` spans are children of
 this span, and its model, usage and finish reason are written on it. The
@@ -360,7 +366,8 @@ own work under spans that are not GenAI operations. Each carries
   its turn starts, inside `persist_incoming_messages`, and each attempt of
   the turn then runs inside `chat_turn`, with the `invoke_agent` span and
   `persist_chat_result` (the store of the reply) under it. These carry the
-  turn's `cloudflare.agents.turn.*` attributes.
+  turn's `cloudflare.agents.turn.*` attributes. The `prepare_agent` span is
+  beside `chat_turn`, not under it.
 - **A submission.** `submitMessages()` accepts inside `chat_submission`, with
   `accept_chat_submission` under it. The submission's run is a `chat_submission`
   span with `execute_chat_submission` under it.
