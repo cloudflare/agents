@@ -867,18 +867,23 @@ export class AIChatAgent<
             this._chatDeps(),
             this._chatLane(),
             connection,
-            message
+            message,
+            {
+              // A request that waits behind another: the other tabs are
+              // shown its messages at once, after the transcript, named as
+              // queued. On acceptance: the dispatch returns only when the
+              // request has ended.
+              accepted: (requestId) => {
+                if (this.tasks.peek(requestId)?.status === "pending") {
+                  this._frames.broadcastMessages(this._stored(), [
+                    connection.id
+                  ]);
+                  this._turns.shownQueued.add(requestId);
+                }
+              }
+            }
           ))
         ) {
-          // A request that waits behind another: the other tabs are shown
-          // its messages at once, after the transcript, named as queued.
-          if (
-            event.type === "chat-request" &&
-            this.tasks.peek(event.id)?.status === "pending"
-          ) {
-            this._frames.broadcastMessages(this._stored(), [connection.id]);
-            this._turns.shownQueued.add(event.id);
-          }
           return;
         }
         if (event?.type === "clear") {

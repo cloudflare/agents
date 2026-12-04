@@ -38,6 +38,7 @@ import {
   type ChatDeps,
   type ChatTurnInput
 } from "./chat-host";
+import { storedAsFacet } from "../dynamic-agents/facet-flag";
 import { frameText } from "./chat-frames";
 import { StreamNotFoundError } from "../streams/errors";
 import {
@@ -1756,7 +1757,8 @@ async function acceptChatRequest(
   event: Extract<
     NonNullable<ReturnType<typeof parseProtocolMessage>>,
     { type: "chat-request" }
-  >
+  >,
+  onAccepted?: (requestId: string) => void | Promise<void>
 ): Promise<boolean> {
   const request = parseChatRequest(event.id, event.init.body);
   if (!("messages" in request)) {
@@ -1828,16 +1830,23 @@ async function acceptChatRequest(
     tellEnd(deps.streams, connection.id, event.id);
     if (text !== undefined) sendIfOpen(connection, text);
   }
-  // The frame's handler stays open until the request it accepted has
-  // ended (its reply finished, it was stopped, failed, cleared or
-  // superseded): the turn's spans then sit inside an open handler, as on
-  // releases, and are not cut when the tab's next frame arrives. Nothing
-  // is done with how it ended, and nothing else waits on this.
   if (accepted !== undefined) {
-    await deps.tasks.wait(accepted).then(
-      () => {},
-      () => {}
-    );
+    await onAccepted?.(accepted);
+    // In a sub-agent the frame's handler stays open until the request it
+    // accepted has ended (its reply finished, it was stopped, failed,
+    // cleared or superseded): the turn's spans then sit inside an open
+    // handler, as on releases, and are not cut when the tab's next frame
+    // arrives. A sub-agent's frames come as separate calls from its
+    // parent, so a stop or a tool answer is still taken meanwhile. At a
+    // root the socket's next frame waits for this handler to return, so
+    // it returns here, as before. Nothing is done with how the request
+    // ended, and nothing else waits on this.
+    if (storedAsFacet(deps.kv)) {
+      await deps.tasks.wait(accepted).then(
+        () => {},
+        () => {}
+      );
+    }
   }
   return true;
 }
@@ -1852,7 +1861,16 @@ export async function chatDispatch(
   deps: ChatDeps,
   lane: ChatLane,
   connection: Connection,
-  message: unknown
+  message: unknown,
+  options: {
+    /**
+     * Called once a tab's chat request has been accepted (its turn is
+     * stored: running, queued or merged), before the dispatch waits for
+     * the request to end: what a host does on acceptance goes here, as the
+     * dispatch returns only when the request has ended.
+     */
+    accepted?: (requestId: string) => void | Promise<void>;
+  } = {}
 ): Promise<boolean> {
   if (typeof message !== "string") return false;
   const event = parseProtocolMessage(message);
@@ -1869,7 +1887,7 @@ export async function chatDispatch(
         "chat_interaction",
         "interaction",
         { "cloudflare.agents.turn.request_id": event.id },
-        () => acceptChatRequest(deps, lane, connection, event)
+        () => acceptChatRequest(deps, lane, connection, event, options.accepted)
       );
     case "cancel": {
       // A tab stops only the chat's turns: the id it names may be any run
