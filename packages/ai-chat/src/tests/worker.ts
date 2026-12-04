@@ -3553,6 +3553,36 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
   }
 
   /** Which of `runIds` inspect as runs here, after the carry. */
+  /**
+   * Mark this object's storage as a sub-agent's (the flag its parent
+   * stores): the carry then empties the release's tables and keeps them.
+   */
+  markStoredAsSubAgentForTest(): void {
+    this.ctx.storage.kv.put("cf_agents_is_facet", true);
+  }
+
+  /** The rows left in each of the release's agent-tool tables it still has. */
+  releasedAgentToolRowsLeftForTest(): Record<string, number> {
+    const sql = this.ctx.storage.sql;
+    const left: Record<string, number> = {};
+    for (const table of [
+      "cf_ai_chat_agent_tool_runs",
+      "cf_ai_chat_agent_tool_milestones"
+    ]) {
+      const there =
+        sql
+          .exec(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            table
+          )
+          .toArray().length > 0;
+      if (there) {
+        left[table] = sql.exec(`SELECT 1 FROM ${table}`).toArray().length;
+      }
+    }
+    return left;
+  }
+
   async carriedAgentToolRunsForTest(runIds: string[]): Promise<string[]> {
     await this["_released"].carryForwardAgentToolChildRuns();
     const carried: string[] = [];

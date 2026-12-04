@@ -22,7 +22,6 @@ import { REPLAY_PAGE_BYTES, utf8Length } from "../internal/platform-limits";
 import type { TaskJson } from "../tasks/types";
 import { cancelTurn, submitTurn, type ChatLane } from "./chat-functions";
 import { AgentToolProgressEmitter } from "./agent-tools";
-import { RECENT_TERMINALS_MAX } from "./recent-terminals";
 import {
   chatTurnStreamId,
   liveTurnsOf,
@@ -456,11 +455,11 @@ export function releasedAgentToolRunOfRequest(
 
 /**
  * Carry the agent-tool runs a released version kept in its own tables onto
- * the chat turn runs this version reads, once, then remove the tables. Of
- * the settled runs only the newest {@link RECENT_TERMINALS_MAX} are
- * carried, the number of settled turns this version keeps. A run
- * that was still running is carried as an error: nothing of this version
- * owns its turn.
+ * the chat turn runs this version reads, once, then remove the tables.
+ * Every settled run is carried: this version keeps every agent-tool run,
+ * so an agent made here that ran as many holds as many. A run that was
+ * still running is carried as an error: nothing of this version owns its
+ * turn.
  */
 export async function carryForwardAgentToolRuns(
   deps: ChatDeps,
@@ -530,24 +529,6 @@ export async function carryForwardAgentToolRuns(
       sql.exec(`DELETE FROM ${table} WHERE ${where}`, ...bindings);
     }
   };
-  // Only the newest settled runs are carried: this version keeps that many
-  // settled turns (the window of the recent ends), so older ones would be
-  // removed at the next turn's end. Runs not yet over are all carried.
-  const settled = `status NOT IN ('running', 'starting')`;
-  deleteRows(
-    tables.runs,
-    `${settled} AND run_id NOT IN (
-       SELECT run_id FROM ${tables.runs}
-       WHERE ${settled}
-       ORDER BY COALESCE(completed_at, started_at) DESC, run_id DESC
-       LIMIT ${RECENT_TERMINALS_MAX})`
-  );
-  if (exists(tables.milestones)) {
-    deleteRows(
-      tables.milestones,
-      `run_id NOT IN (SELECT run_id FROM ${tables.runs})`
-    );
-  }
   const milestones = new Map<string, AgentToolMilestone[]>();
   if (exists(tables.milestones)) {
     for (const row of sql
