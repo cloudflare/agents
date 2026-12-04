@@ -35,7 +35,6 @@ import { backoffDelay } from "./retries";
 import { withFiberStash } from "./fiber-stash";
 import type { Tasks } from "./tasks/tasks";
 import { importTaskRun, TaskStore, taskTables } from "./tasks/store";
-import { removeReleaseTable } from "./release-migration";
 import { storedAsFacet } from "./dynamic-agents/facet-flag";
 import { TaskSettlement } from "./tasks/settlement";
 import type {
@@ -988,8 +987,9 @@ export function migrateReleasedFibers(storage: {
     });
   }
 
-  if (hasRuns) removeReleaseTable(storage, LEGACY_RUNS);
-  if (hasLedger) removeReleaseTable(storage, LEGACY_LEDGER);
+  // CONTINGENCY k2: a root EMPTIES its fiber tables too.
+  if (hasRuns) sql.exec(`DELETE FROM ${LEGACY_RUNS}`);
+  if (hasLedger) sql.exec(`DELETE FROM ${LEGACY_LEDGER}`);
   kv.delete(LEGACY_SCHEMA_KEY);
 }
 
@@ -1169,7 +1169,8 @@ export async function carryReleasedFacetWakes(
   if (!legacyTables(storage.sql).has(LEGACY_FACET_INDEX)) return;
   await moveLegacyFacetWakes(storage, lifecycle);
   // The index is a root's: a facet has none.
-  storage.sql.exec(`DROP TABLE ${LEGACY_FACET_INDEX}`);
+  // k2: emptied, not dropped.
+  storage.sql.exec(`DELETE FROM ${LEGACY_FACET_INDEX}`);
 }
 
 /**
