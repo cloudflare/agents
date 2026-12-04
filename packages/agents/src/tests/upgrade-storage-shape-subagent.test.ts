@@ -32,7 +32,7 @@ describe("a sub-agent upgraded over a release's storage", () => {
   const mayStayEmpty = [
     // The M2 exception, as at a root.
     ...RELEASE_FIBER_TABLES,
-    // A sub-agent's own: emptied where a root drops.
+    // These three a root drops; a sub-agent empties them and they stay.
     "cf_agent_tool_runs",
     "cf_agents_task_runs",
     "cf_agents_task_steps"

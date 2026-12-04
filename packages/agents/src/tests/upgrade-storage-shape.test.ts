@@ -53,6 +53,11 @@ describe("Agent upgraded over a release's storage", () => {
     // (its housekeeping job; an object born here with no work has none)
     // and the facet-drive key for the dump's child, which this test's
     // worker does not have.
+    // The M2 exception is that they STAY: removing them at this start is
+    // what reset a sub-agent's tree. A change that drops them fails here.
+    expect(Object.keys(migrated.tables)).toEqual(
+      expect.arrayContaining([...RELEASE_FIBER_TABLES])
+    );
     expect(
       shapeDifferences(migrated, bornHere, {
         // The M2 exception: they stay, and must be empty.
