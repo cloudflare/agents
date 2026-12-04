@@ -186,6 +186,9 @@ async function writeRecoveredReply(
   incidentId: string,
   reply: Record<string, unknown>
 ): Promise<void> {
+  // 0.24.0 writes its schema key at each start: with it, the next start
+  // of this version reads what 0.24.0 kept.
+  storage.kv.put("cf_agents:schema_version", 14);
   await storage.put(`cf_think_messenger_recovery:${incidentId}`, {
     messengerId: "fake",
     threadId: "fake:dm-recovered",

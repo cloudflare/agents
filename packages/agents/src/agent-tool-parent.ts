@@ -1,4 +1,5 @@
 import { hasTable } from "./lifecycle/schema";
+import { removeReleaseTable } from "./release-migration";
 import type { DynamicAgentClass as SubAgentClass } from "./dynamic-agents/types";
 import { nanoid } from "nanoid";
 import type { Connection } from "./lifecycle/durable-object-lifecycle";
@@ -264,6 +265,18 @@ export interface AgentToolParentDeps {
  *
  * @internal
  */
+/** A row of the released version's `cf_agent_tool_runs`, whatever its age. */
+type ReleasedAgentToolRow = Partial<AgentToolRunStorageRow> & {
+  run_id: string;
+  agent_type: string;
+  status: AgentToolRunStatus;
+  started_at: number;
+  event_delivery?: string | null;
+};
+
+/** A run as Tasks' import takes it. */
+type ImportedAgentToolRun = Parameters<Tasks["importRun"]>[0];
+
 export class AgentToolParent {
   /**
    * Awaited runs accepted by `runAgentTool` whose task row may not be written
@@ -2110,7 +2123,6 @@ export class AgentToolParent {
         this._agentToolClearedWhileAwaited.set(row.run_id, row.agent_type);
       }
       this.host.tasks.deleteRun(row.run_id);
-      this._deleteReleasedAgentToolRow(row.run_id);
       if (open === "pending" || open === "running") {
         try {
           const child = await this.host.children.resolve(
@@ -2183,7 +2195,6 @@ export class AgentToolParent {
       return false;
     }
     this.host.tasks.deleteRun(record.runId);
-    this._deleteReleasedAgentToolRow(record.runId);
     return true;
   }
 
@@ -2251,25 +2262,12 @@ export class AgentToolParent {
     };
   }
 
-  /** Whether the released version's `cf_agent_tool_runs` is there. */
-  private _hasReleasedAgentToolRuns: boolean | undefined;
-
   /**
-   * A run this version cleared is deleted from the released version's
-   * table too: a carry that runs again (a start that failed part way
-   * repeats it) must not bring a cleared run back.
-   */
-  private _deleteReleasedAgentToolRow(runId: string): void {
-    const sql = this.host.ctx.storage.sql;
-    this._hasReleasedAgentToolRuns ??= hasTable(sql, "cf_agent_tool_runs");
-    if (!this._hasReleasedAgentToolRuns) return;
-    sql.exec("DELETE FROM cf_agent_tool_runs WHERE run_id = ?", runId);
-  }
-
-  /**
-   * Carry the runs an earlier version kept in `cf_agent_tool_runs` into
-   * their tasks, and cancel the released backbone's schedule rows. The
-   * table and its rows stay; a row carried at an earlier start is skipped.
+   * The step of the one migration that moves the runs the released
+   * version kept in `cf_agent_tool_runs` into Task runs, and drops the
+   * table. It runs inside the migration's transaction. A row that cannot
+   * become a run stays in the table, which is then kept: the start after
+   * keeps the release's key, so the next start tries that row again.
    *
    * - A settled awaited row becomes a settled run with its result; a result
    *   too large for a Task value goes in the run's input (parted), and its
@@ -2280,69 +2278,97 @@ export class AgentToolParent {
    * - Every other row becomes an interrupted run, which Tasks runs again:
    *   an awaited one re-attaches, a detached one asks its child and
    *   delivers what is owed (a give-up that went out is not sent again).
+   *
+   * @param detachedMaxBudgetMs - The budget of a detached row that kept none.
+   * @param importRun - Tasks' synchronous import: false when the run exists.
    */
-  private _carryingForwardAgentToolRuns: Promise<boolean> | undefined;
-
-  /** @returns Whether every row was carried (false: a later start tries). */
-  _carryForwardAgentToolRuns(): Promise<boolean> {
-    // One pass at a time: the pass empties the table it reads.
-    this._carryingForwardAgentToolRuns ??=
-      this._carryForwardAgentToolRunsOnce().finally(() => {
-        this._carryingForwardAgentToolRuns = undefined;
-      });
-    return this._carryingForwardAgentToolRuns;
+  static releasedRunsMigration(
+    detachedMaxBudgetMs: () => number,
+    importRun: (sql: SqlStorage, run: ImportedAgentToolRun) => boolean
+  ): (storage: {
+    readonly sql: SqlStorage;
+    readonly kv: SyncKvStorage;
+  }) => void {
+    return (storage) => {
+      const { sql } = storage;
+      if (!hasTable(sql, "cf_agent_tool_runs")) return;
+      // One row in memory at a time: a row may hold an output of megabytes.
+      const ids = sql
+        .exec<{ run_id: string }>(
+          "SELECT run_id FROM cf_agent_tool_runs ORDER BY started_at ASC"
+        )
+        .toArray();
+      const budget = detachedMaxBudgetMs();
+      let left = 0;
+      for (const { run_id } of ids) {
+        // `SELECT *`: a table from an old version may lack later columns.
+        const row = sql
+          .exec("SELECT * FROM cf_agent_tool_runs WHERE run_id = ?", run_id)
+          .toArray()[0] as ReleasedAgentToolRow | undefined;
+        if (!row) continue;
+        // The conversion reads the row alone, so it needs no parent.
+        const carry = (released: ReleasedAgentToolRow) =>
+          importRun(
+            sql,
+            AgentToolParent.prototype._agentToolRunFromLegacyRow(
+              released,
+              budget
+            )
+          );
+        try {
+          carry(row);
+        } catch {
+          try {
+            // What a run's metadata cannot hold is what the row kept for
+            // display: the run itself is carried without it.
+            carry({ ...row, display_metadata: null, input_preview: null });
+          } catch (error) {
+            // A row that cannot become a run does not stop the others. It
+            // stays in the release's table, its only copy.
+            left += 1;
+            console.error(
+              `[Agent] The agent-tool run "${row.run_id}" of the previous release was not carried over; its row is kept`,
+              error
+            );
+            continue;
+          }
+        }
+        sql.exec("DELETE FROM cf_agent_tool_runs WHERE run_id = ?", row.run_id);
+      }
+      // The table goes only when every row is a run here.
+      if (left === 0) removeReleaseTable(storage, "cf_agent_tool_runs");
+    };
   }
 
-  private async _carryForwardAgentToolRunsOnce(): Promise<boolean> {
-    const sql = this.host.ctx.storage.sql;
-    if (!hasTable(sql, "cf_agent_tool_runs")) return true;
-    // `SELECT *`: a table from an old version may lack later columns.
-    const rows = sql
-      .exec("SELECT * FROM cf_agent_tool_runs ORDER BY started_at ASC")
-      .toArray() as Array<
-      Partial<AgentToolRunStorageRow> & {
-        run_id: string;
-        agent_type: string;
-        status: AgentToolRunStatus;
-        started_at: number;
-        event_delivery?: string | null;
-      }
-    >;
-    // The table and its rows stay as the release left them. `importRun`
-    // writes a run once, so a row carried at an earlier start is skipped.
-    if (rows.length === 0) return true;
-    let carried = true;
-    for (const row of rows) {
-      try {
-        const run = this._agentToolRunFromLegacyRow(row);
-        // Carried at an earlier start: its run here is the record.
-        if (this.host.tasks.peek(row.run_id)) continue;
-        await this.host.tasks.importRun(run);
-      } catch (error) {
-        // A row that cannot be carried does not stop the others or the
-        // start.
-        carried = false;
-        await this._safeRunOnError(error);
-      }
-    }
+  /**
+   * Cancel the schedule rows of the released version's detached-run
+   * backbone: Tasks runs those runs now. Called at the start after an
+   * upgrade.
+   *
+   * @returns Whether every released row became a run (false: one is kept
+   * in the release's table, and the next start tries it again).
+   */
+  async _cancelReleasedAgentToolSchedules(): Promise<boolean> {
     for (const schedule of await this.host.schedules.listSchedules()) {
       if (schedule.callback === LEGACY_DETACHED_RECONCILE_CALLBACK) {
         await this.host.schedules.cancelSchedule(schedule.id);
       }
     }
-    return carried;
+    // A row still in the release's table could not become a run. (A
+    // facet may keep the table, emptied: see `removeReleaseTable`.)
+    const sql = this.host.ctx.storage.sql;
+    return (
+      !hasTable(sql, "cf_agent_tool_runs") ||
+      sql.exec("SELECT 1 FROM cf_agent_tool_runs LIMIT 1").toArray().length ===
+        0
+    );
   }
 
   /** The Task run a released `cf_agent_tool_runs` row becomes. */
   private _agentToolRunFromLegacyRow(
-    row: Partial<AgentToolRunStorageRow> & {
-      run_id: string;
-      agent_type: string;
-      status: AgentToolRunStatus;
-      started_at: number;
-      event_delivery?: string | null;
-    }
-  ): Parameters<Tasks["importRun"]>[0] {
+    row: ReleasedAgentToolRow,
+    detachedMaxBudgetMs: number
+  ): ImportedAgentToolRun {
     const inputPreview = this._parseAgentToolJson(row.input_preview ?? null);
     const display = this._parseAgentToolJson(row.display_metadata ?? null);
     const milestones = this._parseAgentToolJson(
@@ -2377,7 +2403,7 @@ export class AgentToolParent {
                 : {}),
               maxBudgetAt:
                 row.detached_max_budget_at ??
-                row.started_at + this.host.options().detachedMaxBudgetMs,
+                row.started_at + detachedMaxBudgetMs,
               ...(row.detached_no_progress_budget_ms != null
                 ? { noProgressBudgetMs: row.detached_no_progress_budget_ms }
                 : {}),
@@ -2432,12 +2458,24 @@ export class AgentToolParent {
       ...(input !== undefined ? { input } : {}),
       settledAt: row.completed_at ?? row.started_at
     });
+    // A settled run with its whole result. One too large for a Task value
+    // keeps the result as its input, and its record says so.
+    const settledWhole = (marks: { delivered?: true }) => {
+      if (this._fitsAgentToolRecord(result)) {
+        return settled({ ...result, ...marks } as unknown as TaskJson);
+      }
+      const { output: _output, ...rest } = result;
+      return settled(
+        { ...rest, ...marks, outputInInput: true } as unknown as TaskJson,
+        result as unknown as TaskJson
+      );
+    };
     if (detached) {
       const gaveUp = row.give_up_delivered_at != null;
       if (row.status === "interrupted") {
         // The give-up went out and the child was torn down: settled.
         if (gaveUp && row.child_still_running === 0) {
-          return settled({ ...result, delivered: true } as unknown as TaskJson);
+          return settledWhole({ delivered: true });
         }
         // Still owed, or the child may still finish: run it again.
         return rerun(
@@ -2445,21 +2483,14 @@ export class AgentToolParent {
         );
       }
       if (row.finish_delivered_at != null) {
-        return settled({ ...result, delivered: true } as unknown as TaskJson);
+        return settledWhole({ delivered: true });
       }
       // A terminal whose delivery is owed: the next attempt delivers the
       // recorded outcome (kept as the run's input), whether or not the
       // child is still there to ask.
       return rerun({ owedInInput: true }, result as unknown as TaskJson);
     }
-    if (!this._fitsAgentToolRecord(result)) {
-      // Too large for a Task value: the whole result is the run's input.
-      const { output: _output, ...rest } = result;
-      return settled(
-        { ...rest, outputInInput: true } as unknown as TaskJson,
-        result as unknown as TaskJson
-      );
-    }
+    if (!this._fitsAgentToolRecord(result)) return settledWhole({});
     return settled({
       ...result,
       // An older version may have kept no output: ask the child.
