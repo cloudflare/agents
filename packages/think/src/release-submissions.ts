@@ -17,7 +17,9 @@ const RELEASED_SUBMISSION_CALLBACK = "_cfRunSubmission";
  * - the queue items that release left to run its pending submissions go.
  *   They name a method this version does not have; this version's carrier
  *   runs those submissions itself. Removed here, before the queue starts,
- *   none of them is tried and logged as a callback that is not there.
+ *   none of them is tried and logged as a callback that is not there. An
+ *   alarm the release set for one of them may still fire: it finds no job
+ *   due and does nothing.
  * - the release's table goes once it holds no row: the carrier deletes
  *   each row as it moves it, so that is the first start for an object
  *   that had no submission, and the start after the carry for one whose

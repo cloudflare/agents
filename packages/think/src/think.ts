@@ -6378,8 +6378,8 @@ export class Think<
       this.harness.session().id,
       submissionId
     );
-    // The release's row of it goes too, so a later carry does not bring a
-    // deleted submission back.
+    // Nothing of a release to remove with it: a carried submission's row
+    // left the release's table when it was carried.
     return deleted;
   }
 
