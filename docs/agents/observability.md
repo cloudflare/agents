@@ -339,6 +339,12 @@ Each carries `cloudflare.agents.component` set to `ai_chat`.
   unfinished is settled), the `invoke_agent` span, and `persist_chat_result`
   (storing the finished reply).
 
+In an agent that is not a sub-agent, the `chat_turn` of a turn that a
+client's request starts ends when the request is accepted: it is marked
+`cloudflare.agents.span.truncated`, keeps its attributes, and the turn's
+`invoke_agent` span runs on as its child. A continuation's `chat_turn` is
+not cut this way.
+
 ### What a Think trace shows
 
 Beside the `invoke_agent`, `chat` and `execute_tool` spans, Think groups its
