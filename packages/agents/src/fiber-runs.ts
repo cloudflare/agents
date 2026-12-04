@@ -914,7 +914,15 @@ export async function importLegacyFibers(
   ) {
     return;
   }
-  const discard = (table: string) => storage.sql.exec(`DELETE FROM ${table}`);
+  // PROBE f2 (not for merge): only a table that holds a row is emptied:
+  // no DELETE that removes nothing.
+  const discard = (table: string) => {
+    if (
+      storage.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length > 0
+    ) {
+      storage.sql.exec(`DELETE FROM ${table}`);
+    }
+  };
   if (tables.has(LEGACY_FACET_INDEX)) {
     await moveLegacyFacetWakes(storage, lifecycle);
     discard(LEGACY_FACET_INDEX);
