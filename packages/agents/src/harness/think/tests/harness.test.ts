@@ -4145,6 +4145,12 @@ describe("ThinkHarness: tracing", () => {
       ...grouping,
       "cloudflare.agents.operation.name": "execute_chat_submission"
     });
+    // The store of its messages and its turn are named alike.
+    for (const name of ["persist_incoming_messages", "chat_turn"]) {
+      expect(named(name)?.attributes, name).toMatchObject({
+        "cloudflare.agents.turn.trigger": "submission"
+      });
+    }
     // Its setup is named as the submission's turn, though it is opened
     // before the host has heard of the turn; the session's name is on it.
     expect(named("prepare_agent")?.attributes).toMatchObject({

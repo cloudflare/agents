@@ -8396,8 +8396,10 @@ export class Think<
       // Offered only when the view is the whole stored path (above): so a
       // transcript that ends at an older message may be cut from it.
       heldIsWhole: () => this.#transcript.coversActivePath,
-      // The chat module's grouping spans (`chat_interaction`, `chat_turn`,
-      // the stores of the question and of the reply) are this agent's.
+      // The chat dispatch's span around a tab's request
+      // (`chat_interaction`) is this agent's. A turn's own spans
+      // (`chat_turn`, the stores) are the harness's, with the turn's
+      // attributes.
       span: <T>(
         name: string,
         phase: string,
