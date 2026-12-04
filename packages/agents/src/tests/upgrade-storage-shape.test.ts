@@ -52,11 +52,6 @@ describe("Agent upgraded over a release's storage", () => {
     // (its housekeeping job; an object born here with no work has none)
     // and the facet-drive key for the dump's child, which this test's
     // worker does not have.
-    // A NAMED EXCEPTION, not work left: the release's three fiber tables
-    // (cf_agents_facet_runs, cf_agents_fibers, cf_agents_runs) stay, EMPTY,
-    // at a root and in a sub-agent. No way of dropping them at a start has
-    // measured clean on a deployment; a later release drops them
-    // (M2-DROP-LATER).
     expect(shapeDifferences(migrated, bornHere)).toEqual([
       "table cf_agents_facet_runs: only in the upgraded object",
       "table cf_agents_fibers: only in the upgraded object",
