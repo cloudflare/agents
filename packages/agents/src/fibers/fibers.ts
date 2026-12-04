@@ -1040,6 +1040,8 @@ export class Fibers extends LifecycleCapability {
     }
     if (next === null && armed === null) return;
     this.#armedAt = next;
+    // PROBE (never a PR): a sub-agent never calls its root for a wake.
+    if (this.lifecycle.routes.source) return;
     if (this.lifecycle.routes.source) {
       await this.lifecycle.routes.toRoot({
         type: "syncWake",
