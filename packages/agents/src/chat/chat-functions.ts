@@ -122,10 +122,13 @@ export type ChatArrival =
   | { readonly debounceMs: number };
 
 /**
- * How many of the newest messages a tab sends back are read from storage
- * and compared, when the host's own list does not vouch for them.
+ * How much of a tab's list one read of stored messages covers, when the
+ * host's own list does not vouch for them: this many messages, or fewer
+ * once what the tab sent for them reaches this size (a stored message is
+ * about the size of the one sent back).
  */
-const COMPARED_TAIL = 4;
+const COMPARED_BATCH_MESSAGES = 64;
+const COMPARED_BATCH_BYTES = 1_000_000;
 
 /**
  * Start a chat turn: store the messages it brings, then start its run on the
@@ -208,36 +211,37 @@ export async function submitTurn(
       []
     ).map((message) => [message.id, message])
   );
-  const asHeld = sent.map((message) => {
-    const own = inMemory.get(message.id);
-    return own !== undefined && JSON.stringify(own) === JSON.stringify(message)
-      ? own
-      : undefined;
-  });
-  // The others are compared with what is stored. Only the newest few are
-  // read for that: a tab changes the end of its list (a new question, an
-  // edited one with what followed it taken off). An older message it sends
-  // back is only looked up by id, all of them in one statement, and taken
-  // as stored when it is there: a long list never costs a read a message.
-  const firstCompared = Math.max(0, sent.length - COMPARED_TAIL);
-  const older = sent
-    .slice(0, firstCompared)
-    .filter((_, i) => asHeld[i] === undefined)
-    .map((message) => message.id);
-  const stored =
-    older.length > 0
-      ? await session.internal_existingIds(older)
-      : new Set<string>();
+  // The others are compared with what is stored, read a batch at a time:
+  // a long list costs a statement a batch, never one a message.
+  let batch: number[] = [];
+  let batchBytes = 0;
+  const readBatch = async (): Promise<void> => {
+    if (batch.length === 0) return;
+    const stored = await session.internal_messagesById(
+      batch.map((i) => sent[i].id)
+    );
+    for (const i of batch) held[i] = stored.get(sent[i].id) ?? null;
+    batch = [];
+    batchBytes = 0;
+  };
   for (let i = 0; i < sent.length; i++) {
-    held[i] =
-      asHeld[i] ??
-      (i >= firstCompared
-        ? await session.getMessage(sent[i].id)
-        : stored.has(sent[i].id)
-          ? sent[i]
-          : null);
-    if (held[i]) lastHeld = i;
+    const text = JSON.stringify(sent[i]);
+    const own = inMemory.get(sent[i].id);
+    if (own !== undefined && JSON.stringify(own) === text) {
+      held[i] = own;
+      continue;
+    }
+    batch.push(i);
+    batchBytes += text.length;
+    if (
+      batch.length >= COMPARED_BATCH_MESSAGES ||
+      batchBytes >= COMPARED_BATCH_BYTES
+    ) {
+      await readBatch();
+    }
   }
+  await readBatch();
+  for (let i = 0; i < sent.length; i++) if (held[i]) lastHeld = i;
   const removed = new Set<string>();
   for (let i = 0; i < sent.length; i++) {
     const message = sent[i];

@@ -10,6 +10,7 @@ type Reads = {
   getHistory: number;
   getRecentHistory: number;
   getMessage: number;
+  internal_messagesById: number;
 };
 
 /**
@@ -201,6 +202,11 @@ describe("AIChatAgent warm turn cost", () => {
       await request("regenerate", list.slice(0, -1), {
         trigger: "regenerate-message"
       });
+      // It ran: a new reply stands where the old one did.
+      const now = await stored();
+      expect(now).toHaveLength(list.length);
+      expect(now.at(-1)?.role).toBe("assistant");
+      expect(now.at(-1)?.id).not.toBe(list.at(-1)?.id);
     } else if (event === "error") {
       // A turn whose model call throws.
       const list = await stored();
@@ -299,7 +305,8 @@ describe("AIChatAgent warm turn cost", () => {
       const reads: Reads = {
         getHistory: 0,
         getRecentHistory: 0,
-        getMessage: 0
+        getMessage: 0,
+        internal_messagesById: 0
       };
       // SAFETY: the test wraps the session handle the agent's turns use.
       const session = (
@@ -411,13 +418,14 @@ describe("AIChatAgent warm turn cost", () => {
       // is every message the tab's list holds.
       const after = await readsOfTurnAfter(3, event);
       expect(after.getRecentHistory).toBe(1);
-      // What the tab sent back is checked with a bounded read: no more
-      // messages are read for a longer chat.
+      // What the tab sent back is compared with the stored messages in
+      // one read, however long the chat: never a read a message.
       if (event !== "clear") {
-        expect(after.getMessage).toBeGreaterThan(plain.getMessage);
-        expect((await readsOfTurnAfter(9, event)).getMessage).toBe(
-          after.getMessage
-        );
+        const longer = await readsOfTurnAfter(9, event);
+        for (const reads of [after, longer]) {
+          expect(reads.getMessage).toBe(plain.getMessage);
+          expect(reads.internal_messagesById).toBe(1);
+        }
       }
     });
   }
@@ -430,6 +438,61 @@ describe("AIChatAgent warm turn cost", () => {
       const after = await readsOfTurnAfter(3, event);
       expect(after.getRecentHistory).toBe(0);
       expect(after.getMessage).toBe(plain.getMessage);
+      expect(after.internal_messagesById).toBe(plain.internal_messagesById);
+    });
+  }
+
+  // A list the app submits may change any message, not only the end.
+  for (const trusted of [true, false]) {
+    it(`an older message edited in a list the app submits is stored (${trusted ? "after a plain turn" : "after a stop"})`, async () => {
+      const room = crypto.randomUUID();
+      const { ws } = await connectChatWS(`/agents/slow-stream-agent/${room}`);
+      const seen: OutgoingMessage[] = [];
+      ws.addEventListener("message", (event) => {
+        seen.push(JSON.parse(event.data as string) as OutgoingMessage);
+      });
+      const agent = await getAgentByName(env.SlowStreamAgent, room);
+      const stored = async () =>
+        (await agent.getPersistedMessages()) as ChatMessage[];
+      for (let n = 1; n <= 4; n++) {
+        await turn(ws, seen, agent, n, await stored());
+      }
+      if (!trusted) {
+        const stops = await agent.handledMessageCountForTest(
+          MessageType.CF_AGENT_CHAT_REQUEST_CANCEL
+        );
+        ws.send(
+          JSON.stringify({
+            type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+            id: "no-such-request"
+          })
+        );
+        await expect
+          .poll(() =>
+            agent.handledMessageCountForTest(
+              MessageType.CF_AGENT_CHAT_REQUEST_CANCEL
+            )
+          )
+          .toBeGreaterThan(stops);
+      }
+      const list = await stored();
+      expect(list).toHaveLength(8);
+      const edited = {
+        ...list[0],
+        parts: [{ type: "text", text: "the first question, corrected" }]
+      };
+      await agent.saveMessages([
+        edited,
+        ...list.slice(1),
+        {
+          id: "user-by-app",
+          role: "user",
+          parts: [{ type: "text", text: "and now this" }]
+        }
+      ]);
+      await agent.waitForIdleForTest();
+      ws.close(1000);
+      expect((await stored())[0]).toEqual(edited);
     });
   }
 
