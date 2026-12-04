@@ -1641,7 +1641,12 @@ export class AgentToolParent {
         const adapter = this._asAgentToolChildAdapter(
           await this.host.children.resolve(agentType, runId)
         );
-        await adapter.startAgentToolRun(local.input, { runId });
+        await adapter.startAgentToolRun(local.input, {
+          runId,
+          ...(meta.eventDelivery === "terminal"
+            ? { eventDelivery: "terminal" as const }
+            : {})
+        });
         local.childStarted?.resolve();
         this.host.ctx.waitUntil(
           this._followDetachedChild(adapter, meta, runId, budget.maxBudgetAt)

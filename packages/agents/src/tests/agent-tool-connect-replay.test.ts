@@ -108,6 +108,9 @@ describe("a detached run that asks for its end only", () => {
       JSON.stringify({ type: "text-delta", id: "t", delta: "done" })
     ]);
     expect(started).toEqual({ status: "running" });
+    // Its child is told too, so a chat child keeps the reply's chunks from
+    // its own tabs as it does for an awaited run.
+    expect(await agent.childStartDeliveryForTest("run-quiet")).toBe("terminal");
     await agent.checkDetachedForTest("run-quiet");
     expect((await agent.replayKindsForTest())["run-quiet"]).toEqual({
       started: 1,

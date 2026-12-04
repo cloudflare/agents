@@ -471,6 +471,12 @@ export class TestAgentToolReplayAgent extends Agent {
     return kinds;
   }
 
+  /** The delivery the child of `runId` was started with. */
+  async childStartDeliveryForTest(runId: string): Promise<string | undefined> {
+    const child = await this.subAgent(TestAgentToolStubChild, runId);
+    return child.startDeliveryForTest(runId);
+  }
+
   /** A detached run that asks for its end only, run to its end. */
   async detachedTerminalOnlyForTest(
     runId: string,
@@ -2055,11 +2061,21 @@ export class TestAgentToolStubChild extends Agent {
     return row?.milestones_json ? JSON.parse(row.milestones_json) : [];
   }
 
+  startDeliveryForTest(runId: string): string | undefined {
+    return this.ctx.storage.kv.get<string>(`start-delivery:${runId}`);
+  }
+
   async startAgentToolRun(
     input: StubRunInput,
-    options: { runId: string }
+    options: { runId: string; eventDelivery?: "terminal" }
   ): Promise<AgentToolRunInspection> {
     this._ensureTables();
+    // How the parent asked for the run's chunks: what tells a chat child
+    // to keep them from its own tabs.
+    this.ctx.storage.kv.put(
+      `start-delivery:${options.runId}`,
+      options.eventDelivery ?? "full"
+    );
     if (input?.tailBreaks) {
       this.ctx.storage.kv.put(`tail-breaks:${options.runId}`, true);
     }
