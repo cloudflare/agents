@@ -35,8 +35,8 @@ export interface TelemetryIdentity {
   readonly turn?: TelemetryTurn;
 }
 
-/** The turn attributes every telemetry record carries. */
-function turnAttributes(turn: TelemetryTurn | undefined) {
+/** @internal The turn attributes every telemetry record carries. */
+export function turnAttributes(turn: TelemetryTurn | undefined) {
   if (!turn) return {};
   return {
     "cloudflare.agents.turn.request_id": turn.requestId,

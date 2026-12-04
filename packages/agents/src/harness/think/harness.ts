@@ -19,9 +19,10 @@ import {
   type AISDKOperationTrace
 } from "../../observability/ai/wrapper/wrap";
 import { tracer } from "../../observability/tracing/cloudflare";
+import { agentSpanAttributes } from "../../observability/agent-span-attributes";
 import { wrapTools } from "../../observability/ai/wrapper/tools";
 import * as aiSdk from "ai";
-import { turnTelemetryV6, turnTelemetryV7 } from "./telemetry";
+import { turnAttributes, turnTelemetryV6, turnTelemetryV7 } from "./telemetry";
 
 /** Whether the installed AI SDK takes `telemetry` and `runtimeContext` (v7). */
 const USES_AI_SDK_V7_TELEMETRY = "registerTelemetry" in aiSdk;
@@ -383,6 +384,57 @@ type ParkedCall = {
   readonly provisional?: readonly string[];
 };
 
+/** A submission's attempt, among those running in an isolate. */
+function submissionAttemptKey(session: ThinkSessionId, operationId: string) {
+  return `${session}\u0000${operationId}`;
+}
+
+/** What an attempt's model calls used so far, as its span reports it. */
+function tracedTotals(live: LiveRun) {
+  const { traced, toolCalls } = live;
+  return (
+    traced && {
+      // In the AI SDK's result shape, which the span's attributes are
+      // read from: the sums of every model call, and the calls' count.
+      totalUsage: {
+        inputTokens: traced.inputTokens,
+        outputTokens: traced.outputTokens,
+        totalTokens: traced.totalTokens,
+        inputTokenDetails: {
+          cacheReadTokens: traced.cacheReadTokens,
+          cacheWriteTokens: traced.cacheWriteTokens
+        },
+        outputTokenDetails: { reasoningTokens: traced.reasoningTokens }
+      },
+      finishReason: traced.finishReason,
+      ...(toolCalls !== undefined &&
+        toolCalls > 0 && { toolCalls: Array.from({ length: toolCalls }) })
+    }
+  );
+}
+
+/** The token details one model call reported, whichever shape it used. */
+function usageDetails(usage: LanguageModelUsage): {
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
+} {
+  // SAFETY: read loosely: the details moved between AI SDK majors.
+  const given = usage as {
+    inputTokenDetails?: { cacheReadTokens?: number; cacheWriteTokens?: number };
+    outputTokenDetails?: { reasoningTokens?: number };
+    cachedInputTokens?: number;
+    reasoningTokens?: number;
+  };
+  return {
+    cacheReadTokens:
+      given.inputTokenDetails?.cacheReadTokens ?? given.cachedInputTokens,
+    cacheWriteTokens: given.inputTokenDetails?.cacheWriteTokens,
+    reasoningTokens:
+      given.outputTokenDetails?.reasoningTokens ?? given.reasoningTokens
+  };
+}
+
 /** What the `invoke`s under one tool call share. */
 type InvokeScope = {
   readonly signal: AbortSignal;
@@ -481,8 +533,14 @@ type LiveRun = {
     inputTokens: number;
     outputTokens: number;
     totalTokens: number;
+    /** Summed only when a model call reported them. */
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    reasoningTokens?: number;
     finishReason?: string;
   };
+  /** How many tool calls the attempt's model calls made, for the span. */
+  toolCalls?: number;
   /** The messages placing this operation stored (its question). */
   placed?: Set<string>;
   /**
@@ -1472,7 +1530,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 run.id
               );
             }
-            return this.#operate(input, run);
+            return definition === SUBMISSION_DEFINITION
+              ? this.#asSubmission(run, () => this.#operate(input, run))
+              : this.#operate(input, run);
           }
           const session = this.#operationOf(run.id)[0];
           // Once, when the request is placed (a later attempt has them):
@@ -2171,6 +2231,25 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
     }
     if (targets.length === 0) return false;
+    // The running turn's span ends here, cancelled, before anything of the
+    // stop is awaited: a wrapped `streamText` call ends its span the
+    // moment it is aborted, and a span ended later than the request that
+    // owns it reaches an exporter with its name alone.
+    const running = this.#live.get(session);
+    if (
+      running?.trace &&
+      targets.some(
+        (record) => this.#operationOf(record.runId)[1] === running.operationId
+      )
+    ) {
+      const trace = running.trace;
+      trace.run(() =>
+        trace.fail(
+          new DOMException("The operation was aborted.", "AbortError"),
+          tracedTotals(running)
+        )
+      );
+    }
     // Held while the cancelled runs finish, so the next operation starts
     // after the partial answer of the one before it is in the transcript.
     const lane = laneOf(session);
@@ -3384,7 +3463,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           recorded?.outcome ?? { ok: false, errorText: INTERRUPTED_TOOL_ERROR }
         );
       }
-      let built = live.built ?? (await this.#build(session));
+      let built =
+        live.built ??
+        (await this.#prepared(
+          session,
+          operationId,
+          placed.continues,
+          () => this.#build(session),
+          // A tab's answer through the chat dispatch places a continuing
+          // turn: its setup is named as the turn a tool's answer starts.
+          stored.toolAnswer === true || placed.trigger === "tool-answer"
+        ));
       // Tools a caller lent this turn, with the function that runs them:
       // client tools, so they go last, as in Think: one with the name of a
       // server tool, or of a tool a tab declared, is the tool for this
@@ -3572,14 +3661,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // cancelled, and one whose last model call (or the attempt itself)
       // failed is failed, as a wrapped `streamText` call ends its span.
       // What its model calls used is on the span however it ends.
-      const totals = live.traced && {
-        totalUsage: {
-          inputTokens: live.traced.inputTokens,
-          outputTokens: live.traced.outputTokens,
-          totalTokens: live.traced.totalTokens
-        },
-        finishReason: live.traced.finishReason
-      };
+      const totals = tracedTotals(live);
       if (run.signal.aborted) {
         live.trace?.fail(
           new DOMException("The operation was aborted.", "AbortError"),
@@ -4116,7 +4198,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
       case "answer": {
         const history = asUIMessages(await handle.getHistory());
-        const built = await this.#build(session);
+        // A continuation's setup: its attempt finds it built (`live.built`).
+        const built = await this.#prepared(
+          session,
+          operationId,
+          true,
+          () => this.#build(session),
+          true
+        );
         const { tools } = built;
         // The answered message is published before the model loop runs, if
         // it runs at all: watches read its client tools from these. The
@@ -4389,7 +4478,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
       return ended;
     }
-    const built = await this.#build(session);
+    const built = await this.#prepared(
+      session,
+      this.#operationOf(run.id)[1],
+      true,
+      () => this.#build(session)
+    );
     live.built = built;
     if (reply) {
       for (const toolCallId of state.started ?? []) {
@@ -4634,6 +4728,14 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 continue;
               }
               yield chunk;
+              // Each call the model made, for the turn's span.
+              // One whose input did not parse is a call too.
+              if (
+                chunk.type === "tool-input-available" ||
+                chunk.type === "tool-input-error"
+              ) {
+                live.toolCalls = (live.toolCalls ?? 0) + 1;
+              }
               // As on Think, whose stream asks for an approval right after
               // the call: the request goes out now, while the reply still
               // streams, so a tab can decide before the reply ends.
@@ -5402,6 +5504,18 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       totals.inputTokens += usage.inputTokens ?? 0;
       totals.outputTokens += usage.outputTokens ?? 0;
       totals.totalTokens += usage.totalTokens ?? 0;
+      // The details a call reported, summed as the turn's span had them.
+      const details = usageDetails(usage);
+      for (const key of [
+        "cacheReadTokens",
+        "cacheWriteTokens",
+        "reasoningTokens"
+      ] as const) {
+        const value = details[key];
+        if (typeof value === "number") {
+          totals[key] = (totals[key] ?? 0) + value;
+        }
+      }
       // A call that finished well ends an earlier call's failure (a
       // retry); one whose stream carried an error is the failure.
       live.failure = modelError;
@@ -7135,6 +7249,122 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
   }
 
   /**
+   * `work` as a grouping span of the SDK's own, with the attributes the
+   * Agent's spans of that kind carry (the storage phase they group, the
+   * agent's name) and no operation name. With no tracing asked for,
+   * `work` alone.
+   */
+  #grouped<T>(
+    name: string,
+    phase: string,
+    turn: {
+      session: ThinkSessionId;
+      operationId: string;
+      continuation: boolean;
+      origin?: "submission" | "tool-answer";
+    },
+    attributes: (
+      tracing: ThinkTracing
+    ) => Record<string, string | number | boolean>,
+    work: () => Promise<T>
+  ): Promise<T> {
+    const tracing = this.#options.tracing?.(turn);
+    if (tracing === undefined) return work();
+    return Promise.resolve(
+      (tracing.tracer ?? tracer).withSpan(
+        name,
+        {
+          // What the Agent's own grouping spans carry, from what the host
+          // says of itself.
+          ...agentSpanAttributes({
+            agentClassName: tracing.agentName ?? "",
+            sessionId: tracing.conversationId ?? "",
+            sessionName: tracing.agentId
+          }),
+          "cloudflare.agents.operation.name": name,
+          "cloudflare.agents.storage.grouped": true,
+          "cloudflare.agents.storage.system": "durable_object",
+          "cloudflare.agents.storage.phase": phase,
+          "cloudflare.agents.component": "think",
+          ...attributes(tracing)
+        },
+        work
+      )
+    );
+  }
+
+  /**
+   * A submission's attempt as think 0.24 grouped it: `chat_submission`
+   * with `execute_chat_submission` inside it, around the whole attempt.
+   */
+  /** The submissions whose attempt is running in this isolate. */
+  readonly #submissionAttempts = new Set<string>();
+
+  #asSubmission<T>(run: TaskStep, work: () => Promise<T>): Promise<T> {
+    const [session, operationId] = this.#operationOf(run.id);
+    const turn = {
+      session,
+      operationId,
+      continuation: false,
+      origin: "submission" as const
+    };
+    // Held while the attempt runs, for the spans opened inside it.
+    const key = submissionAttemptKey(session, operationId);
+    this.#submissionAttempts.add(key);
+    const attempt = () =>
+      work().finally(() => this.#submissionAttempts.delete(key));
+    const attributes = () => ({
+      "cloudflare.agents.turn.request_id": operationId,
+      "cloudflare.agents.turn.trigger": "submission",
+      "cloudflare.agents.turn.admission": "execute-submission"
+    });
+    return this.#grouped(
+      "chat_submission",
+      "submission",
+      turn,
+      attributes,
+      () =>
+        this.#grouped(
+          "execute_chat_submission",
+          "submission",
+          turn,
+          attributes,
+          attempt
+        )
+    );
+  }
+
+  /**
+   * `work`, which builds an attempt before its first model call (its
+   * tools, its prompt), as a `prepare_agent` span with the turn's
+   * attributes: a reader sees the setup apart from the model call.
+   */
+  #prepared<T>(
+    session: ThinkSessionId,
+    operationId: string,
+    continuation: boolean,
+    work: () => Promise<T>,
+    /** A tool's answer started it (its placement knows). */
+    answered = false
+  ): Promise<T> {
+    // Opened before the host has heard of the turn: it is told what
+    // started the operation, so it names the turn as it will. Known from
+    // the attempt that is running (no read of the run).
+    const origin = answered
+      ? ("tool-answer" as const)
+      : this.#submissionAttempts.has(submissionAttemptKey(session, operationId))
+        ? ("submission" as const)
+        : undefined;
+    return this.#grouped(
+      "prepare_agent",
+      "turn",
+      { session, operationId, continuation, ...(origin && { origin }) },
+      (tracing) => turnAttributes(tracing.turn),
+      work
+    );
+  }
+
+  /**
    * The attempt's operation span, opened at its first use: a tool the
    * attempt runs before its first model call (an approved call a
    * continuation starts with) is under it too. Named for the agent; its
@@ -7161,6 +7391,19 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       telemetry as never
     );
     turn.live.trace = trace;
+    // A stop ends the span at the stop itself, cancelled, as a wrapped
+    // `streamText` call ends its own: not when the attempt has cleaned up
+    // after it (the kept reply is read first), which can be after the
+    // request that carried the stop is over, and a span still open then
+    // reaches an exporter with its name alone. Ending it again later is a
+    // no-op.
+    const cancelled = () =>
+      trace.fail(
+        new DOMException("The operation was aborted.", "AbortError"),
+        tracedTotals(turn.live)
+      );
+    if (turn.run.signal.aborted) cancelled();
+    else turn.run.signal.addEventListener("abort", cancelled, { once: true });
     return trace;
   }
 

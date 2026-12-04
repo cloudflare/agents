@@ -1191,6 +1191,41 @@ export class SessionsCore {
     return found;
   }
 
+  /**
+   * The stored messages with these ids, in one content read (and one more
+   * only when some of them have continuation rows). An id with no row is
+   * absent from the result. The caller bounds how many it asks for.
+   */
+  messagesById(
+    sessionId: string,
+    ids: readonly string[]
+  ): Map<string, SessionMessage> {
+    const result = new Map<string, SessionMessage>();
+    if (ids.length === 0) return result;
+    const fetched = this.io.sql<{
+      id: string;
+      content: string;
+      content_chunks: number;
+    }>(
+      `SELECT id, content, content_chunks FROM ${this.#t.messages}
+       WHERE session_id = ? AND id IN (SELECT value FROM json_each(?))`,
+      [sessionId, JSON.stringify([...ids])]
+    );
+    const continued = this.#continuations(
+      sessionId,
+      fetched.filter((row) => row.content_chunks > 0).map((row) => row.id)
+    );
+    for (const row of fetched) {
+      const parsed = this.#parse(
+        row.content_chunks === 0
+          ? row.content
+          : row.content + (continued.get(row.id) ?? "")
+      );
+      if (parsed) result.set(row.id, this.#inline(parsed));
+    }
+    return result;
+  }
+
   getMessage(sessionId: string, id: string): SessionMessage | null {
     const content = this.#content(sessionId, id);
     const parsed = content === null ? null : this.#parse(content);
