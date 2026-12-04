@@ -34,6 +34,7 @@ import {
   tellEnd,
   toldBefore,
   toldEndsIn,
+  newestQuestion,
   distrustHeld,
   heldTrustIn,
   type ChatDeps,
@@ -313,10 +314,10 @@ export async function submitTurn(
     // Kept with the run after its input is gone: the session the turn
     // runs in, as the input names it.
     ...(placed.session && { session: placed.session }),
+    // The newest question the chat holds now: a regenerate that finds a
+    // newer one when it starts was overtaken.
     ...(given.trigger === "regenerate-message" && {
-      questions: ((await session.getHistory()) as UIMessage[])
-        .filter((message) => message.role === "user")
-        .map((message) => message.id)
+      question: (await newestQuestion(session)).id ?? ""
     })
   };
   const metadata =

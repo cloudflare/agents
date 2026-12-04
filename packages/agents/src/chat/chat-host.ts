@@ -12,6 +12,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readUIMessageStream } from "ai";
 import { deltaJoiner } from "./joined-deltas";
 import type { UIMessage, UIMessageChunk } from "ai";
+import type { Session } from "../sessions/handle";
 import type { Sessions } from "../sessions/sessions";
 import type { Streams } from "../streams/streams";
 import type { Tasks } from "../tasks/tasks";
@@ -142,7 +143,7 @@ export interface ChatDeps {
    * window cut at an older message would hold less than the stored path
    * to it does.
    */
-  readonly heldIsWhole?: () => boolean;
+  readonly heldIsWhole?: () => boolean | Promise<boolean>;
   /**
    * How a turn ended that ended without its handler running again (stopped
    * while it waited to be retried), as `hooks.onResponse` hears of every
@@ -342,6 +343,44 @@ export interface ChatHost {
   respond(call: ChatModelCall): Promise<ChatModelStream | undefined>;
   readonly hooks?: ChatHooks;
   readonly options?: ChatOptions;
+}
+
+/** How many stored messages a walk back from the newest reads at a time. */
+const NEWEST_PAGE = 8;
+
+/**
+ * @internal The newest user message on the stored path, found from its
+ * end: the messages after it (a reply, a tool's) are few, so this reads a
+ * handful of messages whatever the chat's length.
+ *
+ * @param session - The chat's session.
+ * @param stopAt - A message id to stop at: the search is over when the walk
+ *   reaches it.
+ * @returns `id`: the newest user message's id, when there is one before
+ *   `stopAt` (or on the whole path, without `stopAt`). `reached`: whether
+ *   the walk met `stopAt`.
+ */
+export async function newestQuestion(
+  session: Session,
+  stopAt?: string
+): Promise<{ id?: string; reached: boolean }> {
+  let after: string | undefined;
+  for (;;) {
+    const page = await session.internal_storedPathRows({
+      skip: 0,
+      limit: NEWEST_PAGE,
+      ...(after !== undefined && { after })
+    });
+    for (const row of page) {
+      if (row.id === stopAt) return { reached: true };
+      const message = (await session.getMessage(row.id)) as {
+        role?: string;
+      } | null;
+      if (message?.role === "user") return { id: row.id, reached: false };
+    }
+    if (page.length < NEWEST_PAGE) return { reached: false };
+    after = page[page.length - 1].id;
+  }
 }
 
 /** The size of each message a host holds, measured once. */
@@ -1955,16 +1994,35 @@ export function chatTurnDefinition(
       given.trigger === "regenerate-message" &&
       step.checkpoint.get(CONTEXT_CHECKPOINT) === undefined
     ) {
-      const noted = (metadata?.chat as { questions?: unknown } | undefined)
-        ?.questions;
-      if (Array.isArray(noted)) {
-        const known = new Set([
-          ...(noted as string[]),
-          ...(given.messages ?? []).map((message) => message.id)
-        ]);
-        const overtaken = ((await session.getHistory()) as UIMessage[]).some(
-          (message) => message.role === "user" && !known.has(message.id)
+      // The newest question the chat held when the regenerate was sent
+      // (`""`: none). A user message newer than it, that the regenerate did
+      // not bring itself, overtook it. Found from the path's end: a few
+      // messages, whatever the chat's length.
+      const noted = (metadata?.chat as { question?: unknown } | undefined)
+        ?.question;
+      if (typeof noted === "string") {
+        const own = new Set(
+          (given.messages ?? []).map((message) => message.id)
         );
+        const newest = own.has(noted)
+          ? { reached: true }
+          : await newestQuestion(session, noted === "" ? undefined : noted);
+        // The newest user message on the path is not the noted one: it
+        // overtook the regenerate unless it is OLDER than the noted one,
+        // which happens when an earlier regenerate moved the chat onto
+        // another branch (the noted question is then off the path). The
+        // path that ends at the noted question holds every question older
+        // than it: read only in this case.
+        let overtaken = false;
+        if (newest.id !== undefined && !own.has(newest.id)) {
+          const older =
+            noted === ""
+              ? []
+              : ((await session.getHistory({
+                  leafId: noted
+                })) as UIMessage[]);
+          overtaken = !older.some((message) => message.id === newest.id);
+        }
         if (overtaken) {
           const frame = {
             type: CHAT_MESSAGE_TYPES.USE_CHAT_RESPONSE,
@@ -3158,7 +3216,7 @@ export function chatTurnDefinition(
           // message on the active path is that path's beginning; a window
           // of the path, cut there, would hold less than storage does.
           const at = held.findIndex((message) => message.id === leaf.leafId);
-          if (at >= 0 && deps.heldIsWhole?.() === true) {
+          if (at >= 0 && (await deps.heldIsWhole?.()) === true) {
             return held.slice(0, at + 1);
           }
         }
