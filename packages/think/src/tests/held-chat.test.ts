@@ -17,6 +17,7 @@ type Agent = {
   clearForTest(): Promise<void>;
   resetIsolateForTest(): Promise<void>;
   heldIsTrustedForTest(): Promise<boolean>;
+  failAfterHydrateForTest(): Promise<void>;
   hydrationBudgetForTest(bytes: number): Promise<void>;
   compactForTest(): Promise<unknown>;
   regenerateForTest(nth?: number): Promise<void>;
@@ -109,6 +110,23 @@ describe("Think: the model is sent what the transcript stores", () => {
       expect(await agent.heldIsTrustedForTest()).toBe(true);
     }
   );
+
+  it("a start whose hydrate failed after its read does not trust its empty list, and the next turns are sent the whole stored chat", async () => {
+    const name = `held-failed-${crypto.randomUUID()}`;
+    const first = await agentNamed(name);
+    expect(await first.askAndWaitForTest("one")).toBe("completed");
+    expect(await first.askAndWaitForTest("two")).toBe("completed");
+    // The next start reads the whole path, and then its hydrate step fails.
+    await first.failAfterHydrateForTest();
+    await first.resetIsolateForTest().catch(() => {});
+    const agent = await agentNamed(name);
+    expect(await agent.heldIsTrustedForTest()).toBe(false);
+    // Two turns: each is sent everything the transcript stores.
+    expect(await agent.askAndWaitForTest("three")).toBe("completed");
+    expect(await sentWhatIsStored(agent)).toHaveLength(5);
+    expect(await agent.askAndWaitForTest("four")).toBe("completed");
+    expect(await sentWhatIsStored(agent)).toHaveLength(7);
+  });
 
   it("a start that read only the newest part of a long chat does not trust its list", async () => {
     const name = `held-window-${crypto.randomUUID()}`;
