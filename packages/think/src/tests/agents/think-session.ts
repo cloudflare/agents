@@ -11750,6 +11750,20 @@ export class ThinkToolsTestAgent extends Think {
     `;
   }
 
+  /** Made once per instance: another value says another instance answers. */
+  readonly #instanceIdForTest = crypto.randomUUID();
+
+  async instanceIdForTest(): Promise<string> {
+    return this.#instanceIdForTest;
+  }
+
+  /** The instance of sub-agent `child` that answers now. */
+  async childInstanceIdForTest(child: string): Promise<string> {
+    return (
+      await this.subAgent(ThinkToolsTestAgent, child)
+    ).instanceIdForTest();
+  }
+
   /** What sub-agent `child` has of the actions 0.24.0 stored there. */
   async childReleasedActionsForTest(child: string): Promise<{
     pending: string[];
