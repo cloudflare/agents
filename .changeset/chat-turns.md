@@ -7,6 +7,7 @@
 Chat turns.
 
 - **Upgrade `agents`, `@cloudflare/ai-chat` and `@cloudflare/think` together.** `agents/chat` is internal support for `@cloudflare/ai-chat` and `@cloudflare/think`, and its exports are not kept between releases: `@cloudflare/ai-chat` and `@cloudflare/think` require `agents` 0.35.0 or later, and an older pairing fails at bundle time with a missing export.
+- An agent created on the previous release has its storage migrated in place at its first start on this one, once. See [Upgrading from @cloudflare/ai-chat 0.12](https://github.com/cloudflare/agents/blob/main/docs/agents/chat-agents.md#upgrading-from-cloudflareai-chat-012) and [Upgrading Think from 0.24](https://github.com/cloudflare/agents/blob/main/docs/think/index.md#upgrading-from-024).
 - Rolling back to the previous release after this one has run is not supported.
 - A message sent while a turn runs is stored when its own turn starts, so the transcript reads `U1, A1, U2, A2`.
 - Waiting messages are dropped only by a clear, and a cancelled or superseded one stays so across a restart (#2928).
