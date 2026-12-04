@@ -37,6 +37,26 @@ describe("cancelledAt", () => {
     expect(pulls()).toBe(1);
   });
 
+  it("shows each part to its observer as it is read, and reads none ahead for it", async () => {
+    const { source, pulls } = counted();
+    const shown: number[] = [];
+    const stream = cancelledAt(source, new AbortController().signal, (part) =>
+      shown.push(part)
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Nothing is asked of the source, or shown, before the first read.
+    expect(pulls()).toBe(0);
+    expect(shown).toEqual([]);
+    const reader = stream.getReader();
+    for (let read = 1; read <= 3; read++) {
+      expect((await reader.read()).value).toBe(read);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // As many parts asked for as were read, and each shown once.
+      expect(pulls()).toBe(read);
+      expect(shown).toHaveLength(read);
+    }
+  });
+
   it("cancels its source at a stop that comes before anything was read", async () => {
     const { source, pulls, cancelled } = counted();
     const stop = new AbortController();

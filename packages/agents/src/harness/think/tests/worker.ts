@@ -2,6 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import { Agent } from "../../../index";
 import { tool, type ModelMessage, type UIMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
+import { createOpenAI } from "@ai-sdk/openai";
+import { createAI } from "../../../models/ai-sdk";
 import { z } from "zod";
 import type {
   HarnessSession,
@@ -56,6 +58,10 @@ const MODEL_BY_ID_STATE_KEY = "test:model-by-id:state";
 const METADATA_FINISH_KEY = "test:metadata-finish";
 const CONTINUE_CALLS_KEY = "test:continue-calls";
 const TOOL_ATTEMPTS_KEY = "test:tool-attempts";
+const CUT_DONE_KEY = "test:cut-done";
+const REAL_PROVIDER_KEY = "test:real-provider";
+/** Where the real OpenAI adapter sends its calls: a test answers them. */
+export const REAL_PROVIDER_URL = "https://cut.example.test/v1";
 const THROW_AFTER_KEY = "test:throw-after";
 const RECOVERY_PARTIAL_KEY = "test:recovery:partial";
 /** What `onRecovery` answers, once a test sets it. */
@@ -131,7 +137,10 @@ type StreamPart =
   | { type: "tool-input-delta"; id: string; delta: string }
   | {
       type: "finish";
-      finishReason: { raw: string; unified: "stop" | "tool-calls" | "error" };
+      finishReason: {
+        raw: string | undefined;
+        unified: "stop" | "tool-calls" | "error" | "other";
+      };
       logprobs: undefined;
       usage: typeof usage;
     }
@@ -918,6 +927,29 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           RETURNED_MESSAGES_KEY
         );
         if (returned) return { messages: returned };
+        // Asked to: this turn's model is the real OpenAI adapter, whose
+        // HTTP calls the test answers.
+        const real = this.ctx.storage.kv.get<string>(REAL_PROVIDER_KEY);
+        if (real === "openai") {
+          return {
+            model: createOpenAI({
+              apiKey: "test",
+              baseURL: REAL_PROVIDER_URL
+            }).chat("gpt-test")
+          };
+        }
+        // Or this package's own model factory, over HTTP.
+        if (real === "createAI" || real === "createAI with fallback") {
+          const ai = createAI({ accountId: "acct-1", apiToken: "token-1" });
+          return {
+            model: ai(
+              "openai/gpt-test",
+              real === "createAI"
+                ? undefined
+                : { fallback: ["openai/gpt-fallback"] }
+            )
+          };
+        }
         const functionId = this.ctx.storage.kv.get<string>(FUNCTION_ID_KEY);
         if (functionId) {
           return {
@@ -1148,6 +1180,18 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         { type: "stream-start", warnings: [] },
         { type: "error", error: new Error("context_length_exceeded") }
       ];
+    } else if (
+      last?.role === "tool" &&
+      firstText === "cut after tool" &&
+      !this.ctx.storage.kv.get<boolean>(CUT_DONE_KEY)
+    ) {
+      // The step after the tool's result closes with no finish part.
+      this.ctx.storage.kv.put(CUT_DONE_KEY, true);
+      parts = [
+        { type: "stream-start", warnings: [] },
+        { type: "text-start", id: "t" },
+        { type: "text-delta", id: "t", delta: "partial " }
+      ];
     } else if (last?.role === "tool" && firstText === "multiply then fail") {
       parts = [
         { type: "stream-start", warnings: [] },
@@ -1312,6 +1356,45 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         parts = callReply([
           { name: "ask", input: { question: "again?" }, id: "reused-call" }
         ]);
+      } else if (
+        text === "cut text" &&
+        !this.ctx.storage.kv.get<boolean>(CUT_DONE_KEY)
+      ) {
+        // The provider's stream closes mid-text, with no finish part, no
+        // error and no abort.
+        this.ctx.storage.kv.put(CUT_DONE_KEY, true);
+        parts = [
+          { type: "stream-start", warnings: [] },
+          { type: "text-start", id: "t" },
+          { type: "text-delta", id: "t", delta: "partial " }
+        ];
+      } else if (
+        text === "cut in input" &&
+        !this.ctx.storage.kv.get<boolean>(CUT_DONE_KEY)
+      ) {
+        // It closes inside a tool call's input: the call was never made.
+        this.ctx.storage.kv.put(CUT_DONE_KEY, true);
+        parts = [
+          { type: "stream-start", warnings: [] },
+          { type: "tool-input-start", id: "cut-1", toolName: "multiply" },
+          { type: "tool-input-delta", id: "cut-1", delta: '{"val' }
+        ];
+      } else if (text === "cut after tool") {
+        parts = callReply([{ name: "multiply", input: { value: 2 } }]);
+      } else if (text === "finish other") {
+        // A provider's own finish, with a reason the SDK calls `other`.
+        parts = [
+          { type: "stream-start", warnings: [] },
+          { type: "text-start", id: "t" },
+          { type: "text-delta", id: "t", delta: "whole" },
+          { type: "text-end", id: "t" },
+          {
+            type: "finish",
+            finishReason: { raw: undefined, unified: "other" },
+            logprobs: undefined,
+            usage
+          }
+        ];
       } else if (text === "stall empty, then in input" && !this.#stalledEmpty) {
         // The first attempt stalls before it streams anything.
         this.#stalledEmpty = true;
@@ -3012,6 +3095,13 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   /** The finish reason each model step ended with, oldest first. */
   stepFinishes(): unknown[] {
     return this.ctx.storage.kv.get(STEP_FINISHES_KEY) ?? [];
+  }
+
+  /** Every later turn calls a real model client, which a test answers. */
+  useRealProvider(
+    provider: "openai" | "createAI" | "createAI with fallback"
+  ): void {
+    this.ctx.storage.kv.put(REAL_PROVIDER_KEY, provider);
   }
 
   multiplyRuns(): number {

@@ -2407,6 +2407,54 @@ describe("ThinkHarness durability", () => {
     expect((await stub.messages())[1]).toMatch(/^assistant: x+ continued$/);
   });
 
+  // #2704: a provider stream that closes without its finish part (no
+  // error, no abort) is an interruption, not a finished step.
+  it("recovers a reply whose model stream ended mid-text with no finish, instead of completing it", async () => {
+    const stub = fresh();
+    const receipt = await stub.submit("cut text");
+    const result = await stub.wait(receipt.operationId);
+    expect(result.status).toBe("done");
+    // What streamed is kept, and the next attempt continues it.
+    expect((await stub.messages())[1]).toMatch(
+      /^assistant: partial +continued$/
+    );
+    expect(await stub.modelCalls()).toBe(2);
+  });
+
+  it("does not run a tool again when the step after its result ended with no finish", async () => {
+    const stub = fresh();
+    const receipt = await stub.submit("cut after tool");
+    const result = await stub.wait(receipt.operationId);
+    expect(result.status).toBe("done");
+    expect(await stub.multiplyRuns()).toBe(1);
+    const reply = (await stub.messages())[1];
+    expect(reply).toMatch(
+      /^assistant: \[multiply output-available\] partial +continued$/
+    );
+  });
+
+  it("settles a tool call whose input the stream cut off as interrupted, and runs nothing for it", async () => {
+    const stub = fresh();
+    const receipt = await stub.submit("cut in input");
+    const result = await stub.wait(receipt.operationId);
+    expect(result.status).toBe("done");
+    expect(await stub.multiplyRuns()).toBe(0);
+    const reply = (await stub.messages())[1];
+    // The model is told the call did not run, and answers.
+    expect(reply).toContain("[multiply output-error]");
+    expect(reply).toContain("the tool did not run");
+    expect(await stub.modelCalls()).toBe(2);
+  });
+
+  it("completes a reply whose provider finished with a reason the SDK calls other", async () => {
+    const stub = fresh();
+    const receipt = await stub.submit("finish other");
+    const result = await stub.wait(receipt.operationId);
+    expect(result.status).toBe("done");
+    expect((await stub.messages())[1]).toBe("assistant: whole");
+    expect(await stub.modelCalls()).toBe(1);
+  });
+
   it("ends a turn with the failure the run saw, not as declined, when the app declines after it", async () => {
     const stub = fresh();
     // The app answers recovery with options that say not to continue.
