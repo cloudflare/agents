@@ -1199,6 +1199,9 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         ]);
       } else if (text === "throw") {
         parts = callReply([{ name: "throws", input: {} }]);
+      } else if (text === "throw as call-1") {
+        // The same tool-call id in every reply, as a provider may do.
+        parts = callReply([{ name: "throws", input: {}, id: "call-1" }]);
       } else if (multiply) {
         parts = callReply([
           { name: "multiply", input: { value: Number(multiply[1]) } }

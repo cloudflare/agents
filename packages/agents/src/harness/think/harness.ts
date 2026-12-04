@@ -504,7 +504,7 @@ type LiveRun = {
   started?: Set<string>;
   /**
    * What each tool that threw an `Error` in this attempt is reported as to
-   * the model, by call: the error with its name (`Error: <message>`), as
+   * the model, by call (`thrownKey`): the error with its name (`Error: <message>`), as
    * the AI SDK wrote it into the next step of a think 0.24 turn. The
    * stored part keeps the message alone, which a later turn sends.
    */
@@ -1086,33 +1086,34 @@ function endsAttempt(error: unknown, run: TaskStep): boolean {
   );
 }
 
+/** One tool call of a reply, by its message, its model step and its id. */
+function thrownKey(messageId: string, step: number, toolCallId: string) {
+  return JSON.stringify([messageId, step, toolCallId]);
+}
+
 /**
- * The model's messages with the error of each tool that threw in this
- * attempt as the model is told it (see `LiveRun.thrown`).
+ * The messages with the error of each tool that threw in this attempt as
+ * the model is told it (see `LiveRun.thrown`): that call's part alone, on
+ * a copy. A call of the same id in another reply or step keeps its own.
  */
 function withThrownErrors(
-  messages: ModelMessage[],
+  messages: UIMessage[],
   thrown: ReadonlyMap<string, string> | undefined
-): ModelMessage[] {
+): UIMessage[] {
   if (!thrown || thrown.size === 0) return messages;
-  return messages.map((message) =>
-    message.role !== "tool"
-      ? message
-      : {
-          ...message,
-          content: message.content.map((part) => {
-            const text =
-              part.type === "tool-result"
-                ? thrown.get(part.toolCallId)
-                : undefined;
-            return text !== undefined &&
-              part.type === "tool-result" &&
-              part.output.type === "error-text"
-              ? { ...part, output: { ...part.output, value: text } }
-              : part;
-          })
-        }
-  );
+  return messages.map((message) => {
+    let step = 0;
+    let changed = false;
+    const parts = message.parts.map((part) => {
+      if (part.type === "step-start") step += 1;
+      if (!isToolCallPart(part) || part.state !== "output-error") return part;
+      const text = thrown.get(thrownKey(message.id, step, part.toolCallId));
+      if (text === undefined) return part;
+      changed = true;
+      return { ...part, errorText: text };
+    });
+    return changed ? { ...message, parts } : message;
+  });
 }
 
 function errorText(error: unknown): string {
@@ -5222,15 +5223,15 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const asSent = this.#options.providerMessage;
     const convert = async (sent: UIMessage[]): Promise<ModelMessage[]> =>
       keep.cutResults(
-        withThrownErrors(
-          await convertToModelMessages(
-            (asSent ? sent.map(asSent) : sent).map(withoutApprovedUnrun),
-            {
-              tools: toolsForResults(tools, built.overrides, sent),
-              ignoreIncompleteToolCalls: true
-            }
-          ),
-          turn.live.thrown
+        await convertToModelMessages(
+          (asSent
+            ? withThrownErrors(sent, turn.live.thrown).map(asSent)
+            : withThrownErrors(sent, turn.live.thrown)
+          ).map(withoutApprovedUnrun),
+          {
+            tools: toolsForResults(tools, built.overrides, sent),
+            ignoreIncompleteToolCalls: true
+          }
         ),
         sent
       );
@@ -6349,7 +6350,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                     thrown.set(toolCallId, error);
                     if (error instanceof Error) {
                       (turn.live.thrown ??= new Map()).set(
-                        toolCallId,
+                        thrownKey(message.id, stepIndex, toolCallId),
                         error.toString()
                       );
                     }

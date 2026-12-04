@@ -172,6 +172,30 @@ describe("ThinkHarness turns", () => {
     expect((await stub.messages()).at(-1)).toContain("[throws output-error]");
   });
 
+  it("tells a later turn's model the stored message alone, and keeps each reply's own error when a tool-call id is reused", async () => {
+    const stub = fresh();
+    const bare = JSON.stringify({
+      type: "error-text",
+      value: "probe: the tool failed"
+    });
+    const named = JSON.stringify({
+      type: "error-text",
+      value: "Error: probe: the tool failed"
+    });
+    const first = await stub.submit("throw as call-1");
+    await stub.wait(first.operationId);
+    expect(await stub.lastPromptToolResults()).toEqual([named]);
+    // The next turn's call of the same id throws too: the earlier reply's
+    // result is the stored text, this turn's is the error with its name.
+    const second = await stub.submit("throw as call-1");
+    await stub.wait(second.operationId);
+    expect(await stub.lastPromptToolResults()).toEqual([bare, named]);
+    // A turn in which nothing threw is sent the stored text of both.
+    const third = await stub.submit("hello");
+    await stub.wait(third.operationId);
+    expect(await stub.lastPromptToolResults()).toEqual([bare, bare]);
+  });
+
   it("lets a client tool with the name of a server tool replace it for that turn, and runs the server tool again once it is no longer declared", async () => {
     const stub = fresh();
     await stub.captureWarnings();
