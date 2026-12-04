@@ -2601,17 +2601,21 @@ export class SlowStreamAgent extends AIChatAgent<Env> {
         model: approvalTestModel(called, serverRuns) as never,
         messages: await convertToModelMessages(this.messages),
         tools: {
-          getUserLocation: tool({
-            description: "Where the user is, from the browser",
-            inputSchema: jsonSchema({ type: "object", properties: {} }),
-            needsApproval: true,
-            ...(serverRuns && {
-              execute: async () => {
-                this._realToolRuns = (this._realToolRuns ?? 0) + 1;
-                return { city: "Lisbon" };
-              }
-            })
-          })
+          getUserLocation: serverRuns
+            ? tool({
+                description: "Where the user is, looked up on the server",
+                inputSchema: jsonSchema({ type: "object", properties: {} }),
+                needsApproval: true,
+                execute: async () => {
+                  this._realToolRuns = (this._realToolRuns ?? 0) + 1;
+                  return { city: "Lisbon" };
+                }
+              })
+            : tool({
+                description: "Where the user is, from the browser",
+                inputSchema: jsonSchema({ type: "object", properties: {} }),
+                needsApproval: true
+              })
         }
       });
       return result.toUIMessageStreamResponse();
