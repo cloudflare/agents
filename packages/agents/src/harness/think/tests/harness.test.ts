@@ -4042,6 +4042,17 @@ describe("ThinkHarness: tracing", () => {
     });
   });
 
+  it("counts a tool call whose input did not fit the tool's schema", async () => {
+    const stub = fresh();
+    await stub.prompt("wrong input");
+    const [turn] = (JSON.parse(await stub.spans()) as TracedSpan[]).filter(
+      (span) => span.operation === "invoke_agent"
+    );
+    // The model made the call; that its input was refused does not
+    // unmake it.
+    expect(turn.attributes["cloudflare.agents.tool.count"]).toBe(1);
+  });
+
   it("groups a submission's run as chat_submission with execute_chat_submission inside it", async () => {
     const stub = fresh();
     const receipt = await stub.submit("compose", { submission: true });
