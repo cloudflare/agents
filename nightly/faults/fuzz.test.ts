@@ -438,11 +438,35 @@ const ENDED_TWICE = /request \S+ ended \d+ times$/;
 const ENDED_TWICE_CEILING: Record<string, number> = { think: 0, chat: 0 };
 const endedTwice: Record<string, string[]> = { think: [], chat: [] };
 
+/**
+ * Room seeds that found a fault once, run every night beside the night's
+ * own: `[class, mode, room seed, what it found]`.
+ */
+const PINNED: [Cls, string, number, string][] = [
+  // 4 Dec: AIChatAgent left a client tool call open in the stored chat and
+  // moved past it (the held message list, #3877).
+  ["chat", "queue", 985727069, "NIGHTLY-FUZZ-1"],
+  ["chat", "latest", 985727070, "NIGHTLY-FUZZ-1"]
+];
+
 describe.concurrent("reset fuzz", () => {
-  ROOMS.forEach(([cls, mode], i) => {
-    const seed = SEED + i;
+  const rooms: [Cls, string, number, string][] = [
+    ...ROOMS.map(([cls, mode], i): [Cls, string, number, string] => [
+      cls,
+      mode,
+      SEED + i,
+      `FUZZ_SEED=${SEED}`
+    ]),
+    ...PINNED.map(([cls, mode, seed, row]): [Cls, string, number, string] => [
+      cls,
+      mode,
+      seed,
+      `pinned, ${row}`
+    ])
+  ];
+  rooms.forEach(([cls, mode, seed, label]) => {
     // The seed is in the name, so a green run shows it too.
-    it(`${cls}, ${mode} (FUZZ_SEED=${SEED}, room seed ${seed}): ${MINUTES} min of seeded actions and resets, then every invariant`, async () => {
+    it(`${cls}, ${mode} (${label}, room seed ${seed}): ${MINUTES} min of seeded actions and resets, then every invariant`, async () => {
       process.env.PROBE_URL = inject("probeUrl");
       process.env.PROBE_KEY = inject("probeKey");
       const res = await fuzzRoom(cls, mode, seed);
