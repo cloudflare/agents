@@ -1,6 +1,15 @@
 import { Agent, getCurrentAgent } from "../../index.ts";
 import type { Tasks } from "../../tasks/tasks";
-import { migrateReleasedFibers } from "../../fiber-runs";
+import { importLegacyFibers } from "../../fiber-runs";
+import {
+  alarmIsDue,
+  armReleaseAlarm,
+  seedReleaseStorage,
+  storageShape,
+  type ReleaseDump,
+  type StorageShape
+} from "../helpers/release-storage";
+import releasedFibers from "../helpers/release-dumps/plain-fibers.json";
 import {
   createLegacyFiberTables,
   OPEN_FIBER_RUNS_SQL,
@@ -17,16 +26,6 @@ import type {
 
 /** How many more times the probe migration's second step throws. */
 let migrationThrowsLeft = 0;
-
-import {
-  alarmIsDue,
-  armReleaseAlarm,
-  seedReleaseStorage,
-  storageShape,
-  type ReleaseDump,
-  type StorageShape
-} from "../helpers/release-storage";
-import releasedFibers from "../helpers/release-dumps/plain-fibers.json";
 
 export class TestRunFiberAgent extends Agent {
   /**
@@ -400,7 +399,12 @@ export class TestRunFiberAgent extends Agent {
   /** Start a managed fiber under the id of a plain fiber's run; returns the error. */
   async startManagedWithRunCollision(fiberId: string): Promise<string> {
     await this.insertInterruptedFiber(fiberId, "preexisting-run");
-    migrateReleasedFibers(this.ctx.storage);
+    await importLegacyFibers(
+      this.tasks,
+      this.ctx.storage,
+      false,
+      async () => {}
+    );
     return this.startFiber(
       "managed-setup-failure",
       async () => {
@@ -925,20 +929,6 @@ export class TestRunFiberAgent extends Agent {
     `;
   }
 
-  /**
-   * What a start does first on an object the release left, for a test
-   * that seeds the release's rows on a live object: the migration's fiber
-   * step, then Tasks' own start, which arms the wakes of the runs it made.
-   * An object with no release key does neither, as at a real start.
-   */
-  private async _startAsUpgradedForTest(): Promise<void> {
-    if (this.ctx.storage.kv.get("cf_agents:schema_version") === undefined) {
-      return;
-    }
-    migrateReleasedFibers(this.ctx.storage);
-    await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
-  }
-
   private _legacyFiberTables(): void {
     createLegacyFiberTables(this.ctx.storage.sql);
     storeAgentAsReleased(this.ctx.storage);
@@ -1173,7 +1163,6 @@ export class TestRunFiberAgent extends Agent {
   }
 
   async triggerRecoveryCheck(): Promise<void> {
-    await this._startAsUpgradedForTest();
     await (
       this as unknown as { _recoverFibers(): Promise<void> }
     )._recoverFibers();
@@ -1206,7 +1195,6 @@ export class TestRunFiberAgent extends Agent {
       WHERE definition IN ('__cf_fiber', '__cf_managed_fiber')
         AND status = 'pending' AND next_at IS NOT NULL
     `;
-    await this._startAsUpgradedForTest();
     await (
       this as unknown as { _recoverFibers(): Promise<void> }
     )._recoverFibers();

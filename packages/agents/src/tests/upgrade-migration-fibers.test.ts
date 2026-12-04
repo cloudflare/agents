@@ -15,7 +15,14 @@ import releasedFibers from "./helpers/release-dumps/plain-fibers.json";
 describe("Agent upgraded over a release's fibers", () => {
   // A reset stub stays broken: each call takes a new one.
   const agent = (name: string) => getAgentByName(env.TestRunFiberAgent, name);
-  const fiberTables = ["cf_agents_fibers", "cf_agents_runs"];
+  // The release's fiber tables and its index of sub-agents' fibers: their
+  // rows are carried and the tables stay, EMPTY (a named leftover: no way
+  // of dropping them at a start has measured clean on a deployment).
+  const fiberTables = [
+    "cf_agents_facet_runs",
+    "cf_agents_fibers",
+    "cf_agents_runs"
+  ];
 
   /** A fiber as the test reads it (an RPC stub's own type says less). */
   type Listed = { fiberId: string; name: string; status: string };
@@ -120,10 +127,10 @@ describe("Agent upgraded over a release's fibers", () => {
     const name = await upgraded();
     const { shape, fibers } = await atRest(name);
 
-    // The release's two tables are gone.
-    expect(fiberTables.filter((table) => table in shape.tables)).toEqual([]);
-    // A root drops the index it kept of its sub-agents' fibers too.
-    expect("cf_agents_facet_runs" in shape.tables).toBe(false);
+    // The release's tables hold no row.
+    for (const table of fiberTables) {
+      expect(shape.tables[table]?.rows, table).toBe(0);
+    }
     expect(fibers).toEqual(migrated);
     // The two bodies that were running are each recovered once, with what
     // they had stashed: the plain `runFiber` one and the managed one.
@@ -158,10 +165,10 @@ describe("Agent upgraded over a release's fibers", () => {
       result: "the task"
     });
     // The fiber that shared the id is not carried (a run under an id is
-    // never replaced); the others are, and the release's tables are gone.
+    // never replaced); the others are, and the release's tables are empty.
     expect(fibers).toEqual({ ...migrated, completed: null });
     for (const table of fiberTables) {
-      expect(shape.tables[table]).toBeUndefined();
+      expect(shape.tables[table]?.rows, table).toBe(0);
     }
   });
 

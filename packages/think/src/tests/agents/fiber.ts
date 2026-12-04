@@ -112,13 +112,6 @@ export class ThinkFiberTestAgent extends Think {
   }
 
   async triggerRecovery(): Promise<void> {
-    // As a start does first on storage the release left: the schema step
-    // (its migration imports the release's fibers), then Tasks' start,
-    // which arms the wakes of the runs it wrote.
-    if (this.ctx.storage.kv.get("cf_agents:schema_version") !== undefined) {
-      (this as unknown as { _ensureSchema(): void })._ensureSchema();
-      await (this.tasks as unknown as { onStart(): Promise<void> }).onStart();
-    }
     await (
       this as unknown as { _recoverFibers(): Promise<void> }
     )._recoverFibers();

@@ -51,9 +51,17 @@ describe("AIChatAgent upgraded over a release's storage", () => {
     ).storageShapeForTest();
 
     // The work list. A migration unit deletes the lines it makes true.
+    // A NAMED EXCEPTION, not work left: the release's three fiber tables
+    // (cf_agents_facet_runs, cf_agents_fibers, cf_agents_runs) stay, EMPTY,
+    // at a root and in a sub-agent. No way of dropping them at a start has
+    // measured clean on a deployment; a later release drops them
+    // (M2-DROP-LATER).
     expect(shapeDifferences(migrated, bornHere)).toEqual([
       "table cf_agents_chat_progress: only in the upgraded object",
+      "table cf_agents_facet_runs: only in the upgraded object",
+      "table cf_agents_fibers: only in the upgraded object",
       "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
+      "table cf_agents_runs: only in the upgraded object",
       "table cf_agents_stream_counters: only in the upgraded object",
       "table cf_ai_chat_agent_tool_milestones: only in the upgraded object",
       "table cf_ai_chat_agent_tool_runs: only in the upgraded object",
