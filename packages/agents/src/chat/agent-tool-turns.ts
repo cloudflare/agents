@@ -453,6 +453,11 @@ export function releasedAgentToolRunOfRequest(
     : null;
 }
 
+/** The most released runs one page of the carry reads. */
+const CARRY_PAGE_ROWS = 200;
+/** About how much stored output one page of the carry reads. */
+const CARRY_PAGE_BYTES = 4 * 1024 * 1024;
+
 /**
  * Carry the agent-tool runs a released version kept in its own tables onto
  * the chat turn runs this version reads, once, then remove the tables.
@@ -529,11 +534,47 @@ export async function carryForwardAgentToolRuns(
       sql.exec(`DELETE FROM ${table} WHERE ${where}`, ...bindings);
     }
   };
-  const milestones = new Map<string, AgentToolMilestone[]>();
-  if (exists(tables.milestones)) {
+  // The rows are read a page at a time, by run id: a sub-agent reused for
+  // very many runs is not loaded whole. A page is at most
+  // CARRY_PAGE_ROWS runs and about CARRY_PAGE_BYTES of what they stored
+  // (one run at least).
+  const pageAfter = (after: string): ReleasedRun[] => {
+    const sizes = sql
+      .exec(
+        `SELECT run_id, COALESCE(LENGTH(output_json), 0) + COALESCE(LENGTH(summary), 0) + COALESCE(LENGTH(progress_json), 0) AS size
+         FROM ${tables.runs} WHERE run_id > ? ORDER BY run_id LIMIT ${CARRY_PAGE_ROWS}`,
+        after
+      )
+      .toArray() as { run_id: string; size: number }[];
+    if (sizes.length === 0) return [];
+    let last = sizes[0].run_id;
+    let bytes = sizes[0].size;
+    for (const next of sizes.slice(1)) {
+      if (bytes + next.size > CARRY_PAGE_BYTES) break;
+      bytes += next.size;
+      last = next.run_id;
+    }
+    return sql
+      .exec(
+        `SELECT run_id, request_id, status, output_json, summary, error_message, started_at, completed_at, progress_json, last_signal_at, event_delivery
+         FROM ${tables.runs} WHERE run_id > ? AND run_id <= ? ORDER BY run_id`,
+        after,
+        last
+      )
+      .toArray() as ReleasedRun[];
+  };
+  const milestonesIn = (
+    after: string,
+    last: string
+  ): Map<string, AgentToolMilestone[]> => {
+    const milestones = new Map<string, AgentToolMilestone[]>();
+    if (!exists(tables.milestones)) return milestones;
     for (const row of sql
       .exec(
-        `SELECT run_id, sequence, name, data_json, at FROM ${tables.milestones} ORDER BY sequence`
+        `SELECT run_id, sequence, name, data_json, at FROM ${tables.milestones}
+         WHERE run_id > ? AND run_id <= ? ORDER BY sequence`,
+        after,
+        last
       )
       .toArray() as {
       run_id: string;
@@ -551,100 +592,118 @@ export async function carryForwardAgentToolRuns(
       } as AgentToolMilestone);
       milestones.set(row.run_id, list);
     }
-  }
+    return milestones;
+  };
   const interrupted: string[] = [];
   // Runs whose released turn is still to be carried: kept for that step.
   const waiting: string[] = [];
-  for (const row of sql
-    .exec(
-      `SELECT run_id, request_id, status, output_json, summary, error_message, started_at, completed_at, progress_json, last_signal_at, event_delivery FROM ${tables.runs}`
-    )
-    .toArray() as ReleasedRun[]) {
-    const fields: Record<string, unknown> = {
-      runId: row.run_id,
-      startMessageId: null,
-      ...(row.event_delivery === "terminal" && { terminalOnly: true }),
-      ...(row.progress_json !== null && {
-        progress: {
-          ...(parse(row.progress_json) as object),
-          at: row.last_signal_at ?? row.started_at
-        }
-      })
-    };
-    for (const milestone of milestones.get(row.run_id) ?? []) {
-      fields[`milestone:${milestone.sequence}`] = milestone;
-    }
-    const status =
-      row.status === "completed"
-        ? "completed"
-        : row.status === "aborted"
-          ? "aborted"
-          : "error";
-    const open = row.status === "running" || row.status === "starting";
-    // Its turn carried on under the run's id by the upgrade step: that run
-    // is the run's now. What the row kept goes onto it.
-    if (open && deps.tasks.peek(agentToolTurnId(row.run_id))) {
-      const { runId: _runId, startMessageId: _start, ...kept } = fields;
-      if (Object.keys(kept).length > 0) {
-        deps.tasks.patchMetadata(
-          agentToolTurnId(row.run_id),
-          "agentTool",
-          kept as Record<string, TaskJson>
-        );
-      }
-      continue;
-    }
-    if (open && row.request_id !== null && pendingTurn(row.request_id)) {
-      waiting.push(row.run_id);
-      continue;
-    }
-    if (status === "error" && row.request_id !== null && open) {
-      interrupted.push(row.request_id);
-    }
-    if (status === "completed") {
-      const output = parse(row.output_json);
-      fields.result = {
-        ...(output !== undefined && { output }),
-        ...(row.summary !== null && { summary: row.summary })
+  let after = "";
+  for (;;) {
+    const page = pageAfter(after);
+    if (page.length === 0) break;
+    const last = page[page.length - 1].run_id;
+    const milestones = milestonesIn(after, last);
+    const waitingHere: string[] = [];
+    for (const row of page) {
+      const fields: Record<string, unknown> = {
+        runId: row.run_id,
+        startMessageId: null,
+        ...(row.event_delivery === "terminal" && { terminalOnly: true }),
+        ...(row.progress_json !== null && {
+          progress: {
+            ...(parse(row.progress_json) as object),
+            at: row.last_signal_at ?? row.started_at
+          }
+        })
       };
-    }
-    const record = (agentTool: Record<string, unknown>) => ({
-      runId: agentToolTurnId(row.run_id),
-      definition,
-      status: status as "completed" | "aborted" | "error",
-      attempt: 1,
-      retain: true,
-      metadata: { agentTool: agentTool as TaskJson },
-      ...(status === "error" && {
-        error:
-          row.error_message ??
-          (row.status === "running" || row.status === "starting"
-            ? "Agent tool run was interrupted by an upgrade."
-            : "Agent tool run failed")
-      }),
-      ...(status === "aborted" &&
-        row.error_message !== null && { error: row.error_message }),
-      ...(status === "completed" && {
-        result: { requestId: agentToolTurnId(row.run_id), status: "completed" }
-      }),
-      createdAt: row.started_at,
-      settledAt: row.completed_at ?? Date.now()
-    });
-    try {
-      await deps.tasks.importRun(record(fields));
-    } catch {
-      // Too large for a run's metadata (a big output, many milestones): it
-      // is kept whole in the run's input, which holds far more and which a
-      // carried run never reads again.
-      await deps.tasks.importRun({
-        ...record({
-          runId: row.run_id,
-          startMessageId: null,
-          carriedInInput: true
+      for (const milestone of milestones.get(row.run_id) ?? []) {
+        fields[`milestone:${milestone.sequence}`] = milestone;
+      }
+      const status =
+        row.status === "completed"
+          ? "completed"
+          : row.status === "aborted"
+            ? "aborted"
+            : "error";
+      const open = row.status === "running" || row.status === "starting";
+      // Its turn carried on under the run's id by the upgrade step: that run
+      // is the run's now. What the row kept goes onto it.
+      if (open && deps.tasks.peek(agentToolTurnId(row.run_id))) {
+        const { runId: _runId, startMessageId: _start, ...kept } = fields;
+        if (Object.keys(kept).length > 0) {
+          deps.tasks.patchMetadata(
+            agentToolTurnId(row.run_id),
+            "agentTool",
+            kept as Record<string, TaskJson>
+          );
+        }
+        continue;
+      }
+      if (open && row.request_id !== null && pendingTurn(row.request_id)) {
+        waiting.push(row.run_id);
+        waitingHere.push(row.run_id);
+        continue;
+      }
+      if (status === "error" && row.request_id !== null && open) {
+        interrupted.push(row.request_id);
+      }
+      if (status === "completed") {
+        const output = parse(row.output_json);
+        fields.result = {
+          ...(output !== undefined && { output }),
+          ...(row.summary !== null && { summary: row.summary })
+        };
+      }
+      const record = (agentTool: Record<string, unknown>) => ({
+        runId: agentToolTurnId(row.run_id),
+        definition,
+        status: status as "completed" | "aborted" | "error",
+        attempt: 1,
+        retain: true,
+        metadata: { agentTool: agentTool as TaskJson },
+        ...(status === "error" && {
+          error:
+            row.error_message ??
+            (row.status === "running" || row.status === "starting"
+              ? "Agent tool run was interrupted by an upgrade."
+              : "Agent tool run failed")
         }),
-        input: { agentToolCarried: fields as TaskJson }
+        ...(status === "aborted" &&
+          row.error_message !== null && { error: row.error_message }),
+        ...(status === "completed" && {
+          result: {
+            requestId: agentToolTurnId(row.run_id),
+            status: "completed"
+          }
+        }),
+        createdAt: row.started_at,
+        settledAt: row.completed_at ?? Date.now()
       });
+      try {
+        await deps.tasks.importRun(record(fields));
+      } catch {
+        // Too large for a run's metadata (a big output, many milestones): it
+        // is kept whole in the run's input, which holds far more and which a
+        // carried run never reads again.
+        await deps.tasks.importRun({
+          ...record({
+            runId: row.run_id,
+            startMessageId: null,
+            carriedInInput: true
+          }),
+          input: { agentToolCarried: fields as TaskJson }
+        });
+      }
     }
+    // The page's rows are runs now: they go from the release's tables, so
+    // a start cut short carries on from here and holds no row twice.
+    const kept = waitingHere.map(() => "?").join(", ");
+    const carried = `run_id > ? AND run_id <= ?${waitingHere.length > 0 ? ` AND run_id NOT IN (${kept})` : ""}`;
+    if (exists(tables.milestones)) {
+      deleteRows(tables.milestones, carried, after, last, ...waitingHere);
+    }
+    deleteRows(tables.runs, carried, after, last, ...waitingHere);
+    after = last;
   }
   // A turn of a run carried as an error is not the run's any more: if the
   // upgrade carried it on as a chat turn, it stops, so it calls no model.

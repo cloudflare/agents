@@ -3561,6 +3561,33 @@ export class ChatRecoveryTestAgent extends AIChatAgent<Env> {
     this.ctx.storage.kv.put("cf_agents_is_facet", true);
   }
 
+  /**
+   * Leave this object as ai-chat 0.12 left one that served many agent-tool
+   * runs (the three of the seed and `count` older ones) and end its
+   * isolate: its next start is the first on this version.
+   */
+  async leaveReleasedAgentToolRunsForTest(
+    count: number,
+    asSubAgent: boolean
+  ): Promise<void> {
+    if (asSubAgent) this.markStoredAsSubAgentForTest();
+    this.seedReleasedAgentToolChildRowsForTest();
+    this.seedOlderReleasedAgentToolRunsForTest(count);
+    // The release's key: this version migrates only an object that has it.
+    this.ctx.storage.kv.put("cf_agents:schema_version", 14);
+    await this.ctx.storage.sync();
+    this.ctx.abort("test: the upgrade");
+  }
+
+  /** Which of `runIds` inspect, read only: nothing is carried by this call. */
+  async inspectableAgentToolRunsForTest(runIds: string[]): Promise<string[]> {
+    const found: string[] = [];
+    for (const runId of runIds) {
+      if (await this.inspectAgentToolRun(runId)) found.push(runId);
+    }
+    return found;
+  }
+
   /** The rows left in each of the release's agent-tool tables it still has. */
   releasedAgentToolRowsLeftForTest(): Record<string, number> {
     const sql = this.ctx.storage.sql;
