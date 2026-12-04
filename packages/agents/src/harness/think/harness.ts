@@ -454,6 +454,8 @@ type SessionBuild = {
 
 /** The operation a session is running in this isolate. */
 type LiveRun = {
+  /** PROBE try 3. */
+  tracePoll?: ReturnType<typeof setInterval>;
   /**
    * The reply as this attempt last stored it (what the turn definition
    * handed to be stored): read here at the turn's end instead of read
@@ -2184,25 +2186,6 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
     }
     if (targets.length === 0) return false;
-    // The running turn's span ends here, cancelled, before anything of the
-    // stop is awaited: a wrapped `streamText` call ends its span the
-    // moment it is aborted, and a span ended later than the request that
-    // owns it reaches an exporter with its name alone.
-    const running = this.#live.get(session);
-    if (
-      running?.trace &&
-      targets.some(
-        (record) => this.#operationOf(record.runId)[1] === running.operationId
-      )
-    ) {
-      const trace = running.trace;
-      trace.run(() =>
-        trace.fail(
-          new DOMException("The operation was aborted.", "AbortError"),
-          tracedTotals(running)
-        )
-      );
-    }
     // Held while the cancelled runs finish, so the next operation starts
     // after the partial answer of the one before it is in the transcript.
     const lane = laneOf(session);
@@ -3606,16 +3589,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       // What its model calls used is on the span however it ends.
       const totals = tracedTotals(live);
       if (run.signal.aborted) {
-        live.trace?.fail(
-          new DOMException("The operation was aborted.", "AbortError"),
-          totals
-        );
+        // PROBE try 3: left to the timer.
       } else if (live.failure !== undefined) {
         live.trace?.fail(live.failure, totals);
       }
       // Otherwise its totals, or nothing when no model call finished.
       // Ending a span twice is a no-op.
-      live.trace?.finish(totals);
+      if (!run.signal.aborted) {
+        clearInterval(live.tracePoll);
+        live.trace?.finish(totals);
+      }
       if (this.#live.get(session) === live) this.#live.delete(session);
       finish();
     }
@@ -7186,19 +7169,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       telemetry as never
     );
     turn.live.trace = trace;
-    // A stop ends the span at the stop itself, cancelled, as a wrapped
-    // `streamText` call ends its own: not when the attempt has cleaned up
-    // after it (the kept reply is read first), which can be after the
-    // request that carried the stop is over, and a span still open then
-    // reaches an exporter with its name alone. Ending it again later is a
-    // no-op.
-    const cancelled = () =>
-      trace.fail(
-        new DOMException("The operation was aborted.", "AbortError"),
-        tracedTotals(turn.live)
+    // PROBE try 3 (not for merge): the span is ended from a TIMER armed
+    // here, in the invocation that opened it, when it finds the turn
+    // stopped: never from the stop's own invocation.
+    const poll = setInterval(() => {
+      if (!turn.run.signal.aborted) return;
+      clearInterval(poll);
+      trace.run(() =>
+        trace.fail(
+          new DOMException("The operation was aborted.", "AbortError"),
+          tracedTotals(turn.live)
+        )
       );
-    if (turn.run.signal.aborted) cancelled();
-    else turn.run.signal.addEventListener("abort", cancelled, { once: true });
+    }, 5);
+    turn.live.tracePoll = poll;
     return trace;
   }
 
