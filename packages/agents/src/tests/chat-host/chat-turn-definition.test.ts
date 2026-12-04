@@ -1521,6 +1521,57 @@ describe("chatTurnDefinition", () => {
     });
   });
 
+  it("tells the host when each call of respond is over: asked again, then read to its end before the reply is stored", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      const session = instance.sessions.session("s1");
+      await session.appendMessage({
+        id: "u1",
+        role: "user",
+        parts: [{ type: "text", text: "Hi" }]
+      } as never);
+      const kept = new Map<string, unknown>();
+      // What happened, in order: a call's end, and the reply being stored.
+      const order: string[] = [];
+      let asked = 0;
+      const definition = definitionOf(instance, {
+        respond: async (call) => {
+          if (++asked === 1) throw new Error("overloaded");
+          return instance.host.respond(call);
+        },
+        hooks: {
+          classifyError: () => "transient",
+          callEnded: ({ status }) => void order.push(status),
+          sanitizeForPersistence: (message) => {
+            order.push("stored");
+            return message;
+          }
+        }
+      });
+      expect(
+        await definition(
+          { trigger: "server" },
+          laterAttempt("run-ce", 1, undefined, kept)
+        )
+      ).toBeInstanceOf(TaskSettlement);
+      expect(order).toEqual(["retry"]);
+      expect(
+        await definition(
+          { trigger: "server" },
+          laterAttempt("run-ce", 2, undefined, kept)
+        )
+      ).toMatchObject({ status: "completed" });
+      // The second call was read to its end, and the host told so, before
+      // its reply was stored. (The turn's own end is told too.)
+      expect(order.slice(0, 3)).toEqual(["retry", "completed", "stored"]);
+      expect((await session.getHistory()).map((m) => m.role)).toEqual([
+        "user",
+        "assistant"
+      ]);
+    });
+  });
+
   it("gives up a turn whose model keeps failing transiently before it streams, at maxAttempts", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
