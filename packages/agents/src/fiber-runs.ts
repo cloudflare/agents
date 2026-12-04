@@ -1166,7 +1166,8 @@ export async function carryReleasedFacetWakes(
   if (!legacyTables(storage.sql).has(LEGACY_FACET_INDEX)) return;
   await moveLegacyFacetWakes(storage, lifecycle);
   // The index is a root's: a facet has none.
-  storage.sql.exec(`DROP TABLE ${LEGACY_FACET_INDEX}`);
+  // SPLIT s5 (not for merge): emptied, not dropped.
+  storage.sql.exec(`DELETE FROM ${LEGACY_FACET_INDEX}`);
 }
 
 /**
