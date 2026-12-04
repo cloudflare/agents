@@ -31,6 +31,12 @@ import {
 
 const MINUTES = Number(process.env.FUZZ_MINUTES ?? 6);
 const TABS = 4;
+// A tab tries an open this many times (a real tab keeps trying), and a room
+// may see this many failed opens in all. One was seen in about one room in
+// thirty before they were counted; the bound is a first guess to be tightened
+// once a night's counts are known.
+const OPEN_ATTEMPTS = 3;
+const REFUSED_OPENS_MOST = 2;
 const SEED = Number(process.env.FUZZ_SEED ?? Math.floor(Math.random() * 1e9));
 console.log(`fuzz seed ${SEED} (replay with FUZZ_SEED=${SEED})`);
 
@@ -202,15 +208,46 @@ async function fuzzRoom(cls: Cls, mode: string, seed: number) {
       }
     });
 
+  // A real tab (the hook's socket) tries again when an open fails; the
+  // driver gave up at once and lost the room with no word of why. It now
+  // tries as a tab does, and every failed open is kept: more than
+  // REFUSED_OPENS_MOST of them in a room fails it, so a build that refuses
+  // opens cannot pass by being retried.
+  const refused: string[] = [];
+  const openTab = async () => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await new Tab(cls, room).open();
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        refused.push(`${((Date.now() - t0) / 1000).toFixed(1)}s ${why}`);
+        log(`open failed (attempt ${attempt}): ${why}`);
+        if (attempt === OPEN_ATTEMPTS) {
+          // The room ends here, before its result file is written: leave
+          // the failed opens and the trace where a red run's files are kept.
+          const dir = path.join(import.meta.dirname, "results");
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(
+            path.join(dir, `fuzz-${room}.json`),
+            JSON.stringify({ seed, refused, trace }, null, 2)
+          );
+          throw new Error(
+            `${OPEN_ATTEMPTS} opens in a row failed in room ${room}:\n${refused.join("\n")}\nlast of the trace:\n${trace.slice(-60).join("\n")}`
+          );
+        }
+        await wait(250 * attempt);
+      }
+    }
+  };
   const reopen = async (slot: number) => {
-    const tab = await new Tab(cls, room).open();
+    const tab = await openTab();
     react(tab);
     tab.send({ type: MT.RESUME_REQUEST, requestIds: openIds(slot) });
     slots[slot].push(tab);
     return tab;
   };
   for (let i = 0; i < TABS; i++) {
-    const tab = await new Tab(cls, room).open();
+    const tab = await openTab();
     react(tab);
     slots.push([tab]);
   }
@@ -286,7 +323,7 @@ async function fuzzRoom(cls: Cls, mode: string, seed: number) {
   log("stop");
 
   const state = await settle(cls, room, { quietMs: 6000, maxMs: 150_000 });
-  const late = await new Tab(cls, room).open();
+  const late = await openTab();
   late.send({ type: MT.RESUME_REQUEST });
   const offer = await late
     .waitFor(
@@ -375,6 +412,10 @@ async function fuzzRoom(cls: Cls, mode: string, seed: number) {
   const dupUsers = users.filter((u, i) => users.indexOf(u) !== i);
   if (dupUsers.length)
     checks.push(`user messages stored twice: ${dupUsers.join(", ")}`);
+  if (refused.length > REFUSED_OPENS_MOST)
+    checks.push(
+      `${refused.length} socket opens failed (at most ${REFUSED_OPENS_MOST}): ${refused.join(" | ")}`
+    );
 
   const run: Run = { state, tabs, lateTab: late.frames, extra: {}, checks };
   const bad = violations(run);
@@ -388,6 +429,7 @@ async function fuzzRoom(cls: Cls, mode: string, seed: number) {
       {
         seed,
         bad,
+        refused,
         trace,
         requests: sent.map((q) => ({
           ...q,
@@ -418,6 +460,11 @@ async function fuzzRoom(cls: Cls, mode: string, seed: number) {
       1
     )
   );
+  // Said for a passing room too (vitest drops a passing test's console).
+  if (refused.length)
+    process.stdout.write(
+      `fuzz room ${room}: ${refused.length} failed socket open(s): ${refused.join(" | ")}\n`
+    );
   return { room, seed, submits, resets, starts: state.starts, bad, trace };
 }
 

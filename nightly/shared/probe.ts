@@ -153,6 +153,25 @@ type Waiter = {
   resolve: (f: Frame) => void;
 };
 
+/**
+ * What a plain request to a WebSocket URL answers, for a failed open. It is
+ * not an upgrade (`fetch` cannot ask for one), so a healthy Worker answers
+ * its own "not a WebSocket" status; an error of the platform or of the
+ * object's start shows as itself.
+ */
+async function refusal(url: string): Promise<string> {
+  try {
+    const response = await fetch(url.replace(/^ws/, "http"), {
+      signal: AbortSignal.timeout(10_000)
+    });
+    const body = (await response.text()).replace(/\s+/g, " ").slice(0, 300);
+    return `a plain request to the same URL then answers ${response.status}${body ? `: ${body}` : ""}`;
+  } catch (error) {
+    const cause = (error as { cause?: { message?: string } }).cause?.message;
+    return `a plain request to the same URL then fails too: ${error instanceof Error ? error.message : String(error)}${cause ? ` (${cause})` : ""}`;
+  }
+}
+
 /** One browser tab: a WebSocket that records every frame it receives. */
 export class Tab {
   readonly frames: Frame[] = [];
@@ -178,11 +197,37 @@ export class Tab {
     ws.addEventListener("close", () => {
       this.closed = true;
     });
+    const url = ws.url;
+    let opened = false;
     await new Promise<void>((resolve, reject) => {
-      ws.addEventListener("open", () => resolve(), { once: true });
-      ws.addEventListener("error", () => reject(new Error("ws error")), {
-        once: true
-      });
+      ws.addEventListener(
+        "open",
+        () => {
+          opened = true;
+          resolve();
+        },
+        { once: true }
+      );
+      ws.addEventListener(
+        "error",
+        (event) => {
+          // An error after the open (a reset drops the socket) is not a
+          // failed open: asking the URL again would only wake the object.
+          if (opened) return;
+          // A WebSocket says nothing about why its open failed, so the same
+          // URL is asked again as a plain request: its status and body are
+          // what the Worker (or the platform in front of it) answers there.
+          const said = (event as { message?: string }).message;
+          void refusal(url).then((answer) =>
+            reject(
+              new Error(
+                `ws error: the open of ${new URL(url).pathname} failed${said ? ` (${said})` : ""}; ${answer}`
+              )
+            )
+          );
+        },
+        { once: true }
+      );
     });
     ws.addEventListener("message", (e) => {
       let f: Frame;
