@@ -6,7 +6,6 @@
 import type { UIMessage } from "ai";
 import {
   FIBER_TASK,
-  removeEmptyReleaseTable,
   removeReleaseTable,
   setSessionConfig
 } from "agents/internal";
@@ -202,12 +201,7 @@ export class ReleasedRows {
       RELEASED_AI_CHAT_AGENT_TOOL_TABLES,
       this.host.definition,
       (requestId) => this.turnWaits(requestId),
-      // The runs' rows are still there, carried; the milestones' table
-      // may hold none.
-      (table) =>
-        releasedRowsIn(this.host.storage.sql, table) === 0
-          ? removeEmptyReleaseTable(this.host.storage, table)
-          : removeReleaseTable(this.host.storage, table)
+      (table) => removeReleaseTable(this.host.storage, table)
     );
   }
 
@@ -661,12 +655,10 @@ export function migrateReleasedRequestContext(storage: {
     if (stored !== null) {
       setSessionConfig(storage.sql, "", CHAT_REQUEST_CONTEXT_KEY, stored);
     }
-    removeReleaseTable(storage, RELEASED_REQUEST_CONTEXT);
-    return;
   }
-  // Nothing to move: a root drops the empty table, a sub-agent writes
-  // nothing.
-  removeEmptyReleaseTable(storage, RELEASED_REQUEST_CONTEXT);
+  // A root drops the table; a sub-agent deletes its rows, and with none
+  // writes nothing.
+  removeReleaseTable(storage, RELEASED_REQUEST_CONTEXT);
 }
 
 /**
@@ -688,7 +680,7 @@ export function removeEmptiedAgentToolTables(storage: {
     RELEASED_AI_CHAT_AGENT_TOOL_TABLES.runs
   ]) {
     if (releasedRowsIn(storage.sql, table) === 0) {
-      removeEmptyReleaseTable(storage, table);
+      removeReleaseTable(storage, table);
     }
   }
 }
