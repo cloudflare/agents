@@ -35,6 +35,7 @@ import { backoffDelay } from "./retries";
 import { withFiberStash } from "./fiber-stash";
 import type { Tasks } from "./tasks/tasks";
 import { importTaskRun, TaskStore, taskTables } from "./tasks/store";
+import { storedAsFacet } from "./dynamic-agents/facet-flag";
 import { removeReleaseTable } from "./release-migration";
 import { TaskSettlement } from "./tasks/settlement";
 import type {
@@ -992,6 +993,8 @@ export async function carryReleasedFacetWakes(
   storage: DurableObjectStorage,
   lifecycle: object
 ): Promise<void> {
+  // PROBE r4 (not for merge): a sub-agent leaves the release's index.
+  if (storedAsFacet(storage.kv)) return;
   if (!legacyTables(storage.sql).has(LEGACY_FACET_INDEX)) return;
   await moveLegacyFacetWakes(storage, lifecycle);
   // The index is a root's: a facet has none.
