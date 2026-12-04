@@ -480,7 +480,7 @@ describe.concurrent("reset fuzz", () => {
       endedTwice[cls].push(
         ...res.bad
           .filter((line) => ENDED_TWICE.test(line))
-          .map((line) => `${cls}, ${mode}: ${line}`)
+          .map((line) => `${cls}, ${mode} (room seed ${seed}): ${line}`)
       );
       const bad = res.bad.filter((line) => !ENDED_TWICE.test(line));
       expect(
