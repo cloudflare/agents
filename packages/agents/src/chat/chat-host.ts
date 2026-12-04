@@ -124,6 +124,18 @@ export interface ChatDeps {
    */
   readonly transcript?: (reread: boolean) => Promise<readonly UIMessage[]>;
   /**
+   * @internal The messages the host holds in memory, in step with every
+   * stored write (the stored path to its newest message, whole or its
+   * newest part). A turn whose transcript ends at the newest of them gives
+   * the model these, and a message a tab sends back that equals the held
+   * one is known to be stored as it is: neither reads the stored messages
+   * again. The lists tabs are sent do not come from here. A host whose
+   * list is not that path now (a window of it, or not current) answers
+   * `undefined`: the dispatch then compares a tab's list with the host's
+   * `transcript` view instead, and the turn reads the stored messages.
+   */
+  readonly heldMessages?: () => readonly UIMessage[] | undefined;
+  /**
    * How a turn ended that ended without its handler running again (stopped
    * while it waited to be retried), as `hooks.onResponse` hears of every
    * other end: a turn ends once, and its host is told once.
@@ -322,6 +334,31 @@ export interface ChatHost {
   respond(call: ChatModelCall): Promise<ChatModelStream | undefined>;
   readonly hooks?: ChatHooks;
   readonly options?: ChatOptions;
+}
+
+/** The size of each message a host holds, measured once. */
+const heldSizes = new WeakMap<object, number>();
+
+/** Encodes a held message's JSON to count its bytes. */
+const heldEncoder = new TextEncoder();
+
+/**
+ * How large the messages a host holds in memory are, as bytes of JSON (the
+ * unit a windowed read counts a stored row in): what `hydrationByteBudget`
+ * is compared with before a turn takes them without reading storage. A
+ * message is measured once.
+ */
+function heldSize(messages: readonly UIMessage[]): number {
+  let total = 0;
+  for (const message of messages) {
+    let size = heldSizes.get(message);
+    if (size === undefined) {
+      size = heldEncoder.encode(JSON.stringify(message)).byteLength;
+      heldSizes.set(message, size);
+    }
+    total += size;
+  }
+  return total;
 }
 
 /**
@@ -3010,6 +3047,33 @@ export function chatTurnDefinition(
               run.questionIsLast !== false
             ? { leafId: run.questionId }
             : {};
+      // The host's own list, when it is the stored path this transcript
+      // ends: the whole of a long chat is then not read again for every
+      // turn. Its last two messages are checked against the stored path's
+      // (two rows, whatever the chat's length): a held list that an earlier
+      // turn cut short (a regenerate that stored no reply) or that an app
+      // changed differs there, and storage is read as before.
+      const held = deps.heldMessages?.();
+      const newest = held?.at(-1);
+      const limit = host.options?.hydrationByteBudget;
+      if (
+        held &&
+        newest &&
+        (leaf.leafId === undefined || leaf.leafId === newest.id) &&
+        // A list that has outgrown the byte budget is read again, windowed.
+        (limit === undefined ||
+          !Number.isFinite(limit) ||
+          limit <= 0 ||
+          heldSize(held) <= limit)
+      ) {
+        const tail = await session.internal_storedPathRows({
+          skip: 0,
+          limit: 2
+        });
+        if (tail[0]?.id === newest.id && tail[1]?.id === held.at(-2)?.id) {
+          return [...held];
+        }
+      }
       // A byte budget reads only the newest messages that fit it.
       const budget = host.options?.hydrationByteBudget;
       // Zero, a negative or no finite budget reads the whole path, as the

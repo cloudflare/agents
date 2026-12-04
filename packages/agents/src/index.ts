@@ -3,6 +3,7 @@ import {
   migrateReleaseStorage,
   type ReleaseMigrationStep
 } from "./release-migration";
+import { migrateReleasedTaskRuns } from "./tasks/store";
 import {
   __DO_NOT_USE_WILL_BREAK__agentContext as agentContext,
   type AgentEmail
@@ -938,7 +939,14 @@ export class Agent<
    * one that reshapes Tasks' table first, then those that make runs.
    */
   private _ownReleaseMigrationSteps(): readonly ReleaseMigrationStep[] {
-    return [migrateReleasedFibers];
+    return [
+      // First: every step that writes a run comes after it.
+      migrateReleasedTaskRuns,
+      // After Tasks' own: a release Task's run is there before a fiber is
+      // imported, so a fiber under an id a Task already holds is not
+      // carried and the Task stands.
+      migrateReleasedFibers
+    ];
   }
 
   /**

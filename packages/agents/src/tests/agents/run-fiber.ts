@@ -212,7 +212,7 @@ export class TestRunFiberAgent extends Agent {
   async runWithFailingCleanup(value: string): Promise<string> {
     this.sql`
       CREATE TRIGGER fail_run_fiber_cleanup
-      BEFORE DELETE ON cf_agents_task_runs_2
+      BEFORE DELETE ON cf_agents_task_runs
       WHEN json_extract(OLD.input, '$.name') = 'cleanup-failure'
       BEGIN
         SELECT RAISE(FAIL, 'simulated fiber cleanup failure');
@@ -232,7 +232,7 @@ export class TestRunFiberAgent extends Agent {
   ): Promise<string | null> {
     this.sql`
       CREATE TRIGGER fail_run_fiber_cleanup
-      BEFORE DELETE ON cf_agents_task_runs_2
+      BEFORE DELETE ON cf_agents_task_runs
       WHEN json_extract(OLD.input, '$.name') = 'cleanup-failure-after-error'
       BEGIN
         SELECT RAISE(FAIL, 'simulated fiber cleanup failure');
@@ -601,7 +601,7 @@ export class TestRunFiberAgent extends Agent {
   async insertPendingManagedRun(id: string): Promise<void> {
     const now = Date.now();
     this.sql`
-      INSERT INTO cf_agents_task_runs_2
+      INSERT INTO cf_agents_task_runs
         (run_id, definition, input, status, retain, attempt, next_at,
          cancel_requested, created_at, updated_at)
       VALUES (${id}, '__cf_managed_fiber', ${JSON.stringify({ name: "later" })},
@@ -616,7 +616,7 @@ export class TestRunFiberAgent extends Agent {
   async insertResolvedThenResetManagedRun(id: string): Promise<void> {
     const now = Date.now();
     this.sql`
-      INSERT INTO cf_agents_task_runs_2
+      INSERT INTO cf_agents_task_runs
         (run_id, definition, input, status, retain, attempt, generation,
          next_at, cancel_requested, created_at, updated_at)
       VALUES (${id}, '__cf_managed_fiber', ${JSON.stringify({ name: "managed" })},
@@ -628,7 +628,7 @@ export class TestRunFiberAgent extends Agent {
       ["resolved", { status: "completed" }]
     ] as const) {
       this.sql`
-        UPDATE cf_agents_task_runs_2
+        UPDATE cf_agents_task_runs
         SET checkpoint = json_set(coalesce(checkpoint, '{}'), '$.' || json_quote(${key}), json(${JSON.stringify(value)}))
         WHERE run_id = ${id}
       `;
@@ -866,7 +866,7 @@ export class TestRunFiberAgent extends Agent {
   private _readRunSnapshot(id: string): unknown {
     const rows = this.sql<{ value: string | null }>`
       SELECT checkpoint -> '$.snapshot' AS value
-      FROM cf_agents_task_runs_2 WHERE run_id = ${id}
+      FROM cf_agents_task_runs WHERE run_id = ${id}
     `;
     return rows[0]?.value != null ? JSON.parse(rows[0].value) : null;
   }
@@ -1095,7 +1095,7 @@ export class TestRunFiberAgent extends Agent {
   async runManagedFailingWithFailedSettle(fiberId: string): Promise<void> {
     this.sql`
       CREATE TRIGGER fail_managed_fiber_settle
-      BEFORE UPDATE OF status ON cf_agents_task_runs_2
+      BEFORE UPDATE OF status ON cf_agents_task_runs
       WHEN json_extract(OLD.input, '$.name') = 'managed-settle-failure'
         AND NEW.status = 'error'
       BEGIN
@@ -1115,7 +1115,7 @@ export class TestRunFiberAgent extends Agent {
     }
     // Due now, as the next start's reconcile makes a run left `running`.
     this.sql`
-      UPDATE cf_agents_task_runs_2 SET next_at = ${Date.now()}
+      UPDATE cf_agents_task_runs SET next_at = ${Date.now()}
       WHERE run_id = ${fiberId} AND status = 'running'
     `;
   }
@@ -1152,7 +1152,7 @@ export class TestRunFiberAgent extends Agent {
   /** The earliest wake of a fiber run (epoch ms), or null when none is armed. */
   async getFiberWakeTime(): Promise<number | null> {
     const rows = this.sql<{ time: number | null }>`
-      SELECT min(next_at) AS time FROM cf_agents_task_runs_2
+      SELECT min(next_at) AS time FROM cf_agents_task_runs
       WHERE definition IN ('__cf_fiber', '__cf_managed_fiber')
         AND status IN ('pending', 'running')
     `;
@@ -1167,7 +1167,7 @@ export class TestRunFiberAgent extends Agent {
   async simulateAlarmCycle(): Promise<number | null> {
     // A retry waits out its backoff; this cycle stands in for that wake.
     this.sql`
-      UPDATE cf_agents_task_runs_2 SET next_at = ${Date.now()}
+      UPDATE cf_agents_task_runs SET next_at = ${Date.now()}
       WHERE definition IN ('__cf_fiber', '__cf_managed_fiber')
         AND status = 'pending' AND next_at IS NOT NULL
     `;

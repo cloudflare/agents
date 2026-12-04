@@ -239,6 +239,12 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   readonly harness = new ThinkHarness({
     tasks: this.tasks,
     system: "You are a test.",
+    // The replies a tab sent back as stored with its request, when a test
+    // names them.
+    repliesSentWith: () => {
+      const ids = this.ctx.storage.kv.get<string[]>("test:replies-sent");
+      return ids ? new Set(ids) : undefined;
+    },
     // A host that sends some stored messages in another role than they
     // are stored in (Think sends an execution's outcome note, stored as a
     // system message, as user context).
@@ -2260,6 +2266,94 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     this.harness.forgetSettled("");
   }
 
+  /**
+   * A turn through the dispatch whose tab sent every stored reply back as
+   * stored; returns how many statements read one message by its id.
+   */
+  async dispatchTurnCountingPointReads(
+    requestId: string,
+    text: string
+  ): Promise<number> {
+    const replies = (await this.harness.session().messages())
+      .filter((message) => message.role === "assistant")
+      .map((message) => message.id);
+    this.ctx.storage.kv.put("test:replies-sent", replies);
+    const sql = this.ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    let reads = 0;
+    sql.exec = ((query: string, ...bindings: SqlStorageValue[]) => {
+      if (/FROM cf_agents_session_messages\b[\s\S]*\bid = \?/.test(query)) {
+        reads++;
+      }
+      return exec(query, ...bindings);
+    }) as typeof sql.exec;
+    try {
+      await this.dispatchTurn(requestId, text);
+      await this.harness.session().wait(requestId);
+    } finally {
+      sql.exec = exec;
+      this.ctx.storage.kv.delete("test:replies-sent");
+    }
+    return reads;
+  }
+
+  /**
+   * A turn through the dispatch from a tab that sends its whole list, on a
+   * host that keeps the chat in memory (its `transcript`); returns how many
+   * statements read one message by its id.
+   */
+  async dispatchWholeListCountingPointReads(
+    requestId: string,
+    text: string,
+    /** The host's held list: none offered, or one that is not the path. */
+    held?: "not the whole path"
+  ): Promise<number> {
+    const stored = await this.harness.session().messages();
+    this.ctx.storage.kv.put(
+      "test:replies-sent",
+      stored.filter((m) => m.role === "assistant").map((m) => m.id)
+    );
+    const sql = this.ctx.storage.sql;
+    const exec = sql.exec.bind(sql);
+    let reads = 0;
+    sql.exec = ((query: string, ...bindings: SqlStorageValue[]) => {
+      if (/FROM cf_agents_session_messages\b[\s\S]*\bid = \?/.test(query)) {
+        reads++;
+      }
+      return exec(query, ...bindings);
+    }) as typeof sql.exec;
+    try {
+      await submitTurn(
+        this.harness.chatDeps("", {
+          kv: this.ctx.storage.kv,
+          // The host's view of the chat, held in memory.
+          transcript: async () => stored,
+          // A host whose held list is not the whole stored path says so
+          // with `undefined`, as Think does for a window of a long chat.
+          ...(held && { heldMessages: () => undefined })
+        }),
+        this.harness.chatLane(""),
+        {
+          trigger: "submit-message",
+          messages: [
+            ...stored,
+            {
+              id: `u-${requestId}`,
+              role: "user",
+              parts: [{ type: "text", text }]
+            }
+          ]
+        },
+        { requestId, retain: true }
+      );
+      await this.harness.session().wait(requestId);
+    } finally {
+      sql.exec = exec;
+      this.ctx.storage.kv.delete("test:replies-sent");
+    }
+    return reads;
+  }
+
   /** An operation's status, by its id. */
   statusOf(operationId: string) {
     return this.harness.session().inspect(operationId);
@@ -2886,6 +2980,21 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     this.#recovery.stallTimeoutMs = ms;
   }
 
+  /** How many messages have been read by id for ThinkChat's tabs. */
+  messagesReadById(): number {
+    return this.#messagesReadById;
+  }
+
+  #messagesReadById = (() => {
+    // Counted where ThinkChat asks the harness for stored messages.
+    const read = this.harness.storedMessages.bind(this.harness);
+    this.harness.storedMessages = async (session, ids) => {
+      this.#messagesReadById += ids.length;
+      return read(session, ids);
+    };
+    return 0;
+  })();
+
   dangerousRuns(): number {
     return this.ctx.storage.kv.get<number>(DANGEROUS_RUNS_KEY) ?? 0;
   }
@@ -3067,7 +3176,7 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
   abortWithReportOwed(operationId: string): void {
     const now = Date.now();
     this.ctx.storage.sql.exec(
-      `UPDATE cf_agents_task_runs_2
+      `UPDATE cf_agents_task_runs
        SET status = 'aborted', cancel_requested = 1, cancel_reason = 'aborted',
            generation = NULL, next_at = NULL, settled_at = ?, updated_at = ?,
            notified = NULL
@@ -3468,7 +3577,7 @@ export class ThinkWithStreamsObject extends DurableObject<Cloudflare.Env> {
     const tables = sql
       .exec<{ name: string }>(
         `SELECT name FROM sqlite_master
-         WHERE type = 'table' AND name LIKE 'cf_agents_task_runs_2%'`
+         WHERE type = 'table' AND name LIKE 'cf_agents_task_runs%'`
       )
       .toArray()
       .map((row) => row.name);
@@ -3627,7 +3736,7 @@ export class ThinkHarnessFacetChild extends Agent<Cloudflare.Env> {
     const table = sql
       .exec<{ name: string }>(
         `SELECT name FROM sqlite_master
-         WHERE type = 'table' AND name LIKE 'cf_agents_task_runs_2%'`
+         WHERE type = 'table' AND name LIKE 'cf_agents_task_runs%'`
       )
       .toArray()
       .map((row) => row.name)
@@ -3646,7 +3755,7 @@ export class ThinkHarnessFacetChild extends Agent<Cloudflare.Env> {
       this.lifecycle,
       this.harness,
       null,
-      table.slice("cf_agents_task_runs_2".length)
+      table.slice("cf_agents_task_runs".length)
     );
   }
 
@@ -3743,7 +3852,7 @@ function downgradeToStore(
       status: string;
       checkpoint: string | null;
     }>(
-      `SELECT run_id, input, status, checkpoint FROM cf_agents_task_runs_2${tasks}
+      `SELECT run_id, input, status, checkpoint FROM cf_agents_task_runs${tasks}
        WHERE definition = '__cf_think_harness_operation'
          AND status IN ('pending', 'running')
        ORDER BY seq`
@@ -3788,7 +3897,7 @@ function downgradeToStore(
     if (run.status === "running") store.start(session, id);
     const started = sql
       .exec<{ step_name: string }>(
-        `SELECT step_name FROM cf_agents_task_steps_2${tasks}
+        `SELECT step_name FROM cf_agents_task_steps${tasks}
          WHERE run_id = ? AND state = 'running'`,
         run.run_id
       )
@@ -3804,11 +3913,11 @@ function downgradeToStore(
       )
     });
     sql.exec(
-      `DELETE FROM cf_agents_task_steps_2${tasks} WHERE run_id = ?`,
+      `DELETE FROM cf_agents_task_steps${tasks} WHERE run_id = ?`,
       run.run_id
     );
     sql.exec(
-      `DELETE FROM cf_agents_task_runs_2${tasks} WHERE run_id = ?`,
+      `DELETE FROM cf_agents_task_runs${tasks} WHERE run_id = ?`,
       run.run_id
     );
   }

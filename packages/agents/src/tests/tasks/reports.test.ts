@@ -181,7 +181,7 @@ describe("Tasks reports after a reset", () => {
         await until(() => instance.reports.includes("r:completed"));
         // As if the isolate died before `notified` was written.
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs_2 SET notified = NULL WHERE run_id = 'r'"
+          "UPDATE cf_agents_task_runs SET notified = NULL WHERE run_id = 'r'"
         );
         instance.reports.length = 0;
         await (
@@ -326,7 +326,7 @@ describe("Tasks terminal reports across a reset", () => {
           start: "alarm"
         });
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs_2 SET status = 'aborted', next_at = NULL, settled_at = ? WHERE run_id = 'cut'",
+          "UPDATE cf_agents_task_runs SET status = 'aborted', next_at = NULL, settled_at = ? WHERE run_id = 'cut'",
           Date.now()
         );
         state.storage.sql.exec(
@@ -490,7 +490,7 @@ describe("Tasks terminal reports across a reset", () => {
         const now = Date.now();
         for (let i = 0; i < 120; i++) {
           state.storage.sql.exec(
-            `INSERT INTO cf_agents_task_runs_2
+            `INSERT INTO cf_agents_task_runs
                (run_id, definition, status, retain, attempt, cancel_requested,
                 created_at, updated_at, settled_at)
              VALUES (?, '__cf_reported', 'skipped', 1, 0, 0, ?, ?, ?)`,
@@ -689,7 +689,7 @@ describe("Tasks listing without results", () => {
         // A result that would not parse: a listing without results never
         // touches it.
         state.storage.sql.exec(
-          "UPDATE cf_agents_task_runs_2 SET result = '{' WHERE run_id = 'listed'"
+          "UPDATE cf_agents_task_runs SET result = '{' WHERE run_id = 'listed'"
         );
         const [light] = instance.tasks.peekList({
           definition: "__cf_echo",
