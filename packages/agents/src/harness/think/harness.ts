@@ -3528,7 +3528,20 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               await this.#groupedNow(
                 "persist_incoming_messages",
                 "turn",
-                { session, operationId, continuation: false },
+                {
+                  session,
+                  operationId,
+                  continuation: false,
+                  // As `chat_turn` is told below: a submission's store is
+                  // the submission's.
+                  ...(stored.toolAnswer === true
+                    ? { origin: "tool-answer" as const }
+                    : this.#submissionAttempts.has(
+                          submissionAttemptKey(session, operationId)
+                        )
+                      ? { origin: "submission" as const }
+                      : {})
+                },
                 {},
                 () => this.#place(run, session, operationId, stored, live)
               )

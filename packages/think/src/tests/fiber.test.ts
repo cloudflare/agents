@@ -1,4 +1,4 @@
-import { env } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { describe, expect, it } from "vitest";
 import type { ThinkFiberTestAgent } from "./agents/fiber";
@@ -97,6 +97,44 @@ describe("Think — fiber recovery", () => {
       { name: "chat_submission", under: undefined },
       { name: "accept_chat_submission", under: "chat_submission" }
     ]);
+  });
+
+  it("accepts a tab's request inside chat_interaction, the chat dispatch's span, as this agent's", async () => {
+    const room = `interaction-span-${crypto.randomUUID()}`;
+    const agent = await freshAgent(room);
+    const response = await exports.default.fetch(
+      `http://example.com/agents/think-fiber-test-agent/${room}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    expect(response.status).toBe(101);
+    const ws = response.webSocket as WebSocket;
+    ws.accept();
+    ws.send(
+      JSON.stringify({
+        type: "cf_agent_use_chat_request",
+        id: "req-interaction-span",
+        init: {
+          method: "POST",
+          body: JSON.stringify({
+            messages: [
+              {
+                id: "u-interaction-span",
+                role: "user",
+                parts: [{ type: "text", text: "hello" }]
+              }
+            ]
+          })
+        }
+      })
+    );
+    await expect
+      .poll(async () =>
+        ((await agent.getSpansOpened()) as unknown as { name: string }[]).map(
+          (span) => span.name
+        )
+      )
+      .toContain("chat_interaction");
+    ws.close();
   });
 
   it("should detect and recover an interrupted fiber", async () => {
