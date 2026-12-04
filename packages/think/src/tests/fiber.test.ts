@@ -78,6 +78,27 @@ describe("Think — fiber recovery", () => {
     ]);
   });
 
+  it("accepts a submission inside chat_submission and accept_chat_submission", async () => {
+    const agent = await freshAgent("submission-spans");
+    await agent.submitMessages([
+      {
+        id: "q1",
+        role: "user",
+        parts: [{ type: "text", text: "hello" }]
+      }
+    ]);
+    const spans = (await agent.getSpansOpened()) as unknown as {
+      name: string;
+      under: string | undefined;
+    }[];
+    expect(
+      spans.filter((span) => span.name.endsWith("chat_submission"))
+    ).toEqual([
+      { name: "chat_submission", under: undefined },
+      { name: "accept_chat_submission", under: "chat_submission" }
+    ]);
+  });
+
   it("should detect and recover an interrupted fiber", async () => {
     const agent = await freshAgent("rf-recovery");
     await agent.insertInterruptedFiber("test-fiber", {

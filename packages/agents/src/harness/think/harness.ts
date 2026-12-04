@@ -1485,7 +1485,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                 run.id
               );
             }
-            return this.#operate(input, run);
+            return definition === SUBMISSION_DEFINITION
+              ? this.#asSubmission(run, () => this.#operate(input, run))
+              : this.#operate(input, run);
           }
           const session = this.#operationOf(run.id)[0];
           // Once, when the request is placed (a later attempt has them):
@@ -7161,6 +7163,33 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       telemetry.experimental_telemetry = turnTelemetryV6(base, identity);
     }
     return { tracing, telemetry };
+  }
+
+  /**
+   * A submission's attempt as think 0.24 grouped it: `chat_submission`
+   * with `execute_chat_submission` inside it, around the whole attempt.
+   * With no tracing asked for, `work` alone.
+   */
+  #asSubmission<T>(run: TaskStep, work: () => Promise<T>): Promise<T> {
+    const [session, operationId] = this.#operationOf(run.id);
+    const tracing = this.#options.tracing?.({
+      session,
+      operationId,
+      continuation: false
+    });
+    if (tracing === undefined) return work();
+    const spans = tracing.tracer ?? tracer;
+    const attributes = {
+      "cloudflare.agents.component": "think",
+      "cloudflare.agents.turn.request_id": operationId,
+      "cloudflare.agents.turn.trigger": "submission",
+      "cloudflare.agents.turn.admission": "execute"
+    };
+    return Promise.resolve(
+      spans.withSpan("chat_submission", attributes, () =>
+        spans.withSpan("execute_chat_submission", attributes, work)
+      )
+    );
   }
 
   /**
