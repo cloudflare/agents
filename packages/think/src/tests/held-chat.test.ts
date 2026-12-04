@@ -16,6 +16,7 @@ type Agent = {
   editLatestReplyForTest(text: string): Promise<void>;
   clearForTest(): Promise<void>;
   resetIsolateForTest(): Promise<void>;
+  heldIsTrustedForTest(): Promise<boolean>;
   compactForTest(): Promise<unknown>;
   regenerateForTest(nth?: number): Promise<void>;
 };
@@ -95,6 +96,18 @@ describe("Think: the model is sent what the transcript stores", () => {
     expect(await agent.askAndWaitForTest("three")).toBe("completed");
     expect(await sentWhatIsStored(agent)).toHaveLength(5);
   });
+
+  it.each(places)(
+    "a start that read the whole chat leaves its list trusted, so the first request after it does not read the stored chat again (%s)",
+    async (where) => {
+      const name = `held-start-${crypto.randomUUID()}`;
+      const first = await agentNamed(name, where);
+      expect(await first.askAndWaitForTest("one")).toBe("completed");
+      await first.resetIsolateForTest().catch(() => {});
+      const agent = await agentNamed(name, where);
+      expect(await agent.heldIsTrustedForTest()).toBe(true);
+    }
+  );
 
   it("after a compaction", async () => {
     const agent = await agentNamed(`held-compact-${crypto.randomUUID()}`);

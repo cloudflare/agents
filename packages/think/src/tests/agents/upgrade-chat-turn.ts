@@ -211,6 +211,11 @@ export class ThinkUpgradeChatTurnAgent extends Think {
   }
 
   /** End this isolate, as an eviction or a deploy does. */
+  /** Whether the chat module may take this agent's list for the stored chat. */
+  heldIsTrustedForTest(): boolean {
+    return this.harness.heldTrust().trusted;
+  }
+
   async resetIsolateForTest(): Promise<void> {
     await this.ctx.storage.sync();
     this.ctx.abort("test reset");
