@@ -3900,8 +3900,6 @@ export function chatTurnDefinition(
           // Room was made: ask the model again, once, with the transcript
           // as it is now.
           overflowTried = true;
-          // Read from storage: room was made in it.
-          if (heldAtStart) heldAtStart = { ...heldAtStart, trusted: false };
           const transcript = await history();
           call = {
             ...call,

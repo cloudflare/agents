@@ -12,6 +12,10 @@ type Reads = {
   getMessage: number;
   internal_messagesById: number;
 };
+type Measured = Reads & {
+  /** The texts of the messages the app was given for the measured turn. */
+  messagesGiven: string;
+};
 
 /**
  * A warm turn reads what the turn needs, whatever the chat's length: the
@@ -68,7 +72,10 @@ describe("AIChatAgent warm turn cost", () => {
     | "error"
     | "tool-answer-mid-turn"
     | "persist"
-    | "restart";
+    | "restart"
+    | "in-band-error"
+    | "reset-mid-turn"
+    | "stale-list";
 
   /**
    * The stored-message reads of one turn made after `before` turns and,
@@ -77,7 +84,7 @@ describe("AIChatAgent warm turn cost", () => {
   async function readsOfTurnAfter(
     before: number,
     event?: Event
-  ): Promise<Reads> {
+  ): Promise<Measured> {
     const room = crypto.randomUUID();
     const seen: OutgoingMessage[] = [];
     const connect = async () => {
@@ -255,6 +262,92 @@ describe("AIChatAgent warm turn cost", () => {
         .toBeGreaterThan(answers);
       await agent.releaseStreamForTest("mid");
       await ended;
+    } else if (event === "in-band-error") {
+      // A turn whose reply's stream carries the provider's error after
+      // some text: it is not tried again.
+      const list = await stored();
+      await request(
+        "in-band",
+        [
+          ...list,
+          {
+            id: "user-in-band",
+            role: "user",
+            parts: [{ type: "text", text: "in band" }]
+          }
+        ],
+        {
+          format: "sse",
+          streamError: "the provider refused",
+          errorAfterChunks: 2
+        }
+      );
+    } else if (event === "reset-mid-turn") {
+      // The object is reset while a reply streams; the turn is recovered
+      // and ends cleanly on its second attempt.
+      await agent.holdStreamForTest("cut");
+      const list = await stored();
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+          id: "cut",
+          init: {
+            method: "POST",
+            body: JSON.stringify({
+              messages: [
+                ...list,
+                {
+                  id: "user-cut",
+                  role: "user",
+                  parts: [{ type: "text", text: "cut" }]
+                }
+              ],
+              format: "plaintext",
+              chunkCount: 2,
+              chunkDelayMs: 0
+            })
+          }
+        })
+      );
+      await expect.poll(() => agent.isStreamHeldForTest("cut")).toBe(true);
+      await agent.resetIsolateForTest().catch(() => {});
+      agent = await getAgentByName(env.SlowStreamAgent, room);
+      ws = await connect();
+      await expect
+        .poll(async () => (await stored()).length, { timeout: 15_000 })
+        .toBe(list.length + 2);
+      await agent.waitForIdleForTest();
+    } else if (event === "stale-list") {
+      // The agent's list is made to differ from the stored chat in a
+      // message's content, the ids the same; then something drops trust.
+      const stale = (await stored()).map((message, i) =>
+        i === 0
+          ? { ...message, parts: [{ type: "text", text: "never stored" }] }
+          : message
+      );
+      await runInDurableObject(
+        env.SlowStreamAgent.get(env.SlowStreamAgent.idFromName(room)),
+        (instance) => {
+          (instance as unknown as { messages: ChatMessage[] }).messages =
+            stale as ChatMessage[];
+        }
+      );
+      const stops = await agent.handledMessageCountForTest(
+        MessageType.CF_AGENT_CHAT_REQUEST_CANCEL
+      );
+      ws.send(
+        JSON.stringify({
+          type: MessageType.CF_AGENT_CHAT_REQUEST_CANCEL,
+          id: "no-such-request"
+        })
+      );
+      await expect
+        .poll(() =>
+          agent.handledMessageCountForTest(
+            MessageType.CF_AGENT_CHAT_REQUEST_CANCEL
+          )
+        )
+        .toBeGreaterThan(stops);
     } else if (event === "restart") {
       // The object is evicted: the next thing it does is start again and
       // read its messages.
@@ -337,7 +430,10 @@ describe("AIChatAgent warm turn cost", () => {
     );
     // The turn ran: its question and its reply are stored.
     expect(await stored()).toHaveLength(held.length + 2);
-    return reads;
+    return {
+      ...reads,
+      messagesGiven: await agent.getLastContentSeenForTest()
+    };
   }
 
   it("after a regenerate that stored no reply, the next turn gives the model the stored path", async () => {
@@ -408,7 +504,9 @@ describe("AIChatAgent warm turn cost", () => {
     "stop-of-nothing",
     "error",
     "tool-answer-mid-turn",
-    "persist"
+    "persist",
+    "in-band-error",
+    "reset-mid-turn"
   ] as const) {
     it(`the turn after ${event} reads the stored chat again, and each message its tab sent back`, async () => {
       // After three plain turns the next reads nothing of the transcript…
@@ -441,6 +539,93 @@ describe("AIChatAgent warm turn cost", () => {
       expect(after.internal_messagesById).toBe(plain.internal_messagesById);
     });
   }
+
+  it("a list that differs from the stored chat in content, once untrusted, is not what the app is given", async () => {
+    const reads = await readsOfTurnAfter(3, "stale-list");
+    expect(reads.getRecentHistory).toBe(1);
+    expect(reads.messagesGiven).not.toContain("never stored");
+    expect(reads.messagesGiven).toContain("question 1");
+  });
+
+  it("the turn after a reply stored with a client tool call still open reads the stored chat", async () => {
+    for (const [openCall, expected] of [
+      [false, 0],
+      [true, 1]
+    ] as const) {
+      const room = crypto.randomUUID();
+      const { ws } = await connectChatWS(`/agents/test-chat-agent/${room}`);
+      const seen: OutgoingMessage[] = [];
+      ws.addEventListener("message", (event) => {
+        seen.push(JSON.parse(event.data as string) as OutgoingMessage);
+      });
+      const agent = await getAgentByName(env.TestChatAgent, room);
+      const stored = async () =>
+        (await agent.getPersistedMessages()) as ChatMessage[];
+      const ask = async (n: number, body: Record<string, unknown> = {}) => {
+        ws.send(
+          JSON.stringify({
+            type: MessageType.CF_AGENT_USE_CHAT_REQUEST,
+            id: `req-${n}`,
+            init: {
+              method: "POST",
+              body: JSON.stringify({
+                messages: [
+                  ...(await stored()),
+                  {
+                    id: `user-${n}`,
+                    role: "user",
+                    parts: [{ type: "text", text: `question ${n}` }]
+                  }
+                ],
+                ...body
+              })
+            }
+          })
+        );
+        await expect
+          .poll(() =>
+            seen.some(
+              (m) =>
+                isUseChatResponseMessage(m) && m.id === `req-${n}` && m.done
+            )
+          )
+          .toBe(true);
+        await agent.waitForIdleForTest();
+      };
+      await ask(1);
+      await ask(2);
+      await ask(3, openCall ? { clientToolCall: true } : {});
+      const stub = env.TestChatAgent.get(env.TestChatAgent.idFromName(room));
+      await runInDurableObject(stub, (instance) => {
+        // SAFETY: the test wraps the session handle the agent's turns use.
+        const target = instance as unknown as {
+          sessions: {
+            session(): {
+              getRecentHistory: (...a: unknown[]) => unknown;
+            };
+          };
+          recentReadsForTest?: number;
+        };
+        const session = target.sessions.session();
+        const original = session.getRecentHistory.bind(session);
+        target.recentReadsForTest = 0;
+        session.getRecentHistory = (...args: unknown[]) => {
+          target.recentReadsForTest = (target.recentReadsForTest ?? 0) + 1;
+          return original(...args);
+        };
+      });
+      await ask(4);
+      ws.close(1000);
+      expect(
+        await runInDurableObject(
+          stub,
+          (instance) =>
+            (instance as unknown as { recentReadsForTest: number })
+              .recentReadsForTest
+        )
+      ).toBe(expected);
+    }
+  });
 
   // A list the app submits may change any message, not only the end.
   for (const trusted of [true, false]) {
@@ -503,6 +688,9 @@ describe("AIChatAgent warm turn cost", () => {
     const long = await readsOfTurnAfter(12);
     // Neither reads the transcript back for the model.
     expect([long.getHistory, long.getRecentHistory]).toEqual([0, 0]);
-    expect(long).toEqual(short);
+    expect({ ...long, messagesGiven: "" }).toEqual({
+      ...short,
+      messagesGiven: ""
+    });
   });
 });
