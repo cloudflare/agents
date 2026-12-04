@@ -1,5 +1,4 @@
 import { hasTable } from "./lifecycle/schema";
-import { storedAsFacet } from "./dynamic-agents/facet-flag";
 import {
   migrateReleaseStorage,
   type ReleaseMigrationStep
@@ -1117,12 +1116,6 @@ export class Agent<
     this.tasks = new Tasks({
       onError: (error) => this.onError(error)
     });
-    // In a sub-agent the migration's Tasks step does nothing: Tasks' own
-    // start carries the release's runs, at the starts that release ran
-    // since.
-    this.tasks.carryReleasedRunsWhen(
-      () => this._releaseRanSince && storedAsFacet(this.ctx.storage.kv)
-    );
 
     // Framework-internal reserved (`__cf`-prefixed) definitions — chat
     // turns, chat recovery, messenger replies — register eagerly through

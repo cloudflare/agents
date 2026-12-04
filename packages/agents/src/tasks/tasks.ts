@@ -331,20 +331,6 @@ export class Tasks<
   #isolateStartedAt = 0;
   /** Whether this is the default instance: the one agents 0.34 had. */
   readonly #defaultInstance: boolean;
-  /** Asked at each start: whether to carry agents 0.34's runs then. */
-  #releaseRanSince: (() => boolean) | undefined;
-
-  /**
-   * @internal The host says, at each start, whether agents 0.34 ran on
-   * this object since its runs were last carried and they are still to be
-   * carried here (an Agent that is a sub-agent: its migration's step does
-   * nothing). Asked before any wake is armed; with no run of that
-   * release's nothing is written.
-   */
-  carryReleasedRunsWhen(ask: () => boolean): void {
-    this.#releaseRanSince = ask;
-  }
-
   /** This instance's tables, resolved once. */
   readonly #tables: TaskTables;
   /** This instance's schema version key. */
@@ -631,12 +617,6 @@ export class Tasks<
         5: make
       }
     });
-    // A sub-agent of an Agent: the migration's step does nothing there, so
-    // the runs agents 0.34 left are carried here, before any wake is
-    // armed, at the starts the host says that release ran since.
-    if (this.#defaultInstance && this.#releaseRanSince?.()) {
-      this.#store.carryReleasedRuns(RELEASED_TASK_RUNS, "empty");
-    }
     this.#reconcile();
     await this.#syncAllWakes();
     await this.#handOverSoon();

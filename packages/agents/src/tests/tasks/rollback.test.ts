@@ -360,6 +360,39 @@ describe("Tasks upgraded from agents 0.34.0", () => {
     );
   });
 
+  it("Tasks' own start over 0.34.0's table holding no run issues no statement that writes to it", async () => {
+    const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: TaskHarnessObject, state) => {
+        // 0.34's tables with no run, and its schema version: the start
+        // looks at them once.
+        release(state.storage.sql).ensureTables();
+        state.storage.kv.put("cf_agents:tasks_schema_version", 1);
+        const written: string[] = [];
+        const sql = state.storage.sql;
+        const exec = sql.exec.bind(sql);
+        // Recorded on the object's own handle: Tasks holds no other.
+        (sql as { exec: SqlStorage["exec"] }).exec = ((
+          query: string,
+          ...bindings: unknown[]
+        ) => {
+          if (
+            query.includes("cf_agents_task_runs") &&
+            !/^\s*(SELECT|PRAGMA)\b/i.test(query)
+          ) {
+            written.push(query.trim().split(/\s+/).slice(0, 3).join(" "));
+          }
+          return exec(query, ...bindings);
+        }) as SqlStorage["exec"];
+        await instance.lifecycle.start();
+        expect(written).toEqual([]);
+        // Still there, as a sub-agent leaves it: nothing was dropped.
+        expect(columns(state, "cf_agents_task_runs")).toContain("state");
+      }
+    );
+  });
+
   it("with no run to move, the step writes nothing in a sub-agent, and a root makes this version's tables and drops 0.34.0's", async () => {
     for (const facet of [true, false]) {
       const stub = env.TaskHarnessObject.getByName(crypto.randomUUID());
