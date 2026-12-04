@@ -4,7 +4,8 @@ import { getAgentByName } from "agents";
 import {
   maskIds,
   settledShape,
-  shapeDifferences
+  shapeDifferences,
+  RELEASE_FIBER_TABLES
 } from "../../../agents/src/tests/helpers/release-storage";
 import releasedThinkStorage from "../../../agents/src/tests/helpers/release-dumps/think.json";
 
@@ -51,13 +52,15 @@ describe("Think upgraded over a release's storage", () => {
     ).storageShapeForTest();
 
     // The work list. A migration unit deletes the lines it makes true.
-    expect(shapeDifferences(migrated, bornHere)).toEqual([
+    expect(
+      shapeDifferences(migrated, bornHere, {
+        // The M2 exception: they stay, and must be empty.
+        mayStayEmpty: RELEASE_FIBER_TABLES
+      })
+    ).toEqual([
       "table cf_agents_chat_progress: only in the upgraded object",
       "table cf_agents_context_blocks: only in the upgraded object",
-      "table cf_agents_facet_runs: only in the upgraded object",
-      "table cf_agents_fibers: only in the upgraded object",
       "table cf_agents_jobs: column order differs: upgraded (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, created_at, attempts, held_since), born here (id, capability, fn, time, payload, retry_options, singleflight, hung_timeout_seconds, exclusive, recovery_loop, running, execution_started_at, attempts, held_since, created_at)",
-      "table cf_agents_runs: only in the upgraded object",
       "table cf_agents_stream_blocks: only in the upgraded object",
       "table cf_agents_stream_counters__c_think_2dharness: only in the upgraded object",
       "table cf_agents_streams: only in the upgraded object",
