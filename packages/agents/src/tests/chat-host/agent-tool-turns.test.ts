@@ -566,8 +566,17 @@ describe("the carry of a release's agent-tool runs, by pages", () => {
     sql.exec(
       "CREATE TABLE released_runs (run_id TEXT PRIMARY KEY, request_id TEXT, status TEXT NOT NULL, input_json TEXT, output_json TEXT, summary TEXT, error_message TEXT, started_at INTEGER NOT NULL, completed_at INTEGER, progress_json TEXT, last_signal_at INTEGER, event_delivery TEXT)"
     );
+    sql.exec(
+      "CREATE TABLE released_milestones (run_id TEXT NOT NULL, sequence INTEGER NOT NULL, name TEXT NOT NULL, data_json TEXT, at INTEGER NOT NULL, PRIMARY KEY (run_id, sequence))"
+    );
     const now = Date.now();
     for (const row of rows) {
+      // One milestone a run.
+      sql.exec(
+        "INSERT INTO released_milestones (run_id, sequence, name, data_json, at) VALUES (?, 0, 'found', NULL, ?)",
+        row.id,
+        now
+      );
       sql.exec(
         "INSERT INTO released_runs (run_id, request_id, status, started_at, completed_at) VALUES (?, ?, ?, ?, ?)",
         row.id,
@@ -580,6 +589,11 @@ describe("the carry of a release's agent-tool runs, by pages", () => {
   };
   const left = (sql: SqlStorage) =>
     sql.exec("SELECT 1 FROM released_runs").toArray().length;
+  const milestonesLeft = (sql: SqlStorage) =>
+    sql
+      .exec<{ run_id: string }>("SELECT run_id FROM released_milestones")
+      .toArray()
+      .map((row) => row.run_id);
   const id = (prefix: string, i: number) =>
     `${prefix}-${String(i).padStart(4, "0")}`;
 
@@ -617,6 +631,36 @@ describe("the carry of a release's agent-tool runs, by pages", () => {
         }
         // The waiting rows stay for the step that carries their turns.
         expect(left(sql)).toBe(150);
+        // So do their milestones, and only theirs: a carried run's went
+        // with it.
+        const kept = milestonesLeft(sql);
+        expect(kept).toHaveLength(150);
+        expect(kept.every((runId) => runId.startsWith("waiting-"))).toBe(true);
+      }
+    );
+  });
+
+  it("carries a run whose id is the empty string, with its milestone: the first page starts before every id", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(
+      stub,
+      async (instance: ChatTurnHostObject, state) => {
+        await instance.lifecycle.start();
+        const sql = state.storage.sql;
+        seed(sql, [
+          { id: "", status: "completed" },
+          { id: "after-it", status: "completed" }
+        ]);
+        await carryForwardAgentToolRuns(instance.deps, sql, TABLES, "chat");
+        expect(inspectAgentToolTurn(instance.deps, "", collect)).toMatchObject({
+          status: "completed",
+          milestones: [expect.objectContaining({ name: "found" })]
+        });
+        expect(
+          inspectAgentToolTurn(instance.deps, "after-it", collect)
+        ).toMatchObject({ status: "completed" });
+        expect(left(sql)).toBe(0);
+        expect(milestonesLeft(sql)).toEqual([]);
       }
     );
   });

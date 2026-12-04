@@ -540,11 +540,19 @@ export async function carryForwardAgentToolRuns(
   // very many runs is not loaded whole. A page is at most
   // CARRY_PAGE_ROWS runs and about CARRY_PAGE_BYTES of what they stored
   // (one run at least).
-  const pageAfter = (after: string): ReleasedRun[] => {
+  // `after` is the last run id carried, or null before the first page (an
+  // empty id is an id like any other).
+  const hasMilestones = exists(tables.milestones);
+  const pageAfter = (after: string | null): ReleasedRun[] => {
     const sizes = sql
       .exec(
-        `SELECT run_id, COALESCE(LENGTH(output_json), 0) + COALESCE(LENGTH(summary), 0) + COALESCE(LENGTH(progress_json), 0) AS size
-         FROM ${tables.runs} WHERE run_id > ? ORDER BY run_id LIMIT ${CARRY_PAGE_ROWS}`,
+        `SELECT run_id, COALESCE(LENGTH(output_json), 0) + COALESCE(LENGTH(summary), 0) + COALESCE(LENGTH(progress_json), 0)${
+          hasMilestones
+            ? ` + COALESCE((SELECT SUM(COALESCE(LENGTH(data_json), 0)) FROM ${tables.milestones} m WHERE m.run_id = r.run_id), 0)`
+            : ""
+        } AS size
+         FROM ${tables.runs} r WHERE (? IS NULL OR run_id > ?) ORDER BY run_id LIMIT ${CARRY_PAGE_ROWS}`,
+        after,
         after
       )
       .toArray() as { run_id: string; size: number }[];
@@ -559,23 +567,23 @@ export async function carryForwardAgentToolRuns(
     return sql
       .exec(
         `SELECT run_id, request_id, status, output_json, summary, error_message, started_at, completed_at, progress_json, last_signal_at, event_delivery
-         FROM ${tables.runs} WHERE run_id > ? AND run_id <= ? ORDER BY run_id`,
-        after,
+         FROM ${tables.runs} WHERE run_id >= ? AND run_id <= ? ORDER BY run_id`,
+        sizes[0].run_id,
         last
       )
       .toArray() as ReleasedRun[];
   };
   const milestonesIn = (
-    after: string,
+    first: string,
     last: string
   ): Map<string, AgentToolMilestone[]> => {
     const milestones = new Map<string, AgentToolMilestone[]>();
-    if (!exists(tables.milestones)) return milestones;
+    if (!hasMilestones) return milestones;
     for (const row of sql
       .exec(
         `SELECT run_id, sequence, name, data_json, at FROM ${tables.milestones}
-         WHERE run_id > ? AND run_id <= ? ORDER BY sequence`,
-        after,
+         WHERE run_id >= ? AND run_id <= ? ORDER BY sequence`,
+        first,
         last
       )
       .toArray() as {
@@ -599,12 +607,12 @@ export async function carryForwardAgentToolRuns(
   const interrupted: string[] = [];
   // Runs whose released turn is still to be carried: kept for that step.
   let waiting = 0;
-  let after = "";
+  let after: string | null = null;
   for (;;) {
     const page = pageAfter(after);
     if (page.length === 0) break;
     const last = page[page.length - 1].run_id;
-    const milestones = milestonesIn(after, last);
+    const milestones = milestonesIn(page[0].run_id, last);
     const waitingHere = new Set<string>();
     for (const row of page) {
       const fields: Record<string, unknown> = {
