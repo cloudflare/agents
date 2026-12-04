@@ -57,6 +57,25 @@ describe("Think — runFiber", () => {
 });
 
 describe("Think — fiber recovery", () => {
+  it("opens the start's spans under think_start, with the names think 0.24 gave them", async () => {
+    const agent = await freshAgent("start-spans");
+    const spans = (await agent.getSpansOpened()) as unknown as {
+      name: string;
+      under: string | undefined;
+    }[];
+    const think = spans.filter(
+      (span) => span.name === "think_start" || span.under === "think_start"
+    );
+    expect(think.map((span) => span.name)).toEqual([
+      "think_start",
+      "initialize_think_session",
+      "hydrate_think_session",
+      "initialize_think_chat",
+      "recover_think_durable_work",
+      "reconcile_think_schedules"
+    ]);
+  });
+
   it("should detect and recover an interrupted fiber", async () => {
     const agent = await freshAgent("rf-recovery");
     await agent.insertInterruptedFiber("test-fiber", {

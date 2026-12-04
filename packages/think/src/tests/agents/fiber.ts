@@ -29,6 +29,44 @@ type RecoveredFiberInfo = {
 };
 
 export class ThinkFiberTestAgent extends Think {
+  /** The SDK spans this object opened, in order: name, parent's name. */
+  spansOpened: { name: string; under: string | undefined }[] = [];
+  #spanStack: string[] = [];
+
+  protected override _withAgentSpan<T>(
+    operation: string,
+    storagePhase: string,
+    attributes: Record<string, string | number | boolean>,
+    run: (
+      update: (attributes: Record<string, string | number | boolean>) => void
+    ) => T
+  ): T {
+    this.spansOpened.push({ name: operation, under: this.#spanStack.at(-1) });
+    this.#spanStack.push(operation);
+    const left = () => {
+      this.#spanStack.splice(this.#spanStack.lastIndexOf(operation), 1);
+    };
+    let result: T;
+    try {
+      result = super._withAgentSpan(operation, storagePhase, attributes, run);
+    } catch (error) {
+      left();
+      throw error;
+    }
+    if (result instanceof Promise) {
+      // SAFETY: T is a promise here; its settled value is unchanged.
+      return result.finally(left) as T;
+    }
+    left();
+    return result;
+  }
+
+  async getSpansOpened(): Promise<
+    { name: string; under: string | undefined }[]
+  > {
+    return this.spansOpened;
+  }
+
   executionLog: string[] = [];
   recoveredFibers: RecoveredFiberInfo[] = [];
 
