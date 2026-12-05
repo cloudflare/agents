@@ -103,6 +103,66 @@ describe("ThinkHarness beforeTurn", () => {
     }
   );
 
+  it("keeps an approved call unrun when beforeTurn fails before it resumes", async () => {
+    const harness = fresh();
+    await harness.setTurnTools(true, true);
+    await harness.prompt("danger");
+    const call = await harness.lastToolCall();
+    expect(call.state).toBe("approval-requested");
+    await harness.setTurnMode("fail");
+    expect(await harness.approve(call.approvalId ?? "")).toBeUndefined();
+    // Still approved, not failed: a later continuation can run it.
+    expect((await harness.lastToolCall()).state).toBe("approval-responded");
+    expect(await harness.toolRuns()).toEqual({ weather: 0, danger: 0 });
+  });
+
+  it("withdraws a tool beforeTurn gave only the first model call", async () => {
+    const harness = fresh();
+    await harness.setTurnTools(true);
+    await harness.setTurnMode("first-step");
+    const result = await harness.prompt("turn weather");
+    expect(result.text).toBe("tool said: Turn weather in Lisbon");
+    expect(result.modelCalls).toBe(2);
+    expect(result.lastCall?.tools).toEqual(["weather", "danger"]);
+  });
+
+  it("restores a session tool beforeTurn overrode only for the first model call", async () => {
+    const harness = fresh();
+    await harness.setLoop(true);
+    await harness.setTurnMode("override-first");
+    const result = await harness.prompt("weather");
+    // The first call's tool call ran the override; the later ones ran the
+    // session's tool.
+    expect(result.modelCalls).toBe(3);
+    expect(await harness.toolRuns()).toEqual({ weather: 2, danger: 0 });
+    expect(result.lastResults).toEqual([
+      "Turn sunny in Lisbon",
+      "Sunny in Lisbon"
+    ]);
+  });
+
+  it("shows each result with the formatter of the tool that made it", async () => {
+    const harness = fresh();
+    expect((await harness.prompt("weather")).text).toBe(
+      "tool said: Sunny in Lisbon"
+    );
+    await harness.setTurnMode("override");
+    const overridden = await harness.prompt("weather");
+    expect(overridden.text).toBe("tool said: Turn sunny in Lisbon");
+    expect(overridden.lastResults).toEqual([
+      "Sunny in Lisbon",
+      "Turn sunny in Lisbon"
+    ]);
+    await harness.setTurnMode(undefined);
+    const after = await harness.prompt("weather");
+    expect(after.text).toBe("tool said: Sunny in Lisbon");
+    expect(after.lastResults).toEqual([
+      "Sunny in Lisbon",
+      "Turn sunny in Lisbon",
+      "Sunny in Lisbon"
+    ]);
+  });
+
   it("sends the model the call settings, system prompt and tools it returns", async () => {
     const harness = fresh();
     await harness.setTurnConfig({

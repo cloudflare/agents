@@ -1037,6 +1037,16 @@ export class ThinkClientToolsAgent extends Think {
   }
 
   private _returnTurnMessages = false;
+  private _beforeStepCount = 0;
+
+  override beforeStep(): void {
+    this._beforeStepCount++;
+  }
+
+  /** How many times `beforeStep` ran. */
+  async beforeStepCountForTest(): Promise<number> {
+    return this._beforeStepCount;
+  }
 
   /** From now on `beforeTurn` returns the request's messages as it got them. */
   async returnMessagesFromBeforeTurnForTest(): Promise<void> {

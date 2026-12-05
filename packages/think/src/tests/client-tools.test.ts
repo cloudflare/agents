@@ -1303,6 +1303,8 @@ describe("Think — auto-continuation", () => {
     const asked = waitForDone(ws, 15000);
     sendChatRequest(ws, [makeUserMessage("update my trigger")]);
     await asked;
+    await settled(agent);
+    const stepsBefore = await agent.beforeStepCountForTest();
 
     const continued = waitForDone(ws, 15000);
     ws.send(
@@ -1319,6 +1321,8 @@ describe("Think — auto-continuation", () => {
     // The hook's messages were chosen before the approved call ran: the
     // model is still asked with the call's result, and answers it.
     expect(await agent.getServerApprovalToolExecutions()).toBe(1);
+    // Asked before the approved call ran and again at the model call.
+    expect((await agent.beforeStepCountForTest()) - stepsBefore).toBe(2);
     const parts = ((await agent.getMessages()) as UIMessage[])
       .filter((message) => message.role === "assistant")
       .flatMap((message) => message.parts);
