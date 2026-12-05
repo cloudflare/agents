@@ -3644,6 +3644,45 @@ export class ThinkTestAgent extends Think {
     this._turnConfigOverride = config;
   }
 
+  async testBeforeTurnToolsForTest(): Promise<{
+    runs: number;
+    offered: string[][];
+  }> {
+    let runs = 0;
+    const offered: string[][] = [];
+    const inner = createToolCallingMockModel() as unknown as {
+      doStream(options: Record<string, unknown>): Promise<unknown>;
+    };
+    this._turnConfigOverride = {
+      model: {
+        ...inner,
+        doStream(options: Record<string, unknown>) {
+          offered.push(
+            ((options.tools ?? []) as { name: string }[]).map(
+              (entry) => entry.name
+            )
+          );
+          return inner.doStream(options);
+        }
+      } as unknown as LanguageModel,
+      tools: {
+        echo: tool({
+          inputSchema: z.object({ message: z.string() }),
+          execute: async ({ message }) => {
+            runs++;
+            return message;
+          }
+        })
+      }
+    };
+    try {
+      await this.testChat("Use the turn tool");
+      return { runs, offered };
+    } finally {
+      this._turnConfigOverride = null;
+    }
+  }
+
   async setSendReasoningDefault(sendReasoning: boolean): Promise<void> {
     this.sendReasoning = sendReasoning;
   }

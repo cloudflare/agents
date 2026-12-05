@@ -4487,7 +4487,9 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
           return { stream: call("danger") };
         }
         if (last?.role === "user" && said.includes("weather")) {
-          return { stream: call("weather") };
+          return {
+            stream: call(said.includes("turn") ? "turn_weather" : "weather")
+          };
         }
         if (last?.role === "tool" && this.#loop) {
           return { stream: call("weather") };
@@ -4525,10 +4527,37 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
         }
       })
     },
-    hooks: { beforeTurn: () => this.#turnConfig }
+    hooks: {
+      beforeTurn: () => {
+        if (!this.ctx.storage.kv.get<boolean>("turn-tools"))
+          return this.#turnConfig;
+        const weather = tool({
+          needsApproval:
+            this.ctx.storage.kv.get<boolean>("turn-tools-approval") ?? false,
+          inputSchema: z.object({ city: z.string() }),
+          execute: async ({ city }) => `Turn weather in ${city}`
+        });
+        return {
+          ...this.#turnConfig,
+          tools: {
+            turn_weather: weather,
+            danger: tool({
+              inputSchema: z.object({ city: z.string() }),
+              needsApproval: true,
+              execute: async ({ city }) => `Turn danger in ${city}`
+            })
+          }
+        };
+      }
+    }
   });
 
   readonly lifecycle = Lifecycle.install(this).use(this.harness);
+
+  setTurnTools(enabled: boolean, approval = false): void {
+    this.ctx.storage.kv.put("turn-tools", enabled);
+    this.ctx.storage.kv.put("turn-tools-approval", approval);
+  }
 
   setTurnConfig(config: ThinkTurnConfig): void {
     this.#turnConfig = config;

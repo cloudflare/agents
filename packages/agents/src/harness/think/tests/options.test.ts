@@ -1,3 +1,4 @@
+import { evictDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { ThinkHarnessOptionsObject } from "./worker";
@@ -60,6 +61,48 @@ describe("ThinkHarness options an app sets at construction", () => {
 });
 
 describe("ThinkHarness beforeTurn", () => {
+  it("offers and executes additive turn tools without leaking to later turns", async () => {
+    const harness = fresh();
+    await harness.setTurnTools(true);
+    const result = await harness.prompt("turn weather");
+    expect(result.text).toBe("tool said: Turn weather in Lisbon");
+    expect(result.lastCall?.tools).toEqual(
+      expect.arrayContaining(["weather", "danger", "turn_weather"])
+    );
+    await harness.setTurnTools(false);
+    expect((await harness.prompt("plain")).lastCall?.tools).not.toContain(
+      "turn_weather"
+    );
+  });
+
+  it("applies activeTools to additive turn tools", async () => {
+    const harness = fresh();
+    await harness.setTurnTools(true);
+    await harness.setTurnConfig({ activeTools: ["turn_weather"] });
+    const result = await harness.prompt("turn weather");
+    expect(result.text).toBe("tool said: Turn weather in Lisbon");
+    expect(result.lastCall?.tools).toEqual(["turn_weather"]);
+  });
+
+  it.each([
+    ["turn weather", "Turn weather"],
+    ["danger", "Turn danger"]
+  ])(
+    "rebuilds the %s turn tool before an approved call resumes after eviction",
+    async (prompt, result) => {
+      const harness = fresh();
+      await harness.setTurnTools(true, true);
+      await harness.prompt(prompt);
+      const call = await harness.lastToolCall();
+      expect(call.state).toBe("approval-requested");
+      await evictDurableObject(harness);
+      expect(await harness.approve(call.approvalId ?? "")).toBe(
+        `tool said: ${result} in Lisbon`
+      );
+      expect(await harness.toolRuns()).toEqual({ weather: 0, danger: 0 });
+    }
+  );
+
   it("sends the model the call settings, system prompt and tools it returns", async () => {
     const harness = fresh();
     await harness.setTurnConfig({

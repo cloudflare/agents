@@ -489,7 +489,7 @@ type SessionBuild = {
    * The names another tool had before a client's tool, or a lent one, took
    * them for this turn, with who runs a call made under each now.
    */
-  readonly overrides: Overrides;
+  readonly overrides: Map<string, Override>;
 };
 
 /** The operation a session is running in this isolate. */
@@ -3283,6 +3283,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       ) {
         return (
           chunk.providerExecuted !== true &&
+          built.overrides.get(chunk.toolName)?.executor !== "turn" &&
           (built.overrides.has(chunk.toolName) ||
             !isServerTool(built.tools, chunk.toolName))
         );
@@ -4828,6 +4829,32 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       throw error;
     };
     try {
+      // A resumed approval may refer to a tool supplied only by beforeTurn.
+      // Rebuild it before deciding who runs the call, including after eviction
+      // and for answers submitted directly to the harness.
+      if (
+        continuing &&
+        lastStep(continuing).some(
+          (part) =>
+            isToolCallPart(part) &&
+            (part.state === "input-available" ||
+              (part.state === "approval-responded" && part.approval.approved))
+        )
+      ) {
+        const prepared = await this.#prepareCall(
+          call,
+          turn,
+          [...before, continuing],
+          continuing,
+          steps,
+          call.signal,
+          undefined,
+          begin
+        ).catch(unprepared);
+        if (prepared.config.messages === undefined) {
+          ahead = { config: prepared.config, prepared: prepared.prepared };
+        }
+      }
       for (;;) {
         if (signal.aborted) return;
         // Read at every step, so a host that sets it from a turn's own
@@ -5188,8 +5215,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // sent over the socket): `beforeTurn` runs before the answered
           // calls do, as Think runs it before the model call that executes
           // them. A hook that fails leaves them unrun; its answer serves
-          // the model call after. An answer submitted to the harness
-          // itself runs its call first, as `submit` says.
+          // the model call after. Continuing calls are prepared above,
+          // including answers submitted directly to the harness.
           if (
             live.toolAnswer &&
             !started &&
@@ -5457,6 +5484,17 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
         ...(body !== undefined && { body })
       })) ??
       {};
+    // Keep the same object: the model call, approval checks and execution
+    // all read this turn's build. Never mutate the session's extension tools.
+    if (config.tools) {
+      for (const [name, tool] of Object.entries(config.tools)) {
+        built.overrides.set(name, {
+          executor: isServerTool(config.tools, name) ? "turn" : "client",
+          replaced: built.overrides.get(name)?.replaced ?? tools[name] ?? tool
+        });
+        tools[name] = tool;
+      }
+    }
     return {
       context,
       prepared,
@@ -8210,7 +8248,7 @@ function answersHere(
   if (executor === "client") return false;
   // A lent tool's call is answered here: by its executor while the turn
   // that lent it runs, and as interrupted once that is gone.
-  if (executor === "lent") return true;
+  if (executor === "lent" || executor === "turn") return true;
   // A call made before the name was overridden is the replaced tool's.
   const replaced = overrides.get(name)?.replaced;
   const own = replaced ? { [name]: replaced } : tools;
@@ -8221,7 +8259,7 @@ function answersHere(
 }
 
 /** Who runs a call made under a name another tool also has. */
-type CallExecutor = "client" | "lent";
+type CallExecutor = "client" | "lent" | "turn";
 
 /** A name's override for a turn: who runs its calls, and the tool it had. */
 type Override = {
@@ -8261,7 +8299,9 @@ function executorOf(part: ToolCallPart): CallExecutor | undefined {
   const metadata = (part as { callProviderMetadata?: Record<string, unknown> })
     .callProviderMetadata?.[EXECUTOR_METADATA];
   const executor = isRecord(metadata) ? metadata.executor : undefined;
-  return executor === "client" || executor === "lent" ? executor : undefined;
+  return executor === "client" || executor === "lent" || executor === "turn"
+    ? executor
+    : undefined;
 }
 
 /**
@@ -8278,8 +8318,8 @@ function toolOf(
   const executor = executorOf(part);
   const override = overrides.get(name);
   if (executor === "client") return undefined;
-  if (executor === "lent") {
-    return override?.executor === "lent" ? tools[name] : undefined;
+  if (executor === "lent" || executor === "turn") {
+    return override?.executor === executor ? tools[name] : undefined;
   }
   // Made before the name was overridden: the replaced tool's call.
   if (override) return override.replaced;
@@ -8314,7 +8354,8 @@ function toolsForResults(
       if (
         !isToolCallPart(part) ||
         part.state !== "output-available" ||
-        executorOf(part) === undefined
+        executorOf(part) === undefined ||
+        executorOf(part) === "turn"
       ) {
         continue;
       }
@@ -8335,7 +8376,9 @@ function toolsForResults(
         if (!names.has(name)) continue;
         const key = resultKey(name, part.toolCallId);
         const results = given.get(key) ?? [];
-        results.push(executorOf(part) !== undefined);
+        results.push(
+          executorOf(part) !== undefined && executorOf(part) !== "turn"
+        );
         given.set(key, results);
       }
     }
@@ -8352,7 +8395,9 @@ function toolsForResults(
   for (const name of names) {
     const current = Object.hasOwn(tools, name) ? tools[name] : undefined;
     if (!current) continue;
-    const own = overrides.get(name)?.replaced ?? current;
+    const override = overrides.get(name);
+    const own =
+      override?.executor === "turn" ? current : (override?.replaced ?? current);
     const format = own.toModelOutput?.bind(own);
     shown[name] = {
       ...current,

@@ -2538,6 +2538,15 @@ describe("Think — host bridge methods", () => {
 // ── beforeTurn TurnConfig overrides ─────────────────────────────
 
 describe("Think — beforeTurn config overrides", () => {
+  it("offers and executes tools returned only by beforeTurn", async () => {
+    const agent = await freshAgent("bt-additive-tools");
+    const result = await agent.testBeforeTurnToolsForTest();
+    expect(result.runs).toBe(1);
+    expect(result.offered.length).toBeGreaterThanOrEqual(2);
+    expect(result.offered.every((names) => names.includes("echo"))).toBe(true);
+    expect(result.offered[0]).toContain("read");
+  });
+
   it("maxSteps override is applied per-turn", async () => {
     const agent = await freshAgent("bt-maxsteps");
     await agent.setTurnConfigOverride({ maxSteps: 1 });

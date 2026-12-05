@@ -367,6 +367,8 @@ export type ThinkTurnContext = ThinkHookContext & {
  * @experimental
  */
 export type ThinkTurnConfig = {
+  /** Extra tools for this turn, merged over the session tools. */
+  readonly tools?: ToolSet;
   readonly model?: LanguageModel;
   readonly system?: string;
   /** Replace the model messages the transcript converts to. */
