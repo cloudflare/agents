@@ -4451,6 +4451,8 @@ function replyStream(parts: StreamPart[]): ReadableStream<StreamPart> {
  */
 export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
   readonly #calls: RecordedCall[] = [];
+  /** Each call's tool results, as the model was sent them. */
+  readonly #results: string[][] = [];
   #weatherRuns = 0;
   #dangerRuns = 0;
   #loop = false;
@@ -4475,6 +4477,15 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
             .filter((message) => message.role === "system")
             .map((message) => contentText(message.content))
         });
+        this.#results.push(
+          prompt
+            .filter((message) => message.role === "tool")
+            .flatMap((message) =>
+              (Array.isArray(message.content) ? message.content : []).map(
+                (part: unknown) => toolResultText([part])
+              )
+            )
+        );
         const last = prompt.at(-1);
         const said = last ? contentText(last.content) : "";
         const call = (name: string) =>
@@ -4487,7 +4498,9 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
           return { stream: call("danger") };
         }
         if (last?.role === "user" && said.includes("weather")) {
-          return { stream: call("weather") };
+          return {
+            stream: call(said.includes("turn") ? "turn_weather" : "weather")
+          };
         }
         if (last?.role === "tool" && this.#loop) {
           return { stream: call("weather") };
@@ -4513,8 +4526,12 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
         inputSchema: z.object({ city: z.string() }),
         execute: async ({ city }) => {
           this.#weatherRuns++;
-          return `Sunny in ${city}`;
-        }
+          return { forecast: `Sunny in ${city}` };
+        },
+        toModelOutput: ({ output }) => ({
+          type: "text",
+          value: output.forecast
+        })
       }),
       danger: tool({
         description: "Needs the host's approval",
@@ -4525,10 +4542,74 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
         }
       })
     },
-    hooks: { beforeTurn: () => this.#turnConfig }
+    hooks: {
+      beforeTurn: async ({ step, modelMessages }): Promise<ThinkTurnConfig> => {
+        const mode = this.ctx.storage.kv.get<string>("turn-mode");
+        if (mode === "fail") throw new Error("beforeTurn failed");
+        if (mode === "override" || (mode === "override-first" && step === 0)) {
+          return {
+            ...this.#turnConfig,
+            tools: {
+              weather: tool({
+                inputSchema: z.object({ city: z.string() }),
+                execute: async ({ city }) => `Turn sunny in ${city}`
+              })
+            }
+          };
+        }
+        if (
+          !this.ctx.storage.kv.get<boolean>("turn-tools") ||
+          (mode === "first-step" && step > 0)
+        )
+          return this.#turnConfig;
+        const formatted = mode === "formatted-messages";
+        const weather = tool({
+          needsApproval:
+            this.ctx.storage.kv.get<boolean>("turn-tools-approval") ?? false,
+          inputSchema: z.object({ city: z.string() }),
+          execute: async ({ city }) => `Turn weather in ${city}`,
+          toModelOutput: ({ output }) => ({
+            type: "text",
+            value: formatted ? `Formatted ${output}` : output
+          })
+        });
+        return {
+          ...this.#turnConfig,
+          // The request's messages, as the hook was given them.
+          ...(formatted && { messages: await modelMessages() }),
+          tools: {
+            turn_weather: weather,
+            danger: tool({
+              inputSchema: z.object({ city: z.string() }),
+              needsApproval: true,
+              execute: async ({ city }) => `Turn danger in ${city}`
+            })
+          }
+        };
+      }
+    }
   });
 
   readonly lifecycle = Lifecycle.install(this).use(this.harness);
+
+  setTurnTools(enabled: boolean, approval = false): void {
+    this.ctx.storage.kv.put("turn-tools", enabled);
+    this.ctx.storage.kv.put("turn-tools-approval", approval);
+  }
+
+  /** How the fixture's `beforeTurn` gives tools, past `setTurnTools`. */
+  setTurnMode(
+    mode:
+      | "fail"
+      | "override"
+      | "override-first"
+      | "first-step"
+      | "formatted-messages"
+      | undefined
+  ): void {
+    if (mode === undefined) this.ctx.storage.kv.delete("turn-mode");
+    else this.ctx.storage.kv.put("turn-mode", mode);
+  }
 
   setTurnConfig(config: ThinkTurnConfig): void {
     this.#turnConfig = config;
@@ -4544,6 +4625,7 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
     text?: string;
     modelCalls: number;
     lastCall: RecordedCall | undefined;
+    lastResults: string[];
   }> {
     const before = this.#calls.length;
     const result = await this.harness.prompt(text);
@@ -4551,7 +4633,8 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
       status: result.status,
       ...(result.status === "done" && { text: result.text }),
       modelCalls: this.#calls.length - before,
-      lastCall: this.#calls.at(-1)
+      lastCall: this.#calls.at(-1),
+      lastResults: this.#results.at(-1) ?? []
     };
   }
 
