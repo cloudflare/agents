@@ -1065,7 +1065,9 @@ export class ThinkClientToolsAgent extends Think {
       this._failNextContinuationBeforeStream = false;
       throw new Error("continuation failed before streaming");
     }
-    if (this._returnTurnMessages) return { messages: ctx.messages };
+    const messages = this._returnTurnMessages
+      ? { messages: ctx.messages }
+      : undefined;
     if (this._stampMetadata) {
       // Per-turn write path (`TurnConfig.messageMetadata`) for issue #1873.
       // `createdAt` on `start` and `source` on `finish` prove the two are
@@ -1073,6 +1075,7 @@ export class ThinkClientToolsAgent extends Think {
       // instance-level writer below. `continued` shows `beforeTurn` resolved the
       // writer again for an auto-continuation turn.
       return {
+        ...messages,
         messageMetadata: ({ part }) => {
           if (part.type === "start") {
             return ctx.continuation
@@ -1084,6 +1087,7 @@ export class ThinkClientToolsAgent extends Think {
         }
       };
     }
+    if (messages) return messages;
   }
 
   private _chunkParts: string[] = [];

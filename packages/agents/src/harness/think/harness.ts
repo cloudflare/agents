@@ -5260,10 +5260,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             if (prepared.config.messages === undefined) {
               ahead = { config: prepared.config, prepared: prepared.prepared };
             }
-            if (begun && !signal.aborted) {
-              started = true;
-              yield startAhead();
-            }
+          }
+          // The reply starts before the calls run, with the metadata the
+          // hook gave, whether it was prepared here or before the loop.
+          if (!started && begun && !signal.aborted) {
+            started = true;
+            yield startAhead();
           }
           // Calls answered before this operation's first model call (an
           // approval's continuation) count as its first step's.
@@ -5453,6 +5455,10 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const body = call.body as Record<string, unknown> | undefined;
     // The request as the model is sent it.
     const asSent = this.#options.providerMessage;
+    // While the hook runs, the results so far are shown by the tools the
+    // last call had, `beforeTurn` tools included: those made them.
+    let made: { tools: ToolSet; overrides: Map<string, Override> } | undefined =
+      { tools: { ...tools }, overrides: new Map(built.overrides) };
     const convert = async (sent: UIMessage[]): Promise<ModelMessage[]> =>
       keep.cutResults(
         await convertToModelMessages(
@@ -5461,7 +5467,11 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
             : withThrownErrors(sent, turn.live.thrown)
           ).map(withoutApprovedUnrun),
           {
-            tools: toolsForResults(tools, built.overrides, sent),
+            tools: toolsForResults(
+              made?.tools ?? tools,
+              made?.overrides ?? built.overrides,
+              sent
+            ),
             ignoreIncompleteToolCalls: true
           }
         ),
@@ -5503,6 +5513,7 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     // Keep the same object: the model call, approval checks and execution
     // all read this turn's build. Never mutate the session's extension tools.
     applyTurnTools(built, config.tools);
+    made = undefined;
     return {
       context,
       prepared,

@@ -4543,7 +4543,7 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
       })
     },
     hooks: {
-      beforeTurn: ({ step }): ThinkTurnConfig => {
+      beforeTurn: async ({ step, modelMessages }): Promise<ThinkTurnConfig> => {
         const mode = this.ctx.storage.kv.get<string>("turn-mode");
         if (mode === "fail") throw new Error("beforeTurn failed");
         if (mode === "override" || (mode === "override-first" && step === 0)) {
@@ -4562,14 +4562,21 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
           (mode === "first-step" && step > 0)
         )
           return this.#turnConfig;
+        const formatted = mode === "formatted-messages";
         const weather = tool({
           needsApproval:
             this.ctx.storage.kv.get<boolean>("turn-tools-approval") ?? false,
           inputSchema: z.object({ city: z.string() }),
-          execute: async ({ city }) => `Turn weather in ${city}`
+          execute: async ({ city }) => `Turn weather in ${city}`,
+          toModelOutput: ({ output }) => ({
+            type: "text",
+            value: formatted ? `Formatted ${output}` : output
+          })
         });
         return {
           ...this.#turnConfig,
+          // The request's messages, as the hook was given them.
+          ...(formatted && { messages: await modelMessages() }),
           tools: {
             turn_weather: weather,
             danger: tool({
@@ -4592,7 +4599,13 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
 
   /** How the fixture's `beforeTurn` gives tools, past `setTurnTools`. */
   setTurnMode(
-    mode: "fail" | "override" | "override-first" | "first-step" | undefined
+    mode:
+      | "fail"
+      | "override"
+      | "override-first"
+      | "first-step"
+      | "formatted-messages"
+      | undefined
   ): void {
     if (mode === undefined) this.ctx.storage.kv.delete("turn-mode");
     else this.ctx.storage.kv.put("turn-mode", mode);

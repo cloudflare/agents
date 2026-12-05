@@ -7681,7 +7681,9 @@ export class Think<
               ...withoutRepeatedCalls(
                 rewritten,
                 await convertToModelMessages(added, {
-                  tools,
+                  // This turn's results are shown by its tools, its own
+                  // `beforeTurn` tools included.
+                  tools: config.tools ? { ...tools, ...config.tools } : tools,
                   ignoreIncompleteToolCalls: true
                 })
               )

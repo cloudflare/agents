@@ -141,6 +141,16 @@ describe("ThinkHarness beforeTurn", () => {
     ]);
   });
 
+  it("formats a beforeTurn tool's result in the messages the hook is given", async () => {
+    const harness = fresh();
+    await harness.setTurnTools(true);
+    await harness.setTurnMode("formatted-messages");
+    const result = await harness.prompt("turn weather");
+    expect(result.modelCalls).toBe(2);
+    expect(result.lastResults).toEqual(["Formatted Turn weather in Lisbon"]);
+    expect(result.text).toBe("tool said: Formatted Turn weather in Lisbon");
+  });
+
   it("shows each result with the formatter of the tool that made it", async () => {
     const harness = fresh();
     expect((await harness.prompt("weather")).text).toBe(

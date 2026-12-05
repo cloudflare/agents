@@ -2547,6 +2547,15 @@ describe("Think — beforeTurn config overrides", () => {
     expect(result.offered[0]).toContain("read");
   });
 
+  it("shows a beforeTurn tool's result with its formatter in a rewritten prompt", async () => {
+    const agent = await freshAgent("bt-tool-formatter");
+    const results = await agent.testBeforeTurnToolFormatterForTest();
+    expect(results).toHaveLength(2);
+    expect(results[1]).toEqual([
+      JSON.stringify({ type: "text", value: "formatted hello" })
+    ]);
+  });
+
   it("maxSteps override is applied per-turn", async () => {
     const agent = await freshAgent("bt-maxsteps");
     await agent.setTurnConfigOverride({ maxSteps: 1 });
