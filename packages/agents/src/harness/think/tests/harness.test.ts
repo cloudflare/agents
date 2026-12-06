@@ -47,6 +47,7 @@ describe("ThinkHarness turns", () => {
     const result = await stub.prompt("inspect in step two");
     expect(text(result)).toBe("inspected");
     expect(await stub.inspectedToolMessages()).toBe(1);
+    expect(await stub.inspectApprovalToolMessages()).toBe(1);
   });
 
   it("answers a prompt and keeps the transcript across eviction", async () => {

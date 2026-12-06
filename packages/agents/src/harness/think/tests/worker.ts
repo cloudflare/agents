@@ -313,10 +313,19 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             throw new Error("probe: the tool failed");
           }
         }),
-        // Records how many tool messages it was given.
+        // Records how many tool messages it was given, in its approval
+        // rule and in its executor.
         inspect: tool({
           description: "Count the tool messages sent with the call",
           inputSchema: z.object({}),
+          needsApproval: async (_input, { messages }) => {
+            const count = messages.filter((m) => m.role === "tool").length;
+            this.ctx.storage.kv.put(
+              "test:inspect:approval-tool-messages",
+              count
+            );
+            return false;
+          },
           execute: async (_input, { messages }) => {
             const count = messages.filter((m) => m.role === "tool").length;
             this.ctx.storage.kv.put("test:inspect:tool-messages", count);
@@ -3151,6 +3160,12 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
 
   inspectedToolMessages(): number | undefined {
     return this.ctx.storage.kv.get<number>("test:inspect:tool-messages");
+  }
+
+  inspectApprovalToolMessages(): number | undefined {
+    return this.ctx.storage.kv.get<number>(
+      "test:inspect:approval-tool-messages"
+    );
   }
 
   multiplyRuns(): number {

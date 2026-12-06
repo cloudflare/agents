@@ -6280,9 +6280,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
       const history = [...call.messages];
       if (history.at(-1)?.id === replyId) history.pop();
-      // The turn's earlier steps are part of what the model was sent.
-      const earlier = reply && beforeLastStep(reply);
-      if (earlier) history.push(earlier);
+      // The reply as it stood before this model call (its earlier steps)
+      // was sent with it: this call's own chunks are not in it yet.
+      if (reply) history.push(reply);
       return toolNeedsApproval(tool, chunk.input, {
         toolCallId: chunk.toolCallId,
         messages: await convertToModelMessages(history, {
