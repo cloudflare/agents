@@ -4966,7 +4966,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
                   call,
                   turn,
                   reply?.id ?? messageId,
-                  chunk
+                  chunk,
+                  reply
                 );
                 if (request) {
                   chunks.push(request);
@@ -6254,7 +6255,8 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     call: ChatModelCall,
     turn: TurnContext,
     replyId: string,
-    chunk: Extract<UIMessageChunk, { type: "tool-input-available" }>
+    chunk: Extract<UIMessageChunk, { type: "tool-input-available" }>,
+    reply?: UIMessage
   ): Promise<UIMessageChunk | undefined> {
     const { session, built, live } = turn;
     const { tools } = built;
@@ -6278,6 +6280,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       }
       const history = [...call.messages];
       if (history.at(-1)?.id === replyId) history.pop();
+      // The reply as it stood before this model call (its earlier steps)
+      // was sent with it: this call's own chunks are not in it yet.
+      if (reply) history.push(reply);
       return toolNeedsApproval(tool, chunk.input, {
         toolCallId: chunk.toolCallId,
         messages: await convertToModelMessages(history, {
@@ -6323,6 +6328,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
     const { tools } = built;
     const history = [...call.messages];
     if (history.at(-1)?.id === message.id) history.pop();
+    // The reply's earlier steps were sent to the model with this call.
+    const earlier = beforeLastStep(message);
+    if (earlier) history.push(earlier);
     const modelMessages = await convertToModelMessages(history, {
       tools: toolsForResults(tools, built.overrides, history),
       ignoreIncompleteToolCalls: true
@@ -8294,6 +8302,20 @@ function toolOf(
  * tool's formatter. With no override now and no such call in `messages`
  * these are `tools` themselves.
  */
+/**
+ * The reply as the model call that made its last step was sent it: the
+ * steps before that one. Undefined when the reply has only that step.
+ */
+function beforeLastStep(message: UIMessage): UIMessage | undefined {
+  let start = -1;
+  message.parts.forEach((part, index) => {
+    if (part.type === "step-start") start = index;
+  });
+  return start > 0
+    ? { ...message, parts: message.parts.slice(0, start) }
+    : undefined;
+}
+
 function toolsForResults(
   tools: ToolSet,
   overrides: Overrides,

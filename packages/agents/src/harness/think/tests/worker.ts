@@ -313,6 +313,25 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             throw new Error("probe: the tool failed");
           }
         }),
+        // Records how many tool messages it was given, in its approval
+        // rule and in its executor.
+        inspect: tool({
+          description: "Count the tool messages sent with the call",
+          inputSchema: z.object({}),
+          needsApproval: async (_input, { messages }) => {
+            const count = messages.filter((m) => m.role === "tool").length;
+            this.ctx.storage.kv.put(
+              "test:inspect:approval-tool-messages",
+              count
+            );
+            return false;
+          },
+          execute: async (_input, { messages }) => {
+            const count = messages.filter((m) => m.role === "tool").length;
+            this.ctx.storage.kv.put("test:inspect:tool-messages", count);
+            return count;
+          }
+        }),
         multiply: tool({
           description: "Multiply by three",
           inputSchema: z.object({ value: z.number() }),
@@ -1176,7 +1195,16 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       return this.#slow(12);
     }
     const firstText = contentText(first?.content);
-    if (
+    if (firstText === "inspect in step two") {
+      // Step one calls multiply, step two calls inspect, then it ends.
+      const tools = prompt.filter((m) => m.role === "tool").length;
+      parts =
+        tools === 0
+          ? callReply([{ name: "multiply", input: { value: 1 } }])
+          : tools === 1
+            ? callReply([{ name: "inspect", input: {} }])
+            : textReply("inspected");
+    } else if (
       last?.role === "tool" &&
       firstText === "multiply then overflow" &&
       !this.#toolOverflowed
@@ -3128,6 +3156,16 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     provider: "openai" | "createAI" | "createAI with fallback"
   ): void {
     this.ctx.storage.kv.put(REAL_PROVIDER_KEY, provider);
+  }
+
+  inspectedToolMessages(): number | undefined {
+    return this.ctx.storage.kv.get<number>("test:inspect:tool-messages");
+  }
+
+  inspectApprovalToolMessages(): number | undefined {
+    return this.ctx.storage.kv.get<number>(
+      "test:inspect:approval-tool-messages"
+    );
   }
 
   multiplyRuns(): number {
