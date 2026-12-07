@@ -640,7 +640,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         throw new Error(
           "destroy() (delegated from facet) is not supported in this runtime — " +
             "`ctx.facets` is unavailable. " +
-            "Update to the latest `compatibility_date` in your wrangler.jsonc."
+            "Update to the latest `compatibilityDate` in your cloudflare.config.ts."
         );
       }
       await this.#closeConnectionsForDeletedPath(targetPath);
@@ -682,7 +682,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       throw new Error(
         "subAgent() is not supported in this runtime — " +
           "`ctx.facets` / `ctx.exports` are unavailable. " +
-          "Update to the latest `compatibility_date` in your wrangler.jsonc."
+          "Update to the latest `compatibilityDate` in your cloudflare.config.ts."
       );
     }
     if (camelCaseToKebabCase(className) === SUB_PREFIX) {
@@ -748,7 +748,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
         ? ` The class name "${rootClassName}" looks minified — make sure your bundler preserves class names (e.g. esbuild's \`keepNames: true\`).`
         : "";
       throw new Error(
-        `Sub-agent bootstrap requires the root agent class "${rootClassName}" to be available as a Durable Object namespace, but ctx.exports["${rootClassName}"] is missing or doesn't expose idFromName.${minificationHint} Make sure the root agent class is exported under that class name and registered in your wrangler.jsonc durable_objects.bindings.`
+        `Sub-agent bootstrap requires the root agent class "${rootClassName}" to be available as a Durable Object namespace, but ctx.exports["${rootClassName}"] is missing or doesn't expose idFromName.${minificationHint} Make sure the root agent class is exported under that class name and declared in your cloudflare.config.ts (exports.durableObject() and bindings.durableObject()).`
       );
     }
     this.#refuseWhileEmptying();
@@ -965,7 +965,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       throw new Error(
         "abort() is not supported in this runtime — " +
           "`ctx.facets` is unavailable. " +
-          "Update to the latest `compatibility_date` in your wrangler.jsonc."
+          "Update to the latest `compatibilityDate` in your cloudflare.config.ts."
       );
     }
     const facetKey = `${className}\0${name}`;
@@ -982,7 +982,7 @@ export class DynamicAgentsInternal extends LifecycleCapability {
       throw new Error(
         "delete() is not supported in this runtime — " +
           "`ctx.facets` is unavailable. " +
-          "Update to the latest `compatibility_date` in your wrangler.jsonc."
+          "Update to the latest `compatibilityDate` in your cloudflare.config.ts."
       );
     }
     const facetKey = `${className}\0${name}`;

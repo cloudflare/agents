@@ -3439,7 +3439,7 @@ export class Think<
     if (!binding) {
       throw new Error(
         "Think's default model provider needs a Workers AI binding named " +
-          '"AI". Add `"ai": { "binding": "AI" }` to wrangler.jsonc, override ' +
+          '"AI". Add `AI: bindings.ai()` to cloudflare.config.ts, override ' +
           "getAIBinding() to return your binding, or override getModel() to " +
           "return a LanguageModel."
       );

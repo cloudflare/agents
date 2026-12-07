@@ -3885,7 +3885,7 @@ export class Agent<
 
   /**
    * Point workflow records at a renamed binding, for example from
-   * `onStart()` after renaming it in the Wrangler config.
+   * `onStart()` after renaming it in cloudflare.config.ts.
    */
   migrateWorkflowBinding(oldName: string, newName: string): number {
     return this._workflows.migrateBinding(oldName, newName);

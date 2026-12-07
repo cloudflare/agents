@@ -61,8 +61,8 @@ export {
  *
  * Setup checklist:
  *
- * - `"browser": { "binding": "BROWSER" }` in wrangler.jsonc
- * - `"worker_loaders": [{ "binding": "LOADER" }]` in wrangler.jsonc
+ * - `BROWSER: bindings.browser()` in cloudflare.config.ts
+ * - `LOADER: bindings.workerLoader()` in cloudflare.config.ts
  * - export the runtime class from your worker entry:
  *   `export { CodemodeRuntime } from "@cloudflare/codemode"`
  *   (the `@cloudflare/codemode/vite` plugin does this automatically)

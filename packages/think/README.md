@@ -34,19 +34,31 @@ export default {
 } satisfies ExportedHandler<Env>;
 ```
 
-Export the class from the Worker entry and configure its binding and migration:
+Export the class from the Worker entry and declare its export and binding in `cloudflare.config.ts`:
 
-```jsonc
-{
-  "main": "src/server.ts",
-  "compatibility_date": "2026-06-11",
-  "compatibility_flags": ["nodejs_compat"],
-  "ai": { "binding": "AI" },
-  "durable_objects": {
-    "bindings": [{ "class_name": "MyAgent", "name": "MyAgent" }]
-  },
-  "migrations": [{ "new_sqlite_classes": ["MyAgent"], "tag": "v1" }]
-}
+```typescript
+// cloudflare.config.ts
+import { bindings, defineConfig, defineWorker, exports } from "cf/config";
+import * as entrypoint from "./src/server.ts" with { type: "cf-worker" };
+
+const worker = defineWorker({
+  name: "my-think-agent",
+  entrypoint,
+  compatibilityDate: "2026-06-11",
+  compatibilityFlags: ["nodejs_compat"],
+  exports: {
+    MyAgent: exports.durableObject({ storage: "sqlite" })
+  }
+});
+
+// Built outside defineConfig, with the `worker` value rather than its name, so
+// that env.MyAgent is typed.
+const env = {
+  AI: bindings.ai(),
+  MyAgent: bindings.durableObject({ worker, exportName: "MyAgent" })
+};
+
+export default defineConfig({ worker: { ...worker, env } });
 ```
 
 Think handles the WebSocket chat protocol, message persistence, the agentic loop, message sanitization, stream resumption, client tool support, and workspace file tools. Connect from the browser with `useAgentChat` from `@cloudflare/think/react`.
@@ -327,10 +339,9 @@ run as Python Dynamic Workers; Bash scripts run through `just-bash`.
 
 Script execution requires a Worker Loader binding:
 
-```jsonc
-{
-  "worker_loaders": [{ "binding": "LOADER" }]
-}
+```typescript
+// cloudflare.config.ts
+const env = { LOADER: bindings.workerLoader() };
 ```
 
 ## Exports
@@ -1020,7 +1031,7 @@ getTools() {
 }
 ```
 
-Requires `@cloudflare/codemode` and a `worker_loaders` binding in `wrangler.jsonc`.
+Requires `@cloudflare/codemode` and a Worker Loader binding (`bindings.workerLoader()`) in `cloudflare.config.ts`.
 
 ## Fetch tool
 

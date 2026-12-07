@@ -73,7 +73,7 @@ export interface WebSearchGatewayOptions {
 
 /** A search over the Workers AI binding (`env.AI.websearch`). */
 export interface AIWebSearchOptions extends WebSearchGatewayOptions {
-  /** The Workers AI binding. Requires `"ai": { "binding": "AI" }` in wrangler.jsonc. */
+  /** The Workers AI binding. Requires `AI: bindings.ai()` in cloudflare.config.ts. */
   binding: Ai;
 }
 
