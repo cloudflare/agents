@@ -367,7 +367,11 @@ export type ThinkTurnContext = ThinkHookContext & {
  * @experimental
  */
 export type ThinkTurnConfig = {
-  /** Extra tools for this model call, merged over the session tools. */
+  /**
+   * @internal Extra tools for this model call, merged over the session
+   * tools, for a host that hands its own hook's tools on (the
+   * harness-backed Think's `TurnConfig.tools`).
+   */
   readonly tools?: ToolSet;
   readonly model?: LanguageModel;
   readonly system?: string;

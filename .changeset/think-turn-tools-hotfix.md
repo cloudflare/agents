@@ -3,4 +3,4 @@
 "@cloudflare/think": patch
 ---
 
-Restore additive `beforeTurn` tools for model calls, execution and approval continuations.
+Think's `beforeTurn` tools reach the model again, run, and keep their approvals across an eviction. See [Per-turn tool overrides](https://developers.cloudflare.com/agents/harnesses/think/tools/).
