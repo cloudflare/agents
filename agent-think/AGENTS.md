@@ -68,11 +68,6 @@ container attached, gh authed, model responding. 👀 without 🚀 within a coup
 of minutes = the run is dead, not slow. Results arrive as an issue comment
 when the run finishes; gh-app posts ❌ if dispatch itself fails.
 
-Session name = `<repo-slug>-<issue>` (e.g. `cloudflare-agents-1859`). Both
-verbs on one issue reuse the same DO/workspace/thread, and `submitMessages`
-uses idempotency key `repo#issue`, so webhook redeliveries and repeat mentions
-join the existing turn instead of forking a second one.
-
 Skills use Think's native R2 SkillSource and activation tools, independent of
 the container's coding filesystem.
 

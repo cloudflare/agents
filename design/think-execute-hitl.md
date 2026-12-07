@@ -18,14 +18,6 @@ Client ── approveExecution(executionId) callable ──► runtime.approve()
         in the transcript ──► auto-continuation ──► model sees the result
 ```
 
-The pieces:
-
-- **`pausedExecutionUpdate`** (`agents/chat/tool-state.ts`): an update descriptor that replaces the output of an `output-available` part whose current output is a paused execution with the matching `executionId`. Narrow and idempotent — anything else no-ops (same part reference), so double-approves and provider replays never clobber a settled result. The part is located by scanning the transcript for the `executionId` (stateless; no parked state to lose).
-- **Built-in callables on `Think`**: `approveExecution(executionId)`, `rejectExecution(executionId, reason?)`, `pendingExecutions()`. They delegate to the runtime handle (`this.codemode`, assigned by `createExecuteRuntime(agent)`; re-derived via `getTools()` after a DO restart). Approve runs `runtime.approve()` and applies the outcome through the interaction-apply queue (the same serialized pathway as client tool results), then schedules the auto-continuation. Reject applies `{ status: "rejected", executionId, reason }` so the model adapts instead of erroring.
-- **Approval mapping**: `ToolSetConnector` maps AI SDK `needsApproval` to the connector `requiresApproval` — so any `needsApproval` tool handed to the execute tool gets the durable pause/approve/resume flow (including MCP tools). A function-valued `needsApproval` conservatively always requires approval.
-- **Pending-args bounding**: a gated call's raw args can be huge (a `writeFile` payload). The transcript/model-facing copy of `pending[].args` is truncated; the facet keeps the full args for the actual resume, and `pendingExecutions()` returns the detail for the card.
-- **Client**: the approval card is example code (`examples/assistant`) keyed off execute parts with a paused output; approve/reject buttons call the built-in callables. Stale cards (expired, approved elsewhere) resolve gracefully — `approve` on a non-paused execution returns `{ status: "error" }` and the error outcome reconciles the part.
-
 ## Key Decisions
 
 - **Model narrates the pause** rather than silent parking. Costs one turn of latency, but the run explains itself, the turn queue stays simple, and durability is free.

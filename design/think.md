@@ -16,57 +16,9 @@ Think is the opinion: the subclass declares a model, tools, and context, and Thi
 
 ### Composition
 
-```
-Agent (agents)                     Lifecycle, Tasks, Scheduler, MCP, WebSockets, state
-  └─ Think<Env, State, Props>      chat lifecycle, turn pipeline, tools, extensions
-       └─ YourAgent                getModel(), getTools(), configureContext(), hooks
-```
-
-Think extends `Agent` and installs two Lifecycle capabilities in its constructor:
-
-- **Sessions** (`agents/sessions`) stores settled messages as a tree, with compaction overlays and on-demand FTS5 search. See [sessions.md](./sessions.md).
-- **Streams** (`createChatStreams()` from `agents/chat`) stores in-flight output. `ResumableStream` from `agents/chat` is layered over it for chunk replay.
-
-It also registers Task definitions on the inherited `this.tasks` capability: `__cf_internal_chat_turn` for chat turns and their recovery attempts, `__cf_internal_chat_recovery` to finish the recovery runs an earlier version enqueued, and one for messenger replies. Prompt context blocks come from `agents/context`. The streaming, reconciliation, protocol, and recovery primitives are the shared layer in `agents/chat` — see [chat-shared-layer.md](./chat-shared-layer.md).
-
 Think wraps `onStart` in its constructor, so subclasses override `onStart()` without calling `super.onStart()`. Startup initializes the workspace (unless the subclass assigned one), configures the Session through `configureSession()`, loads context blocks from `configureContext()`, restores extensions, sets up the chat protocol handlers and channels, runs the subclass `onStart`, then reconciles declarative scheduled tasks.
 
-### Entry paths
-
-Every way to start a turn converges on one private inference loop:
-
-| Path                      | Entry                                                                                                   |
-| ------------------------- | ------------------------------------------------------------------------------------------------------- |
-| Browser WebSocket         | `cf_agent_use_chat_request` frames from `useAgentChat` (`@cloudflare/think/react`)                      |
-| Parent agent RPC          | `chat(message, callback, options)` streaming through a `StreamCallback`                                 |
-| Programmatic              | `runTurn()`, `saveMessages()`, `submitMessages()`, `continueLastTurn()`; `addMessages()` without a turn |
-| Tool results and approval | auto-continuation after `cf_agent_tool_result` / `cf_agent_tool_approval`                               |
-| Messengers                | Chat SDK webhooks declared by `getMessengers()` (`@cloudflare/think/messengers`)                        |
-| Scheduled tasks           | `getScheduledTasks()` prompt tasks (durable submissions) or deterministic handlers                      |
-| Workflows                 | `ThinkWorkflow` `step.prompt()` (`@cloudflare/think/workflows`)                                         |
-| Recovery                  | chat-recovery Task continuations after an interrupted turn                                              |
-
-`StreamCallback` is `onStart`, `onEvent`, `onDone`, `onError`, plus optional `onInterrupted` for a turn handed to bounded recovery. `messageConcurrency` (`"queue"` by default; also `"latest"`, `"merge"`, `"drop"`, and debounce) decides how overlapping submits behave. `TurnQueue` from `agents/chat` serializes turns and invalidates queued work when the chat is cleared.
-
-### The turn pipeline
-
-For each model run Think:
-
-1. Optionally waits for MCP connections (`waitForMcpConnections`).
-2. Merges tools, later sources overriding earlier ones on name collisions: workspace tools (`createAITools` from `@cloudflare/computer`, with no options), `fetchTools`, `getTools()`, compiled `getActions()`, extension tools, context tools, skill tools, MCP tools (when `includeMcpTools`), and client tool schemas.
-3. Applies the active channel's tool filter and instructions from `configureChannels()`.
-4. Builds the system prompt from an overridden `getSystemPrompt()` followed by the frozen context-block prompt. Think's default `getSystemPrompt()` is used only when no context block renders.
-5. Assembles model messages from the Session path, with compaction overlays applied.
-6. Calls `beforeTurn(ctx)`, then extension `beforeTurn` hooks. The returned `TurnConfig` can replace the model, system prompt, or messages and add tools.
-7. Runs `streamText` with `stopWhen: stepCountIs(maxSteps)` (default 10), threading `beforeStep`, `beforeToolCall`, `afterToolCall`, `onStepFinish`, and `onChunk`.
-
-After the turn, `onChatResponse(result)` fires from every path; `onChatError(error, ctx)` customizes failures, and `classifyChatError` tells recovery which errors are context-window overflows (`contextOverflow`). There is no `onChatMessage` override: a subclass customizes pieces through hooks rather than replacing the loop.
-
-`getModel()` throws until overridden. It may return a `LanguageModel` or a string; `resolveModel()` turns a string into a model through the bundled `workers-ai-provider` over `getAIBinding()` (default `env.AI`), routing `"<provider>/<model>"` slugs through AI Gateway with options from `getGateway()`.
-
 ### Streaming and persistence
-
-The `streamText` result is iterated as a UI message stream. Each chunk is applied to a `StreamAccumulator`, stored in the resumable stream, and broadcast to connected clients except those waiting to resume. The RPC path uses its own accumulator and forwards chunks to the `StreamCallback`.
 
 When a turn finishes, Think persists the assistant message and settles and deletes its resumable stream in one SQLite transaction (the cutover), so a crash leaves either the stream (recovery rebuilds the message from it) or the message, never both. The transcript broadcast (`cf_agent_chat_messages`) is sent before the terminal `done` frame, because clients switch to ready on `done` and a later snapshot would overwrite a message the user sent in between ([#2119](https://github.com/cloudflare/agents/issues/2119)).
 
@@ -75,18 +27,6 @@ Writes go through the Sessions pipeline, which sanitizes provider metadata and s
 `mediaEviction` (on by default) is Think's own context-window policy above storage. Aged media is replaced in the conversation with an `[evicted <mediaType>, <bytes> bytes; preserved at <path>]` marker and the bytes are written to the Workspace under `/attachments/evicted/`. `hydrationByteBudget` (32 MiB) bounds the startup read that fills the in-isolate `messages` projection; the Sessions change feed keeps that projection coherent afterwards.
 
 Regeneration (`trigger: "regenerate-message"`) appends a new assistant message under the same user parent, so earlier responses remain as branches readable with `session.getBranches()`. `continueLastTurn()` creates a new assistant message, except recovery continuations, which stream into the interrupted message.
-
-### Durable execution
-
-Durable chat recovery is always on. Every chat turn runs as a `__cf_internal_chat_turn` Task, and `chatRecovery` accepts `true` (the default) or a tuning object, not `false`. When the object restarts and finds an interrupted turn, the shared `ChatRecoveryEngine` from `agents/chat` classifies it, persists any settled partial, calls `onChatRecovery(ctx)`, and dispatches a retry or continuation under an incident budget, in the interrupted turn's own `__cf_internal_chat_turn` run or in one started for the attempt (see [chat-turn-core.md](./chat-turn-core.md)). Clients see `cf_agent_chat_recovering` while this happens. Facet-hosted Think instances keep a root-owned Scheduler compatibility path until Tasks supports routed child wakes. See [chat-shared-layer.md](./chat-shared-layer.md#recovery-enginets) and [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md).
-
-`submitMessages()` adds durable acceptance with idempotency keys and status inspection; see [think-durable-submissions.md](./think-durable-submissions.md).
-
-### Client tools
-
-The browser sends tool schemas with the chat request. Think converts them with `createToolsFromClientSchemas()` and merges them last. The latest schemas and request body are persisted in `think_config` (`lastClientTools`, `lastBody`) so they survive hibernation and apply to auto-continuations.
-
-Tool results and approvals update the matching tool part through the shared `applyToolUpdate` helpers, persist it, and broadcast `cf_agent_message_updated`. When the client asks to continue, the shared `AutoContinuationController` coalesces results for 50 ms and then runs one continuation turn.
 
 ### Wire protocol
 
@@ -189,23 +129,7 @@ Actions can record advisory delivery metadata for the current reply with `ctx.at
 - A codemode approval or rejection calls the codemode runtime once, from `approveExecution` / `rejectExecution`, and records the outcome as a decision run that completes at once. The runtime is never called again after a reset: `approve` resumes whatever is paused now, so a second call could approve a pause nobody approved.
 - `actionPendingApprovalTtlMs` expires parked decisions nobody answered (`action:pause:swept`).
 
-**Memory.** `EffectState` holds one entry per effect running in this isolate, removed when it settles. `_decisionOutputs` holds one entry per decision settled in this isolate, until its `approveExecution` call reads it. Resolved pauses waiting for the transcript are loaded once per isolate.
-
 **Released data.** On start, `cf_think_action_ledger` rows become effect runs (a settled row as a completed run that replays), `cf_think_action_pending_approvals` rows are parked again under their ids (their TTL counts from the move), and `cf_think_deferred_resolved_pauses` entries become completed decisions with `resolvedPause`. The old table and key are then dropped. The move is one way.
-
-## SQLite tables
-
-| Table                                                     | Owner             | Purpose                                                                           |
-| --------------------------------------------------------- | ----------------- | --------------------------------------------------------------------------------- |
-| `cf_agents_session_messages` / `_message_chunks`          | Sessions          | Message tree and continuation rows for large messages                             |
-| `cf_agents_session_compactions`                           | Sessions          | Compaction overlays                                                               |
-| `cf_agents_session_attachment_meta` / `_chunks` / `_refs` | Sessions          | Content-addressed media payloads and their references                             |
-| `cf_agents_session_fts`                                   | Sessions          | FTS5 index, created on first `search()`                                           |
-| `cf_agents_context_blocks`                                | Context           | Context blocks and the frozen system prompt                                       |
-| `cf_agents_streams` / `cf_agents_stream_blocks`           | Streams           | Resumable in-flight output                                                        |
-| `cf_agents_task_runs` / `cf_agents_task_steps`            | Tasks (inherited) | Chat-turn, recovery, messenger-reply, submission, action-effect and decision runs |
-| `think_config`                                            | Think             | `configure()` blob, client tools, request body, skill state                       |
-| `cf_agent_tool_child_runs` / `cf_agent_tool_milestones`   | Think             | Agent-tool runs                                                                   |
 
 ## Current distinctions from AIChatAgent
 
@@ -228,10 +152,6 @@ The message store, streaming protocol, persistence pipeline, recovery, and error
 
 Every entry path funnels through one pipeline, so a hook fires the same way for WebSocket, RPC, programmatic, messenger, and recovery turns. Replacing the whole loop would bypass tool merging, recovery, and persistence rules that the other paths depend on.
 
-### Shared primitives from `agents/chat`
-
-`StreamAccumulator`, `ResumableStream`, `TurnQueue`, reconciliation, and the recovery engine are shared with `AIChatAgent` so fixes land once. See [chat-shared-layer.md](./chat-shared-layer.md).
-
 ### Idempotent message IDs
 
 Sessions treats an append of an existing ID as a no-op and exposes an explicit update. Retries and reconnects can repeat an append safely, while assistant updates stay deliberate.
@@ -252,8 +172,6 @@ Extension Workers loaded through `WorkerLoader` can only receive `Fetcher` / `Se
 
 **Reconciliation is host-owned.** Client-generated IDs and tool states are wire-protocol concerns, so Think reconciles before writing to Sessions rather than inside storage.
 
-**Extension network permission is all-or-nothing.** `permissions.network` declares hosts, but enforcement is binary: no network or full network.
-
 ## Testing
 
 Tests live in `packages/think/src/`:
@@ -262,22 +180,6 @@ Tests live in `packages/think/src/`:
 - `e2e-tests/` — process-level recovery tests against `wrangler dev` (chat, submission, workflow, messenger, stall, and action recovery).
 - `react-tests/` — `useAgentChat` stream resume.
 - `tests-d/` and `*.test-d.ts` — type tests.
-
-## Package exports
-
-| Import path                             | Purpose                                                    |
-| --------------------------------------- | ---------------------------------------------------------- |
-| `@cloudflare/think`                     | `Think`, `Session`, `Workspace`, `action`, `skills`, types |
-| `@cloudflare/think/react`               | `useAgentChat` and tool part helpers                       |
-| `@cloudflare/think/extensions`          | `ExtensionManager`, `HostBridgeLoopback`                   |
-| `@cloudflare/think/workflows`           | `ThinkWorkflow`                                            |
-| `@cloudflare/think/messengers`          | Messenger helpers and `ThinkMessengerStateAgent`           |
-| `@cloudflare/think/messengers/telegram` | Telegram messenger                                         |
-| `@cloudflare/think/tools/execute`       | `createExecuteTool`, `createExecuteRuntime`                |
-| `@cloudflare/think/tools/fetch`         | `createFetchTools`                                         |
-| `@cloudflare/think/tools/browser`       | `createBrowserTools`, `createQuickActionTools`             |
-| `@cloudflare/think/tools/extensions`    | `createExtensionTools`                                     |
-| `@cloudflare/think/tools/sandbox`       | `createSandboxTools` (placeholder)                         |
 
 ## Inspiration
 

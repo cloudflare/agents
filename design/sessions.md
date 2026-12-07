@@ -20,17 +20,6 @@ Prompt assembly is not part of this capability. Context blocks, frozen prompts, 
 
 A row write on Durable Object SQLite costs roughly 1000 times a row read. That ratio is the constraint the schema is built around.
 
-Every table is `WITHOUT ROWID` with a composite primary key. There is one secondary index, `cf_agents_session_messages_by_seq` on `(session_id, seq)`, and an object only gets it once one of its sessions reaches 3,000 rows (see "Finding the newest row"):
-
-- `cf_agents_session_messages`, keyed `(session_id, id)`: `seq`, parent, `type`, role, the first slice of the message JSON, the count of continuation rows, stamped token estimate, timestamp
-- `cf_agents_session_message_chunks`, keyed `(session_id, id, idx)`: the remaining slices of a message too large for one row
-- `cf_agents_session_compactions`, keyed `(session_id, to_message_id, seq)`: non-destructive summary ranges, keyed by where each ends, with `resume_id`, the row the visible path continues at below it
-- `cf_agents_session_attachment_meta`, keyed `hash`: size, media type and chunk count of one payload
-- `cf_agents_session_attachment_chunks`, keyed `(hash, idx)`: the payload bytes, in windows of the shared row budget (1.9 MB)
-- `cf_agents_session_attachment_refs`, keyed `(session_id, message_id, hash)`: which messages hold a payload alive
-- `cf_agents_session_config`, keyed `(session_id, key)`: lifted session configuration
-- `cf_agents_session_fts`: FTS5 index, created by the first `search()` on the object
-
 A text append bills exactly one row write on an object that has never searched. `seq` carries ordering and `type` distinguishes row kinds, so neither needs an index to be useful. A continuation row carries its slice and nothing else, so an over-budget message costs exactly one billed row per slice. The old provider maintained secondary indexes that charged every append for queries used far less often.
 
 State is derived, not maintained. The active leaf and the token estimate that gates auto-compaction both fall out of existing rows; there is no maintained aggregate to drift. An unchanged update writes nothing at all — and the guard compares the FULL reassembled content, not just the slice the message row holds.
@@ -59,20 +48,6 @@ Sessions then fetches message content in windows bounded by both 50 rows and 4 M
 
 `history()` releases each content window after yielding it. `historyBatches()` adds a caller-selected batch bound. `getHistory()` deliberately materializes the full path for compatibility callers.
 
-`getRecentHistory(maxBytes)` materializes a suffix of the visible path under an explicit byte budget. An overlay is charged its summary. Each row is charged its FULL stored size — the message row, every continuation row it was split across, and the attachment bytes it re-inflates — so a 12 MB message is charged 12 MB, not the 1.9 MB its first slice occupies. Charging only the message row would let a short transcript of split messages blow the isolate's memory while reporting a tiny budget usage. There is no message-count floor beneath the budget: a floor that admitted rows regardless of size would defeat the bound it sits under. The newest message is always returned. `totalContentBytes` is the size of the visible path. Once the budget stops the read, the walk finishes its current batch and stops, so on a long path the total is the stored size of the part it measured. A walk to the root just to total the bytes would cost a never-compacted 1M-row session a million steps on every cold start.
-
-Reading continuations does not cost the common case anything. The bounded window selects message rows exactly as it always did, and issues one extra query for continuations only for the ids in that window whose `content_chunks` is non-zero. A window with no split messages issues no second query at all.
-
-Loaded-skill restoration in `agents/context` uses the same bounded content windows. It does not issue one message query per assistant row.
-
-## Row chunking
-
-A message is stored as one JSON string. The row budget is `ROW_VALUE_BYTES` from `internal/platform-limits.ts` (1,900,000 bytes), shared with Streams and the event logs; it stays below the ~2.2 MB a row holds on older local runtimes, with room for keys and record overhead. A message under that budget occupies one row with `content_chunks = 0`, which is the overwhelmingly common case and costs one billed row write. A message over it is cut into slices: slice 0 stays in the message row, the rest become continuation rows numbered from 1. A read concatenates them back.
-
-Chunking buys nothing in space, and never claimed to: continuation rows live in the same Durable Object as the message they belong to, inside the same 10 GB. Billing counts rows written, not bytes, so a 500 KB message costs the same one billed row as a tiny one and a 5 MB message costs four. A host that wants bytes to leave the object writes them to a file store; Think's Workspace spills to R2 at 1,500,000 bytes.
-
-There is no size ceiling and therefore no size error: `SessionMessageTooLargeError` does not exist.
-
 ## Attachments
 
 A part that declares a non-text media type and carries its bytes inline is stored outside the message. The bytes go to a content-addressed store; the part keeps its shape and its `mediaType`, with the payload field replaced by an `attachment:sha256:<hex>` pointer. A read puts the payload back, so a round trip is exact.
@@ -83,15 +58,7 @@ This is the opposite of an earlier revision, which extracted payloads only when 
 
 ### What it costs, honestly
 
-Keeping media out of the message is not free. A 200 KB image bills four rows — the message, one payload chunk, its metadata, and one reference — where inlining billed one. A 2 MiB image bills five.
-
 What it buys is that the message row stays a few hundred bytes however large the payload is, which is what makes a byte-budgeted read a real bound and a pointer-mode read cheap. Measured against real transcripts, this is also the difference between Claude Code, whose largest message across 82,902 is 481 KB, and pi, which inlines and reaches 2.64 MB.
-
-Because the row no longer reflects what a read materializes, `SessionRowStat.bytes` charges each message for the payloads it points at, at their inlined size. Without that a byte budget would admit a window that hydrates far larger than it measured.
-
-Content addressing here buys idempotency, not space: a replayed append re-derives the same address and writes nothing. Two messages that happen to carry the same image do share a record, but nothing in the design depends on that being common.
-
-Payload lifetime is derived from reference rows. A message that stops pointing at a payload drops its reference, and the payload is deleted once the last one goes. The reference table has no index on `hash`: it takes a write on every media append, and the reachability check that reads it is a scan of a small table, which is far cheaper than maintaining an index on the write path.
 
 ### No upper bound, stated
 

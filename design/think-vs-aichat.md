@@ -61,20 +61,6 @@ Related:
 | **Turn reset**         | `resetTurnState()` (protected)                              | Same                                                                       |
 | **onStart**            | Wrapped in the constructor; no `super.onStart()` needed     | Same                                                                       |
 
-### Client compatibility
-
-| Concept                    | AIChatAgent                                         | Think                                             |
-| -------------------------- | --------------------------------------------------- | ------------------------------------------------- |
-| **Client hook**            | `useAgentChat` from `@cloudflare/ai-chat/react`     | `useAgentChat` from `@cloudflare/think/react`     |
-| **Legacy message shapes**  | `autoTransformMessages` converts older formats      | Current UI messages only                          |
-| **Message reconciliation** | Shared `reconcileMessages` / `resolveToolMergeId`   | Same                                              |
-| **Client transcript sync** | `syncMessagesToServer` can push a client transcript | Omitted; the Session tree is server-authoritative |
-| **Plaintext responses**    | A plain-text `Response` is converted to UI chunks   | Not applicable; Think owns the model call         |
-
-Both React entry points wrap the same implementation in `agents/chat/react`.
-
----
-
 ## When to use AIChatAgent
 
 ### 1. You need full control over the LLM call
@@ -209,14 +195,14 @@ class MyAgent extends Think<Env> {
 
 ## What Think adds beyond storage
 
-| Capability                   | Why it matters                                                                                      |
-| ---------------------------- | --------------------------------------------------------------------------------------------------- |
-| **Tree-structured messages** | Non-destructive regeneration and branch navigation                                                  |
-| **Context blocks**           | Persistent, structured, model-writable system prompt sections                                       |
-| **Compaction overlays**      | Summarization without deleting originals                                                            |
-| **Frozen system prompt**     | A stable prompt prefix across turns, which helps provider prompt caching                            |
-| **Workspace and tools**      | Workspace file and Bash tools by default; code execution, fetch, browser, and extensions are opt-in |
-| **Durable submission paths** | `submitMessages()`, scheduled tasks, messengers, and workflows                                      |
+| Capability                   | Why it matters                                                                             |
+| ---------------------------- | ------------------------------------------------------------------------------------------ |
+| **Tree-structured messages** | Non-destructive regeneration and branch navigation                                         |
+| **Context blocks**           | Persistent, structured, model-writable system prompt sections                              |
+| **Compaction overlays**      | Summarization without deleting originals                                                   |
+| **Frozen system prompt**     | A stable prompt prefix across turns, which helps provider prompt caching                   |
+| **Workspace and tools**      | Workspace file tools by default; code execution, fetch, browser, and extensions are opt-in |
+| **Durable submission paths** | `submitMessages()`, scheduled tasks, messengers, and workflows                             |
 
 ## What AIChatAgent keeps that Think skips
 

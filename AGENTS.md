@@ -8,21 +8,6 @@ Cloudflare Agents SDK — a framework for building stateful AI agents on Cloudfl
 
 ```
 packages/          # Published npm packages (need changesets for changes)
-  agents/          # Core SDK (see packages/agents/AGENTS.md)
-  ai-chat/         # @cloudflare/ai-chat — higher-level AI chat agent
-  hono-agents/     # Hono framework integration
-  codemode/        # @cloudflare/codemode — experimental code generation
-
-examples/          # Self-contained demo apps (see examples/AGENTS.md)
-  playground/      # Main showcase app — all SDK features in one UI (uses Kumo design system)
-  mcp/             # MCP server example
-  mcp-client/      # MCP client example
-  ...              # ~20 examples total
-
-
-site/              # Deployed websites
-  agents/          # agents.cloudflare.com (Astro)
-  ai-playground/   # Workers AI playground (React + Vite)
 
 guides/            # In-depth pattern tutorials with narrative READMEs (see guides/AGENTS.md)
   anthropic-patterns/
@@ -31,9 +16,6 @@ guides/            # In-depth pattern tutorials with narrative READMEs (see guid
 openai-sdk/        # Examples using @openai/agents SDK
   basic/ chess-app/ handoffs/ human-in-the-loop/ ...
 
-docs/              # Markdown docs for developers.cloudflare.com (see docs/AGENTS.md)
-design/            # Architecture and design decision records (see design/AGENTS.md)
-scripts/           # Repo-wide tooling (typecheck, export checks, update checks)
 ```
 
 ## Nested AGENTS.md files
@@ -54,31 +36,23 @@ Some directories have their own AGENTS.md with deeper guidance:
 pnpm install       # installs all workspaces
 ```
 
-Node 24+ required. Uses pnpm workspaces with [Nx](https://nx.dev) for task orchestration, caching, and affected detection.
+Node 24 required. Uses pnpm workspaces with [Nx](https://nx.dev) for task orchestration, caching, and affected detection.
 
 ## Commands
 
 Run from the repo root:
 
-| Command                            | What it does                                                       |
-| ---------------------------------- | ------------------------------------------------------------------ |
-| `pnpm run build`                   | Builds all packages via Nx (cached, dependency-ordered)            |
-| `pnpm run check`                   | Full CI check: sherif + export checks + oxfmt + oxlint + typecheck |
-| `pnpm run test`                    | Runs all tests via Nx (cached)                                     |
-| `pnpm run test:react`              | Runs Playwright-based React hook tests for agents                  |
-| `pnpm run typecheck`               | TypeScript type checking across the repo (custom script)           |
-| `pnpm run format`                  | Oxfmt format all files                                             |
-| `pnpm run check:exports`           | Verifies package.json exports match actual build output            |
-| `pnpm exec nx affected -t build`   | Build only packages affected by current changes                    |
-| `pnpm exec nx affected -t test`    | Test only packages affected by current changes                     |
-| `pnpm exec nx run <project>:build` | Build a single project (and its dependencies)                      |
-
-Run an example locally:
-
-```bash
-cd examples/playground   # or any example
-pnpm dev                 # starts Vite dev server + Workers runtime via @cloudflare/vite-plugin
-```
+| Command                            | What it does                                             |
+| ---------------------------------- | -------------------------------------------------------- |
+| `pnpm run build`                   | Builds all packages via Nx (cached, dependency-ordered)  |
+| `pnpm run test`                    | Runs all tests via Nx (cached)                           |
+| `pnpm run test:react`              | Runs Playwright-based React hook tests for agents        |
+| `pnpm run typecheck`               | TypeScript type checking across the repo (custom script) |
+| `pnpm run format`                  | Oxfmt format all files                                   |
+| `pnpm run check:exports`           | Verifies package.json exports match actual build output  |
+| `pnpm exec nx affected -t build`   | Build only packages affected by current changes          |
+| `pnpm exec nx affected -t test`    | Test only packages affected by current changes           |
+| `pnpm exec nx run <project>:build` | Build a single project (and its dependencies)            |
 
 Example apps will normally hot reload when the dev server is running. When the dev server is running, make sure to rebuild changed packages (`pnpm run build`) to see changes reflected in the running app.
 
@@ -92,8 +66,6 @@ Example apps will normally hot reload when the dev server is running. When the d
 - JSX: `react-jsx`
 
 ### Linting — Oxlint
-
-Config in `.oxlintrc.json`. Plugins: `react`, `jsx-a11y`, `typescript`, `react-hooks`. Key rules:
 
 - `correctness` category set to `"error"` — catches common mistakes
 - `jsx-a11y` rules enabled — accessibility violations are errors
@@ -116,7 +88,6 @@ Oxlint does **not** handle formatting — Oxfmt does.
 Tests use **vitest** with `@cloudflare/vitest-plugin` for running inside the Workers runtime.
 
 ```bash
-pnpm run test             # agents + ai-chat unit/integration tests
 pnpm run test:react       # Playwright-based React hook tests (agents package)
 ```
 
@@ -126,8 +97,6 @@ Test locations:
 - `packages/agents/src/react-tests/` — React hook tests (Playwright + vitest-browser-react)
 - `packages/ai-chat/src/tests/` — AI chat tests
 - `packages/agents/src/tests-d/` — type-level tests (`.test-d.ts`)
-
-Each test directory has its own `vitest.config.ts` and (for Workers tests) a `wrangler.jsonc`.
 
 Integration tests fake HTTP servers with [msw](https://mswjs.io), not by mocking `globalThis.fetch` or injecting a fake `fetch`. See "Faking HTTP servers in integration tests" in `packages/agents/AGENTS.md`.
 
@@ -157,13 +126,9 @@ Add `scheduleEvery()` for recurring schedules. See [Schedule tasks](https://deve
 
 Examples, guides, and sites don't need changesets.
 
-### Pull request process
-
-CI runs on every PR (`pnpm install --frozen-lockfile && pnpm run build && pnpm run check && pnpm exec nx affected -t test`); the workflow is in `.github/workflows/pullrequest.yml`. It splits that work across parallel jobs (`check`, `publish`, and `test (...)` shards of `nx affected -t test`), and a final `ci` job passes only if all of them pass. On push to `main` the Release workflow (`.github/workflows/release.yml`) runs the same steps but uses `nx run-many -t test` as a safety net against under-reported affected projects, then publishes via changesets. All checks must pass.
-
 ### Generated files
 
-- `env.d.ts` files are generated by `wrangler types` — regenerate with `pnpm exec wrangler types` inside the relevant example/package, don't hand-edit
+- `env.d.ts` files are generated by `wrangler types` — don't hand-edit
 - `pnpm-lock.yaml` — regenerated by `pnpm install`, don't hand-edit
 
 ## Learned Workspace Facts

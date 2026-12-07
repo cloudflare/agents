@@ -4,13 +4,7 @@ User-facing documentation for the Agents SDK monorepo. Each package owns the dir
 
 ## Diátaxis framework
 
-We follow [Diátaxis](https://diataxis.fr/) to keep docs focused. Every doc should have a clear primary type:
-
-| Type          | Purpose                  | Reader's need | Examples in this folder                                                                         |
-| ------------- | ------------------------ | ------------- | ----------------------------------------------------------------------------------------------- |
-| **Tutorial**  | "Follow along and learn" | Learning      | `getting-started.md`, `adding-to-existing-project.md`                                           |
-| **How-to**    | "Solve a specific task"  | A goal        | `email.md`, `webhooks.md`, `human-in-the-loop.md`, `cross-domain-authentication.md`, migrations |
-| **Reference** | "Look up the API"        | Information   | `agent-class.md`, `callable-methods.md`, `client-sdk.md`, `state.md`, `configuration.md`        |
+We follow [Diátaxis](https://diataxis.fr/) to keep docs focused. Every doc should have a clear primary type.
 
 The fourth Diátaxis type — **explanation** ("understand why") — lives in `/design`, not here. If you're writing about _why_ something was designed a certain way, put it there. If you're writing about _how to use_ something, it belongs here.
 

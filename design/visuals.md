@@ -4,17 +4,9 @@
 
 The playground (and eventually all examples) uses [Kumo](https://kumo-ui.com/), Cloudflare's internal design system (`@cloudflare/kumo`). It gives us semantic color tokens, accessible components, and automatic light/dark mode — all without maintaining our own component primitives.
 
-### Setup
-
-- **Package**: `@cloudflare/kumo` (installed at monorepo root as a devDependency)
-
 ### Dark mode
 
 Kumo uses a `data-mode` attribute on `<html>` (not Tailwind's `dark:` class variant). Each example includes an inline `ModeToggle` component that sets `document.documentElement.setAttribute("data-mode", mode)` via `useState`/`useEffect` and persists to `localStorage`. All Kumo semantic tokens (`bg-kumo-base`, `text-kumo-default`, `border-kumo-line`, etc.) respond to this automatically — no `dark:` prefixes anywhere in the codebase.
-
-### Color themes
-
-All examples use Kumo's default theme — no custom theme overrides. Kumo supports theming via a `data-theme` attribute on a parent element if needed in the future, but current examples omit it.
 
 ### Standard UI patterns
 
@@ -77,10 +69,6 @@ This handles the optionality gap (falls back to `<a>` when `to` is absent) and n
 
 The sidebar nav uses a raw `<button>` to expand/collapse category sections. Kumo's `Collapsible` only accepts `label: string`, but our categories include icons alongside the text label.
 
-### Routing strategy selector (RoutingDemo)
-
-A custom radio-like selection UI with both a title and a description per option. Kumo's `Radio.Item` only supports `label: string` — no room for the per-option description we need.
-
 ### Interactive list items
 
 Room lists (ChatRoomsDemo), table lists (SqlDemo), email lists (ReceiveDemo, SecureDemo), and preset buttons (ApprovalDemo) use raw `<button>` elements styled as list items. These are selection-driven list rows with complex active/hover states, not standard button patterns. Kumo doesn't have a selectable list component.
@@ -91,7 +79,7 @@ The workflow step-count slider uses a native `<input type="range">`. Kumo doesn'
 
 ### Log panel
 
-The event log (`LogPanel`) uses custom CSS utility classes (`.log-entry`, `.log-entry-in`, `.log-entry-out`, `.log-entry-error`) defined in `styles.css`. These are the only custom CSS classes in the codebase. They exist because log entries are a dense, domain-specific pattern with no Kumo equivalent.
+The event log (`LogPanel`) uses custom CSS utility classes (`.log-entry`, `.log-entry-in`, `.log-entry-out`, `.log-entry-error`) defined in `styles.css`. They exist because log entries are a dense, domain-specific pattern with no Kumo equivalent.
 
 ### Semantic color token gaps
 
