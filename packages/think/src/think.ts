@@ -7637,7 +7637,14 @@ export class Think<
         )
       );
     }
-    const compacted = await this.#compactBeforeStep(turn, lastUsage, tools);
+    // The turn's tools, its own `beforeTurn` tools included, as 0.24 merged
+    // them: they are offered, and they show the turn's results to the model.
+    const turnTools = config.tools ? { ...tools, ...config.tools } : tools;
+    const compacted = await this.#compactBeforeStep(
+      turn,
+      lastUsage,
+      turnTools
+    );
     const rewritten = this.#ownTurn?.messages;
     // This turn's reply, and what follows it (a context reminder), as the
     // harness projects them for this call.
@@ -7681,9 +7688,7 @@ export class Think<
               ...withoutRepeatedCalls(
                 rewritten,
                 await convertToModelMessages(added, {
-                  // This turn's results are shown by its tools, its own
-                  // `beforeTurn` tools included.
-                  tools: config.tools ? { ...tools, ...config.tools } : tools,
+                  tools: turnTools,
                   ignoreIncompleteToolCalls: true
                 })
               )
@@ -7722,10 +7727,7 @@ export class Think<
       stepSystem ??
       config.instructions ??
       config.system ??
-      systemPromptForTurn(
-        base,
-        config.tools ? { ...tools, ...config.tools } : tools
-      );
+      systemPromptForTurn(base, turnTools);
     const model = step.model ?? config.model;
     // Without an override, the turn's one resolution of the default.
     // As in 0.24, the model the grant was given is the one the call uses,
@@ -7741,7 +7743,6 @@ export class Think<
     // A narrowing channel limits the tools the model is offered, and a
     // selection cannot bring back a tool it removed.
     const selected = step.activeTools ?? config.activeTools;
-    const turnTools = { ...tools, ...config.tools };
     const chosenTools = channel?.tools
       ? (selected ?? Object.keys(turnTools)).filter((name) => name in turnTools)
       : selected;
