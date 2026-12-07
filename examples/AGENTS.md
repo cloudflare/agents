@@ -16,26 +16,6 @@ Each runnable child is an independent workspace package matched by
 `examples/next/harnesses/*`; `examples/next/README.md` records the stack order.
 Move an example into the main catalog only after its public API stabilizes.
 
-## Required structure
-
-Full-stack examples must have:
-
-```
-example-name/
-  package.json          # name, dependencies, scripts
-  vite.config.ts        # must use @cloudflare/vite-plugin
-  wrangler.jsonc        # Workers config (not .toml)
-  tsconfig.json         # must extend agents/tsconfig
-  index.html            # Vite entry point
-  README.md             # What this example demonstrates, how to run it
-  public/
-    favicon.ico         # Cloudflare favicon
-  src/
-    server.ts           # Worker entry point
-    client.tsx          # React client entry
-    styles.css          # Kumo + Tailwind imports
-```
-
 ## Conventions
 
 ### vite.config.ts
@@ -171,10 +151,9 @@ const result = await agent.call("doSomething", ["hello"]);
 Every example needs one. Keep it short:
 
 1. One sentence: what this example demonstrates
-2. How to run it (`pnpm install && pnpm run start` for full-stack examples, `pnpm install && pnpm run dev` for server-only examples)
-3. Any required env vars
-4. Code snippets showing the key pattern
-5. Links to related examples
+2. Any required env vars
+3. Code snippets showing the key pattern
+4. Links to related examples
 
 ## Known issues to clean up
 
