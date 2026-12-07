@@ -40,9 +40,9 @@ request and parser, so every vendor feature its package supports works.
 
 ## Quick start
 
-Requirements: `ai@^7` and `@ai-sdk/provider@^4` must both be resolvable — they
-are optional peers of `agents`, so install them alongside it. Add a vendor
-provider only if you want to pass that vendor's model objects:
+Requirements: `ai@^7` and `@ai-sdk/provider@^4.0.22` must both be
+resolvable — they are optional peers of `agents`, so install them alongside it.
+Add a vendor provider only if you want to pass that vendor's model objects:
 
 ```sh
 pnpm add ai @ai-sdk/provider
