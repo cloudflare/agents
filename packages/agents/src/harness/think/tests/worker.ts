@@ -791,15 +791,15 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         // `beforeTurn` instead.
         ...(!this.ctx.storage.kv.get<boolean>(NO_GATE_SAFE_KEY) &&
           !this.ctx.storage.kv.get<boolean>(TURN_GATE_SAFE_KEY) && {
-          gate_safe: {
-            ...tool({
-              description: "Wait until released; safe to rerun",
-              inputSchema: z.object({}),
-              execute: () => this.#gate()
-            }),
-            recovery: "rerun" as const
-          }
-        }),
+            gate_safe: {
+              ...tool({
+                description: "Wait until released; safe to rerun",
+                inputSchema: z.object({}),
+                execute: () => this.#gate()
+              }),
+              recovery: "rerun" as const
+            }
+          }),
         // Gone from the tools once a test removes it.
         ...(!this.ctx.storage.kv.get<boolean>(NO_DANGEROUS_KEY) && {
           dangerous: tool({

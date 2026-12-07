@@ -1391,7 +1391,9 @@ export class OverflowRecoveryTestAgent extends Think {
   }
 
   /** `testProactive` with `echo` given by `beforeTurn`, not `getTools()`. */
-  async testProactiveWithTurnTool(message: string): Promise<OverflowChatResult> {
+  async testProactiveWithTurnTool(
+    message: string
+  ): Promise<OverflowChatResult> {
     this.echoFromBeforeTurn = true;
     try {
       return await this.testProactive(message);

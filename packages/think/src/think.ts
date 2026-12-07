@@ -7640,11 +7640,7 @@ export class Think<
     // The turn's tools, its own `beforeTurn` tools included, as 0.24 merged
     // them: they are offered, and they show the turn's results to the model.
     const turnTools = config.tools ? { ...tools, ...config.tools } : tools;
-    const compacted = await this.#compactBeforeStep(
-      turn,
-      lastUsage,
-      turnTools
-    );
+    const compacted = await this.#compactBeforeStep(turn, lastUsage, turnTools);
     const rewritten = this.#ownTurn?.messages;
     // This turn's reply, and what follows it (a context reminder), as the
     // harness projects them for this call.
