@@ -97,6 +97,8 @@ const REMIND_SECTION_KEY = "test:remind-section";
 const SUBMISSION_STATUS_KEY = "test:submission-statuses";
 const REMIND_LABEL_KEY = "test:remind-label";
 const NO_GATE_SAFE_KEY = "test:no-gate-safe";
+/** `gate_safe` is given by `beforeTurn`, not the session's tools. */
+const TURN_GATE_SAFE_KEY = "test:turn-gate-safe";
 const NO_DANGEROUS_KEY = "test:no-dangerous";
 const CATALOGUE_KEY = "test:catalogue";
 const HANG_KEY = "test:hang-provider";
@@ -785,8 +787,10 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           }),
           callers: ["code"] as const
         },
-        // Gone from the tools once a test removes it.
-        ...(!this.ctx.storage.kv.get<boolean>(NO_GATE_SAFE_KEY) && {
+        // Gone from the tools once a test removes it, or gives it from
+        // `beforeTurn` instead.
+        ...(!this.ctx.storage.kv.get<boolean>(NO_GATE_SAFE_KEY) &&
+          !this.ctx.storage.kv.get<boolean>(TURN_GATE_SAFE_KEY) && {
           gate_safe: {
             ...tool({
               description: "Wait until released; safe to rerun",
@@ -902,6 +906,20 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         this.ctx.storage.kv.put(BEFORE_TURN_CALLS_KEY, calls);
         if (this.ctx.storage.kv.get<number>(THROW_AT_KEY) === calls) {
           throw new Error("beforeTurn failed");
+        }
+        if (this.ctx.storage.kv.get<boolean>(TURN_GATE_SAFE_KEY)) {
+          return {
+            tools: {
+              gate_safe: {
+                ...tool({
+                  description: "Wait until released; safe to rerun",
+                  inputSchema: z.object({}),
+                  execute: () => this.#gate()
+                }),
+                recovery: "rerun" as const
+              }
+            }
+          };
         }
         // A hook that waits on I/O, given the operation's signal.
         if (this.ctx.storage.kv.get<boolean>(WAIT_ON_SIGNAL_KEY)) {
@@ -3629,6 +3647,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
 
   removeGateSafe(): void {
     this.ctx.storage.kv.put(NO_GATE_SAFE_KEY, true);
+  }
+
+  /** From now on `gate_safe` comes from `beforeTurn`, not the session. */
+  giveGateSafeFromBeforeTurn(): void {
+    this.ctx.storage.kv.put(TURN_GATE_SAFE_KEY, true);
   }
 
   setEnvironment(value: string): void {

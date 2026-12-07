@@ -4236,8 +4236,12 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
               : ({
                   ...part,
                   state: "output-error",
+                  // A lent tool went with its caller's turn; a
+                  // `beforeTurn` tool comes back only when the hook runs
+                  // again, after this repair: both calls were cut short.
                   errorText: !tool
-                    ? executorOf(part as ToolCallPart) === "lent"
+                    ? executorOf(part as ToolCallPart) === "lent" ||
+                      executorOf(part as ToolCallPart) === "turn"
                       ? INTERRUPTED_TOOL_ERROR
                       : `Tool "${name}" is no longer available.`
                     : streaming
