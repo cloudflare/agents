@@ -13,6 +13,7 @@ On every turn, Think merges tools from multiple sources. Later sources override 
 5. **Skill tools** — `activate_skill`, `read_skill_resource`, `run_skill_script` (from `getSkills()`)
 6. **MCP tools** — from connected MCP servers (when `includeMcpTools` is enabled)
 7. **Client tools** — from the browser (see [Client Tools](./client-tools.md))
+8. **`beforeTurn` tools** — `tools` returned from `beforeTurn` for that turn (not advised; see [Per-turn Tool Overrides](#per-turn-tool-overrides))
 
 Tools belong to the agent running the turn. For parent-child orchestration,
 use [Agent Tools](https://github.com/cloudflare/agents/blob/main/docs/agents/agent-tools.md) instead of passing one-off tools through
@@ -194,6 +195,8 @@ beforeTurn(ctx: TurnContext) {
 ```
 
 `activeTools` limits which tools the model can call. `tools` adds extra tools for this turn only (merged on top of existing tools).
+
+> **Not advised.** Returning `tools` from `beforeTurn` is supported for backward compatibility, but keep the model's tools the same on every turn. Providers cache a prompt by its prefix, and the tool definitions are part of that prefix, so when the tool list changes between turns the next request misses the cache ([Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#what-invalidates-the-cache), [OpenAI](https://developers.openai.com/api/docs/guides/prompt-caching)). To reach tools that change, give the model one fixed tool-search tool and have `beforeTurn` supply the catalog it searches, or let the model call the tools from code with [`exec` on a codemode backend](#calling-the-agents-tools-from-code).
 
 ## MCP Tools
 
