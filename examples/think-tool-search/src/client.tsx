@@ -74,10 +74,10 @@ function ModeToggle() {
 function ConnectionIndicator({ status }: { status: ConnectionStatus }) {
   const dot =
     status === "connected"
-      ? "bg-green-500"
+      ? "bg-kumo-success"
       : status === "connecting"
-        ? "bg-yellow-500"
-        : "bg-red-500";
+        ? "bg-kumo-warning"
+        : "bg-kumo-danger";
   const label =
     status === "connected"
       ? "Connected"
@@ -190,7 +190,7 @@ function ToolCall({
         </pre>
       )}
       {part.state === "output-error" && (
-        <pre className="mt-1.5 whitespace-pre-wrap rounded bg-red-500/10 p-2 font-mono text-xs text-kumo-danger">
+        <pre className="mt-1.5 whitespace-pre-wrap rounded bg-kumo-danger-tint p-2 font-mono text-xs text-kumo-danger">
           {part.errorText}
         </pre>
       )}
@@ -438,7 +438,11 @@ function App() {
                 value={input}
                 onChange={(event) => setInput(event.currentTarget.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
+                  if (
+                    event.key === "Enter" &&
+                    !event.shiftKey &&
+                    !event.nativeEvent.isComposing
+                  ) {
                     event.preventDefault();
                     send();
                   }
@@ -532,7 +536,8 @@ function App() {
                 <span className="mt-1 block">
                   <Text size="xs" variant="secondary">
                     For comparison only. The tool list then changes whenever the
-                    workspace does, and the next turn's cached tokens drop.
+                    workspace does, and the provider reads everything after the
+                    first changed tool again at full price.
                   </Text>
                 </span>
               </div>
