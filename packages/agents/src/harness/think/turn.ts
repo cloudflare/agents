@@ -44,13 +44,29 @@ export function toolNameOf(part: ToolCallPart): string {
     : part.type.slice("tool-".length);
 }
 
+/** Where a message's last model step starts: its last `step-start`, or -1. */
+function lastStepStart(message: UIMessage): number {
+  let start = -1;
+  message.parts.forEach((part, index) => {
+    if (part.type === "step-start") start = index;
+  });
+  return start;
+}
+
 /** The parts of a message's last model step. */
 export function lastStep(message: UIMessage): UIPart[] {
-  let start = 0;
-  message.parts.forEach((part, index) => {
-    if (part.type === "step-start") start = index + 1;
-  });
-  return message.parts.slice(start);
+  return message.parts.slice(lastStepStart(message) + 1);
+}
+
+/**
+ * A reply as the model call that made its last step was sent it: the
+ * steps before that one. Undefined when it has no earlier step.
+ */
+export function beforeLastStep(message: UIMessage): UIMessage | undefined {
+  const start = lastStepStart(message);
+  return start > 0
+    ? { ...message, parts: message.parts.slice(0, start) }
+    : undefined;
 }
 
 /** Whether a tool call has its result, error or denial. */

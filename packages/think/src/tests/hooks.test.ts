@@ -596,6 +596,7 @@ describe("Think — the hooks' contexts are the AI SDK's records", () => {
       }>;
     }>;
     echoThrowsForTest(what?: "error" | "object"): Promise<void>;
+    echoTwiceForTest(): Promise<void>;
   };
 
   it("beforeToolCall and afterToolCall get the call's step, the messages at tool execution time and the turn's abort signal", async () => {
@@ -614,6 +615,23 @@ describe("Think — the hooks' contexts are the AI SDK's records", () => {
       messageRoles: ["user"],
       error: null
     });
+  });
+
+  it("a call in a later step gets the turn's earlier steps in its messages, as in 0.24", async () => {
+    const agent = await freshLoopToolAgent("hook-shape-second-step");
+    await (agent as unknown as Shapes).echoTwiceForTest();
+    await agent.testChat("Use echo");
+    const shapes = await (agent as unknown as Shapes).hookShapesForTest();
+    // Step two's request: the user message, then step one's call and result.
+    const sent = ["user", "assistant", "tool"];
+    expect(shapes.before.map((before) => before.messageRoles)).toEqual([
+      ["user"],
+      sent
+    ]);
+    expect(shapes.after.map((after) => after.messageRoles)).toEqual([
+      ["user"],
+      sent
+    ]);
   });
 
   it("afterToolCall's error is what execute threw, not its text", async () => {
