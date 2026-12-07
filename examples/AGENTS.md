@@ -42,7 +42,6 @@ Never commit actual secrets. Use `.env` / `.env.example`.
 
 - Use Kumo components (`Button`, `Surface`, `Text`, `Badge`, `Empty`, etc.) instead of hand-rolled HTML
 - Use Kumo semantic color tokens (`text-kumo-default`, `bg-kumo-base`, `border-kumo-line`, etc.) instead of raw Tailwind colors
-- `Text` does not accept a `className` prop — wrap in a `<span>` if you need custom classes
 
 #### Required UI patterns
 

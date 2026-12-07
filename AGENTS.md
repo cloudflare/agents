@@ -95,8 +95,6 @@ Example apps will normally hot reload when the dev server is running. When the d
 
 Config in `.oxlintrc.json`. Plugins: `react`, `jsx-a11y`, `typescript`, `react-hooks`. Key rules:
 
-- `no-explicit-any: "error"` — never use `any`, use `unknown` and narrow
-- `no-unused-vars: "error"` — with `varsIgnorePattern: "^_"` and `argsIgnorePattern: "^_"`
 - `correctness` category set to `"error"` — catches common mistakes
 - `jsx-a11y` rules enabled — accessibility violations are errors
 - `react-hooks/exhaustive-deps: "warn"` — warns on missing hook dependencies
@@ -105,7 +103,6 @@ Oxlint does **not** handle formatting — Oxfmt does.
 
 ### Formatting — Oxfmt
 
-- Run `pnpm run format` to format all files
 - Config in `.oxfmtrc.json` (`trailingComma: "none"`, `printWidth: 80`)
 
 ### Workers conventions
@@ -197,7 +194,5 @@ CI runs on every PR (`pnpm install --frozen-lockfile && pnpm run build && pnpm r
 
 - Hardcode secrets or API keys
 - Add native/FFI/C-binding dependencies
-- Use `any` — Oxlint will reject it
 - Use CommonJS or Service Worker format — ES modules only
 - Modify `node_modules/` or `dist/` directories
-- Force push to main
