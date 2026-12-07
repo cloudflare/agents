@@ -14,13 +14,24 @@ import { connectChatWS, isUseChatResponseMessage } from "./test-utils";
  */
 describe("an approved client tool whose continuation the AI SDK refuses", () => {
   it("stays approved, and the tab's result continues the reply once", () =>
-    approveThenAnswer(false));
+    approveThenAnswer({ declared: false, continueAtApproval: true }));
 
-  // A tool the tab declared: the reply is not continued at the approval at
-  // all, so the SDK refuses nothing and the tab is sent no error. (This
-  // already held before the change above: it is pinned, not fixed, here.)
+  // A tool the tab declared, approved as `useAgentChat` sends it: a tool the
+  // page runs is approved without asking to continue, because the page's
+  // result continues the reply. The server continues nothing at the
+  // approval, so the SDK refuses nothing and the tab is sent no error.
   it("waits for the result of a tool the tab declared, with no error", () =>
-    approveThenAnswer(true));
+    approveThenAnswer({ declared: true, continueAtApproval: false }));
+
+  // CURRENT BEHAVIOUR, NOT INTENT. A raw client (or an older hook) that
+  // approves a tool the tab declared and asks to continue gets the same as
+  // for a tool it did not declare: the server continues the reply at the
+  // approval, the SDK refuses it, and the tab is sent an error and an end.
+  // The call stays approved, and the tab's result still continues the reply
+  // once. Pinned so a change to it is seen; the test waits for the refused
+  // continuation's end rather than asserting before it could arrive.
+  it("continues at the approval of a declared tool when a raw client asks, and the SDK refuses it (current behaviour)", () =>
+    approveThenAnswer({ declared: true, continueAtApproval: true }));
 
   // One reply with two approved calls: a tool the SERVER runs and a tool
   // the TAB runs. The continuation runs the server's tool, and the SDK then
@@ -245,7 +256,15 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
     });
   });
 
-  async function approveThenAnswer(declared: boolean) {
+  async function approveThenAnswer({
+    declared,
+    continueAtApproval
+  }: {
+    /** The tab declared the tool in the request's `clientTools`. */
+    declared: boolean;
+    /** The approval asks the reply to go on (`autoContinue`). */
+    continueAtApproval: boolean;
+  }) {
     const room = crypto.randomUUID();
     const { ws } = await connectChatWS(`/agents/slow-stream-agent/${room}`);
     const seen: OutgoingMessage[] = [];
@@ -264,6 +283,19 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
         ) as { state?: string; approval?: { id: string } } | undefined;
     const ends = () =>
       seen.filter((m) => isUseChatResponseMessage(m) && m.done).length;
+    const errors = () =>
+      seen.filter((m) => isUseChatResponseMessage(m) && m.error).length;
+    const approvedSent = () =>
+      seen.some(
+        (m) =>
+          m.type === MessageType.CF_AGENT_MESSAGE_UPDATED &&
+          m.message.parts.some(
+            (part) =>
+              (part as { toolCallId?: string }).toolCallId ===
+                "call-location" &&
+              (part as { state?: string }).state === "approval-responded"
+          )
+      );
 
     ws.send(
       JSON.stringify({
@@ -292,32 +324,39 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
     await agent.waitForIdleForTest();
     expect(await agent.realModelCallsForTest()).toBe(1);
 
-    // The user approves, and the tab asks for the reply to go on.
+    // The user approves.
     const before = ends();
     ws.send(
       JSON.stringify({
         type: MessageType.CF_AGENT_TOOL_APPROVAL,
         toolCallId: "call-location",
         approved: true,
-        autoContinue: true
+        autoContinue: continueAtApproval
       })
     );
-    if (declared) {
-      await expect
-        .poll(async () => (await call())?.state)
-        .toBe("approval-responded");
+    if (continueAtApproval) {
+      // The continuation asked for ends: the SDK refused it, so with an
+      // error. Its end is waited for, not raced (it starts only after the
+      // server's continuation coalesce window).
+      await expect.poll(() => ends()).toBe(before + 1);
       await agent.waitForIdleForTest();
-      // Nothing was continued: no request ended, none failed.
-      expect(ends()).toBe(before);
-      expect(
-        seen.filter((m) => isUseChatResponseMessage(m) && m.error).length
-      ).toBe(0);
+      if (declared) expect(errors()).toBe(1);
     } else {
-      await expect.poll(() => ends()).toBeGreaterThan(before);
+      // The approval is settled once the agent has stored it and told the
+      // tabs. Nothing was asked to continue, so no turn was started: none
+      // is offered, none ended, none failed.
+      await expect.poll(approvedSent).toBe(true);
       await agent.waitForIdleForTest();
+      expect(
+        seen.filter((m) => m.type === MessageType.CF_AGENT_STREAM_RESUMING)
+      ).toEqual([]);
+      expect(ends()).toBe(before);
+      expect(errors()).toBe(0);
     }
-    // The SDK refused the continuation before the model was asked, and the
-    // approved call is still approved: not settled as failed.
+    const afterApproval = ends();
+    // The model was not asked again at the approval (a continuation, when
+    // one was asked for, was refused before it), and the approved call is
+    // still approved: not settled as failed.
     expect(await agent.realModelCallsForTest()).toBe(1);
     expect((await call())?.state).toBe("approval-responded");
 
@@ -338,5 +377,8 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
     ws.close(1000);
     expect((await call())?.state).toBe("output-available");
     expect(await agent.realModelCallsForTest()).toBe(2);
+    // The result's continuation is the one more request that ended.
+    await expect.poll(() => ends()).toBe(afterApproval + 1);
+    if (!continueAtApproval) expect(errors()).toBe(0);
   }
 });
