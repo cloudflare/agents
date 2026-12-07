@@ -302,22 +302,22 @@ For agent-specific initialization, use `getAgentByName` instead where you contro
 
 ### Hooks
 
-`routeAgentRequest` supports hooks for intercepting requests before they reach agents:
+`routeAgentRequest` supports hooks for intercepting requests before they reach agents. Each hook receives the request and the Agent the router matched: `className` is the Durable Object binding name in `env`, and `name` is the instance name.
 
 ```typescript
 const response = await routeAgentRequest(request, env, {
-  onBeforeConnect: (req, lobby) => {
+  onBeforeConnect: (req, { className, name }) => {
     // Called before WebSocket connections
     // Return a Response to reject, Request to modify, or void to continue
   },
-  onBeforeRequest: (req, lobby) => {
+  onBeforeRequest: (req, { className, name }) => {
     // Called before HTTP requests
     // Return a Response to reject, Request to modify, or void to continue
   }
 });
 ```
 
-These hooks are useful for authentication and validation. See [Securing Agents](/securing-agents) for detailed examples.
+These hooks are useful for authentication and validation. See [Routing with Authentication](#routing-with-authentication).
 
 ---
 
@@ -689,34 +689,43 @@ Two sharp edges to design around:
 
 ## Routing with Authentication
 
-Check authentication before routing to agents:
+Check authentication in the `onBeforeConnect` and `onBeforeRequest` hooks. They run after `routeAgentRequest()` has matched the URL and before it wakes the Agent, and they receive the binding and instance name that the request is about to reach:
 
 ```typescript
+import { routeAgentRequest } from "agents";
+
 export default {
   async fetch(request: Request, env: Env) {
-    const url = new URL(request.url);
-
-    // Protect agent routes
-    if (url.pathname.startsWith("/agents/")) {
-      const user = await authenticate(request, env);
+    const authorize = async (
+      req: Request,
+      { className, name }: { className: string; name: string }
+    ) => {
+      const user = await authenticate(req, env);
       if (!user) {
         return new Response("Unauthorized", { status: 401 });
       }
 
-      // Optionally, enforce that users can only access their own agents
-      const instanceName = url.pathname.split("/")[3];
-      if (instanceName !== `user-${user.id}`) {
+      // Users can only reach their own UserAgent
+      if (className !== "UserAgent" || name !== `user-${user.id}`) {
         return new Response("Forbidden", { status: 403 });
       }
-    }
+    };
 
     return (
-      (await routeAgentRequest(request, env)) ??
-      new Response("Not found", { status: 404 })
+      (await routeAgentRequest(request, env, {
+        onBeforeConnect: authorize,
+        onBeforeRequest: authorize
+      })) ?? new Response("Not found", { status: 404 })
     );
   }
 };
 ```
+
+Set both hooks: `onBeforeConnect` runs for WebSocket upgrades and `onBeforeRequest` for every other request.
+
+Check the `className` and `name` the hooks receive rather than parsing `request.url` yourself. They are what the router resolved, so the check and the routing always agree on which Agent a request reaches. A check that reads the URL separately has to match the router's reading exactly. For example, `routeAgentRequest()` does not match a path with an empty segment before the instance name, such as `//agents/user-agent/alice`.
+
+To pick the instance from the session instead of the URL, use [custom URL routing](#custom-url-routing) with `getAgentByName()`. Do not also call `routeAgentRequest()` on those requests without the hooks, or clients can reach any instance through `/agents/...`.
 
 ---
 
@@ -774,6 +783,7 @@ The error message lists available agents. Check:
 1. Verify the URL pattern: `/agents/{agent-name}/{instance-name}`
 2. Check that `routeAgentRequest()` is called before your 404 handler
 3. Ensure the response from `routeAgentRequest()` is returned (not just called)
+4. Check that the path has no empty segments before the instance name. `//agents/my-agent/default` and `/agents//my-agent/default` do not match
 
 ### WebSocket will not connect
 
@@ -804,8 +814,8 @@ Routes a request to the appropriate agent.
 | `options.props`           | `object`                 | Props passed to whichever agent handles the request. Sent as JSON, so use plain data |
 | `options.locationHint`    | `string`                 | Preferred location for agent instances                                               |
 | `options.jurisdiction`    | `string`                 | Data jurisdiction for agent instances                                                |
-| `options.onBeforeConnect` | `Function`               | Callback before WebSocket connections                                                |
-| `options.onBeforeRequest` | `Function`               | Callback before HTTP requests                                                        |
+| `options.onBeforeConnect` | `Function`               | Callback before WebSocket connections, with the matched `{ className, name }`        |
+| `options.onBeforeRequest` | `Function`               | Callback before HTTP requests, with the matched `{ className, name }`                |
 
 **Returns:** `Promise<Response \| undefined>` - Response if matched, undefined if no agent route
 

@@ -55,3 +55,14 @@ export function camelCaseToKebabCase(str: string): string {
   // Convert any remaining underscores to hyphens and remove trailing -'s
   return kebabified.replace(/_/g, "-").replace(/-$/, "");
 }
+
+/**
+ * Drop the leading slashes from a client `basePath`. PartySocket adds its
+ * own slash after the host, so `"/agents/a/b"` would otherwise become
+ * `//agents/a/b`, which `routeAgentRequest` does not match.
+ */
+export function normalizeBasePath(
+  basePath: string | undefined
+): string | undefined {
+  return basePath?.replace(/^\/+/, "");
+}
