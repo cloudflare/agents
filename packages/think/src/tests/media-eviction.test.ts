@@ -4,7 +4,7 @@ import { getAgentByName } from "agents";
 import { describe, expect, it, vi } from "vitest";
 import type { UIMessage } from "ai";
 import type { MediaEvictionConfig } from "../think";
-import { hasEvictableMedia } from "../media-eviction";
+import { evictedFilePath, hasEvictableMedia } from "../media-eviction";
 import { subscribe } from "agents/observability";
 
 /**
@@ -465,6 +465,138 @@ describe("mediaEviction — a pass that runs on its own", () => {
       const message = await agent.getStoredMessageForTest(id);
       expect(textOf(message?.parts[0])).toMatch(/^recent (question|answer)$/);
     }
+  });
+});
+
+describe("mediaEviction — evicted files stay in /workspace/attachments/evicted", () => {
+  type PathStub = MediaEvictionStub & {
+    writeWorkspaceFileForTest(path: string, text: string): Promise<void>;
+    readWorkspaceTextForTest(path: string): Promise<string | null>;
+    listEvictedFilesForTest(): Promise<string[]>;
+  };
+
+  /** The Workspace path a marker names. */
+  function markerPath(message: UIMessage | null): string {
+    const match = /preserved at ([^\]\s]+)\]/.exec(JSON.stringify(message));
+    if (!match) throw new Error("no eviction marker");
+    return match[1];
+  }
+
+  it("keeps a message ID with `..` segments from writing outside the directory", async () => {
+    const agent = (await evictionAgent(uniqueName("path-dots"))) as PathStub;
+    // With the ID spliced into the path, `m0`'s file would be written here.
+    const outside = "/workspace/protected/policy0-0.png";
+    await agent.writeWorkspaceFileForTest(outside, "keep me");
+    await agent.setMediaEvictionForTest(AGED_POLICY);
+    await agent.seedMediaHistoryForTest("../../protected/policy");
+    const ids = ["../../protected/policy0", "../../protected/policy1"];
+    await vi.waitFor(
+      async () => {
+        for (const id of ids) {
+          const message = await agent.getStoredMessageForTest(id);
+          expect(JSON.stringify(message)).toContain("[evicted image/png,");
+        }
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+
+    expect(await agent.readWorkspaceTextForTest(outside)).toBe("keep me");
+    const paths = await Promise.all(
+      ids.map(async (id) => markerPath(await agent.getStoredMessageForTest(id)))
+    );
+    for (const path of paths) {
+      expect(path).toMatch(/^\/workspace\/attachments\/evicted\/[^/]+$/);
+      expect((await agent.readEvictedFileForTest(path))?.byteLength).toBe(
+        PAYLOAD_BYTES
+      );
+    }
+    expect((await agent.listEvictedFilesForTest()).sort()).toEqual(
+      paths.map((path) => path.split("/").pop()).sort()
+    );
+  });
+
+  it("keeps a message ID with `/` from writing into a subdirectory", async () => {
+    const agent = (await evictionAgent(uniqueName("path-slash"))) as PathStub;
+    await agent.setMediaEvictionForTest(AGED_POLICY);
+    await agent.seedMediaHistoryForTest("nested/dir/");
+    await vi.waitFor(
+      async () => {
+        const message = await agent.getStoredMessageForTest("nested/dir/0");
+        expect(JSON.stringify(message)).toContain("[evicted image/png,");
+      },
+      { timeout: 10_000, interval: 100 }
+    );
+    const path = markerPath(
+      await agent.getStoredMessageForTest("nested/dir/0")
+    );
+    expect(path).toMatch(/^\/workspace\/attachments\/evicted\/[^/]+$/);
+    expect(
+      await agent.readWorkspaceTextForTest(
+        "/workspace/attachments/evicted/nested/dir/0-0.png"
+      )
+    ).toBeNull();
+  });
+});
+
+describe("evictedFilePath — one file name per message ID", () => {
+  const dir = "/workspace/attachments/evicted/";
+
+  it("keeps the path it has always used for an ordinary ID", () => {
+    expect(evictedFilePath("m0", 0, "image/png")).toBe(`${dir}m0-0.png`);
+    expect(
+      evictedFilePath("2c5ea4c0-4067-11e9-8bad-9b1deb4d3b7d", 3, "image/jpeg")
+    ).toBe(`${dir}2c5ea4c0-4067-11e9-8bad-9b1deb4d3b7d-3.jpeg`);
+    expect(evictedFilePath("V1StGXR8_Z5jdHi6B-myT", 1, undefined)).toBe(
+      `${dir}V1StGXR8_Z5jdHi6B-myT-1.txt`
+    );
+    expect(evictedFilePath("msg.42", 0, "application/json")).toBe(
+      `${dir}msg.42-0.json`
+    );
+  });
+
+  it("names a file directly inside the directory whatever the ID", () => {
+    const ids = [
+      "../../protected/policy",
+      "..",
+      ".",
+      "",
+      "/absolute",
+      "a/b",
+      "a\\b",
+      "..\\..\\x",
+      "a//b",
+      "%2e%2e%2fx",
+      ".hidden",
+      "nul\u0000byte",
+      "line\nbreak",
+      "emoji-😀",
+      "~already"
+    ];
+    for (const id of ids) {
+      const path = evictedFilePath(id, 0, "image/png");
+      expect(path.startsWith(dir)).toBe(true);
+      const name = path.slice(dir.length);
+      expect(name).toMatch(/^[A-Za-z0-9._~-]+$/);
+      expect(name.startsWith(".")).toBe(false);
+    }
+  });
+
+  it("gives two different IDs two different files", () => {
+    const ids = [
+      "a/b",
+      "a_b",
+      "a-b",
+      "a%2Fb",
+      "~YS9i",
+      "YS9i",
+      "../x",
+      "..%2Fx",
+      "a\\b",
+      "a",
+      "a-0"
+    ];
+    const paths = ids.map((id) => evictedFilePath(id, 0, "image/png"));
+    expect(new Set(paths).size).toBe(ids.length);
   });
 });
 
