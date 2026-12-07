@@ -3644,12 +3644,26 @@ export class ThinkTestAgent extends Think {
     this._turnConfigOverride = config;
   }
 
+  /** Tool names `beforeToolCall` and `afterToolCall` saw, while set. */
+  private _toolHookCalls: string[] | undefined;
+
+  override beforeToolCall(ctx: ToolCallContext): void {
+    this._toolHookCalls?.push(`before:${ctx.toolName}`);
+  }
+
+  override afterToolCall(ctx: ToolCallResultContext): void {
+    this._toolHookCalls?.push(`after:${ctx.toolName}`);
+  }
+
   async testBeforeTurnToolsForTest(): Promise<{
     runs: number;
     offered: string[][];
+    hooks: string[];
   }> {
     let runs = 0;
     const offered: string[][] = [];
+    const hooks: string[] = [];
+    this._toolHookCalls = hooks;
     const inner = createToolCallingMockModel() as unknown as {
       doStream(options: Record<string, unknown>): Promise<unknown>;
     };
@@ -3677,9 +3691,10 @@ export class ThinkTestAgent extends Think {
     };
     try {
       await this.testChat("Use the turn tool");
-      return { runs, offered };
+      return { runs, offered, hooks };
     } finally {
       this._turnConfigOverride = null;
+      this._toolHookCalls = undefined;
     }
   }
 

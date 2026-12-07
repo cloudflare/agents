@@ -2545,6 +2545,8 @@ describe("Think — beforeTurn config overrides", () => {
     expect(result.offered.length).toBeGreaterThanOrEqual(2);
     expect(result.offered.every((names) => names.includes("echo"))).toBe(true);
     expect(result.offered[0]).toContain("read");
+    // Its calls pass through the tool hooks like any server tool's.
+    expect(result.hooks).toEqual(["before:echo", "after:echo"]);
   });
 
   it("shows a beforeTurn tool's result with its formatter in a rewritten prompt", async () => {
