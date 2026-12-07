@@ -393,7 +393,9 @@ answers.urgent.probability; // P(yes), sent to Clef as a `noul` question
 ```
 
 `experimental_decide` needs `ai@7.0.128` and `@ai-sdk/provider@4.0.22` or
-later; `experimental_evaluate`, its older name, calls the same model.
+later. `experimental_evaluate`, its older name, calls the same model and needs
+the same versions: before `ai@7.0.128` it calls a method this model does not
+have.
 
 Clef answers `boolean`, `choice` and `score` questions, and needs
 `instructions` on every one: the AI SDK allows a question without them, but

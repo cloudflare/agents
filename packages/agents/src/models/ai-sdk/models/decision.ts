@@ -263,7 +263,9 @@ function readAnswers(answer: ModalityAnswer): ReadAnswers {
 
 /**
  * An `Experimental_DecisionModelV4` over Clef. `experimental_evaluate`, the
- * AI SDK's older name for `experimental_decide`, calls the same `doDecide`.
+ * AI SDK's older name for `experimental_decide`, calls the same `doDecide`
+ * from `ai@7.0.128`; before that it called `doEvaluate`, which this model
+ * does not have.
  */
 export class CloudflareDecisionModel
   extends CloudflareModalityModel
