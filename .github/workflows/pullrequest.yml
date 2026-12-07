@@ -62,7 +62,12 @@ jobs:
     timeout-minutes: 20
     runs-on: ubuntu-24.04
     steps:
+      # Full history, so that origin/main and its merge base with this pull
+      # request exist: changeset-present (pnpm run check:conventions) compares
+      # with them, and in a shallow checkout it finds no change to check.
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - uses: ./.github/actions/install
 
