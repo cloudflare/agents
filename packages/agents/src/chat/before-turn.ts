@@ -129,6 +129,38 @@ export function continuationWaitsOnClient(
 }
 
 /**
+ * Whether a tool answer's continuation of the last message has nothing to
+ * run yet: every call the user approved there, and that has no result, is
+ * a call of a tool the client runs (`clientToolNames`). The client runs it
+ * and its result continues the reply; asked now, the model would get a
+ * request holding an approved call with no result, which the AI SDK
+ * refuses. An approved call the server runs is the continuation's to run,
+ * so a message that holds one does not wait.
+ */
+export function approvedCallsWaitOnClient(
+  messages: ReadonlyArray<{ role: string; parts: ReadonlyArray<unknown> }>,
+  clientToolNames: ReadonlySet<string>
+): boolean {
+  const last = messages.at(-1);
+  if (last?.role !== "assistant") return false;
+  let waits = false;
+  for (const part of last.parts) {
+    if (typeof part !== "object" || part === null) continue;
+    const record = part as Record<string, unknown>;
+    if (
+      record.state !== "approval-responded" ||
+      (record.approval as { approved?: unknown } | undefined)?.approved !== true
+    ) {
+      continue;
+    }
+    const name = toolPartName(record);
+    if (name === undefined || !clientToolNames.has(name)) return false;
+    waits = true;
+  }
+  return waits;
+}
+
+/**
  * The default for the hosts' `repairInterruptedToolPart` hook: the call
  * becomes an errored result, so the record survives and the provider gets a
  * result for it. The text says what is known about the call:

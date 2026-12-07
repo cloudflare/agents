@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { UIMessage } from "ai";
 import {
+  approvedCallsWaitOnClient,
   continuationWaitsOnClient,
   interruptedToolPartAsError,
   INTERRUPTED_TOOL_ERROR_TEXT,
@@ -260,6 +261,58 @@ describe("continuationWaitsOnClient", () => {
     expect(continuationWaitsOnClient(messages, clientToolNames)).toBe(
       repair(messages, { continuation: true }).keptToolCallIds.length > 0
     );
+  });
+});
+
+describe("approvedCallsWaitOnClient", () => {
+  const approved = (tool: string, id: string) =>
+    call(tool, id, "approval-responded", {
+      approval: { id: `ap-${id}`, approved: true }
+    });
+  const waits = (...parts: Array<Record<string, unknown>>) =>
+    approvedCallsWaitOnClient(
+      [user("u1"), reply("a1", ...parts)],
+      clientToolNames
+    );
+
+  it("is true when every approved call is a call the client runs", () => {
+    expect(waits(approved("pick", "c1"))).toBe(true);
+    expect(waits(approved("pick", "c1"), approved("pick", "c2"))).toBe(true);
+    // A call the server already answered beside it runs nothing more.
+    expect(
+      waits(
+        approved("pick", "c1"),
+        call("search", "s1", "output-available", { output: 1 })
+      )
+    ).toBe(true);
+  });
+
+  it("is false when an approved call is the server's to run", () => {
+    expect(waits(approved("deploy", "s1"))).toBe(false);
+    expect(waits(approved("pick", "c1"), approved("deploy", "s1"))).toBe(false);
+  });
+
+  it("is false with no approved call: a denial is the model's to read", () => {
+    expect(
+      waits(
+        call("pick", "c1", "approval-responded", {
+          approval: { id: "ap-c1", approved: false }
+        })
+      )
+    ).toBe(false);
+    expect(waits(call("pick", "c1", "output-available", { output: 1 }))).toBe(
+      false
+    );
+  });
+
+  it("looks at the last message only", () => {
+    expect(
+      approvedCallsWaitOnClient(
+        [user("u1"), reply("a1", approved("pick", "c1")), user("u2")],
+        clientToolNames
+      )
+    ).toBe(false);
+    expect(approvedCallsWaitOnClient([], clientToolNames)).toBe(false);
   });
 });
 

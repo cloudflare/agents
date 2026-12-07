@@ -4365,6 +4365,48 @@ describe("chatTurnDefinition", () => {
     });
   });
 
+  it("drops a tool answer's continuation whose approved calls are all the client's, for a host that waits on them", async () => {
+    const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+      await instance.lifecycle.start();
+      await approvedReply(instance, "ask");
+      const result = await definitionOf(instance, {
+        ...instance.host,
+        options: { waitOnApprovedClientCalls: true }
+      })(
+        { trigger: "tool-answer", clientTools: [{ name: "ask" }] },
+        laterAttempt("ap-w", 1)
+      );
+      // The client's result continues the reply: the model is not asked.
+      expect(result).toMatchObject({
+        status: "skipped",
+        reason: "awaiting-client"
+      });
+      expect(instance.calls).toEqual([]);
+    });
+  });
+
+  it("asks the model at the approval when an approved call is the server's, or the host does not wait on the client's", async () => {
+    for (const [tool, wait] of [
+      ["gate", true],
+      ["ask", false]
+    ] as const) {
+      const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
+      await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {
+        await instance.lifecycle.start();
+        await approvedReply(instance, tool);
+        await definitionOf(instance, {
+          ...instance.host,
+          options: { waitOnApprovedClientCalls: wait }
+        })(
+          { trigger: "tool-answer", clientTools: [{ name: "ask" }] },
+          laterAttempt(`ap-${tool}`, 1)
+        );
+        expect(instance.calls).toHaveLength(1);
+      });
+    }
+  });
+
   it("an approved client tool in the reply continued does not hold the stall watchdog off", async () => {
     const stub = env.ChatTurnHostObject.getByName(crypto.randomUUID());
     await runInDurableObject(stub, async (instance: ChatTurnHostObject) => {

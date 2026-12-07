@@ -44,6 +44,7 @@ import {
 import type { ChatRecoveryIncident } from "./recovery-incident";
 import { TaskSettlement } from "../tasks/settlement";
 import {
+  approvedCallsWaitOnClient,
   continuationWaitsOnClient,
   INTERRUPTED_TOOL_ERROR_TEXT,
   interruptedToolPartAsError,
@@ -313,6 +314,15 @@ export interface ChatOptions {
    * continue it, for a host that released its own words for that end.
    */
   readonly notContinuedMessage?: string;
+  /**
+   * Drop a tool answer's continuation, as waiting on the client, when the
+   * reply's approved calls are all calls of tools the client declared: the
+   * client's result continues the reply. Asked now, the AI SDK would refuse
+   * an approved call with no result. For a host that knows the client's
+   * tools only by the names it declared (`AIChatAgent`); a host that decides
+   * who runs each call itself (Think) leaves it unset.
+   */
+  readonly waitOnApprovedClientCalls?: boolean;
 }
 
 /** Whether any tab is connected to the host. */
@@ -3428,15 +3438,17 @@ export function chatTurnDefinition(
       // The chat's latest message, not the end of the path read up to the
       // reply.
       const latest = (await session.getLatestLeaf()) as { id?: string } | null;
+      const clientToolNames = new Set(
+        (run.clientTools ?? []).map((tool) => tool.name)
+      );
       const dropped =
         run.replyId !== undefined && latest?.id !== run.replyId
           ? "moved_on"
           : transcriptEndsInAnswer(messages)
             ? "answered"
-            : continuationWaitsOnClient(
-                  messages,
-                  new Set((run.clientTools ?? []).map((tool) => tool.name))
-                )
+            : continuationWaitsOnClient(messages, clientToolNames) ||
+                (host.options?.waitOnApprovedClientCalls === true &&
+                  approvedCallsWaitOnClient(messages, clientToolNames))
               ? "awaiting_client"
               : undefined;
       if (dropped !== undefined) {
