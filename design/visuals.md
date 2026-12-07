@@ -7,7 +7,6 @@ The playground (and eventually all examples) uses [Kumo](https://kumo-ui.com/), 
 ### Setup
 
 - **Package**: `@cloudflare/kumo` (installed at monorepo root as a devDependency)
-- **Icons**: `@phosphor-icons/react` v2 (Kumo's peer icon library, also at root). Always use the `*Icon` suffixed exports (e.g. `TrashIcon`, `ShieldIcon`) — the bare names (`Trash`, `Shield`) are deprecated.
 
 ### Dark mode
 
