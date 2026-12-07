@@ -1,0 +1,304 @@
+/**
+ * Decisions over the Cloudflare run path: Clef (`@cf/cloudflare/clef`,
+ * `@cf/cloudflare/clef-flash`) behind the AI SDK's `experimental_decide`.
+ *
+ * Clef takes `{ model, state, questions, images? }` and answers
+ * `{ answers, usage }`. Both variants run on the `@cf/cloudflare/clef` slug's
+ * schema, and the body's `model` field (`"clef"` or `"clef-flash"`) names the
+ * one that runs, so the body is built per leg from the leg's own id.
+ *
+ * The AI SDK calls a yes/no question `boolean`; Clef calls it `noul` and
+ * answers with P(yes) under the same name.
+ */
+
+import type {
+  Experimental_DecisionModelV4 as DecisionModelV4,
+  Experimental_DecisionModelV4Answer as DecisionModelV4Answer,
+  Experimental_DecisionModelV4CallOptions as DecisionModelV4CallOptions,
+  Experimental_DecisionModelV4Question as DecisionModelV4Question,
+  Experimental_DecisionModelV4Result as DecisionModelV4Result,
+  JSONObject,
+  JSONValue,
+  SharedV4Warning
+} from "@ai-sdk/provider";
+import { imageMediaTypeOf } from "../../core/images";
+import { CloudflareAIError } from "../errors";
+import type { ModelOptions } from "../settings";
+import { count, record, text, toBase64 } from "../wires/shared";
+import {
+  CloudflareModalityModel,
+  unsupported,
+  type ModalityAnswer,
+  type ModalityConfig,
+  type ModalityRequest
+} from "./modality";
+
+/** Clef reads at most this many images per call. */
+const MAX_IMAGES = 4;
+
+/** The image types Clef reads. */
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+/**
+ * Clef rounds every probability and score to four decimal places. Core widens
+ * its distribution-sum and weighted-mean checks by this much.
+ */
+const CLEF_ROUNDING = { probabilityDecimals: 4, scoreDecimals: 4 };
+
+/** Clef's `state` and `images`, read once and sent on every leg. */
+interface ClefState {
+  state: JSONValue;
+  images: { content_type: string; base64: string }[];
+}
+
+/**
+ * Splits the AI SDK's state parts into Clef's `state` and `images`.
+ *
+ * Text and JSON parts become the state: a lone part as its own value, several
+ * as an array of them, in order. Images go to `images`, which Clef places
+ * before the state. Anything Clef cannot read is refused rather than dropped,
+ * because a judgment made on part of the state is a different judgment. It
+ * runs before the first leg: a state no leg can read is the caller's error,
+ * not a reason to try the next model.
+ */
+export function splitState(
+  state: DecisionModelV4CallOptions["state"]
+): ClefState {
+  const values: JSONValue[] = [];
+  const images: ClefState["images"] = [];
+  for (const part of state) {
+    if (part.type === "text") {
+      values.push(part.text);
+      continue;
+    }
+    if (part.type === "json") {
+      values.push(part.value);
+      continue;
+    }
+    const isImage =
+      part.mediaType === "image" || part.mediaType.startsWith("image/");
+    if (!isImage) {
+      throw new TypeError(
+        `Clef reads text, JSON and images; a ${part.mediaType} file cannot be part of the state.`
+      );
+    }
+    if (part.data.type !== "data") {
+      throw new TypeError(
+        "Clef takes images inline, not by URL or reference. Pass the bytes, or pass `experimental_download` so the AI SDK fetches them first."
+      );
+    }
+    const base64 = toBase64(part.data.data);
+    // A bare `image` or `image/*` names no subtype, so the bytes decide it.
+    const contentType =
+      part.mediaType === "image" || part.mediaType === "image/*"
+        ? imageMediaTypeOf(base64)
+        : part.mediaType;
+    if (!IMAGE_TYPES.has(contentType)) {
+      throw new TypeError(
+        `Clef reads PNG, JPEG and WebP images, not ${contentType}.`
+      );
+    }
+    images.push({ base64, content_type: contentType });
+  }
+  if (images.length > MAX_IMAGES) {
+    throw new TypeError(
+      `Clef reads at most ${MAX_IMAGES} images per call; the state has ${images.length}.`
+    );
+  }
+  return {
+    images,
+    state: values.length === 1 ? values[0] : values
+  };
+}
+
+/**
+ * One AI SDK question as Clef reads it. `boolean` is `noul`, and the `null`
+ * instructions and criteria the AI SDK allows are left out rather than sent.
+ */
+function toClefQuestion(
+  question: DecisionModelV4Question
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    type: question.type === "boolean" ? "noul" : question.type
+  };
+  if (question.instructions != null) {
+    body.instructions = question.instructions;
+  }
+  if ("criteria" in question && question.criteria != null) {
+    body.criteria = question.criteria;
+  }
+  return body;
+}
+
+/** Builds the run-path body for one decision leg. */
+export function buildDecisionRequest(
+  modelId: string,
+  options: DecisionModelV4CallOptions,
+  { state, images }: ClefState
+): ModalityRequest {
+  const warnings: SharedV4Warning[] = [];
+  if (options.maxOutputTokens !== undefined) {
+    warnings.push(unsupported("maxOutputTokens"));
+  }
+  if (options.reasoning !== undefined) {
+    warnings.push(unsupported("reasoning"));
+  }
+  const input: Record<string, unknown> = {
+    // `@cf/cloudflare/clef-flash` → `clef-flash`: the variant is a body field.
+    model: modelId.slice(modelId.lastIndexOf("/") + 1),
+    questions: Object.fromEntries(
+      Object.entries(options.questions).map(([id, question]) => [
+        id,
+        toClefQuestion(question)
+      ])
+    ),
+    state
+  };
+  if (images.length > 0) input.images = images;
+  return { input, warnings };
+}
+
+/** Clef's answers, read into the AI SDK's shape plus what only Clef reports. */
+interface ReadAnswers {
+  answers: Record<string, DecisionModelV4Answer>;
+  /** `confidence` and `legend` per question, when Clef sent them. */
+  metadata: Record<string, JSONObject>;
+}
+
+/** A probability map Clef sent, or `undefined` when it sent none. */
+function probabilitiesOf(value: unknown): Record<string, number> | undefined {
+  const map = record(value);
+  if (map === undefined) return undefined;
+  const entries = Object.entries(map);
+  return entries.every(([, probability]) => typeof probability === "number")
+    ? Object.fromEntries(entries as [string, number][])
+    : undefined;
+}
+
+/**
+ * Reads Clef's `answers`, throwing a provider error for an answer type this
+ * provider does not know or one missing its value. It runs inside the
+ * fallback loop, so a leg that answers in a shape we cannot read moves on to
+ * the next leg.
+ */
+function readAnswers(answer: ModalityAnswer): ReadAnswers {
+  const fail = (message: string): CloudflareAIError =>
+    new CloudflareAIError({
+      code: "provider-error",
+      data: answer.json,
+      isRetryable: false,
+      message,
+      model: answer.modelId,
+      requestBodyValues: answer.input,
+      url: answer.url
+    });
+
+  const raw = record(record(answer.json)?.answers);
+  if (raw === undefined) {
+    throw fail("The decision model answered JSON without an `answers` map.");
+  }
+  const answers: Record<string, DecisionModelV4Answer> = {};
+  const metadata: Record<string, JSONObject> = {};
+  for (const [id, value] of Object.entries(raw)) {
+    const row = record(value) ?? {};
+    const type = text(row.type);
+    const probabilities = probabilitiesOf(row.probabilities);
+    if (type === "noul") {
+      const probability = count(row.noul);
+      if (probability === undefined) {
+        throw fail(`Question "${id}" came back without a \`noul\` value.`);
+      }
+      answers[id] = { probability, type: "boolean" };
+    } else if (type === "choice") {
+      const choice = text(row.choice);
+      if (choice === undefined) {
+        throw fail(`Question "${id}" came back without a \`choice\`.`);
+      }
+      answers[id] = {
+        choice,
+        type: "choice",
+        ...(probabilities === undefined ? {} : { probabilities })
+      };
+    } else if (type === "score") {
+      const score = count(row.score);
+      if (score === undefined) {
+        throw fail(`Question "${id}" came back without a \`score\`.`);
+      }
+      answers[id] = {
+        score,
+        type: "score",
+        ...(probabilities === undefined ? {} : { probabilities })
+      };
+    } else {
+      throw fail(
+        `Question "${id}" came back with an answer type this provider does not read: ${JSON.stringify(row.type)}.`
+      );
+    }
+
+    const extra: JSONObject = {};
+    const confidence = count(row.confidence);
+    if (confidence !== undefined) extra.confidence = confidence;
+    const legend = record(row.legend);
+    if (legend !== undefined) extra.legend = legend as JSONObject;
+    if (Object.keys(extra).length > 0) metadata[id] = extra;
+  }
+  return { answers, metadata };
+}
+
+/**
+ * An `Experimental_DecisionModelV4` over Clef. `experimental_evaluate`, the
+ * AI SDK's older name for `experimental_decide`, calls the same `doDecide`.
+ */
+export class CloudflareDecisionModel
+  extends CloudflareModalityModel
+  implements DecisionModelV4
+{
+  readonly supportedQuestionTypes = ["boolean", "choice", "score"] as const;
+
+  constructor(
+    modelId: string,
+    options: ModelOptions | undefined,
+    config: ModalityConfig
+  ) {
+    super(modelId, options, config);
+  }
+
+  async doDecide(
+    options: DecisionModelV4CallOptions
+  ): Promise<DecisionModelV4Result> {
+    const state = splitState(options.state);
+    const answer = await this.send({
+      abortSignal: options.abortSignal,
+      build: (modelId) => buildDecisionRequest(modelId, options, state),
+      check: (candidate) => {
+        readAnswers(candidate);
+      },
+      headers: options.headers,
+      providerOptions: options.providerOptions
+    });
+
+    const { answers, metadata } = readAnswers(answer);
+    const usage = record(record(answer.json)?.usage);
+    const cloudflare = record(answer.providerMetadata.cloudflare) ?? {};
+
+    return {
+      answers,
+      providerMetadata: {
+        ...answer.providerMetadata,
+        cloudflare: { ...(cloudflare as JSONObject), answers: metadata }
+      },
+      response: {
+        body: answer.json,
+        headers: answer.headers,
+        modelId: answer.modelId,
+        timestamp: answer.timestamp
+      },
+      rounding: CLEF_ROUNDING,
+      usage: {
+        inputTokens: count(usage?.input_tokens),
+        outputTokens: count(usage?.output_tokens)
+      },
+      warnings: answer.warnings
+    };
+  }
+}

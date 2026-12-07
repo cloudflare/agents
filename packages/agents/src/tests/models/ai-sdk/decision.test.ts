@@ -1,0 +1,374 @@
+import {
+  experimental_decide as decide,
+  experimental_evaluate as evaluate
+} from "ai";
+import { describe, expect, it } from "vitest";
+import { CloudflareAIError, createAI } from "../../../models/ai-sdk";
+import { asAi, fakeBinding, jsonResponse } from "./helpers";
+
+const CLEF = "@cf/cloudflare/clef";
+const CLEF_FLASH = "@cf/cloudflare/clef-flash";
+
+/** A Clef answer to the three questions below, as the live model shapes it. */
+const clefBody = {
+  answers: {
+    severity: {
+      confidence: 0.6667,
+      legend: { "0": "No impact", "1": "Minor", "2": "Major", "3": "Critical" },
+      probabilities: { "0": 0, "1": 0, "2": 0.3333, "3": 0.6667 },
+      score: 2.6667,
+      type: "score"
+    },
+    team: {
+      choice: "technical",
+      confidence: 0.9512,
+      probabilities: { billing: 0.0402, sales: 0.0086, technical: 0.9512 },
+      type: "choice"
+    },
+    urgent: { noul: 0.9731, type: "noul" }
+  },
+  model: "clef",
+  usage: { input_tokens: 412, output_tokens: 0 }
+};
+
+const questions = {
+  severity: {
+    criteria: ["No impact", "Minor", "Major", "Critical"],
+    instructions: "How severe is the customer impact?",
+    type: "score"
+  },
+  team: {
+    criteria: {
+      billing: "Payments, invoices, and refunds",
+      sales: "Plans and upgrades",
+      technical: "Outages, errors, and configuration"
+    },
+    instructions: "Which team should handle this request?",
+    type: "choice"
+  },
+  urgent: { instructions: "Is this support request urgent?", type: "boolean" }
+} as const;
+
+const STATE = "Checkout has been failing for every customer for the last hour.";
+
+/** A one-question call, for the tests that only look at the request. */
+function oneQuestion<State>(state: State) {
+  return {
+    questions: { ok: { instructions: "Is it ok?", type: "boolean" as const } },
+    state
+  };
+}
+
+const okBody = {
+  answers: { ok: { noul: 0.5, type: "noul" } },
+  model: "clef",
+  usage: { input_tokens: 1, output_tokens: 0 }
+};
+
+describe("decision", () => {
+  it("answers boolean, choice and score questions through experimental_decide", async () => {
+    const binding = fakeBinding(() => jsonResponse(clefBody));
+    const ai = createAI({ binding: asAi(binding) });
+    const result = await decide({
+      model: ai.decision(CLEF),
+      questions,
+      state: STATE
+    });
+
+    expect(result.answers).toEqual({
+      severity: {
+        probabilities: { "0": 0, "1": 0, "2": 0.3333, "3": 0.6667 },
+        score: 2.6667,
+        type: "score"
+      },
+      team: {
+        choice: "technical",
+        probabilities: { billing: 0.0402, sales: 0.0086, technical: 0.9512 },
+        type: "choice"
+      },
+      urgent: { probability: 0.9731, type: "boolean" }
+    });
+    expect(result.usage).toEqual({
+      inputTokens: 412,
+      outputTokens: 0,
+      totalTokens: 412
+    });
+    expect(result.rounding).toEqual({
+      probabilityDecimals: 4,
+      scoreDecimals: 4
+    });
+    expect(result.providerMetadata?.cloudflare).toMatchObject({
+      answers: {
+        severity: {
+          confidence: 0.6667,
+          legend: {
+            "0": "No impact",
+            "1": "Minor",
+            "2": "Major",
+            "3": "Critical"
+          }
+        },
+        team: { confidence: 0.9512 }
+      },
+      gateway: "default",
+      model: CLEF
+    });
+  });
+
+  it("sends boolean as noul and names the variant in the body", async () => {
+    const binding = fakeBinding(() => jsonResponse(clefBody));
+    const ai = createAI({ binding: asAi(binding) });
+    await ai.decision(CLEF).doDecide({
+      questions,
+      state: [{ text: STATE, type: "text" }]
+    });
+
+    expect(binding.calls[0].model).toBe(CLEF);
+    expect(binding.calls[0].input).toEqual({
+      model: "clef",
+      questions: {
+        severity: questions.severity,
+        team: questions.team,
+        urgent: {
+          instructions: "Is this support request urgent?",
+          type: "noul"
+        }
+      },
+      state: STATE
+    });
+  });
+
+  it("answers through experimental_evaluate, the older name", async () => {
+    const binding = fakeBinding(() => jsonResponse(okBody));
+    const ai = createAI({ binding: asAi(binding) });
+    const result = await evaluate({
+      model: ai.decision(CLEF),
+      ...oneQuestion("s")
+    });
+
+    expect(result.answers.ok).toEqual({ probability: 0.5, type: "boolean" });
+  });
+
+  it("selects clef-flash from the model id", async () => {
+    const binding = fakeBinding(() => jsonResponse(okBody));
+    const ai = createAI({ binding: asAi(binding) });
+    await decide({ model: ai.decisionModel(CLEF_FLASH), ...oneQuestion("s") });
+
+    expect(binding.calls[0].model).toBe(CLEF_FLASH);
+    expect(binding.calls[0].input.model).toBe("clef-flash");
+  });
+
+  it("passes boolean criteria through and leaves null fields out", async () => {
+    const binding = fakeBinding(() =>
+      jsonResponse({ ...okBody, answers: { refund: okBody.answers.ok } })
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    await ai.decision(CLEF).doDecide({
+      questions: {
+        refund: {
+          criteria: { false: null, true: "Issue a refund" },
+          instructions: null,
+          type: "boolean"
+        }
+      },
+      state: [{ type: "json", value: { order: { id: 42 } } }]
+    });
+
+    expect(binding.calls[0].input.state).toEqual({ order: { id: 42 } });
+    expect(binding.calls[0].input.questions).toEqual({
+      refund: {
+        criteria: { false: null, true: "Issue a refund" },
+        type: "noul"
+      }
+    });
+  });
+
+  it("sends several state parts as an array and images beside them", async () => {
+    const binding = fakeBinding(() => jsonResponse(okBody));
+    const ai = createAI({ binding: asAi(binding) });
+    await ai.decision(CLEF).doDecide({
+      ...oneQuestion([
+        { text: "Review the receipt.", type: "text" },
+        {
+          data: { data: "iVBORw0KGgo=", type: "data" },
+          mediaType: "image/png",
+          type: "file"
+        },
+        {
+          data: { data: new Uint8Array([0xff, 0xd8, 0xff]), type: "data" },
+          mediaType: "image/*",
+          type: "file"
+        },
+        { type: "json", value: { total: 12.5 } }
+      ])
+    });
+
+    expect(binding.calls[0].input.state).toEqual([
+      "Review the receipt.",
+      { total: 12.5 }
+    ]);
+    expect(binding.calls[0].input.images).toEqual([
+      { base64: "iVBORw0KGgo=", content_type: "image/png" },
+      { base64: "/9j/", content_type: "image/jpeg" }
+    ]);
+  });
+
+  it("reads a URL image once the AI SDK has downloaded it", async () => {
+    const binding = fakeBinding(() => jsonResponse(okBody));
+    const ai = createAI({ binding: asAi(binding) });
+    await decide({
+      experimental_download: async () => [
+        {
+          data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+          mediaType: "image/png"
+        }
+      ],
+      model: ai.decision(CLEF),
+      ...oneQuestion([
+        { text: "Is it a cat?", type: "text" },
+        {
+          data: new URL("https://example.com/cat.png"),
+          mediaType: "image/png",
+          type: "file"
+        }
+      ])
+    });
+
+    expect(binding.calls[0].input.images).toEqual([
+      { base64: "iVBORw==", content_type: "image/png" }
+    ]);
+  });
+
+  it("refuses state it cannot read before any call", async () => {
+    const binding = fakeBinding(() => jsonResponse(okBody));
+    const ai = createAI({ binding: asAi(binding) });
+    const image = {
+      data: { data: "iVBORw0KGgo=", type: "data" as const },
+      mediaType: "image/png",
+      type: "file" as const
+    };
+
+    await expect(
+      ai.decision(CLEF).doDecide(
+        oneQuestion([
+          {
+            data: { data: "JVBERi0=", type: "data" },
+            mediaType: "application/pdf",
+            type: "file"
+          }
+        ])
+      )
+    ).rejects.toThrow(/application\/pdf/);
+    await expect(
+      ai.decision(CLEF).doDecide(
+        oneQuestion([
+          {
+            data: { type: "url", url: new URL("https://example.com/a.png") },
+            mediaType: "image/png",
+            type: "file"
+          }
+        ])
+      )
+    ).rejects.toThrow(/inline/);
+    await expect(
+      ai.decision(CLEF).doDecide(
+        oneQuestion([
+          {
+            data: { data: "R0lGODlh", type: "data" },
+            mediaType: "image/gif",
+            type: "file"
+          }
+        ])
+      )
+    ).rejects.toThrow(/image\/gif/);
+    await expect(
+      ai.decision(CLEF).doDecide(oneQuestion([1, 2, 3, 4, 5].map(() => image)))
+    ).rejects.toThrow(/at most 4 images/);
+    expect(binding.calls).toHaveLength(0);
+  });
+
+  it("warns about call options Clef does not take", async () => {
+    const binding = fakeBinding(() => jsonResponse(okBody));
+    const ai = createAI({ binding: asAi(binding) });
+    const result = await ai.decision(CLEF).doDecide({
+      ...oneQuestion([{ text: "s", type: "text" }]),
+      maxOutputTokens: 10,
+      reasoning: "high"
+    });
+
+    expect(result.warnings).toEqual([
+      { feature: "maxOutputTokens", type: "unsupported" },
+      { feature: "reasoning", type: "unsupported" }
+    ]);
+    expect(binding.calls[0].input).not.toHaveProperty("max_tokens");
+  });
+
+  it("refuses an answer type it does not read", async () => {
+    const binding = fakeBinding(() =>
+      jsonResponse({ answers: { ok: { type: "rank" } }, model: "clef" })
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const error = await Promise.resolve(
+      ai.decision(CLEF).doDecide(oneQuestion([{ text: "s", type: "text" }]))
+    ).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(CloudflareAIError);
+    expect((error as CloudflareAIError).code).toBe("provider-error");
+    expect((error as CloudflareAIError).message).toMatch(/"rank"/);
+  });
+
+  it("falls back to clef-flash, rebuilding the body for it", async () => {
+    const binding = fakeBinding((call) =>
+      call.model === CLEF
+        ? jsonResponse(
+            {
+              error: [{ code: 3040, message: "Capacity exceeded" }],
+              name: "AiGatewayError"
+            },
+            { status: 429 }
+          )
+        : jsonResponse({ ...okBody, model: "clef-flash" })
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const result = await ai
+      .decision(CLEF, { fallback: [CLEF_FLASH] })
+      .doDecide(oneQuestion([{ text: "s", type: "text" }]));
+
+    expect(binding.calls.map((call) => call.model)).toEqual([CLEF, CLEF_FLASH]);
+    expect(binding.calls.map((call) => call.input.model)).toEqual([
+      "clef",
+      "clef-flash"
+    ]);
+    expect(result.response?.modelId).toBe(CLEF_FLASH);
+  });
+
+  it("applies gateway options and per-call providerOptions", async () => {
+    const binding = fakeBinding(() => jsonResponse(okBody));
+    const ai = createAI({ binding: asAi(binding), id: "prod" });
+    await ai.decision(CLEF, { cacheTtl: 60 }).doDecide({
+      ...oneQuestion([{ text: "s", type: "text" }]),
+      providerOptions: { cloudflare: { skipCache: true } }
+    });
+
+    expect(binding.calls[0].options.gateway).toEqual({
+      cacheTtl: 60,
+      id: "prod",
+      skipCache: true
+    });
+  });
+
+  it("is a v4 model that supports boolean, choice and score", () => {
+    const ai = createAI({ binding: asAi(fakeBinding(() => jsonResponse({}))) });
+    const model = ai.decision(CLEF);
+
+    expect(model.modelId).toBe(CLEF);
+    expect(model.provider).toBe("cloudflare");
+    expect(model.specificationVersion).toBe("v4");
+    expect(model.supportedQuestionTypes).toEqual([
+      "boolean",
+      "choice",
+      "score"
+    ]);
+    expect(ai.decisionModel(CLEF_FLASH).modelId).toBe(CLEF_FLASH);
+  });
+});

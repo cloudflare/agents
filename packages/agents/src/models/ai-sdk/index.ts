@@ -34,6 +34,7 @@
 
 import type {
   EmbeddingModelV4,
+  Experimental_DecisionModelV4 as DecisionModelV4,
   ImageModelV4,
   LanguageModelV4,
   RerankingModelV4,
@@ -41,6 +42,7 @@ import type {
   TranscriptionModelV4
 } from "@ai-sdk/provider";
 import type {
+  CloudflareDecisionModelId,
   CloudflareEmbeddingModelId,
   CloudflareImageModelId,
   CloudflareRerankingModelId,
@@ -48,6 +50,7 @@ import type {
   CloudflareTranscriptionModelId
 } from "../core/catalog";
 import { requireLanguageModelId } from "./errors";
+import { CloudflareDecisionModel } from "./models/decision";
 import { CloudflareEmbeddingModel } from "./models/embedding";
 import { GatewayLanguageModel, routed } from "./models/gateway";
 import { CloudflareImageModel } from "./models/image";
@@ -74,6 +77,7 @@ import { createTransport } from "./transport";
 
 export type {
   CatalogModelId,
+  CloudflareDecisionModelId,
   CloudflareEmbeddingModelId,
   CloudflareImageModelId,
   CloudflareRerankingModelId,
@@ -211,6 +215,20 @@ export interface AI {
     modelId: CloudflareRerankingModelId,
     options?: ModalityOptions
   ): RerankingModelV4;
+  /**
+   * A decision model — Clef — for the AI SDK's `experimental_decide`.
+   *
+   * @experimental The AI SDK's decision interface is experimental.
+   */
+  decision(
+    modelId: CloudflareDecisionModelId,
+    options?: ModalityOptions
+  ): DecisionModelV4;
+  /** Alias of {@link AI.decision}, the name the AI SDK resolves strings by. */
+  decisionModel(
+    modelId: CloudflareDecisionModelId,
+    options?: ModalityOptions
+  ): DecisionModelV4;
 }
 
 /**
@@ -231,6 +249,7 @@ export interface AI {
  * ai("@cf/deepseek-ai/deepseek-v4.1-flash-1017");
  * ai("anthropic/claude-opus-4.8", { fallback: ["openai/gpt-5.5"] });
  * ai.embedding("@cf/baai/bge-base-en-v1.5");
+ * ai.decision("@cf/cloudflare/clef");
  * ```
  */
 export function createAI(settings: AISettings): AI {
@@ -316,12 +335,19 @@ export function createAI(settings: AISettings): AI {
     options?: ModalityOptions
   ): RerankingModelV4 => new CloudflareRerankingModel(modelId, options, config);
 
+  const decision = (
+    modelId: CloudflareDecisionModelId,
+    options?: ModalityOptions
+  ): DecisionModelV4 => new CloudflareDecisionModel(modelId, options, config);
+
   const provider = (
     model: CloudflareLanguageModelId | LanguageModelV4,
     options?: GatewayModelOptions
   ): LanguageModelV4 => languageModel(model, options);
 
   return Object.assign(provider, {
+    decision,
+    decisionModel: decision,
     embedding,
     embeddingModel: embedding,
     image,

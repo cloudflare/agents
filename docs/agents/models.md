@@ -35,8 +35,8 @@ request and parser, so every vendor feature its package supports works.
    created for you on first use.
 4. **Unified billing means no vendor key.** The gateway holds the credential:
    Cloudflare's, or a key you store on the gateway (BYOK).
-5. One factory: `createAI` — text, embeddings, images, speech, transcription
-   and reranking all come off it, and it is a full `ProviderV4`.
+5. One factory: `createAI` — text, embeddings, images, speech, transcription,
+   reranking and decisions all come off it, and it is a full `ProviderV4`.
 
 ## Quick start
 
@@ -283,7 +283,7 @@ fallback leg.
 
 ## Other modalities
 
-Images, speech, transcription and reranking come off the same provider, the
+Images, speech, transcription, reranking and decisions come off the same provider, the
 same Workers AI catalog, and the same options. Each has a short name and the
 `ProviderV4` alias (`ai.image` / `ai.imageModel`, and so on).
 
@@ -327,6 +327,7 @@ options:
 | Speech        | `text`, `voice` → `speaker`, `outputFormat` → `encoding` | —                                                          |
 | Transcription | `audio`, `mediaType`                                     | `language`, `task`, `initialPrompt`, `prefix`, `vadFilter` |
 | Reranking     | `query`, `documents`, `topN` → `top_k`                   | —                                                          |
+| Decision      | `state`, `questions`                                     | —                                                          |
 
 Anything a model cannot take comes back in `warnings` rather than being sent:
 `aspectRatio` everywhere, `size`/`seed`/`guidance` on `flux-1-schnell` (which
@@ -359,6 +360,48 @@ contentType }`), and the provider sends it as one. Of the transcription options
 it takes `language`; the whisper-only ones come back in `warnings`.
 `@cf/deepgram/flux` takes websocket connections only, so it throws a
 `CloudflareAIError` before any request is made.
+
+### Decisions with Clef
+
+`ai.decision` (alias `ai.decisionModel`) answers typed questions about one
+shared state with Clef (`@cf/cloudflare/clef` or `@cf/cloudflare/clef-flash`),
+through the AI SDK's `experimental_decide`:
+
+```ts
+import { experimental_decide as decide } from "ai";
+
+const { answers } = await decide({
+  model: ai.decision("@cf/cloudflare/clef"),
+  state: "Checkout has been failing for every customer for the last hour.",
+  questions: {
+    urgent: { type: "boolean", instructions: "Is this urgent?" },
+    team: {
+      type: "choice",
+      instructions: "Which team should handle it?",
+      criteria: { billing: "Payments", technical: "Outages and errors" }
+    },
+    severity: {
+      type: "score",
+      instructions: "How severe is the customer impact?",
+      criteria: ["None", "Minor", "Major", "Critical"]
+    }
+  }
+});
+
+answers.urgent.probability; // P(yes), sent to Clef as a `noul` question
+```
+
+`experimental_decide` needs `ai@7.0.128` and `@ai-sdk/provider@4.0.22` or
+later; `experimental_evaluate`, its older name, calls the same model.
+
+Clef answers `boolean`, `choice` and `score` questions, and needs
+`instructions` on every one. The state is text, JSON, or a list of parts:
+text and JSON parts become Clef's `state`, and up to four PNG, JPEG or WebP
+images go beside it. An image given by URL needs `experimental_download` so the
+AI SDK fetches it first. A part Clef cannot read throws before any request, rather than
+being dropped. Each answer's `confidence` (and, for a score, its `legend`) is in
+`providerMetadata.cloudflare.answers`. `maxOutputTokens` and `reasoning` come
+back in `warnings`.
 
 ## Options
 
@@ -410,7 +453,7 @@ field).
 
 `fallback` takes model objects only on language models. On the modality
 methods (`ai.embedding`, `ai.image`, `ai.speech`, `ai.transcription`,
-`ai.reranking`) a leg is a Workers AI id, because those run on the Workers AI
+`ai.reranking`, `ai.decision`) a leg is a Workers AI id, because those run on the Workers AI
 run path, which resolves a leg by id and nothing else.
 
 `reasoningEffort` maps onto `reasoning_effort` for every model, and the AI
