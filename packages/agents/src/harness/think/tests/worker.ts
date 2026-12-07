@@ -50,6 +50,7 @@ const BIG_HOOK_KEY = "test:big-hook";
 const GATE_SIZE_KEY = "test:gate-size";
 const GATE_PROGRESS_KEY = "test:gate-progress";
 const MULTIPLY_RUNS_KEY = "test:multiply:runs";
+const INSPECTED_KEY = "test:inspected";
 const STEP_FINISHES_KEY = "test:step-finishes";
 const WATCH_FINISH_KEY = "test:watch-finish";
 const IGNORES_STOP_KEY = "test:ignores-stop";
@@ -313,23 +314,31 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
             throw new Error("probe: the tool failed");
           }
         }),
-        // Records how many tool messages it was given, in its approval
-        // rule and in its executor.
+        // Records the roles of the messages it was given, in its approval
+        // rule and in its executor (`inspected()`).
         inspect: tool({
-          description: "Count the tool messages sent with the call",
+          description: "Record the messages sent with the call",
           inputSchema: z.object({}),
           needsApproval: async (_input, { messages }) => {
-            const count = messages.filter((m) => m.role === "tool").length;
-            this.ctx.storage.kv.put(
-              "test:inspect:approval-tool-messages",
-              count
-            );
+            this.#inspect("inspect:approval", messages);
             return false;
           },
           execute: async (_input, { messages }) => {
-            const count = messages.filter((m) => m.role === "tool").length;
-            this.ctx.storage.kv.put("test:inspect:tool-messages", count);
-            return count;
+            this.#inspect("inspect:execute", messages);
+            return "inspected";
+          }
+        }),
+        // The same, for a call that waits for a person's approval.
+        inspect_approved: tool({
+          description: "Record the messages sent with the call, once approved",
+          inputSchema: z.object({}),
+          needsApproval: async (_input, { messages }) => {
+            this.#inspect("inspect_approved:approval", messages);
+            return true;
+          },
+          execute: async (_input, { messages }) => {
+            this.#inspect("inspect_approved:execute", messages);
+            return "inspected";
           }
         }),
         multiply: tool({
@@ -1046,8 +1055,11 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
           ...(activeTools && { activeTools })
         };
       },
-      beforeToolCall: ({ toolName, attempt }) => {
+      beforeToolCall: ({ toolName, attempt, messages }) => {
         this.#recordAttempt(`before ${toolName}:${attempt}`);
+        if (toolName.startsWith("inspect")) {
+          this.#inspect(`${toolName}:before`, messages ?? []);
+        }
         const blocked = this.ctx.storage.kv.get<string>(BLOCK_KEY);
         if (blocked === toolName) {
           return { action: "block", reason: "blocked by policy" };
@@ -1060,6 +1072,9 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       afterToolCall: async (context) => {
         const { toolName, attempt } = context;
         this.#recordAttempt(`after ${toolName}:${attempt}`);
+        if (toolName.startsWith("inspect")) {
+          this.#inspect(`${toolName}:after`, context.messages ?? []);
+        }
         const kv = this.ctx.storage.kv;
         // The size of what the `big` tool's hook was given.
         if (toolName === "big" && context.ok) {
@@ -1195,14 +1210,25 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
       return this.#slow(12);
     }
     const firstText = contentText(first?.content);
-    if (firstText === "inspect in step two") {
-      // Step one calls multiply, step two calls inspect, then it ends.
+    if (
+      firstText === "inspect in step two" ||
+      firstText === "inspect approved in step two"
+    ) {
+      // Step one calls multiply, step two calls the inspecting tool, then
+      // it ends.
       const tools = prompt.filter((m) => m.role === "tool").length;
       parts =
         tools === 0
           ? callReply([{ name: "multiply", input: { value: 1 } }])
           : tools === 1
-            ? callReply([{ name: "inspect", input: {} }])
+            ? callReply([
+                {
+                  name:
+                    firstText === "inspect in step two"
+                      ? "inspect"
+                      : "inspect_approved"
+                }
+              ])
             : textReply("inspected");
     } else if (
       last?.role === "tool" &&
@@ -1756,6 +1782,15 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
         controller.enqueue(finish("stop"));
         controller.close();
       }
+    });
+  }
+
+  /** Keep the roles of the messages an inspecting tool was given. */
+  #inspect(where: string, messages: readonly { role: string }[]): void {
+    const kv = this.ctx.storage.kv;
+    kv.put(INSPECTED_KEY, {
+      ...kv.get<Record<string, string[]>>(INSPECTED_KEY),
+      [where]: messages.map((message) => message.role)
     });
   }
 
@@ -3158,13 +3193,13 @@ export class ThinkHarnessTestObject extends DurableObject<Cloudflare.Env> {
     this.ctx.storage.kv.put(REAL_PROVIDER_KEY, provider);
   }
 
-  inspectedToolMessages(): number | undefined {
-    return this.ctx.storage.kv.get<number>("test:inspect:tool-messages");
-  }
-
-  inspectApprovalToolMessages(): number | undefined {
-    return this.ctx.storage.kv.get<number>(
-      "test:inspect:approval-tool-messages"
+  /**
+   * The roles of the messages each inspecting tool was given, by where it
+   * was given them (`inspect:execute`, `inspect_approved:before`, ...).
+   */
+  inspected(): Record<string, string[]> {
+    return (
+      this.ctx.storage.kv.get<Record<string, string[]>>(INSPECTED_KEY) ?? {}
     );
   }
 
