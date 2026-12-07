@@ -1,4 +1,17 @@
 {
+  "docs-links": [
+    "docs/agents/codemode.md#link:https://github.com/cloudflare/agents/blob/main/docs/agents/human-in-the-loop.md",
+    "docs/agents/harnesses/pi.md#link:../../think/index.md#agent-skills",
+    "docs/agents/sessions.md#link:../think/index.md",
+    "docs/agents/voice.md#link:https://github.com/cloudflare/agents/blob/main/docs/agents/agent-class.md",
+    "docs/agents/voice.md#link:https://github.com/cloudflare/agents/blob/main/docs/agents/chat-agents.md",
+    "docs/agents/voice.md#link:https://github.com/cloudflare/agents/blob/main/docs/agents/state.md",
+    "docs/experimental/webmcp.md#link:../../examples/webmcp/",
+    "docs/experimental/webmcp.md#link:../../packages/agents/src/experimental/webmcp.ts",
+    "docs/think/index.md#link:../agents/client-tools-continuation.md#a-reply-that-holds-nothing",
+    "docs/think/sub-agents.md#link:/agents/api-reference/durable-execution/",
+    "docs/voice/index.md#link:../agents/voice.md"
+  ],
   "docs-style": [
     "docs/agents/adding-to-existing-project.md#contraction:you're",
     "docs/agents/agent-class.md#contraction:can't",
