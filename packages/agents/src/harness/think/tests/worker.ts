@@ -4590,6 +4590,14 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
               { name, input: { city: "Lisbon" }, id: `c${this.#calls.length}` }
             ])
           );
+        const firstSaid = contentText(
+          prompt.find((message) => message.role === "user")?.content
+        );
+        if (firstSaid === "inspect turn tool") {
+          const results = prompt.filter((m) => m.role === "tool").length;
+          if (results === 0) return { stream: call("weather") };
+          if (results === 1) return { stream: call("turn_inspect") };
+        }
         if (last?.role === "user" && said.includes("danger")) {
           return { stream: call("danger") };
         }
@@ -4674,6 +4682,17 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
           // The request's messages, as the hook was given them.
           ...(formatted && { messages: await modelMessages() }),
           tools: {
+            turn_inspect: tool({
+              inputSchema: z.object({ city: z.string() }),
+              needsApproval: async (_input, { messages }) => {
+                this.inspectedRoles.approval = messages.map((m) => m.role);
+                return false;
+              },
+              execute: async (_input, { messages }) => {
+                this.inspectedRoles.execute = messages.map((m) => m.role);
+                return "inspected";
+              }
+            }),
             turn_weather: weather,
             danger: tool({
               inputSchema: z.object({ city: z.string() }),
@@ -4687,6 +4706,12 @@ export class ThinkHarnessOptionsObject extends DurableObject<Cloudflare.Env> {
   });
 
   readonly lifecycle = Lifecycle.install(this).use(this.harness);
+
+  inspectedRoles: Record<string, string[]> = {};
+
+  inspected(): Record<string, string[]> {
+    return this.inspectedRoles;
+  }
 
   setTurnTools(enabled: boolean, approval = false): void {
     this.ctx.storage.kv.put("turn-tools", enabled);

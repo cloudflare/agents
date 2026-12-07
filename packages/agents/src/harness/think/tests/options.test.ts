@@ -61,6 +61,17 @@ describe("ThinkHarness options an app sets at construction", () => {
 });
 
 describe("ThinkHarness beforeTurn", () => {
+  it("gives a beforeTurn tool the earlier steps of the turn in its messages", async () => {
+    const harness = fresh();
+    await harness.setTurnTools(true);
+    expect((await harness.prompt("inspect turn tool")).modelCalls).toBe(3);
+    const sent = ["user", "assistant", "tool"];
+    expect(await harness.inspected()).toEqual({
+      approval: sent,
+      execute: sent
+    });
+  });
+
   it("offers and executes additive turn tools without leaking to later turns", async () => {
     const harness = fresh();
     await harness.setTurnTools(true);
