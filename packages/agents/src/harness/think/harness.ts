@@ -4831,13 +4831,16 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
       throw error;
     };
     try {
-      // A resumed approval may refer to a tool supplied only by beforeTurn.
-      // Rebuild it before deciding who runs the call, including after eviction
-      // and for answers submitted directly to the harness.
+      // A resumed call made to a tool only `beforeTurn` gives has no tool
+      // until the hook runs again (after an eviction, or in a later turn):
+      // the hook runs before the call does, however the answer came. Other
+      // resumed calls keep their order (below): an answer submitted to the
+      // harness itself runs its call first, as `submit` says.
       const resumed = continuing
         ? lastStep(continuing).filter(
             (part): part is ToolCallPart =>
               isToolCallPart(part) &&
+              executorOf(part) === "turn" &&
               (part.state === "input-available" ||
                 (part.state === "approval-responded" && part.approval.approved))
           )
@@ -5227,8 +5230,9 @@ export class ThinkHarness<TOOLS extends ToolSet = ToolSet>
           // sent over the socket): `beforeTurn` runs before the answered
           // calls do, as Think runs it before the model call that executes
           // them. A hook that fails leaves them unrun; its answer serves
-          // the model call after. Continuing calls are prepared above,
-          // including answers submitted directly to the harness.
+          // the model call after. An answer submitted to the harness
+          // itself runs its call first, as `submit` says, unless the call
+          // is a `beforeTurn` tool's (prepared above).
           if (
             live.toolAnswer &&
             !started &&

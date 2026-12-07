@@ -116,6 +116,19 @@ describe("ThinkHarness beforeTurn", () => {
     expect(await harness.toolRuns()).toEqual({ weather: 0, danger: 0 });
   });
 
+  it("runs an approved session tool's call before beforeTurn when the answer is submitted to the harness", async () => {
+    const harness = fresh();
+    await harness.prompt("danger");
+    const call = await harness.lastToolCall();
+    expect(call.state).toBe("approval-requested");
+    await harness.setTurnMode("fail");
+    // The call runs first, as `submit` says; only the model call after it
+    // fails with the hook.
+    await harness.approve(call.approvalId ?? "");
+    expect(await harness.toolRuns()).toEqual({ weather: 0, danger: 1 });
+    expect((await harness.lastToolCall()).state).toBe("output-available");
+  });
+
   it("withdraws a tool beforeTurn gave only the first model call", async () => {
     const harness = fresh();
     await harness.setTurnTools(true);
