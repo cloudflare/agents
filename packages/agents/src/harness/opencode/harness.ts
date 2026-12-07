@@ -138,7 +138,9 @@ export type OpenCodeModel = {
 
 /**
  * Applied to a session when the harness creates it. Without a model, a
- * session uses OpenCode's default model, if its config names one.
+ * session uses OpenCode's default model, if its config names one. Without
+ * either, OpenCode 2.4.5 and later pick the model the most recently updated
+ * top-level session uses, and keep a session on the model it last ran on.
  */
 export type OpenCodeSessionDefaults = {
   /** Model for new sessions. Change one session's with `session.setModel`. */
