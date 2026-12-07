@@ -23,14 +23,13 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
   it("waits for the result of a tool the tab declared, with no error", () =>
     approveThenAnswer({ declared: true, continueAtApproval: false }));
 
-  // CURRENT BEHAVIOUR, NOT INTENT. A raw client (or an older hook) that
-  // approves a tool the tab declared and asks to continue gets the same as
-  // for a tool it did not declare: the server continues the reply at the
-  // approval, the SDK refuses it, and the tab is sent an error and an end.
-  // The call stays approved, and the tab's result still continues the reply
-  // once. Pinned so a change to it is seen; the test waits for the refused
-  // continuation's end rather than asserting before it could arrive.
-  it("continues at the approval of a declared tool when a raw client asks, and the SDK refuses it (current behaviour)", () =>
+  // A raw client (or an older hook) that approves a tool the tab declared
+  // and asks to continue: the approved call waits on the tab's result, so
+  // the server drops the continuation instead of asking the model (which
+  // the SDK would refuse). The tab is told nothing streams and is sent the
+  // dropped continuation's end, `skipped`, with no error. The test waits for
+  // that end rather than asserting before it could arrive.
+  it("waits on the tab when a raw client asks to continue at the approval of a tool it declared, with no error", () =>
     approveThenAnswer({ declared: true, continueAtApproval: true }));
 
   // One reply with two approved calls: a tool the SERVER runs and a tool
@@ -335,12 +334,23 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
       })
     );
     if (continueAtApproval) {
-      // The continuation asked for ends: the SDK refused it, so with an
-      // error. Its end is waited for, not raced (it starts only after the
-      // server's continuation coalesce window).
+      // The continuation asked for ends. Its end is waited for, not raced
+      // (it starts only after the server's continuation coalesce window).
       await expect.poll(() => ends()).toBe(before + 1);
       await agent.waitForIdleForTest();
-      if (declared) expect(errors()).toBe(1);
+      if (declared) {
+        // It waits on the tab: dropped, not run. Nothing is offered and
+        // nothing failed.
+        expect(
+          seen.filter((m) => m.type === MessageType.CF_AGENT_STREAM_RESUMING)
+        ).toEqual([]);
+        expect(
+          seen.filter(
+            (m) => isUseChatResponseMessage(m) && m.done && m.id !== "ask"
+          )
+        ).toMatchObject([{ outcome: "skipped", continuation: true }]);
+        expect(errors()).toBe(0);
+      }
     } else {
       // The approval is settled once the agent has stored it and told the
       // tabs. Nothing was asked to continue, so no turn was started: none
@@ -354,9 +364,9 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
       expect(errors()).toBe(0);
     }
     const afterApproval = ends();
-    // The model was not asked again at the approval (a continuation, when
-    // one was asked for, was refused before it), and the approved call is
-    // still approved: not settled as failed.
+    // The model was not asked again at the approval (a continuation of a
+    // tool the tab did not declare was refused before it), and the approved
+    // call is still approved: not settled as failed.
     expect(await agent.realModelCallsForTest()).toBe(1);
     expect((await call())?.state).toBe("approval-responded");
 
@@ -379,6 +389,6 @@ describe("an approved client tool whose continuation the AI SDK refuses", () => 
     expect(await agent.realModelCallsForTest()).toBe(2);
     // The result's continuation is the one more request that ended.
     await expect.poll(() => ends()).toBe(afterApproval + 1);
-    if (!continueAtApproval) expect(errors()).toBe(0);
+    if (declared) expect(errors()).toBe(0);
   }
 });

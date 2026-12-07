@@ -528,6 +528,9 @@ export class TurnHost {
             : "terminal"
       },
       options: {
+        // An approved call of a tool the tab declared waits for the tab's
+        // result: the approval does not continue the reply.
+        waitOnApprovedClientCalls: true,
         // Each is read when a turn runs, so a value an app sets after the
         // base class was built (a class field, its constructor) holds: this
         // host is made while the base class is.
