@@ -33,9 +33,7 @@ There is no automated sync workflow. Changes here must be manually ported to `cl
 
 ## Adding a new doc
 
-1. Write the markdown file in the directory owned by its package
-2. Add it to that package's `index.md`
-3. If it documents a design decision, consider whether a companion entry in `/design` is warranted
+If it documents a design decision, consider whether a companion entry in `/design` is warranted
 
 ## TODO backlog
 
