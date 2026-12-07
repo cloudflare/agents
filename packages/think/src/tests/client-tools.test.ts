@@ -1340,6 +1340,68 @@ describe("Think — auto-continuation", () => {
     await closeWS(ws);
   });
 
+  it("runs an approved call to a tool only beforeTurn gives, formatted by that tool", async () => {
+    const room = crypto.randomUUID();
+    const agent = await freshAgent(room);
+    await agent.setServerApprovalToolMode(true);
+    await agent.giveApprovalToolFromBeforeTurnForTest();
+    const { ws } = await connectWS(room);
+    await collectMessages(ws, 3);
+
+    const asked = waitForDone(ws, 15000);
+    sendChatRequest(ws, [makeUserMessage("update my trigger")]);
+    const askedChunks = (await asked)
+      .filter(
+        (frame) =>
+          frame.type === MSG_CHAT_RESPONSE &&
+          typeof frame.body === "string" &&
+          frame.body.length > 0
+      )
+      .map(
+        (frame) => JSON.parse(frame.body as string) as Record<string, unknown>
+      );
+    // Its `needsApproval` holds: the call waits for a person.
+    expect(
+      askedChunks.some(
+        (chunk) =>
+          chunk.type === "tool-approval-request" &&
+          chunk.toolCallId === "tc-server-approval-1"
+      )
+    ).toBe(true);
+    expect(await agent.getServerApprovalToolExecutions()).toBe(0);
+    await settled(agent);
+
+    const continued = waitForDone(ws, 15000);
+    ws.send(
+      JSON.stringify({
+        type: MSG_TOOL_APPROVAL,
+        toolCallId: "tc-server-approval-1",
+        approved: true,
+        autoContinue: true
+      })
+    );
+    await continued;
+    await settled(agent);
+
+    expect(await agent.getServerApprovalToolExecutions()).toBe(1);
+    const part = ((await agent.getMessages()) as UIMessage[])
+      .flatMap((message) => message.parts)
+      .find(
+        (candidate) =>
+          "toolCallId" in candidate &&
+          candidate.toolCallId === "tc-server-approval-1"
+      );
+    expect(part).toMatchObject({
+      state: "output-available",
+      output: { enabled: true }
+    });
+    // The model is shown the result through the tool's own formatter.
+    expect(await agent.serverApprovalPromptResultsForTest()).toEqual([
+      { type: "text", value: "on" }
+    ]);
+    await closeWS(ws);
+  });
+
   it("starts an approved call's reply with its metadata when beforeTurn returns the request's messages", async () => {
     const room = crypto.randomUUID();
     const agent = await freshAgent(room);

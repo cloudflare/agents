@@ -1036,6 +1036,18 @@ export class ThinkClientToolsAgent extends Think {
     });
   }
 
+  /** The tool results of the server-approval model's last prompt, as sent. */
+  async serverApprovalPromptResultsForTest(): Promise<unknown[]> {
+    return lastServerApprovalPrompt.flatMap((message) => {
+      const content = (message as { content?: unknown }).content;
+      return Array.isArray(content)
+        ? content.flatMap((part: { type?: string; output?: unknown }) =>
+            part.type === "tool-result" ? [part.output] : []
+          )
+        : [];
+    });
+  }
+
   private _returnTurnMessages = false;
   private _beforeStepCount = 0;
 
@@ -1053,6 +1065,16 @@ export class ThinkClientToolsAgent extends Think {
     this._returnTurnMessages = true;
   }
 
+  private _approvalToolFromBeforeTurn = false;
+
+  /**
+   * From now on the server approval tool comes from `beforeTurn`'s
+   * `tools`, not `getTools()`.
+   */
+  async giveApprovalToolFromBeforeTurnForTest(): Promise<void> {
+    this._approvalToolFromBeforeTurn = true;
+  }
+
   override async beforeTurn(ctx: TurnContext): Promise<TurnConfig | void> {
     this._turnBodies.push(ctx.body ?? null);
     this._lastTurnToolNames = Object.keys(ctx.tools);
@@ -1068,6 +1090,9 @@ export class ThinkClientToolsAgent extends Think {
     const messages = this._returnTurnMessages
       ? { messages: ctx.messages }
       : undefined;
+    const tools = this._approvalToolFromBeforeTurn
+      ? { tools: this._serverApprovalTools() }
+      : undefined;
     if (this._stampMetadata) {
       // Per-turn write path (`TurnConfig.messageMetadata`) for issue #1873.
       // `createdAt` on `start` and `source` on `finish` prove the two are
@@ -1076,6 +1101,7 @@ export class ThinkClientToolsAgent extends Think {
       // writer again for an auto-continuation turn.
       return {
         ...messages,
+        ...tools,
         messageMetadata: ({ part }) => {
           if (part.type === "start") {
             return ctx.continuation
@@ -1087,7 +1113,7 @@ export class ThinkClientToolsAgent extends Think {
         }
       };
     }
-    if (messages) return messages;
+    if (messages || tools) return { ...messages, ...tools };
   }
 
   private _chunkParts: string[] = [];
@@ -1340,7 +1366,9 @@ export class ThinkClientToolsAgent extends Think {
         })
       };
     }
-    if (!this._useServerApprovalTool) return {};
+    if (!this._useServerApprovalTool || this._approvalToolFromBeforeTurn) {
+      return {};
+    }
     return this._serverApprovalTools();
   }
 
