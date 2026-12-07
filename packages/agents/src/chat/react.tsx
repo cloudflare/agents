@@ -1150,6 +1150,13 @@ export function useAgentChat<
         }
       },
       prepareBody: async ({ messages: msgs, trigger, messageId }) => {
+        // The transport asks for a body only when this tab sends a request.
+        // Server turns are serialized, so the request runs after any turn
+        // this tab saw; its own lifecycle gates tool calls from here on. A
+        // resume sends nothing, and leaves the turn it resumes unresolved.
+        setUnresolvedObservedRequestId(null);
+        setRecoveringRequestId(null);
+
         // Start with the top-level body option (static or dynamic)
         let extraBody: Record<string, unknown> = {};
         const currentBody = bodyOptionRef.current;
@@ -2167,15 +2174,6 @@ export function useAgentChat<
     recoveringRequestIdRef.current = requestId;
     setRecoveringRequestIdState(requestId);
   }, []);
-
-  // Server turns are serialized, so a request this client submits runs after
-  // the observed turn ends; its own lifecycle gates tool calls from here on.
-  useEffect(() => {
-    if (status === "submitted") {
-      setUnresolvedObservedRequestId(null);
-      setRecoveringRequestId(null);
-    }
-  }, [status, setRecoveringRequestId]);
 
   useEffect(() => {
     if (status === "submitted" || status === "streaming") return;
