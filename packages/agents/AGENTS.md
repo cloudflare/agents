@@ -249,8 +249,6 @@ src/
 pnpm run build          # runs tsx scripts/build.ts
 ```
 
-Uses **tsdown** (ESM-only, with .d.ts generation and sourcemaps). Build entry points are explicitly listed in `scripts/build.ts` — if you add a new export, add it there too.
-
 After build, `oxfmt --write` formats the generated `.d.ts` files.
 
 The `check:exports` script at the repo root verifies that every `exports` entry in `package.json` has a corresponding file in `dist/`.
@@ -416,7 +414,6 @@ AI evaluation suite (scheduling accuracy, etc.). Requires API keys in `.env`.
 - `agents/chat` is published and versioned, but treat it as a sibling-package support layer first, not a broad user-facing surface. Prefer documenting `@cloudflare/ai-chat` / `@cloudflare/think` directly unless a primitive is intentionally shared.
 - The lifecycle substrate is vendored under `src/lifecycle` and ISC-attributed. Keep `agents/lifecycle` small: no alternate WebSocket modes, speculative phases, or second Durable Object base class.
 - Peer dependencies (`ai`, `@ai-sdk/*`, `react`, `zod`) are optional — guard usage with runtime checks or separate entry points
-- Keep Voice and Channels out of `src/index.ts`; their explicit subpaths protect core imports from browser, React, provider, and MIME code
 
 ## Related
 

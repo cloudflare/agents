@@ -57,9 +57,6 @@ The parse fails only for a skill that cannot be used: no frontmatter, YAML
 that still does not parse, no `description`, or a `name` that is not a safe
 single path segment (no `/`, `\`, NUL, control characters, `.`, or `..`).
 Those skills are skipped and reported as `InvalidSkill` diagnostics; as the
-guide recommends, they are not shown to the model. Every `SkillName` is safe
-to use as a directory, an enum value, and the first segment of a qualified
-resource path. Because a name can differ from its directory, the Workspace
 and R2 sources remember which directory each name came from and read
 resources from there.
 

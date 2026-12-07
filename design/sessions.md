@@ -93,12 +93,6 @@ Content addressing here buys idempotency, not space: a replayed append re-derive
 
 Payload lifetime is derived from reference rows. A message that stops pointing at a payload drops its reference, and the payload is deleted once the last one goes. The reference table has no index on `hash`: it takes a write on every media append, and the reachability check that reads it is a scan of a small table, which is far cheaper than maintaining an index on the write path.
 
-### Splitting on bytes, not characters
-
-SQLite's row limit is a **byte** limit and one character can be up to four bytes, so slices are cut by accumulated UTF-8 byte length. Widths come from the code unit directly (1, 2, or 3 bytes; 4 for a surrogate pair) rather than from encoding a copy.
-
-A surrogate pair moves as a unit, so a boundary can never land between its halves. A lone surrogate is not valid UTF-8 and SQLite may mangle it, which would silently corrupt the round-trip — the one failure this design must not have. `splitContent(s).join("")` equals `s` exactly, and that is asserted over multi-byte and emoji content that straddles a boundary.
-
 ### No upper bound, stated
 
 Sessions imposes no maximum message size, and there is no configurable ceiling to add one. That is deliberate: "nothing is ever too large to store" is the property worth having, and a ceiling would put back the failure mode the pointer contract could not avoid.

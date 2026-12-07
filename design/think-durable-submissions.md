@@ -299,16 +299,6 @@ Think's existing turn queue, Session integration, and chat recovery machinery.
 
 ## Invariants to Preserve
 
-- A new submission row is inserted before `submitMessages()` returns
-  `accepted: true`.
-- Submitted messages are appended to Session only when the row has been claimed
-  as `running`.
 - `messages_applied_at` is set only after Session append succeeds.
-- Recovery must never replay messages if any submitted message is already in
-  Session.
 - Pending submissions skipped by reset must transition synchronously before
   reset returns.
-- Terminal statuses are final; late completion paths must not overwrite them.
-- Idempotent retries must not append duplicate messages.
-- Public inspection should expose the user contract, not internal recovery
-  markers.
