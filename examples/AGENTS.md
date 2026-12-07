@@ -98,7 +98,6 @@ Full-stack examples use [Kumo](https://kumo-ui.com/) (`@cloudflare/kumo`) for co
 #### Kumo basics
 
 - Use Kumo components (`Button`, `Surface`, `Text`, `Badge`, `Empty`, etc.) instead of hand-rolled HTML
-- Use `@phosphor-icons/react` for icons (Kumo's icon library)
 - Use Kumo semantic color tokens (`text-kumo-default`, `bg-kumo-base`, `border-kumo-line`, etc.) instead of raw Tailwind colors
 - `Text` does not accept a `className` prop — wrap in a `<span>` if you need custom classes
 - Use the `data-mode` attribute for dark mode — no `dark:` Tailwind variants
