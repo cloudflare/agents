@@ -392,18 +392,19 @@ const { answers } = await decide({
 answers.urgent.probability; // P(yes), sent to Clef as a `noul` question
 ```
 
-`experimental_decide` needs `ai@7.0.128` and `@ai-sdk/provider@4.0.22` or
-later. `experimental_evaluate`, its older name, calls the same model and needs
-the same versions: before `ai@7.0.128` it calls a method this model does not
-have.
+`ai.decision` needs `ai@7.0.133` or later, with `@ai-sdk/provider@4.0.22` or
+later. Earlier versions of `ai` pass the state through unconverted, which
+throws a `TypeError` here, or lack `experimental_decide` altogether.
+`experimental_evaluate`, its older name, calls the same model and needs the same
+versions.
 
 Clef answers `boolean`, `choice` and `score` questions, and needs
 `instructions` on every one: the AI SDK allows a question without them, but
 here it throws before any request. The state is text, JSON, or a list of parts:
 text and JSON parts become Clef's `state`, and up to four PNG, JPEG or WebP
-images go beside it. An image given by URL needs `experimental_download` so the
-AI SDK fetches it first. A part Clef cannot read throws before any request, rather than
-being dropped. Each answer's `confidence` (and, for a score, its `legend`) is in
+images go beside it. The AI SDK fetches an image given by URL first; from
+`ai@7.0.172` it does so only when you pass `experimental_download`. A part Clef
+cannot read throws before any request, rather than being dropped. Each answer's `confidence` (and, for a score, its `legend`) is in
 `providerMetadata.cloudflare.answers`. `maxOutputTokens` and `reasoning` come
 back in `warnings`.
 

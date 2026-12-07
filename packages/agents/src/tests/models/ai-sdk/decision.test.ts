@@ -389,6 +389,23 @@ describe("decision", () => {
     expect(result.response?.modelId).toBe(CLEF_FLASH);
   });
 
+  // Before ai@7.0.133 the AI SDK passed the state through as given (a string
+  // or JSON) rather than as parts.
+  it("refuses state that is not parts, naming the ai version it needs", async () => {
+    const binding = fakeBinding(() => jsonResponse(okBody));
+    const ai = createAI({ binding: asAi(binding) });
+    const model = ai.decision(CLEF);
+    const raw = (state: unknown) =>
+      model.doDecide({
+        ...oneQuestion([]),
+        state: state as Parameters<typeof model.doDecide>[0]["state"]
+      });
+
+    await expect(raw(STATE)).rejects.toThrow(/ai@7\.0\.133/);
+    await expect(raw({ order: 42 })).rejects.toThrow(/ai@7\.0\.133/);
+    expect(binding.calls).toHaveLength(0);
+  });
+
   it("applies gateway options and per-call providerOptions", async () => {
     const binding = fakeBinding(() => jsonResponse(okBody));
     const ai = createAI({ binding: asAi(binding), id: "prod" });

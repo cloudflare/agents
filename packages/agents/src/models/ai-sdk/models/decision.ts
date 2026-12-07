@@ -64,6 +64,13 @@ interface ClefState {
 export function splitState(
   state: DecisionModelV4CallOptions["state"]
 ): ClefState {
+  // Before ai@7.0.133 the AI SDK passed the state through as given, a string
+  // or JSON, rather than as parts.
+  if (!Array.isArray(state)) {
+    throw new TypeError(
+      "Clef needs the AI SDK to pass the state as parts, which ai@7.0.133 and later do. Upgrade ai."
+    );
+  }
   const values: JSONValue[] = [];
   const images: ClefState["images"] = [];
   for (const part of state) {
@@ -265,7 +272,7 @@ function readAnswers(answer: ModalityAnswer): ReadAnswers {
  * An `Experimental_DecisionModelV4` over Clef. `experimental_evaluate`, the
  * AI SDK's older name for `experimental_decide`, calls the same `doDecide`
  * from `ai@7.0.128`; before that it called `doEvaluate`, which this model
- * does not have.
+ * does not have. `splitState` needs `ai@7.0.133`, which passes state as parts.
  */
 export class CloudflareDecisionModel
   extends CloudflareModalityModel
