@@ -152,8 +152,8 @@ https://your-domain.example/auth/callback
 Then set the secrets:
 
 ```sh
-wrangler secret put GITHUB_CLIENT_ID
-wrangler secret put GITHUB_CLIENT_SECRET
+npx cf workers secrets update GITHUB_CLIENT_ID --worker auth-agent
+npx cf workers secrets update GITHUB_CLIENT_SECRET --worker auth-agent
 ```
 
 Finally deploy:

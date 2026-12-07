@@ -1,6 +1,6 @@
 # Stateless Elicitation
 
-A Stateless MCP server demonstrating Stateless Elicitation through multi-round-trip requests (MRTR). The MCP endpoint is `/mcp` (for example, `http://localhost:8787/mcp` under `wrangler dev`).
+A Stateless MCP server demonstrating Stateless Elicitation through multi-round-trip requests (MRTR). The MCP endpoint is `/mcp` (for example, `http://localhost:8787/mcp` under `cf dev`).
 
 The `increase-counter` tool is write-once and stateless. One tool call progresses through two input rounds:
 
@@ -22,7 +22,7 @@ pnpm install
 pnpm run dev
 ```
 
-Before deploying, store a production secret with `wrangler secret put MRTR_REQUEST_STATE_KEY`. Do not reuse the local example value.
+Before deploying, store a production secret with `npx cf workers secrets update MRTR_REQUEST_STATE_KEY --worker mcp-elicitation-mrtr-demo`. Do not reuse the local example value.
 
 Connect a Stateless MCP client to `http://localhost:8787/mcp`, then call:
 

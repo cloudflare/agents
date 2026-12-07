@@ -77,7 +77,7 @@ pnpm run start
 ```
 
 The example uses the remote Workers AI binding, which may incur Workers AI
-usage. It needs no API key. If your Wrangler login can see more than one
+usage. It needs no API key. If your `cf` login can see more than one
 account, set `CLOUDFLARE_ACCOUNT_ID` when starting.
 
 Each browser gets its own Durable Object, named by a random id kept in

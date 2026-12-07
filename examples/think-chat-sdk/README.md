@@ -16,7 +16,7 @@ npm start
 ```
 
 Set these environment variables in `.dev.vars` for local development, or with
-`wrangler secret put` before deploying:
+`npx cf workers secrets update <NAME> --worker think-chat-sdk-example` before deploying:
 
 ```bash
 TELEGRAM_BOT_TOKEN=123456:telegram-bot-token

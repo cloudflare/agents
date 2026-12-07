@@ -133,7 +133,7 @@ After deploying:
 1. Set the webhook secret in Cloudflare:
 
    ```bash
-   wrangler secret put GITHUB_WEBHOOK_SECRET
+   npx cf workers secrets update GITHUB_WEBHOOK_SECRET --worker github-webhook
    ```
 
 2. Update your GitHub webhook URL to your deployed worker URL
@@ -160,6 +160,6 @@ examples/github-webhook/
 ├── public/
 │   └── normalize.css
 ├── index.html
-├── wrangler.jsonc
+├── cloudflare.config.ts
 └── package.json
 ```

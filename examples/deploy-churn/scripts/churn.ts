@@ -3,7 +3,7 @@
  *
  * Reproduces the *real deploy* failure mode that wrangler-dev kill/restart
  * tests cannot: it starts a long durable chat turn against the DEPLOYED worker,
- * then fires repeated real `wrangler deploy`s while that turn is in flight. Each
+ * then fires repeated real `cf deploy`s while that turn is in flight. Each
  * deploy ships a new script version, so the in-flight Durable Object is reset
  * with "Durable Object reset because its code was updated".
  *

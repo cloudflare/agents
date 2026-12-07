@@ -12,7 +12,7 @@ import { defineConfig, devices } from "@playwright/test";
  * No CI integration is wired — the user's stated workflow is to run
  * this locally. To run on CI we'd need:
  *   - `playwright install --with-deps chromium`
- *   - A Workers AI auth shape (env var or `wrangler login` + the
+ *   - A Workers AI auth shape (env var or `cf auth login` + the
  *     account being addressable from CI)
  *   - No retries: real LLMs are non-deterministic, so the prompts are
  *     biased to pick specific tools and the assertions check what the

@@ -4,7 +4,7 @@ A Think agent whose [Agent Skills](https://agentskills.io) are plain files in it
 
 ## Run
 
-You need Wrangler authenticated against an account with Workers AI access. The example uses `ai.remote: true` and a Worker Loader binding, so local development calls Cloudflare services.
+You need `cf` signed in (`npx cf auth login`) to an account with Workers AI access. The example uses `bindings.ai({ dev: { remote: true } })` and a Worker Loader binding, so local development calls Cloudflare services.
 
 ```bash
 pnpm install

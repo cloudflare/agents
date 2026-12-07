@@ -15,10 +15,10 @@ An MCP server protected by OAuth 2.1, using `@cloudflare/workers-oauth-provider`
 First, create a KV namespace for OAuth state:
 
 ```sh
-npx wrangler kv namespace create OAUTH_KV
+npx cf kv namespaces create --title OAUTH_KV
 ```
 
-Update the `kv_namespaces` binding in `wrangler.jsonc` with the returned ID, then:
+Update the `OAUTH_KV` binding (`bindings.kv({ id })`) in `cloudflare.config.ts` with the returned ID, then:
 
 ```sh
 pnpm install
@@ -53,7 +53,7 @@ export default new OAuthProvider({
 });
 ```
 
-Set `MCP_RESOURCE` in `wrangler.jsonc` to your deployed URL, for example `https://mcp-worker-authenticated.<your-subdomain>.workers.dev/mcp`. The default, `http://localhost:5173/mcp`, works with `pnpm start`. If `MCP_RESOURCE` doesn't match the origin the Worker is served from, the example returns a 500 that names the value to set.
+Set `MCP_RESOURCE` in `cloudflare.config.ts` to your deployed URL, for example `https://mcp-worker-authenticated.<your-subdomain>.workers.dev/mcp`. The default, `http://localhost:5173/mcp`, works with `pnpm start`. If `MCP_RESOURCE` doesn't match the origin the Worker is served from, the example returns a 500 that names the value to set.
 
 Inside tool handlers, access standard token metadata and the existing application props. Do not log or return the raw access token:
 

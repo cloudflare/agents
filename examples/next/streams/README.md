@@ -67,7 +67,7 @@ curl http://localhost:8787/agents/generate-object/demo
 ```
 
 The interesting part: start a longer run (`"total": 60`), stop
-`wrangler dev` mid-production, and start it again. The chunks appended
+`cf dev` mid-production, and start it again. The chunks appended
 before the kill survived in the stream's durable log; the task's `recover`
 callback reads the stream's cursor and finalizes it, and a fresh SSE read
 serves exactly the surviving chunks.
