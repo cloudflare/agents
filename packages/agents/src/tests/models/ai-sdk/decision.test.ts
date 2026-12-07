@@ -389,6 +389,50 @@ describe("decision", () => {
     expect(result.response?.modelId).toBe(CLEF_FLASH);
   });
 
+  // A leg that leaves a question unanswered is a leg we cannot use, so the
+  // next leg gets a try; the AI SDK's own check runs only after fallback ends.
+  it("falls back when a leg leaves a question unanswered", async () => {
+    const binding = fakeBinding((call) =>
+      call.model === CLEF
+        ? jsonResponse({ ...okBody, answers: {} })
+        : jsonResponse({ ...okBody, model: "clef-flash" })
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const result = await ai
+      .decision(CLEF, { fallback: [CLEF_FLASH] })
+      .doDecide(oneQuestion([{ text: "s", type: "text" }]));
+
+    expect(binding.calls.map((call) => call.model)).toEqual([CLEF, CLEF_FLASH]);
+    expect(result.answers).toEqual({
+      ok: { probability: 0.5, type: "boolean" }
+    });
+  });
+
+  // Clef's question ids allow `__proto__`, and JSON.parse makes it an own key
+  // of the answers; assigning it would set the map's prototype instead.
+  it("answers a question whose id is __proto__", async () => {
+    const binding = fakeBinding(() =>
+      jsonResponse(
+        JSON.parse(
+          '{"answers":{"__proto__":{"noul":0.25,"type":"noul"}},"model":"clef","usage":{"input_tokens":1,"output_tokens":0}}'
+        )
+      )
+    );
+    const ai = createAI({ binding: asAi(binding) });
+    const { answers } = await decide({
+      model: ai.decision(CLEF),
+      questions: JSON.parse(
+        '{"__proto__":{"instructions":"Is it ok?","type":"boolean"}}'
+      ),
+      state: STATE
+    });
+
+    expect(Object.keys(answers)).toEqual(["__proto__"]);
+    expect(
+      Object.getOwnPropertyDescriptor(answers, "__proto__")?.value
+    ).toEqual({ probability: 0.25, type: "boolean" });
+  });
+
   // Before ai@7.0.133 the AI SDK passed the state through as given (a string
   // or JSON) rather than as parts.
   it("refuses state that is not parts, naming the ai version it needs", async () => {

@@ -199,12 +199,15 @@ function probabilitiesOf(value: unknown): Record<string, number> | undefined {
 }
 
 /**
- * Reads Clef's `answers`, throwing a provider error for an answer type this
- * provider does not know or one missing its value. It runs inside the
- * fallback loop, so a leg that answers in a shape we cannot read moves on to
- * the next leg.
+ * Reads Clef's `answers`, throwing a provider error for a question left
+ * unanswered, an answer type this provider does not know, or one missing its
+ * value. It runs inside the fallback loop, so a leg that answers in a shape we
+ * cannot use moves on to the next leg.
  */
-function readAnswers(answer: ModalityAnswer): ReadAnswers {
+function readAnswers(
+  answer: ModalityAnswer,
+  questions: DecisionModelV4CallOptions["questions"]
+): ReadAnswers {
   const fail = (message: string): CloudflareAIError =>
     new CloudflareAIError({
       code: "provider-error",
@@ -220,8 +223,10 @@ function readAnswers(answer: ModalityAnswer): ReadAnswers {
   if (raw === undefined) {
     throw fail("The decision model answered JSON without an `answers` map.");
   }
-  const answers: Record<string, DecisionModelV4Answer> = {};
-  const metadata: Record<string, JSONObject> = {};
+  // Entries rather than assignment: a question id may be `__proto__`, which
+  // assignment would treat as the map's prototype.
+  const answers: [string, DecisionModelV4Answer][] = [];
+  const metadata: [string, JSONObject][] = [];
   for (const [id, value] of Object.entries(raw)) {
     const row = record(value) ?? {};
     const type = text(row.type);
@@ -231,27 +236,33 @@ function readAnswers(answer: ModalityAnswer): ReadAnswers {
       if (probability === undefined) {
         throw fail(`Question "${id}" came back without a \`noul\` value.`);
       }
-      answers[id] = { probability, type: "boolean" };
+      answers.push([id, { probability, type: "boolean" }]);
     } else if (type === "choice") {
       const choice = text(row.choice);
       if (choice === undefined) {
         throw fail(`Question "${id}" came back without a \`choice\`.`);
       }
-      answers[id] = {
-        choice,
-        type: "choice",
-        ...(probabilities === undefined ? {} : { probabilities })
-      };
+      answers.push([
+        id,
+        {
+          choice,
+          type: "choice",
+          ...(probabilities === undefined ? {} : { probabilities })
+        }
+      ]);
     } else if (type === "score") {
       const score = count(row.score);
       if (score === undefined) {
         throw fail(`Question "${id}" came back without a \`score\`.`);
       }
-      answers[id] = {
-        score,
-        type: "score",
-        ...(probabilities === undefined ? {} : { probabilities })
-      };
+      answers.push([
+        id,
+        {
+          score,
+          type: "score",
+          ...(probabilities === undefined ? {} : { probabilities })
+        }
+      ]);
     } else {
       throw fail(
         `Question "${id}" came back with an answer type this provider does not read: ${JSON.stringify(row.type)}.`
@@ -263,9 +274,18 @@ function readAnswers(answer: ModalityAnswer): ReadAnswers {
     if (confidence !== undefined) extra.confidence = confidence;
     const legend = record(row.legend);
     if (legend !== undefined) extra.legend = legend as JSONObject;
-    if (Object.keys(extra).length > 0) metadata[id] = extra;
+    if (Object.keys(extra).length > 0) metadata.push([id, extra]);
   }
-  return { answers, metadata };
+  const answered = new Set(answers.map(([id]) => id));
+  for (const id of Object.keys(questions)) {
+    if (!answered.has(id)) {
+      throw fail(`Question "${id}" came back without an answer.`);
+    }
+  }
+  return {
+    answers: Object.fromEntries(answers),
+    metadata: Object.fromEntries(metadata)
+  };
 }
 
 /**
@@ -297,13 +317,13 @@ export class CloudflareDecisionModel
       abortSignal: options.abortSignal,
       build: (modelId) => buildDecisionRequest(modelId, options, state),
       check: (candidate) => {
-        readAnswers(candidate);
+        readAnswers(candidate, options.questions);
       },
       headers: options.headers,
       providerOptions: options.providerOptions
     });
 
-    const { answers, metadata } = readAnswers(answer);
+    const { answers, metadata } = readAnswers(answer, options.questions);
     const usage = record(record(answer.json)?.usage);
     const cloudflare = record(answer.providerMetadata.cloudflare) ?? {};
 
