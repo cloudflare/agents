@@ -365,7 +365,8 @@ it takes `language`; the whisper-only ones come back in `warnings`.
 
 `ai.decision` (alias `ai.decisionModel`) answers typed questions about one
 shared state with Clef (`@cf/cloudflare/clef` or `@cf/cloudflare/clef-flash`),
-through the AI SDK's `experimental_decide`:
+through the AI SDK's `experimental_decide`. It is experimental, as that API
+is, and may change in a minor release:
 
 ```ts
 import { experimental_decide as decide } from "ai";

@@ -277,6 +277,8 @@ export type CloudflareRerankingModelId =
  * A decision model id accepted by `ai.decision()`: Clef. The installed
  * `@cloudflare/workers-types` catalog does not list it yet, so the known ids
  * are curated here for autocomplete; any `@cf/` slug is accepted.
+ *
+ * @experimental The AI SDK's decision interface is experimental.
  */
 export type CloudflareDecisionModelId =
   | "@cf/cloudflare/clef"

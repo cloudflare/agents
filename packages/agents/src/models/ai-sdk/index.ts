@@ -224,7 +224,11 @@ export interface AI {
     modelId: CloudflareDecisionModelId,
     options?: ModalityOptions
   ): DecisionModelV4;
-  /** Alias of {@link AI.decision}, the name the AI SDK resolves strings by. */
+  /**
+   * Alias of {@link AI.decision}, the name the AI SDK resolves strings by.
+   *
+   * @experimental The AI SDK's decision interface is experimental.
+   */
   decisionModel(
     modelId: CloudflareDecisionModelId,
     options?: ModalityOptions
