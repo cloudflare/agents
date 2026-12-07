@@ -407,6 +407,13 @@ export function unavailableReason(
   return undefined;
 }
 
+/** Every catalog tool, reachable or not. */
+export function catalogTools(): Record<string, Tool> {
+  return Object.fromEntries(
+    Object.entries(CATALOG).map(([name, entry]) => [name, entry.tool])
+  );
+}
+
 /** The tools this workspace can reach. */
 export function catalogFor(workspace: Workspace): Record<string, Tool> {
   return Object.fromEntries(

@@ -2,8 +2,12 @@ import { Think, type StepContext, type TurnContext } from "@cloudflare/think";
 import { callable, routeAgentRequest } from "agents";
 import { fingerprintTools, type ToolSet } from "ai";
 import type { AppId, Role, Workspace } from "./apps";
-import { CATALOG, catalogFor, turnCatalogFor } from "./catalog";
-import { createToolSearchTools, type TurnCatalog } from "./tool-search";
+import { CATALOG, catalogFor, catalogTools, turnCatalogFor } from "./catalog";
+import {
+  createToolSearchTools,
+  guardCatalogTools,
+  type TurnCatalog
+} from "./tool-search";
 
 /** What one turn offered the model, and what its model calls cost. */
 export type TurnRecord = {
@@ -68,8 +72,13 @@ export class ToolSearchAgent extends Think<Env, DemoState> {
   }
 
   override getTools(): ToolSet {
-    if (this.state.naive) return catalogFor(this.state.workspace);
-    return createToolSearchTools(() => this.#catalog);
+    const catalog = () => this.#catalog;
+    return {
+      ...createToolSearchTools(catalog),
+      // Only for naive mode. Registered in both modes, so a call waiting
+      // for approval still has its tool if the mode changes meanwhile.
+      ...guardCatalogTools(catalogTools(), catalog)
+    };
   }
 
   /** Decide what this turn can reach. The model's tools stay as they are. */
@@ -78,9 +87,12 @@ export class ToolSearchAgent extends Think<Env, DemoState> {
     // and also `ctx.body`, `ctx.messenger` (who sent it) or `ctx.messages`.
     this.#catalog = turnCatalogFor(this.state.workspace);
 
-    // Offer the model only this agent's own tools, not Think's built-in
-    // workspace file tools. The list is the same on every turn.
-    const activeTools = Object.keys(this.getTools());
+    // Choose what the model is offered. Tool search: the same two tools
+    // every turn (and not Think's built-in workspace file tools). Naive
+    // mode: whatever the catalog reaches now.
+    const activeTools = this.state.naive
+      ? Object.keys(this.#catalog.available)
+      : ["search_tools", "call_tool"];
     await this.#recordTurn(ctx, activeTools);
     return { activeTools };
   }

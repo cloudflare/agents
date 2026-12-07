@@ -1,8 +1,12 @@
 import type { ToolExecutionOptions } from "ai";
 import { describe, expect, it } from "vitest";
 import type { Workspace } from "./apps";
-import { turnCatalogFor } from "./catalog";
-import { createToolSearchTools, type TurnCatalog } from "./tool-search";
+import { catalogTools, turnCatalogFor } from "./catalog";
+import {
+  createToolSearchTools,
+  guardCatalogTools,
+  type TurnCatalog
+} from "./tool-search";
 
 const member: Workspace = { connected: ["github", "calendar"], role: "member" };
 
@@ -128,5 +132,46 @@ describe("call_tool", () => {
     // Out of reach: no approval prompt, the call is refused instead.
     nextTurn({ ...admin, role: "member" });
     expect(await needsApproval(refund, options)).toBe(false);
+  });
+});
+
+describe("guardCatalogTools (naive mode)", () => {
+  function guarded(workspace: Workspace) {
+    let catalog: TurnCatalog = turnCatalogFor(workspace);
+    return {
+      tools: guardCatalogTools(catalogTools(), () => catalog),
+      nextTurn(next: Workspace) {
+        catalog = turnCatalogFor(next);
+      }
+    };
+  }
+
+  it("registers every catalog tool, reachable or not", () => {
+    const { tools } = guarded(member);
+    expect(Object.keys(tools)).toEqual(Object.keys(catalogTools()));
+  });
+
+  it("runs a reachable tool", async () => {
+    const { tools } = guarded(member);
+    const execute = tools.calendar_list_events?.execute;
+    if (!execute) throw new Error("expected execute");
+    expect(await settle(execute({ day: "today" }, options))).toMatchObject({
+      day: "today"
+    });
+  });
+
+  it("refuses a call approved after access was revoked", async () => {
+    const admin: Workspace = { connected: ["stripe"], role: "admin" };
+    const { tools, nextTurn } = guarded(admin);
+    const refund = tools.stripe_refund_payment;
+    if (typeof refund?.needsApproval !== "function" || !refund.execute) {
+      throw new Error("expected an approval rule and execute");
+    }
+    const input = { paymentId: "pi_3A" };
+    expect(await refund.needsApproval(input, options)).toBe(true);
+    nextTurn({ ...admin, role: "member" });
+    await expect(settle(refund.execute(input, options))).rejects.toThrow(
+      "for admins only"
+    );
   });
 });

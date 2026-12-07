@@ -25,16 +25,7 @@ const MAX_RESULTS = 5;
  * tool runs. Give them to the model once; decide the catalog per turn.
  */
 export function createToolSearchTools(catalog: () => TurnCatalog) {
-  /** The catalog tool a `call_tool` call names, or why it cannot run. */
-  function resolve(name: string): Tool {
-    const { available, unavailable } = catalog();
-    const found = available[name];
-    if (found) return found;
-    throw new Error(
-      unavailable[name]?.reason ??
-        `There is no tool named ${name}. Use search_tools to find one.`
-    );
-  }
+  const resolve = (name: string) => resolveTool(catalog(), name);
 
   return {
     search_tools: tool({
@@ -98,6 +89,52 @@ export function createToolSearchTools(catalog: () => TurnCatalog) {
       }
     })
   };
+}
+
+/**
+ * Catalog tools to register beside `search_tools` and `call_tool`, for
+ * offering them to the model directly (naive mode). Each one checks the
+ * turn's catalog before it asks for approval or runs, like `call_tool`.
+ *
+ * Register every catalog tool on every turn and choose with `activeTools`:
+ * a call waiting for approval names its tool, and Think can only run it if
+ * the tool is still registered when the answer arrives.
+ */
+export function guardCatalogTools(
+  tools: Record<string, Tool>,
+  catalog: () => TurnCatalog
+): Record<string, Tool> {
+  return Object.fromEntries(
+    Object.entries(tools).map(([name, found]) => [
+      name,
+      {
+        ...found,
+        needsApproval: async (input: unknown, options) => {
+          const current = catalog().available[name];
+          if (!current?.needsApproval) return false;
+          if (current.needsApproval === true) return true;
+          return current.needsApproval(input, options);
+        },
+        execute: async (input: unknown, options) => {
+          const current = resolveTool(catalog(), name);
+          if (!current.execute) {
+            throw new Error(`${name} cannot run on the server.`);
+          }
+          return current.execute(input, options);
+        }
+      } satisfies Tool
+    ])
+  );
+}
+
+/** The catalog tool named `name`, or an error saying why it cannot run. */
+function resolveTool({ available, unavailable }: TurnCatalog, name: string) {
+  const found = available[name];
+  if (found) return found;
+  throw new Error(
+    unavailable[name]?.reason ??
+      `There is no tool named ${name}. Use search_tools to find one.`
+  );
 }
 
 /** A tool's description, when it is a plain string. */

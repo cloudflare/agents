@@ -35,7 +35,7 @@ export class ToolSearchAgent extends Think<Env, DemoState> {
     // The workspace here; ctx.body, ctx.messenger or ctx.messages work too.
     this.#catalog = turnCatalogFor(this.state.workspace);
     // Offer only these two tools, not Think's workspace file tools.
-    return { activeTools: Object.keys(this.getTools()) };
+    return { activeTools: ["search_tools", "call_tool"] };
   }
 }
 ```
@@ -46,7 +46,7 @@ export class ToolSearchAgent extends Think<Env, DemoState> {
 
 The workspace (connected apps and role) lives in agent state, changed through `@callable` methods, so a client cannot claim to be an admin in its request.
 
-**Naive mode** in the sidebar sends the reachable tools to the model directly. Its tool list changes whenever the workspace does, and you can watch the first model call of the next turn read far fewer tokens from cache.
+**Naive mode** in the sidebar sends the reachable tools to the model directly. Its tool list changes whenever the workspace does. On the next turn the provider can only reuse the cached prefix up to the first tool that changed, so the first model call reads the rest of the conversation again at full price. The agent registers every tool in both modes and picks with `activeTools`, because a call waiting for approval can only run if its tool is still registered when the user answers.
 
 ## Tests
 
