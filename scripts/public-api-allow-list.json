@@ -3511,6 +3511,7 @@
     "CloudflareAIError.statusCode",
     "CloudflareAIError.url",
     "CloudflareAIErrorCode",
+    "CloudflareDecisionModelId",
     "CloudflareEmbeddingModelId",
     "CloudflareImageModelId",
     "CloudflareLanguageModelId",
