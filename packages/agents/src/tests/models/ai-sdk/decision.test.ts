@@ -158,7 +158,7 @@ describe("decision", () => {
     expect(binding.calls[0].input.model).toBe("clef-flash");
   });
 
-  it("passes boolean criteria through and leaves null fields out", async () => {
+  it("passes boolean criteria through", async () => {
     const binding = fakeBinding(() =>
       jsonResponse({ ...okBody, answers: { refund: okBody.answers.ok } })
     );
@@ -167,7 +167,7 @@ describe("decision", () => {
       questions: {
         refund: {
           criteria: { false: null, true: "Issue a refund" },
-          instructions: null,
+          instructions: "Should the customer get a refund?",
           type: "boolean"
         }
       },
@@ -178,9 +178,56 @@ describe("decision", () => {
     expect(binding.calls[0].input.questions).toEqual({
       refund: {
         criteria: { false: null, true: "Issue a refund" },
+        instructions: "Should the customer get a refund?",
         type: "noul"
       }
     });
+  });
+
+  // The AI SDK lets a question go without instructions (a boolean needs only
+  // a criterion), but Clef requires them and answers a 400 that names the
+  // wrong fields, on every fallback leg.
+  it("refuses a question without instructions before any request", async () => {
+    const binding = fakeBinding(() => jsonResponse(okBody));
+    const ai = createAI({ binding: asAi(binding) });
+    const model = ai.decision(CLEF, { fallback: [CLEF_FLASH] });
+
+    await expect(
+      model.doDecide({
+        questions: {
+          refund: {
+            criteria: { false: null, true: "Issue a refund" },
+            instructions: null,
+            type: "boolean"
+          }
+        },
+        state: [{ text: STATE, type: "text" }]
+      })
+    ).rejects.toThrow(/"refund".*instructions/);
+    await expect(
+      model.doDecide({
+        questions: {
+          team: {
+            criteria: { billing: "Payments", sales: null },
+            type: "choice"
+          }
+        },
+        state: [{ text: STATE, type: "text" }]
+      })
+    ).rejects.toThrow(/"team".*instructions/);
+    await expect(
+      model.doDecide({
+        questions: {
+          severity: {
+            criteria: ["Low", "High"],
+            instructions: "",
+            type: "score"
+          }
+        },
+        state: [{ text: STATE, type: "text" }]
+      })
+    ).rejects.toThrow(/"severity".*instructions/);
+    expect(binding.calls).toHaveLength(0);
   });
 
   it("sends several state parts as an array and images beside them", async () => {

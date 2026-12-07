@@ -395,7 +395,8 @@ answers.urgent.probability; // P(yes), sent to Clef as a `noul` question
 later; `experimental_evaluate`, its older name, calls the same model.
 
 Clef answers `boolean`, `choice` and `score` questions, and needs
-`instructions` on every one. The state is text, JSON, or a list of parts:
+`instructions` on every one: the AI SDK allows a question without them, but
+here it throws before any request. The state is text, JSON, or a list of parts:
 text and JSON parts become Clef's `state`, and up to four PNG, JPEG or WebP
 images go beside it. An image given by URL needs `experimental_download` so the
 AI SDK fetches it first. A part Clef cannot read throws before any request, rather than

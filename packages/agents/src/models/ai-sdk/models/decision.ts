@@ -112,18 +112,34 @@ export function splitState(
 }
 
 /**
- * One AI SDK question as Clef reads it. `boolean` is `noul`, and the `null`
- * instructions and criteria the AI SDK allows are left out rather than sent.
+ * Refuses a question without instructions before any request. The AI SDK
+ * allows one (a `boolean` needs only a criterion), but Clef requires
+ * non-empty instructions on every question and answers a 400 that names the
+ * wrong fields, which fallback would repeat on every leg.
+ */
+function checkQuestions(
+  questions: DecisionModelV4CallOptions["questions"]
+): void {
+  for (const [id, question] of Object.entries(questions)) {
+    if (question.instructions == null || question.instructions === "") {
+      throw new TypeError(
+        `Question "${id}" has no instructions; Clef needs instructions on every question.`
+      );
+    }
+  }
+}
+
+/**
+ * One AI SDK question as Clef reads it. `boolean` is `noul`, and a `null`
+ * criteria the AI SDK allows is left out rather than sent.
  */
 function toClefQuestion(
   question: DecisionModelV4Question
 ): Record<string, unknown> {
   const body: Record<string, unknown> = {
+    instructions: question.instructions,
     type: question.type === "boolean" ? "noul" : question.type
   };
-  if (question.instructions != null) {
-    body.instructions = question.instructions;
-  }
   if ("criteria" in question && question.criteria != null) {
     body.criteria = question.criteria;
   }
@@ -266,6 +282,7 @@ export class CloudflareDecisionModel
   async doDecide(
     options: DecisionModelV4CallOptions
   ): Promise<DecisionModelV4Result> {
+    checkQuestions(options.questions);
     const state = splitState(options.state);
     const answer = await this.send({
       abortSignal: options.abortSignal,
