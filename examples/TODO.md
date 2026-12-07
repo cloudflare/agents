@@ -37,8 +37,6 @@ Most examples should be full-stack (frontend + backend). Focused server-only MCP
 
 ## Secrets examples
 
-Standardise on `.env` / `.env.example`.
-
 - [x] `github-webhook/` — uses `.env.example`
 - [x] `mcp-client/` — uses `.env.example`
 - [x] `playground/` — uses `.env.example`
