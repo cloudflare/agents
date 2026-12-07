@@ -46,7 +46,6 @@ Keep it narrative. The reader should be able to follow the README top-to-bottom 
 ## Conventions
 
 - Follow the same Vite, wrangler, and tsconfig conventions as `/examples` (see `/examples/AGENTS.md`)
-- Use `.env.example` for secrets
 
 ## Current guides
 

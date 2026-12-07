@@ -45,18 +45,6 @@ example-name/
     styles.css          # Kumo + Tailwind imports
 ```
 
-Server-only examples must have:
-
-```
-example-name/
-  package.json          # name, dependencies, scripts
-  wrangler.jsonc        # Workers config (not .toml)
-  tsconfig.json
-  README.md             # What this example demonstrates, how to run it
-  src/
-    index.ts            # Worker entry point
-```
-
 ## Conventions
 
 ### Scripts
@@ -136,16 +124,6 @@ Include the theme flash prevention script and favicon:
     <script type="module" src="/src/client.tsx"></script>
   </body>
 </html>
-```
-
-### tsconfig.json
-
-Extend the base config:
-
-```json
-{
-  "extends": "agents/tsconfig"
-}
 ```
 
 ### env.d.ts

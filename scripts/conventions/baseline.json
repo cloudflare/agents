@@ -93,6 +93,25 @@
     "docs/think/tools.md#contraction:doesn't",
     "docs/think/tools.md#contraction:don't"
   ],
+  "example-files": [
+    "examples/a2a/public/favicon.ico",
+    "examples/agents-as-tools/public/favicon.ico",
+    "examples/ai-chat/public/favicon.ico",
+    "examples/chat-sdk-messenger/src/server.ts",
+    "examples/codemode-browser/public/favicon.ico",
+    "examples/codemode-mcp-openapi/src/index.ts",
+    "examples/codemode-mcp/src/index.ts",
+    "examples/deploy-churn/.dev.vars.example",
+    "examples/email-agent/public/favicon.ico",
+    "examples/next/dynamic-agents/src/server.ts",
+    "examples/next/routing/src/server.ts",
+    "examples/next/websockets/src/server.ts",
+    "examples/resumable-stream-chat/public/favicon.ico",
+    "examples/think-chat-sdk/src/server.ts",
+    "examples/voice-agent/public/favicon.ico",
+    "examples/workflows/public/favicon.ico",
+    "guides/anthropic-patterns/src/server.ts"
+  ],
   "no-fetch-replacement": [
     "packages/agents/src/react-tests/initial-messages-address-change.test.tsx#spyOn-1",
     "packages/agents/src/tests/mcp/session-lifecycle.integration.test.ts#stubGlobal-1",
