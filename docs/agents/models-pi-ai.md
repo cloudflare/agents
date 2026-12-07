@@ -269,10 +269,11 @@ gateway.
 
 A `google/…` model's body is Google's own Generate Content request, built by pi-ai's Google
 implementation, and `/run` takes it as the model's input. Google's format carries each function
-call's thought signature, which Gemini 3 and later require back on the next request; the
-chat-completions shape has nowhere to put one. `/run` may answer a Generate Content request with
-one whole response rather than a stream, bare or in the REST API's envelope; it reaches pi-ai's
-parser as a stream of one event.
+call's thought signature, which Gemini 3 and later require back on the next request. Through the
+binding, the input asks `/run` to stream, so the answer streams and resumes like the other catalog
+models. The REST API's `/ai/run` doesn't stream: with an account id and token, a `google/…` model
+gets one whole response in the REST API's envelope, which reaches pi-ai's parser as a stream of one
+event.
 
 Any other model object — one from pi's Anthropic, OpenAI, Google or Groq registry, with the
 vendor's own id — goes to AI Gateway's **provider-native path** through the binding's `fetch`, with
@@ -363,8 +364,7 @@ Through the binding, a model from pi's AI Gateway catalog streams from `/run`, w
 `cf-aig-run-id` and keeps its events. If the connection drops, the provider reconnects through
 the binding and replays from the last complete event, so the stream continues with nothing lost
 or repeated. It gives up after five drops or once the gateway no longer holds the run, and an
-abort never resumes. A `google/…` model that `/run` answers with one whole response has no
-stream to resume. Workers AI streams and models on the provider-native path have no run id
+abort never resumes. Workers AI streams and models on the provider-native path have no run id
 and are not resumed. The run id is on the `cloudflare` diagnostic as `runId`.
 
 ## Fallback

@@ -9,13 +9,15 @@
  * through the gateway instead of to Google. That is what keeps Gemini 3 and
  * later working across tool calls: they refuse a request whose function calls
  * come back without the thought signature they were sent with, and Google's
- * own format carries it on the `functionCall` part, where chat completions
- * has nowhere to put it.
+ * own format carries it on the `functionCall` part. pi-ai's chat completions
+ * implementation drops the field Google's OpenAI-compatible format carries it
+ * in (`extra_content.google.thought_signature`).
  *
  * The SDK always asks for a stream. The provider-native path answers with
- * Google's own server-sent events; `/run` may answer with one whole response
- * instead, bare or in the REST API's envelope, which is handed to the SDK as a
- * stream of one event.
+ * Google's own server-sent events, and so does `/run` through the binding,
+ * whose input asks for a stream. The REST API's `/ai/run` doesn't stream: it
+ * answers with one whole response in its envelope, which is handed to the SDK
+ * as a stream of one event.
  *
  * The model object is never rewritten, so a later turn replaying a thought
  * signature is recognised as the same model's.
@@ -68,13 +70,18 @@ const RUN_INPUT_FIELDS = [
 ] as const;
 
 /**
- * The `/run` input for the SDK's request body. The catalog documents Gemini's
- * thinking levels in lowercase (`thinkingLevel: "xhigh"`), as Google's own
- * REST examples do, where the SDK sends the enum's names (`XHIGH`); the level
- * is sent the way the catalog spells it.
+ * The `/run` input for the SDK's request body. `/run` streams only when the
+ * input asks for it (`stream: true`, which the gateway takes off before it
+ * calls Google), so a transport that can stream asks. The catalog documents
+ * Gemini's thinking levels in lowercase (`thinkingLevel: "xhigh"`), as
+ * Google's own REST examples do, where the SDK sends the enum's names
+ * (`XHIGH`); the level is sent the way the catalog spells it.
  */
-function runInput(sent: Record<string, unknown>): Record<string, unknown> {
-  const input: Record<string, unknown> = {};
+function runInput(
+  sent: Record<string, unknown>,
+  stream: boolean
+): Record<string, unknown> {
+  const input: Record<string, unknown> = stream ? { stream: true } : {};
   for (const name of RUN_INPUT_FIELDS) {
     if (sent[name] !== undefined) input[name] = sent[name];
   }
@@ -279,7 +286,10 @@ export function streamGoogle(
     );
     // The SDK names the model in the URL, never the body, and its key
     // header stays behind: the gateway holds the key.
-    const body = catalogIdOf(model) === undefined ? sent : runInput(sent);
+    const body =
+      catalogIdOf(model) === undefined
+        ? sent
+        : runInput(sent, transport.runStreams);
     let response: Response;
     try {
       response = await sendGateway(

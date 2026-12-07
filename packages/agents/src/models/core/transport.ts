@@ -151,6 +151,12 @@ export interface NativeRequest {
 export interface Transport {
   /** A stable identifier for the endpoint, used in error reporting. */
   readonly url: string;
+  /**
+   * Whether `/run` streams a catalog model's answer when its input asks for
+   * one. The binding does. The REST API's `/ai/run` answers in its JSON
+   * envelope only, and streaming REST clients use the `/ai/v1/*` endpoints.
+   */
+  readonly runStreams: boolean;
   run(request: TransportRequest): Promise<Response>;
   /**
    * Sends a vendor's own request to AI Gateway's provider-native path. It
@@ -663,7 +669,8 @@ function bindingTransport(binding: Ai): Transport {
         });
       }
     },
-    url: "workers-ai-binding"
+    url: "workers-ai-binding",
+    runStreams: true
   };
 }
 
@@ -880,7 +887,8 @@ function httpTransport({ accountId, apiToken }: AccountAccess): Transport {
         });
       }
     },
-    url: runBase
+    url: runBase,
+    runStreams: false
   };
 }
 

@@ -18,6 +18,7 @@ import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createAI } from "../../../models/pi-ai";
 import {
+  type AnyCall,
   WEATHER_TOOL_PARAMETERS,
   anthropicModel,
   anthropicTextEvents,
@@ -116,6 +117,20 @@ function geminiToolCall(): Record<string, unknown> {
   };
 }
 
+/**
+ * A Gemini answer as `/run` gives it: server-sent events when the input asks
+ * for a stream, and one whole JSON response when it doesn't.
+ */
+function geminiRunAnswer(
+  call: AnyCall,
+  answer: Record<string, unknown>,
+  headers: Record<string, string> = {}
+): Response {
+  return call.kind === "run" && field(call.input, "stream") === true
+    ? sseResponse([JSON.stringify(answer)], { headers })
+    : jsonResponse(answer, { headers });
+}
+
 const WEATHER_TOOL = {
   description: "Get weather",
   name: "getWeather",
@@ -181,8 +196,8 @@ describe("pi-ai: Gemini ids from pi-ai's Google registry", () => {
 
 describe("pi-ai: Gemini on /run through the binding", () => {
   it("runs the catalog id with Google's Generate Content as the input", async () => {
-    const binding = fakeBinding(() =>
-      jsonResponse(geminiText(), { headers: { "cf-aig-log-id": "log-g" } })
+    const binding = fakeBinding((call) =>
+      geminiRunAnswer(call, geminiText(), { "cf-aig-log-id": "log-g" })
     );
     const ai = createAI({
       binding: asAi(binding),
@@ -214,6 +229,8 @@ describe("pi-ai: Gemini on /run through the binding", () => {
     expect(field(call?.input, "generationConfig.maxOutputTokens")).toBe(64);
     // `/run` names the model; the body carries none.
     expect(field(call?.input, "model")).toBeUndefined();
+    // `/run` streams only when the input asks.
+    expect(field(call?.input, "stream")).toBe(true);
     expect(call?.options).toMatchObject({
       gateway: { id: "gw", metadata: { session: "s-1", team: "a" } },
       returnRawResponse: true
@@ -241,7 +258,11 @@ describe("pi-ai: Gemini on /run through the binding", () => {
   });
 
   it("reads a streamed answer as it comes", async () => {
-    const binding = fakeBinding(() => sseResponse(geminiThinkingStream()));
+    const binding = fakeBinding((call) =>
+      field(call.kind === "run" ? call.input : undefined, "stream") === true
+        ? sseResponse(geminiThinkingStream())
+        : jsonResponse(geminiText())
+    );
     const ai = createAI({ binding: asAi(binding) });
     const { events, message } = await collectEvents(
       ai.streamSimple(ai("google/gemini-4-neon"), userContext("hi"), {
@@ -259,7 +280,7 @@ describe("pi-ai: Gemini on /run through the binding", () => {
     ]);
   });
 
-  it("unwraps a whole answer in the REST API's envelope", async () => {
+  it("still reads a whole answer in the REST API's envelope", async () => {
     const binding = fakeBinding(() =>
       jsonResponse({ errors: [], result: geminiText("Wrapped"), success: true })
     );
@@ -303,8 +324,11 @@ describe("pi-ai: Gemini on /run through the binding", () => {
   });
 
   it("sends the function call back with its thought signature on the next turn", async () => {
-    const binding = fakeBinding((_call, index) =>
-      jsonResponse(index === 0 ? geminiToolCall() : geminiText("Sunny"))
+    const binding = fakeBinding((call, index) =>
+      geminiRunAnswer(
+        call,
+        index === 0 ? geminiToolCall() : geminiText("Sunny")
+      )
     );
     const ai = createAI({ binding: asAi(binding) });
     const model = ai("google/gemini-4-neon");
@@ -668,6 +692,8 @@ describe("pi-ai: Gemini with an account id and API token", () => {
     expect(request?.headers.get("x-goog-api-key")).toBeNull();
     expect(field(request?.body, "model")).toBe("google/gemini-4-neon");
     expect(field(request?.body, "input.contents.0.parts.0.text")).toBe("hi");
+    // The REST API's `/ai/run` doesn't stream, so the input doesn't ask.
+    expect(field(request?.body, "input.stream")).toBeUndefined();
     expect(message.content).toEqual([{ text: "Over REST", type: "text" }]);
   });
 
