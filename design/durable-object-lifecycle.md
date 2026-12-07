@@ -76,15 +76,6 @@ A harness is a capability too, as the unit a host installs
 
 ## Alarm ownership and scheduling
 
-Host adaptation happens only at a composition root, through three internal
-apertures: the capability event sink, the routed-capability transport, and the
-host invoker behind the host invocation boundary. Agent uses them to route
-events into its observability interface, carry envelopes between facets, and
-wrap capability-run user callbacks in its tracing invocation boundary. Agent
-adds one Scheduler-specific aperture — a callback-name resolver — so its
-historical name-based scheduling methods keep dispatching to Agent methods.
-A plain Lifecycle Object uses the defaults and configures nothing.
-
 Capabilities publish best-effort telemetry through
 `this.lifecycle.events.emit()`. Lifecycle sends plain Lifecycle Object events to
 the existing diagnostics channels. Agent adapts the terminal sink to its
@@ -147,13 +138,6 @@ any inherited current-Agent context before invoking capability startup,
 request, or alarm hooks, so behavior does not depend on the entrypoint that
 triggered the phase.
 
-User callbacks are the exception: when a capability runs one through
-`this.lifecycle.runInHostContext()`, Lifecycle establishes the host
-invocation context around that call. This is the one boundary a host
-composition root may wrap — Agent substitutes its tracing invocation scope —
-so every capability that dispatches user callbacks inherits the host's
-invocation semantics without capability-specific hooks.
-
 ## Agent entry surfaces
 
 Tracing remains in Agent's existing invocation boundaries. Moving or
@@ -166,12 +150,6 @@ What the platform does to these sockets, measured on deployed Workers (22 Nov 20
 - A code deploy keeps them connected, and the new version serves them with the attachments the old one wrote. `ctx.abort()`, a crash or the memory-limit breaker closes all of them (the client sees 1006).
 - Idle sockets are not closed for idleness (30 minutes measured).
 - A message over 33,554,359 bytes (32 MiB less 73, measured) is dropped silently: `send()` returns normally and the peer gets nothing, not even a close. `rpc` responses go through `serializeRpcResponse` (`websockets/frame-limit.ts`), which answers an over-limit result or stream chunk with an error response for the same call, so the caller is not left waiting. That error ends the call: a `StreamingResponse` reports closed and a `ReadableStream` result is cancelled, with no further frame for the call. The check uses `WEBSOCKET_MESSAGE_BYTES` (`internal/platform-limits.ts`), 1 KiB under 32 MiB. Other senders must keep their frames under the limit themselves.
-
-## Identity
-
-For supported named objects, `ctx.id.name` is authoritative. Lifecycle exposes
-it as `lifecycle.name` and reads the historical `__ps_name` storage key only as
-a migration fallback. It never writes a duplicate name.
 
 ## History
 

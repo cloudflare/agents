@@ -19,29 +19,11 @@ This led to:
 
 ## Modules
 
-### before-turn.ts and repair-transcript.ts
-
-A provider rejects a request that holds a tool call with no result, and Anthropic rejects an assistant message that ends in a thinking block. These two files keep both out of a request.
-
-- `repairTranscriptBeforeTurn` settles every unanswered call in a message a later message follows, whoever owns it, and an approved call that never ran. A turn that starts a new reply treats the last message the same way. A continuation turn keeps, in the message it continues, a call to a tool the client sent a schema for and an approval request, and reports them as `keptToolCallIds`. A turn that kept any does not call the model.
-- `settleInterruptedReply` settles a reply whose stream was cut off, before it is stored. A call a client is known to own is kept.
-
-### protocol.ts
-
-**`CHAT_MESSAGE_TYPES`** — plain string constants for the wire protocol message types, including `STREAM_PENDING` (`cf_agent_stream_pending`) and `CHAT_RECOVERING` (`cf_agent_chat_recovering`). Think uses these directly. The `MessageType` enum with the same values lives next to them in `wire-types.ts`; `@cloudflare/ai-chat/types` re-exports it.
-
 ### recovery-engine.ts, recovery-attempt.ts and recovery-route.ts
 
 Durable chat recovery is an invariant in both hosts. `ChatRecoveryConfig` accepts `true` or a tuning object, not `false`; previously compiled JavaScript that still supplies `false` is resolved to the default configuration. This guarantees that agent-tool child inspection can use durable recovery state after a restart instead of relying on instance-local abort controllers or stream managers.
 
 A stored tool part wins over the rebuilt one when it has got at least as far (a result beats an approval, an approval beats a call): a stream has no producer once it is orphaned, so a tool result or an approval that arrived since was written to the stored message, never to the stream. A result the stream itself carries for a call the message held before (a continuation's) is further on, and the rebuilt part stays.
-
-A facet's turns and recovery attempts run on Tasks too: the run and its step
-journal live on the facet, and Tasks mirrors its wake to the root's alarm.
-Legacy recovery schedule rows and legacy chat fiber rows use the same entry
-points and drain without migration.
-
-Full design + point-in-time decision record: [rfc-chat-recovery-foundation.md](./rfc-chat-recovery-foundation.md).
 
 ## Key decisions
 
@@ -71,41 +53,6 @@ The AI SDK's `UIMessageChunk` types `messageMetadata` as `unknown`. If `StreamCh
 ## What's next
 
 ### Broadcast stream state machine (done)
-
-`broadcastTransition` — a pure state machine for the accumulator-based broadcast/resume path — now lives in `agents/chat/broadcast-state.ts`. It manages the `StreamAccumulator` lifecycle that `useAgentChat`'s `onAgentMessage` handler previously tracked through scattered refs (`accumulatorRef`, `activeStreamIdRef`).
-
-```typescript
-type BroadcastStreamState =
-  | { status: "idle" }
-  | { status: "observing"; streamId: string; accumulator: StreamAccumulator };
-
-type BroadcastStreamEvent =
-  | {
-      type: "response";
-      streamId: string;
-      messageId: string;
-      chunkData?: unknown;
-      done?: boolean;
-      error?: boolean;
-      replay?: boolean;
-      replayComplete?: boolean;
-      continuation?: boolean;
-      currentMessages?: UIMessage[];
-    }
-  | { type: "resume-fallback"; streamId: string; messageId: string }
-  | { type: "clear" };
-
-function transition(
-  state: BroadcastStreamState,
-  event: BroadcastStreamEvent
-): TransitionResult;
-```
-
-The machine handles accumulator creation (including continuation context walking), chunk application, replay suppression, done/error cleanup, and produces `messagesUpdate` closures for the caller to apply. Side effects (sending ACKs, calling `onData`, `setIsServerStreaming`) stay in the caller.
-
-**Scope**: covers only the broadcast/resume accumulator path (path B). The transport-owned path (path A — local tab requests via `WebSocketChatTransport`) is managed by the AI SDK's `useChat` and doesn't go through the state machine. The transport's resume resolver state (`_resumeResolver`, `_resumeNoneResolver`, `_expectToolContinuation`) stays in `ws-chat-transport.ts`.
-
-**What still uses independent variables**: `localRequestIdsRef` (path A vs B switch), `resumingToolContinuationRef` (tool continuation re-entrancy guard), `useChatHelpers.status` (AI SDK lifecycle), and the transport's resolver state. These cross-cut the broadcast/transport boundary and aren't part of the accumulator lifecycle.
 
 **Server frame order**: a `done: true` or `error: true` frame ends the client's stream, and a later `cf_agent_chat_messages` snapshot replaces the client's message list. So when a turn persists an assistant message, the server sends that transcript broadcast before the turn's terminal frames. Otherwise a message the user sends right after the turn ends is lost from the UI until the next turn.
 

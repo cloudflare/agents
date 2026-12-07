@@ -5,14 +5,6 @@ Durable programmatic chat turns for `Think`, exposed through
 
 **Status:** implemented.
 
-Related:
-
-- [think.md](./think.md) — overall Think architecture
-- [sessions.md](./sessions.md) — Session-backed message storage
-- [docs/think/programmatic-submissions.md](../docs/think/programmatic-submissions.md) — user-facing API guide
-- [server-driven-messages.md](../docs/agents/server-driven-messages.md) — lighter-weight server message patterns
-- [workflows.md](../docs/agents/workflows.md) — durable multi-step orchestration
-
 ## Problem
 
 `saveMessages()` injects messages and waits for the model turn to finish. That
@@ -45,112 +37,17 @@ path.
 - This does not store callbacks or closures. Durable submissions only accept a
   concrete `UIMessage[]`, because the work must be serializable before it runs.
 
-## API Shape
-
-The core API is:
-
-```typescript
-await this.submitMessages(messages, {
-  submissionId,
-  idempotencyKey,
-  metadata
-});
-```
-
-It returns a `SubmitMessagesResult` immediately after the submission row has
-been persisted and the initial status hook has run. `accepted: true` means a new
-submission was created. `accepted: false` means the call matched an existing
-submission by `submissionId` or `idempotencyKey`.
-
-`messages` must contain at least one `UIMessage`. Empty submissions are rejected
-before any row is persisted; the API is for injecting concrete work, not for
-nudging the model with the current session unchanged.
-
-The companion APIs are:
-
-- `inspectSubmission(submissionId)`
-- `listSubmissions(options)`
-- `cancelSubmission(submissionId, reason?)`
-- `deleteSubmission(submissionId)`
-- `deleteSubmissions(options)`
-- `onSubmissionStatus(submission)` for subclass observability
-
-Statuses are intentionally simple:
-
-| Status      | Meaning                                        |
-| ----------- | ---------------------------------------------- |
-| `pending`   | Accepted and waiting for its turn              |
-| `running`   | Claimed by the agent and executing             |
-| `completed` | The Think turn completed successfully          |
-| `aborted`   | The submission was cancelled                   |
-| `skipped`   | Turn state was reset before the submission ran |
-| `error`     | Execution failed or recovery was unsafe        |
-
-There is no public `recovering` status. Chat recovery is an implementation
-detail; externally the submission remains `running` until recovery reaches a
-terminal outcome.
-
-Allowed transitions:
-
-| From      | To                            | Trigger                                                |
-| --------- | ----------------------------- | ------------------------------------------------------ |
-| none      | `pending`                     | `submitMessages()` accepts new work                    |
-| any       | unchanged                     | idempotent retry returns existing row                  |
-| `pending` | `running`                     | drain claims the oldest pending row                    |
-| `pending` | `aborted`                     | `cancelSubmission()` before execution                  |
-| `pending` | `skipped`                     | `resetTurnState()` before execution                    |
-| `running` | `pending`                     | startup recovery sees no messages were applied         |
-| `running` | `completed`                   | Think turn completes successfully                      |
-| `running` | `aborted`                     | durable cancellation aborts the active turn            |
-| `running` | `skipped`                     | turn queue generation changed before/while running     |
-| `running` | `error`                       | execution failed, replay is unsafe, or recovery failed |
-| terminal  | terminal, no further mutation | late completion and recovery updates are ignored       |
-
 ## Reset and Cancellation
-
-`cancelSubmission()` marks `pending` or `running` submissions as `aborted`. If
-the submission is currently executing, its request controller is aborted. If the
-submission is in recovered continuation, the continuation gets its own linked
-controller so durable cancellation still reaches the resumed turn.
 
 All completion paths use conditional updates against `status = 'running'`.
 That invariant is what prevents late stream completion, recovery completion, or
 error handling from overwriting `aborted` or `skipped`.
-
-## Idempotency Semantics
-
-`idempotencyKey` is a dedupe key, not a payload validator. If a retry uses the
-same key with different messages, Think returns the existing submission and
-does not replace its stored payload.
-
-If both `submissionId` and `idempotencyKey` are provided, they must refer to the
-same existing row. If they point at different submissions, Think rejects the
-call instead of guessing which identity wins.
-
-This matches the expected external-job pattern: callers should derive the key
-from their own durable event id and treat the first accepted payload as the
-canonical one.
-
-## Observability
-
-Think emits lifecycle events for durable submissions:
-
-- `submission:create` when a new row is accepted
-- `submission:status` whenever a status transition is emitted
-- `submission:error` when a transition reaches `error`
-
-Subclasses can also override `onSubmissionStatus(submission)`. The hook is
-awaited via `keepAliveWhile()`, so acceptance and recovery paths do not drop the
-status callback just because the Durable Object would otherwise go idle.
 
 ## Retention
 
 Terminal rows are retained until the application deletes them. This is
 deliberate: callers often need a durable status ledger after the original RPC
 has returned.
-
-Applications should periodically call `deleteSubmissions()` for terminal rows
-they no longer need. Active rows are not deleted by the cleanup APIs.
 
 ## Why This Lives in Think
 

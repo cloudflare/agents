@@ -6,8 +6,6 @@
 
 `SQLITE_ROW_BYTES` is the row size every budget is computed from. The budgets callers use are derived from it in the same file, never restated. For example, `ROW_VALUE_BYTES` is the largest single value in a row whose other columns are small (ids, sequence numbers, timestamps), and it is `SQLITE_ROW_BYTES - 100_000`. The Streams flush, the event log's highest `maxEventBytes`, and the chat and harness stream segments all use it.
 
-The module holds constants only. It owns no storage and pushes no jobs, so it is a plain module, not a capability.
-
 ## What the platform enforces
 
 Measured 23 Nov 2026 on a deployed SQLite-backed Durable Object, and on local workerd. The probe binary-searches each limit inside one object. The [limits page](https://developers.cloudflare.com/durable-objects/platform/limits/) gives the documented figures.
@@ -26,8 +24,6 @@ Measured 23 Nov 2026 on a deployed SQLite-backed Durable Object, and on local wo
 Past the row cap SQLite throws `string or blob too big: SQLITE_TOOBIG`. Inside `transactionSync`, a caught TOOBIG leaves the transaction usable. An uncaught one rolls it back.
 
 A runtime cannot read a row larger than its own cap. A 5 MB value written by workerd 1.20261012 and read by 1.20260722 from the same storage fails with TOOBIG, even for `SELECT length(v)`.
-
-**Row size is not item size.** The floor sets how much fits in one row. What the SDK keeps to replay later (a stream chunk, an event, a chat chunk body, the indexed text of a search hit) is capped by `REPLAY_ITEM_BYTES`, 1.9 MB, which did not move with the floor. Replays, search results and `getAgentToolChunks` send many items at once, and each WebSocket message or RPC reply holds 32 MiB at most (production drops a larger outbound message without an error). So those readers also page by bytes: at most `REPLAY_PAGE_BYTES` (16 MiB) per frame, reply or search result, as well as by count.
 
 ## Key decisions
 

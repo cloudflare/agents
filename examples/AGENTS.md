@@ -10,17 +10,10 @@ Most examples have both a frontend and a backend. This makes them immediately ru
 
 Focused protocol examples can be server-only when a frontend would obscure the concept. Keep MCP server examples minimal when they demonstrate Cloudflare Workers setup, raw transports, or elicitation behavior that must be exercised from an MCP client.
 
-Early-access examples for a coordinated PR stack live under `examples/next/`.
-Each runnable child is an independent workspace package matched by
-`examples/next/*`. Harness examples are grouped under
-`examples/next/harnesses/*`; `examples/next/README.md` records the stack order.
+Early-access examples live under `examples/next/`.
 Move an example into the main catalog only after its public API stabilizes.
 
 ## Conventions
-
-### vite.config.ts
-
-The `agents()` plugin handles TC39 decorator transforms (Oxc doesn't support them yet). It's safe to include even if the example doesn't use decorators.
 
 ### env.d.ts
 
@@ -50,8 +43,6 @@ Every full-stack example should include:
 - **`PoweredByCloudflare`** (from `@cloudflare/kumo`) — footer attribution badge (**required in every example**)
 - **A dark mode toggle** — inline a simple `ModeToggle` component using `useState`/`useEffect` + `localStorage` + Kumo `Button` with sun/moon icons
 - **Connection status** (for WebSocket-based examples) — inline a simple `ConnectionIndicator` showing a colored dot + label
-
-See `/design/visuals.md` for detailed Kumo usage patterns and known gaps.
 
 #### Explainer section
 
@@ -97,28 +88,6 @@ Rules:
 
 #### Streamdown setup
 
-`streamdown` (+ `@streamdown/code`) are already repo dependencies. To add markdown rendering to an example:
-
-```jsonc
-// package.json dependencies
-"streamdown": "^2.5.0",
-"@streamdown/code": "^1.1.1"
-```
-
-```tsx
-import { Streamdown } from "streamdown";
-import { code } from "@streamdown/code";
-
-<Streamdown
-  className="sd-theme"
-  plugins={{ code }}
-  controls={false}
-  isAnimating={isLastAssistant && isLastTextPart && isStreaming}
->
-  {part.text}
-</Streamdown>;
-```
-
 Tailwind ignores `node_modules`, so `src/styles.css` needs `@source` lines plus the `.sd-theme` bridge that maps Streamdown's tokens to Kumo. Copy the `@source ".../streamdown/..."` / `@source ".../@streamdown/code/..."` lines and the `.sd-theme { ... }` block from `examples/ai-chat/src/styles.css` verbatim.
 
 ### Agent communication
@@ -152,9 +121,3 @@ Every example needs one. Keep it short:
 2. Any required env vars
 3. Code snippets showing the key pattern
 4. Links to related examples
-
-## Known issues to clean up
-
-See `TODO.md` in this folder for the full checklist.
-
-- `cross-domain/` has a `vite.config.ts` but does not use `@cloudflare/vite-plugin`

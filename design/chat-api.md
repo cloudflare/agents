@@ -12,7 +12,6 @@ Related:
 
 ## Table of Contents
 
-1. [Current API Surface](#current-api-surface)
 2. [What Works Well](#what-works-well)
 3. [Server-Side Issues](#server-side-issues)
 4. [Client-Side Issues](#client-side-issues)
@@ -21,60 +20,6 @@ Related:
 7. [Summary: Prioritized Improvements](#summary-prioritized-improvements)
 
 ---
-
-## Current API Surface
-
-### Server: `AIChatAgent` (`@cloudflare/ai-chat`)
-
-**Override points and properties:**
-
-| Member                               | Type                     | Purpose                             |
-| ------------------------------------ | ------------------------ | ----------------------------------- |
-| `onChatMessage(onFinish, options?)`  | override                 | Handle chat turn, return `Response` |
-| `onChatResponse(result)`             | override                 | Post-turn lifecycle hook            |
-| `onChatRecovery(ctx)`                | override                 | Recovery policy after DO eviction   |
-| `sanitizeMessageForPersistence(msg)` | override                 | Custom pre-persist transform        |
-| `this.messages`                      | `ChatMessage[]`          | Current conversation history        |
-| `maxPersistedMessages`               | `number \| undefined`    | Storage cap                         |
-| `messageConcurrency`                 | `MessageConcurrency`     | Overlap strategy                    |
-| `chatRecovery`                       | `ChatRecoveryConfig`     | Tune always-on durable recovery     |
-| `waitForMcpConnections`              | `boolean \| { timeout }` | MCP wait                            |
-| `saveMessages(msgs)`                 | method                   | Programmatic turn                   |
-| `continueLastTurn(body?)`            | method                   | Continue last assistant message     |
-| `persistMessages(msgs)`              | method                   | Persist + broadcast                 |
-| `hasPendingInteraction()`            | method                   | Client tool pending check           |
-| `waitUntilStable(opts?)`             | method                   | Await quiescence                    |
-| `resetTurnState()`                   | method                   | Abort + reset                       |
-
-**`ChatResponseResult` (for `onChatResponse`):**
-
-```typescript
-export type ChatResponseResult = {
-  message: ChatMessage;
-  requestId: string;
-  continuation: boolean;
-  status: "completed" | "error" | "aborted";
-  error?: string;
-};
-```
-
-### Transport: `WebSocketChatTransport`
-
-Implements the AI SDK's `ChatTransport` interface over WebSocket. Not typically used directly by app code:
-
-```typescript
-interface ChatTransport<M extends UIMessage> {
-  sendMessages(options: { messages: M[]; ... }): Promise<ReadableStream<UIMessageChunk>>;
-  reconnectToStream(options: { chatId: string }): Promise<ReadableStream<UIMessageChunk> | null>;
-}
-```
-
-The transport maps between `CF_AGENT_USE_CHAT_REQUEST` / `CF_AGENT_USE_CHAT_RESPONSE` WebSocket frames and the `ReadableStream<UIMessageChunk>` that `useChat` consumes. It handles:
-
-- Request ID correlation
-- Abort/cancel signaling
-- Stream resume handshake
-- Tool continuation streams
 
 ## What Works Well
 
@@ -98,20 +43,6 @@ useAgentChat({
 ```
 
 The server-side `needsApproval` + client-side `addToolApprovalResponse` flow for human-in-the-loop approval is also well-structured, with the server persisting the approval state and broadcasting `CF_AGENT_MESSAGE_UPDATED` when it changes.
-
-### `body` option
-
-The `body` option on `useAgentChat` — supporting both static objects and dynamic functions — is well-designed:
-
-```typescript
-// Static
-body: { timezone: "America/New_York", userId: "abc" }
-
-// Dynamic (called on each send)
-body: () => ({ token: getAuthToken(), timestamp: Date.now() })
-```
-
-On the server, `options.body` is persisted to SQLite and survives hibernation, so tool continuations and recovery flows inherit the original request context. The `prepareSendMessagesRequest` escape hatch provides additional flexibility for advanced cases.
 
 ## Server-Side Issues
 
@@ -321,25 +252,9 @@ This is intentional (deduplication across React Strict Mode), but it has side ef
 
 **Recommendation:** Consider a WeakRef-based cache or a configurable cache provider. For SSR, the cache should be request-scoped.
 
----
-
 ## Cross-Cutting Issues
 
 ### Issue X1: Deprecated options accumulating
-
-The hook has accumulated several deprecated options that add cognitive load and increase bundle size:
-
-| Deprecated Option                       | Replacement                         | Status            |
-| --------------------------------------- | ----------------------------------- | ----------------- |
-| `tools` (with `execute`)                | `onToolCall` callback               | Still functional  |
-| `experimental_automaticToolResolution`  | `onToolCall`                        | Still functional  |
-| `toolsRequiringConfirmation`            | `needsApproval` on server tools     | Still functional  |
-| `autoSendAfterAllConfirmationsResolved` | `sendAutomaticallyWhen` from AI SDK | Still functional  |
-| `JSONSchemaType`                        | `JSONSchema7` from `"ai"`           | Re-exported alias |
-| `detectToolsRequiringConfirmation()`    | `needsApproval`                     | Exported function |
-| `AITool.inputSchema`                    | `AITool.parameters`                 | Warning on use    |
-
-The deprecated `experimental_automaticToolResolution` codepath alone is ~120 lines of `useEffect` logic (lines 864–992) that processes tool calls, sends results to server, manages local state, and handles re-entrancy — all duplicating what `onToolCall` does more cleanly.
 
 **Recommendation:** Plan a major version that removes these. In the interim, consider moving deprecated functionality to `@cloudflare/ai-chat/compat` to reduce the main bundle. The `tools` option (client-defined tool schemas) still has valid use cases in SDKs/platforms with dynamic tools — consider keeping it but renaming or restructuring.
 
@@ -435,22 +350,6 @@ Every app must implement its own `parts.map(...)` renderer. Common needs that ar
 ```
 
 Or export utility hooks: `useMessageText(message)`, `useToolParts(message)`, `useReasoning(message)`.
-
-### Issue X5: Stream resume complexity
-
-The stream resume system works correctly but is complex across three layers:
-
-1. **Server**: `ResumableStream` buffers chunks in SQLite, `onConnect` sends `STREAM_RESUMING`, ACK handler replays chunks
-2. **Transport**: `reconnectToStream` → `STREAM_RESUME_REQUEST` → wait for `STREAM_RESUMING` or `STREAM_RESUME_NONE` → `STREAM_RESUME_ACK` → `_createResumeStream`
-3. **Hook**: `onAgentMessage` handles `STREAM_RESUMING` / `STREAM_RESUME_NONE` fallbacks, `broadcastTransition` processes replay chunks with `replay: true` / `replayComplete: true` flags, `localRequestIdsRef` prevents duplicate handling
-
-The tool continuation variant adds another code path (`expectToolContinuation` → `_createToolContinuationStream`), and the hook has a 5-second timeout for resume that silently resolves to `null`.
-
-This complexity is mostly internal and doesn't leak to users (the `resume: true` default handles everything). But it makes debugging resume issues very difficult, and the fallback path in `onAgentMessage` (lines 1218–1244) that handles `STREAM_RESUMING` when the transport isn't expecting it is particularly subtle.
-
-**Recommendation:** Consider consolidating resume into a single `ResumeManager` that encapsulates the state machine across transport and hook. Add debug logging (gated behind a flag) for resume lifecycle events.
-
----
 
 ## Implications for Think
 
