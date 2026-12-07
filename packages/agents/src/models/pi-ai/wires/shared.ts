@@ -1,5 +1,5 @@
 /**
- * Helpers shared by the three pi-ai wires: the empty assistant message every
+ * Helpers shared by the pi-ai wires: the empty assistant message every
  * stream starts from, usage and cost accounting, response diagnostics, the
  * stream idle deadline, SSE iteration, and error termination.
  */
@@ -395,11 +395,20 @@ export function openAIVendorHeaders(): Record<string, string> {
 }
 
 /**
+ * The vendor headers a Generate Content request needs. No credential: the
+ * gateway holds the key, so the Google SDK's placeholder `x-goog-api-key` never
+ * leaves the wire.
+ */
+export function googleVendorHeaders(): Record<string, string> {
+  return { "content-type": "application/json" };
+}
+
+/**
  * The AI Gateway catalog id a model runs under on `/run`, when it has one: the
  * `<author>/<model>` specifier it was resolved from, spelled as the gateway's
  * catalog spells it (`anthropic/claude-opus-4.8`, not pi's `claude-opus-4-8`).
  */
-function catalogIdOf(model: Model<Api>): string | undefined {
+export function catalogIdOf(model: Model<Api>): string | undefined {
   const specifier = specifierOf(model);
   return specifier !== undefined && isCatalogModelId(specifier)
     ? specifier

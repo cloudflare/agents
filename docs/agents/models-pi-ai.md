@@ -31,7 +31,13 @@ serves, so a `<provider>/<id>` string resolves without importing anything:
 ```ts
 ai("anthropic/claude-opus-4.8"); // the same model, as AI Gateway's catalog names it
 ai("openai/gpt-5.4");
+ai("google/gemini-4-neon");
 ```
+
+pi-ai's gateway catalog lists no Google models, so the `google/` ids come from pi-ai's own Google
+registry (`@earendil-works/pi-ai/providers/google`), listed under the ids AI Gateway's catalog
+serves them by: the Gemini models, with Google's `-preview` suffix dropped as the catalog drops it
+(`google/gemini-3.1-pro` is Google's `gemini-3.1-pro-preview`).
 
 Any other string is a `TypeError` that names the way in. There is no prefix guessing here by
 design: a model this package cannot name exactly is yours to construct.
@@ -245,12 +251,13 @@ the whole conversation again as a new thread. To send the whole conversation eve
 
 ## How a request travels
 
-| Model                                   | `api`                | Through the binding                                       | With an account id and token                           |
-| --------------------------------------- | -------------------- | --------------------------------------------------------- | ------------------------------------------------------ |
-| `@cf/…`, `dynamic/…`                    | `cloudflare-ai`      | `env.AI.run` + Cloudflare's compat layer                  | the REST API + Cloudflare's compat layer               |
-| `anthropic/…` from pi's gateway catalog | `anthropic-messages` | `env.AI.run` → AI Gateway `/run`, Messages in and out     | the REST API's `/ai/v1/messages` → AI Gateway `/run`   |
-| `openai/…` from pi's gateway catalog    | `openai-responses`   | `env.AI.run` → AI Gateway `/run`, Responses in and out    | the REST API's `/ai/v1/responses` → AI Gateway `/run`  |
-| Any other model object                  | its own `api`        | the binding's `fetch` → AI Gateway's provider-native path | `gateway.ai.cloudflare.com` → the provider-native path |
+| Model                                   | `api`                  | Through the binding                                           | With an account id and token                                       |
+| --------------------------------------- | ---------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `@cf/…`, `dynamic/…`                    | `cloudflare-ai`        | `env.AI.run` + Cloudflare's compat layer                      | the REST API + Cloudflare's compat layer                           |
+| `anthropic/…` from pi's gateway catalog | `anthropic-messages`   | `env.AI.run` → AI Gateway `/run`, Messages in and out         | the REST API's `/ai/v1/messages` → AI Gateway `/run`               |
+| `openai/…` from pi's gateway catalog    | `openai-responses`     | `env.AI.run` → AI Gateway `/run`, Responses in and out        | the REST API's `/ai/v1/responses` → AI Gateway `/run`              |
+| `google/…` from pi's Google registry    | `google-generative-ai` | `env.AI.run` → AI Gateway `/run`, Generate Content in and out | the REST API's `/ai/run` as `{ model, input }` → AI Gateway `/run` |
+| Any other model object                  | its own `api`          | the binding's `fetch` → AI Gateway's provider-native path     | `gateway.ai.cloudflare.com` → the provider-native path             |
 
 A model from pi's Cloudflare AI Gateway catalog runs on `env.AI.run` under the gateway's
 catalog id (`anthropic/claude-opus-4.8`). pi-ai spells Claude ids as Anthropic does
@@ -260,20 +267,28 @@ converts nothing, so the answer, streams included, is the shape pi-ai's stream p
 read. `/run` picks the provider and bills through Unified Billing or a key stored on the
 gateway.
 
-Any other model object — one from pi's Anthropic, OpenAI or Groq registry, with the vendor's
-own id — goes to AI Gateway's **provider-native path** through the binding's `fetch`, with the
-provider slug taken from the model's `baseUrl` host. The gateway forwards it to the vendor with
+A `google/…` model's body is Google's own Generate Content request, built by pi-ai's Google
+implementation, and `/run` takes it as the model's input. Google's format carries each function
+call's thought signature, which Gemini 3 and later require back on the next request; the
+chat-completions shape has nowhere to put one. `/run` may answer a Generate Content request with
+one whole response rather than a stream, bare or in the REST API's envelope; it reaches pi-ai's
+parser as a stream of one event.
+
+Any other model object — one from pi's Anthropic, OpenAI, Google or Groq registry, with the
+vendor's own id — goes to AI Gateway's **provider-native path** through the binding's `fetch`, with
+the provider slug taken from the model's `baseUrl` host. A Google model goes to `google-ai-studio`
+as Google's streaming call (`v1beta/models/<id>:streamGenerateContent?alt=sse`). The gateway forwards it to the vendor with
 the credential it holds and streams the vendor's own SSE back untouched.
 
 Either way no vendor credential leaves your Worker, and the model's `api`, `provider` and
-`id` are never rewritten, so thinking signatures and encrypted reasoning items replay on the
-next turn.
+`id` are never rewritten, so thinking signatures, Gemini's thought signatures and encrypted
+reasoning items replay on the next turn.
 
 The `api` markers in that table are the only ones this package routes, and the table is the
-whole list: `cloudflare-ai`, `anthropic-messages`, `openai-responses`, `openai-completions`.
-Check your model's `api` before you pass it — several pi registries declare something else and
-are not routable today, among them `mistral` (`mistral-conversations`), `google`
-(`google-generative-ai`), `google-vertex`, `amazon-bedrock`, `azure-openai-responses` and
+whole list: `cloudflare-ai`, `anthropic-messages`, `openai-responses`, `openai-completions`,
+`google-generative-ai`. Check your model's `api` before you pass it — several pi registries
+declare something else and are not routable today, among them `mistral`
+(`mistral-conversations`), `google-vertex`, `amazon-bedrock`, `azure-openai-responses` and
 `openai-codex`.
 
 Workers AI stays on `env.AI.run`. Its departures from strict OpenAI chat completions (native
@@ -299,6 +314,11 @@ wire formats in `agents`, which is the one thing this package does not do: reach
 through pi-ai's own provider if you need its thinking shape. The `anthropic-messages` and
 `openai-responses` wires build the thinking shape their own model metadata declares.
 
+The `google-generative-ai` wire builds pi-ai's own Gemini thinking config: a `thinkingLevel`
+for Gemini 3 and later, mapped through the model's `thinkingLevelMap` (so `xhigh` reaches only a
+model that declares it), and a `thinkingBudget` for Gemini 2.5. On `/run` the level is sent in
+lowercase, as the catalog documents it.
+
 ## Unified billing and BYOK
 
 Most vendors work with no key at all: the gateway bills them to your Cloudflare account. A
@@ -306,7 +326,7 @@ vendor that is not on unified billing answers with its own error until you store
 gateway — Google AI Studio, reached through a routable model, returns `403 unregistered
 callers`. That error is the vendor's, surfaced as-is; the gateway's own failures (no such
 gateway, an unpaid account) become a `CloudflareAIError`, so fallback and retry treat them the
-way they treat Workers AI failures. A model whose `api` is not one of the four routed markers
+way they treat Workers AI failures. A model whose `api` is not one of the five routed markers
 never gets that far: the stream ends with an `error` event naming the `api`.
 
 `byokAlias` picks a stored key by alias when the gateway holds several for one provider. It is
@@ -341,7 +361,8 @@ Through the binding, a model from pi's AI Gateway catalog streams from `/run`, w
 `cf-aig-run-id` and keeps its events. If the connection drops, the provider reconnects through
 the binding and replays from the last complete event, so the stream continues with nothing lost
 or repeated. It gives up after five drops or once the gateway no longer holds the run, and an
-abort never resumes. Workers AI streams and models on the provider-native path have no run id
+abort never resumes. A `google/…` model that `/run` answers with one whole response has no
+stream to resume. Workers AI streams and models on the provider-native path have no run id
 and are not resumed. The run id is on the `cloudflare` diagnostic as `runId`.
 
 ## Fallback
