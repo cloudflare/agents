@@ -739,7 +739,7 @@ interface TurnConfig {
 }
 ```
 
-Returning `tools` from `beforeTurn` is supported for backward compatibility but not advised: providers cache a prompt by its prefix, which includes the tool definitions, so a tool list that changes between turns misses the cache. Keep the model's tools static and reach changing tools through a tool-search tool or codemode; see [Per-turn Tool Overrides](https://github.com/cloudflare/agents/blob/main/docs/think/tools.md#per-turn-tool-overrides).
+Returning `tools` from `beforeTurn` is supported for backward compatibility but not advised: providers cache a prompt by its prefix, which includes the tool definitions, so a tool list that changes between turns misses the cache. Keep the model's tools static and reach changing tools through a tool-search tool ([`examples/think-tool-search`](https://github.com/cloudflare/agents/tree/main/examples/think-tool-search)) or codemode; see [Per-turn Tool Overrides](https://github.com/cloudflare/agents/blob/main/docs/think/tools.md#per-turn-tool-overrides).
 
 ### Client tools
 
