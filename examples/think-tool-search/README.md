@@ -4,7 +4,7 @@ A Think agent whose tool list stays the same on every turn, while a search tool 
 
 ## Run
 
-You need Wrangler authenticated against an account with Workers AI access. The example uses `ai.remote: true`, so local development calls Workers AI.
+You need `cf` signed in (`npx cf auth login`) to an account with Workers AI access. The example uses `bindings.ai({ dev: { remote: true } })`, so local development calls Workers AI.
 
 ```bash
 pnpm install
